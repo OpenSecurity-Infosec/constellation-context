@@ -65,6 +65,14 @@ struct ContextEditorRoot: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
             }
+            if note.kind == .plain {
+                CanvasControls(raw: ContextSettings.shared.markdownRaw)
+                    .padding(.trailing, 10)
+                    .padding(.bottom, 6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    // A faint watermark that brightens near the bottom edge.
+                    .opacity(chrome.footer ? 1 : 0.3)
+            }
         }
         .animation(.easeOut(duration: 0.18), value: chrome.header)
         .animation(.easeOut(duration: 0.18), value: chrome.footer)
@@ -670,8 +678,10 @@ final class ContextTextView: NSTextView {
     private func applyTypography() {
         guard let storage = textStorage else { return }
         let prose = CanvasTypography.isProse(string)
+        // Raw shows the Markdown source: monospaced, no title, no styling.
+        let raw = ContextSettings.shared.markdownRaw
         let body: [NSAttributedString.Key: Any] = [
-            .font: ContextTheme.bodyFont,
+            .font: raw ? ContextTheme.monoFont : ContextTheme.bodyFont,
             .foregroundColor: ContextTheme.ink,
             .paragraphStyle: ContextTheme.bodyParagraph(prose: prose),
         ]
@@ -679,20 +689,16 @@ final class ContextTextView: NSTextView {
             .font: ContextTheme.titleFont,
             .paragraphStyle: ContextTheme.titleParagraph,
         ]) { _, new in new }
-        let titleRange = titlesFirstLine ? CanvasTypography.titleRange(in: string) : nil
+        let titleRange = titlesFirstLine && !raw ? CanvasTypography.titleRange(in: string) : nil
         storage.beginEditing()
         if storage.length > 0 {
             storage.setAttributes(body, range: NSRange(location: 0, length: storage.length))
         }
         if let titleRange {
             storage.addAttributes(title, range: titleRange)
-            // A Markdown heading marker on the title recedes; the text
-            // keeps it, so the file is unchanged.
-            let line = (string as NSString).substring(with: titleRange)
-            let hashes = line.prefix(while: { $0 == "#" }).count
-            if (1...6).contains(hashes), line.dropFirst(hashes).first == " " {
-                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: NSRange(location: titleRange.location, length: hashes + 1))
-            }
+        }
+        if prose && !raw {
+            applyMarkdown(to: storage, title: titleRange)
         }
         storage.endEditing()
         defaultParagraphStyle = body[.paragraphStyle] as? NSParagraphStyle
@@ -701,6 +707,112 @@ final class ContextTextView: NSTextView {
         if storage.length == 0 {
             typingAttributes = titlesFirstLine ? title : body
         }
+    }
+
+    /// Styles Markdown in place, Bear-style: headings, emphasis, code,
+    /// quotes, lists, and tasks take their look, and the syntax characters
+    /// recede. Display attributes only; the text keeps every marker.
+    private func applyMarkdown(to storage: NSTextStorage, title: NSRange?) {
+        let spans = MarkdownSyntax.spans(in: string)
+        guard !spans.isEmpty else { return }
+        func onTitle(_ r: NSRange) -> Bool { title.map { NSIntersectionRange($0, r).length > 0 } ?? false }
+        // Lines first, then inline styles on top, then the markers.
+        for span in spans where span.isBlock {
+            let r = span.range
+            switch span.kind {
+            case .heading(let level):
+                // The title keeps its own type; a heading marker on it just recedes.
+                guard !onTitle(r) else { continue }
+                storage.addAttribute(.font, value: ContextTheme.headingFont(level: level), range: r)
+                if let base = ContextTheme.bodyParagraph(prose: true).mutableCopy() as? NSMutableParagraphStyle {
+                    base.paragraphSpacingBefore = ContextSettings.shared.fontSize * 0.6
+                    storage.addAttribute(.paragraphStyle, value: base, range: r)
+                }
+            case .codeBlock, .frontmatter:
+                storage.addAttribute(.font, value: ContextTheme.codeFont(matching: ContextTheme.bodyFont), range: r)
+                if span.kind == .frontmatter {
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: r)
+                }
+            case .quote:
+                storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r)
+            case .task(let done):
+                if done {
+                    storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r)
+                    storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: r)
+                }
+            case .rule:
+                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: r)
+            default:
+                break
+            }
+        }
+        for span in spans where !span.isBlock {
+            let r = span.range
+            switch span.kind {
+            case .bold: addTrait(.boldFontMask, in: r, of: storage)
+            case .italic: addTrait(.italicFontMask, in: r, of: storage)
+            case .strikethrough:
+                storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: r)
+            case .code:
+                storage.enumerateAttribute(.font, in: r) { value, sub, _ in
+                    let font = value as? NSFont ?? ContextTheme.bodyFont
+                    storage.addAttribute(.font, value: ContextTheme.codeFont(matching: font), range: sub)
+                }
+                storage.addAttribute(.backgroundColor, value: NSColor.quaternarySystemFill, range: r)
+            case .link, .listMarker:
+                storage.addAttribute(.foregroundColor, value: ContextTheme.accent, range: r)
+            default:
+                break
+            }
+        }
+        for span in spans {
+            for marker in span.markers {
+                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: marker)
+                storage.removeAttribute(.strikethroughStyle, range: marker)
+            }
+        }
+    }
+
+    private func addTrait(_ trait: NSFontTraitMask, in range: NSRange, of storage: NSTextStorage) {
+        storage.enumerateAttribute(.font, in: range) { value, sub, _ in
+            guard let font = value as? NSFont else { return }
+            storage.addAttribute(.font, value: NSFontManager.shared.convert(font, toHaveTrait: trait), range: sub)
+        }
+    }
+
+    // MARK: - Formatting
+
+    /// Runs a formatting command as one native, undoable text edit, so it
+    /// saves through the same path as typing.
+    func apply(_ format: MarkdownFormat) {
+        guard !hasMarkedText() else { return }
+        let edit = format.edit(in: string, selection: selectedRange())
+        guard shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return }
+        textStorage?.replaceCharacters(in: edit.range, with: edit.replacement)
+        setSelectedRange(edit.selection)
+        didChangeText()
+        window?.makeFirstResponder(self)
+    }
+
+    /// Menu-bar entry point; the item's represented object names the format.
+    @objc func applyMarkdownFormat(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String, let format = MarkdownFormat(rawValue: name) else { return }
+        apply(format)
+    }
+
+    @objc func toggleRawMarkdown(_ sender: Any?) {
+        CanvasLook.toggleRaw()
+    }
+
+    @objc func makeTextBigger(_ sender: Any?) { CanvasLook.adjustTextSize(by: 1) }
+    @objc func makeTextSmaller(_ sender: Any?) { CanvasLook.adjustTextSize(by: -1) }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleRawMarkdown(_:)) {
+            item.state = ContextSettings.shared.markdownRaw ? .on : .off
+            return true
+        }
+        return super.validateMenuItem(item)
     }
 
     /// Shortens display of long URLs while keeping full text intact.

@@ -28,6 +28,7 @@ The canvas starts with text and nothing else. These rules turn "less is more" in
   1. **Hidden (the default).** Text, the caret, and generous margins. Nothing else is drawn.
   2. **Hover bands.** When the pointer is near the top edge, the header fades in: the pad name, new note, search, and ⋯. When the pointer is near the bottom edge, the note-position dots fade in. The dots also flash briefly after a note switch. Typing hides both until the pointer moves again.
   3. **Native menus.** Every note action is built once (`noteMenuItems`) and appears in the menu bar's Note menu, the canvas's right-click menu, and the header's ⋯ button. Deeper configuration stays in Settings.
+- **Canvas controls.** Two glyphs at the bottom-right corner, a faint watermark that brightens in the bottom hover band: `Aa` (the format menu: headings, emphasis, lists, text size) and `</>` (raw Markdown source or styled, ⇧⌘R). The same commands are in the menu bar's Format menu with keys (⌘B, ⌘I, ⌥⌘1–3, …).
 - **Settings inspector.** A panel that slides in from the right edge (⌥⌘I, or ⋯ › Show Inspector) with the current pad's project documents, delivery targets, AI model, and look (theme, text size). The window grows to make room so the text stays put, and Esc closes it. Full configuration stays in Settings.
 - **Transient work floats.** AI proposals and the legacy mode readouts are floating material cards at the bottom of the canvas. They are not full-width bars, and they disappear when they are done.
 - **No hint text.** Shortcuts live in menus, not in the canvas.
@@ -43,7 +44,7 @@ The canvas starts with text and nothing else. These rules turn "less is more" in
 
 - **Quick overlay.** One pad at a time, with full-bleed text. Switch pads by swipe or ⌘[ / ⌘]. The pad indicator stays minimal. The overlay opens ready to type.
 - **Library.** Bear-style sources, note list, and editor, but zen: it opens as the note alone. The pointer at the left edge (or ⌃⌘S) slides in the sources and the list. Opening a note hides the sources at once; the list stays until the pointer moves into the text. Read/Edit (⌘E) and the note's actions sit in a header that fades in at the top edge. Logic: `LibraryReveal`.
-- **Canvas editor.** Markdown is styled inline as you type, Bear-style, not shown in a split preview. Embedded objects render inline at reading size. The file on disk stays plain Markdown.
+- **Canvas editor.** Markdown is styled inline as you type, Bear-style, not shown in a split preview: headings take heading type, emphasis and code take their look, and the syntax characters stay but recede. Raw mode shows the source in monospace. Embedded objects render inline at reading size. The file on disk stays plain Markdown. The rules live in `MarkdownSyntax` (ContextDomain); formatting commands are plain text edits in `MarkdownFormat`.
 - **AI proposals.** Proposals appear on the page as an inline diff or ghost text, with accept and reject. Accepting is one undoable edit.
 
 ## Existing themes

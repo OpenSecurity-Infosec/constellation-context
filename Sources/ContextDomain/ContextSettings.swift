@@ -21,6 +21,8 @@ public struct ContextSettings: Codable, Sendable {
     public var showInDock: Bool = true
     public var colorTheme: ColorTheme = .paper
     public var translucentWindow: Bool = false
+    /// Show notes as raw Markdown source instead of styled.
+    public var markdownRaw: Bool = false
     public var lastExportDirectory: String? = nil
 
     public nonisolated(unsafe) static var shared = ContextSettings.load()
@@ -75,7 +77,7 @@ public struct ContextSettings: Codable, Sendable {
         case fontSize, showMenuBarExtra, pinOnTop, hotKeyCode, hotKeyModifiers
         case obsidianVaultPath, themeMode, baseVaultPath, clipboardHistory, aiBaseURL, aiModel
         case extensionsAllowNetwork, showInDock, colorTheme, translucentWindow
-        case lastExportDirectory
+        case lastExportDirectory, markdownRaw
     }
 
     public init(from decoder: Decoder) throws {
@@ -96,6 +98,7 @@ public struct ContextSettings: Codable, Sendable {
         colorTheme = try c.decodeIfPresent(ColorTheme.self, forKey: .colorTheme) ?? .paper
         translucentWindow = try c.decodeIfPresent(Bool.self, forKey: .translucentWindow) ?? false
         lastExportDirectory = try c.decodeIfPresent(String.self, forKey: .lastExportDirectory)
+        markdownRaw = try c.decodeIfPresent(Bool.self, forKey: .markdownRaw) ?? false
     }
 
     public func save() {

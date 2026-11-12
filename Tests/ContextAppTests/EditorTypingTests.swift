@@ -1,5 +1,6 @@
 import AppKit
 @testable import ContextApp
+import ContextDomain
 import ContextStore
 import ContextVault
 import Foundation
@@ -138,5 +139,70 @@ import Testing
         pump(0.2)
         #expect(tv.string == "first\nappended by a command")
         #expect(tv.selectedRange().location == ("first\nappended by a command" as NSString).length)
+    }
+
+    // MARK: - Markdown on the canvas
+
+    func font(_ tv: ContextTextView, at index: Int) -> NSFont? {
+        tv.textStorage?.attribute(.font, at: index, effectiveRange: nil) as? NSFont
+    }
+
+    func color(_ tv: ContextTextView, at index: Int) -> NSColor? {
+        tv.textStorage?.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor
+    }
+
+    @Test func typedHeadingTakesHeadingTypeAndTheFileKeepsTheMarker() throws {
+        let raw = ContextSettings.shared.markdownRaw
+        ContextSettings.shared.markdownRaw = false // in memory only; never saved
+        defer { ContextSettings.shared.markdownRaw = raw }
+        let controller = makeController()
+        let tv = try textView(controller)
+        type("Scratch", into: controller.window)
+        tv.insertNewline(nil)
+        tv.insertNewline(nil)
+        type("### What", into: controller.window)
+        pump(0.3)
+        let text = "Scratch\n\n### What"
+        #expect(tv.string == text)
+        #expect(controller.note.text == text, "the file keeps the Markdown")
+        let what = (text as NSString).range(of: "What").location
+        let body = ContextTheme.bodyFont.pointSize
+        #expect((font(tv, at: what)?.pointSize ?? 0) > body, "heading is larger than body text")
+        #expect(color(tv, at: what - 4) == NSColor.tertiaryLabelColor, "the ### marker recedes")
+    }
+
+    @Test func formatCommandsAreOneUndoableEdit() throws {
+        let raw = ContextSettings.shared.markdownRaw
+        ContextSettings.shared.markdownRaw = false
+        defer { ContextSettings.shared.markdownRaw = raw }
+        let controller = makeController()
+        let tv = try textView(controller)
+        type("Title", into: controller.window)
+        tv.insertNewline(nil)
+        type("make this bold", into: controller.window)
+        let ns = tv.string as NSString
+        tv.setSelectedRange(ns.range(of: "bold"))
+        tv.apply(.bold)
+        pump(0.3)
+        #expect(tv.string == "Title\nmake this **bold**")
+        #expect(controller.note.text == "Title\nmake this **bold**")
+        let bold = (tv.string as NSString).range(of: "bold").location
+        #expect(font(tv, at: bold)?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+        tv.undoManager?.undo()
+        pump(0.3)
+        #expect(tv.string == "Title\nmake this bold")
+        #expect(controller.note.text == "Title\nmake this bold")
+    }
+
+    @Test func rawShowsTheSourceUnstyled() throws {
+        let raw = ContextSettings.shared.markdownRaw
+        ContextSettings.shared.markdownRaw = true
+        defer { ContextSettings.shared.markdownRaw = raw }
+        let controller = makeController()
+        let tv = try textView(controller)
+        type("# Title", into: controller.window)
+        pump(0.3)
+        #expect(font(tv, at: 3)?.isFixedPitch == true, "raw is monospaced")
+        #expect(font(tv, at: 3)?.pointSize == ContextTheme.monoFont.pointSize, "no title size")
     }
 }

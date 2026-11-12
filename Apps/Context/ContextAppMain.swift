@@ -167,6 +167,8 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         let cycle = NSMenuItem(title: "Cycle Line Marker", action: #selector(cycleMarker(_:)), keyEquivalent: "m")
         cycle.keyEquivalentModifierMask = [.command, .shift]
         format.addItem(cycle)
+        format.addItem(.separator())
+        MarkdownFormat.menuItems().forEach(format.addItem)
         let formatItem = NSMenuItem(); formatItem.submenu = format; menu.addItem(formatItem)
         let pads = NSMenu(title: "Pads")
         for n in 1...9 {

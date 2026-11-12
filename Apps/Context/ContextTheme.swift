@@ -148,7 +148,20 @@ enum ContextTheme {
     /// Changes when anything the typography depends on changes.
     static var typographyKey: String {
         let s = ContextSettings.shared
-        return "\(s.fontSize)|\(s.colorTheme.rawValue)"
+        return "\(s.fontSize)|\(s.colorTheme.rawValue)|\(s.markdownRaw)"
+    }
+
+    /// A Markdown heading inside a note: system sans, a step up per level,
+    /// always below the title.
+    static func headingFont(level: Int) -> NSFont {
+        let scales: [CGFloat] = [1.6, 1.35, 1.15, 1.0, 1.0, 0.95]
+        let scale = scales[max(0, min(level, scales.count) - 1)]
+        return .systemFont(ofSize: (ContextSettings.shared.fontSize * scale).rounded(), weight: .semibold)
+    }
+
+    /// Code at a size that sits with the text around it.
+    static func codeFont(matching font: NSFont) -> NSFont {
+        .monospacedSystemFont(ofSize: (font.pointSize * 0.92).rounded(), weight: .regular)
     }
     static var monoFont: NSFont {
         .monospacedSystemFont(ofSize: ContextSettings.shared.fontSize, weight: .regular)

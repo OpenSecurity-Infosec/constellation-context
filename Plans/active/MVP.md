@@ -154,7 +154,7 @@ Gaps to close:
    - a text-only, quiet toolbar (no emoji buttons);
    - Void, Export, Search, New, and Trash moved behind menus and shortcuts;
    - Settings grouped.
-6. **Editing quality:** Markdown styling as you type in the overlay and Library.
+6. **Editing quality:** Markdown styling as you type in the overlay and Library. *Overlay: done (2026-11-12): headings, emphasis, code, quotes, lists, tasks, links, wikilinks, fenced code, and frontmatter are styled in place with receding markers; Format menu and the canvas `Aa` menu; raw/styled switch (⇧⌘R). Library edit view still plain.*
 7. **End-to-end Claude Code check:** create a project, paste the import line into a real `CLAUDE.md`, and confirm Claude Code uses the context.
 
 ## Manual check (owner, in the installed app)

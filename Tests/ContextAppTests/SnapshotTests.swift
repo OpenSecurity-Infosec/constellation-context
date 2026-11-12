@@ -55,6 +55,30 @@ import Testing
         controller.toggleInspector()
     }
 
+    @Test(.enabled(if: dir != nil)) func overlayMarkdown() throws {
+        let controller = ContextWindowController(workspace: tempWorkspace(), live: false)
+        defer { controller.window.orderOut(nil) }
+        controller.window.setFrame(NSRect(x: 80, y: 80, width: 640, height: 560), display: true)
+        controller.window.makeKeyAndOrderFront(nil)
+        controller.appendToCurrent("""
+        Scratch
+
+        ### What
+        A **bold** idea, an *aside*, some `code`, and ~~a dropped plan~~.
+
+        ## Next
+        - ask [[Design Review]] about scope
+        - [ ] draft the brief
+        - [x] book the room
+        > Less is more.
+        """)
+        controller.render()
+        try snap(controller.window, "07-overlay-markdown")
+        controller.chrome.pointer(CGPoint(x: 600, y: 550), height: 560)
+        try snap(controller.window, "08-overlay-markdown-controls")
+        controller.chrome.pointer(nil, height: 560)
+    }
+
     @Test(.enabled(if: dir != nil)) func libraryStates() throws {
         let workspace = tempWorkspace()
         _ = try workspace.apply(.createNote(.scratch, text: "Q4 planning notes\nconfirm scope\nrisks and owners"))
