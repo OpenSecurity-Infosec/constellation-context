@@ -3,20 +3,25 @@ import Foundation
 /// What a tool returns: content blocks for the model, optional structured
 /// data, and whether the call failed.
 ///
-/// Only `.text` blocks exist today. Card A1 adds image, audio and link
-/// blocks as new cases here; the wire encoding and MCP layer stay put.
+/// Blocks are encoded as the MCP 2025-11-25 specification says. It also has
+/// audio and links to resources. Add those here when a tool makes one.
 public struct ToolReply: Sendable, Equatable {
     public enum ContentBlock: Sendable, Equatable, Codable {
-        // A1 adds: case image(data: String, mimeType: String)
-        //          case audio(data: String, mimeType: String)
-        //          case resourceLink(uri: String, name: String, mimeType: String?)
         case text(String)
+        /// The bytes of the picture. They are sent as base64.
+        case image(data: Data, mimeType: String)
 
         /// The JSON-RPC object for this block.
         public var jsonValue: JSONValue {
             switch self {
             case .text(let text):
                 return .object(["type": .string("text"), "text": .string(text)])
+            case .image(let data, let mimeType):
+                return .object([
+                    "type": .string("image"),
+                    "data": .string(data.base64EncodedString()),
+                    "mimeType": .string(mimeType),
+                ])
             }
         }
     }
