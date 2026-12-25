@@ -36,7 +36,7 @@ public enum VaultChoice {
         guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory),
               isDirectory.boolValue else {
             throw ToolError.message(
-                "Vault folder does not exist: \(root.path). "
+                "Vault folder does not exist: \(truncatedForMessage(root.lastPathComponent)). "
                 + "Mount the disk or pass --vault with a folder that exists.")
         }
         return root

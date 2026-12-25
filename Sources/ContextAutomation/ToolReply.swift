@@ -119,9 +119,11 @@ public struct CheckedReply: Sendable, Equatable {
         switch value {
         case .string(let text): return labelled(text) ?? .string(blackedOut(text, tally))
         case .integer(let number): return labelled(String(number)) ?? value
+        case .number(let number): return labelled(Int64(exactly: number).map(String.init) ?? String(number)) ?? value
         case .array(let items): return .array(items.map { cover($0, label: label, tally) })
         case .object(let object):
-            return .object(Dictionary(object.map { (blackedOut($0, tally), cover($1, label: $0, tally)) }, uniquingKeysWith: { first, _ in first }))
+            // `"pin": {"value": 4821}`
+            return .object(Dictionary(object.map { (blackedOut($0, tally), cover($1, label: $0.lowercased() == "value" ? label ?? $0 : $0, tally)) }, uniquingKeysWith: { first, _ in first }))
         default: return value
         }
     }

@@ -5,19 +5,19 @@ import Foundation
 
 /// A project's context, ready to hand to a harness.
 ///
-/// Passwords, keys and tokens are blacked out when it is made, so no copy,
-/// file, harness or router can be given a text that was not checked.
+/// Passwords, keys and tokens are blacked out in all of it when it is made, so
+/// no copy, file, harness, router or log can be given words that were not checked.
 public struct AssembledContext: Equatable, Sendable {
-    public var project: String
+    public private(set) var project: String
     /// What an AI gets. It says so itself when something was blacked out.
     public private(set) var text: String
     /// How many different passwords, keys and tokens were blacked out.
     public private(set) var blackedOut: Int
     /// Titles of what went in, in order.
-    public var sources: [String]
+    public private(set) var sources: [String]
     /// Things that could not be included, in words a person can act on.
     /// A private note appears here only as a count, never by title.
-    public var warnings: [String]
+    public fileprivate(set) var warnings: [String]
     public var truncated: Bool
     /// How many private notes were left out. They never enter `text`
     /// (D37): not the kept-current file, not clipboard copies, not
@@ -25,12 +25,12 @@ public struct AssembledContext: Equatable, Sendable {
     public var privateNotesLeftOut: Int
 
     public init(project: String, text: String, sources: [String], warnings: [String], truncated: Bool, privateNotesLeftOut: Int = 0) {
-        self.project = project
+        self.project = BlackOut.cover(project).text
         let covered = BlackOut.cover(text)
         blackedOut = covered.count
         self.text = covered.text + (BlackOut.line(covered.count).map { "\n---\n\n\($0)\n" } ?? "")
-        self.sources = sources
-        self.warnings = warnings
+        self.sources = sources.map { BlackOut.cover($0).text }
+        self.warnings = warnings.map { BlackOut.cover($0).text }
         self.truncated = truncated
         self.privateNotesLeftOut = privateNotesLeftOut
     }

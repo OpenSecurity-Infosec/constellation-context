@@ -3,12 +3,19 @@ import Foundation
 /// Caller-supplied text echoed back in an error message, cut down and
 /// flattened so a hostile or huge value cannot flood the reply. Secrets go
 /// before the cut, which would leave half a key that looks like nothing.
+///
+/// Only the beginning is read, however long the text is.
 public func truncatedForMessage(_ text: String, limit: Int = 60) -> String {
-    let flattened = blackedOut(text)
+    let whole = text.drop { $0.isWhitespace }
+    var start = whole.prefix(limit + 1_000)
+    let isCut = start.endIndex < whole.endIndex
+    // The last word goes on past what was read, so it may be half a secret.
+    if isCut { start = start[..<(start.lastIndex { $0.isWhitespace } ?? start.startIndex)] }
+    let flattened = blackedOut(String(start))
         .replacingOccurrences(of: "\n", with: " ")
         .replacingOccurrences(of: "\r", with: " ")
         .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard flattened.count > limit else { return flattened }
+    guard flattened.count > limit || isCut else { return flattened }
     return String(flattened.prefix(limit)) + "…"
 }
 

@@ -50,8 +50,12 @@ public enum BlackOut {
     /// would put the mark where the person's password was, and looking for it
     /// finds nothing, so every tool that writes or matches text refuses it.
     public static func holdsMark(_ text: String) -> Bool {
-        text.filter { $0 != "\\" }.range(of: mark, options: .caseInsensitive) != nil
+        // Letters that only look alike, and spaces and lines, make no difference.
+        let plain = SecretScanner.plain(text).filter { $0 != 92 && $0 != 32 && !(9...13).contains($0) }
+        return String(decoding: plain, as: UTF8.self).lowercased().contains(plainMark)
     }
+
+    private static let plainMark = mark.replacingOccurrences(of: " ", with: "")
 
     /// Drops the start of a mark that was cut off at the end of `text`.
     public static func withoutCutMark(_ text: Substring) -> Substring {

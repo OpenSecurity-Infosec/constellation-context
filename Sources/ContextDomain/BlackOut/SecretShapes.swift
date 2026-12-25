@@ -95,6 +95,17 @@ enum SecretShapes {
         return table
     }()
 
+    /// By the first two bytes. Two may share a place, which only costs a look.
+    private static let tokenStarts: [Bool] = {
+        var table = [Bool](repeating: false, count: 1 << 14)
+        for token in tokens { table[Int(token.prefix[0]) << 7 | Int(token.prefix[1])] = true }
+        return table
+    }()
+
+    static func beginsToken(_ first: UInt8, _ second: UInt8) -> Bool {
+        first < 128 && second < 128 && tokenStarts[Int(first) << 7 | Int(second)]
+    }
+
     // MARK: - Labels
 
     enum Kind {
@@ -123,7 +134,7 @@ enum SecretShapes {
         (.password, false, """
             password passwords passwd passcode passcodes passwort passwörter passwoerter kennwort kennwörter losungswort requirepass masterauth \
             motdepasse motsdepasse contraseña contraseñas contrasena wachtwoord hasło lösenord adgangskode salasana \
-            пароль Пароль ПАРОЛЬ пароли 密码 密碼 パスワード 비밀번호
+            пароль Пароль ПАРОЛЬ пароли 密码 密碼 口令 パスワード 비밀번호 비번 암호 palavrapasse paroladordine
             """),
         (.password, true, "pwd pw psw pword senha parola"),
         (.phrase, false, "passphrase seedphrase recoveryphrase secretphrase mnemonicphrase seedwords recoverywords mnemonic"),
@@ -132,18 +143,18 @@ enum SecretShapes {
             sessiontoken idtoken personalaccesstoken privatekey clientsecret appsecret consumersecret sharedsecret signingkey signingsecret \
             encryptionkey masterkey accountkey storagekey deploykey webhooksecret jwtsecret bottoken sharedaccesskey sastoken \
             presharedkey recoverykey backupkey networkkey wifikey wpakey hmackey licensekey licencekey productkey secretkeybase servicekey \
-            apischlüssel apischluessel geheimschlüssel zugriffstoken cléapi
+            apischlüssel apischluessel geheimschlüssel zugriffstoken cléapi 密钥 密鑰
             """),
         (.key, true, "psk authkey"),
-        (.token, true, "token secret secrets"),
+        (.token, true, "token secret secrets clave"),
         (.loose, true, "pass auth sig credential tokens"),
         (.pin, false, """
             pincode onetimecode onetimepassword verificationcode securitycode recoverycode recoverycodes backupcode backupcodes \
             accesscode doorcode gatecode garagecode safecode entrycode lockcode lockercode alarmcode safecombination lockcombination tresorcode logincode authcode authenticationcode zugangscode sicherheitscode \
-            bestätigungscode geheimzahl türcode tuercode pinnummer pinnumber
+            bestätigungscode geheimzahl türcode tuercode pinnummer pinnumber 验证码 驗證碼 暗証番号 認証コード 인증번호
             """),
         (.pin, true, "pin pins puk cvv cvc otp totp"),
-        (.login, true, "credentials creds login logins zugangsdaten logindaten"),
+        (.login, true, "credentials creds login logins logindetails accountdetails zugangsdaten logindaten credenciais credenciales credenziali identifiants"),
         (.cookie, true, "cookie setcookie"),
         (.authorization, false, "authorization"),
     ]
@@ -159,14 +170,17 @@ enum SecretShapes {
     }()
 
     /// `API_KEY_PROD`, `password (old)`, `DB_PASSWORD_TEST`.
-    static let labelEndings = words("""
+    static let labelEndings = Words("""
         old new prod production dev development staging stage test testing live value default primary secondary main backup \
-        base local current admin root user plain text string alt neu wifi wlan
+        base local current admin root user plain text string alt neu wifi wlan nueva nuevo nova novo nuova nouveau actual atual \
+        temporary temporal temporanea temporária temporaria temporaire now jetzt agora ahora adesso ora maintenant
         """)
     /// "Password for the router", "PIN of the card".
-    static let connectors = words("for of to on at in from für fuer zum zur vom von auf im am de del du pour para is was were has ist war wurde")
+    static let connectors = Words("for of to on at in from für fuer zum zur vom von auf im am de del du do da dos della dello dell di pour para is was were has ist war wurde")
+    /// "The password is: x". Only these may end a label.
+    static let links = Words("is was are were ist war lautet sind est était sont es son era será é são è sono")
     /// `max_token: 100000` counts something.
-    static let counting = words("max min num number count total per used limit next input output prompt completion budget maximum minimum")
+    static let counting = Words("max min num number count total per used limit next input output prompt completion budget maximum minimum")
     static let nameLabels = words("name key id var variable field setting label")
     static let valueLabels = words("value val wert")
 
@@ -218,6 +232,19 @@ enum SecretShapes {
         im bei beim siehe für mit von vom zu zum zur auf aus nach vor über unter jeden jede jedes alle nur bitte wenn noch schon auch \
         le la les un une est sont pour avec dans ne pas et ou el los las es son para con en que por
         """)
+
+    /// Words, with a quick no from the first letter and the length.
+    struct Words {
+        let all: Set<String>
+        private var lengths = [UInt32](repeating: 0, count: 256)
+
+        init(_ list: String) {
+            all = words(list)
+            for word in all { lengths[Int(word.utf8.first ?? 0)] |= 1 << UInt32(min(word.utf8.count, 31)) }
+        }
+
+        func mayHold(first: UInt8, count: Int) -> Bool { lengths[Int(first)] & 1 << UInt32(min(count, 31)) != 0 }
+    }
 
     private static func words(_ list: String) -> Set<String> { Set(list.split(whereSeparator: \.isWhitespace).map(String.init)) }
 }

@@ -38,6 +38,7 @@ extension BlackOutExamples {
     static let missed: [String] = [
         "Master password: ⟦the quick zebra jumped⟧", "ada / ⟦Zebra_41x⟧ (password)", "echo ⟦8f3kQ2mZx7LpWn4T⟧ | docker login --password-stdin",
         "net use x: \\\\srv\\s /user:ada ⟦Mango88!⟧", "password ⟦Mango88!⟧ or ⟦Mango99!⟧", "⟦Mango88!⟧",
+        "⟦UGFzc3dvcmQ6IFplYnJhXzQxeA==⟧", "password%3A⟦Zebra_41x⟧",
     ]
 
     static let moreKept: [String] = [

@@ -15,7 +15,16 @@ struct SecretScanner {
     /// `name: DB_PASSWORD`, waiting for its `value: …`.
     private var named: (kind: SecretShapes.Kind, end: Int)?
 
-    private init(_ bytes: UnsafeBufferPointer<UInt8>) { b = bytes }
+    /// Where a label may end, so that most of a text is never read for one.
+    private var hints: LabelHints
+
+    private init(_ bytes: UnsafeBufferPointer<UInt8>) { b = bytes; hints = LabelHints(bytes) }
+
+    /// The bytes with look-alikes made plain, as the scanner sees them.
+    static func plain(_ text: String) -> [UInt8] {
+        let bytes = Array(text.utf8)
+        return bytes.withUnsafeBufferPointer { PlainBytes($0)?.bytes } ?? bytes
+    }
 
     /// Ranges of UTF-8 offsets, in order and apart from each other.
     static func scan(_ bytes: UnsafeBufferPointer<UInt8>) -> [Range<Int>] {
@@ -54,6 +63,8 @@ struct SecretScanner {
             let byte = b[at]
             var next = at + 1
             let isStart = !Self.isAlnum(before)
+            // "密码是x": no space, or one after a word that isn't ASCII.
+            if byte < 128, byte != 32, byte != 58, byte != 61, before >= 128 || before == 32 && at > 1 && b[at - 2] >= 128, at >= coveredTo { native(at) }
             switch byte {
             case 58, 61: // : =
                 if at >= coveredTo {
@@ -71,7 +82,7 @@ struct SecretScanner {
                 if let end = token(at, isStart: isStart) { next = end } else if isStart {
                     switch byte | 0x20 {
                     case 98: bearerOrBasic(at) // b
-                    case 105, 119, 108, 101, 116, 97: if before == 32, at >= coveredTo { linked(at) } // i w l e t a
+                    case 105, 119, 108, 101, 116, 97, 115, 102, 99, 0xE3: if before == 32, at >= coveredTo { linked(at) } // i w l e t a s f c é
                     case 48...57: if let end = telegram(at) { next = end }
                     default: break
                     }
@@ -164,9 +175,17 @@ struct SecretScanner {
     // MARK: - Tokens
 
     private mutating func token(_ at: Int, isStart: Bool) -> Int? {
+        guard at + 1 < b.count else { return nil }
+        if SecretShapes.beginsToken(b[at], b[at + 1]) {
+            if let end = knownToken(at, isStart: isStart) { return end }
+        }
+        if isStart, b[at] == 101, matches(at, "eyJ"), at == 0 || !Self.isBase64URL(b[at - 1]) { return jsonToken(at) }
+        return nil
+    }
+
+    private mutating func knownToken(_ at: Int, isStart: Bool) -> Int? {
         for token in SecretShapes.tokensByFirst[Int(b[at])] where isStart || token.anywhere {
-            guard at + token.prefix.count < b.count, b[at + 1] == token.prefix[1], token.prefix.indices.allSatisfy({ b[at + $0] == token.prefix[$0] })
-            else { continue }
+            guard at + token.prefix.count < b.count, b[at + 1] == token.prefix[1], isAt(at, token.prefix) else { continue }
             let from = at + token.prefix.count
             let end = tokenEnd(from, token)
             guard let end else { continue }
@@ -174,8 +193,13 @@ struct SecretScanner {
             if token.prefix.first == 65, case .capitals = token.body { pair(after: end) }
             return end
         }
-        if isStart, b[at] == 101, matches(at, "eyJ"), at == 0 || !Self.isBase64URL(b[at - 1]) { return jsonToken(at) }
         return nil
+    }
+
+    private func isAt(_ at: Int, _ word: [UInt8]) -> Bool {
+        var i = 0
+        while i < word.count { if b[at + i] != word[i] { return false }; i += 1 }
+        return true
     }
 
     private mutating func tokenEnd(_ from: Int, _ token: SecretShapes.Token) -> Int? {
@@ -437,39 +461,43 @@ struct SecretScanner {
         /// `max_tokens`
         let counts: Bool
         let isPlural: Bool
+        /// "password is"
+        var isLinked = false
     }
 
     /// Reads the words that end at `end`, and says whether they name a secret.
     private mutating func label(before end: Int, from floor: Int = 0) -> Label? {
+        guard hints.any(max(floor, end - 192)..<end) else { return nil }
         var end = end, skipped = 0
-        while end > floor, skipped < 12, [32, 9, 42, 95, 96, 34, 39, 93, 63, 92, 126, 33].contains(b[end - 1]) { end -= 1; skipped += 1 }
+        while end > floor, skipped < 12, Self.mayFollowLabel(b[end - 1]) { end -= 1; skipped += 1 }
         if end > floor, b[end - 1] == 41 { // "Password (guest):"
             var open = end - 1
             let limit = max(floor, end - 48)
             while open > limit, b[open] != 40, !Self.isNewline(b[open]) { open -= 1 }
             guard b[open] == 40 else { return nil }
             end = open
-            while end > floor, [32, 9, 42, 95, 96, 34, 39].contains(b[end - 1]) { end -= 1 }
+            while end > floor, b[end - 1] != 93, Self.mayFollowLabel(b[end - 1]) { end -= 1 }
         }
-        // 密码是…, パスワードは…
-        if end - 3 > floor, b[end - 1] == 0xAF, b[end - 3] == 0xE6 && b[end - 2] == 0x98 || b[end - 3] == 0xE3 && b[end - 2] == 0x81 { end -= 3 }
-        guard end > floor, Self.isAlnum(b[end - 1]) else { return nil }
+        if end - 3 > floor, isNativeLink(before: end) {
+            end -= 3
+            if end - 6 > floor, matches(end - 6, "现在") || matches(end - 6, "現在") { end -= 6 } // "is now"
+        }
+        guard end > floor, Self.isAlnum(b[end - 1]), mayBeLabel(before: end, from: floor) else { return nil }
         var start = end
         let limit = max(floor, end - 72)
-        while start > limit, Self.isAlnum(b[start - 1]) || [32, 95, 45, 46, 47, 9].contains(b[start - 1]) { start -= 1 }
+        while start > limit, Self.isInLabel(b[start - 1]) || b[start - 1] == 39 && start - 1 > limit && b[start - 2] | 0x20 == 100 { start -= 1 } // d'ordine
 
         squashed.removeAll(keepingCapacity: true)
         self.starts.removeAll(keepingCapacity: true)
-        var isStart = true
-        for i in start..<end {
+        var isStart = true, i = start - 1
+        while i + 1 < end {
+            i += 1
             var byte = b[i]
             guard Self.isAlnum(byte) else { isStart = true; continue }
-            let isCapital = (65...90).contains(byte)
-            if isCapital {
-                if i > start, (97...122).contains(b[i - 1]) || (48...57).contains(b[i - 1]) { isStart = true }
-                if i + 1 < end, i > start, (65...90).contains(b[i - 1]), (97...122).contains(b[i + 1]) { isStart = true }
+            if byte >= 65, byte <= 90 {
+                if isHump(i, from: start, to: end) { isStart = true }
                 byte |= 0x20
-            } else if i > start, b[i - 1] == 0xC3, (0x80...0x9E).contains(byte) { byte += 0x20 }
+            } else if i > start, b[i - 1] == 0xC3, byte >= 0x80, byte <= 0x9E { byte += 0x20 }
             squashed.append(byte)
             self.starts.append(isStart)
             isStart = false
@@ -478,27 +506,95 @@ struct SecretScanner {
         while count > 0, (48...57).contains(squashed[count - 1]) { count -= 1 }
         guard count > 1 else { return nil }
 
-        var hit = term(endingAt: count)
-        if hit == nil, let last = self.starts[..<count].lastIndex(of: true), last > 0, SecretShapes.labelEndings.contains(word(last..<count)) {
-            hit = term(endingAt: last)
+        var hit = term(endingAt: count), isLinked = false
+        if hit == nil {
+            var last = count - 1
+            while last > 0, !self.starts[last] { last -= 1 }
+            if last > 0, isWord(last..<count, in: SecretShapes.labelEndings) { hit = term(endingAt: last) }
         }
         if hit == nil { // "password for the router"
-            var from = 0
-            for i in 1..<max(2, count) where i < count && self.starts[i] {
-                if from > 0, SecretShapes.connectors.contains(word(from..<i)), let before = term(endingAt: from) { hit = before; break }
+            var from = 0, i = 0
+            while i < count {
+                i += 1
+                guard i == count || self.starts[i] else { continue }
+                // "The password is:"
+                if from > 0, isWord(from..<i, in: i == count ? SecretShapes.links : SecretShapes.connectors), let before = term(endingAt: from) {
+                    (hit, isLinked) = (before, i == count)
+                    break
+                }
                 from = i
             }
         }
         guard let hit else { return nil }
-        let before = self.starts[..<hit.start]
-        var counts = false, from = 0
-        for i in 0...hit.start where i == hit.start || before[i] {
-            if i > from, SecretShapes.counting.contains(word(from..<i)) { counts = true }
-            from = i
+        var counts = false, from = 0, lead = 0, at = 0
+        while at <= hit.start {
+            if at == hit.start || self.starts[at] {
+                if at > from, isWord(from..<at, in: SecretShapes.counting) { counts = true }
+                if at < hit.start { lead += 1 }
+                from = at
+            }
+            at += 1
         }
         return Label(
-            kind: hit.term.kind, end: end, lead: before.count { $0 }, isFlag: isFlag(before: end),
-            counts: counts, isPlural: hit.term.word.last == 115 || hit.term.word.last == 114)
+            kind: hit.term.kind, end: end, lead: lead, isFlag: isFlag(before: end),
+            counts: counts, isPlural: hit.term.word.last == 115 || hit.term.word.last == 114, isLinked: isLinked)
+    }
+
+    /// A capital that begins a word: `apiKey`, `APIKey`.
+    private func isHump(_ i: Int, from start: Int, to end: Int) -> Bool {
+        guard i > start, b[i] >= 65, b[i] <= 90 else { return false }
+        let last = b[i - 1]
+        if last >= 97 && last <= 122 || last >= 48 && last <= 57 { return true }
+        return i + 1 < end && last >= 65 && last <= 90 && b[i + 1] >= 97 && b[i + 1] <= 122
+    }
+
+    /// A quick no for nearly every place. A label's word ends right here, or
+    /// stands before one of the few words that may follow it.
+    private mutating func mayBeLabel(before end: Int, from floor: Int) -> Bool {
+        var last = end
+        while last > floor, end - last < 80, !Self.isAlnum(b[last - 1]) || b[last - 1] >= 48 && b[last - 1] <= 57 { last -= 1 }
+        guard last > floor else { return false }
+        if hints.any(last - 1..<last) { return true }
+        // Not at the end of a word, so what follows is cut short.
+        let isInside = end < b.count && Self.isAlnum(b[end])
+        var at = max(floor, end - 73)
+        while let hint = hints.first(from: at, to: end) {
+            if isInside || carries(hint) { return true }
+            at = hint + 1
+        }
+        return false
+    }
+
+    /// Is the word after `hint` one that may follow a label? Asked once.
+    private mutating func carries(_ hint: Int) -> Bool {
+        if let known = hints.carries(hint) { return known }
+        var from = hint + 1
+        while from < b.count, from - hint < 72, !Self.isAlnum(b[from]) { from += 1 }
+        var to = from
+        while to < b.count, to - from < 24, Self.isAlnum(b[to]), to == from || !isHump(to, from: from, to: b.count) { to += 1 }
+        var plain = to
+        while plain > from, b[plain - 1] >= 48, b[plain - 1] <= 57 { plain -= 1 }
+        squashed.removeAll(keepingCapacity: true)
+        for i in from..<to { squashed.append(b[i] >= 65 && b[i] <= 90 ? b[i] | 0x20 : b[i]) }
+        let isOne = [0..<to - from, 0..<plain - from].contains { word in
+            isWord(word, in: SecretShapes.connectors) || isWord(word, in: SecretShapes.labelEndings) || isWord(word, in: SecretShapes.links)
+        }
+        hints.remember(hint, carries: isOne)
+        return isOne
+    }
+
+    private static func mayFollowLabel(_ byte: UInt8) -> Bool {
+        switch byte {
+        case 32, 9, 42, 95, 96, 34, 39, 93, 63, 92, 126, 33: true
+        default: false
+        }
+    }
+
+    private static func isInLabel(_ byte: UInt8) -> Bool {
+        switch byte {
+        case 32, 95, 45, 46, 47, 9: true
+        default: isAlnum(byte)
+        }
     }
 
     /// `--password`
@@ -508,14 +604,22 @@ struct SecretScanner {
         return start + 2 < end && b[start] == 45 && b[start + 1] == 45 && b[start + 2] != 45
     }
 
-    private func word(_ range: Range<Int>) -> String { String(decoding: squashed[range], as: UTF8.self) }
+    private func isWord(_ range: Range<Int>, in words: SecretShapes.Words) -> Bool {
+        !range.isEmpty && words.mayHold(first: squashed[range.lowerBound], count: range.count)
+            && words.all.contains(String(decoding: squashed[range], as: UTF8.self))
+    }
 
     private func term(endingAt end: Int) -> (term: SecretShapes.Term, start: Int)? {
         guard end > 0 else { return nil }
-        for term in SecretShapes.termsByLast[Int(squashed[end - 1])] where term.word.count <= end {
-            let start = end - term.word.count
-            guard !term.isWhole || starts[start], squashed[start..<end].elementsEqual(term.word) else { continue }
-            return (term, start)
+        let terms = SecretShapes.termsByLast[Int(squashed[end - 1])]
+        var next = 0
+        while next < terms.count {
+            let term = terms[next], start = end - term.word.count
+            next += 1
+            guard start >= 0, squashed[start] == term.word[0], !term.isWhole || starts[start] else { continue }
+            var i = 1
+            while i < term.word.count, squashed[start + i] == term.word[i] { i += 1 }
+            if i >= term.word.count { return (term, start) }
         }
         return nil
     }
@@ -625,6 +729,17 @@ struct SecretScanner {
 
     /// `curl -u name:x`, `redis-cli -a x` and `sshpass -p x`. `--password x` is in `spaced`.
     private mutating func flag(_ at: Int) {
+        if b[at + 1] == 45 {
+            for name in Self.userFlags where matches(at, name) {
+                let from = at + name.utf8CodeUnitCount
+                if from < b.count, b[from] == 61 || Self.isBlank(b[from]) { return userAndPassword(from + 1, command: max(0, at - 200)..<at) }
+            }
+            return
+        }
+        if at + 4 < b.count, b[at + 1] == 97, Self.isBlank(b[at + 2]), contains(max(0, at - 200)..<at, "http") {
+            userAndPassword(at + 3, command: max(0, at - 200)..<at)
+            if at < coveredTo { return }
+        }
         if at + 4 < b.count, b[at + 1] == 112 || b[at + 1] == 97 && contains(max(0, at - 200)..<at, "redis-cli"), !Self.isSpace(b[at + 2]) || b[at + 2] == 32 {
             let command = max(0, at - 200)..<at
             guard contains(command, "mysql") || contains(command, "sshpass") || contains(command, "mongo") || b[at + 1] == 97 || contains(command, " login") else { return }
@@ -634,26 +749,31 @@ struct SecretScanner {
             if end > from, !isPlaceholder(from..<end), !isPath(from..<end), isStrong(from..<end) { add(from..<end) }
             return
         }
-        if at + 4 < b.count, b[at + 1] == 117, Self.isBlank(b[at + 2]) || b[at + 2] == 39 || b[at + 2] == 34 {
-            guard contains(max(0, at - 200)..<at, "curl") else { return }
-            var from = at + 2
-            while from < b.count, [32, 34, 39].contains(b[from]) { from += 1 }
-            let end = valueEnd(from, runEnd(from))
-            guard from < end, let colon = (from..<min(end, from + 128)).first(where: { b[$0] == 58 }), colon + 1 < end,
-                  !isPlaceholder(colon + 1..<end) else { return }
-            add(colon + 1..<end)
-        }
+        if at + 4 < b.count, b[at + 1] == 117 { userAndPassword(at + 2, command: max(0, at - 200)..<at) }
+    }
+
+    private static let userFlags: [StaticString] = ["--user", "--auth", "--proxy-user", "--proxy-auth"]
+    private static let webCommands: [StaticString] = ["curl ", "http ", "https ", "xh ", "xhs "]
+
+    /// `name:x`, for a command that takes a name and a password in one.
+    private mutating func userAndPassword(_ start: Int, command: Range<Int>) {
+        guard Self.webCommands.contains(where: { contains(command, $0) }) else { return }
+        var from = start
+        while from < b.count, b[from] == 32 || b[from] == 34 || b[from] == 39 { from += 1 }
+        let end = valueEnd(from, runEnd(from))
+        guard from < end, let colon = (from..<min(end, from + 128)).first(where: { b[$0] == 58 }), colon + 1 < end,
+              !isPlaceholder(colon + 1..<end) else { return }
+        add(colon + 1..<end)
     }
 
     /// `password hunter22`, with only a space between.
     private mutating func spaced(_ at: Int) {
         guard at > 2, at + 3 < b.count, !Self.isSpace(b[at + 1]) else { return }
-        // Few words can be a label, and most end in none of these.
-        guard [100, 116, 110, 101, 121, 119, 115, 104, 68, 84, 78, 69, 89, 87, 67, 86, 0xAF].contains(b[at - 1]) else { return }
-        guard let label = label(before: at) else { return }
+        // Other scripts are for `native`.
+        guard b[at - 1] < 128, Self.isAlnum(b[at - 1]), let label = label(before: at), !label.isLinked else { return }
         if label.isFlag { return value(label, from: at + 1, isTight: true) }
         let end = valueEnd(at + 1, runEnd(at + 1))
-        guard end > at + 1, !isPlaceholder(at + 1..<end) else { return }
+        guard end > at + 1, !isPlaceholder(at + 1..<end), !(at + 1..<min(end, at + 5)).contains(where: { isMark($0) }) else { return }
         let isQuoted = [34, 39, 96].contains(b[at + 1])
         switch label.kind {
         case .password, .phrase, .key:
@@ -670,35 +790,71 @@ struct SecretScanner {
         }
     }
 
-    private static let links: [StaticString] = ["is ", "ist ", "was ", "war ", "lautet ", "est ", "es ", "to ", "auf "]
-    private static let fillers: [StaticString] = ["now ", "set to ", "still ", "currently ", "just ", "jetzt ", "actually "]
+    private static let links: [StaticString] = [
+        "is ", "ist ", "was ", "war ", "lautet ", "est ", "es ", "to ", "auf ", "are ", "were ", "sind ", "waren ", "wäre ", "era ", "fue ",
+        "será ", "sarà ", "sera ", "é ", "è ", "était ", "c'est ", "são ", "son ", "sono ", "sont ",
+    ]
+    private static let fillers: [StaticString] = [
+        "now ", "set to ", "still ", "currently ", "just ", "jetzt ", "actually ", "dann ", "agora ", "ahora ", "maintenant ", "adesso ", "ora ",
+    ]
 
     /// The password *is* hunter22. `at` begins the word between.
     private mutating func linked(_ at: Int) {
-        for word in Self.links where word.utf8Start[0] == b[at] | 0x20 && matchesAnyCase(at, word) {
+        for word in Self.links where (word.utf8Start[0] == b[at] || word.utf8Start[0] == b[at] | 0x20) && matchesAnyCase(at, word) {
             var from = at + word.utf8CodeUnitCount
             while from < b.count, from < at + 16, Self.isBlank(b[from]) { from += 1 }
             for filler in Self.fillers where matchesAnyCase(from, filler) {
                 from += filler.utf8CodeUnitCount
             }
-            return stated(at, valueAt: from)
+            var end = at
+            while end > 0, b[end - 1] == 32 || b[end - 1] == 44 { end -= 1 } // "…, c'est x"
+            return stated(end, valueAt: from)
         }
     }
 
+    /// 是 为 為 は が 는 은 가 이
+    private func isNativeLink(before end: Int) -> Bool {
+        guard end >= 3, b[end - 1] >= 128, b[end - 3] >= 0xE3 else { return false }
+        switch (b[end - 3], b[end - 2], b[end - 1]) {
+        case (0xE6, 0x98, 0xAF), (0xE4, 0xB8, 0xBA), (0xE7, 0x82, 0xBA), (0xE3, 0x81, 0xAF), (0xE3, 0x81, 0x8C),
+             (0xEB, 0x8A, 0x94), (0xEC, 0x9D, 0x80), (0xEA, 0xB0, 0x80), (0xEC, 0x9D, 0xB4): return true
+        default: return false
+        }
+    }
+
+    /// 密码是x, パスワードはxです, 비밀번호는 x입니다. `at` begins the value.
+    private mutating func native(_ at: Int) {
+        var end = at
+        while end > 0, at - end < 3, b[end - 1] == 32 { end -= 1 }
+        guard end < at || isNativeLink(before: end) else { return }
+        // The sentence goes on without a space, and such a letter ends the value.
+        var stop = at
+        let limit = min(b.count, at + 256)
+        while stop < limit, !Self.isSpace(b[stop]), !(0xE3...0xED).contains(b[stop]) { stop += 1 }
+        stated(end, valueAt: at, until: stop == limit ? nil : stop)
+    }
+
     /// A value in a sentence, so it must look like a secret or be quoted.
-    private mutating func stated(_ at: Int, valueAt from: Int) {
+    private mutating func stated(_ at: Int, valueAt from: Int, until stop: Int? = nil) {
         guard from < b.count, !Self.isSpace(b[from]), let label = label(before: at) else { return }
+        if label.kind == .login { // "are ada and x"
+            _ = one(label, from: from, lineEnd: lineEnd(from), isTight: false)
+            return
+        }
         guard [.password, .phrase, .key, .token, .pin].contains(label.kind) else { return }
         if [34, 39, 96].contains(b[from]) || from + 1 < b.count && b[from] == 42 && b[from + 1] == 42 { return value(label, from: from, isTight: false) }
-        let end = valueEnd(from, runEnd(from))
+        let end = valueEnd(from, stop ?? runEnd(from))
         guard end > from, !isPlaceholder(from..<end), !isPath(from..<end), !isCode(from..<end) else { return }
         if label.kind == .pin {
-            guard digits(from..<end), (4...8).contains(end - from) else { return }
+            // 2024年 is a year.
+            guard digits(from..<end), (4...8).contains(end - from), !matches(end, "年"), !matches(end, "년") else { return }
+        } else if label.kind == .password, digits(from..<end) {
+            guard end - from >= 5, end >= b.count || b[end] != 32 || standsAlone(end, lineEnd(end)) else { return }
         } else { guard isStrong(from..<end) else { return } }
         add(from..<end)
     }
 
-    private static let joins: [StaticString] = ["and ", "or ", "und ", "oder "]
+    private static let joins: [StaticString] = ["and ", "or ", "und ", "oder ", "et ", "e ", "y "]
 
     /// Judges what stands after a label and covers it.
     private mutating func value(_ label: Label, from start: Int, isTight: Bool) {
@@ -776,8 +932,10 @@ struct SecretScanner {
         if label.kind == .login, run < end { // "ada / x"
             var second = run
             while second < end, [32, 47, 58, 124].contains(b[second]) { second += 1 }
+            var isPair = second > run + 1 || b[run - 1] == 44
+            for word in Self.joins where matches(second, word) { second += word.utf8CodeUnitCount; isPair = true; break }
             let last = valueEnd(second, min(end, runEnd(second)))
-            guard second > run + 1, last > second, isStrong(second..<last), !isPlaceholder(second..<last), !isPath(second..<last) else { return nil }
+            guard isPair, last > second, isStrong(second..<last), !isPlaceholder(second..<last), !isPath(second..<last) else { return nil }
             add(second..<last)
             return last
         }
@@ -1023,16 +1181,32 @@ struct SecretScanner {
         let plain = text.trimmingEnd(of: ".,;:!?)")
         if SecretShapes.stops.contains(plain) { return true }
         let parts = plain.split { "-_/".contains($0) }
-        if parts.count > 1, parts.allSatisfy({ SecretShapes.stops.contains(String($0)) || SecretShapes.functionWords.contains(String($0)) || SecretShapes.labelEndings.contains(String($0)) }) { return true }
+        if parts.count > 1, parts.allSatisfy({ SecretShapes.stops.contains(String($0)) || SecretShapes.functionWords.contains(String($0)) || SecretShapes.labelEndings.all.contains(String($0)) }) { return true }
         return isNameWithDigits(range)
     }
 
     /// `newPassword`, `access_token`: a name for a secret and not the secret.
     private mutating func isName(_ range: Range<Int>) -> Bool {
-        guard range.count <= 64, range.allSatisfy({ Self.isAlnum(b[$0]) && !(48...57).contains(b[$0]) || [95, 45, 46].contains(b[$0]) }) else { return false }
+        guard range.count <= 64, isNameLike(range, dots: true) else { return false }
         // `PasswordField` begins with it.
-        let humps = range.dropFirst(3).filter { (65...90).contains(b[$0]) && (97...122).contains(b[$0 - 1]) }
-        return label(before: range.upperBound, from: range.lowerBound) != nil || humps.contains { label(before: $0, from: range.lowerBound) != nil }
+        if label(before: range.upperBound, from: range.lowerBound) != nil { return true }
+        var at = range.lowerBound + 3
+        while at < range.upperBound {
+            if b[at] >= 65, b[at] <= 90, b[at - 1] >= 97, b[at - 1] <= 122, label(before: at, from: range.lowerBound) != nil { return true }
+            at += 1
+        }
+        return false
+    }
+
+    /// Letters, `_` and `-` only.
+    private func isNameLike(_ range: Range<Int>, dots: Bool) -> Bool {
+        var at = range.lowerBound
+        while at < range.upperBound {
+            let byte = b[at]
+            guard Self.isAlnum(byte) && !(byte >= 48 && byte <= 57) || byte == 95 || byte == 45 || dots && byte == 46 else { return false }
+            at += 1
+        }
+        return true
     }
 
     /// `getToken()`, `config.password`, `os.environ["X"]`, `String?`
@@ -1041,7 +1215,11 @@ struct SecretScanner {
         guard let first = range.first, Self.isAlnum(b[first]) || b[first] == 95 || b[first] == 64, !(48...57).contains(b[first]) else { return false }
         var at = first
         var isPlain = true
-        while at < range.upperBound, Self.isAlnum(b[at]) || [95, 46].contains(b[at]) { if (48...57).contains(b[at]) { isPlain = false }; at += 1 }
+        var hasDot = false
+        while at < range.upperBound, Self.isAlnum(b[at]) || b[at] == 95 || b[at] == 46 {
+            if b[at] == 46 { hasDot = true } else if b[at] >= 48, b[at] <= 57 { isPlain = false }
+            at += 1
+        }
         if at < range.upperBound, [40, 91].contains(b[at]), isPlain {
             let close: UInt8 = b[at] == 40 ? 41 : 93
             return at + 1 < range.upperBound && [34, 39, close].contains(b[at + 1]) || b[range.upperBound - 1] == close
@@ -1051,6 +1229,7 @@ struct SecretScanner {
         let isOptional = at + 1 == range.upperBound && b[at] == 63
         guard isPlain, at == range.upperBound || isOptional else { return false }
         if isOptional, isStop(first..<at) || (65...90).contains(b[first]) { return true }
+        guard hasDot else { return false }
         let parts = lowered(first..<at).split(separator: ".")
         return parts.count > 1 && parts.contains { SecretShapes.codeRoots.contains(String($0)) }
     }
@@ -1075,6 +1254,12 @@ struct SecretScanner {
         let range = whole.lowerBound..<min(whole.upperBound, whole.lowerBound + 128)
         let last = b[range.upperBound - 1]
         let second = range.count > 1 ? b[first + 1] : 0
+        func isFiller(_ byte: UInt8) -> Bool {
+            switch byte {
+            case 42, 46, 45, 95, 63, 120, 88, 48, 35, 128...: true
+            default: false
+            }
+        }
         func isWords(_ inner: Range<Int>) -> Bool { inner.allSatisfy { Self.isAlnum(b[$0]) || [32, 95, 45, 46, 58].contains(b[$0]) } }
         switch b[first] {
         case 36: // $
@@ -1091,9 +1276,9 @@ struct SecretScanner {
             if isWords(first + 1..<range.upperBound - (last == 93 ? 1 : 0)) || second == 91 { return true }
         default: break
         }
-        if range.allSatisfy({ [42, 46, 45, 95, 63, 120, 88, 48, 35].contains(b[$0]) || b[$0] >= 128 }), range.count >= 2,
+        if range.count >= 2, isFiller(b[first]), isFiller(second), range.allSatisfy({ isFiller(b[$0]) }),
            Set(range.map { b[$0] }).count <= 3, !range.contains(where: { b[$0] >= 128 }) || range.count >= 3 && isDots(range) { return true }
-        guard range.count <= 48, range.allSatisfy({ Self.isAlnum(b[$0]) && !(48...57).contains(b[$0]) || [95, 45].contains(b[$0]) }) else { return false }
+        guard range.count <= 48, [121, 109, 105, 101, 100].contains(b[first] | 0x20), isNameLike(range, dots: false) else { return false }
         let text = lowered(range)
         return text.hasPrefix("your") || text.hasPrefix("my-") || text.hasPrefix("insert") || text.hasPrefix("enter") || text.hasPrefix("dein")
     }
@@ -1158,7 +1343,7 @@ struct SecretScanner {
             case 34, 39, 96: // a quote that closes
                 if at + 1 >= run || [44, 125, 93, 41, 58, 59, 62, 47, 92, 46].contains(b[at + 1]) { end = at; break scan }
             case 44, 59, 38: // , ; &
-                if at > from, startsSetting(at + 1, run) { end = at; break scan }
+                if at > from, startsSetting(at + 1, run) || at + 1 < run && (0xE3...0xED).contains(b[at + 1]) { end = at; break scan } // x，用户名
             case 60: // <
                 if at + 1 < run, b[at + 1] == 47 || Self.isAlnum(b[at + 1]), (at + 1..<min(run, at + 24)).contains(where: { b[$0] == 62 }) { end = at; break scan }
             case 124: // |
@@ -1341,11 +1526,19 @@ struct SecretScanner {
 
     /// The first line of a CSV with a column that names a secret.
     private mutating func csvHeader(_ line: Range<Int>, next: Int) -> (separator: UInt8, cells: Int, columns: [Int: Label])? {
-        var separator: UInt8 = 0, length = 0
-        for i in line {
-            if [44, 59, 9].contains(b[i]), separator == 0 || separator == b[i] { separator = b[i]; length = 0; continue }
+        guard hints.any(line) else { return nil }
+        var separator: UInt8 = 0, length = 0, i = line.lowerBound - 1
+        while i + 1 < line.upperBound {
+            i += 1
+            let byte = b[i]
+            if byte == 44 || byte == 59 || byte == 9, separator == 0 || separator == byte { separator = byte; length = 0; continue }
             length += 1
-            guard length <= 40, Self.isAlnum(b[i]) || [32, 95, 45, 34, 39, 13, 40, 41, 47].contains(b[i]) else { return nil }
+            guard length <= 40 else { return nil }
+            if Self.isAlnum(byte) { continue }
+            switch byte {
+            case 32, 95, 45, 34, 39, 13, 40, 41, 47: break
+            default: return nil
+            }
         }
         guard separator != 0 else { return nil }
         let row = cells(line, separator)
@@ -1391,12 +1584,18 @@ struct SecretScanner {
     private func matchesAnyCase(_ at: Int, _ text: StaticString) -> Bool {
         let count = text.utf8CodeUnitCount
         guard at + count <= b.count else { return false }
-        for i in 0..<count where b[at + i] | 0x20 != text.utf8Start[i] { return false }
+        for i in 0..<count where b[at + i] != text.utf8Start[i] && b[at + i] | 0x20 != text.utf8Start[i] { return false }
         return true
     }
 
     private func contains(_ range: Range<Int>, _ text: StaticString) -> Bool {
-        range.contains { $0 + text.utf8CodeUnitCount <= range.upperBound && matches($0, text) }
+        let last = range.upperBound - text.utf8CodeUnitCount, first = text.utf8Start[0]
+        var at = range.lowerBound
+        while at <= last {
+            if b[at] == first, matches(at, text) { return true }
+            at += 1
+        }
+        return false
     }
 
     private func lowered(_ range: Range<Int>) -> String {
@@ -1405,10 +1604,8 @@ struct SecretScanner {
 
     /// ASCII letters and digits, and every letter outside ASCII.
     private static func isAlnum(_ byte: UInt8) -> Bool {
-        switch byte {
-        case 48...57, 65...90, 97...122, 128...255: true
-        default: false
-        }
+        // Asked for every byte, and ranges are slow in a debug build.
+        byte >= 128 || byte >= 97 && byte <= 122 || byte >= 48 && byte <= 57 || byte >= 65 && byte <= 90
     }
 
     private static func isBase64(_ byte: UInt8) -> Bool { byte < 128 && isAlnum(byte) || byte == 43 || byte == 47 || byte == 61 }
@@ -1429,6 +1626,91 @@ private struct Ahead {
         while i < bytes.count, !isIt(i) { i += 1 }
         (from, at) = (start, max(i, start))
         return at
+    }
+}
+
+/// One bit for each byte of a text: may a word that names a secret end here?
+/// Yes is a guess from three letters. No is certain.
+private struct LabelHints {
+    private var bits: [UInt64]
+    /// What `SecretScanner.carries` found out: asked before, and yes.
+    private var asked: [UInt64], yes: [UInt64]
+
+    /// The last three bytes of every label, hashed. Two letters need no third.
+    private static let tails: [UInt64] = {
+        var table = [UInt64](repeating: 0, count: 1_024)
+        func add(_ hash: Int) { table[hash >> 6] |= 1 << UInt64(hash & 63) }
+        for term in SecretShapes.termsByLast.joined() {
+            let word = term.word, last = word.count - 1
+            if last > 1 { add(hash(word[last - 2], word[last - 1], word[last])) } else {
+                for first in 0...255 { add(hash(UInt8(first), word[last - 1], word[last])) }
+            }
+        }
+        return table
+    }()
+
+    private static func hash(_ a: UInt8, _ b: UInt8, _ c: UInt8) -> Int {
+        (Int(a) &* 961 &+ Int(b) &* 31 &+ Int(c) &* 257) & 0xFFFF
+    }
+
+    init(_ b: UnsafeBufferPointer<UInt8>) {
+        var bits = [UInt64](repeating: 0, count: b.count >> 6 + 1)
+        bits.withUnsafeMutableBufferPointer { bits in
+            Self.tails.withUnsafeBufferPointer { tails in
+                var first: UInt8 = 0, second: UInt8 = 0, raw: UInt8 = 0, at = 0
+                while at < b.count {
+                    var byte = b[at]
+                    let isCapital = byte >= 65 && byte <= 90
+                    // The same letters `label` reads, made small the same way.
+                    if isCapital || byte >= 97 && byte <= 122 || byte >= 48 && byte <= 57 || byte >= 128 {
+                        if isCapital { byte |= 0x20 } else if raw == 0xC3, byte >= 0x80, byte <= 0x9E { byte += 0x20 }
+                        let hash = (Int(first) &* 961 &+ Int(second) &* 31 &+ Int(byte) &* 257) & 0xFFFF
+                        if tails[hash >> 6] & (1 << UInt64(hash & 63)) != 0 { bits[at >> 6] |= 1 << UInt64(at & 63) }
+                        first = second
+                        second = byte
+                    }
+                    raw = b[at]
+                    at += 1
+                }
+            }
+        }
+        self.bits = bits
+        asked = [UInt64](repeating: 0, count: bits.count)
+        yes = asked
+    }
+
+    func carries(_ at: Int) -> Bool? {
+        let bit: UInt64 = 1 << UInt64(at & 63)
+        return asked[at >> 6] & bit == 0 ? nil : yes[at >> 6] & bit != 0
+    }
+
+    mutating func remember(_ at: Int, carries: Bool) {
+        asked[at >> 6] |= 1 << UInt64(at & 63)
+        if carries { yes[at >> 6] |= 1 << UInt64(at & 63) }
+    }
+
+    /// The first place in the range where a label may end.
+    func first(from: Int, to end: Int) -> Int? {
+        guard from < end else { return nil }
+        var i = from >> 6, word = bits[i] & ~UInt64(0) << UInt64(from & 63)
+        while word == 0 {
+            i += 1
+            guard i << 6 < end else { return nil }
+            word = bits[i]
+        }
+        let at = i << 6 + word.trailingZeroBitCount
+        return at < end ? at : nil
+    }
+
+    func any(_ range: Range<Int>) -> Bool {
+        guard !range.isEmpty else { return false }
+        let first = range.lowerBound >> 6, last = (range.upperBound - 1) >> 6
+        let low = ~UInt64(0) << UInt64(range.lowerBound & 63), high = ~UInt64(0) >> UInt64(63 - (range.upperBound - 1) & 63)
+        if first == last { return bits[first] & low & high != 0 }
+        if bits[first] & low != 0 || bits[last] & high != 0 { return true }
+        var i = first + 1
+        while i < last { if bits[i] != 0 { return true }; i += 1 }
+        return false
     }
 }
 
@@ -1469,7 +1751,7 @@ private struct PlainBytes {
             switch scalar {
             case 0xA0: return .as(32)
             case 0x85: return .as(10)
-            case 0xAD: return .nothing
+            case 0xAD, 0x34F, 0x61C: return .nothing
             case 0xAB, 0xBB: return .as(34)
             default: return .same
             }
@@ -1482,7 +1764,7 @@ private struct PlainBytes {
             case 0x2010...0x2015: return .as(45)
             case 0x2192, 0x21D2: return .as(61) // "password → x"
             case 0x2018...0x201B, 0x2039, 0x203A: return .as(39)
-            case 0x201C...0x201F: return .as(34)
+            case 0x201C...0x201F, 0x300C...0x300F: return .as(34) // “ and 「
             case 0xFF01...0xFF5E: return .as(UInt8(scalar - 0xFEE0))
             default: return .same
             }

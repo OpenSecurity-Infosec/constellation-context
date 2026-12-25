@@ -6,7 +6,7 @@ import Testing
     typealias Examples = BlackOutExamples
 
     @Test func everyExampleIsCoveredAndNothingElse() {
-        let all = Examples.covered + Examples.moreCovered
+        let all = Examples.covered + Examples.moreCovered + Examples.sentenceCovered
         #expect(all.count >= 150)
         for example in all {
             let covered = BlackOut.cover(Examples.plain(example))
@@ -18,7 +18,7 @@ import Testing
     }
 
     @Test func ordinaryTextStays() {
-        let all = Examples.kept + Examples.moreKept
+        let all = Examples.kept + Examples.moreKept + Examples.sentenceKept
         #expect(all.count >= 150)
         for example in all {
             #expect(BlackOut.cover(Examples.plain(example)).text == Examples.plain(example))
@@ -55,8 +55,9 @@ import Testing
     }
 
     @Test func theMarkIsKnownWhenItComesBack() {
-        for text in ["[blacked out]", "a [Blacked Out] b", "\\[blacked out\\]"] { #expect(BlackOut.holdsMark(text)) }
-        for text in ["", "it was blacked out", "[blacked]"] { #expect(!BlackOut.holdsMark(text)) }
+        for text in ["[blacked out]", "a [Blacked Out] b", "\\[blacked out\\]", "[blacked\u{200B}out]", "[bla\u{AD}cked  out]", "[blacked\nout]", "[blacked\r\n  out ]",
+                     "[blacked\u{A0}out]", "［ｂｌａｃｋｅｄ　ｏｕｔ］", "é [ＢLACKED\tout]"] { #expect(BlackOut.holdsMark(text), "\(text.debugDescription)") }
+        for text in ["", "it was blacked out", "[blacked]", "[blacked it out]", "blacked out]"] { #expect(!BlackOut.holdsMark(text)) }
     }
 
     @Test func pagesNeverCutAMarkAndKnowWhereTheyWere() {
@@ -172,6 +173,20 @@ import Testing
             #expect(rebuilt + source[at...] == Array(covered.text.utf8))
             #expect(!covered.text.contains("\u{FFFD}") || text.contains("\u{FFFD}"))
         }
+    }
+
+    /// Twice the text takes about twice the time. Only this thread's own time
+    /// counts, so a busy Mac makes no difference. Reading everything over
+    /// again would make it four times.
+    @Test(arguments: ["the quick brown fox ", "password: ", "password:\n"]) func timeGrowsWithLength(piece: String) {
+        func time(_ megabytes: Int) -> Double {
+            let text = String(repeating: piece, count: megabytes * 1_000_000 / piece.utf8.count)
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            _ = BlackOut.cover(text)
+            return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
+        }
+        let one = time(1), two = time(2), four = time(4)
+        #expect(two / one < 3 && four / two < 3 && four / one < 7, "1, 2 and 4 MB took \(one), \(two), \(four) ns")
     }
 
     /// Each of these made a careless scanner read the same bytes again and

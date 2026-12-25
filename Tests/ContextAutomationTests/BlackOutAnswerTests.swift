@@ -188,6 +188,7 @@ private func leaks(_ text: String) -> [String] {
             let fields = try #require(reply.structuredContent?.objectValue)
             #expect(fields["pages"] == .integer(2))
             // The version is of the real bytes, so an edit can still be checked.
+            // In a tiny note it could help to guess a short secret. Accepted.
             #expect(fields["version"] == .string(String(SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16))))
             #expect(leaks(String(describing: reply)).isEmpty)
             pages.append(try #require(fields["text"]?.stringValue))
@@ -215,6 +216,58 @@ private func leaks(_ text: String) -> [String] {
             await #expect(throws: ToolError.message(BlackOut.markRefusal)) { try await vault.api.call("create_note", arguments: arguments) }
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: vault.root.appendingPathComponent("Scratch").path).sorted() == before)
+    }
+
+    /// The key stands at every place near the edge of what is read, and a
+    /// longer one goes past it.
+    @Test func onlyTheStartOfAHugeNameIsRead() {
+        for lead in Array(0...70) + Array(1_000...1_070) {
+            for text in [String(repeating: "a ", count: lead / 2) + Secret.token, String(repeating: " ", count: lead) + "Password: " + Secret.password + String(repeating: " b", count: 1_000)] {
+                #expect(leaks(truncatedForMessage(text)).isEmpty, "\(lead)")
+            }
+        }
+        let long = String(repeating: "Qx7Zk9", count: 1_000)
+        for text in ["https://ada:" + long + "@example.com", "see " + Secret.token + long, "a password=\"" + long] {
+            #expect(!truncatedForMessage(text).contains("Qx7Z"))
+        }
+        // Reading all of this takes minutes in a debug build.
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        #expect(truncatedForMessage(String(repeating: "password is a ", count: 4_000_000)).count == 61)
+        #expect(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start < 30_000_000_000)
+    }
+
+    @Test func numbersUnderASecretName() async throws {
+        struct Numbers: ContextTool {
+            let name = "numbers", title = "Numbers", description = "", readOnlyHint = true
+            let inputSchema = JSONValue.object(["type": .string("object")])
+            func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply {
+                ToolReply(content: [], structuredContent: .object([
+                    "pin": .integer(4821), "PIN": .number(4822), "door_code": .array([.integer(4823), .number(4824)]), "card": .object(["pin": .object(["value": .integer(4825)])]),
+                    "password": .number(48.26e6), "page": .integer(4827), "max_tokens": .integer(4828), "value": .integer(4829), "ratio": .number(0.5),
+                ]))
+            }
+        }
+        let vault = try Vault(tools: .standard.adding(Numbers()))
+        let data = try #require(try await vault.api.call("numbers", arguments: [:]).structuredContent?.objectValue)
+        let mark = JSONValue.string(BlackOut.mark)
+        #expect(data["pin"] == mark && data["PIN"] == mark && data["password"] == mark)
+        #expect(data["door_code"] == .array([mark, mark]) && data["card"] == .object(["pin": .object(["value": mark])]))
+        #expect(data["page"] == .integer(4827) && data["max_tokens"] == .integer(4828) && data["value"] == .integer(4829) && data["ratio"] == .number(0.5))
+        #expect(data["blacked_out"] == .string("6 passwords or keys were blacked out."))
+    }
+
+    @Test func aMissingVaultIsNamedWithoutItsPath() throws {
+        let vault = try Vault()
+        let process = Process(), error = Pipe()
+        process.executableURL = Bundle(for: Vault.self).bundleURL.deletingLastPathComponent().appendingPathComponent("contextctl")
+        process.arguments = ["--vault", vault.root.appendingPathComponent("away/Notes").path, "list-projects"]
+        process.standardError = error
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        let text = String(decoding: error.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        #expect(text.contains("Vault folder does not exist: Notes. ") && process.terminationStatus != 0)
+        #expect(!text.contains("/") && !text.contains("away") && !text.contains(vault.root.lastPathComponent))
     }
 
     @Test func cuttingANameShortDoesNotHideAKey() {

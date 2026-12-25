@@ -289,8 +289,8 @@ func linkedVault() throws -> ObsidianConnector {
         private let lock = NSLock()
         private var kept: [String] = []
         var texts: [String] { lock.withLock { kept } }
-        func deliver(_ context: AssembledContext) async throws { lock.withLock { kept.append(context.text) } }
-        func push(_ context: AssembledContext) async throws { lock.withLock { kept.append(context.text) } }
+        func deliver(_ context: AssembledContext) async throws { lock.withLock { kept.append(String(describing: context)) } }
+        func push(_ context: AssembledContext) async throws { lock.withLock { kept.append(String(describing: context)) } }
     }
 
     @Test func passwordsStayBehindOnEveryWayOut() async throws {
@@ -317,11 +317,24 @@ func linkedVault() throws -> ObsidianConnector {
         _ = await delivery.deliverBound(context, manifest: p.manifest())
         let texts = kept.texts + [context.text, try String(contentsOf: p.output, encoding: .utf8)]
         #expect(texts.count == 4)
+        #expect(context.sources == ["Live context", "[blacked out]", "[blacked out]"])
         // A password alone in a sentence, with no label, can't be known.
         for text in texts { #expect(!text.contains("a8Kd") && !text.contains("Password: Zebra") && !text.contains("password: Zebra")) }
         #expect(try String(contentsOf: p.contextFile, encoding: .utf8) == live, "the person's own file is untouched")
         // The same text again writes nothing, although the mark stands in it.
         #expect(try !delivery.writeFile(await ContextAssembler().assemble(p), for: p))
+    }
+
+    @Test func namesAndWarningsAreCoveredToo() throws {
+        let token = "gh" + "p_" + "a8Kd03Lx92Mq5Vt71Zb64Nc08Rj35Hw29PfQ"
+        let context = AssembledContext(project: "Mill \(token)", text: "# a\n", sources: ["b \(token)", "Plain"], warnings: ["“\(token)” couldn't be read."], truncated: false)
+        #expect(!String(describing: context).contains("a8Kd"))
+        #expect(context.sources == ["b [blacked out]", "Plain"] && context.project == "Mill [blacked out]")
+        // The log of deliveries is a file that an AI may read.
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("log-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: log) }
+        ContextDelivery(log: DeliveryLog(fileURL: log)).recordClipboard(context)
+        #expect(try !String(contentsOf: log, encoding: .utf8).contains("a8Kd"))
     }
 
     @Test func nothingToHideAddsNothing() {
