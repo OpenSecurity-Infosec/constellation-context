@@ -18,10 +18,18 @@ enum ReaderProbe {
         case "pasteboard": NSPasteboard(name: .init(target)).string(forType: .string) != nil
         case "service": looksUp(target)
         case "arguments": otherArguments(of: pid_t(target) ?? 0)
+        case "may": sandboxAllows(target)
         case "memory": attaches(Int32(target) ?? -1)
         default: true // A wrong question must not look like a closed door.
         }
         return worked ? "got it" : "refused"
+    }
+
+    /// Asks the jail without doing it, for what would bother the person.
+    private static func sandboxAllows(_ operation: String) -> Bool {
+        typealias Check = @convention(c) (pid_t, UnsafePointer<CChar>, Int32) -> Int32
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sandbox_check") else { return true }
+        return unsafeBitCast(symbol, to: Check.self)(getpid(), operation, 0) == 0
     }
 
     private static func attaches(_ id: Int32) -> Bool {

@@ -18,9 +18,20 @@ struct FinderItem: Equatable, Sendable {
     let isPrivate: Bool
     let modified: Date
     let size: Int64
+    /// What the file is for the person's AIs, if anything.
+    let aiKind: AIFileKind?
 
     var kindName: String {
-        switch kind {
+        if let aiKind {
+            return switch aiKind {
+            case .skill: "Skill"
+            case .prompt: "Prompt"
+            case .voice: "Voice"
+            case .pack: "Pack"
+            case .rules: "Rules"
+            }
+        }
+        return switch kind {
         case .note: "Note"
         case .text: "Text"
         case .code: "Code"
@@ -52,16 +63,18 @@ enum FinderRow: Equatable, Sendable {
 /// index: those come in as closures.
 @MainActor
 final class FinderModel {
-    typealias Search = @MainActor (_ text: String, _ project: String?) async throws -> (answer: PersonAnswer, notice: String?)
+    typealias Search = @MainActor (_ text: String, _ project: String?, _ forMyAIs: Bool) async throws -> (answer: PersonAnswer, notice: String?)
     typealias Load = @MainActor (_ item: FinderItem, _ terms: [String]) async -> FinderPreview
     enum Change { case list, selection, preview }
 
     private(set) var text = ""
     /// The project it searches in, or nil for everything.
     private(set) var project: String?
+    /// Only files that are for the person's AIs, when on.
+    private(set) var forMyAIs = false
     private(set) var rows: [FinderRow] = []
     /// What `rows` answers. Behind `text` only while an answer is on its way.
-    private(set) var shown: (text: String, project: String?)?
+    private(set) var shown: (text: String, project: String?, forMyAIs: Bool)?
     /// The marked row.
     private(set) var marked: Int?
     /// Instead of an empty list.
@@ -85,7 +98,7 @@ final class FinderModel {
     /// The person moved the mark since the last letter, so it stays there.
     private var isChosen = false
     /// The last list by day, to open with.
-    private var home: (project: String?, rows: [FinderRow])?
+    private var home: (project: String?, forMyAIs: Bool, rows: [FinderRow])?
     /// In the trash already, but maybe still in the index.
     private var trashed: Set<String> = []
     /// ↵ came before the answer. True for ⌥↵.
@@ -104,18 +117,18 @@ final class FinderModel {
     }
 
     /// `rows` answer what is in the field now.
-    var isCurrent: Bool { shown.map { $0.text == text && $0.project == project } ?? false }
+    var isCurrent: Bool { shown.map { $0.text == text && $0.project == project && $0.forMyAIs == forMyAIs } ?? false }
 
     var markedItem: FinderItem? { marked.flatMap { rows[$0].item } }
 
     // MARK: - Searching
 
     /// The finder opens, at once with the list it had last time, if that fits.
-    func begin(text: String = "", project: String?) {
-        (self.text, self.project) = (text, project)
+    func begin(text: String = "", project: String?, forMyAIs: Bool = false) {
+        (self.text, self.project, self.forMyAIs) = (text, project, forMyAIs)
         (trashed, undoTrash, isChosen, pressed, warning) = ([], nil, false, nil, nil)
-        if text.isEmpty, let home, home.project == project {
-            (shown, terms) = ((text, project), [])
+        if text.isEmpty, let home, home.project == project, home.forMyAIs == forMyAIs {
+            (shown, terms) = ((text, project, forMyAIs), [])
             set(home.rows, message: nil, marked: Self.nearest(0, in: home.rows))
         } else {
             shown = nil
@@ -163,6 +176,16 @@ final class FinderModel {
         ask()
     }
 
+    /// Only files that are for the person's AIs, or everything again. The
+    /// typed words stay; a ↵ waiting for the old answer opens nothing.
+    /// An undo for the trash survives, as it does when a project widens.
+    func setForMyAIs(_ on: Bool) {
+        guard on != forMyAIs else { return }
+        forMyAIs = on
+        (isChosen, pressed, warning) = (false, nil, nil)
+        ask()
+    }
+
     /// The files changed. The mark stays on its item.
     func refresh() { ask() }
 
@@ -171,35 +194,37 @@ final class FinderModel {
     private func ask() {
         searching?.cancel()
         number += 1
-        let (current, text, project) = (number, text, project)
+        let (current, text, project, forMyAIs) = (number, text, project, forMyAIs)
         searching = Task { [search] in
             do {
-                let found = try await search(text, project)
+                let found = try await search(text, project, forMyAIs)
                 let rows = await Self.rows(for: found.answer)
                 guard current == number else { return }
                 terms = found.answer.terms
                 notice = found.notice
-                show(rows, unknown: found.answer.unknownFilter, for: text, project)
+                show(rows, unknown: found.answer.unknownFilter, for: text, project, forMyAIs)
             } catch is CancellationError {
                 return
             } catch {
                 guard current == number else { return }
                 (notice, pressed) = (nil, nil)
-                shown = (text, project)
+                shown = (text, project, forMyAIs)
                 set([], message: (error as? IndexError)?.message ?? "Context couldn't search. Try again.")
             }
         }
     }
 
-    private func show(_ all: [FinderRow], unknown: String?, for text: String, _ project: String?) {
-        let isSame = shown.map { $0.text == text && $0.project == project } ?? false
+    private func show(_ all: [FinderRow], unknown: String?, for text: String, _ project: String?, _ forMyAIs: Bool) {
+        let isSame = shown.map { $0.text == text && $0.project == project && $0.forMyAIs == forMyAIs } ?? false
         let (oldPath, oldRow) = (markedItem?.path, marked)
-        shown = (text, project)
+        shown = (text, project, forMyAIs)
         let rows = trashed.isEmpty ? all : Self.without(trashed, all)
-        if text.isEmpty { home = (project, rows) }
+        if text.isEmpty { home = (project, forMyAIs, rows) }
         var message: String?
         if rows.isEmpty {
-            message = unknown.map { "Nothing has \($0)." } ?? project.map { "Nothing in \($0)." }
+            message = unknown.map { "Nothing has \($0)." }
+                ?? (forMyAIs ? (text.isEmpty ? "No skills, prompts, voices, packs or rules yet." : "Nothing found for your AIs.") : nil)
+                ?? project.map { "Nothing in \($0)." }
                 ?? (text.isEmpty ? "Nothing here yet." : "Nothing found.")
         }
         var row = rows.firstIndex { $0.item != nil }
@@ -348,7 +373,7 @@ final class FinderModel {
             day: short, spokenDay: spoken, snippet: snippet, found: found,
             // Every file of an unknown kind is kept from an AI. Nobody chose that.
             isPrivate: hit.item.isHiddenFromAI && kind != .other,
-            modified: hit.item.modified, size: hit.item.size)
+            modified: hit.item.modified, size: hit.item.size, aiKind: hit.aiKind)
     }
 }
 

@@ -80,6 +80,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             if !presented { controller.show() }
         }
         controller.startIndex()
+        ReaderWarmUp.start()
     }
 
     /// The old "Obsidian vault folder" setting becomes a linked vault once.
@@ -147,6 +148,11 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         case .show(let path):
             return main?.showNote(path: path) ?? false
         }
+    }
+
+    /// An open board is saved first, or the person says what to do with it.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        main?.shouldQuit { sender.reply(toApplicationShouldTerminate: $0) } ?? .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {

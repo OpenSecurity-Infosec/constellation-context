@@ -479,7 +479,7 @@ The site office is the contact for access.
 
     @Test func keysHintsAndMenuFollowWhatIsConnected() async throws {
         func model() -> FinderModel {
-            FinderModel(search: { _, _ in (PersonAnswer(hits: [finderHit("a.md"), finderHit("b.md")]), nil) }, load: { item, _ in
+            FinderModel(search: { _, _, _ in (PersonAnswer(hits: [finderHit("a.md"), finderHit("b.md")]), nil) }, load: { item, _ in
                 FinderPreview(path: item.path, title: item.name, detail: "", body: .facts(""))
             })
         }
@@ -491,7 +491,7 @@ The site office is the contact for access.
         let plain = FinderView(model: model(), actions: FinderActions(open: { _, _ in }))
         plain.model.begin(project: nil)
         #expect(await finderWait { plain.model.markedItem != nil })
-        #expect(plain.keys.stringValue.trimmingCharacters(in: .whitespaces) == "↵ open")
+        #expect(plain.keys.stringValue.contains("↵ open") && plain.keys.stringValue.contains("⌥⌘A For my AIs"))
         #expect(try titles(plain) == ["Open"])
         #expect(plain.field.placeholderString == "Find")
 
@@ -531,7 +531,7 @@ The site office is the contact for access.
     /// While an input method composes, its keys are its own and its letters
     /// are not a question yet.
     @Test func composedTextIsLeftAlone() {
-        let model = FinderModel(search: { _, _ in (PersonAnswer(), nil) }, load: { item, _ in
+        let model = FinderModel(search: { _, _, _ in (PersonAnswer(), nil) }, load: { item, _ in
             FinderPreview(path: item.path, title: "", detail: "", body: .facts(""))
         })
         let view = FinderView(model: model, actions: FinderActions(open: { _, _ in }))
@@ -708,6 +708,55 @@ private final class FinderKeyPanel: NSPanel {
         try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
         vault.index.start(vaultRoot: vault.root)
         try await snap("4-fallback", text: "jump box") { finder.model.notice != nil && hasPreview() }
+    }
+
+    @Test(.enabled(if: dir != nil)) func aiFilterPictures() async throws {
+        let dir = try #require(Self.dir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let vault = try FinderVault()
+        defer { vault.finish() }
+        try vault.write("Skills/client-report/SKILL.md", "---\nname: client-report\ndescription: Write quokka reports for clients.\n---\n# Client report\n\nLead with what it means. Quokka evidence first.\n", daysAgo: 1)
+        try vault.write("Notes/ask-evidence.md", "---\ntype: prompt\n---\n# Ask for the missing evidence\n\nquokka evidence words\n", daysAgo: 0)
+        try vault.write("Notes/how-i-write.md", "---\ntype: voice\n---\n# How I write\n\nquokka voice words\n", daysAgo: 2)
+        try vault.write("Notes/larkspur-pack.md", "---\ntype: pack\n---\n# Larkspur\n\nquokka pack words\n", daysAgo: 3)
+        try vault.write("AGENTS.md", "# Rules for this repo\n\nquokka rules words\n", daysAgo: 4)
+        try vault.write("plain.md", "# Quokka plain\n\nquokka words here\n", daysAgo: 0)
+        try vault.write("Projects/HeronAtelier/brief.md", "---\ntype: prompt\n---\n# HeronAtelier brief\n\nquokka project prompt words\n", daysAgo: 0.5)
+        try vault.write("Projects/HeronAtelier/plain.md", "# HeronAtelier plain\n\nquokka project words\n", daysAgo: 0.4)
+        await vault.start()
+        var actions = FinderActions(open: { _, _ in })
+        actions.openBeside = { _, _ in }
+        let finder = FinderController(index: vault.index, actions: actions)
+        finder.staysOpen()
+        let page = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1180, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
+        page.isReleasedWhenClosed = false
+        page.orderFront(nil)
+        defer { page.orderOut(nil) }
+
+        func snap(_ name: String, text: String, project: String? = nil, on: Bool = true, narrow: Bool = false) async throws {
+            for (mode, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                page.appearance = NSAppearance(named: look)
+                finder.show(over: page, project: project, text: text)
+                if on { finder.model.setForMyAIs(true) }
+                #expect(await finderWait { finder.model.shown?.forMyAIs == on && finder.model.shown?.text == text && finder.model.shown?.project == project })
+                if let row = finder.model.rows.firstIndex(where: { $0.item?.aiKind == .skill }) { finder.model.mark(row) }
+                #expect(await finderWait { finder.model.preview?.path == finder.model.markedItem?.path && finder.model.preview != nil })
+                if narrow {
+                    let frame = finder.panel.frame
+                    finder.panel.setFrame(NSRect(x: frame.minX, y: frame.minY, width: 400, height: frame.height), display: true)
+                }
+                finder.view.layoutSubtreeIfNeeded()
+                let rep = try #require(finder.view.bitmapImageRepForCachingDisplay(in: finder.view.bounds))
+                finder.view.cacheDisplay(in: finder.view.bounds, to: rep)
+                try #require(rep.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("\(name)-\(mode).png"))
+                finder.close()
+            }
+        }
+        try await snap("6-ai-filter", text: "")
+        try await snap("7-ai-filter-search", text: "quokka")
+        try await snap("8-ai-filter-off", text: "quokka", on: false)
+        try await snap("9-ai-filter-project", text: "quokka", project: "HeronAtelier")
+        try await snap("10-ai-filter-narrow", text: "quokka", project: "HeronAtelier", narrow: true)
     }
 
     /// Work on the main thread, by its own clock:

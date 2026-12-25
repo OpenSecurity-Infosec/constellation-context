@@ -17,6 +17,8 @@ public final class WhiteboardContainerView: NSView {
         didSet { copyButton.nextKeyView = viewAfterBoard }
     }
 
+    /// Said all the time on a board that can't be changed.
+    private var onlyToLook: String?
     private var refusal: String?
     private var trouble: String?
 
@@ -55,6 +57,7 @@ public final class WhiteboardContainerView: NSView {
             self?.showStatus()
         }
         document?.onStateChange = { [weak self] _ in self?.showStatus() }
+        document?.beforeJoin = { [weak self] in await self?.boardView.painter.prepare($0) }
         document?.onJoin = { [weak self] outcome in self?.boardView.boardChanged(outcome) }
         updateBar()
     }
@@ -65,6 +68,14 @@ public final class WhiteboardContainerView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// The board can be looked at, moved and copied from, but not changed.
+    public func showOnly(because sentence: String) {
+        boardView.isReadOnly = true
+        bar.isHidden = true
+        onlyToLook = sentence
+        showStatus()
+    }
 
     private func show(_ outcome: EditOutcome) {
         document?.markChanged()
@@ -93,7 +104,7 @@ public final class WhiteboardContainerView: NSView {
         case .unsaved, .saving: break
         }
         copyButton.isHidden = trouble != WhiteboardDocument.stuckSentence
-        let sentence = refusal ?? trouble
+        let sentence = refusal ?? trouble ?? onlyToLook
         statusLabel.isHidden = sentence == nil
         guard let sentence, statusLabel.stringValue != sentence || refusal != nil else { return }
         statusLabel.stringValue = sentence
@@ -119,7 +130,7 @@ public final class WhiteboardContainerView: NSView {
         let limit = max(bounds.width - 32, 1)
         let words = statusLabel.sizeThatFits(NSSize(width: limit, height: 60))
         let width = min(words.width + 20, limit)
-        statusLabel.frame = NSRect(x: (bounds.width - width) / 2, y: bar.frame.maxY + 8, width: width, height: words.height + 8)
+        statusLabel.frame = NSRect(x: (bounds.width - width) / 2, y: bar.isHidden ? 18 : bar.frame.maxY + 8, width: width, height: words.height + 8)
         copyButton.sizeToFit()
         copyButton.setFrameOrigin(NSPoint(x: ((bounds.width - copyButton.frame.width) / 2).rounded(), y: statusLabel.frame.maxY + 6))
     }

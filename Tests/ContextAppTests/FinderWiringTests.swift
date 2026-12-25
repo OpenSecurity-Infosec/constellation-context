@@ -122,7 +122,34 @@ final class SearchDesk {
         #expect(search.revealed.isEmpty)
         search.controller.library.window?.orderOut(nil)
         search.press(try await search.find("plan.pdf", "Projects/Marsh/docs/plan.pdf"))
-        #expect(search.revealed.map(\.lastPathComponent) == ["plan.pdf"])
+        #expect(search.controller.library.model?.selection == .file("Projects/Marsh/docs/plan.pdf"))
+        #expect(search.revealed.isEmpty)
+
+        let model = try #require(search.controller.library.model)
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("finder-\(UUID().uuidString)"))
+        model.file.pasteboard = { pasteboard }
+        let board = #"{"type":"excalidraw","version":2,"elements":[]}"#
+        for (path, text) in [
+            ("Papers/ducks.csv", "name\nteal\n"), ("Papers/pond.excalidraw", board), ("Papers/count.txt", "nine"), ("Papers/count.py", "n = 9"),
+            ("Papers/sedge.excalidraw.md", "---\nexcalidraw-plugin: parsed\n---\n## Drawing\n```json\n\(board)\n```\n"),
+        ] {
+            try search.write(path, text)
+            search.controller.library.window?.orderOut(nil)
+            let name = (path as NSString).lastPathComponent.split(separator: ".").first.map(String.init) ?? ""
+            search.press(try await search.find(path.hasSuffix("py") ? "count type:code" : path.hasSuffix("txt") ? "count type:text" : name, path))
+            #expect(model.selection == .file(path))
+            #expect(await search.eventually { model.file.pane != nil })
+            #expect((model.file.pane?.board != nil) == path.contains("excalidraw"), "\(path)")
+        }
+        // Text in a project's documents opens to be read and changed, as ever.
+        try search.write("Projects/Marsh/docs/levels.yaml", "a: 1")
+        search.press(try await search.find("levels", "Projects/Marsh/docs/levels.yaml"))
+        #expect(await search.eventually { model.selection == .doc(project: "Marsh", fileName: "levels.yaml") })
+
+        // What the index's watcher hears reaches the list and the open board.
+        model.source = .linkedFolder(Workspace.baseSourceID, "Papers")
+        try search.write("Papers/new.csv", "a\n1\n")
+        #expect(await search.eventually { model.items.contains { $0.id == .file("Papers/new.csv") } })
     }
 
     @Test func aProjectIsSearchedFirstAndALinkBringsItsWords() async throws {
