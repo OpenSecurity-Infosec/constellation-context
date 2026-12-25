@@ -156,7 +156,17 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         let noticeWidth = notice.stringValue.isEmpty ? 0 : min(notice.intrinsicContentSize.width + 4, width * 0.6)
         notice.frame = NSRect(x: width - 22 - noticeWidth, y: height - 33, width: noticeWidth, height: 20)
         keys.frame = NSRect(x: 20, y: height - 33, width: width - 60 - noticeWidth, height: 20)
+        // A narrower window may no longer fit every hint (see showKeys).
+        if hintSpace != shownHintWidth { showKeys() }
     }
+
+    /// Room for the hint line: the keys frame in `layout`, before it is set.
+    private var hintSpace: CGFloat {
+        let noticeWidth = notice.stringValue.isEmpty ? 0 : min(notice.intrinsicContentSize.width + 4, bounds.width * 0.6)
+        return max(0, bounds.width - 60 - noticeWidth)
+    }
+
+    private var shownHintWidth: CGFloat = -1
 
     override func draw(_ dirtyRect: NSRect) {
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
@@ -247,13 +257,22 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         if wouldTrash { hints.append(("⌘⌫", "move to trash")) }
         if actions.ask != nil { hints.append(("⇥", "ask")) }
         hints.append(("⌥⌘A", model.forMyAIs ? "everything" : "For my AIs"))
-        let line = NSMutableAttributedString()
-        for hint in hints {
-            line.append(NSAttributedString(string: hint.key, attributes: [.foregroundColor: ContextTheme.ink]))
-            line.append(NSAttributedString(string: " \(hint.does)      ", attributes: [.foregroundColor: NSColor.secondaryLabelColor]))
+        func line(_ hints: [(key: String, does: String)]) -> NSAttributedString {
+            let line = NSMutableAttributedString()
+            for (index, hint) in hints.enumerated() {
+                line.append(NSAttributedString(string: hint.key, attributes: [.foregroundColor: ContextTheme.ink]))
+                line.append(NSAttributedString(string: " \(hint.does)\(index < hints.count - 1 ? "      " : "")", attributes: [.foregroundColor: NSColor.secondaryLabelColor]))
+            }
+            line.addAttribute(.font, value: NSFont.systemFont(ofSize: 13), range: NSRange(location: 0, length: line.length))
+            return line
         }
-        line.addAttribute(.font, value: NSFont.systemFont(ofSize: 13), range: NSRange(location: 0, length: line.length))
-        keys.attributedStringValue = line
+        // The newest hint is the first to go: at the narrowest window, and
+        // with a notice taking its share, it would otherwise be cut in half.
+        shownHintWidth = hintSpace
+        if line(hints).size().width > hintSpace, hints.last?.key == "⌥⌘A" {
+            hints.removeLast()
+        }
+        keys.attributedStringValue = line(hints)
     }
 
     /// Of the marked item, if its preview has found it yet.

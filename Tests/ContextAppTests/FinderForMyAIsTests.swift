@@ -198,6 +198,38 @@ private final class SlowAISearch {
         model.end()
     }
 
+    /// At a narrow width the ⌥⌘A hint goes first, whole, never cut in half;
+    /// the hints before it stay. With a project filter too, as on screen.
+    @Test func theAIHintGoesFirstWhenTheHintLineIsNarrow() async throws {
+        let model = FinderModel(search: { _, _, _ in
+            (PersonAnswer(hits: [finderHit("Skills/s/SKILL.md", title: "s", aiKind: .skill)], terms: ["quokka"]), nil)
+        }, load: { item, _ in FinderPreview(path: item.path, title: item.name, detail: "", body: .facts("")) })
+        var actions = FinderActions(open: { _, _ in })
+        actions.openBeside = { _, _ in }
+        actions.trash = { _ in {} }
+        actions.ask = { _ in }
+        let view = FinderView(model: model, actions: actions)
+        let window = finderHost(view)
+        defer { window.contentView = nil }
+        model.begin(text: "quokka", project: "HeronAtelier", forMyAIs: true)
+        view.reset()
+        #expect(await finderWait { model.markedItem != nil })
+        let editor = try #require(view.field.currentEditor() as? NSTextView)
+        editor.selectedRange = NSRange(location: 0, length: 0)
+        NotificationCenter.default.post(name: NSTextView.didChangeSelectionNotification, object: editor)
+        #expect(view.keys.stringValue.contains("⌥⌘A everything") && view.keys.stringValue.contains("⌘⌫ move to trash"))
+
+        view.frame.size.width = 460
+        view.layoutSubtreeIfNeeded()
+        #expect(!view.keys.stringValue.contains("⌥⌘A"), "the AI hint is dropped whole, first")
+        #expect(view.keys.stringValue.contains("⇥ ask") && view.keys.stringValue.contains("⌘⌫ move to trash"),
+            "the hints before it stay: \(view.keys.stringValue)")
+        view.frame.size.width = 960
+        view.layoutSubtreeIfNeeded()
+        #expect(view.keys.stringValue.contains("⌥⌘A everything"), "wide again, the hint is back")
+        model.end()
+    }
+
     @Test func voiceOverSaysTheKindInOneWord() async throws {
         let model = FinderModel(search: { text, _, forMyAIs in
             (PersonAnswer(hits: forMyAIs ? self.aiHits() : [finderHit("plain.md")], terms: text.isEmpty ? [] : [text]), nil)
