@@ -1,522 +1,354 @@
 import Foundation
 
-/// A strict JSON parser of our own (iterative, so nesting depth is bounded
-/// by memory, not the call stack). It finds the first error and says where
-/// it belongs: a missing comma is reported at the end of the value before
-/// it, on that value's line.
-///
-/// Deliberate differences from `JSONSerialization` with `.allowFragments`
-/// (strict mode), each verified against Foundation:
-/// - trailing commas are errors here; Foundation accepts them;
-/// - numbers overflowing `Double` are errors here, including negative
-///   ones (-1e400); Foundation accepts the negative overflow;
-/// - nesting past about 512 levels is accepted here; Foundation refuses;
-/// - a top-level scalar needs `.allowFragments` in Foundation's default
-///   options, while here any single top-level value is accepted;
-/// - duplicate keys are accepted in both, but here each one after the
-///   first also produces a warning.
-public enum JSONCheck {
-    public static func check(_ text: String, variant: JSONVariant = .strict) -> JSONCheckResult {
-        let units = Array(text.utf16)
-        switch variant {
-        case .strict, .jsonc:
-            var parser = JSONParser(units: units, jsonc: variant == .jsonc)
-            return parser.run()
-        case .jsonLines:
-            return checkLines(units)
-        }
-    }
-
-    public static func check(_ text: String, fileName: String) -> JSONCheckResult {
-        check(text, variant: .forFileName(fileName))
-    }
-
-    private static func checkLines(_ units: [UInt16]) -> JSONCheckResult {
-        let index = LineIndex(units: units)
-        var warnings: [CodeProblem] = []
-        for line in 0..<index.lineCount {
-            guard let range = index.contentRange(ofLine: line, in: units) else { continue }
-            let segment = Array(units[range.location..<(range.location + range.length)])
-            if segment.allSatisfy({ $0 == 32 || $0 == 9 || $0 == 0xFEFF }) { continue }
-            var parser = JSONParser(units: segment, jsonc: false)
-            let result = parser.run()
-            func shifted(_ problem: CodeProblem) -> CodeProblem {
-                CodeProblem(
-                    severity: problem.severity,
-                    line: problem.line + line,
-                    column: problem.column,
-                    range: NSRange(location: problem.range.location + range.location,
-                                   length: problem.range.length),
-                    message: problem.message)
-            }
-            warnings += result.warnings.map(shifted)
-            if let error = result.firstError {
-                return JSONCheckResult(warnings: warnings, firstError: shifted(error))
-            }
-        }
-        return JSONCheckResult(warnings: warnings, firstError: nil)
-    }
-}
-
-enum JSONLex {
-    enum Kind: Equatable {
-        case openBrace, closeBrace, openBracket, closeBracket, comma, colon
-        case string, number, word, comment
-    }
-
-    struct Token: Equatable {
-        let kind: Kind
-        let start: Int // UTF-16 offset
-        let end: Int
-    }
-
-    /// Tokens of text already known to be valid. White space is dropped;
-    /// comments (JSONC) become tokens so formatting can keep them.
-    static func tokens(in units: [UInt16], jsonc: Bool) -> [Token] {
-        var result: [Token] = []
-        var i = 0
-        if i < units.count, units[i] == 0xFEFF { i += 1 }
-        while i < units.count {
-            let unit = units[i]
-            if unit == 32 || unit == 9 || unit == 10 || unit == 13 {
-                i += 1
-                continue
-            }
-            if jsonc, unit == 47, i + 1 < units.count, units[i + 1] == 47 {
-                let start = i
-                while i < units.count, units[i] != 10, units[i] != 13 { i += 1 }
-                result.append(Token(kind: .comment, start: start, end: i))
-                continue
-            }
-            if jsonc, unit == 47, i + 1 < units.count, units[i + 1] == 42 {
-                let start = i
-                i += 2
-                while i + 1 < units.count, !(units[i] == 42 && units[i + 1] == 47) { i += 1 }
-                i = min(units.count, i + 2)
-                result.append(Token(kind: .comment, start: start, end: i))
-                continue
-            }
-            let start = i
-            switch unit {
-            case 123: i += 1; result.append(Token(kind: .openBrace, start: start, end: i))
-            case 125: i += 1; result.append(Token(kind: .closeBrace, start: start, end: i))
-            case 91: i += 1; result.append(Token(kind: .openBracket, start: start, end: i))
-            case 93: i += 1; result.append(Token(kind: .closeBracket, start: start, end: i))
-            case 44: i += 1; result.append(Token(kind: .comma, start: start, end: i))
-            case 58: i += 1; result.append(Token(kind: .colon, start: start, end: i))
-            case 34:
-                i += 1
-                while i < units.count {
-                    if units[i] == 92 { i += 2; continue }
-                    if units[i] == 34 { i += 1; break }
-                    i += 1
-                }
-                result.append(Token(kind: .string, start: start, end: min(i, units.count)))
-            case 45, 48...57:
-                while i < units.count {
-                    let c = units[i]
-                    if (48...57).contains(c) || c == 46 || c == 101 || c == 69 || c == 43 || c == 45 {
-                        i += 1
-                    } else { break }
-                }
-                result.append(Token(kind: .number, start: start, end: i))
-            default:
-                while i < units.count, (65...90).contains(units[i]) || (97...122).contains(units[i]) { i += 1 }
-                if i == start { i += 1 }
-                result.append(Token(kind: .word, start: start, end: i))
-            }
-        }
-        return result
-    }
-}
-
-struct JSONParser {
+/// Checks JSON by RFC 8259. It stops at the first error; warnings are for text
+/// that is valid but that some programs read differently.
+public struct JSONCheck: Sendable {
+    public let error: CodeProblem?
+    public let warnings: [CodeProblem]
+    /// Every token up to the error, comments too.
+    let tokens: [JSONToken]
     let units: [UInt16]
-    let jsonc: Bool
-    let index: LineIndex
-    var pos = 0
-    var warnings: [CodeProblem] = []
-    var failure: CodeProblem?
-    var rootDone = false
+    let lines: LineIndex
 
-    private enum FrameState {
-        case keyOrEnd, key, colon, value, valueOrEnd, commaOrEnd
-    }
-
-    private struct Frame {
-        var isObject: Bool
-        var state: FrameState
-        var keys: Set<String> = []
-        var openOffset: Int
-        var commaOffset: Int = 0
-        var lastValueEnd: Int = 0
-        var lastKeyEnd: Int = 0
-    }
-
-    private var stack: [Frame] = []
-
-    init(units: [UInt16], jsonc: Bool) {
-        self.units = units
-        self.jsonc = jsonc
-        index = LineIndex(units: units)
-    }
-
-    private func problem(_ offset: Int, _ length: Int, _ message: String,
-                         severity: CodeProblem.Severity = .error) -> CodeProblem {
-        let clamped = max(0, min(offset, units.count))
-        let len = max(0, min(length, units.count - clamped))
-        let place = index.lineColumn(ofUTF16Offset: clamped)
-        return CodeProblem(severity: severity, line: place.line, column: place.column,
-                           range: NSRange(location: clamped, length: len), message: message)
-    }
-
-    private mutating func fail(_ offset: Int, _ length: Int, _ message: String) -> Bool {
-        failure = problem(offset, length, message)
-        return false
-    }
-
-    private mutating func skipWhiteSpaceAndComments() -> Bool {
-        while pos < units.count {
-            let unit = units[pos]
-            if unit == 32 || unit == 9 || unit == 10 || unit == 13 { pos += 1; continue }
-            if jsonc, unit == 47, pos + 1 < units.count, units[pos + 1] == 47 {
-                pos += 2
-                while pos < units.count, units[pos] != 10, units[pos] != 13 { pos += 1 }
-                continue
-            }
-            if jsonc, unit == 47, pos + 1 < units.count, units[pos + 1] == 42 {
-                let start = pos
-                pos += 2
-                var closed = false
-                while pos + 1 < units.count {
-                    if units[pos] == 42, units[pos + 1] == 47 { pos += 2; closed = true; break }
-                    pos += 1
+    public init(_ text: String, variant: JSONVariant = .strict) {
+        let units = Array(text.utf16)
+        let lines = LineIndex(units: units)
+        var parser = JSONParser(units: units, lines: lines, allowsComments: variant == .withComments)
+        let start = units.first == 0xFEFF ? 1 : 0
+        var fault: JSONFault?
+        do throws(JSONFault) {
+            if variant == .lines {
+                for line in 0..<lines.count {
+                    let content = lines.content(of: line, in: units)
+                    try parser.parse(max(start, content.lowerBound)..<content.upperBound, mayBeEmpty: true)
                 }
-                if !closed { return fail(start, max(1, units.count - start), "This comment is not closed.") }
-                continue
+            } else {
+                try parser.parse(start..<units.count, mayBeEmpty: false)
             }
-            break
+        } catch { fault = error }
+        func problem(_ fault: JSONFault) -> CodeProblem {
+            CodeProblem(line: lines.line(at: fault.start) + 1,
+                        range: NSRange(location: fault.start, length: fault.end - fault.start), message: fault.message)
         }
-        return true
+        error = fault.map(problem)
+        warnings = parser.scanner.warnings.map(problem)
+        tokens = parser.tokens
+        self.units = units
+        self.lines = lines
+    }
+}
+
+struct JSONFault: Error {
+    let start: Int
+    let end: Int
+    let message: String
+}
+
+struct JSONToken {
+    enum Kind { case openObject, closeObject, openArray, closeArray, comma, colon, string, scalar, comment }
+    let kind: Kind
+    let start: Int
+    let end: Int
+
+    var isOpener: Bool { kind == .openObject || kind == .openArray }
+    var isCloser: Bool { kind == .closeObject || kind == .closeArray }
+}
+
+/// Splits JSON into tokens, one at a time.
+struct JSONScanner {
+    let units: [UInt16]
+    let allowsComments: Bool
+    var at = 0
+    var end = 0
+    var warnings: [JSONFault] = []
+
+    private func isDigit(_ offset: Int) -> Bool { offset < end && (48...57).contains(units[offset]) }
+    private func isWordPart(_ offset: Int) -> Bool {
+        guard offset < end else { return false }
+        let unit = units[offset]
+        return isDigit(offset) || (65...90).contains(unit) || (97...122).contains(unit)
+            || unit == 95 || unit == 46 || unit == 43 || unit == 45
     }
 
-    private func hex4(at start: Int) -> UInt16? {
+    mutating func next() throws(JSONFault) -> JSONToken? {
+        while at < end, [32, 9, 10, 13].contains(units[at]) { at += 1 }
+        guard at < end else { return nil }
+        let start = at
+        let kind: JSONToken.Kind
+        switch units[at] {
+        case 123: kind = .openObject; at += 1
+        case 125: kind = .closeObject; at += 1
+        case 91: kind = .openArray; at += 1
+        case 93: kind = .closeArray; at += 1
+        case 44: kind = .comma; at += 1
+        case 58: kind = .colon; at += 1
+        case 34: kind = .string; try readString()
+        case 47: kind = .comment; try readComment()
+        case 39: throw JSONFault(start: at, end: at + 1, message: "JSON uses double quotes, not single quotes.")
+        default: kind = .scalar; try readScalar()
+        }
+        return JSONToken(kind: kind, start: start, end: at)
+    }
+
+    private mutating func readComment() throws(JSONFault) {
+        let start = at
+        let mark = at + 1 < end ? units[at + 1] : 0
+        guard mark == 47 || mark == 42 else {
+            throw JSONFault(start: start, end: start + 1, message: "This character does not belong in JSON.")
+        }
+        guard allowsComments else {
+            throw JSONFault(start: start, end: start + 2, message: "This kind of JSON file has no comments.")
+        }
+        at += 2
+        if mark == 47 {
+            while at < end, units[at] != 10, units[at] != 13 { at += 1 }
+            return
+        }
+        while at + 1 < end {
+            if units[at] == 42, units[at + 1] == 47 { at += 2; return }
+            at += 1
+        }
+        throw JSONFault(start: start, end: start + 2, message: "This comment is not closed.")
+    }
+
+    private mutating func readString() throws(JSONFault) {
+        let start = at
+        at += 1
+        while at < end {
+            switch units[at] {
+            case 34: at += 1; return
+            case 10, 13: throw JSONFault(start: start, end: at, message: "This text is not closed on its line.")
+            case 0..<32: throw JSONFault(start: at, end: at + 1, message: "A control character inside text must be written as an escape.")
+            case 92: try readEscape()
+            default: at += 1
+            }
+        }
+        throw JSONFault(start: start, end: at, message: "This text is not closed on its line.")
+    }
+
+    private mutating func readEscape() throws(JSONFault) {
+        let start = at
+        guard at + 1 < end, units[at + 1] != 10, units[at + 1] != 13 else { at += 1; return }
+        guard units[at + 1] == 117 else {
+            guard [34, 92, 47, 98, 102, 110, 114, 116].contains(units[at + 1]) else {
+                throw JSONFault(start: start, end: start + 2, message: "JSON does not have this escape.")
+            }
+            at += 2
+            return
+        }
+        guard let code = hex(at + 2) else {
+            throw JSONFault(start: start, end: start + 2, message: "\\u needs four hexadecimal digits after it.")
+        }
+        at += 6
+        if UTF16.isLeadSurrogate(code), at + 1 < end, units[at] == 92, units[at + 1] == 117,
+           let second = hex(at + 2), UTF16.isTrailSurrogate(second) {
+            at += 6
+        } else if UTF16.isSurrogate(code) {
+            warnings.append(JSONFault(start: start, end: at, message: "This escape is half a character. Some programs refuse it."))
+        }
+    }
+
+    private func hex(_ offset: Int) -> UInt16? {
+        guard offset + 4 <= end else { return nil }
         var value: UInt16 = 0
-        for k in 0..<4 {
-            guard start + k < units.count else { return nil }
-            let c = units[start + k]
-            let digit: UInt16
-            switch c {
-            case 48...57: digit = c - 48
-            case 65...70: digit = c - 55
-            case 97...102: digit = c - 87
+        for unit in units[offset..<(offset + 4)] {
+            switch unit {
+            case 48...57: value = value << 4 | (unit - 48)
+            case 65...70, 97...102: value = value << 4 | ((unit | 32) - 87)
             default: return nil
             }
-            value = value * 16 + digit
         }
         return value
     }
 
-    private mutating func parseString() -> (decoded: String, start: Int, end: Int)? {
-        let start = pos
-        pos += 1
-        var decoded: [UInt16] = []
-        while pos < units.count {
-            let unit = units[pos]
-            if unit == 34 {
-                pos += 1
-                return (String(decoding: decoded, as: UTF16.self), start, pos)
+    /// What the text says, so that `"a"` and `"\u0061"` are the same key.
+    func decoded(_ token: JSONToken) -> [UInt16] {
+        var result: [UInt16] = []
+        var offset = token.start + 1
+        while offset < token.end - 1 {
+            guard units[offset] == 92 else { result.append(units[offset]); offset += 1; continue }
+            switch units[offset + 1] {
+            case 117: result.append(hex(offset + 2) ?? 0); offset += 4
+            case 98: result.append(8)
+            case 102: result.append(12)
+            case 110: result.append(10)
+            case 114: result.append(13)
+            case 116: result.append(9)
+            default: result.append(units[offset + 1])
             }
-            if unit == 10 || unit == 13 {
-                _ = fail(start, max(1, pos - start), "This text is not closed.")
-                return nil
+            offset += 2
+        }
+        return result
+    }
+
+    /// A number, or `true`, `false` or `null`.
+    private mutating func readScalar() throws(JSONFault) {
+        let start = at
+        while isWordPart(at) { at += 1 }
+        func fault(_ message: String) -> JSONFault { JSONFault(start: start, end: max(at, start + 1), message: message) }
+        guard at > start else {
+            if UTF16.isLeadSurrogate(units[at]), at + 1 < end { at += 2 }
+            throw fault("This character does not belong in JSON.")
+        }
+        let first = units[start]
+        guard isDigit(start) || first == 45 || first == 43 || first == 46 else {
+            let word = at - start <= 9 ? String(decoding: units[start..<at], as: UTF16.self) : ""
+            if ["true", "false", "null"].contains(word) { return }
+            throw switch word.lowercased() {
+            case "true": fault("JSON writes this as true.")
+            case "false": fault("JSON writes this as false.")
+            case "null", "none", "nil": fault("JSON writes this as null.")
+            case "nan", "infinity", "undefined": fault("JSON has no such value.")
+            default: fault("Text needs double quotes at both ends.")
             }
-            if unit < 0x20 {
-                _ = fail(pos, 1, "A control character cannot be inside text.")
-                return nil
-            }
-            if unit == 92 {
-                let escapeStart = pos
-                pos += 1
-                guard pos < units.count else {
-                    _ = fail(start, max(1, pos - start), "This text is not closed.")
-                    return nil
+        }
+        var offset = start
+        if first == 43 { throw fault("A number cannot start with a plus sign.") }
+        if first == 45 { offset += 1 }
+        let whole = offset
+        while isDigit(offset) { offset += 1 }
+        if offset == whole {
+            throw fault(offset < at && units[offset] == 46 ? "A number needs a digit before the point." : "This is not a number JSON knows.")
+        }
+        if units[whole] == 48, offset > whole + 1 { throw fault("A number cannot start with an extra zero.") }
+        if offset < at, units[offset] == 46 {
+            offset += 1
+            guard isDigit(offset) else { throw fault("A number needs a digit after the point.") }
+            while isDigit(offset) { offset += 1 }
+        }
+        if offset < at, units[offset] | 32 == 101 {
+            offset += 1
+            if offset < at, units[offset] == 43 || units[offset] == 45 { offset += 1 }
+            guard isDigit(offset) else { throw fault("A number needs a digit after the e.") }
+            while isDigit(offset) { offset += 1 }
+        }
+        guard offset == at else { throw fault("This is not a number JSON knows.") }
+        if Double(String(decoding: units[start..<at], as: UTF16.self))?.isInfinite == true {
+            warnings.append(fault("This number is too large for most programs."))
+        }
+    }
+}
+
+/// Puts the tokens together. It keeps its own stack, so depth is no danger.
+struct JSONParser {
+    private enum Expected { case value, valueOrClose, key, keyOrClose, colon, commaOrClose, nothing }
+    private struct Container {
+        let opener: JSONToken
+        var keys: Set<[UInt16]> = []
+        var isObject: Bool { opener.kind == .openObject }
+    }
+
+    let lines: LineIndex
+    var scanner: JSONScanner
+    private(set) var tokens: [JSONToken] = []
+    private var stack: [Container] = []
+
+    init(units: [UInt16], lines: LineIndex, allowsComments: Bool) {
+        self.lines = lines
+        scanner = JSONScanner(units: units, allowsComments: allowsComments)
+    }
+
+    private func lineNumber(_ token: JSONToken) -> Int { lines.line(at: token.start) + 1 }
+
+    private func fault(_ token: JSONToken, _ message: String) -> JSONFault {
+        JSONFault(start: token.start, end: token.end, message: message)
+    }
+
+    /// Reads one JSON value.
+    mutating func parse(_ range: Range<Int>, mayBeEmpty: Bool) throws(JSONFault) {
+        scanner.at = range.lowerBound
+        scanner.end = range.upperBound
+        var expected = Expected.value
+        var last: JSONToken?
+
+        while let token = try scanner.next() {
+            tokens.append(token)
+            if token.kind == .comment { continue }
+            switch (expected, token.kind) {
+            case (.value, .openObject), (.valueOrClose, .openObject):
+                stack.append(Container(opener: token))
+                expected = .keyOrClose
+            case (.value, .openArray), (.valueOrClose, .openArray):
+                stack.append(Container(opener: token))
+                expected = .valueOrClose
+            case (.value, .string), (.value, .scalar), (.valueOrClose, .string), (.valueOrClose, .scalar):
+                expected = stack.isEmpty ? .nothing : .commaOrClose
+            case (.key, .string), (.keyOrClose, .string):
+                if !stack[stack.count - 1].keys.insert(scanner.decoded(token)).inserted {
+                    scanner.warnings.append(fault(token, "This key is here more than once. Most programs keep only the last."))
                 }
-                switch units[pos] {
-                case 34: decoded.append(34); pos += 1
-                case 92: decoded.append(92); pos += 1
-                case 47: decoded.append(47); pos += 1
-                case 98: decoded.append(8); pos += 1
-                case 102: decoded.append(12); pos += 1
-                case 110: decoded.append(10); pos += 1
-                case 114: decoded.append(13); pos += 1
-                case 116: decoded.append(9); pos += 1
-                case 117:
-                    guard let first = hex4(at: pos + 1) else {
-                        _ = fail(escapeStart, 6, "This escape is not written correctly.")
-                        return nil
-                    }
-                    if (0xD800...0xDBFF).contains(first) {
-                        guard pos + 6 < units.count, units[pos + 5] == 92, units[pos + 6] == 117,
-                              let second = hex4(at: pos + 7), (0xDC00...0xDFFF).contains(second) else {
-                            _ = fail(escapeStart, 6, "This escape is not a whole character.")
-                            return nil
-                        }
-                        decoded.append(first); decoded.append(second); pos += 11
-                    } else if (0xDC00...0xDFFF).contains(first) {
-                        _ = fail(escapeStart, 6, "This escape is not a whole character.")
-                        return nil
-                    } else {
-                        decoded.append(first); pos += 5
-                    }
-                default:
-                    _ = fail(escapeStart, 2, "This escape is not allowed in JSON.")
-                    return nil
-                }
-                continue
+                expected = .colon
+            case (.colon, .colon):
+                expected = .value
+            case (.commaOrClose, .comma):
+                expected = stack[stack.count - 1].isObject ? .key : .value
+            case (_, .closeObject), (_, .closeArray):
+                try close(token, expected, last)
+                expected = stack.isEmpty ? .nothing : .commaOrClose
+            default:
+                throw unexpected(token, expected, last)
             }
-            decoded.append(unit)
-            pos += 1
+            last = token
         }
-        _ = fail(start, max(1, units.count - start), "This text is not closed.")
-        return nil
-    }
-
-    private mutating func parseNumber() -> Int? {
-        let start = pos
-        func isDigit(_ at: Int) -> Bool { at < units.count && (48...57).contains(units[at]) }
-        if pos < units.count, units[pos] == 45 { pos += 1 }
-        guard isDigit(pos) else {
-            _ = fail(start, max(1, pos - start), "This number is not written correctly.")
-            return nil
+        if let open = stack.last {
+            throw fault(open.opener, "The \(open.isObject ? "{" : "[") on line \(lineNumber(open.opener)) is never closed.")
         }
-        if units[pos] == 48 {
-            pos += 1
-            if isDigit(pos) {
-                _ = fail(start, pos - start + 1, "Numbers cannot start with zero.")
-                return nil
-            }
-        } else {
-            while isDigit(pos) { pos += 1 }
-        }
-        if pos < units.count, units[pos] == 46 {
-            pos += 1
-            guard isDigit(pos) else {
-                _ = fail(start, max(1, pos - start), "This number is not written correctly.")
-                return nil
-            }
-            while isDigit(pos) { pos += 1 }
-        }
-        if pos < units.count, units[pos] == 101 || units[pos] == 69 {
-            pos += 1
-            if pos < units.count, units[pos] == 43 || units[pos] == 45 { pos += 1 }
-            guard isDigit(pos) else {
-                _ = fail(start, max(1, pos - start), "This number is not written correctly.")
-                return nil
-            }
-            while isDigit(pos) { pos += 1 }
-        }
-        if pos < units.count {
-            let next = units[pos]
-            if (48...57).contains(next) || (65...90).contains(next) || (97...122).contains(next) || next == 46 || next == 95 {
-                _ = fail(start, pos - start + 1, "This number is not written correctly.")
-                return nil
-            }
-        }
-        let raw = String(decoding: units[start..<pos], as: UTF16.self)
-        if let value = Double(raw), value.isInfinite {
-            _ = fail(start, pos - start, "This number is too large.")
-            return nil
-        }
-        return pos
-    }
-
-    private mutating func parseLiteral(_ word: [UInt16]) -> Bool {
-        let start = pos
-        for expected in word {
-            guard pos < units.count, units[pos] == expected else {
-                return fail(start, max(1, pos - start), "This word is not written correctly.")
-            }
-            pos += 1
-        }
-        if pos < units.count {
-            let next = units[pos]
-            if (48...57).contains(next) || (65...90).contains(next) || (97...122).contains(next) {
-                return fail(start, pos - start + 1, "This word is not written correctly.")
-            }
-        }
-        return true
-    }
-
-    private mutating func completeValue(end: Int) {
-        if stack.isEmpty {
-            rootDone = true
-        } else {
-            stack[stack.count - 1].state = .commaOrEnd
-            stack[stack.count - 1].lastValueEnd = end
+        if last == nil, !mayBeEmpty {
+            throw JSONFault(start: range.lowerBound, end: range.lowerBound, message: "There is no JSON value here yet.")
         }
     }
 
-    private mutating func unclosed(_ frame: Frame) -> Bool {
-        let name = frame.isObject ? "brace" : "bracket"
-        return fail(frame.openOffset, 1, "The opening \(name) is not closed.")
+    private mutating func close(_ token: JSONToken, _ expected: Expected, _ last: JSONToken?) throws(JSONFault) {
+        let isObject = token.kind == .closeObject
+        let mark = isObject ? "}" : "]"
+        guard let open = stack.last else { throw fault(token, "This \(mark) closes nothing.") }
+        guard open.isObject == isObject else {
+            throw fault(token, "This \(mark) comes before the \(open.isObject ? "{" : "[") on line \(lineNumber(open.opener)) is closed.")
+        }
+        if expected == .colon || (expected == .value && isObject), let last {
+            throw fault(last, "This key has no value.")
+        }
+        if expected == .value || expected == .key, !scanner.allowsComments, let last {
+            throw fault(last, "Nothing comes after this comma. Remove it.")
+        }
+        stack.removeLast()
     }
 
-    /// Parses the start of a value at pos (white space already skipped).
-    private mutating func parseValueBegin() -> Bool {
-        guard pos < units.count else {
-            return fail(pos, 0, "This file needs a JSON value.")
-        }
-        switch units[pos] {
-        case 123:
-            stack.append(Frame(isObject: true, state: .keyOrEnd, openOffset: pos))
-            pos += 1
-            return true
-        case 91:
-            stack.append(Frame(isObject: false, state: .valueOrEnd, openOffset: pos))
-            pos += 1
-            return true
-        case 34:
-            guard let parsed = parseString() else { return false }
-            completeValue(end: parsed.end)
-            return true
-        case 116:
-            guard parseLiteral(Array("true".utf16)) else { return false }
-            completeValue(end: pos)
-            return true
-        case 102:
-            guard parseLiteral(Array("false".utf16)) else { return false }
-            completeValue(end: pos)
-            return true
-        case 110:
-            guard parseLiteral(Array("null".utf16)) else { return false }
-            completeValue(end: pos)
-            return true
-        case 45, 48...57:
-            guard let end = parseNumber() else { return false }
-            completeValue(end: end)
-            return true
-        case 39:
-            return fail(pos, 1, "Single quotes are not used in JSON. Use double quotes for text.")
-        case 43:
-            return fail(pos, 1, "Numbers do not start with a plus sign.")
-        default:
-            return fail(pos, 1, "This character does not belong in JSON.")
-        }
-    }
-
-    mutating func run() -> JSONCheckResult {
-        if pos < units.count, units[pos] == 0xFEFF { pos += 1 }
-        while failure == nil {
-            if stack.isEmpty {
-                if rootDone {
-                    if !skipWhiteSpaceAndComments() { break }
-                    if pos < units.count {
-                        _ = fail(pos, 1, "Text after the end of the JSON value is not allowed.")
-                    }
-                    break
-                }
-                if !skipWhiteSpaceAndComments() { break }
-                if pos >= units.count {
-                    _ = fail(0, min(1, units.count), "This file needs a JSON value.")
-                    break
-                }
-                if !parseValueBegin() { break }
-                continue
+    /// Says what is known, and names a fix only where it is the fix.
+    private func unexpected(_ token: JSONToken, _ expected: Expected, _ last: JSONToken?) -> JSONFault {
+        guard let last else { return fault(token, "A JSON file starts with a value.") }
+        let isValue = token.isOpener || token.kind == .string || token.kind == .scalar
+        switch expected {
+        case .nothing:
+            return fault(token, "The JSON value ended on line \(lines.line(at: last.start) + 1). Nothing can follow it.")
+        case .key, .keyOrClose:
+            if token.kind == .comma { return extraComma(token, last) }
+            return fault(token, "Inside { }, each value needs a key in double quotes before it.")
+        case .colon:
+            guard isValue else { return fault(last, "This key has no value.") }
+            return after(last, "A colon is missing after this key.")
+        case .value, .valueOrClose:
+            if token.kind == .comma, last.kind != .colon { return extraComma(token, last) }
+            return last.kind == .colon ? fault(last, "This key has no value.") : fault(token, "A value cannot start with a colon.")
+        case .commaOrClose:
+            var ahead = scanner
+            let following = (try? ahead.next())?.kind
+            let isKey = token.kind == .string && following == .colon
+            let isObject = stack.last?.isObject == true
+            if isValue, isObject == isKey { return after(last, "A comma is missing after line \(lines.line(at: last.start) + 1).") }
+            if isKey, let open = stack.last {
+                return fault(token, "This key comes before the [ on line \(lineNumber(open.opener)) is closed.")
             }
-
-            let topIndex = stack.count - 1
-            let frame = stack[topIndex]
-            switch frame.state {
-            case .keyOrEnd, .key:
-                if !skipWhiteSpaceAndComments() { break }
-                if pos >= units.count { _ = unclosed(frame); break }
-                let unit = units[pos]
-                if unit == 125 {
-                    if frame.state == .key, !jsonc {
-                        _ = fail(frame.commaOffset, 1, "A trailing comma is not allowed here.")
-                        break
-                    }
-                    pos += 1
-                    stack.removeLast()
-                    completeValue(end: pos)
-                    continue
-                }
-                if unit == 34 {
-                    guard let parsed = parseString() else { break }
-                    if stack[topIndex].keys.contains(parsed.decoded) {
-                        warnings.append(problem(parsed.start, max(1, parsed.end - parsed.start),
-                                                "This key is used more than once, so every use but the last is ignored.",
-                                                severity: .warning))
-                    } else {
-                        stack[topIndex].keys.insert(parsed.decoded)
-                    }
-                    stack[topIndex].lastKeyEnd = parsed.end
-                    stack[topIndex].state = .colon
-                    continue
-                }
-                if unit == 39 {
-                    _ = fail(pos, 1, "Single quotes are not used in JSON. Use double quotes for text.")
-                    break
-                }
-                _ = fail(pos, 1, "Each key needs to be text in double quotes.")
-                break
-            case .colon:
-                if !skipWhiteSpaceAndComments() { break }
-                if pos >= units.count { _ = unclosed(frame); break }
-                if units[pos] == 58 {
-                    pos += 1
-                    stack[topIndex].state = .value
-                    continue
-                }
-                let line = index.lineColumn(ofUTF16Offset: max(0, frame.lastKeyEnd - 1)).line
-                _ = fail(frame.lastKeyEnd, frame.lastKeyEnd < units.count ? 1 : 0,
-                         "A colon is missing after line \(line).")
-                break
-            case .value, .valueOrEnd:
-                if !skipWhiteSpaceAndComments() { break }
-                if pos >= units.count { _ = unclosed(frame); break }
-                if units[pos] == 93, !frame.isObject {
-                    if frame.state == .value, !jsonc {
-                        _ = fail(frame.commaOffset, 1, "A trailing comma is not allowed here.")
-                        break
-                    }
-                    pos += 1
-                    stack.removeLast()
-                    completeValue(end: pos)
-                    continue
-                }
-                if !parseValueBegin() { break }
-            case .commaOrEnd:
-                if !skipWhiteSpaceAndComments() { break }
-                if pos >= units.count { _ = unclosed(frame); break }
-                let unit = units[pos]
-                let closing: UInt16 = frame.isObject ? 125 : 93
-                let otherClosing: UInt16 = frame.isObject ? 93 : 125
-                if unit == 44 {
-                    stack[topIndex].commaOffset = pos
-                    stack[topIndex].state = frame.isObject ? .key : .value
-                    pos += 1
-                    continue
-                }
-                if unit == closing {
-                    pos += 1
-                    stack.removeLast()
-                    completeValue(end: pos)
-                    continue
-                }
-                if unit == otherClosing {
-                    _ = fail(pos, 1, "This bracket does not match the one that opens this value.")
-                    break
-                }
-                let at = frame.lastValueEnd
-                let line = at > 0 ? index.lineColumn(ofUTF16Offset: at - 1).line : 1
-                _ = fail(at, at < units.count ? 1 : 0, "A comma is missing after line \(line).")
-                break
-            }
-            if failure != nil { break }
+            return fault(token, isObject ? "Only a comma or } can follow the value before this."
+                                         : "Only a comma or ] can follow the value before this.")
         }
-        return JSONCheckResult(warnings: warnings, firstError: failure)
     }
 
+    private func extraComma(_ token: JSONToken, _ last: JSONToken) -> JSONFault {
+        fault(token, last.kind == .comma ? "There is nothing between these two commas." : "There is nothing before this comma.")
+    }
+
+    private func after(_ token: JSONToken, _ message: String) -> JSONFault {
+        JSONFault(start: token.end - 1, end: token.end, message: message)
+    }
 }

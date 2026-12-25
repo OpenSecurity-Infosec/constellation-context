@@ -124,7 +124,7 @@ import Testing
         for (language, list) in samples {
             #expect(list.count >= 30, "\(language) has \(list.count) samples")
             for sample in list {
-                let tokens = CodeTokens.tokenize(language: language, text: sample)
+                let tokens = allTokens(sample, language)
                 let units = Array(sample.utf16)
                 #expect(!tokens.isEmpty, "\(language): no tokens for \(sample)")
                 var previousEnd = 0

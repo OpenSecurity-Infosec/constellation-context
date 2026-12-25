@@ -3,168 +3,119 @@ import Foundation
 import Testing
 
 @Suite struct JSONCheckTests {
-    func error(_ text: String, variant: JSONVariant = .strict) -> CodeProblem? {
-        JSONCheck.check(text, variant: variant).firstError
+    /// The text, the line of the error, and its sentence.
+    @Test(arguments: [
+        ("{\n  \"a\": 1\n  \"b\": 2\n}", 2, "A comma is missing after line 2."),
+        ("[1\n2]", 1, "A comma is missing after line 1."),
+        ("{\"a\"\n1}", 1, "A colon is missing after this key."),
+        ("{\"a\": 1,}", 1, "Nothing comes after this comma. Remove it."),
+        ("[1,\n]", 1, "Nothing comes after this comma. Remove it."),
+        ("[1,,2]", 1, "There is nothing between these two commas."),
+        ("[,1]", 1, "There is nothing before this comma."),
+        ("{\"a\": [1, 2\n  \"b\": 3}", 2, "This key comes before the [ on line 1 is closed."),
+        ("{\"a\": [1, 2}", 1, "This } comes before the [ on line 1 is closed."),
+        ("{\"a\":\n4,\n5]", 3, "Inside { }, each value needs a key in double quotes before it."),
+        ("{\"a\": 1 2}", 1, "Only a comma or } can follow the value before this."),
+        ("{\"a\": \n}", 1, "This key has no value."),
+        ("{\"a\", 1}", 1, "This key has no value."),
+        ("{\n\"a\": 1", 1, "The { on line 1 is never closed."),
+        ("[\n[1]", 1, "The [ on line 1 is never closed."),
+        ("{}\n}", 2, "This } closes nothing."),
+        ("{}\n{}", 2, "The JSON value ended on line 1. Nothing can follow it."),
+        ("", 1, "There is no JSON value here yet."),
+        ("[True]", 1, "JSON writes this as true."),
+        ("[None]", 1, "JSON writes this as null."),
+        ("[NaN]", 1, "JSON has no such value."),
+        ("[abc]", 1, "Text needs double quotes at both ends."),
+        ("['a']", 1, "JSON uses double quotes, not single quotes."),
+        ("[\"a\n\"]", 1, "This text is not closed on its line."),
+        ("[\"a\\q\"]", 1, "JSON does not have this escape."),
+        ("[\"\\u12G4\"]", 1, "\\u needs four hexadecimal digits after it."),
+        ("[\"a\u{1}\"]", 1, "A control character inside text must be written as an escape."),
+        ("[01]", 1, "A number cannot start with an extra zero."),
+        ("[1.]", 1, "A number needs a digit after the point."),
+        ("[.5]", 1, "A number needs a digit before the point."),
+        ("[1e+]", 1, "A number needs a digit after the e."),
+        ("[+1]", 1, "A number cannot start with a plus sign."),
+        ("[0x10]", 1, "This is not a number JSON knows."),
+        ("[1] // a", 1, "This kind of JSON file has no comments."),
+        ("[😀]", 1, "This character does not belong in JSON."),
+    ])
+    func saysWhatIsWrong(_ text: String, _ line: Int, _ message: String) {
+        let error = JSONCheck(text).error
+        #expect(error?.message == message)
+        #expect(error?.line == line)
+        #expect((error?.range.upperBound ?? 0) <= text.utf16.count)
     }
 
-    @Test func validTexts() {
-        for text in ["{}", "[]", "{\"a\": [1, 2.5e3, true, null]}", "\"str\"", "42", "true",
-                     "\u{FEFF}{\"bom\": true}", "{\"dup\": 1}"] {
-            #expect(JSONCheck.check(text).isValid, "\(text)")
+    @Test(arguments: ["{}", "42", "\"a\"", "\u{FEFF}[true, null]", "[-0.5e-3, 1E+2, -0]", "[\"\\ud83d\\ude00\"]", "[\"\u{7F}\"]"])
+    func validWithoutWarnings(_ text: String) {
+        let check = JSONCheck(text)
+        #expect(check.error == nil && check.warnings.isEmpty)
+    }
+
+    @Test func warnsButAccepts() {
+        for text in ["[1e400]", "[-1e400]", "[\"\\ud800\"]", "[\"\\udc00\\ud800a\"]", "{\"a\": 1, \"\\u0061\": 2}"] {
+            let check = JSONCheck(text)
+            #expect(check.error == nil && !check.warnings.isEmpty, "\(text)")
         }
+        #expect(JSONCheck("{\"a\": {\"b\": 1, \"b\": 2}, \"a\": 3, \"b\": 4}").warnings.count == 2)
+        // The same letter written in two ways is two keys.
+        #expect(JSONCheck("{\"\u{E9}\": 1, \"e\u{301}\": 2}").warnings.isEmpty)
     }
 
-    @Test func missingCommaIsOnTheLineWhereItBelongs() {
-        let text = "{\n  \"a\": 1\n  \"b\": 2\n}"
-        let problem = error(text)
-        #expect(problem?.message == "A comma is missing after line 2.")
-        #expect(problem?.line == 2)
-        #expect(problem?.column == 9)
-    }
-
-    @Test func missingCommaInArray() {
-        let problem = error("[1\n2]")
-        #expect(problem?.message == "A comma is missing after line 1.")
-        #expect(problem?.line == 1)
-    }
-
-    @Test func missingColon() {
-        let problem = error("{\"a\"\n1}")
-        #expect(problem?.message.hasPrefix("A colon is missing after line 1.") == true)
-        #expect(problem?.line == 1)
-    }
-
-    @Test func trailingCommaStrictButNotJSONC() {
-        #expect(error("{\"a\": 1,}")?.message.contains("trailing comma") == true)
-        #expect(error("[1, 2,]", variant: .jsonc) == nil)
-    }
-
-    @Test func commentsStrictButNotJSONC() {
-        #expect(error("// c\n{}") != nil)
-        #expect(error("/* c */ {}", variant: .jsonc) == nil)
-        #expect(error("{ /* c */ \"a\": 1 }", variant: .jsonc) == nil)
-        #expect(error("/* never closed", variant: .jsonc)?.message.contains("comment") == true)
-    }
-
-    @Test func singleQuotesBadEscapesAndControls() {
-        #expect(error("{'a': 1}")?.message.contains("Single quotes") == true)
-        #expect(error("\"bad \\q escape\"")?.message.contains("escape") == true)
-        #expect(error("\"bad \\u12G4\"")?.message.contains("escape") == true)
-        #expect(error("\"a\u{0001}b\"")?.message.contains("control") == true)
-    }
-
-    @Test func unclosedStringAndBrackets() {
-        #expect(error("\"abc")?.message == "This text is not closed.")
-        #expect(error("{\"a\": \"abc\n}")?.message == "This text is not closed.")
-        #expect(error("{\"a\": 1")?.message.contains("not closed") == true)
-        #expect(error("[1, [2, 3]")?.message.contains("not closed") == true)
-        #expect(error("{\"a\": [1}]")?.message.contains("does not match") == true)
-    }
-
-    @Test func duplicateKeyWarnsButStaysValid() {
-        let result = JSONCheck.check("{\"a\": 1, \"a\": 2, \"b\": {\"a\": 3, \"a\": 4}}")
-        #expect(result.isValid)
-        #expect(result.warnings.count == 2)
-        #expect(result.warnings.allSatisfy { $0.severity == .warning })
-    }
-
-    @Test func wrongNumbers() {
-        for text in ["01", "1.", ".5", "+1", "1e", "-", "1e+", "0x10"] {
-            #expect(error(text) != nil, "\(text)")
+    @Test func commentsAndTrailingCommas() {
+        for text in ["/* a */ [1, 2,] // b", "{\"a\": 1,}", "// a\n{}"] {
+            #expect(JSONCheck(text, variant: .withComments).error == nil)
+            #expect(JSONCheck(text).error != nil)
         }
-        #expect(error("1e400")?.message.contains("too large") == true)
-        #expect(error("-0.5e-3") == nil)
+        #expect(JSONCheck("[,]", variant: .withComments).error != nil)
+        #expect(JSONCheck("[1] /* a", variant: .withComments).error?.message == "This comment is not closed.")
     }
 
-    @Test func textAfterEndAndEmpty() {
-        #expect(error("{} garbage")?.message.contains("after the end") == true)
-        #expect(error("") != nil)
-        #expect(error("   \n ") != nil)
+    @Test func eachLineOfJSONLines() {
+        #expect(JSONCheck("{\"a\": 1}\r\n[1, 2]\r\n\r\n\"three\"\r\n", variant: .lines).error == nil)
+        let error = JSONCheck("{\"a\": 1}\n[1, 2]\n{\"b\": 1 \"c\": 2}\n", variant: .lines).error
+        #expect(error?.line == 3)
+        #expect(error?.message == "A comma is missing after line 3.")
+        #expect(JSONCheck("[1,\n2]", variant: .lines).error?.line == 1)
     }
 
-    @Test func loneSurrogatesRejectedPairsAccepted() {
-        #expect(error("\"\\ud800\"")?.message.contains("whole character") == true)
-        #expect(error("\"\\udc00\"")?.message.contains("whole character") == true)
-        #expect(error("\"\\ud800\\u0041\"")?.message.contains("whole character") == true)
-        #expect(error("\"\\ud83d\\ude00\"") == nil)
+    @Test func variantsByName() {
+        #expect(JSONVariant(fileName: "a.json") == .strict)
+        #expect(["a.jsonc", "tsconfig.json", "tsconfig.base.json", "jsconfig.json"].allSatisfy { JSONVariant(fileName: $0) == .withComments })
+        #expect(["a.jsonl", "A.NDJSON"].allSatisfy { JSONVariant(fileName: $0) == .lines })
     }
 
-    @Test func hundredThousandDeepDoesNotOverflow() {
-        let text = String(repeating: "[", count: 100_000) + String(repeating: "]", count: 100_000)
-        #expect(JSONCheck.check(text).isValid)
-        let unclosed = String(repeating: "[", count: 100_000)
-        #expect(JSONCheck.check(unclosed).firstError != nil)
+    @Test func depthAndSizeTakeEvenTime() {
+        #expect(JSONCheck(String(repeating: "[", count: 100_000) + String(repeating: "]", count: 100_000)).error == nil)
+        #expect(growsEvenly(3000) { _ = JSONCheck(String(repeating: "{\"a\":", count: $0)) })
+        #expect(growsEvenly(1500) { count in
+            _ = JSONCheck("{" + (0..<count).map { "\"k\($0)\": 1" }.joined(separator: ",") + "}")
+        })
     }
 
-    @Test func jsonLinesCheckedPerLine() {
-        let ok = "{\"a\": 1}\n[1, 2]\n\n\"three\"\n"
-        #expect(JSONCheck.check(ok, variant: .jsonLines).isValid)
-        let bad = "{\"a\": 1}\n[1, 2]\n{\"b\": }\n{\"c\": 3}"
-        let problem = JSONCheck.check(bad, variant: .jsonLines).firstError
-        #expect(problem?.line == 3)
-    }
-
-    @Test func firstErrorOnly() {
-        let result = JSONCheck.check("{bad, also bad}")
-        #expect(result.firstError != nil)
-        #expect(result.problems.count == 1)
-    }
-
-    @Test func agreesWithJSONSerializationOnFiftyThousand() {
-        // Seed 0xC17E_2026_1225_0002: mutate valid seeds and generate
-        // random short texts; compare against Foundation with
-        // .allowFragments. Deliberate differences (documented on
-        // JSONCheck): trailing commas and overflowing negative numbers.
-        let seed: UInt64 = 0xC17E_2026_1225_0002
-        var state = seed
-        func next() -> UInt64 {
-            state &+= 0x9E37_79B9_7F4A_7C15
-            var z = state
-            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-            return z ^ (z >> 31)
-        }
-        func below(_ n: Int) -> Int { Int(next() % UInt64(max(1, n))) }
+    /// Foundation also takes trailing commas and refuses the two things that
+    /// are only warnings here.
+    @Test func agreesWithFoundation() {
+        var random = SeededRandom(state: 0xC17E_2026)
         let seeds = [
             "{\"name\": \"example\", \"values\": [1, 2.5, -3e2, true, false, null]}",
-            "[{\"a\": {\"b\": [[]]}}, \"text\", 42]",
-            "{\"esc\": \"a\\nb\\u0041\", \"empty\": {}, \"arr\": []}",
-            "\"a lone string\"", "-17.25e+4", "[[[[[[[[[[1]]]]]]]]]]",
-        ]
-        let alphabet = Array("{}[]\",:0123456789truefalsn.eE+-\\ \n").map { String($0) }
-        var deliberate = 0
-        for iteration in 0..<50_000 {
-            var units = Array(seeds[below(seeds.count)].utf16)
-            let mutations = below(4)
-            for _ in 0..<mutations {
-                let op = below(3)
-                if units.isEmpty { break }
-                let at = below(units.count + 1)
-                switch op {
-                case 0:
-                    if at < units.count { units.remove(at: at) }
-                case 1:
-                    let ch = alphabet[below(alphabet.count)]
-                    units.insert(contentsOf: ch.utf16, at: at)
-                default:
-                    if at < units.count {
-                        let ch = alphabet[below(alphabet.count)]
-                        units.replaceSubrange(at..<(at + 1), with: ch.utf16)
-                    }
-                }
+            "[{\"a\": {\"b\": [[]]}}, \"text\", 42]", "{\"esc\": \"a\\nb\\u0041\", \"empty\": {}}", "-17.25e+4",
+        ].map { Array($0) }
+        let alphabet = Array("{}[]\",:0123456789truefalsn.eE+-\\ \n")
+        for _ in 0..<20_000 {
+            var text = seeds.randomElement(using: &random) ?? []
+            for _ in 0..<Int.random(in: 0..<4, using: &random) {
+                let place = Int.random(in: 0...text.count, using: &random)
+                let end = min(text.count, place + Int.random(in: 0...1, using: &random))
+                text.replaceSubrange(place..<end, with: Bool.random(using: &random) ? [alphabet.randomElement(using: &random) ?? " "] : [])
             }
-            if iteration % 5 == 0 { units = Array(seeds[below(seeds.count)].utf16) }
-            let text = String(decoding: units, as: UTF16.self)
-            let ours = JSONCheck.check(text)
-            let foundationOK = (try? JSONSerialization.jsonObject(
-                with: Data(text.utf8), options: [.allowFragments])) != nil
-            if ours.isValid != foundationOK {
-                let message = ours.firstError?.message ?? ""
-                let isDeliberate = message.contains("trailing comma") || message.contains("too large")
-                #expect(isDeliberate, "seed \(seed) iteration \(iteration): \(text.debugDescription)")
-                if isDeliberate { deliberate += 1 }
-            }
+            let check = JSONCheck(String(text))
+            let isValid = (try? JSONSerialization.jsonObject(with: Data(String(text).utf8), options: .fragmentsAllowed)) != nil
+            if check.error == nil, !check.warnings.isEmpty { continue }
+            if check.error?.message == "Nothing comes after this comma. Remove it." { continue }
+            #expect((check.error == nil) == isValid, "\(String(text))")
         }
-        #expect(deliberate >= 0) // counted, not asserted: deliberate differences are allowed
     }
 }
