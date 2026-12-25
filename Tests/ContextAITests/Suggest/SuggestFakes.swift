@@ -2,11 +2,46 @@
 import Foundation
 import Testing
 
+/// Wakes a waiting test when something has happened, so that it neither
+/// polls nor watches the time.
+final class Signal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var waiting: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// How often it has been sent.
+    var now: Int { lock.withLock { count } }
+
+    func send() {
+        let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            count += 1
+            defer { waiting = [:] }
+            return Array(waiting.values)
+        }
+        for c in all { c.resume() }
+    }
+    /// Returns at once if it was sent since `seen`, or when cancelled.
+    func next(after seen: Int) async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { c in
+                let isOver = lock.withLock { () -> Bool in
+                    if count != seen || Task.isCancelled { return true }
+                    waiting[id] = c
+                    return false
+                }
+                if isOver { c.resume() }
+            }
+        } onCancel: { lock.withLock { waiting.removeValue(forKey: id) }?.resume() }
+    }
+}
+
 /// Things a test holds up until it says so, or until the waiting task is
 /// cancelled.
 final class Held: @unchecked Sendable {
     private let lock = NSLock()
     private var waiting: [UUID: CheckedContinuation<Void, Error>] = [:]
+    private let changed: Signal
+    init(_ changed: Signal) { self.changed = changed }
     var count: Int { lock.withLock { waiting.count } }
 
     func wait(_ id: UUID = UUID()) async throws {
@@ -17,7 +52,7 @@ final class Held: @unchecked Sendable {
                     waiting[id] = c
                     return false
                 }
-                if isCancelled { c.resume(throwing: CancellationError()) }
+                if isCancelled { c.resume(throwing: CancellationError()) } else { changed.send() }
             }
         } onCancel: {
             lock.withLock { waiting.removeValue(forKey: id) }?.resume(throwing: CancellationError())
@@ -34,7 +69,9 @@ final class FakeClock: SuggestClock, @unchecked Sendable {
     private let lock = NSLock()
     private var now = 0
     private var due: [UUID: Int] = [:]
-    let held = Held()
+    let changed = Signal()
+    let held: Held
+    init() { held = Held(changed) }
 
     func sleep(milliseconds: Int) async throws {
         let id = UUID()
@@ -62,6 +99,8 @@ final class FakeTransport: ModelTransport, @unchecked Sendable {
     private var _calls: [Call] = [], open = 0, _mostOpen = 0, _cancelled = 0
     let clock: FakeClock
     var delay = 0
+    /// How long a cancelled request goes on before it ends.
+    var endsLateBy = 0
     var reply: @Sendable (Int) -> String = { _ in "and then it worked" }
     /// Runs on the main thread when a request arrives.
     var onCall: (@MainActor @Sendable () -> Void)?
@@ -85,7 +124,11 @@ final class FakeTransport: ModelTransport, @unchecked Sendable {
         defer { lock.withLock { open -= 1 } }
         await onCall?()
         if delay > 0 {
-            do { try await clock.sleep(milliseconds: delay) } catch { lock.withLock { _cancelled += 1 }; throw error }
+            do { try await clock.sleep(milliseconds: delay) } catch {
+                lock.withLock { _cancelled += 1 }
+                if endsLateBy > 0 { await Task.detached { [clock, endsLateBy] in try? await clock.sleep(milliseconds: endsLateBy) }.value }
+                throw error
+            }
         }
         return (200, try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": text]]]]))
     }
@@ -98,7 +141,8 @@ final class FakeTransport: ModelTransport, @unchecked Sendable {
     let clock = FakeClock()
     let models: [FakeTransport]
     let mayRead = Flag(true)
-    let gateHeld = Held()
+    /// Holds up the meter's decision when `holdsGate` is set.
+    let gateHeld: Held
     let s: Suggester
     var usage: [UsageRecord] { records.all }
     private let records = Records()
@@ -110,7 +154,11 @@ final class FakeTransport: ModelTransport, @unchecked Sendable {
     }
 
     init(models count: Int = 1, reply: String? = nil, delay: Int = 0, settings: SuggestSettings = SuggestSettings(),
-         gate: ModelGate? = nil, parts: SuggestParts = SuggestParts()) {
+         gate: ModelGate? = nil, holdsGate: Bool = false, parts: SuggestParts = SuggestParts()) {
+        let gateHeld = Held(clock.changed)
+        self.gateHeld = gateHeld
+        let holds: ModelGate = { _, _, _, _ in try await gateHeld.wait(); return nil }
+        let gate = holdsGate ? holds : gate
         let clock = clock, mayRead = mayRead, records = records
         models = (0..<count).map { _ in
             let t = FakeTransport(clock); t.delay = delay
@@ -121,6 +169,7 @@ final class FakeTransport: ModelTransport, @unchecked Sendable {
             ModelClient(config: ModelConfig(baseURL: URL(string: "https://example.invalid")!, model: "m\(i + 1)"), apiKey: "k",
                         transport: t, usageSink: { records.add($0) }, gate: gate)
         }, settings: settings, clock: clock, mayRead: { mayRead.on }, isBlackedOut: { $0.contains("▮") }, parts: { parts })
+        s.unfinishedTasksChanged = { [changed = clock.changed] in changed.send() }
     }
 
     var model: FakeTransport { models[0] }
@@ -130,12 +179,13 @@ final class FakeTransport: ModelTransport, @unchecked Sendable {
         s.update(text: NSMutableString(string: before + after),
                  selection: NSRange(location: (before as NSString).length, length: selected), isComposing: composing)
     }
-    /// Until every task of the suggester has ended or is being held.
+    /// Until every task of the suggester has ended or is being held. Has
+    /// no limit of its own: the suites' `timeLimit` ends a real hang.
     func settle() async {
-        let start = ContinuousClock.now
-        while s.unfinishedTasks > clock.held.count + gateHeld.count {
-            await Task.yield()
-            if ContinuousClock.now - start > .seconds(600) { Issue.record("never settled"); return }
+        while !Task.isCancelled {
+            let seen = clock.changed.now
+            if s.unfinishedTasks <= clock.held.count + gateHeld.count { return }
+            await clock.changed.next(after: seen)
         }
     }
     func pass(_ milliseconds: Int) async {

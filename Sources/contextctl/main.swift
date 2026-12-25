@@ -34,7 +34,7 @@ import ContextVault
             fail("contextctl: the vault could not be opened.")
         }
 
-        let automation = Automation(vault: BaseVault(root: root))
+        let automation = Automation(vault: BaseVault(root: root), levels: AILevels(settingsURL: VaultChoice.settingsURL))
         if args == ["mcp"] {
             while let line = readLine() {
                 if let reply = await MCP.respond(Data(line.utf8), automation: automation) {

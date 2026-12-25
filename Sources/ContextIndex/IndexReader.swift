@@ -174,27 +174,33 @@ public actor IndexReader {
     /// Search as you type. An exact title comes first, then titles that start
     /// with the words, then the best match in the text; the most recent wins
     /// a tie. With filters only, the most recent first.
-    public func search(query text: String, includePrivate: Bool, limit: Int = 20) async throws -> [SearchHit] {
+    /// - Parameter aiKinds: only files that are for the person's AIs in one
+    ///   of these kinds. Nil is no limit; an empty set matches nothing. With
+    ///   it, an empty query lists everything of those kinds, newest first.
+    public func search(query text: String, includePrivate: Bool, limit: Int = 20, aiKinds: Set<AIFileKind>? = nil) async throws -> [SearchHit] {
+        if let aiKinds, aiKinds.isEmpty { return [] }
         let query = IndexQuery.parse(text)
         let matcher = TextMatcher(terms: query.terms)
         // Words were typed, but none has a letter or digit to look for.
-        guard query.terms.isEmpty || !matcher.isEmpty, !(matcher.isEmpty && query.filters.isEmpty) else { return [] }
+        let hasKindFilter = !(aiKinds?.isEmpty ?? true)
+        guard query.terms.isEmpty || !matcher.isEmpty, !(matcher.isEmpty && query.filters.isEmpty && !hasKindFilter) else { return [] }
         let (filters, values) = Self.sql(for: query.filters)
+        let (aiSQL, aiValues) = Self.aiKindSQL(aiKinds)
         return try await call { call in
             let found = try await find(call, includePrivate: includePrivate, limit: min(limit, 200)) { db, most in
-                if matcher.isEmpty { return try Self.recent(db, filters, values, includePrivate, most) }
+                if matcher.isEmpty { return try Self.recent(db, filters + aiSQL, values + aiValues, includePrivate, most) }
                 let title = matcher.foldedText
                 return try db.query(
                     """
                     SELECT \(Self.columns) FROM item_fts f JOIN item i ON i.id = f.rowid
-                     WHERE item_fts MATCH ? AND i.companion = 0 AND (? <> 0 OR i.hidden = 0)\(filters)
+                     WHERE item_fts MATCH ? AND i.companion = 0 AND (? <> 0 OR i.hidden = 0)\(filters)\(aiSQL)
                      ORDER BY CASE WHEN i.title_fold = ? THEN 0 WHEN i.title_fold >= ? AND i.title_fold < ? THEN 1 ELSE 2 END,
                               bm25(item_fts, 8.0, 4.0, 1.0), coalesce(i.opened, i.modified) DESC, i.id
                      LIMIT ?
                     """,
-                    bindings: [.text(matcher.ftsExpression), .int(includePrivate ? 1 : 0)] + values
+                    bindings: [.text(matcher.ftsExpression), .int(includePrivate ? 1 : 0)] + values + aiValues
                         + [.text(title), .text(title), .text(title + "\u{10FFFF}"), .int(most)])
-            } stillFits: { $0.answers(matcher, query.filters) }
+            } stillFits: { $0.answers(matcher, query.filters, aiKinds: aiKinds) }
             guard !matcher.isEmpty else { return found.map { SearchHit(item: $0.item) } }
 
             // Only what is returned needs its text.
@@ -211,7 +217,7 @@ public actor IndexReader {
                 if body == nil, !includePrivate {
                     // Stored anew since it was ranked. An AI only gets the
                     // version that was checked, so read that from the file.
-                    guard let now = try await reread(shown.item, call), let record = now.record, record.answers(matcher, query.filters)
+                    guard let now = try await reread(shown.item, call), let record = now.record, record.answers(matcher, query.filters, aiKinds: aiKinds)
                     else { continue }
                     (shown, body) = (now, record.body)
                 }
@@ -237,9 +243,17 @@ public actor IndexReader {
         return (sql, values)
     }
 
+    /// The SQL for "only these AI kinds", in a fixed order. Nil or empty
+    /// kinds add nothing; callers treat an empty set as matching nothing.
+    static func aiKindSQL(_ kinds: Set<AIFileKind>?) -> (sql: String, values: [SQLiteValue]) {
+        guard let kinds, !kinds.isEmpty else { return ("", []) }
+        let sorted = kinds.sorted { $0.rawValue < $1.rawValue }
+        return (" AND i.ai_kind IN (\(sorted.map { _ in "?" }.joined(separator: ", ")))", sorted.map { SQLiteValue.text($0.rawValue) })
+    }
+
     // MARK: - Rows
 
-    static let columns = "i.path, i.kind, i.title, i.modified, i.opened, i.hidden, i.size, i.hash, i.stamp"
+    static let columns = "i.path, i.kind, i.title, i.modified, i.opened, i.hidden, i.size, i.hash, i.stamp, i.ai_kind"
 
     struct Row: Sendable {
         let item: IndexedItem
@@ -257,7 +271,8 @@ public actor IndexReader {
                 modified: Date(timeIntervalSince1970: row.double(at: 3) ?? 0),
                 opened: row.double(at: 4).map { Date(timeIntervalSince1970: $0) },
                 isHiddenFromAI: row.int(at: 5) != 0,
-                size: row.int(at: 6) ?? 0)
+                size: row.int(at: 6) ?? 0,
+                aiKind: row.text(at: 9).flatMap { AIFileKind(rawValue: $0) })
             hash = row.text(at: 7) ?? ""
             stamp = row.text(at: 8) ?? ""
         }
@@ -374,15 +389,19 @@ public actor IndexReader {
         var record = record
         if !marks.ids.isEmpty {
             guard let opened = try? await registry.open(url), opened.file.hash == record.hash,
+                  let kept = try? opened.passagesForAI(leaving: marks),
                   let text = try? opened.textForAI(leaving: marks) else { return nil }
-            // The title, tags and links may come from a part that is left out.
-            record.title = IndexRecord.plainName(record.path)
+            // The title, kind, tags and links may come from a part that is
+            // left out. A skill's name is its folder's, so it stays.
+            record.aiKind = IndexExtractor.aiKind(path: record.path, of: opened.file.format == .markdown ? opened.passagesForPerson : [], kept: kept)
+            record.title = IndexExtractor.skillFolder(record.path) ?? IndexRecord.plainName(record.path)
             record.body = text
             record.props = []
             record.links = IndexExtractor.links(in: text)
         }
         var item = row.item
         item.kind = record.kind
+        item.aiKind = record.aiKind
         item.title = record.title
         item.modified = Date(timeIntervalSince1970: record.stamp.modified)
         item.size = record.stamp.size
@@ -402,7 +421,16 @@ public actor IndexReader {
             case .found(let companion):
                 guard !NotePrivacy.isPrivate(companion.document) else { return nil }
                 return LeaveOut(ids: companion.leaveOut, sourceHash: companion.sourceHash)
-            case .none, .nameTaken: return .nothing
+            case .none: return .nothing
+            case .nameTaken:
+                // A note the person wrote by hand under that name. It may say
+                // no more than "private". A folder says nothing.
+                guard let info = VaultFolder.info(place.path) else { return nil }
+                switch info.st_mode & S_IFMT {
+                case S_IFDIR: return .nothing
+                case S_IFREG: return NotePrivacy.isPrivate(contentsOf: place) ? nil : .nothing
+                default: return nil
+                }
             case .movedFrom, .notFullyChecked: return nil
             }
         } catch { return nil }
@@ -468,6 +496,19 @@ public actor IndexReader {
         let (sql, values) = Self.sql(for: [filter])
         return try await list(sql, values, includePrivate, limit) {
             $0.answers(TextMatcher(terms: []), [filter])
+        }
+    }
+
+    /// Files that are for the person's AIs in one of these kinds, newest
+    /// first. Nil means all five kinds together (the finder's "For my AIs");
+    /// an empty set matches nothing. For an AI, private files are left out
+    /// and each file is looked at again, exactly as in `search`.
+    public func aiItems(includePrivate: Bool, limit: Int = 200, aiKinds: Set<AIFileKind>? = nil) async throws -> [IndexedItem] {
+        if let aiKinds, aiKinds.isEmpty { return [] }
+        let kinds = aiKinds ?? AIFileKind.all
+        let (sql, values) = Self.aiKindSQL(kinds)
+        return try await list(sql, values, includePrivate, limit) {
+            $0.answers(TextMatcher(terms: []), [], aiKinds: kinds)
         }
     }
 
