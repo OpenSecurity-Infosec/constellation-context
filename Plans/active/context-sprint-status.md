@@ -34,8 +34,9 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | N2 Settings panel | landed | Ember 1.1 High, reviewed by the pilot | see git log | 583 tests on Matt's Mac, pictures compared with the screens | Shows General, Models and Knowledge only (D36). An unreadable settings file is not yet mentioned in the panel |
 | C2 A link that opens one note | landed | Ember 1.1 High, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac | Opening a real link with the app running and quit still needs a check |
 | C3 Tools to create, read and show notes | landed | Ember 1.1 High, reviewed by the pilot | `feat/note-tools` `e530cbd` | 653 tests on `master`, a session by hand over a pipe | No real MCP client yet, and no real link opened. The project file goes stale when a note is made private in another app, until Context next refreshes it |
-| C13 Hidden controls, new-note button | building | Ember 1.1 High | `feat/near-mouse-controls` | | |
+| C13 Hidden controls, new-note button | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/near-mouse-controls` `15acf3c` | 591 tests, pictures compared with the screen | Not tried in the installed app |
 | A2 AI edits: the engine, no editor or tool | second review | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `98b150a` | 665 tests | No editor, no tool, not tried in the app |
+| A1 Pictures, pages and crops for an AI | building | Opus 5.6 Low | `feat/handover` | | Which apps really take pictures needs a test with each app |
 | M2 Usage table, meter and limits | building | Ember 1.1 High | `feat/usage-meter` | | Owns `Sources/ContextAI`, `AISettings.swift` |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
 | C18 Images and PDFs | building | Ember 1.1 High | `feat/pdf-image-readers` | | |
@@ -49,9 +50,9 @@ Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 afte
 | --- | --- |
 | `Apps/Context/ContextEditorView.swift` | C13 (header and footer only). C15 takes the text view next, then Z1 |
 | `Apps/Context/ContextAppMain.swift` | nobody (`Library.swift` too). `ContextWindowController.swift`: C13 |
-| `Sources/ContextAutomation/*`, `Sources/ContextHarness/*` | free, next is C4 |
+| `Sources/ContextAutomation/*` | A1, then C4. `Sources/ContextHarness/*`: nobody |
 | `Sources/ContextDomain/ContextSettings.swift` | nobody |
-| `Apps/Context/SettingsWindow.swift`, `AISettings.swift`, `LinkedVaultsSettings.swift`, `Settings/*` | nobody |
+| `Apps/Context/SettingsWindow.swift`, `LinkedVaultsSettings.swift`, `Settings/*` | nobody. `AISettings.swift` and `Sources/ContextAI/*`: M2 |
 | `Sources/ContextStore/Workspace.swift` | A2 (its own cases in `apply` only) |
 | `Sources/ContextStore/NoteStore.swift` | nobody |
 | `Package.swift` | C16, C22 and W1 each add targets. The pilot settles clashes |
@@ -71,6 +72,7 @@ These are defaults Matt can change.
 | D32 to D35 | Dec 24, 2026 | About other repositories. Recorded in the private plan. |
 | D36 | Dec 24, 2026 | The settings panel shows a setting only when something in the app uses it. Each card adds its own settings to the shown list, so there is never a switch that does nothing. |
 | D37 | Dec 24, 2026 | Private notes are left out of everything assembled for an AI: `print_context`, copy as context, and the project file that Claude Code reads. |
+| D38 | Dec 24, 2026 | Pictures and pages go to an AI through a new tool, `read_file`. `read_note` stays text, with the note's own pictures only when asked for. |
 
 ## Problems
 
