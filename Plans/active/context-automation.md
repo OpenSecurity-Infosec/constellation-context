@@ -35,6 +35,31 @@ MCP client to list tools, list projects, read context and add a temporary file.
   `ContextTool` (name, title, description, input schema, `readOnlyHint`,
   run) plus one line in `ToolRegistry.standard`
   (`list_projects`, `print_context` read-only; `add_document` not).
+
+### `search_context` (card C4)
+
+| Argument | Type | Notes |
+| --- | --- | --- |
+| `query` | string, required | Words or a quoted phrase, at most 500 characters. Matching follows the index rules: case and accents do not count, the last word of a term matches a word start, quoted words stay consecutive. |
+| `project` | string, optional | Exact project name from `list_projects`; only that project's folder is searched. |
+| `limit` | integer, optional | 1 to 20, default 8. |
+
+Results carry `path`, `title`, `kind`, `modified`, `snippet` (about 20
+to 40 words round the match) and, when the reader gives one, `place`
+(a heading, a page). `more` counts further matches when known cheaply;
+`truncated` says not everything was searched. The whole answer stays
+under 10 KB, the search takes at most 2 seconds, and every string goes
+through `CheckedReply`. Nothing found is a normal answer with a next
+step, not an error.
+
+The index (read-only, path injected into `ToolContext`/`Automation`) is
+searched first; files changed since indexing or never indexed are found
+by listing the vault and comparing stamps, under count and byte caps.
+Without a usable index the files are read directly with the same
+matching. Every hit is re-read and re-checked (`includePrivate: false`,
+`NotePrivacy`) just before it goes out, so a private note leaves no
+trace in hits, counts, ordering or hints. Clipboard, `.trash`,
+dot-places, files outside the vault and symlinks are never searched.
 - Errors say what was wrong (`ToolError.swift`): unknown project/tool names
   get the closest known names (edit distance, then shared prefix), and a
   missing or wrongly typed argument names the argument and expected type.
