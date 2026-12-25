@@ -94,7 +94,14 @@ private func png(_ width: Int = 900, _ height: Int = 600, _ lines: [String] = []
     return data as Data
 }
 
-private func recognized(_ data: Data) throws -> String {
+/// Vision blocks its thread, so keep it off Swift's own.
+private func recognized(_ data: Data) async throws -> String {
+    try await withCheckedThrowingContinuation { done in
+        DispatchQueue.global().async { done.resume(with: Result { try read(data) }) }
+    }
+}
+
+private func read(_ data: Data) throws -> String {
     let request = VNRecognizeTextRequest()
     try VNImageRequestHandler(data: data, options: [:]).perform([request])
     return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
@@ -226,12 +233,12 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         try made.put(picture, "Files/a.png")
         let open = try Reply(try await made.ask(ask))
         #expect(open.text.contains("48200"))
-        #expect(try recognized(open.pictures[0]).contains("48200"))
+        #expect(try await recognized(open.pictures[0]).contains("48200"))
 
         try made.put(companion("a.png", picture, leave: ["i1#2"]), "Files/a.png.md")
         let covered = try Reply(try await made.ask(ask))
         #expect(covered.text.contains("Harbour plan") && !covered.text.contains("48200") && !covered.text.contains("i1#2"))
-        let read = try recognized(covered.pictures[0])
+        let read = try await recognized(covered.pictures[0])
         #expect(read.contains("Harbour") && !read.contains("48200") && !read.contains("crowns"))
 
         // The file changed since it was marked.
@@ -372,7 +379,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
 
 @Suite struct ReadFileOverAPipeTests {
     /// The real `contextctl mcp`, as an app would start it.
-    @Test func signInPageRoundTrips() throws {
+    @Test func signInPageRoundTrips() async throws {
         let made = try Made()
         let picture = png(1200, 800, ["Sign in to Example", "Version 4.2.17"])
         try made.put(picture, "Files/signin.png")
@@ -402,7 +409,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         let source = try #require(CGImageSourceCreateWithData(sent as CFData, nil))
         let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
         #expect(image.width == 1200 && image.height == 800)
-        #expect(try recognized(sent).contains("4.2.17"))
+        #expect(try await recognized(sent).contains("4.2.17"))
         #expect(reply.text.contains("Files/signin.png, as a picture (1200 x 800 pixels)"))
     }
 }

@@ -116,8 +116,16 @@ enum Made {
         }
     }
 
-    /// What Apple's Vision reads in the bytes that were sent.
-    static func recognized(_ data: Data) throws -> String {
+    /// What Apple's Vision reads in the bytes that were sent. Vision blocks
+    /// its thread and needs others to finish, so several tests that call it
+    /// from Swift's own threads can stop each other for good.
+    static func recognized(_ data: Data) async throws -> String {
+        try await withCheckedThrowingContinuation { done in
+            DispatchQueue.global().async { done.resume(with: Result { try read(data) }) }
+        }
+    }
+
+    private static func read(_ data: Data) throws -> String {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         try VNImageRequestHandler(data: data, options: [:]).perform([request])

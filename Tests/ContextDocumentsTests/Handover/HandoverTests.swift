@@ -23,7 +23,7 @@ import Testing
         let image = Made.open(picture.data)
         #expect((image.width, image.height) == (1200, 800))
         #expect(picture.label.contains("signin.png"))
-        #expect(try Made.recognized(picture.data).contains("4.2.17"))
+        #expect(try await Made.recognized(picture.data).contains("4.2.17"))
     }
 
     @Test(arguments: [(PictureSize.large, 2576), (.standard, 1568)])
@@ -148,7 +148,7 @@ import Testing
         let title = Passage(id: "i1#1", text: "Sign in to Example", place: "Image",
                             areas: [PassageArea(page: 1, x: 0.07, y: 0.16, width: 0.5, height: 0.12)])
         let pieces = try await handOver(url, HandoverRequest(forms: [.picture, .words]), passages: [title, version], leaving: ["i1#2"])
-        let read = try Made.recognized(try #require(pieces.pictures.first).data)
+        let read = try await Made.recognized(try #require(pieces.pictures.first).data)
         #expect(read.contains("Sign in") && !read.contains("4.2"))
         #expect(pieces.words.contains("Sign in to Example") && !pieces.words.contains("4.2"))
     }
@@ -183,7 +183,7 @@ import Testing
         #expect(picture.label.contains("Page 1 of 1 of Scope.pdf"))
         #expect(pieces.words.contains(Self.kept) && pieces.words.contains(Self.hidden))
         // Shows that the next test can fail: unmarked, Vision does read it.
-        #expect(try Made.recognized(picture.data).contains("48200"))
+        #expect(try await Made.recognized(picture.data).contains("48200"))
     }
 
     @Test func leftOutParagraphIsInNeitherForm() async throws {
@@ -192,7 +192,7 @@ import Testing
         for size in [PictureSize.large, .standard] {
             let pieces = try await handOver(url, HandoverRequest(size: size), passages: passages, leaving: ["p1#2"])
             let picture = try #require(pieces.pictures.first)
-            let read = try Made.recognized(picture.data)
+            let read = try await Made.recognized(picture.data)
             #expect(read.contains("Monday"))
             #expect(!read.contains("48200") && !read.contains("fee") && !read.contains("crowns"))
             #expect(pieces.words.contains(Self.kept))
@@ -261,7 +261,7 @@ import Testing
         let url = try Made.file(data, "Scope.pdf")
         let pieces = try await handOver(url, HandoverRequest(part: .passage("p1#1")), passages: passages, leaving: ["p1#2"])
         #expect(pieces.words.contains(Self.kept))
-        #expect(try Made.recognized(try #require(pieces.pictures.first).data).contains("Monday"))
+        #expect(try await Made.recognized(try #require(pieces.pictures.first).data).contains("Monday"))
         for id in ["p1#2", "p1#3"] {
             await #expect(throws: HandoverError.noSuchPassage) {
                 try await handOver(url, HandoverRequest(part: .passage(id)), passages: passages, leaving: ["p1#2"])
