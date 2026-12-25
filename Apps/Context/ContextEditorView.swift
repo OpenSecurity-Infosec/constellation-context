@@ -746,6 +746,8 @@ final class ContextTextView: NSTextView {
         textStorage?.endEditing()
         editDepth -= 1
         selectionBeforeEdit = nil
+        // The line it was on has lost its paragraph style.
+        refreshStyling()
         onComposing?(false)
     }
 
@@ -867,7 +869,8 @@ final class ContextTextView: NSTextView {
         // The next line too: a line that comes in above changes what it is.
         let end = min(whole.range.location + (whole.replacement as NSString).length + 1, text.length)
         let lines = text.lineRange(for: NSRange(location: whole.range.location, length: end - whole.range.location))
-        return MarkdownStyling.hasFence(text, in: lines) ? nil : lines
+        // Two marks can be what is left of three.
+        return MarkdownStyling.hasMarks("``", "~~", in: text, lines) ? nil : lines
     }
 
     /// Sets the title and body type. Display attributes only; the string,

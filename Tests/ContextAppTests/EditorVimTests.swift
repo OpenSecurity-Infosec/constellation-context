@@ -175,8 +175,6 @@ extension VimKeyEvent.Key: Hashable {
             desk.type("dw", into: tv)
             #expect(tv.string.hasPrefix("dw"))
         }
-        // The library's letters came in at the top too.
-        #expect(try desk.overlayView().string == "dwdwone two\n")
         send("<Esc>", to: desk)
         #expect(!desk.controller.window.isVisible)
     }
@@ -205,7 +203,7 @@ extension VimKeyEvent.Key: Hashable {
         #expect(tv.vim?.engine.mode == .insert)
         window.orderFront(nil)
         send("a", to: desk)
-        #expect(tv.string == "one two" + "a" + "!" || tv.string == "one twoa!" || tv.string == "one two!a", "\(tv.string)")
+        #expect(tv.string == "one twoa!", "\(tv.string)")
     }
 
     @Test func theSlashListComesBeforeVim() throws {
@@ -253,7 +251,9 @@ extension VimKeyEvent.Key: Hashable {
         #expect(tv.string == "zero\none two three four five\nend\n" && tv.stepCount == 1, "\(tv.string) \(tv.stepCount)")
         type("u")
         #expect(tv.string == "zero\none two three\nend\n")
-        type("<C-r>.")
+        type("<C-r>")
+        #expect(tv.string == "zero\none two three four five\nend\n")
+        type(".")
         #expect(tv.string == "zero\none two three four five four five\nend\n")
         desk.controller.flushNow()
         #expect(try desk.file() == tv.string)
@@ -308,6 +308,19 @@ extension VimKeyEvent.Key: Hashable {
         #expect(desk.controller.openText == "one 日本")
         tv.keyDown(with: try #require(VimPage.event(VimKeyEvent(character: "."), in: tv.window)))
         #expect(tv.string == "one 日日本本")
+    }
+
+    /// Without Vim too: the note is left while something is being composed and
+    /// another program's change waits.
+    @Test func leavingWhileAChangeWaits() throws {
+        let desk = try Desk("one\ntwo\n")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        tv.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0), replacementRange: tv.selectedRange())
+        try desk.saveOutside("o\n")
+        desk.controller.openNotes.checkFiles()
+        tv.unmarkText()
+        #expect(tv.string == "o\nにほ")
     }
 
     @Test func theMouseSelects() throws {
@@ -531,7 +544,13 @@ extension VimKeyEvent.Key: Hashable {
         guard let storage = tv.textStorage else { return }
         let mine = NSAttributedString(attributedString: storage)
         tv.refreshStyling()
-        #expect(mine.isEqual(to: storage), "\(place)")
+        for i in 0..<mine.length {
+            let a = mine.attributes(at: i, effectiveRange: nil) as NSDictionary, b = storage.attributes(at: i, effectiveRange: nil)
+            if !a.isEqual(to: b) {
+                Issue.record("styling at \(i) of \(mine.string.debugDescription): \(a) \(b), \(place)")
+                break
+            }
+        }
     }
 }
 

@@ -43,7 +43,7 @@ extension VimKeyEvent {
 
     /// Ctrl-[ is Esc, Ctrl-M is Return, and so on. An editor may also pass
     /// what `NSEvent.characters` holds for a key, such as `\r`.
-    var normalized: VimKeyEvent {
+    public var normalized: VimKeyEvent {
         guard case .character(let character) = key else { return self }
         guard control else {
             if character == "\n" || character == "\r\n" { return .enter }

@@ -69,7 +69,9 @@ struct TextEditTests {
             }
             let mine = NSAttributedString(attributedString: tv.textStorage!)
             tv.refreshStyling()
-            #expect(mine.isEqual(to: tv.textStorage!), "\(tv.string.debugDescription) at \(at)")
+            // Said by place, because two whole texts are hard to compare by eye.
+            let wrong = (0..<mine.length).filter { !(mine.attributes(at: $0, effectiveRange: nil) as NSDictionary).isEqual(to: tv.textStorage!.attributes(at: $0, effectiveRange: nil)) }
+            #expect(wrong.isEmpty, "\(tv.string.debugDescription) at \(at)")
         }
     }
 

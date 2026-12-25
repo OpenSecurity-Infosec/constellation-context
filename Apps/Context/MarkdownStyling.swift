@@ -20,7 +20,7 @@ enum MarkdownStyling {
         }
         // Match each fence character separately so a longer closing fence is valid.
         // Backtick info strings cannot contain backticks (CommonMark).
-        if hasFence(storage.mutableString, in: full) {
+        if hasMarks("```", "~~~", in: storage.mutableString, full) {
             let fences = matches("(?s)^ {0,3}(`{3,})[^`\\n]*\\n.*?(?:^ {0,3}\\1`*[ \\t]*(?:\\n|$)|\\z)", in: full)
                 + matches("(?s)^ {0,3}(~{3,})[^\\n]*\\n.*?(?:^ {0,3}\\1~*[ \\t]*(?:\\n|$)|\\z)", in: full)
             code = fences.map { NSIntersectionRange($0.range, lines) }.filter { $0.length > 0 }
@@ -39,9 +39,7 @@ enum MarkdownStyling {
         }
     }
 
-    /// Whether a code fence can begin or end here.
-    static func hasFence(_ text: NSString, in range: NSRange) -> Bool {
-        text.range(of: "```", options: .literal, range: range).location != NSNotFound
-            || text.range(of: "~~~", options: .literal, range: range).location != NSNotFound
+    static func hasMarks(_ marks: String..., in text: NSString, _ range: NSRange) -> Bool {
+        marks.contains { text.range(of: $0, options: .literal, range: range).location != NSNotFound }
     }
 }

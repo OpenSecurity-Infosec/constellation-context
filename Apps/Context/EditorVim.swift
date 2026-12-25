@@ -178,16 +178,37 @@ final class EditorVim: NSObject {
     /// Text came in from elsewhere, and `selection` is on the same words as
     /// before. Returns what to select.
     func changed(_ edit: TextEdit, selection: NSRange) -> NSRange {
-        shown = report(edit) ?? engine.didSelect(selection, in: text)
+        shown = report(edit, isTyping: engine.mode.isTyping) ?? engine.didSelect(selection, in: text)
         return shown
     }
 
+    /// - Parameter isTyping: someone is in the middle of typing, and this isn't it.
     @discardableResult
-    private func report(_ edit: TextEdit) -> NSRange? {
+    private func report(_ edit: TextEdit, isTyping: Bool = false) -> NSRange? {
         let text = text
         length = text.length
-        guard let whole = edit.whole(in: text) else { return nil }
-        return engine.textDidChange(in: whole.range, replacement: whole.replacement, text: text)
+        guard isTyping || edit.changes.count > 1, edit.changes.count <= 100 else {
+            guard let whole = edit.whole(in: text) else { return nil }
+            return engine.textDidChange(in: whole.range, replacement: whole.replacement, text: text)
+        }
+        // Another program changed the top and the bottom. What is typed in
+        // between isn't part of that, so each change is told on its own.
+        let page = NSMutableString(string: edit.inverse.applied(to: text as String))
+        var selection: NSRange?
+        for var change in edit.changes.reversed() {
+            // A line that came in below reads as "\nline" right at the caret, or
+            // as "line\n" further on, where it doesn't look typed.
+            if isTyping, change.old.isEmpty {
+                while let first = change.new.first, change.at < page.length, page.character(at: change.at) == first, change.new.contains(where: { $0 != first }) {
+                    change.new.append(change.new.removeFirst())
+                    change.at += 1
+                }
+            }
+            let range = NSRange(location: change.at, length: change.old.count), new = String(decoding: change.new, as: UTF16.self)
+            page.replaceCharacters(in: range, with: new)
+            selection = engine.textDidChange(in: range, replacement: new, text: page)
+        }
+        return selection
     }
 
     /// A step was undone or redone, by `u` or by ⌘Z. Returns what to select,
@@ -253,7 +274,7 @@ extension VimKeyEvent {
         if character == "\u{3}" { character = "\r" } // Enter on the number pad
         // F5 and the like, but not the arrows and their neighbours.
         if let scalar = character.unicodeScalars.first, (0xF704...0xF726).contains(scalar.value) || (0xF72E...0xF8FF).contains(scalar.value) { return nil }
-        self.init(character: character, control: control, option: flags.contains(.option))
+        self = VimKeyEvent(character: character, control: control, option: flags.contains(.option)).normalized
     }
 }
 
@@ -291,7 +312,10 @@ extension ContextTextView {
         }
         let width = isBlank || place.frame.width < 1 ? ("0" as NSString).size(withAttributes: [.font: font]).width : place.frame.width
         let ascent = font.ascender.rounded(.up), descent = (-font.descender).rounded(.up)
-        let frame = NSRect(x: place.frame.minX + textContainerOrigin.x, y: place.frame.minY + textContainerOrigin.y + place.baseline - ascent,
+        // On an empty line the frame has the space between lines at its top,
+        // and the baseline leaves that out.
+        let baseline = isBlank ? place.frame.maxY + font.descender.rounded() : place.frame.minY + place.baseline
+        let frame = NSRect(x: place.frame.minX + textContainerOrigin.x, y: textContainerOrigin.y + baseline - ascent,
                            width: width, height: ascent + descent)
         var letter: NSAttributedString?
         if !isBlank {
