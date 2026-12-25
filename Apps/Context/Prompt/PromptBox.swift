@@ -86,7 +86,13 @@ final class PromptBox: ObservableObject {
     /// What the last question was about.
     private(set) var lastSubject: AskSubject?
 
-    var isWorking: Bool { outcome == .working }
+    /// Running: waiting for the model, or its answer is still coming in.
+    var isWorking: Bool {
+        switch outcome {
+        case .working, .answer(_, isStreaming: true): true
+        default: false
+        }
+    }
     var placeholder: String { Self.placeholderText }
     var isOpen: Bool { phase != .hidden }
     var window: NSWindow? { overlay?.window ?? env?.editor.window }
@@ -220,6 +226,7 @@ final class PromptBox: ObservableObject {
         closedByEscape = false
         refreshModel()
         refreshSubject()
+        refreshAlong()
         hideTask?.cancel()
         setDrawn(true)
         phase = .solid
@@ -349,22 +356,44 @@ final class PromptBox: ObservableObject {
         } else {
             subjectLine = ""
         }
-        if let note = env.note(), note.pad.isProject {
-            let notes = alongNotes(pad: note.pad, id: note.id)
-            alongLine = notes.isEmpty ? nil : (notes.count == 1 ? "With 1 other note of \(note.pad.title)" : "With \(notes.count) other notes of \(note.pad.title)")
-        } else {
-            alongLine = nil
-        }
     }
 
-    /// The project's other notes that may go along, each asked about now.
-    func alongNotes(pad: Pad, id: UUID) -> [(id: UUID, title: String, text: String)] {
-        guard let env, pad.isProject else { return [] }
-        let workspace = env.workspace()
-        let store = workspace.store(for: pad)
-        return store.liveNotes.filter { $0.id != id && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .filter { ContextWindowController.mayRead($0.text, of: store.folder, in: workspace.vault) }
-            .map { ($0.id, String($0.firstLine.prefix(80)), $0.text) }
+    /// A project's own notes are the Markdown and text files in its `docs/`.
+    struct Along: Sendable {
+        var url: URL
+        var title: String
+        var text: String
+    }
+
+    nonisolated static let maxAlongFiles = 20
+    nonisolated static let maxAlongBytes = 120_000
+
+    /// Whether a project has notes that may go along. Only the folder is listed.
+    func refreshAlong() {
+        guard let env, let note = env.note(), case .project(let name) = note.pad else { alongLine = nil; return }
+        let count = Self.alongFiles(project: name, vault: env.workspace().vault).count
+        alongLine = count == 0 ? nil : (count == 1 ? "With 1 other note of \(name)" : "With \(count) other notes of \(name)")
+    }
+
+    nonisolated static func alongFiles(project name: String, vault: BaseVault) -> [URL] {
+        let files = ProjectFiles(vault: vault, name: name).documents().filter { ["md", "markdown", "txt"].contains($0.pathExtension.lowercased()) }
+        return Array(files.prefix(maxAlongFiles))
+    }
+
+    /// The project's notes that may go along, each asked about now: read here,
+    /// so one made private a moment ago, or with parts left out, stays at home.
+    nonisolated static func readAlong(project name: String, vault: BaseVault) -> [Along] {
+        guard let hidden = try? vault.hiddenFromAIs() else { return [] }
+        let rule = CompanionRule(vault: vault)
+        var out: [Along] = []
+        for url in alongFiles(project: name, vault: vault) {
+            guard let data = try? Data(contentsOf: url), data.count <= maxAlongBytes, let text = String(data: data, encoding: .utf8),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !hidden.hides(url, data), rule.verdict(for: url, bytes: data) == .whole, !hidden.hides(text: text)
+            else { continue }
+            out.append(Along(url: url, title: String(url.deletingPathExtension().lastPathComponent.prefix(80)), text: text))
+        }
+        return out
     }
 
     // MARK: - Models
@@ -432,19 +461,23 @@ final class PromptBox: ObservableObject {
         guard !subject.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return fail("This note is empty.") }
         let workspace = env.workspace()
         do { _ = try workspace.vault.hiddenFromAIs() } catch { return fail(HiddenListError.messageForPerson) }
-        let along = alongOn ? alongNotes(pad: target.pad, id: target.id) : []
+        let project: String? = alongOn ? { if case .project(let name) = target.pad { name } else { nil } }() : nil
         let models = env.models()
         var client = env.client()
         if modelIndex < models.count { client.config = models[modelIndex] }
-        let request = AskRequest(
-            question: question, subject: subject, along: along.map { AskAlong(title: $0.title, text: $0.text) },
-            earlier: exchange, canChange: Self.canHold(target, workspace))
+        let earlier = exchange
+        let canChange = Self.canHold(target, workspace)
         lastSubject = subject
         let asker = NoteAsker(client: client, textGuard: ContextWindowController.textGuard(workspace.vault))
-        let alongIDs = along.map(\.id)
+        let vault = workspace.vault
+        let sentAlong = AlongSet()
         let refusal: @Sendable () async -> AIActionError? = {
             if await ContextWindowController.isPrivateNow(target.pad, target.id, in: workspace) { return .privateNote }
-            for id in alongIDs where await ContextWindowController.isPrivateNow(target.pad, id, in: workspace) { return .privateProject }
+            let sent = sentAlong.urls
+            if let project, !sent.isEmpty {
+                let now = await Task.detached { Set(Self.readAlong(project: project, vault: vault).map(\.url)) }.value
+                if !sent.isSubset(of: now) { return .privateProject }
+            }
             return nil
         }
         if history.last != question { history.append(question) }
@@ -460,6 +493,12 @@ final class PromptBox: ObservableObject {
         task = Task { @MainActor [weak self] in
             await LargeJobWindow.$current.withValue(askWindow) {
                 do {
+                    // The project's notes are read off the main thread.
+                    let along = if let project { await Task.detached { Self.readAlong(project: project, vault: vault) }.value } else { [Along]() }
+                    sentAlong.set(Set(along.map(\.url)))
+                    let request = AskRequest(
+                        question: question, subject: subject, along: along.map { AskAlong(title: $0.title, text: $0.text) },
+                        earlier: earlier, canChange: canChange)
                     let result = try await asker.ask(request, noteID: target.id, refusal: refusal, onAnswer: relay)
                     guard !Task.isCancelled, let self else { return }
                     self.finish(result, question: question, target: target)
@@ -629,6 +668,14 @@ final class PromptBox: ObservableObject {
         task?.cancel()
         task = nil
     }
+}
+
+/// The project notes that went with a question, for the check just before sending.
+final class AlongSet: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all = Set<URL>()
+    var urls: Set<URL> { lock.withLock { all } }
+    func set(_ urls: Set<URL>) { lock.withLock { all = urls } }
 }
 
 /// Draws nothing. Wakes the box when the pointer is in the bottom band.

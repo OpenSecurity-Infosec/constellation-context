@@ -257,25 +257,26 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         let desk = try Desk("Notes for Marsh\nthe jump box moves\n")
         defer { desk.close() }
         _ = try desk.workspace.apply(.createProject(name: "Marsh"))
-        _ = try desk.workspace.apply(.createNote(.project("Marsh"), text: "Notes for Marsh\nthe jump box moves\n"))
-        _ = try desk.workspace.apply(.createNote(.project("Marsh"), text: "A second note about the VPN renewal\n"))
+        let docs = ProjectFiles(vault: desk.vault, name: "Marsh").docs
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try Data("A second note about the VPN renewal\n".utf8).write(to: docs.appendingPathComponent("Renewal.md"))
+        try Data("---\nprivate: true\n---\nTop secret plan\n".utf8).write(to: docs.appendingPathComponent("Secret.md"))
         let tap = AskTap(reply: "ANSWER\nOk.")
         desk.controller.aiClient = { ModelClient(apiKey: "made-up", transport: tap) }
         desk.controller.switchPad(.project("Marsh"))
         _ = try desk.overlayView()
         let box = desk.controller.prompt
-        let id = desk.controller.noteID
-        let others = box.alongNotes(pad: .project("Marsh"), id: id)
-        try #require(!others.isEmpty)
         desk.controller.askAI()
         #expect(box.alongLine?.hasPrefix("With ") == true)
         ask("what is open?", in: desk)
         await until("answered") { !box.isWorking }
-        #expect(tap.sent.first?.contains(others[0].text.trimmingCharacters(in: .whitespacesAndNewlines)) == true)
+        let first = try #require(tap.sent.first)
+        #expect(first.contains("A second note about the VPN renewal"))
+        #expect(!first.contains("Top secret plan"), "a private project note stays at home")
         box.alongOn = false
         ask("again", in: desk)
         await until("answered again") { !box.isWorking && tap.sent.count == 2 }
-        #expect(tap.sent.last?.contains(others[0].text.trimmingCharacters(in: .whitespacesAndNewlines)) == false)
+        #expect(!(tap.sent.last ?? "").contains("A second note about the VPN renewal"))
     }
 
     // MARK: - Answers
@@ -285,7 +286,7 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         defer { desk.close() }
         let before = view.string
         ask("who is on the call?", in: desk)
-        await until("answered") { desk.controller.prompt.outcome != .working }
+        await until("answered") { !desk.controller.prompt.isWorking }
         #expect(desk.controller.prompt.outcome == .answer("Three people, and Larkspur is the client.", isStreaming: false))
         #expect(view.string == before)
         #expect(try desk.file().contains("Priya"))
@@ -300,7 +301,7 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         view.setSelectedRange(NSRange(location: 0, length: 0))
         let before = view.string
         ask("say something", in: desk)
-        await until("answered") { desk.controller.prompt.outcome != .working }
+        await until("answered") { !desk.controller.prompt.isWorking }
         desk.controller.prompt.insertAnswer()
         #expect(view.string.contains("Answer words."))
         #expect(view.string != before)
@@ -314,7 +315,7 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         defer { desk.close() }
         view.setSelectedRange((view.string as NSString).range(of: "Tom"))
         ask("x", in: desk)
-        await until("answered") { desk.controller.prompt.outcome != .working }
+        await until("answered") { !desk.controller.prompt.isWorking }
         desk.controller.prompt.insertAnswer()
         let lines = view.string.components(separatedBy: "\n")
         #expect(lines.firstIndex(of: "Below.") == (lines.firstIndex { $0.contains("Priya, Tom") } ?? -9) + 2)
@@ -324,7 +325,7 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         let (desk, _, tap) = try make(reply: "ANSWER\nPriya is the client contact.")
         defer { desk.close() }
         ask("who is Priya?", in: desk)
-        await until("first") { desk.controller.prompt.outcome != .working }
+        await until("first") { !desk.controller.prompt.isWorking }
         ask("and Tom?", in: desk)
         await until("second") { tap.sent.count == 2 && !desk.controller.prompt.isWorking }
         let second = try #require(tap.sent.last)
