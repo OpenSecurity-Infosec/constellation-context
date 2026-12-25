@@ -2,6 +2,7 @@ import AppKit
 @testable import ContextApp
 import ContextDomain
 import ContextStore
+import ContextVault
 import Foundation
 import Testing
 
@@ -326,6 +327,88 @@ extension VimKeyEvent.Key: Hashable {
         page.press("<Esc>02d")
         page.tv.setSelectedRange(NSRange(location: 4, length: 0))
         #expect(page.tv.vim?.engine.pendingKeys == "")
+    }
+
+    /// The finder takes only the keyboard: Vim is where it was, until another
+    /// note is opened.
+    @Test func theFinderGivesTheCursorBack() async throws {
+        let search = try SearchDesk("one two three\nfour\n")
+        defer { search.close() }
+        let tv = try search.desk.overlayView(), window = search.controller.window
+        tv.setVim(on: true)
+        await search.start()
+        func press(_ keys: String, in window: NSWindow) { for key in VimEditor.keys(keys) { VimPage.event(key, in: window).map(window.sendEvent) } }
+        func openFinder() throws -> FinderController {
+            search.controller.toggleFinder()
+            let finder = try #require(search.controller.finder)
+            finder.panel.delegate = nil
+            #expect(finder.isOpen)
+            return finder
+        }
+        press("<Esc>gg0w2d", in: window)
+        press("<Esc>", in: try openFinder().panel)
+        #expect(search.controller.finder?.isOpen == false && window.isVisible && window.firstResponder === tv)
+        #expect(tv.vim?.engine.mode == .normal && tv.vim?.engine.pendingKeys == "2d" && tv.selectedRange() == NSRange(location: 4, length: 0))
+        press("w", in: window)
+        #expect(tv.string == "one \nfour\n")
+
+        // Finder, insert mode, overlay: one Esc each.
+        press("A!", in: window)
+        press("<Esc>", in: try openFinder().panel)
+        #expect(tv.vim?.engine.mode == .insert)
+        press("?<Esc>", in: window)
+        #expect(tv.string == "one !?\nfour\n" && tv.vim?.engine.mode == .normal && window.isVisible)
+        press("<Esc>", in: window)
+        #expect(!window.isVisible)
+        #expect(try search.desk.file() == "one !?\nfour\n")
+
+        search.controller.toggle()
+        #expect(tv.vim?.engine.mode == .insert)
+        press("<Esc>2d", in: window)
+        try search.write("Scratch/Heron.md", "kingfisher\n")
+        search.press(try await search.find("kingfisher", "Scratch/Heron.md"))
+        #expect(tv.string == "kingfisher\n" && tv.vim?.engine.mode == .insert && tv.vim?.engine.pendingKeys == "")
+    }
+
+    /// Documents and other files of the vault, whose saves take in what
+    /// another program wrote meanwhile.
+    @Test(arguments: [true, false]) func filesInTheLibraryToo(isDocument: Bool) throws {
+        let desk = try Desk("unused")
+        defer { desk.close() }
+        _ = try desk.workspace.apply(.createProject(name: "Marsh"))
+        let folder = isDocument ? desk.workspace.project("Marsh").docs : desk.vault.root.appendingPathComponent("Birds", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("Guide.md")
+        try desk.saveOutside("one two three four\nmiddle\nlast\n", to: url)
+        let tv = try desk.libraryView(isDocument
+            ? .doc(project: "Marsh", fileName: "Guide.md")
+            : .linked(VaultNoteRef(vaultID: Workspace.baseSourceID, noteID: "Birds/Guide.md")))
+        tv.setVim(on: true)
+        func type(_ keys: String) { for key in VimEditor.keys(keys) { VimPage.event(key, in: tv.window).map(tv.keyDown) } }
+        func file() throws -> String { try String(contentsOf: url, encoding: .utf8) }
+        type("<Esc>ggdw2d")
+        #expect(tv.string == "two three four\nmiddle\nlast\n")
+        // Nobody looked at the file before it is saved.
+        try desk.saveOutside("above\none two three four\nmiddle\nlast\nbelow\n", to: url)
+        desk.model.saveNow()
+        desk.time.pass(2)
+        #expect(try file() == "above\ntwo three four\nmiddle\nlast\nbelow\n")
+        #expect(tv.string == (try file()) && tv.vim?.engine.pendingKeys == "2d")
+        type("w")
+        #expect(tv.string == "above\nfour\nmiddle\nlast\nbelow\n")
+        type("ccnew")
+        try desk.saveOutside("top\n" + (try file()), to: url)
+        desk.model.saveNow()
+        desk.time.pass(2)
+        type(" line<Esc>")
+        #expect(tv.string == "top\nabove\nnew line\nmiddle\nlast\nbelow\n")
+        type("j.uu")
+        #expect(tv.string == "top\nabove\nfour\nmiddle\nlast\nbelow\n")
+        type("uu")
+        #expect(tv.string == "top\nabove\none two three four\nmiddle\nlast\nbelow\n")
+        desk.model.saveNow()
+        desk.time.pass(2)
+        #expect(try file() == tv.string)
     }
 
     @Test func theBlockIsAsWideAsItsLetter() throws {
