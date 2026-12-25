@@ -76,7 +76,7 @@ struct BoardMergeTests {
         try file.merge([shape("guest", index: .string("a0V"))])
         let saved = try file.encoded()
         let elements = try #require(try tree(saved)["elements"]?.arrayValue)
-        #expect(elements.map { $0["id"]?.stringValue } == ["box", "guest", "arrow", "ink", "pic", "next"])
+        try #require(elements.map { $0["id"]?.stringValue } == ["box", "guest", "arrow", "ink", "pic", "next"])
         #expect(elements[0]["x"] == .number("77"))
         #expect(elements[0]["futureElement"] != nil)
         #expect(elements[2]["startArrowhead"] == .string("cardinality_one_or_many"))

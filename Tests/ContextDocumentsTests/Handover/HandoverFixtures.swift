@@ -149,6 +149,15 @@ extension [Handover] {
     var words: String { compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n") }
 }
 
+extension ReaderHelper {
+    /// A busy Mac can keep the helper from getting on for minutes.
+    static var patient: ReaderHelper {
+        var limits = Limits()
+        (limits.pageSeconds, limits.totalSeconds) = (3_600, 7_200)
+        return ReaderHelper(limits: limits)
+    }
+}
+
 func handOver(
     _ url: URL, _ request: HandoverRequest = HandoverRequest(), passages: [Passage]? = nil,
     leaving ids: [String] = [], limits: HandoverLimits = HandoverLimits()
@@ -157,8 +166,8 @@ func handOver(
     let registry = passages.map { DocumentRegistry.standard.adding(FixedReader(found: $0)) } ?? .standard
     // Time limits have their own tests. Here a busy Mac must not trip them.
     var limits = limits
-    (limits.seconds, limits.readerSeconds) = (900, 900)
-    return try await HandoverMaker(registry: registry, limits: limits, abandoned: AbandonedWork()).make(
+    (limits.seconds, limits.readerSeconds) = (7_200, 7_200)
+    return try await HandoverMaker(registry: registry, limits: limits, abandoned: AbandonedWork(), helper: .patient).make(
         request, file: file, name: url.lastPathComponent, marks: LeaveOut(ids: ids, sourceHash: file.hash))
 }
 

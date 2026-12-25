@@ -302,6 +302,60 @@ private let readsOnly = "This AI (helper) may read notes but not change them. No
         #expect(try b.text(path) == page)
     }
 
+    /// The other ways a file's text or name goes out.
+    @Test func everyToolRespectsAPrivateCompanion() async throws {
+        let b = try Bench(), ai = await b.ai("helper")
+        try b.allow(["helper": "writes"])
+        _ = try Workspace(vault: b.vault).apply(.createProject(name: "Marsh"))
+        try b.put("LIVE words\n", "Projects/Marsh/context.md")
+        try b.put("words\n", "Scratch/Plan.md")
+        let file = b.root.appendingPathComponent("Scratch/Plan.md").path
+        func add(_ path: String) async throws -> Answer { try await ai.call("add_document", ["project": .string("Marsh"), "file": .string(path)]) }
+        func show(_ path: String) async throws -> Answer { try await ai.call("show_note", ["path": .string(path)]) }
+        let (noFile, noNote) = (try await add(file + "x"), try await show("Scratch/Planx.md"))
+        #expect(noFile.failed && noNote.failed)
+
+        try b.put("#private\n", "Scratch/Plan.md.md")
+        try b.put("#private\n", "Projects/Marsh/context.md.md")
+        let (hiddenFile, hiddenNote) = (try await add(file), try await show("Scratch/Plan.md"))
+        #expect(hiddenFile.failed && hiddenFile.text == noFile.text.replacingOccurrences(of: "Plan.mdx", with: "Plan.md"))
+        #expect(hiddenNote.failed && hiddenNote.text == noNote.text.replacingOccurrences(of: "Planx.md", with: "Plan.md"))
+        #expect(try await !ai.call("print_context", ["project": .string("Marsh")]).text.contains("LIVE"))
+
+        try b.put("my words\n", "Scratch/Plan.md.md")
+        try b.put("my words\n", "Projects/Marsh/context.md.md")
+        #expect(try await !add(file).failed)
+        #expect(try await !show("Scratch/Plan.md").failed)
+        #expect(try await ai.call("print_context", ["project": .string("Marsh")]).text.contains("LIVE"))
+    }
+
+    /// Foundation takes one of two equal keys without a word.
+    @Test func aKeyThatIsThereTwiceLetsEverybodyOnlyRead() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("twice-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        func may(_ json: String) throws -> AILevel {
+            try Data(json.utf8).write(to: file)
+            return AILevels(settingsURL: file).grant(for: "helper").level
+        }
+        let helper = #""helper": {"may": "writes"}"#
+        for bad in [
+            #"{"ais": {"known": {"helper": {"may": "writes", "may": "reads"}}}}"#,
+            #"{"ais": {"known": {"helper": {"may": "reads", "may": "writes"}}}}"#,
+            #"{"ais": {"known": {"helper": {"may": "writes", "may": "reads", "may": "writes"}}}}"#,
+            #"{"ais": {"known": {"helper": {"may": "writes", "m\u0061y": "reads"}}}}"#,
+            #"{"ais": {"known": {\#(helper), "helper": {"may": "reads"}}}}"#,
+            #"{"ais": {"known": {\#(helper), "helper": {}}}}"#,
+            #"{"ais": {"known": {\#(helper)}, "known": {}}}"#,
+            #"{"ais": {"known": {\#(helper)}}, "ais": {}}"#,
+            "{\"ais\": {\"known\": {\(helper), \"caf\u{e9}\": {\"may\": \"reads\"}, \"cafe\u{301}\": {\"may\": \"writes\"}}}}",
+        ] { #expect(try may(bad) == .reads, "\(bad)") }
+        for good in [
+            #"{"ais": {"known": {\#(helper)}}}"#,
+            #"{"ais": {"known": {\#(helper), "a \"b\" \\": {"may": "reads"}, "\\\"": {"may": "reads"}, "\u0022": {"may": "reads"}}}}"#,
+            #"{"other": ["a", 1, true, null, {"x": "\\"}], "ais": {"known": {\#(helper)}}}"#,
+        ] { #expect(try may(good) == .writes, "\(good)") }
+    }
+
     @Test func turnsBelongToOneAI() async throws {
         let b = try Bench()
         try b.put("one two three")
@@ -514,7 +568,7 @@ private let readsOnly = "This AI (helper) may read notes but not change them. No
             try run.input.close()
             let answers = run.output.readDataToEndOfFile().split(separator: 10).map { Data($0) }
             try await run.process.ended()
-            #expect(answers.count == lines.count)
+            try #require(answers.count == lines.count)
             return answers
         }
         let edit = editing("Scratch/Note.md", NoteVersion.of(Data("one two three".utf8)), [("two", "2")], turn: "t-pipe", did: "Shortens")

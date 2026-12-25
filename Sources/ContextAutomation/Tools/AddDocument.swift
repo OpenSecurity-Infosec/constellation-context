@@ -54,6 +54,11 @@ public struct AddDocumentTool: ContextTool {
         }
         do {
             try context.workspace.apply(.addDocument(project: name, file: url))
+        } catch WorkspaceError.leftOutForAI {
+            // As if it weren't there.
+            throw ToolError.message(
+                "Argument `file` must be an absolute path to an existing regular file; "
+                + "no regular file named \(fileName) exists there.")
         } catch WorkspaceError.noSuchProject {
             throw ToolError.unknownProject(name: name, available: context.workspace.projects)
         } catch {

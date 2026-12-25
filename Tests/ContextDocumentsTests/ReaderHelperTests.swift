@@ -124,7 +124,7 @@ import UniformTypeIdentifiers
         let file = try DocumentFile(reading: picture)
         let registry = DocumentRegistry.standard.adding(ImageReader(helper: ReaderHelper(executable: program)))
         var limits = HandoverLimits()
-        (limits.seconds, limits.readerSeconds) = (900, 900)
+        (limits.seconds, limits.readerSeconds) = (7_200, 7_200)
         let maker = HandoverMaker(registry: registry, limits: limits, abandoned: AbandonedWork())
         for marks in [LeaveOut.nothing, LeaveOut(ids: ["i1#1"], sourceHash: file.hash)] {
             await #expect(throws: HandoverError.stillPreparing) {
