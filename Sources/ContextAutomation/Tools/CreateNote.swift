@@ -289,17 +289,17 @@ final class ExclusiveFileLock {
     init?(ifFree url: URL) throws {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        fd = open(url.path, O_CREAT | O_RDWR, 0o644)
+        fd = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
         guard fd >= 0 else {
             throw ToolError.message("The note store is busy. Try again in a moment.")
         }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-            close(fd)
-            return nil
-        }
+        // `deinit` runs for a failed `init` too and closes the file. Closing it
+        // here as well could close a file another thread has just opened.
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return nil }
     }
 
     deinit {
+        guard fd >= 0 else { return }
         flock(fd, LOCK_UN)
         close(fd)
     }
