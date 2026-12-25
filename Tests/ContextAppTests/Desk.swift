@@ -1,0 +1,155 @@
+import AppKit
+import ContextDomain
+@testable import ContextApp
+@testable import ContextStore
+import ContextVault
+import Foundation
+import SwiftUI
+import Testing
+
+/// Time that passes only when a test says so.
+@MainActor
+final class FakeTime {
+    private final class Now: @unchecked Sendable { var date = Date() }
+    private let now = Now()
+    private var work: [(id: UUID, due: Date, body: @MainActor () -> Void)] = []
+
+    var clock: @Sendable () -> Date { { [now] in now.date } }
+
+    var timing: Timing {
+        Timing(now: clock) { [weak self] delay, body in
+            let id = UUID()
+            if let self { work.append((id, now.date.addingTimeInterval(delay), body)) }
+            return { self?.work.removeAll { $0.id == id } }
+        }
+    }
+
+    /// Runs what falls due on the way, in order.
+    func pass(_ seconds: TimeInterval) {
+        let end = now.date.addingTimeInterval(seconds)
+        while let next = work.filter({ $0.due <= end }).min(by: { $0.due < $1.due }) {
+            work.removeAll { $0.id == next.id }
+            now.date = max(now.date, next.due)
+            next.body()
+        }
+        now.date = end
+    }
+}
+
+/// The real overlay and the real Library editor on one note in a temp vault.
+@MainActor
+final class Desk {
+    let vault: BaseVault
+    let workspace: Workspace
+    let controller: ContextWindowController
+    let note: UUID
+    var url: URL
+    private var libraryWindow: NSWindow?
+    private(set) var model: LibraryModel!
+    private var turns = 0
+    let time = FakeTime()
+
+    init(_ text: String, named name: String = "Sample") throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-open-\(UUID().uuidString)", isDirectory: true)
+        vault = BaseVault(root: root)
+        workspace = Workspace(vault: vault)
+        guard case .note(let id) = try workspace.apply(.createNote(.scratch, text: text)) else { throw WorkspaceError.noSuchNote }
+        try workspace.apply(.renameNote(.scratch, id: id, name: name))
+        note = id
+        url = vault.scratch.appendingPathComponent(name + ".md")
+        controller = ContextWindowController(workspace: workspace, live: false)
+        controller.libraryRegistry = LinkedVaultRegistry(fileURL: vault.state.appendingPathComponent("vaults.json"))
+        controller.openNotes.timing = time.timing
+        useTime(in: .scratch)
+    }
+
+    func useTime(in pad: Pad) { workspace.store(for: pad).now = time.clock }
+
+    func close() {
+        libraryWindow?.orderOut(nil)
+        libraryWindow?.contentView = nil
+        controller.window.orderOut(nil)
+        try? FileManager.default.removeItem(at: vault.root)
+    }
+
+    func pump(_ seconds: TimeInterval) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
+
+    func file() throws -> String { try String(contentsOf: url, encoding: .utf8) }
+
+    /// Another program saves the note.
+    func saveOutside(_ text: String, to other: URL? = nil) throws {
+        try Data(text.utf8).write(to: other ?? url, options: .atomic)
+    }
+
+    func overlayView() throws -> ContextTextView {
+        controller.window.orderFront(nil)
+        return try mounted(in: controller.window)
+    }
+
+    func libraryView(_ id: LibraryItemID? = nil) throws -> ContextTextView {
+        let model = makeModel()
+        self.model = model
+        model.selection = id ?? .note(.scratch, note)
+        model.editing = true
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 700, height: 460), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: LibraryView(model: model))
+        window.orderFront(nil)
+        libraryWindow = window
+        model.editor.window = window
+        return try mounted(in: window)
+    }
+
+    func makeModel() -> LibraryModel {
+        LibraryModel(workspace: { [workspace] in workspace }, registry: controller.libraryRegistry, notes: controller.openNotes)
+    }
+
+    private func mounted(in window: NSWindow) throws -> ContextTextView {
+        func find(_ view: NSView) -> ContextTextView? {
+            (view as? ContextTextView) ?? view.subviews.lazy.compactMap(find).first
+        }
+        let end = ContinuousClock.now + .seconds(60)
+        while ContinuousClock.now < end {
+            if let tv = window.contentView.flatMap(find) {
+                window.makeFirstResponder(tv)
+                tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+                return tv
+            }
+            pump(0.02)
+        }
+        throw WorkspaceError.noSuchNote
+    }
+
+    /// Real key-downs, straight through without a pause.
+    func type(_ text: String, into tv: ContextTextView) {
+        guard let window = tv.window else { return }
+        for character in text.map(String.init) {
+            guard let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: character,
+                charactersIgnoringModifiers: character, isARepeat: false, keyCode: 0
+            ) else { continue }
+            tv.keyDown(with: event)
+        }
+    }
+
+    /// An AI suggests an edit to the note as it is on disk; it waits.
+    func suggest(find: String, replace: String, in path: String? = nil) throws -> String {
+        turns += 1
+        let turn = "t-\(turns)"
+        let path = try path ?? #require(vault.relativePath(of: url))
+        let data = try Data(contentsOf: vault.url(forRelativePath: path))
+        try workspace.apply(.agent(.edit(AgentEditRequest(
+            path: path, base: NoteVersion.of(data), changes: [.init(find: find, replace: replace)],
+            turn: turn, agent: "sample-agent"
+        ), saving: .hold)))
+        return turn
+    }
+
+    @discardableResult
+    func keepAIEdit(find: String, replace: String) throws -> String {
+        let turn = try suggest(find: find, replace: replace)
+        try workspace.apply(.turn(.keep(turn: turn)))
+        return turn
+    }
+}
