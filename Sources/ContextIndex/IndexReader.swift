@@ -418,7 +418,16 @@ public actor IndexReader {
             case .found(let companion):
                 guard !NotePrivacy.isPrivate(companion.document) else { return nil }
                 return LeaveOut(ids: companion.leaveOut, sourceHash: companion.sourceHash)
-            case .none, .nameTaken: return .nothing
+            case .none: return .nothing
+            case .nameTaken:
+                // A note the person wrote by hand under that name. It may say
+                // no more than "private". A folder says nothing.
+                guard let info = VaultFolder.info(place.path) else { return nil }
+                switch info.st_mode & S_IFMT {
+                case S_IFDIR: return .nothing
+                case S_IFREG: return NotePrivacy.isPrivate(contentsOf: place) ? nil : .nothing
+                default: return nil
+                }
             case .movedFrom, .notFullyChecked: return nil
             }
         } catch { return nil }
