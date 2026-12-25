@@ -191,6 +191,40 @@ import Testing
         guard case .keptBoth? = b.store.takeOutsideChange(id: b.id) else { Issue.record("Expected a copy"); return }
     }
 
+    /// The outside version that lost, what the person typed, and the copy.
+    @Test(arguments: [
+        // Only the person's version is private.
+        ("---\nodd :   x\ntags: [a]\n---\nout [[b]]\n", "---\nprivate: true\n---\nmine\n",
+         "---\nodd :   x\ntags: [a]\nprivate: true\n---\nout [[b]]\n"),
+        ("---\r\nprivate: no\r\nkeep: 1\r\n---\r\nout\r\n", "mine #private\n",
+         "---\r\nprivate: true\r\nkeep: 1\r\n---\r\nout\r\n"),
+        // The same, and the copy has no header, or a broken one.
+        ("out cafe\u{301}", "mine #private\n", "---\nprivate: true\n---\nout cafe\u{301}"),
+        ("\u{FEFF}out\r\nmore", "mine #private\n", "\u{FEFF}---\r\nprivate: true\r\n---\r\nout\r\nmore"),
+        ("", "mine #private\n", "---\nprivate: true\n---\n"),
+        ("---\nopen: 1\nout\n", "mine #private\n", "---\nprivate: true\n---\n---\nopen: 1\nout\n"),
+        // Only the outside version, both, neither: byte for byte.
+        ("out #private\n", "mine\n", "out #private\n"),
+        ("---\ntags: private\n---\nout\n", "mine #private\n", "---\ntags: private\n---\nout\n"),
+        ("---\nprivate: false\n---\nout\n", "mine\n", "---\nprivate: false\n---\nout\n"),
+        ("out\n", "mine\n", "out\n"),
+    ])
+    func aCopyIsPrivateWhenEitherVersionIs(outside: String, mine: String, expected: String) throws {
+        let b = try Bench("start\n")
+        defer { b.done() }
+        b.type(mine)
+        try b.outside(outside)
+        b.store.flush()
+        guard case .keptBoth(copy: let copy?)? = b.store.takeOutsideChange(id: b.id) else { Issue.record("Expected a copy"); return }
+        let data = try Data(contentsOf: try #require(b.store.fileURL(id: copy)))
+        #expect(data == Data(expected.utf8))
+        #expect(NotePrivacy.isPrivate(data: data) == (NotePrivacy.isPrivate(text: outside) || NotePrivacy.isPrivate(text: mine)))
+        #expect(b.store.note(id: copy)?.text == NoteStore.decode(data))
+        // A byte order mark belongs to the file and stays.
+        #expect(NoteStore.decode(try b.bytes()) == mine)
+        #expect(!b.store.reloadFromDisk())
+    }
+
     @Test func untouchedFileIsWrittenAsBefore() throws {
         let b = try Bench("one\n")
         defer { b.done() }

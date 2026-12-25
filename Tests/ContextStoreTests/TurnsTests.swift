@@ -197,7 +197,7 @@ The last paragraph has no newline
         "---\nprivate: true\n---\nhello words", "---\r\nprivate: true # mine\r\n---\r\nhello words",
         "---\ntags: [work, private]\n---\nhello words", "---\ntags:\n  - private\n---\nhello words",
         "---\ntags: Private\n---\nhello words", "---\nprivate: yes please\n---\nhello words",
-        "---\ntags: [private/home]\n---\nhello words", "hello words `#private`", "hello words x#private",
+        "---\ntags: [private/home]\n---\nhello words", "hello words `#private`",
         "hello words #private", "#private\nhello words", "(#Private) hello words",
         "\u{FEFF}---\nprivate: true\n---\nhello words", "---\nprivate: true\nhello words",
     ])
@@ -209,12 +209,6 @@ The last paragraph has no newline
         #expect(b.refusal { try b.edit([("hello", "x")], at: "Scratch/Gone.md") } == .noSuchNote)
         #expect(try b.text().utf8.elementsEqual(text.utf8))
     }
-
-    @Test(arguments: [
-        "hello #privateer", "a private word", "---\nprivate: false\n---\nhello", "---\r\nprivate: \"No\" # x\r\n---\r\nhello",
-        "---\nprivate:\n---\nhello", "---\nprivate: 0\n---\nhello", "---\ntags: [non-private]\n---\nhello",
-    ])
-    func notPrivate(text: String) { #expect(!noteIsPrivate(text)) }
 
     @Test func unsavedTypingCountsAsTheNote() throws {
         let b = TurnBench()

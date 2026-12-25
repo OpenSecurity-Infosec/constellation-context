@@ -43,7 +43,7 @@ extension Workspace {
 
     /// The note as this asker may know it: for an AI a private one is missing.
     private func turnNote(_ path: String, for asker: Asker) -> TurnNote? {
-        guard let note = turnNote(path), asker == .person || !noteIsPrivate(note.text) else { return nil }
+        guard let note = turnNote(path), asker == .person || !NotePrivacy.isPrivate(data: Data(note.bytes)) else { return nil }
         return note
     }
 

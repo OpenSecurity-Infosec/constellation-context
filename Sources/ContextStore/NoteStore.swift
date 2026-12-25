@@ -387,7 +387,7 @@ public final class NoteStore: @unchecked Sendable {
             let theirs = Self.decode(data)
             let merged = theirs.flatMap { LineMerge.merge(base: entry.base, mine: mine, theirs: $0) }
             if merged == nil {
-                guard let copy = keepCopy(of: data, text: theirs, beside: url, trashedAt: entry.note.trashedAt) else {
+                guard let copy = keepCopy(of: data, text: theirs, against: mine, beside: url, trashedAt: entry.note.trashedAt) else {
                     return (kept?.change, kept?.copy)
                 }
                 kept = (.keptBoth(copy: copy.id), copy.id)
@@ -518,9 +518,18 @@ public final class NoteStore: @unchecked Sendable {
         return changed
     }
 
-    /// Saves an outside version, byte for byte, as a note beside `url`. Nil
-    /// when it could not be saved; then the original must be left alone.
-    private func keepCopy(of data: Data, text: String?, beside url: URL, trashedAt: Date?) -> (id: UUID?, url: URL)? {
+    /// Saves an outside version as a note beside `url`, byte for byte, except
+    /// that it is marked private when only `mine` was. Nil when it could not
+    /// be saved; then the original must be left alone.
+    private func keepCopy(
+        of outside: Data, text outsideText: String?, against mine: String, beside url: URL, trashedAt: Date?
+    ) -> (id: UUID?, url: URL)? {
+        var data = outside, text = outsideText
+        if let plain = outsideText, !NotePrivacy.isPrivate(data: outside), NotePrivacy.isPrivate(text: mine) {
+            let marked = NotePrivacy.marking(plain)
+            text = marked
+            data = Data((outside.starts(with: Self.byteOrderMark) ? Self.byteOrderMark : []) + Array(marked.utf8))
+        }
         let stem = url.deletingPathExtension().lastPathComponent + " (conflict)"
         let date = Self.freshDate(url) ?? Date()
         for _ in 0..<4 {
