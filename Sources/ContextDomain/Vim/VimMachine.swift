@@ -50,6 +50,8 @@ struct VimState: Sendable {
     var marks = VimState.noMarks
     /// `''` starts out at the top.
     static let noMarks: [Character: VimMark] = ["'": VimMark(line: 0, column: 0)]
+    /// Where `u` was pressed.
+    var undoneFrom: VimMark?
     var lastSelection: VimSelection?
     var lastFind: VimFind?
     var lastSearch: VimSearch?
@@ -75,11 +77,11 @@ struct VimMachine {
     /// Most text one command may add, in UTF-16 units. Vim would try to fill
     /// the memory for `99999999p`.
     static let sizeLimit = 2_000_000
-    /// Most keys a macro may play, and most text it may read, per key press.
-    static let keyLimit = 100_000
-    static let workLimit = 400_000_000
-    /// A macro stops when the note has grown to this.
-    static let textLimit = 20_000_000
+    /// Where a macro is stopped, about a tenth of a second on a Mac of 2024.
+    /// It counts text read and moved, and something for each key, not time:
+    /// the same macro stops at the same place on every Mac.
+    static let macroWork = 100_000_000
+    static let keyWork = 1_000
 
     let text: VimText
     var state: VimState
@@ -91,6 +93,7 @@ struct VimMachine {
     var action: VimEffect.Action = .handled
     var clipboard: VimRegister?
     var scroll: VimScrollRequest?
+    var message: String?
     /// How things were when the first change was made. Set without a change
     /// too where Vim makes an undo step of nothing.
     var before: VimMoment?
@@ -158,9 +161,9 @@ struct VimMachine {
             put(command)
         case ".": repeatChange(count: command.count)
         case "u", "<c-r>":
-            // An undo is a jump too. `didUndo` knows where it goes.
+            // An undo is a jump too, once `didUndo` says that there was one.
             state.column = nil
-            markJump()
+            state.undoneFrom = mark(cursor)
             action = command.name == "u" ? .undo(command.times) : .redo(command.times)
         case "v", "V":
             startSelection(linewise: command.name == "V")
@@ -368,6 +371,7 @@ struct VimMachine {
         // go before new ones are added.
         var frames = [(keys: Array(value.text), next: 0, times: command.times)]
         var played = 0
+        let begun = text.work
         let wasPlaying = isPlaying
         isPlaying = true
         defer { isPlaying = wasPlaying }
@@ -382,10 +386,7 @@ struct VimMachine {
             frame.next += 1
             if frame.next < frame.keys.count || frame.times > 1 { frames.append(frame) }
             played += 1
-            guard played <= Self.keyLimit, text.work <= Self.workLimit, text.length <= Self.textLimit else {
-                failed = true
-                return
-            }
+            guard text.work - begun + played * Self.keyWork <= Self.macroWork else { return stopMacro() }
             if let inner = press(key) {
                 var name = inner.argument?.first.map { Character($0.lowercased()) }
                 if name == "@" { name = state.lastMacro }
@@ -413,6 +414,21 @@ struct VimMachine {
                 return
             }
         }
+    }
+
+    /// Ends a macro that ran too long between two keys. What it did so far
+    /// stays, as one step to undo; what it was in the middle of doesn't.
+    private mutating func stopMacro() {
+        state.parser.reset()
+        if state.mode.isTyping {
+            state.typing?.repeats = 0
+            endTyping()
+        } else if state.mode.isVisual {
+            endSelection()
+        }
+        cursor = settled(cursor)
+        failed = true
+        message = "The macro took too long and was stopped"
     }
 
     /// One key, from the keyboard or a macro. Returns a macro to play.

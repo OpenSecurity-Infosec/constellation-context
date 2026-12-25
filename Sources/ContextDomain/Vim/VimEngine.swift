@@ -16,12 +16,15 @@ import Foundation
 ///
 /// 1. `undo?.begins`: open an undo group and keep `undo.before` with it.
 /// 2. `edit`: replace that range. This is the whole change, also for a macro.
+///    If the text view refuses, close the group if this effect opened it,
+///    call ``didRefuseEdit(in:)``, select what it returns, and stop here.
 /// 3. `undo?.ends`: close the group, and drop it if nothing changed.
 /// 4. `selection`: select it, and keep `cursor` in view if `scroll` asks.
 /// 5. `clipboard`: put it on the Mac clipboard. Only `"+` and `"*` do this.
 /// 6. `action`: `.passThrough` gives the key to the text view. `.undo(3)`
 ///    undoes three groups. `.escapeInNormalMode` is the only Esc that may
 ///    close the overlay or reject a proposal.
+/// 7. `message`: show it for a moment, where the mode is shown.
 ///
 /// **The text.** Pass `textStorage.mutableString`. `textView.string` copies
 /// the whole note on every key. Any `NSString` works; it is only read.
@@ -37,6 +40,13 @@ import Foundation
 /// method, autocorrect, paste, list continuation, an AI edit. That is how
 /// marks stay in place and how `.` learns what was typed. Don't report the
 /// engine's own `edit`, and don't report an undo twice.
+///
+/// **When a report is forgotten,** or an edit refused in silence, the next
+/// key finds a text of another length than expected. The engine then drops
+/// the unfinished command or selection, and that key with it, rather than
+/// change the wrong text. In plain normal or insert mode the key works as
+/// always. Either way the effect says `isOutOfStep`: assert that it is false.
+/// A forgotten change that keeps the length goes unnoticed.
 ///
 /// **The mouse.** Call ``didSelect(_:in:)`` when the selection changes for a
 /// reason of its own. A click drops half-typed commands and the remembered
@@ -94,6 +104,12 @@ public struct VimEngine: Sendable {
     public static let sizeLimit = VimMachine.sizeLimit
 
     private var state: VimState
+    /// How long the text is, as far as the engine was told.
+    private var length: Int?
+    /// A report came that doesn't fit the ones before it.
+    private var missedReport = false
+    /// From before the last edit, should the text view refuse it.
+    private var beforeEdit: (state: VimState, cursor: Int)?
 
     /// - Parameters:
     ///   - startingMode: `.insert` for a note someone is about to type in.
@@ -134,12 +150,16 @@ public struct VimEngine: Sendable {
         let key = key.normalized
         if key.option, key.isMovement || state.mode == .insert { return passed }
 
+        expect(text.length)
+        let isOutOfStep = missedReport
+        missedReport = false
         let text = VimText(text)
+        if isOutOfStep, let effect = catchUp(in: text, selection: selection) { return effect }
+        let stateBefore = state
         if !state.mode.isTyping, selection != state.selection { select(selection, in: text) }
         let shown = visible.map { Self.clamp($0, to: text.length) } ?? 0..<text.length
         let cursor = text.snap(state.mode.isVisual ? state.cursor : Self.clamp(selection, to: text.length).lowerBound)
-        // Left over from an undo that had nothing to undo.
-        if !state.mode.isTyping { finishJump(in: text) }
+        state.undoneFrom = nil
         var machine = VimMachine(text: text, state: state, cursor: cursor, visible: shown)
 
         if state.mode.isTyping {
@@ -150,15 +170,70 @@ public struct VimEngine: Sendable {
                 state = machine.state
                 let begins = !state.stepIsOpen
                 state.stepIsOpen = true
-                return VimEffect(action: .passThrough, cursor: cursor,
-                                 undo: begins ? VimUndoStep(begins: true, ends: false, before: machine.moment) : nil)
+                var effect = VimEffect(action: .passThrough, cursor: cursor,
+                                       undo: begins ? VimUndoStep(begins: true, ends: false, before: machine.moment) : nil)
+                effect.isOutOfStep = isOutOfStep
+                return effect
             }
         } else {
             if state.mode == .normal { machine.cursor = machine.settled(cursor) }
             machine.state.recording?.text += key.macroText
         }
         if let macro = machine.press(key) { machine.play(macro) }
-        return finish(machine)
+        var effect = finish(machine)
+        effect.isOutOfStep = isOutOfStep
+        length = machine.text.length
+        beforeEdit = effect.edit == nil ? nil : (stateBefore, cursor)
+        return effect
+    }
+
+    // MARK: Staying in step
+
+    /// Notes how long the text is, and whether that is news.
+    private mutating func expect(_ length: Int, after change: Int = 0) {
+        if let known = self.length, known + change != length { missedReport = true }
+        self.length = length
+    }
+
+    /// The text changed behind the engine's back. Returns what to answer when
+    /// the key is dropped too, because it belonged to something unfinished.
+    private mutating func catchUp(in text: VimText, selection: NSRange) -> VimEffect? {
+        let isUnfinished = state.mode.isVisual || !state.parser.isEmpty || state.parser.prompt != nil
+        state.parser.reset()
+        state.column = nil
+        state.selection = nil
+        state.hasNoLines = false
+        state.typing = nil
+        if state.mode.isTyping {
+            // What was typed so far is unknown, and the undo step perhaps gone.
+            state.stepIsOpen = false
+            return nil
+        }
+        guard isUnfinished else { return nil }
+        let cursor = NSRange(location: min(max(selection.location, 0), text.length), length: 0)
+        var effect = VimEffect(action: .rejected, selection: select(cursor, showing: text), cursor: state.cursor)
+        effect.isOutOfStep = true
+        return effect
+    }
+
+    /// The text view didn't make the last effect's `edit`. The engine goes
+    /// back to how it was before that key, without the unfinished command.
+    /// - Returns: the selection to show.
+    @discardableResult
+    public mutating func didRefuseEdit(in text: NSString) -> NSRange {
+        let cursor = beforeEdit?.cursor ?? state.cursor
+        if let beforeEdit { state = beforeEdit.state }
+        beforeEdit = nil
+        length = text.length
+        missedReport = false
+        state.parser.reset()
+        let shown = NSRange(location: min(cursor, text.length), length: 0)
+        if state.mode.isTyping {
+            // `3i`: Esc must work the second time.
+            state.typing?.repeats = 0
+            return shown
+        }
+        return select(shown, showing: VimText(text))
     }
 
     /// Whether the text view does this one itself, in insert or replace mode.
@@ -184,6 +259,7 @@ public struct VimEngine: Sendable {
 
         var effect = VimEffect(action: machine.action, edit: edit, selection: state.selection, cursor: cursor,
                                clipboard: machine.clipboard, scroll: machine.scroll)
+        effect.message = machine.message
         if machine.failed {
             effect.action = .rejected
         } else if effect.action == .handled, !pendingKeys.isEmpty || prompt != nil {
@@ -246,7 +322,11 @@ public struct VimEngine: Sendable {
     /// character replaces it.
     @discardableResult
     public mutating func didSelect(_ selection: NSRange, in text: NSString) -> NSRange {
-        let text = VimText(text)
+        expect(text.length)
+        return select(selection, showing: VimText(text))
+    }
+
+    private mutating func select(_ selection: NSRange, showing text: VimText) -> NSRange {
         select(selection, in: text)
         guard state.mode == .normal else { return selection }
         let machine = VimMachine(text: text, state: state, cursor: state.cursor, visible: 0..<0)
@@ -270,6 +350,9 @@ public struct VimEngine: Sendable {
         state.recording = nil
         state.stepIsOpen = false
         state.hasNoLines = false
+        length = nil
+        missedReport = false
+        beforeEdit = nil
         if !keepingMarks {
             state.marks = VimState.noMarks
             state.lastSelection = nil
@@ -286,6 +369,7 @@ public struct VimEngine: Sendable {
     public mutating func textDidChange(in range: NSRange, replacement: String, text: NSString) {
         let text = VimText(text)
         let count = replacement.utf16.count
+        expect(text.length, after: count - max(range.length, 0))
         let old = Self.clamp(range, to: max(text.length - count + max(range.length, 0), 0))
         state.hasNoLines = false
         follow(old, count: count, typing: state.mode.isTyping, in: text)
@@ -314,9 +398,15 @@ public struct VimEngine: Sendable {
     public mutating func didUndo(_ change: VimEdit, before: VimMoment?, isRedo: Bool = false, in text: NSString) -> NSRange {
         let text = VimText(text)
         let count = change.replacement.utf16.count
+        expect(text.length, after: count - max(change.range.length, 0))
         let old = Self.clamp(change.range, to: max(text.length - count + max(change.range.length, 0), 0))
         var machine = VimMachine(text: text, state: state, cursor: 0, visible: 0..<0)
         let before = before ?? VimMoment(cursor: machine.mark(text.snap(old.lowerBound)), marks: [:])
+        if let from = state.undoneFrom {
+            state.marks["`"] = state.marks["'"]
+            state.marks["'"] = from
+            state.undoneFrom = nil
+        }
         // Whole lines that come back push the line there down.
         let isLines = old.isEmpty && change.replacement.hasSuffix("\n") && text.lineStart(old.lowerBound) == old.lowerBound
         if !old.isEmpty {

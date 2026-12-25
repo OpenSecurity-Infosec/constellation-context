@@ -26,6 +26,7 @@ final class VimText {
     private let window: UnsafeMutablePointer<UInt16>
     private var windowStart = 0
     private var windowEnd = 0
+    private var lastRead = -1
 
     /// How much text has been read or moved, so a macro can be stopped
     /// before it keeps the app busy.
@@ -54,7 +55,9 @@ final class VimText {
         windowStart = offset / Self.windowSize * Self.windowSize
         windowEnd = min(windowStart + Self.windowSize, length)
         copy(windowStart..<windowEnd, to: window)
-        work += Self.windowSize
+        // Again the same part after an edit there: only copied, hardly read.
+        work += (windowEnd - windowStart) / (windowStart == lastRead ? 8 : 1)
+        lastRead = windowStart
         return window[offset - windowStart]
     }
 
@@ -134,6 +137,10 @@ final class VimText {
         return at
     }
 
+    /// Tells without walking to the start, which may be far.
+    @inline(__always)
+    func isLineStart(_ offset: Int) -> Bool { offset <= 0 || unit(offset - 1) == 10 }
+
     func lineEnd(_ offset: Int) -> Int {
         var at = max(offset, 0)
         while at < length, unit(at) != 10 { at += 1 }
@@ -154,7 +161,7 @@ final class VimText {
     }
 
     func isLastLine(_ offset: Int) -> Bool { lineEnd(offset) >= length }
-    func isEmptyLine(_ offset: Int) -> Bool { isLineEnd(lineStart(offset)) }
+    func isEmptyLine(_ offset: Int) -> Bool { isLineEnd(offset) && isLineStart(offset) }
 
     /// Start of the line `count` lines further on, stopping at the last.
     /// Also returns how many lines it could go.
@@ -287,8 +294,8 @@ final class VimText {
 
     /// The last character of the line, or its start when it is empty.
     func lastCharacter(_ offset: Int) -> Int {
-        let start = lineStart(offset), end = lineEnd(offset)
-        return end > start ? previous(end) : start
+        let end = lineEnd(offset)
+        return isLineStart(end) ? end : previous(end)
     }
 
     /// Kind of character at `offset`; a line end counts as blank.
@@ -369,7 +376,7 @@ final class VimText {
 
     func backwardSkippingEnd(_ at: inout Int) -> Step {
         let step = backward(&at)
-        if step == .newLine, at > lineStart(at) { return backward(&at) }
+        if step == .newLine, !isLineStart(at) { return backward(&at) }
         return step
     }
 
@@ -383,6 +390,8 @@ final class VimText {
             middle = units
         } else {
             include(range)
+            // What is behind the change has to move over.
+            if units.count != range.count { work += (head + middle.count - range.upperBound) / 8 }
             middle.replaceSubrange((range.lowerBound - head)..<(range.upperBound - head), with: units)
         }
         length += units.count - range.count

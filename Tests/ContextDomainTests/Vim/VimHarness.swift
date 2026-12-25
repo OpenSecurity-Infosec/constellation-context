@@ -55,6 +55,10 @@ struct VimEditor {
     /// Vim keeps an undo step for a command that changed nothing. An editor
     /// shouldn't; only the comparison with Vim does.
     var keepsEmptySteps = false
+    /// A text view that takes no edits, such as a locked one.
+    var refusesEdits = false
+    /// For tests of an editor that forgets to report something.
+    var mayMissReports = false
     private(set) var scrolledLines = false
     /// The last undo or redo was of a step that changed nothing.
     private(set) var undidNothing = false
@@ -105,7 +109,13 @@ struct VimEditor {
         let changes = engine.pendingKeys.contains(where: \.isLetter) || !["i", "a", "I", "A", "R"].contains(key.letter)
         effect = engine.handle(key, in: text, selection: selection, visible: visible, isComposing: isComposing)
         if keepsEffects { effects.append(effect) }
+        if effect.isOutOfStep, !mayMissReports { problem = "out of step" }
+        if refusesEdits, effect.edit != nil {
+            selection = engine.didRefuseEdit(in: text)
+            return
+        }
         if let undo = effect.undo, undo.begins {
+            if effect.isOutOfStep { closeStep() }
             if open != nil { problem = "a step began inside a step" }
             open = Step(before: undo.before, original: text.copy() as? NSString ?? "")
         }

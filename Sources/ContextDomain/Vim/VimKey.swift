@@ -162,7 +162,8 @@ public struct VimMoment: Equatable, Sendable {
 /// Where this key sits in an undo step. The editor owns undo; the engine
 /// only says where one step begins and ends.
 public struct VimUndoStep: Equatable, Sendable {
-    /// Start a new step before applying the edit.
+    /// Start a new step before applying the edit, and end one that is
+    /// still open.
     public var begins: Bool
     /// Close the step after applying the edit. Until then, everything that
     /// changes the text belongs to it. Drop a step that changed nothing:
@@ -211,6 +212,12 @@ public struct VimEffect: Equatable, Sendable {
     /// Only from `"+` and `"*`: put this on the Mac clipboard.
     public var clipboard: VimRegister?
     public var scroll: VimScrollRequest?
+    /// Something to tell the user, in a few words.
+    public var message: String?
+    /// The text isn't the one this engine last knew: a change was made, or
+    /// an edit refused, without telling it. A mistake in the editor, so
+    /// assert that it is false. See ``VimEngine``.
+    public var isOutOfStep = false
 
     public init(
         action: Action, edit: VimEdit? = nil, selection: NSRange? = nil, cursor: Int = 0,

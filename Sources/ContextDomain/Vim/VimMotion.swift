@@ -459,7 +459,6 @@ extension VimMachine {
         func step(_ at: inout Int) -> VimText.Step {
             forward ? text.forwardSkippingEnd(&at) : text.backwardSkippingEnd(&at)
         }
-        func isEmptyLine(_ at: Int) -> Bool { text.isLineEnd(at) && at == text.lineStart(at) }
 
         var remaining = times
         while remaining > 0 {
@@ -480,7 +479,7 @@ extension VimMachine {
                 var sawStop = false
                 while !text.isLineEnd(at), text.isBlank(at) || Self.isSentenceMark(text.unit(at)) {
                     var before = at
-                    if text.backwardSkippingEnd(&before) == .blocked || (forward && isEmptyLine(before)) { break }
+                    if text.backwardSkippingEnd(&before) == .blocked || (forward && text.isEmptyLine(before)) { break }
                     if sawStop { break }
                     let unit = text.unit(at)
                     if Self.isSentenceStop(unit) { sawStop = true }
@@ -488,10 +487,10 @@ extension VimMachine {
                     _ = text.backwardSkippingEnd(&at)
                 }
 
-                let startLine = text.lineStart(at)
+                let first = at
                 while true {
                     if text.isLineEnd(at) {
-                        if !forward, text.lineStart(at) != startLine, let next = text.nextLine(at) { at = next }
+                        if !forward, at < first, let next = text.nextLine(at) { at = next }
                         break
                     }
                     if Self.isSentenceStop(text.unit(at)) {
@@ -556,6 +555,21 @@ extension VimMachine {
     /// quotes. `%` works that way; the text objects don't.
     func partner(from start: Int, same: UInt16, other: UInt16, forward: Bool, escaped: Bool = false, minding: Bool = false) -> Int? {
         var at = start, depth = 0
+        if !minding {
+            while true {
+                at += forward ? 1 : -1
+                guard at >= 0, at < text.length else { return nil }
+                let unit = text.unit(at)
+                guard unit == same || unit == other, isEscaped(at) == escaped else { continue }
+                if unit == same {
+                    depth += 1
+                } else if depth == 0 {
+                    return at
+                } else {
+                    depth -= 1
+                }
+            }
+        }
         // Whether quotes on this line pair up; nil until looked at.
         var pairs: Bool?
         var inQuotes = false

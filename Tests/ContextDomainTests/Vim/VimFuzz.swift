@@ -14,6 +14,18 @@
 // from reaching the pasteboard at all. No generator sends `"+`, `"*`, `:` or
 // `!`, and the pasteboard's change count (never its contents) is checked
 // before and after.
+//
+// Compared after every command: the text, the cursor, the mode and the
+// register `""` with its kind. When those agree, also the registers "0 to "9
+// and "-, and the marks a, b, ', < and >; these are counted on their own, and
+// don't make a case "differ".
+//
+// Not compared: the named registers (only what a later `"ap` shows), the
+// search pattern and direction and what `;` repeats (only what a later `n` or
+// `;` shows), the marks [ ] ^ . and ", pending keys, messages and bells, the
+// scroll position, the highlighted selection beyond its two ends, and
+// anything Vim doesn't have: `il al ih ah`, curly quotes, `\r\n`, clicks,
+// input methods, changes from outside. The engine's own tests cover those.
 #if VIM_FUZZ
 import AppKit
 import Foundation
@@ -47,6 +59,16 @@ struct FuzzState: Equatable {
     var mode: String
     var register: String
     var visible: NSRange
+    var registers: [String] = []
+    /// Offsets; -1 for a mark that isn't set.
+    var marks: [Int] = []
+    static let registerNames = Array("0123456789-"), markNames = Array("ab'<>")
+
+    /// What differs besides the text, the cursor and the register `""`.
+    func others(than other: FuzzState) -> [String] {
+        zip(Self.registerNames, zip(registers, other.registers)).filter { $0.1.0 != $0.1.1 }.map { "\"\($0.0)" }
+            + zip(Self.markNames, zip(marks, other.marks)).filter { $0.1.0 != $0.1.1 }.map { "mark \($0.0)" }
+    }
 
     static func == (a: FuzzState, b: FuzzState) -> Bool {
         a.text == b.text && a.cursor == b.cursor && a.mode == b.mode && a.register == b.register
@@ -86,7 +108,16 @@ enum RealVim {
     func! s:State()
       let m = mode()
       let r = getreg('"') . "\x01" . getregtype('"')
-      return [join(getline(1, '$'), "\n"), line('.'), col('.'), m, r, line('w0'), line('w$')]
+      let old = []
+      for n in split('0123456789-', '\zs')
+        call add(old, getreg(n) . "\x01" . getregtype(n))
+      endfor
+      let marks = []
+      for n in split("ab'<>", '\zs')
+        let p = getpos("'" . n)
+        call add(marks, [p[1], p[2]])
+      endfor
+      return [join(getline(1, '$'), "\n"), line('.'), col('.'), m, r, line('w0'), line('w$'), old, marks]
     endfunc
     func! s:Keys(k)
       let k = a:k
@@ -213,16 +244,21 @@ enum RealVim {
 
     private static func state(_ raw: [Any]) -> FuzzState {
         guard let text = raw[0] as? String, let line = raw[1] as? Int, let column = raw[2] as? Int, let mode = raw[3] as? String,
-              let register = raw[4] as? String, let top = raw[5] as? Int, let bottom = raw[6] as? Int else { fatalError("odd state \(raw)") }
+              let register = raw[4] as? String, let top = raw[5] as? Int, let bottom = raw[6] as? Int,
+              let registers = raw[7] as? [String], let marks = raw[8] as? [[Int]] else { fatalError("odd state \(raw)") }
         var starts = [0]
         for (index, unit) in text.utf16.enumerated() where unit == 10 { starts.append(index + 1) }
-        let start = starts[line - 1]
-        let own = text.components(separatedBy: "\n")[line - 1]
-        let prefix = String(decoding: Array(own.utf8.prefix(column - 1)), as: UTF8.self)
+        let lines = text.components(separatedBy: "\n")
+        func offset(_ line: Int, _ column: Int) -> Int {
+            // A mark can lie beyond the last line, or its line's end.
+            let line = min(line, lines.count)
+            return starts[line - 1] + String(decoding: Array(lines[line - 1].utf8.prefix(column - 1)), as: UTF8.self).utf16.count
+        }
         let end = bottom < starts.count ? starts[bottom] - 1 : text.utf16.count
         let first = starts[max(top, 1) - 1]
-        return FuzzState(text: text, cursor: start + prefix.utf16.count, mode: mode, register: register,
-                         visible: NSRange(first..<max(end, first)))
+        return FuzzState(text: text, cursor: offset(line, column), mode: mode, register: register,
+                         visible: NSRange(first..<max(end, first)), registers: registers,
+                         marks: marks.map { $0[0] == 0 ? -1 : offset($0[0], $0[1]) })
     }
 }
 
@@ -238,9 +274,11 @@ extension VimEditor {
         case .visual: mode = "v"
         case .visualLine: mode = "V"
         }
-        let register = engine.register("\"")
+        func spelled(_ register: VimRegister?) -> String { register.map { $0.text + "\u{1}" + ($0.linewise ? "V" : "v") } ?? "\u{1}" }
         return FuzzState(text: text as String, cursor: cursor, mode: mode,
-                         register: register.map { $0.text + "\u{1}" + ($0.linewise ? "V" : "v") } ?? "\u{1}", visible: NSRange())
+                         register: spelled(engine.register("\"")), visible: NSRange(),
+                         registers: FuzzState.registerNames.map { spelled(engine.register($0)) },
+                         marks: FuzzState.markNames.map { engine.mark($0, in: text) ?? -1 })
     }
 }
 
@@ -441,10 +479,15 @@ enum VimFuzz {
         var reason: String?
     }
 
+    /// Where the last reported case first differed in a mark or a numbered
+    /// register, without a difference that shows.
+    nonisolated(unsafe) static var silent: Difference?
+
     /// The first command after which the two differ.
     @discardableResult
     static func report(_ one: FuzzCase, _ vim: [FuzzState], full: Bool = false) -> Difference? {
         var editor = VimEditor.fresh(one.text, cursor: one.cursor)
+        silent = nil
         for (index, command) in one.commands.enumerated() {
             guard index + 1 < vim.count else {
                 return Difference(kind: "no answer", detail: "\(one.marked.debugDescription) \(one.commands.joined(separator: " ⏎ "))")
@@ -464,7 +507,13 @@ enum VimFuzz {
                 print("  engine \(mine.marked.debugDescription) \(mine.mode) \(mine.register.debugDescription)")
             }
             if let problem = editor.problem { return Difference(kind: "problem", detail: "\(before.debugDescription) \(command): \(problem)") }
-            if mine == theirs { continue }
+            if mine == theirs {
+                let others = mine.others(than: theirs)
+                if !others.isEmpty, silent == nil {
+                    silent = Difference(kind: others.joined(separator: " "), detail: "\(before.debugDescription) [\(one.commands[0..<index].joined(separator: " ⏎ "))] \(command) \(theirs.marked.debugDescription)\n    vim    \(theirs.marks) \(theirs.registers)\n    engine \(mine.marks) \(mine.registers)")
+                }
+                continue
+            }
             let kind = mine.text != theirs.text ? "text" : mine.cursor != theirs.cursor ? "cursor" : mine.mode != theirs.mode ? "mode" : "register"
             let shown = kind == "register"
                 ? "vim \(theirs.register.debugDescription) engine \(mine.register.debugDescription)"
@@ -547,6 +596,8 @@ enum VimFuzz {
         return nil
     }
 
+    private static let showsSilent = ProcessInfo.processInfo.environment["VIM_FUZZ_MARKS"] != nil
+
     static func compare(seed: Int, singles: Int, sequences: Int, shown: Int) {
         let clipboard = NSPasteboard.general.changeCount
         var maker = CaseMaker(random: SeededGenerator(state: UInt64(seed)))
@@ -559,13 +610,21 @@ enum VimFuzz {
         for (name, cases) in groups where !cases.isEmpty {
             let answers = RealVim.run(cases)
             var kinds: [String: Int] = [:]
-            var commands = 0
+            var commands = 0, unseen: [String: Int] = [:]
             // Vim carries things over from case to case, so a case that
             // differs is tried again in a Vim of its own.
-            let suspects = zip(cases, answers).filter { report($0, $1) != nil }.map(\.0)
+            let suspects = zip(cases, answers).filter { report($0, $1) != nil || silent != nil }.map(\.0)
             commands = cases.reduce(0) { $0 + $1.commands.count }
             for one in suspects {
-                guard let difference = report(one, RealVim.run([one])[0]) else { continue }
+                guard let difference = report(one, RealVim.run([one])[0]) else {
+                    guard let silent else { continue }
+                    unseen[silent.kind, default: 0] += 1
+                    if left > 0, showsSilent {
+                        left -= 1
+                        print("--- try \(one.marked.debugDescription) \(one.commands.map { "'\($0)'" }.joined(separator: " "))\nsilent \(silent.kind): \(silent.detail)")
+                    }
+                    continue
+                }
                 let reason = difference.reason ?? knownReason(one)
                 kinds[reason ?? difference.kind, default: 0] += 1
                 if left > 0 {
@@ -575,6 +634,7 @@ enum VimFuzz {
                 }
             }
             print("== \(name): \(cases.count) cases, \(commands) commands, \(kinds.values.reduce(0, +)) differ \(kinds)")
+            print("   same, but for a mark or numbered register: \(unseen.values.reduce(0, +)) \(unseen)")
         }
         print("clipboard change count \(clipboard) before, \(NSPasteboard.general.changeCount) after")
     }
@@ -729,14 +789,20 @@ enum VimFuzz {
         let line = note.replacingOccurrences(of: "\n", with: " ")
         print("macros without an end")
         for (text, keys) in [("word word word\nb", "qaA more<Esc>q99999999@a"), ("x\ny", "qqyyP@qq@q"), ("x y z", "qqyyp@qq@q"), (note, "qqxj@qq@q"),
-                             (note, "qqGx@qq@q"), (note, "qqwdwu@qq@q"), (note, "qq/left<CR>x@qq@q"), (line, "qqwx@qq@q"), (line, "qq$xggjA-<Esc>@qq@q")] {
+                             (note, "qqGx@qq@q"), (note, "qqwdwu@qq@q"), (note, "qq/left<CR>x@qq@q"), (line, "qqwx@qq@q"), (line, "qqwix <Esc>@qq@q"), (line, "qqx$p0@qq@q"), (note, "qqdwG0i <Esc>gg@qq@q"), (note, "qqyyGp@qq@q"), (note, "qqf.@qq@q"), (note, "qqdd@qq@q"), (note, "qqvap~}@qq@q"), (note, "qqdas@qq@q"),
+                             (line, "qqdi(@qq@q"), ("a", "qqylp0@qq@q"), ("a", "qq0@qq@q"), (String(repeating: "one two three\n", count: 2000), "qq0cwnew text<Esc>wx.A, end<Esc>0f,r;jq2000@q"), ("a", "qq999999p@qyl@q"), (line, "qq$xggjA-<Esc>@qq@q")] {
             var editor = VimEditor(text: text, cursor: 0)
             editor.keepsEffects = false
             let presses = VimEditor.keys(keys)
             for press in presses.dropLast() { editor.press(press) }
-            let began = Date()
-            _ = editor.engine.handle(presses[presses.count - 1], in: editor.text, selection: editor.selection)
-            print(String(format: "  %@ %.0f ms", keys.padding(toLength: 26, withPad: " ", startingAt: 0), Date().timeIntervalSince(began) * 1000))
+            var effect = editor.effect
+            let times = (0..<5).map { _ in
+                var engine = editor.engine
+                let began = DispatchTime.now().uptimeNanoseconds
+                effect = engine.handle(presses[presses.count - 1], in: editor.text, selection: editor.selection)
+                return Double(DispatchTime.now().uptimeNanoseconds - began) / 1_000_000
+            }
+            print(String(format: "  %@ %.0f ms%@", keys.padding(toLength: 26, withPad: " ", startingAt: 0), times.min() ?? 0, effect.message == nil ? "" : ", stopped"))
         }
         for (name, text) in [("1 MB note", note + "last"), ("1 MB line", "first\n" + line + "\nlast")] {
             print("\(name), \(text.utf16.count) UTF-16 units, \(text.utf8.count) bytes")

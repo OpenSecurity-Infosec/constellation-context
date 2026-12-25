@@ -423,6 +423,116 @@ private func processorSeconds() -> Double {
         #expect(editor.effect.action == .handled)
     }
 
+    @Test func aForgottenReportIsNoticed() {
+        for keys in ["d", "2", "\"a", "v", "V", "/on", "ci", "f"] {
+            var editor = VimEditor("one t|wo three")
+            editor.mayMissReports = true
+            editor.press(keys)
+            // Someone changes the text and doesn't say so.
+            editor.text.insert("new ", at: 0)
+            editor.press("w")
+            #expect(editor.effect.isOutOfStep && editor.effect.action == .rejected, "\(keys)")
+            #expect(editor.text == "new one two three" && editor.engine.mode == .normal, "\(keys)")
+            #expect(editor.engine.pendingKeys.isEmpty && editor.engine.prompt == nil, "\(keys)")
+            editor.press("x")
+            #expect(!editor.effect.isOutOfStep && editor.text.length == 16, "\(keys)")
+        }
+    }
+
+    @Test func aForgottenReportWithNothingUnfinished() {
+        var editor = VimEditor("|one two")
+        editor.mayMissReports = true
+        editor.press("x")
+        editor.text.append(" three")
+        editor.press("w")
+        #expect(editor.effect.isOutOfStep && editor.marked == "ne |two three")
+        editor.press("b")
+        #expect(!editor.effect.isOutOfStep)
+        // While typing, no key is lost.
+        editor.press("ia")
+        editor.text.append("!")
+        editor.press("b")
+        #expect(editor.effect.isOutOfStep && editor.effect.action == .passThrough && editor.text == "abne two three!")
+        editor.press("<Esc>")
+        #expect(!editor.effect.isOutOfStep && editor.engine.mode == .normal && editor.problem == nil)
+    }
+
+    @Test func forgottenUndoResetAndClick() {
+        var engine = VimEngine()
+        let start = NSRange(location: 0, length: 0)
+        let edit = engine.handle(VimKeyEvent(character: "x"), in: "one", selection: start)
+        #expect(edit.edit != nil && !edit.isOutOfStep)
+        // Undone, without didUndo.
+        #expect(engine.handle(VimKeyEvent(character: "l"), in: "one", selection: start).isOutOfStep)
+        // Another note, without reset: noticed by a click too.
+        engine.didSelect(start, in: "another")
+        #expect(engine.handle(VimKeyEvent(character: "l"), in: "another", selection: start).isOutOfStep)
+        #expect(!engine.handle(VimKeyEvent(character: "l"), in: "another", selection: start).isOutOfStep)
+        engine.reset(keepingMarks: false)
+        #expect(!engine.handle(VimKeyEvent(character: "l"), in: "the third", selection: start).isOutOfStep)
+        // One change reported, the one before it not.
+        engine.textDidChange(in: start, replacement: "b", text: "abthe third")
+        #expect(engine.handle(VimKeyEvent(character: "l"), in: "abthe third", selection: start).isOutOfStep)
+    }
+
+    @Test func aRefusedEdit() {
+        for keys in ["dw", "x", "p", "cwx", "vd", "3J", "yyp", "\"add", "rz", "o"] {
+            var editor = VimEditor("one t|wo\nthree\nfour")
+            editor.press("ylma")
+            editor.refusesEdits = true
+            editor.press(String(keys.prefix(keys == "cwx" ? 2 : 9)))
+            #expect(editor.marked == "one t|wo\nthree\nfour", "\(keys)")
+            #expect(editor.engine.mode == .normal && editor.engine.pendingKeys.isEmpty, "\(keys)")
+            #expect(editor.engine.register("a") == nil, "\(keys)")
+            #expect(editor.engine.mark("a", in: editor.text) == 5, "\(keys)")
+            editor.refusesEdits = false
+            editor.press("x")
+            #expect(editor.marked == "one t|o\nthree\nfour" && editor.undoCount == 1 && editor.problem == nil, "\(keys)")
+        }
+        // Esc after `3i` types the rest; refused once, it still leaves.
+        var editor = VimEditor("|one")
+        editor.press("3iab")
+        editor.refusesEdits = true
+        editor.press("<Esc>")
+        #expect(editor.engine.mode == .insert)
+        editor.press("<Esc>")
+        #expect(editor.engine.mode == .normal && editor.text == "abone" && editor.undoCount == 1)
+    }
+
+    @Test func anEndlessMacroIsStopped() {
+        for (keys, runs) in [("qqA more<Esc>q99999999@q", 2), ("qq0v@qq@q", 1)] {
+            var results: Set<String> = []
+            for _ in 0..<runs {
+                var editor = VimEditor("on|e two")
+                let presses = VimEditor.keys(keys)
+                for press in presses.dropLast() { editor.press(press) }
+                let before = editor.text as String, steps = editor.undoCount
+                editor.press(presses[presses.count - 1])
+                #expect(editor.effect.action == .rejected && editor.effect.message != nil, "\(keys)")
+                #expect(editor.engine.mode == .normal && editor.engine.pendingKeys.isEmpty && editor.problem == nil, "\(keys)")
+                results.insert(editor.text as String)
+                // One step takes all of it back.
+                if editor.undoCount > steps { editor.press("u") }
+                #expect(editor.text as String == before, "\(keys)")
+            }
+            #expect(results.count == 1, "the same place every time: \(keys)")
+        }
+        // One that runs into the end of the text stops by itself, as in Vim.
+        var editor = VimEditor("|one two three four")
+        editor.press("qqwx@qq0@q")
+        #expect(editor.marked == "one o hree o|u")
+        #expect(editor.effect.action == .rejected && editor.effect.message == nil)
+    }
+
+    /// Two thousand lines, thirty-four keys each, is work and not a mistake.
+    @Test func aLongMacroFinishes() {
+        var editor = VimEditor("|" + String(repeating: "one two\n", count: 2000))
+        editor.keepsEffects = false
+        editor.press("qq0cwnew text<Esc>wx.A, end<Esc>0f,r;jq")
+        editor.press("1999@q")
+        #expect(editor.effect.message == nil && editor.text.hasSuffix("new text o; end\n") && !editor.text.contains("one"))
+    }
+
     @Test func onlyAnIdleEscapeMayClose() {
         for keys in ["i", "v", "V", "R", "2", "d", "\"a", "/x", "f", "q"] {
             var editor = VimEditor("o|ne")
