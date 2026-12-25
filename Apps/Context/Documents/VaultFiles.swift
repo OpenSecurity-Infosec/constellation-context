@@ -155,7 +155,8 @@ actor VaultFileLister {
                 next[path] = entry
                 switch entry.found {
                 case .note: continue
-                case .companion: listing.notNotes.insert(path)
+                // One that lost its file is shown, or nobody could find it.
+                case .companion: if there.contains(String(name.dropLast(3))) { listing.notNotes.insert(path) }
                 case .file(let kind):
                     if url.pathExtension.lowercased() == "md" { listing.notNotes.insert(path) }
                     let modified = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9

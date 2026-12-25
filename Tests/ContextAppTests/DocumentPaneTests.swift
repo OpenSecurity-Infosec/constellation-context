@@ -48,6 +48,18 @@ import Testing
     }
 }
 
+private extension PDFPane {
+    init(
+        title: String, pageSizes: [CGSize], passages: [Passage], leftOutIDs: Set<String>,
+        loadPage: @escaping (Int, Int) async throws -> PagePicture, onOpenLink: @escaping (URL) -> Void,
+        onToggleLeaveOut: @escaping (Passage) -> Void
+    ) {
+        self.init(
+            title: title, pageSizes: pageSizes, passages: PagePassages(passages), leftOutIDs: leftOutIDs, selection: PassageSelection(),
+            loadPage: loadPage, onOpenLink: onOpenLink, onToggleLeaveOut: onToggleLeaveOut)
+    }
+}
+
 /// The real panes in a window, with pictures made here instead of a file.
 @MainActor
 @Suite(.serialized) struct DocumentPaneTests {
