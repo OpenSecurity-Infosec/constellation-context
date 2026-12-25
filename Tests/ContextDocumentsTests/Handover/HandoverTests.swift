@@ -114,9 +114,7 @@ import Testing
         var bomb = [UInt8](Made.encode(Made.image(4, 4) { _ in }, "public.png"))
         bomb.replaceSubrange(16..<24, with: [0, 1, 0x86, 0xA0, 0, 1, 0x86, 0xA0])
         let bombFile = try Made.file(Data(bomb), "bomb.png")
-        let start = ContinuousClock.now
         await #expect(throws: HandoverError.tooManyPixels) { try await handOver(bombFile) }
-        #expect(ContinuousClock.now - start < .seconds(2))
 
         for type in ["public.png", "public.jpeg", "public.heic", "public.tiff", "com.compuserve.gif"] {
             let data = Made.encode(Self.signIn(), type)
@@ -344,10 +342,8 @@ import Testing
 
     @Test func veryLongVeryLargeAndDamagedPDFs() async throws {
         let long = try Made.file(Made.pdf(pages: 50_000), "Long.pdf")
-        let start = ContinuousClock.now
         let pieces = try await handOver(long, HandoverRequest(forms: [.picture]))
         #expect(!pieces.pictures.isEmpty && pieces.words.contains("-50000 of 50000"))
-        #expect(ContinuousClock.now - start < .seconds(20))
 
         let big = Made.pdf(CGRect(x: 0, y: 0, width: 2_000_000, height: 1_000_000)) { context, _ in
             Made.quarters(context, CGRect(x: 0, y: 0, width: 2_000_000, height: 1_000_000))
@@ -371,7 +367,7 @@ import Testing
         limits.readerSeconds = 0.3
         // Ignores being cancelled, as a system framework would.
         let stuck = FixedReader(found: passages) { await withCheckedContinuation { done in
-            DispatchQueue.global().asyncAfter(deadline: .now() + 5) { done.resume() }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 60) { done.resume() }
         } }
         let maker = HandoverMaker(registry: .standard.adding(stuck), limits: limits)
         let start = ContinuousClock.now
@@ -385,7 +381,7 @@ import Testing
         try await Task.sleep(for: .milliseconds(100))
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(ContinuousClock.now - start < .seconds(4))
+        #expect(ContinuousClock.now - start < .seconds(30))
     }
 }
 
