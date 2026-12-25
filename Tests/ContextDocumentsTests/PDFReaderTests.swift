@@ -1,4 +1,4 @@
-import ContextDocuments
+@testable import ContextDocuments
 import ContextDomain
 import Foundation
 import PDFKit
@@ -19,15 +19,16 @@ import Testing
     }
 
     @Test func normalPageNeverReachesVisionAndIdsAreStable() async throws {
+        let data = Fixtures.manualPDF(pages: [normalPage])
         let counter = CountingRecognizer()
-        let url = try tempPDF(Fixtures.manualPDF(pages: [normalPage]), "normal")
-        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try Fixtures.read(data, recognizer: counter)
+        #expect(counter.calls == 0)
 
-        let registry = DocumentRegistry.standard.adding(PDFReader(recognizer: counter))
+        let url = try tempPDF(data, "normal")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let registry = DocumentRegistry.standard.adding(PDFReader())
         let first = try await registry.open(url)
         let second = try await registry.open(url)
-
-        #expect(counter.calls == 0)
         #expect(first.passagesForPerson.map { $0.id } == second.passagesForPerson.map { $0.id })
         #expect(first.passagesForPerson.first?.id == "p1#1")
         #expect(first.passagesForPerson.first?.place == "Page 1")
@@ -51,24 +52,20 @@ import Testing
         let counter = CountingRecognizer(blocks: [
             RecognizedBlock(text: "canned scan words", x: 0.1, y: 0.2, width: 0.5, height: 0.05),
         ])
-        let url = try tempPDF(Fixtures.manualPDF(pages: [
-            Fixtures.ManualPage(textOps: []),
-        ]), "blank")
-        defer { try? FileManager.default.removeItem(at: url) }
-
-        let opened = try await DocumentRegistry.standard.adding(PDFReader(recognizer: counter)).open(url)
+        let passages = try Fixtures.read(Fixtures.manualPDF(pages: [Fixtures.ManualPage()]), recognizer: counter)
         #expect(counter.calls == 1)
-        #expect(opened.passagesForPerson.first?.text == "canned scan words")
-        #expect(opened.passagesForPerson.first?.id == "p1#1")
-        #expect(opened.passagesForPerson.first?.areas.first?.page == 1)
+        #expect(passages.first?.text == "canned scan words")
+        #expect(passages.first?.id == "r1#1")
+        #expect(passages.first?.areas.first?.page == 1)
     }
 
     @Test func scannedPageGivesReadableTextWithRealVision() async throws {
-        let (image, _) = try Fixtures.textImage(size: CGSize(width: 1600, height: 1100), lines: [
-            (text: "Harbour lantern", at: CGPoint(x: 120, y: 850), fontSize: 110),
-            (text: "signal fires", at: CGPoint(x: 120, y: 620), fontSize: 110),
-        ])
-        let url = try tempPDF(Fixtures.scannedPDF(image: image, pageSize: CGSize(width: 612, height: 792)), "scan")
+        let url = try tempPDF(Fixtures.rawPDF(
+            [Fixtures.RawPage(Fixtures.showScan, resources: Fixtures.scanResources)],
+            objects: [Fixtures.scan([
+                (text: "Harbour lantern", at: CGPoint(x: 120, y: 1250), fontSize: 90),
+                (text: "signal fires", at: CGPoint(x: 120, y: 1020), fontSize: 90),
+            ])]), "scan")
         defer { try? FileManager.default.removeItem(at: url) }
 
         let opened = try await DocumentRegistry.standard.adding(PDFReader()).open(url)

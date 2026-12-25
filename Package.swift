@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "ContextAutomation", targets: ["ContextAutomation"]),
         .executable(name: "contextctl", targets: ["contextctl"]),
+        .executable(name: "context-reader", targets: ["context-reader"]),
         .library(name: "ContextDomain", targets: ["ContextDomain"]),
         .library(name: "ContextMath", targets: ["ContextMath"]),
         .library(name: "ContextVault", targets: ["ContextVault"]),
@@ -37,12 +38,12 @@ let package = Package(
         .target(name: "ContextSQLite", linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(
             name: "ContextApp",
-            dependencies: ["ContextDomain", "ContextMath", "ContextVault", "ContextStore", "ContextHarness", "ContextAI", "ContextExport"],
+            dependencies: ["ContextDomain", "ContextMath", "ContextVault", "ContextStore", "ContextHarness", "ContextAI", "ContextExport", "ContextDocuments"],
             path: "Apps/Context"
         ),
         .testTarget(name: "ContextDomainTests", dependencies: ["ContextDomain", "ContextExport"], path: "Tests/ContextDomainTests"),
         .testTarget(name: "ContextMathTests", dependencies: ["ContextMath", "ContextDomain"], path: "Tests/ContextMathTests"),
-        .testTarget(name: "ContextAppTests", dependencies: ["ContextApp", "ContextStore", "ContextVault", "ContextDomain"], path: "Tests/ContextAppTests"),
+        .testTarget(name: "ContextAppTests", dependencies: ["ContextApp", "ContextStore", "ContextVault", "ContextDomain", "ContextDocuments"], path: "Tests/ContextAppTests"),
         .testTarget(name: "ContextStoreTests", dependencies: ["ContextStore", "ContextDomain", "ContextVault"], path: "Tests/ContextStoreTests"),
         .testTarget(name: "ContextHarnessTests", dependencies: ["ContextHarness", "ContextStore", "ContextVault", "ContextDomain"], path: "Tests/ContextHarnessTests"),
         .testTarget(name: "ContextAITests", dependencies: ["ContextAI"], path: "Tests/ContextAITests"),
@@ -51,6 +52,8 @@ let package = Package(
         .testTarget(name: "ContextSQLiteTests", dependencies: ["ContextSQLite"], path: "Tests/ContextSQLiteTests"),
         // Readers that need PDFKit, Vision, ImageIO, AppKit or SQLite (ADR-0003).
         .target(name: "ContextDocuments", dependencies: ["ContextDomain"]),
-        .testTarget(name: "ContextDocumentsTests", dependencies: ["ContextDocuments", "ContextDomain"]),
+        // Opens PDFs and pictures for the app and contextctl (ADR-0003).
+        .executableTarget(name: "context-reader", dependencies: ["ContextDocuments"], path: "Sources/ContextReaderTool"),
+        .testTarget(name: "ContextDocumentsTests", dependencies: ["ContextDocuments", "ContextDomain", "context-reader"]),
     ]
 )

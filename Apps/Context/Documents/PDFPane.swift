@@ -1,245 +1,158 @@
-import AppKit
+import ContextDocuments
 import ContextDomain
-import PDFKit
 import SwiftUI
 
-/// Pure geometry the document panes share: where a page fitted into a
-/// pane sits, and where a passage area lands inside it.
-enum DocumentPaneLayout {
-    static func fittedRect(in container: CGSize, pageSize: CGSize) -> CGRect {
-        guard container.width > 0, container.height > 0 else { return .zero }
-        guard pageSize.width > 0, pageSize.height > 0 else {
-            return CGRect(origin: .zero, size: container)
-        }
-        let scale = min(container.width / pageSize.width, container.height / pageSize.height)
-        let width = pageSize.width * scale
-        let height = pageSize.height * scale
-        return CGRect(x: (container.width - width) / 2, y: (container.height - height) / 2, width: width, height: height)
-    }
-
-    static func rect(for area: PassageArea, in fitted: CGRect) -> CGRect {
-        CGRect(
-            x: fitted.minX + area.x * fitted.width,
-            y: fitted.minY + area.y * fitted.height,
-            width: area.width * fitted.width,
-            height: area.height * fitted.height
-        )
-    }
-}
-
-/// The tappable outlines a person uses to leave a passage out, drawn over
-/// the page at `fitted`. A left-out passage is dashed, as on the screen.
-struct PassageOverlayRects: View {
-    let fitted: CGRect
-    let passages: [Passage]
-    let leftOutIDs: Set<String>
-    let onToggleLeaveOut: (String) -> Void
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(passages, id: \.id) { passage in
-                ForEach(Array(passage.areas.enumerated()), id: \.offset) { _, area in
-                    PassageRectView(
-                        rect: DocumentPaneLayout.rect(for: area, in: fitted),
-                        fitted: fitted,
-                        leftOut: leftOutIDs.contains(passage.id),
-                        accessibilityText: "\(passage.place): \(passage.text)",
-                        onToggle: { onToggleLeaveOut(passage.id) }
-                    )
-                }
-            }
-        }
-        .frame(width: fitted.width, height: fitted.height, alignment: .topLeading)
-    }
-}
-
-/// A PDF page with its page count, zoom and leave-out outlines, matching
-/// `canvas/Pdf.dc.html`. Values and closures in: the host passes the file
-/// URL (PDFKit's own document is the only disk access a view makes here),
-/// the crop-box size of each page in points, the passages for the whole
-/// file, the left-out ids, and what a tap on an outline does. No window
-/// hosts this yet; see the C18 report for the exact host wiring.
+/// A PDF, page under page, with the passages a person can leave out, as in
+/// `canvas/Pdf.dc.html`.
+///
+/// The app never opens the file. It shows pictures from the helper, so
+/// nothing in the file can act here (ADR-0003). Values and closures in: the
+/// host passes what `DocumentRegistry.open` and `ReaderHelper` gave it. If
+/// either fails, the host shows the file's name, kind, size and the error's
+/// sentence instead of this pane. No window hosts it yet.
 struct PDFPane: View {
     let title: String
-    let documentURL: URL
+    /// In points, for every page.
     let pageSizes: [CGSize]
     let passages: [Passage]
     let leftOutIDs: Set<String>
-    let onToggleLeaveOut: (String) -> Void
+    /// A page number from 1 and the longest side in pixels.
+    let loadPage: (Int, Int) async throws -> PagePicture
+    let onOpenLink: (URL) -> Void
+    /// Save `Passage.mark`, not the id.
+    let onToggleLeaveOut: (Passage) -> Void
 
-    @State private var currentPage = 1
-    @State private var zoom: CGFloat = 1
-    /// The current page's crop box in PDFView bounds coordinates
-    /// (bottom-left origin), reported by PDFKit's own conversion. The
-    /// PDFView insets and centres the page inside its bounds, so the
-    /// fitted rect alone would put the outlines a few points off the
-    /// words at any zoom.
-    @State private var pageRectInView: CGRect = .zero
-
-    private var pageCount: Int { max(1, pageSizes.count) }
-    private var currentPageSize: CGSize {
-        pageSizes.indices.contains(currentPage - 1) ? pageSizes[currentPage - 1] : CGSize(width: 612, height: 792)
-    }
-    private var currentPassages: [Passage] {
-        passages.filter { passage in
-            passage.areas.contains { $0.page == currentPage } || passage.areas.isEmpty && passage.place == "Page \(currentPage)"
-        }
-    }
-
-    /// The page's rect in pane coordinates (top-left) inside `bounds`,
-    /// when PDFKit has reported it; otherwise `bounds` itself.
-    private func overlayFitted(in bounds: CGRect) -> CGRect {
-        guard pageRectInView.width > 0, pageRectInView.height > 0 else { return bounds }
-        return CGRect(
-            x: bounds.minX + pageRectInView.minX,
-            y: bounds.minY + bounds.height - pageRectInView.maxY,
-            width: pageRectInView.width,
-            height: pageRectInView.height
-        )
-    }
+    @State private var current: Int? = 1
+    @State private var zoom = 1.0
+    @State private var selected: String?
+    @GestureState private var pinch = 1.0
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         GeometryReader { proxy in
-            let fitted = DocumentPaneLayout.fittedRect(in: proxy.size, pageSize: currentPageSize)
-            let zoomedFitted = CGRect(
-                origin: .zero,
-                size: CGSize(width: fitted.width * zoom, height: fitted.height * zoom)
-            )
-            ZStack(alignment: .bottom) {
-                // No ScrollView at fit-to-pane zoom: PDFKit's own scroll
-                // view draws blank when nested inside SwiftUI's. The
-                // scroll view is only for zoomed-in sizes.
-                if zoom <= 1 {
-                    ZStack(alignment: .topLeading) {
-                        PDFDocumentView(documentURL: documentURL, pageIndex: currentPage - 1, pageRect: $pageRectInView)
-                            .frame(width: fitted.width, height: fitted.height)
-                            .offset(x: fitted.minX, y: fitted.minY)
-                        PassageOverlayRects(
-                            fitted: overlayFitted(in: fitted),
-                            passages: currentPassages,
-                            leftOutIDs: leftOutIDs,
-                            onToggleLeaveOut: onToggleLeaveOut
-                        )
-                        .offset(x: overlayFitted(in: fitted).minX, y: overlayFitted(in: fitted).minY)
+            let widest = max(1, pageSizes.map(\.width).max() ?? 1)
+            // The screen has 80 points of room beside a 560 point page.
+            let scale = min(proxy.size.width * 0.78, 900) * zoom * pinch / widest
+            ScrollView(zoom * pinch > 1 ? [.vertical, .horizontal] : .vertical) {
+                LazyVStack(spacing: 16) {
+                    ForEach(Array(pageSizes.enumerated()), id: \.offset) { index, size in
+                        PDFPageView(
+                            number: index + 1, size: CGSize(width: size.width * scale, height: size.height * scale),
+                            passages: byPage[index + 1] ?? [], leftOutIDs: leftOutIDs, selected: selected,
+                            load: loadPage, onOpenLink: onOpenLink, onToggleLeaveOut: onToggleLeaveOut)
+                        .id(index + 1)
                     }
-                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .accessibilityLabel("\(title), page \(currentPage) of \(pageCount)")
-                } else {
-                    ScrollView([.horizontal, .vertical]) {
-                        ZStack(alignment: .topLeading) {
-                            PDFDocumentView(documentURL: documentURL, pageIndex: currentPage - 1, pageRect: $pageRectInView)
-                                .frame(width: zoomedFitted.width, height: zoomedFitted.height)
-                            PassageOverlayRects(
-                                fitted: overlayFitted(in: zoomedFitted),
-                                passages: currentPassages,
-                                leftOutIDs: leftOutIDs,
-                                onToggleLeaveOut: onToggleLeaveOut
-                            )
-                            .offset(x: overlayFitted(in: zoomedFitted).minX, y: overlayFitted(in: zoomedFitted).minY)
-                        }
-                        .frame(width: zoomedFitted.width, height: zoomedFitted.height, alignment: .topLeading)
-                    }
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .accessibilityLabel("\(title), page \(currentPage) of \(pageCount)")
                 }
-
-                HStack(spacing: 12) {
-                    Button {
-                        zoom = max(1, zoom * 0.8)
-                    } label: { Image(systemName: "minus") }
-                    .buttonStyle(.plain)
-                    .disabled(zoom <= 1)
-                    .accessibilityLabel("Zoom out")
-
-                    Text("Page \(currentPage) of \(pageCount)")
-                        .font(.system(size: 13))
-
-                    Button {
-                        currentPage = max(1, currentPage - 1)
-                    } label: { Image(systemName: "chevron.left") }
-                    .buttonStyle(.plain)
-                    .disabled(currentPage <= 1)
-                    .accessibilityLabel("Previous page")
-
-                    Button {
-                        currentPage = min(pageCount, currentPage + 1)
-                    } label: { Image(systemName: "chevron.right") }
-                    .buttonStyle(.plain)
-                    .disabled(currentPage >= pageCount)
-                    .accessibilityLabel("Next page")
-
-                    Button {
-                        zoom = min(4, zoom * 1.25)
-                    } label: { Image(systemName: "plus") }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Zoom in")
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.18)))
-                .padding(.bottom, 12)
+                .scrollTargetLayout()
+                .frame(minWidth: proxy.size.width)
+                .padding(.top, 64)
+                .padding(.bottom, 64)
             }
+            .scrollPosition(id: $current, anchor: .center)
+            .overlay(alignment: .bottom) { pageNumber.padding(.bottom, 20) }
+        }
+        .background(Color.ctxEditorBackground)
+        .gesture(MagnifyGesture().updating($pinch) { value, pinch, _ in pinch = value.magnification }
+            .onEnded { setZoom(zoom * $0.magnification) })
+        .background { zoomKeys }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($isFocused)
+        .onAppear { isFocused = true }
+        .onKeyPress(keys: [.pageDown, .pageUp, .rightArrow, .leftArrow, .home, .end]) { press in
+            switch press.key {
+            case .home: current = 1
+            case .end: current = pageSizes.count
+            default:
+                let step = press.key == .pageDown || press.key == .rightArrow ? 1 : -1
+                current = min(max((current ?? 1) + step, 1), pageSizes.count)
+            }
+            return .handled
+        }
+        .marksPassagesWithKeys(passages, selected: $selected, toggle: onToggleLeaveOut)
+        .onChange(of: selected) {
+            if let page = passages.first(where: { $0.id == selected })?.areas.first?.page { current = page }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+
+    private var byPage: [Int: [Passage]] {
+        passages.reduce(into: [:]) { pages, passage in
+            for page in Set(passage.areas.map(\.page)) { pages[page, default: []].append(passage) }
         }
     }
+
+    private var pageNumber: some View {
+        Text("Page \(current ?? 1) of \(pageSizes.count)")
+            .font(.system(size: 14))
+            .monospacedDigit()
+            .foregroundStyle(Color(nsColor: ContextTheme.ink))
+            .frame(minWidth: 120)
+            .frame(height: 34)
+            .padding(.horizontal, 15)
+            .background(Color.ctxPanelBackground, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.18)))
+            .allowsHitTesting(false)
+    }
+
+    private var zoomKeys: some View {
+        Group {
+            Button("Zoom In") { setZoom(zoom * 1.25) }.keyboardShortcut("+")
+            Button("Zoom Out") { setZoom(zoom / 1.25) }.keyboardShortcut("-")
+            Button("Actual Size") { setZoom(1) }.keyboardShortcut("0")
+        }
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+
+    private func setZoom(_ new: Double) { zoom = min(max(new, 0.5), 4) }
 }
 
-private struct PassageRectView: View {
-    let rect: CGRect
-    let fitted: CGRect
-    let leftOut: Bool
-    let accessibilityText: String
-    let onToggle: () -> Void
+private struct PDFPageView: View {
+    let number: Int
+    let size: CGSize
+    let passages: [Passage]
+    let leftOutIDs: Set<String>
+    let selected: String?
+    let load: (Int, Int) async throws -> PagePicture
+    let onOpenLink: (URL) -> Void
+    let onToggleLeaveOut: (Passage) -> Void
+
+    @Environment(\.displayScale) private var displayScale
+    @State private var picture: PagePicture?
+    @State private var problem: String?
+
+    private var pixels: Int { Int((max(size.width, size.height) * displayScale).rounded(.up)) }
 
     var body: some View {
-        let fill: Color = leftOut ? Color.ctxAccent.opacity(0.22) : Color.clear
-        let stroke: Color = leftOut ? Color.primary.opacity(0.75) : Color.clear
-        let shape = RoundedRectangle(cornerRadius: 4)
-        return shape
-            .fill(fill)
-            .overlay(shape.strokeBorder(stroke, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])))
-            .frame(width: rect.width, height: rect.height)
-            .offset(x: rect.minX - fitted.minX, y: rect.minY - fitted.minY)
-            .contentShape(Rectangle())
-            .onTapGesture { onToggle() }
-            .accessibilityLabel(accessibilityText)
-            .accessibilityHint(leftOut ? "Included again" : "Leave this out")
-    }
-}
-
-private struct PDFDocumentView: NSViewRepresentable {
-    let documentURL: URL
-    let pageIndex: Int
-    @Binding var pageRect: CGRect
-
-    func makeNSView(context: Context) -> PDFView {
-        let view = PDFView()
-        view.displayMode = .singlePage
-        view.displayDirection = .vertical
-        view.autoScales = true
-        view.backgroundColor = .clear
-        view.document = PDFDocument(url: documentURL)
-        if pageIndex > 0, let page = view.document?.page(at: pageIndex) { view.go(to: page) }
-        return view
-    }
-
-    func updateNSView(_ view: PDFView, context: Context) {
-        if view.document?.documentURL != documentURL {
-            view.document = PDFDocument(url: documentURL)
-        }
-        if let document = view.document, let currentPage = view.currentPage,
-           document.index(for: currentPage) != pageIndex,
-           let page = document.page(at: pageIndex) {
-            view.go(to: page)
-        }
-        // Report where the page actually sits inside the PDFView, so the
-        // leave-out outlines land on the words PDFKit drew.
-        if let page = view.document?.page(at: pageIndex) {
-            let rect = view.convert(page.bounds(for: .cropBox), from: page)
-            if rect != pageRect, rect.width > 0, rect.height > 0 {
-                DispatchQueue.main.async { pageRect = rect }
+        ZStack {
+            Color.white
+            if let picture {
+                MarkablePage(
+                    picture: picture, number: number, size: size, passages: passages, leftOutIDs: leftOutIDs,
+                    selected: selected, onOpenLink: onOpenLink, onToggleLeaveOut: onToggleLeaveOut)
+            } else if let problem {
+                // No picture, so nothing to mark on it.
+                Text(problem).font(.system(size: 13)).foregroundStyle(.gray).padding(24)
             }
         }
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: 3))
+        .task(id: pixels) {
+            // Pages that only fly past, and sizes on the way to another,
+            // aren't worth a drawing.
+            guard (try? await Task.sleep(for: .milliseconds(80))) != nil else { return }
+            do {
+                picture = try await load(number, min(pixels, PagePicture.maxLongSide))
+                problem = nil
+            } catch is CancellationError {} catch {
+                guard picture == nil else { return }
+                problem = (error as? VisualDocumentError)?.message ?? (error as? DocumentError)?.message
+                    ?? VisualDocumentError.helperFailed.message
+            }
+        }
+        // A long file would otherwise keep every page it ever showed.
+        .onDisappear { picture = nil }
     }
 }

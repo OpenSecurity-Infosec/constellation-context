@@ -1,73 +1,64 @@
-import AppKit
+import ContextDocuments
 import ContextDomain
 import SwiftUI
 
 /// A picture fitted in the pane, with zoom to full size and the passages
 /// a person can mark "leave out" shown on it. The separate picture screen
-/// was removed, so this is the whole surface (see the C18 report).
+/// was removed, so this is the whole surface.
 ///
-/// Values and closures in: the host passes the decoded image and its pixel
-/// size (no disk access in the view), the file's passages, the left-out
-/// ids, and what a tap on an outline does. No window hosts this yet.
+/// Values and closures in: the host passes the picture from `ReaderHelper`,
+/// so the app doesn't decode the file itself. No window hosts this yet.
 struct ImagePane: View {
     let title: String
-    let image: NSImage
-    let pixelSize: CGSize
+    let picture: PagePicture
     let passages: [Passage]
     let leftOutIDs: Set<String>
-    let onToggleLeaveOut: (String) -> Void
+    /// Save `Passage.mark`, not the id.
+    let onToggleLeaveOut: (Passage) -> Void
 
     @State private var fullSize = false
+    @State private var selected: String?
+    @FocusState private var isFocused: Bool
+
+    private var pixelSize: CGSize { CGSize(width: picture.image.width, height: picture.image.height) }
 
     var body: some View {
         GeometryReader { proxy in
-            let fitted = DocumentPaneLayout.fittedRect(in: proxy.size, pageSize: pixelSize)
-            ZStack(alignment: .bottom) {
+            Group {
                 if fullSize {
-                    ScrollView([.horizontal, .vertical]) {
-                        ZStack(alignment: .topLeading) {
-                            Image(nsImage: image)
-                                .resizable()
-                                .frame(width: pixelSize.width, height: pixelSize.height)
-                            PassageOverlayRects(
-                                fitted: CGRect(origin: .zero, size: pixelSize),
-                                passages: passages,
-                                leftOutIDs: leftOutIDs,
-                                onToggleLeaveOut: onToggleLeaveOut
-                            )
-                        }
-                        .frame(width: pixelSize.width, height: pixelSize.height, alignment: .topLeading)
-                    }
+                    ScrollView([.horizontal, .vertical]) { page(pixelSize) }
                 } else {
-                    ZStack(alignment: .topLeading) {
-                        Image(nsImage: image)
-                            .resizable()
-                            .frame(width: fitted.width, height: fitted.height)
-                            .offset(x: fitted.minX, y: fitted.minY)
-                        PassageOverlayRects(
-                            fitted: fitted,
-                            passages: passages,
-                            leftOutIDs: leftOutIDs,
-                            onToggleLeaveOut: onToggleLeaveOut
-                        )
-                        .offset(x: fitted.minX, y: fitted.minY)
-                    }
-                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+                    page(DocumentPaneLayout.fittedRect(in: proxy.size, pageSize: pixelSize).size)
                 }
-
-                Button {
-                    fullSize.toggle()
-                } label: {
-                    Label(fullSize ? "Fit to pane" : "Full size", systemImage: fullSize ? "arrow.down.left.and.arrow.up.right" : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 13))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .background(Color(nsColor: .controlBackgroundColor))
-            .accessibilityLabel(title)
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .overlay(alignment: .bottomTrailing) { sizeButton }
         }
+        .background(Color.ctxEditorBackground)
+        .focusable()
+        .focusEffectDisabled()
+        .focused($isFocused)
+        .onAppear { isFocused = true }
+        .marksPassagesWithKeys(passages, selected: $selected, toggle: onToggleLeaveOut)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+
+    private func page(_ size: CGSize) -> some View {
+        MarkablePage(
+            picture: picture, number: 1, size: size, passages: passages, leftOutIDs: leftOutIDs,
+            selected: selected, onOpenLink: { _ in }, onToggleLeaveOut: onToggleLeaveOut)
+    }
+
+    private var sizeButton: some View {
+        Button {
+            fullSize.toggle()
+        } label: {
+            Label(fullSize ? "Fit to pane" : "Full size", systemImage: fullSize ? "arrow.down.left.and.arrow.up.right" : "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 13))
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .padding(12)
     }
 }

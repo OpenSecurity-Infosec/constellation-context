@@ -1,5 +1,6 @@
 import AppKit
-import ContextDocuments
+@testable import ContextDocuments
+import ContextDomain
 import CoreGraphics
 import CoreText
 import Foundation
@@ -182,17 +183,91 @@ enum Fixtures {
         return Data(out.utf8)
     }
 
-    /// A PDF page that is only a picture of text (a scan): an image-only
-    /// PDFKit page, so the page has no embedded text at all.
-    static func scannedPDF(image: CGImage, pageSize: CGSize) throws -> Data {
-        let nsImage = NSImage(cgImage: image, size: pageSize)
-        guard let page = PDFPage(image: nsImage, options: [.mediaBox: NSValue(rect: CGRect(origin: .zero, size: pageSize))]) else {
-            throw FixtureError.failed
+    /// A page in raw drawing commands. Font F1 is there already.
+    struct RawPage {
+        var commands: Data
+        /// Inside `/Resources`, such as `/XObject << /X 4 0 R >>`.
+        var resources = ""
+        /// Inside the page itself, such as `/Annots [...]`.
+        var more = ""
+
+        init(_ commands: String, resources: String = "", more: String = "") {
+            self.commands = Data(commands.utf8); self.resources = resources; self.more = more
         }
-        let document = PDFDocument()
-        document.insert(page, at: 0)
-        guard let data = document.dataRepresentation() as Data? else { throw FixtureError.failed }
-        return data
+    }
+
+    /// `objects` become 4 0 R, 5 0 R and so on.
+    static func rawPDF(_ pages: [RawPage], objects extra: [Data] = [], catalog: String = "") -> Data {
+        var objects = [Data(), Data(), Data("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".utf8)] + extra
+        var kids: [String] = []
+        for page in pages {
+            objects.append(stream("", page.commands))
+            objects.append(Data("""
+                << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents \(objects.count) 0 R \
+                /Resources << /Font << /F1 3 0 R >> \(page.resources) >> \(page.more) >>
+                """.utf8))
+            kids.append("\(objects.count) 0 R")
+        }
+        objects[0] = Data("<< /Type /Catalog /Pages 2 0 R \(catalog) >>".utf8)
+        objects[1] = Data("<< /Type /Pages /Kids [\(kids.joined(separator: " "))] /Count \(kids.count) >>".utf8)
+        var out = Data("%PDF-1.7\n".utf8), table = "0000000000 65535 f \n"
+        for (index, object) in objects.enumerated() {
+            table += String(format: "%010d 00000 n \n", out.count)
+            out += Data("\(index + 1) 0 obj\n".utf8) + object + Data("\nendobj\n".utf8)
+        }
+        let start = out.count
+        out += Data("xref\n0 \(objects.count + 1)\n\(table)trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(start)\n%%EOF\n".utf8)
+        return out
+    }
+
+    static func stream(_ about: String, _ data: Data) -> Data {
+        Data("<< \(about) /Length \(data.count) >>\nstream\n".utf8) + data + Data("\nendstream".utf8)
+    }
+
+    static func line(_ text: String, _ x: Double, _ y: Double, size: Double = 14, mode: String = "0 g") -> String {
+        "\(mode) BT /F1 \(size) Tf \(x) \(y) Td (\(text)) Tj ET\n"
+    }
+
+    /// A page-sized image of these lines, as object data and drawing command.
+    static func scan(_ lines: [(text: String, at: CGPoint, fontSize: CGFloat)]) throws -> Data {
+        let (image, _) = try textImage(size: CGSize(width: 1224, height: 1584), lines: lines)
+        let data = NSMutableData()
+        guard let out = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { throw FixtureError.failed }
+        CGImageDestinationAddImage(out, image, nil)
+        guard CGImageDestinationFinalize(out) else { throw FixtureError.failed }
+        return stream("/Type /XObject /Subtype /Image /Width 1224 /Height 1584 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode", data as Data)
+    }
+    static let showScan = "q 612 0 0 792 0 0 cm /X Do Q\n"
+    static let scanResources = "/XObject << /X 4 0 R >>"
+
+    /// Each form draws the next one ten times: 10^`depth` steps from 3 KB.
+    static func nestedForms(depth: Int = 14) -> Data {
+        let forms = (0..<depth).map { level -> Data in
+            let next = level + 1 < depth
+            return stream("/Type /XObject /Subtype /Form /BBox [0 0 612 792]"
+                + (next ? " /Resources << /XObject << /X \(5 + level) 0 R >> >>" : ""),
+                Data((next ? String(repeating: "/X Do\n", count: 10) : "0 0 1 1 re f\n").utf8))
+        }
+        return rawPDF([RawPage(line("Harbour lanterns guide the ferry", 72, 700) + "/X Do\n", resources: scanResources)], objects: forms)
+    }
+
+    static func zlib(_ data: Data) throws -> Data {
+        // Foundation writes the bare form; PDF wants two bytes in front and
+        // doesn't miss the checksum.
+        Data([0x78, 0xDA]) + (try (data as NSData).compressed(using: .zlib) as Data)
+    }
+
+    /// Words and page count only: the reader tests that don't need a helper.
+    static func read(_ data: Data, hidden: Bool = false, recognizer: any TextRecognizing = CountingRecognizer()) throws -> [Passage] {
+        var passages: [Passage] = []
+        try PDFReader.read(data, includesHidden: hidden, recognizer: recognizer) { passages += $0 }
+        return passages
+    }
+
+    static func temp(_ data: Data, _ ext: String) throws -> URL {
+        let url = tempURL("file").appendingPathExtension(ext)
+        try data.write(to: url)
+        return url
     }
 
     /// Renders a PDF page the way it is shown: crop box, rotation applied.
@@ -230,30 +305,19 @@ enum Fixtures {
     }
 }
 
-/// Counts recogniser calls and reports canned blocks (or the PNG's size).
+/// Counts recogniser calls and reports canned blocks.
 final class CountingRecognizer: TextRecognizing, @unchecked Sendable {
     private let lock = NSLock()
-    private var _calls = 0
     private var _sizes: [CGSize] = []
     let blocks: [RecognizedBlock]
 
     init(blocks: [RecognizedBlock] = []) { self.blocks = blocks }
 
-    var calls: Int { lock.withLock { _calls } }
+    var calls: Int { sizes.count }
     var sizes: [CGSize] { lock.withLock { _sizes } }
 
-    func recognizeText(inPNG data: Data) async throws -> [RecognizedBlock] {
-        var size = CGSize.zero
-        if let source = CGImageSourceCreateWithData(data as CFData, nil),
-           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-           let width = properties[kCGImagePropertyPixelWidth] as? Int,
-           let height = properties[kCGImagePropertyPixelHeight] as? Int {
-            size = CGSize(width: width, height: height)
-        }
-        lock.withLock {
-            _calls += 1
-            _sizes.append(size)
-        }
+    func recognizeText(in image: CGImage) throws -> [RecognizedBlock] {
+        lock.withLock { _sizes.append(CGSize(width: image.width, height: image.height)) }
         return blocks
     }
 }

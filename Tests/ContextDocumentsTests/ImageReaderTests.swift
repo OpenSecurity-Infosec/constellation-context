@@ -1,4 +1,4 @@
-import ContextDocuments
+@testable import ContextDocuments
 import ContextDomain
 import Foundation
 import ImageIO
@@ -53,7 +53,7 @@ import UniformTypeIdentifiers
         let counter = CountingRecognizer(blocks: [
             RecognizedBlock(text: "Sideways", x: 0.4, y: 0.4, width: 0.2, height: 0.1),
         ])
-        _ = try await DocumentRegistry.standard.adding(ImageReader(recognizer: counter)).open(url)
+        _ = try ImageReader.read(Data(contentsOf: url), recognizer: counter)
         #expect(counter.calls == 1)
         #expect(counter.sizes.first?.width == 1000)
         #expect(counter.sizes.first?.height == 1600)

@@ -1,8 +1,8 @@
 import AppKit
 @testable import ContextApp
+import ContextDocuments
 import ContextDomain
 import Foundation
-import PDFKit
 import SwiftUI
 import Testing
 
@@ -30,180 +30,210 @@ import Testing
     }
 }
 
-/// Renders the real `PDFPane` light and dark to PNGs for comparison with
-/// `canvas/Pdf.dc.html`, without Screen Recording permission. Opt-in:
-/// set CONTEXT_SNAPSHOT_DIR to a temp folder outside the repo.
+/// The real panes in a window, with pictures made here instead of a file.
 @MainActor
-@Suite(.serialized) struct DocumentPaneSnapshotTests {
+@Suite(.serialized) struct DocumentPaneTests {
+    /// What the pane asked for and told its host.
+    @MainActor final class Host {
+        var loaded: Set<Int> = []
+        var toggled: [String] = []
+        var opened: [URL] = []
+    }
+
+    nonisolated static func passage(_ page: Int, _ number: Int, y: Double, _ text: String) -> Passage {
+        Passage(id: Passage.id("p", page, number), text: text, place: "Page \(page)",
+                areas: [PassageArea(page: page, x: 0.1, y: y, width: 0.8, height: 0.06)])
+    }
+
+    private func picture(_ size: CGSize = CGSize(width: 612, height: 792), links: [PagePicture.Link] = [], draw: (CGContext) -> Void = { _ in }) throws -> PagePicture {
+        let context = try #require(CGContext(
+            data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(.white)
+        context.fill(CGRect(origin: .zero, size: size))
+        draw(context)
+        return try PagePicture(image: #require(context.makeImage()), links: links)
+    }
+
+    private func window(_ view: some View, _ size: CGSize = CGSize(width: 720, height: 760)) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: CGPoint(x: 80, y: 80), size: size),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.contentView = NSHostingView(rootView: view)
+        window.makeKeyAndOrderFront(nil)
+        return window
+    }
+
+    /// Waits for something to become true, for as long as a busy Mac needs.
+    private func until(_ what: String, _ isTrue: () -> Bool) async throws {
+        for _ in 0..<3_000 {
+            if isTrue() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        Issue.record("never happened: \(what)")
+    }
+
+    private func press(_ window: NSWindow, _ key: Int, _ code: UInt16) throws {
+        let text = String(try #require(UnicodeScalar(key)))
+        for kind in [NSEvent.EventType.keyDown, .keyUp] {
+            window.sendEvent(try #require(NSEvent.keyEvent(
+                with: kind, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: code)))
+        }
+    }
+
+    private func click(_ window: NSWindow, _ point: CGPoint) throws {
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try #require(NSEvent.mouseEvent(
+                with: kind, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
+    }
+
+    /// Page Down moves the pages and the outlines together: a click on the
+    /// same spot of the pane marks the page that is there now.
+    @Test func aClickMarksThePageThatIsShownAfterPageDown() async throws {
+        let host = Host()
+        let blank = try picture()
+        let passages = (1...6).map { Self.passage($0, 1, y: 0, "Words of page \($0)") }
+            .map { Passage(id: $0.id, text: $0.text, place: $0.place, areas: [PassageArea(page: $0.areas[0].page, x: 0, y: 0, width: 1, height: 1)]) }
+        let window = window(PDFPane(
+            title: "Plan.pdf", pageSizes: Array(repeating: CGSize(width: 612, height: 792), count: 6), passages: passages, leftOutIDs: [],
+            loadPage: { number, _ in await MainActor.run { _ = host.loaded.insert(number) }; return blank },
+            onOpenLink: { host.opened.append($0) }, onToggleLeaveOut: { host.toggled.append($0.id) }))
+        defer { window.orderOut(nil) }
+        let middle = CGPoint(x: 360, y: 380)
+        try await until("page 1 is marked") {
+            try? click(window, middle)
+            return host.toggled.last == "p1#1"
+        }
+        for _ in 0..<3 { try press(window, NSPageDownFunctionKey, 121) }
+        try await until("page 4 is drawn") { host.loaded.contains(4) }
+        try await until("page 4 is marked") {
+            try? click(window, middle)
+            return host.toggled.last == "p4#1"
+        }
+        #expect(!host.loaded.contains(6), "only pages near the shown one are drawn")
+    }
+
+    @Test func marksCanBeReachedAndChangedWithTheKeyboard() async throws {
+        let host = Host()
+        let blank = try picture()
+        let window = window(PDFPane(
+            title: "Plan.pdf", pageSizes: [CGSize(width: 612, height: 792)],
+            passages: [Self.passage(1, 1, y: 0.1, "Scope"), Self.passage(1, 2, y: 0.3, "Fees")], leftOutIDs: [],
+            loadPage: { number, _ in await MainActor.run { _ = host.loaded.insert(number) }; return blank },
+            onOpenLink: { _ in }, onToggleLeaveOut: { host.toggled.append($0.id) }))
+        defer { window.orderOut(nil) }
+        try await until("the page is drawn") { host.loaded.contains(1) }
+        try await until("the first passage is marked") {
+            try? press(window, NSDownArrowFunctionKey, 125)
+            try? press(window, 32, 49)
+            return !host.toggled.isEmpty
+        }
+        // Down again and Space marks the second one, however many keys the
+        // window took to become ready.
+        try press(window, NSDownArrowFunctionKey, 125)
+        try press(window, 32, 49)
+        try await until("the second passage is marked") { host.toggled.last == "p1#2" }
+    }
+
+    @Test func aWebLinkOpensOnAClickAndNothingElseDoes() async throws {
+        let host = Host()
+        let whole = PassageArea(page: 1, x: 0, y: 0, width: 1, height: 1)
+        let web = try #require(URL(string: "https://example.com/plan"))
+        let page = try picture(links: [
+            .init(area: whole, url: web),
+            .init(area: whole, url: URL(fileURLWithPath: "/etc/hosts")),
+            .init(area: whole, url: try #require(URL(string: "javascript:alert"))),
+        ])
+        #expect(page.links.map(\.url) == [web])
+        let window = window(PDFPane(
+            title: "Plan.pdf", pageSizes: [CGSize(width: 612, height: 792)], passages: [], leftOutIDs: [],
+            loadPage: { number, _ in await MainActor.run { _ = host.loaded.insert(number) }; return page },
+            onOpenLink: { host.opened.append($0) }, onToggleLeaveOut: { _ in }))
+        defer { window.orderOut(nil) }
+        try await until("the page is drawn") { host.loaded.contains(1) }
+        #expect(host.opened.isEmpty, "never by itself")
+        try await until("the link is opened") {
+            try? click(window, CGPoint(x: 360, y: 380))
+            return !host.opened.isEmpty
+        }
+        #expect(Set(host.opened) == [web])
+    }
+
+    // MARK: - Pictures to look at
+
+    /// Set CONTEXT_SNAPSHOT_DIR to a folder outside the repo.
     nonisolated static let dir = ProcessInfo.processInfo.environment["CONTEXT_SNAPSHOT_DIR"]
         .map { URL(fileURLWithPath: $0, isDirectory: true) }
 
-    private func pump(_ seconds: TimeInterval) {
-        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
-    }
-
-    private func snap(_ window: NSWindow, _ name: String) throws {
-        guard let dir = Self.dir else { return }
+    /// The page of `canvas/Pdf.dc.html`, as a PDF, through the real helper.
+    @Test(.enabled(if: dir != nil)) func picturesOfThePane() async throws {
+        let dir = try #require(Self.dir)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        // PDFKit renders its page tiles asynchronously; give the run loop
-        // a few turns and force a display pass before capturing, the same
-        // way SnapshotTests captures the overlay and Library.
-        for _ in 0..<4 {
-            pump(0.5)
-            window.contentView?.layoutSubtreeIfNeeded()
-            window.contentView?.displayIfNeeded()
-        }
-        let view = try #require(window.contentView?.superview ?? window.contentView)
-        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: rep)
-        // PDFKit's page tiles are layer-backed and do not flush into the
-        // hosting view's bitmap offscreen, so draw the PDFView itself into
-        // a bitmap and composite it over the capture, then multiply the
-        // capture back inside its frame so the leave-out overlay (drawn
-        // above the page on screen) survives.
-        func findPV(_ v: NSView) -> PDFView? {
-            if let pv = v as? PDFView { return pv }
-            for s in v.subviews { if let f = findPV(s) { return f } }
-            return nil
-        }
-        if let pv = window.contentView.flatMap(findPV), let base = rep.cgImage,
-           let pdfPage = pv.document?.page(at: 0) {
-            // PDFKit's layer-backed tiles do not flush into an offscreen
-            // bitmap in some appearances (verified: light never arrives,
-            // dark does), so render the page itself into the PDFView's
-            // frame size — the same draw PDFKit performs — and composite
-            // that. The pane's own chrome and overlay come from the real
-            // hosting-view capture above.
-            // Render into the page's own rect inside the PDFView (where
-            // PDFKit puts it, convert(_:from:)), not the whole bounds:
-            // the leave-out overlay is positioned from that same rect, so
-            // text and overlay fractions share one origin.
-            let crop = pdfPage.bounds(for: .cropBox)
-            let pageViewRect = pv.convert(crop, from: pdfPage)
-            let backing = window.backingScaleFactor
-            let width = max(1, Int(pageViewRect.width * backing)), height = max(1, Int(pageViewRect.height * backing))
-            if let pvContext = CGContext(
-                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) {
-                pvContext.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-                pvContext.fill(CGRect(x: 0, y: 0, width: width, height: height))
-                let rotated = [90, 270].contains(((pdfPage.rotation % 360) + 360) % 360)
-                let displayW = rotated ? crop.height : crop.width
-                let displayH = rotated ? crop.width : crop.height
-                pvContext.scaleBy(x: CGFloat(width) / displayW, y: CGFloat(height) / displayH)
-                pdfPage.draw(with: .cropBox, to: pvContext)
-                if let pvImage = pvContext.makeImage() {
-                    let scale = CGFloat(rep.pixelsWide) / max(1, view.bounds.width)
-                    let frame = pv.convert(pageViewRect, to: view)
-                    // The capture spans the titlebar strip above the
-                    // content view; the page rect is in content coordinates,
-                    // so shift it down by that strip (verified against the
-                    // overlay, which the hosting capture places correctly).
-                    let titlebarHeight = max(0, view.bounds.height - window.contentLayoutRect.height)
-                    let cgRect = CGRect(
-                        x: frame.minX * scale,
-                        y: CGFloat(rep.pixelsHigh) - (frame.minY + frame.height) * scale - titlebarHeight * scale,
-                        width: frame.width * scale,
-                        height: frame.height * scale
-                    )
-                    if let context = CGContext(
-                        data: nil, width: rep.pixelsWide, height: rep.pixelsHigh,
-                        bitsPerComponent: 8, bytesPerRow: 0,
-                        space: CGColorSpaceCreateDeviceRGB(),
-                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                    ) {
-                        context.draw(base, in: CGRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHigh))
-                        context.saveGState()
-                        context.clip(to: cgRect)
-                        context.draw(pvImage, in: cgRect)
-                        context.setBlendMode(.multiply)
-                        context.draw(base, in: CGRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHigh))
-                        context.restoreGState()
-                        if let composited = context.makeImage() {
-                            let outRep = NSBitmapImageRep(cgImage: composited)
-                            if let png = outRep.representation(using: .png, properties: [:]) {
-                                try png.write(to: dir.appendingPathComponent("\(name).png"))
-                                return
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let png = try #require(rep.representation(using: .png, properties: [:]))
-        try png.write(to: dir.appendingPathComponent("\(name).png"))
-    }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-pane-\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Self.statement(to: file)
+        let document = try await DocumentRegistry.context.open(file)
+        let helper = ReaderHelper()
+        let sizes = try await helper.pageSizes(of: document)
+        let fees = document.passagesForPerson.filter { $0.text.contains("fixed fee") }
+        #expect(fees.count == 1)
 
-    private func samplePDF() throws -> URL {
-        func textOp(_ text: String, _ y: Double) -> String {
-            "BT /F1 20 Tf 72 \(y) Td (\(text)) Tj ET\n"
-        }
-        let stream = textOp("Statement of work", 700)
-            + textOp("Harbour lanterns guide the ferry", 650)
-            + textOp("Fees are due within thirty days", 560)
-            + textOp("One retest is included", 470)
-        let content = "<< /Length \(stream.utf8.count) >>\nstream\n\(stream)\nendstream"
-        let objects = [
-            "<< /Type /Catalog /Pages 2 0 R >>",
-            "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
-            content,
-        ]
-        var out = "%PDF-1.4\n"
-        var offsets = [0]
-        for (index, object) in objects.enumerated() {
-            offsets.append(out.utf8.count)
-            out += "\(index + 1) 0 obj\n\(object)\nendobj\n"
-        }
-        let xref = out.utf8.count
-        out += "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
-        for offset in offsets.dropFirst() {
-            out += String(format: "%010d 00000 n \n", offset)
-        }
-        out += "trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
-
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ctx-pane-\(UUID().uuidString).pdf")
-        try Data(out.utf8).write(to: url)
-        return url
-    }
-
-    @Test(.enabled(if: dir != nil)) func pdfPaneLightAndDark() throws {
-        let url = try samplePDF()
-        defer { try? FileManager.default.removeItem(at: url) }
-        // Fractions match the sample PDF's lines: Harbour baseline 650pt,
-        // Fees baseline 560pt, both 20pt on a 612x792 page, x from 72pt.
-        let passages = [
-            Passage(id: "p1#1", text: "Harbour lanterns guide the ferry", place: "Page 1",
-                    areas: [PassageArea(page: 1, x: 0.118, y: 0.156, width: 0.55, height: 0.032)]),
-            Passage(id: "p1#2", text: "Fees are due within thirty days", place: "Page 1",
-                    areas: [PassageArea(page: 1, x: 0.118, y: 0.270, width: 0.55, height: 0.032)]),
-        ]
-        let pane = PDFPane(
-            title: "Statement of work.pdf",
-            documentURL: url,
-            pageSizes: [CGSize(width: 612, height: 792)],
-            passages: passages,
-            leftOutIDs: ["p1#2"],
-            onToggleLeaveOut: { _ in }
-        )
-        let window = NSWindow(
-            contentRect: NSRect(x: 80, y: 80, width: 900, height: 640),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered, defer: false
-        )
+        let host = Host()
+        let window = window(PDFPane(
+            title: "Statement of work.pdf", pageSizes: sizes, passages: document.passagesForPerson, leftOutIDs: Set(fees.map(\.id)),
+            loadPage: { number, side in
+                let picture = try await helper.picture(ofPage: number, in: document, longSide: side)
+                await MainActor.run { _ = host.loaded.insert(number) }
+                return picture
+            }, onOpenLink: { _ in }, onToggleLeaveOut: { _ in }))
         defer { window.orderOut(nil) }
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.contentView = NSHostingView(rootView: pane)
-        window.makeKeyAndOrderFront(nil)
+        for (name, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            window.appearance = NSAppearance(named: look)
+            try await until("the page is drawn") { host.loaded.contains(1) }
+            try await Task.sleep(for: .seconds(1))
+            let view = try #require(window.contentView?.superview)
+            view.layoutSubtreeIfNeeded()
+            let picture = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: picture)
+            try #require(picture.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("pdf-pane-\(name).png"))
+        }
+    }
 
-        window.appearance = NSAppearance(named: .aqua)
-        try snap(window, "c18-pdf-pane-light")
-        window.appearance = NSAppearance(named: .darkAqua)
-        try snap(window, "c18-pdf-pane-dark")
+    private static func statement(to url: URL) throws {
+        var page = CGRect(x: 0, y: 0, width: 560, height: 760)
+        let context = try #require(CGContext(url as CFURL, mediaBox: &page, nil))
+        func write(_ text: String, _ font: NSFont, top: CGFloat, height: CGFloat) {
+            let style = NSMutableParagraphStyle()
+            (style.minimumLineHeight, style.maximumLineHeight) = (height, height)
+            NSAttributedString(string: text, attributes: [.font: font, .paragraphStyle: style, .foregroundColor: NSColor(white: 0.14, alpha: 1)])
+                .draw(with: CGRect(x: 52, y: 760 - top - 300, width: 456, height: 300), options: .usesLineFragmentOrigin)
+        }
+        for number in 1...9 {
+            context.beginPDFPage(nil)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            let head = NSFont.systemFont(ofSize: 18, weight: .semibold), body = NSFont.systemFont(ofSize: 16)
+            write("Statement of work", NSFont(name: "New York", size: 26) ?? .systemFont(ofSize: 26), top: 36, height: 34)
+            write("Larkspur  ·  External and web application test, part \(number)", .systemFont(ofSize: 13), top: 74, height: 20)
+            write("3. Access", head, top: 120, height: 27)
+            write("Larkspur will provide one jump box in the DMZ and two standard user accounts by January 8.", body, top: 154, height: 26)
+            write("4. Hours", head, top: 254, height: 27)
+            write("Testing takes place between 8 PM and 6 AM Pacific. Payroll systems are out of scope.", body, top: 288, height: 26)
+            write("5. Fees", head, top: 364, height: 27)
+            write(number == 1 ? "The fixed fee and the payment schedule are set out in the table below and are due within 30 days of each invoice."
+                : "See the first page.", body, top: 398, height: 26)
+            write("6. Retest", head, top: 512, height: 27)
+            write("One retest of high findings is included within 60 days of the final report.", body, top: 546, height: 26)
+            NSGraphicsContext.restoreGraphicsState()
+            context.endPDFPage()
+        }
+        context.closePDF()
     }
 }
