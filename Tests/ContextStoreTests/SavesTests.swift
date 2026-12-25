@@ -186,9 +186,11 @@ import Testing
             return VaultFile.swap(draft, url)
         }
         #expect(!FileSave.replace(Data("one\ntwo\n".utf8), with: Data("one\nTWO\n".utf8), at: file, swap: swap))
-        #expect(try b.all() == [saves[saves.count - 1]])
+        #expect(read(file) == saves[saves.count - 1])
+        // The second was put over the edit, and says nothing of the first.
+        #expect(try b.all().sorted() == saves.sorted())
         #expect(FileSave.replace(Data(saves[saves.count - 1].utf8), with: Data("one\nTWO\n".utf8), at: file, swap: swap))
-        #expect(try b.all() == ["one\nTWO\n"])
+        #expect(read(file) == "one\nTWO\n")
     }
 
     /// The other save comes right after the swap.
