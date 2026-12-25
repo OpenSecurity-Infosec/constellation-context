@@ -190,6 +190,8 @@ enum SampleFiles {
 
 @MainActor
 @Suite(.serialized) struct LibraryFilesTests {
+    func pumpRunLoop(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
     // MARK: - The list
 
     @Test func listsFilesThatAreNotNotes() async throws {
@@ -307,9 +309,21 @@ enum SampleFiles {
             // A web page under a picture's bytes, and a script under a picture's name.
             try SampleFiles.write(SampleFiles.png, "Work/b.html", in: root)
             try SampleFiles.write(Data("#!/bin/sh\n".utf8), "Work/b.png", in: root)
+            // Text under a playable or office name, and a program under one:
+            // the extension says "shown", the bytes say otherwise.
+            for name in ["c.mp3", "c.mp4", "c.mov", "c.xlsx", "c.xlsm", "c.pptm", "c.docm"] {
+                try SampleFiles.write(Data("not media, not a workbook\n".utf8), "Work/" + name, in: root)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent("Work/" + name).path)
+            }
+            let program = try Data(contentsOf: URL(fileURLWithPath: "/bin/ls"))
+            for name in ["d.mp4", "d.mov", "d.mp3"] {
+                try SampleFiles.write(program, "Work/" + name, in: root)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent("Work/" + name).path)
+            }
         }
         defer { desk.end() }
-        for name in ["run.command", "a.html", "a.webloc", "a.terminal", "a.inetloc", "a.sh", "a.jar", "a.pkg", "a", "b.png", "notes.bin"] {
+        for name in ["run.command", "a.html", "a.webloc", "a.terminal", "a.inetloc", "a.sh", "a.jar", "a.pkg", "a", "b.png", "notes.bin",
+                     "c.mp3", "c.mp4", "c.mov", "c.xlsx", "c.xlsm", "c.pptm", "c.docm", "d.mp4", "d.mov", "d.mp3"] {
             let found = try await finder.find(desk.url("Work/" + name)) {}
             #expect(found.app == nil && found.outsideTitle == "Reveal in Finder", "\(name)")
         }
@@ -555,6 +569,71 @@ enum SampleFiles {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         let found = try await FileFinder(own: OwnDatabases(files: []), helper: ReaderHelper(executable: script)).find(desk.url("a.png")) {}
         #expect(found.problem == VisualDocumentError.visionNotReady.message)
+    }
+
+    /// A file that cannot be read offers a way to try again, in the
+    /// accessibility tree with the other outside button.
+    @Test func aFileThatCannotBeReadOffersTryAgain() async throws {
+        let desk = try FileDesk { try SampleFiles.write(Data("%PDF-1.7\nnothing more".utf8), "bad.pdf", in: $0) }
+        defer { desk.end() }
+        try await desk.open("bad.pdf")
+        _ = NSApp.perform(NSSelectorFromString("setAccessibilityEnhancedUserInterface:"), with: NSNumber(value: true))
+        defer { _ = NSApp.perform(NSSelectorFromString("setAccessibilityEnhancedUserInterface:"), with: NSNumber(value: false)) }
+        desk.window.setFrame(NSRect(x: 80, y: 80, width: 900, height: 600), display: true)
+        desk.window.makeKeyAndOrderFront(nil)
+        for _ in 0..<10 { pumpRunLoop(0.1); await Task.yield() }
+        var ids: [String] = []
+        var seen = Set<ObjectIdentifier>()
+        func axString(_ object: Any, _ name: String) -> String? {
+            guard let obj = object as? NSObject else { return nil }
+            let sel = NSSelectorFromString(name)
+            guard obj.responds(to: sel), let result = obj.perform(sel)?.takeUnretainedValue() else { return nil }
+            return result as? String
+        }
+        func axChildren(_ object: Any) -> [Any] {
+            guard let obj = object as? NSObject else { return [] }
+            let sel = NSSelectorFromString("accessibilityChildren")
+            guard obj.responds(to: sel), let result = obj.perform(sel)?.takeUnretainedValue() else { return [] }
+            return (result as? [Any]) ?? []
+        }
+        func collect(_ object: Any, depth: Int) {
+            guard depth < 24, seen.insert(ObjectIdentifier(object as AnyObject)).inserted else { return }
+            if let id = axString(object, "accessibilityIdentifier"), !id.isEmpty { ids.append(id) }
+            for child in axChildren(object) { collect(child, depth: depth + 1) }
+            if let view = object as? NSView { for sub in view.subviews { collect(sub, depth: depth + 1) } }
+        }
+        if let content = desk.window.contentView { collect(content, depth: 0) }
+        #expect(ids.contains("library.file.retry"), "ids: \(ids)")
+        #expect(ids.contains("library.file.outside"), "ids: \(ids)")
+    }
+
+    /// Another program changes a note while a file is shown. Returning to
+    /// the note shows the new text, so typing cannot write over it.
+    @Test func anOutsideChangeIsSeenWhenANoteIsShownAgain() async throws {
+        let desk = try FileDesk { try SampleFiles.write(SampleFiles.csv(5), "a.csv", in: $0) }
+        defer { desk.end() }
+        guard case .note(let id) = try desk.workspace.apply(.createNote(.scratch, text: "One")) else { return }
+        let url = try #require(desk.workspace.store(for: .scratch).fileURL(id: id))
+        desk.model.selection = .note(.scratch, id)
+        desk.model.textChanged("One typed")
+        desk.model.selection = .file("a.csv")
+        try await desk.open("a.csv")
+        try Data("One typed\nExternal line\n".utf8).write(to: url, options: .atomic)
+        desk.model.selection = .note(.scratch, id)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(desk.model.text.contains("External line"), "shown text: \(desk.model.text)")
+        desk.model.textChanged(desk.model.text + "\nTyped after")
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: desk.window)
+        desk.model.windowClosed()
+        desk.model.saveNow()
+        let end = ContinuousClock.now + .seconds(10)
+        var onDisk = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        while ContinuousClock.now < end, !(onDisk.contains("External line") && onDisk.contains("Typed after")) {
+            try await Task.sleep(for: .milliseconds(50))
+            desk.model.saveNow()
+            onDisk = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        }
+        #expect(onDisk.contains("External line") && onDisk.contains("Typed after"), "on disk: \(onDisk)")
     }
 
     // MARK: - Size

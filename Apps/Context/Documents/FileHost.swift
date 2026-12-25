@@ -156,7 +156,7 @@ actor FileFinder {
         let content = try await content(of: url, format)
         // The name and the bytes agree.
         let isWhatItSays = await QuickLookPane.canPreview(name: url.lastPathComponent, format: format)
-        let app = isWhatItSays || Self.isHarmless(url.pathExtension) ? Self.app(for: url, isWord: format == .docx) : nil
+        let app = isWhatItSays || Self.isHarmless(url.pathExtension, at: url) ? Self.app(for: url, isWord: format == .docx) : nil
         var title = "Reveal in Finder"
         if let app {
             title = await QuickLookPane.title(
@@ -169,9 +169,50 @@ actor FileFinder {
 
     /// Files that an app shows or plays. Anything else could be run by the app
     /// that opens it, as a script is by Terminal, so it is only pointed out.
-    private static func isHarmless(_ ending: String) -> Bool {
-        guard let type = UTType(filenameExtension: ending) else { return false }
-        return [.spreadsheet, .presentation, .audiovisualContent].contains { type.conforms(to: $0) }
+    ///
+    /// The extension alone is not enough, and macro-capable Office formats
+    /// never qualify: the bytes must look like the kind the name claims, or
+    /// a script or program under a media or spreadsheet name would be
+    /// handed to the app that handles that name.
+    private static func isHarmless(_ ending: String, at url: URL) -> Bool {
+        let ext = ending.lowercased()
+        let macroCapable: Set<String> = [
+            "docm", "dotm", "xlsm", "xltm", "xlam", "xlsb", "pptm", "potm", "ppsm", "sldm", "ppam",
+            "doc", "dot", "xls", "xlt", "xla", "ppt", "pps", "pot", "ppa",
+        ]
+        guard !macroCapable.contains(ext), let type = UTType(filenameExtension: ext) else { return false }
+        let head = headBytes(of: url)
+        if type.conforms(to: .spreadsheet) || type.conforms(to: .presentation) {
+            // Zip-based Office/OpenDocument only; the legacy binary formats
+            // above can carry macros.
+            return head.starts(with: [0x50, 0x4B, 0x03, 0x04])
+        }
+        guard type.conforms(to: .audiovisualContent) else { return false }
+        return Self.looksLikeMedia(head)
+    }
+
+    /// The first bytes of a regular file, without following a link. Empty
+    /// when it cannot be read, which fails every check above.
+    private static func headBytes(of url: URL) -> [UInt8] {
+        let descriptor = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return [] }
+        defer { Darwin.close(descriptor) }
+        var buffer = [UInt8](repeating: 0, count: 16)
+        let count = Darwin.read(descriptor, &buffer, buffer.count)
+        guard count > 0 else { return [] }
+        return Array(buffer[..<count])
+    }
+
+    /// Container and codec signatures for the media kinds an app plays.
+    /// Bytes that match none of these — a program, a page, a script — are
+    /// not handed to that app whatever the name says.
+    private static func looksLikeMedia(_ head: [UInt8]) -> Bool {
+        func at(_ offset: Int, _ text: String) -> Bool { head.dropFirst(offset).starts(with: Array(text.utf8)) }
+        if head.count >= 8, ["ftyp", "moov", "mdat", "free", "skip", "styp"].contains(where: { at(4, $0) }) { return true }
+        if at(0, "RIFF") || at(0, "FORM") || at(0, "OggS") || at(0, "fLaC") || at(0, "ID3") || at(0, "ADIF") || at(0, "MThd") { return true }
+        if head.starts(with: [0x1A, 0x45, 0xDF, 0xA3]) { return true } // WebM/Matroska EBML
+        // An MP3 frame sync.
+        return head.count >= 2 && head[0] == 0xFF && head[1] & 0xE0 == 0xE0
     }
 
     private static func app(for url: URL, isWord: Bool) -> (url: URL, isWord: Bool)? {
@@ -332,7 +373,15 @@ final class FileHost {
         }
         drop()
         shown += 1
-        pane = FilePane.make(for: found) { [weak self] in self?.openOutside() }
+        pane = FilePane.make(for: found, openOutside: { [weak self] in self?.openOutside() },
+                             onRetry: { [weak self] in self?.retry() })
+    }
+
+    /// Reads the open file again because the person asked, for example when
+    /// text recognition was not ready the first time.
+    func retry() {
+        guard place != nil else { return }
+        read(certain: true)
     }
 
     // MARK: - Following it
