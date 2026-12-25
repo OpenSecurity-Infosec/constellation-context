@@ -1,4 +1,5 @@
 import AppKit
+import ContextDocuments
 import ContextDomain
 import ContextVault
 import Darwin
@@ -8,11 +9,21 @@ import UniformTypeIdentifiers
 
 /// A file as it was when it was opened.
 struct FoundFile: Sendable {
+    /// What had to be read before it can be shown. Big files are read whole
+    /// only for these.
+    enum Content: Sendable {
+        case nothing
+        case quickLook(DocumentFile)
+        case pdf(OpenedDocument, pageSizes: [CGSize])
+        case picture(PagePicture)
+        /// It can't be shown, and why in one sentence.
+        case problem(String)
+    }
+
     let url: URL
     let format: DocumentFormat
     let size: Int
-    /// Only for what Quick Look may show, because this reads all of it.
-    let document: DocumentFile?
+    let content: Content
     /// The app to open it in. Nil means it is only pointed out in the Finder.
     let app: URL?
     let outsideTitle: String
@@ -20,6 +31,7 @@ struct FoundFile: Sendable {
     fileprivate let version: FileVersion?
 
     var name: String { url.lastPathComponent }
+    var problem: String? { if case .problem(let sentence) = content { sentence } else { nil } }
     @MainActor var summary: String { QuickLookPane.summary(name: name, kind: format.kind, size: size) }
 }
 
@@ -96,8 +108,38 @@ actor FileFinder {
     struct OwnData: Error {}
 
     private let own: OwnDatabases
+    private let helper: ReaderHelper
 
-    init(own: OwnDatabases) { self.own = own }
+    init(own: OwnDatabases, helper: ReaderHelper = ReaderHelper()) { (self.own, self.helper) = (own, helper) }
+
+    /// Runs what others wrote on this thread, too: hashing a file keeps one
+    /// busy, and Swift has few to share.
+    private final class Executor: TaskExecutor {
+        let queue: DispatchSerialQueue
+        init(_ queue: DispatchSerialQueue) { self.queue = queue }
+
+        func enqueue(_ job: consuming ExecutorJob) {
+            let job = UnownedJob(job)
+            queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+        }
+    }
+
+    /// PDFs and pictures are opened by the helper alone (ADR-0003).
+    private func content(of url: URL, _ format: DocumentFormat) async throws -> FoundFile.Content {
+        do {
+            switch format.kind {
+            case .word:
+                let isPreviewed = await QuickLookPane.canPreview(name: url.lastPathComponent, format: format)
+                return isPreviewed ? .quickLook(try DocumentFile(reading: url)) : .nothing
+            case .pdf, .image:
+                let readers = DocumentRegistry([PDFReader(helper: helper), ImageReader(helper: helper)])
+                let document = try await withTaskExecutorPreference(Executor(queue)) { try await readers.open(url) }
+                if format.kind == .pdf { return .pdf(document, pageSizes: try await helper.pageSizes(of: document)) }
+                return .picture(try await helper.picture(ofPage: 1, in: document, longSide: PagePicture.maxLongSide))
+            case .note, .text, .code, .table, .board, .other: return .nothing
+            }
+        } catch let error as VisualDocumentError { return .problem(error.message) }
+    }
 
     func find(_ url: URL, onChange: @escaping @Sendable () -> Void) async throws -> FoundFile {
         try Task.checkCancellation()
@@ -107,16 +149,17 @@ actor FileFinder {
         let watch = FileWatch(url.path, onChange: onChange)
         let format = try DocumentRecognizer.recognize(url).format
         guard let version = watch?.version ?? FileVersion(at: url.path) else { throw DocumentError.notFound }
-        let isPreviewed = await QuickLookPane.canPreview(name: url.lastPathComponent, format: format)
-        let document = isPreviewed ? try DocumentFile(reading: url) : nil
-        let app = isPreviewed || Self.isHarmless(url.pathExtension) ? Self.app(for: url, isWord: format == .docx) : nil
+        let content = try await content(of: url, format)
+        // The name and the bytes agree.
+        let isWhatItSays = await QuickLookPane.canPreview(name: url.lastPathComponent, format: format)
+        let app = isWhatItSays || Self.isHarmless(url.pathExtension) ? Self.app(for: url, isWord: format == .docx) : nil
         var title = "Reveal in Finder"
         if let app {
             title = await QuickLookPane.title(
                 isWord: app.isWord, defaultAppName: (app.url.lastPathComponent as NSString).deletingPathExtension)
         }
         return FoundFile(
-            url: url, format: format, size: Int(version.size), document: document, app: app?.url,
+            url: url, format: format, size: Int(version.size), content: content, app: app?.url,
             outsideTitle: title, watch: watch, version: version)
     }
 
@@ -168,6 +211,8 @@ final class FileHost {
     private(set) var shown = 0
     /// Instead of a pane, in one sentence.
     private(set) var message: String?
+    /// Reading takes long enough to say so. A long scan can take minutes.
+    private(set) var isSlow = false
 
     /// It has another path in the vault now.
     @ObservationIgnored var onMoved: (String) -> Void = { _ in }
@@ -213,7 +258,7 @@ final class FileHost {
         opening?.cancel()
         waiting?.cancel()
         (opening, waiting, firstChange, log, file, place) = (nil, nil, nil, nil, nil, nil)
-        (isLooking, hasMissed) = (false, false)
+        (isLooking, hasMissed, isSlow) = (false, false, false)
         (name, message) = ("", nil)
         drop()
     }
@@ -231,6 +276,14 @@ final class FileHost {
         opening?.cancel()
         let current = number
         opening = Task { [finder, weak self] in
+            let slow = Task {
+                guard (try? await Task.sleep(for: .seconds(1))) != nil, let self, current == self.number else { return }
+                self.isSlow = true
+            }
+            defer {
+                slow.cancel()
+                if let self, current == self.number { self.isSlow = false }
+            }
             do {
                 let found = try await finder.find(place.url) { [weak self] in
                     Task { @MainActor in self?.changed(current) }

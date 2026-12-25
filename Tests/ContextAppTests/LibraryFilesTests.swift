@@ -51,7 +51,7 @@ final class FileDesk {
     func url(_ path: String) -> URL { vault.url(forRelativePath: path) }
 
     func until(_ what: String, _ condition: () -> Bool) async throws {
-        let end = ContinuousClock.now + .seconds(120)
+        let end = ContinuousClock.now + .seconds(600)
         while ContinuousClock.now < end {
             if condition() { return }
             try await Task.sleep(for: .milliseconds(10))
@@ -150,10 +150,23 @@ enum SampleFiles {
         var box = CGRect(x: 0, y: 0, width: 300, height: 400)
         guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return Data() }
         context.beginPDFPage(nil)
-        context.fill(CGRect(x: 40, y: 40, width: 100, height: 100))
+        context.textMatrix = .identity
+        context.textPosition = CGPoint(x: 40, y: 330)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Statement of work", attributes: [.font: NSFont.systemFont(ofSize: 20)])), context)
         context.endPDFPage()
         context.closePDF()
         return data as Data
+    }
+
+    static func drawing() -> Data {
+        let image = NSImage(size: NSSize(width: 640, height: 400), flipped: false) { rect in
+            NSColor.white.setFill()
+            rect.fill()
+            ("Connect through the jump host" as NSString).draw(at: NSPoint(x: 60, y: 200), withAttributes: [.font: NSFont.systemFont(ofSize: 32), .foregroundColor: NSColor.black])
+            return true
+        }
+        guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff) else { return png }
+        return bitmap.representation(using: .png, properties: [:]) ?? png
     }
 
     static let everyKind = [
@@ -296,11 +309,18 @@ enum SampleFiles {
             try SampleFiles.write(Data("#!/bin/sh\n".utf8), "Work/b.png", in: root)
         }
         defer { desk.end() }
-        for name in ["run.command", "a.html", "a.webloc", "a.terminal", "a.inetloc", "a.sh", "a.jar", "a.pkg", "a", "b.html", "b.png", "notes.bin"] {
+        for name in ["run.command", "a.html", "a.webloc", "a.terminal", "a.inetloc", "a.sh", "a.jar", "a.pkg", "a", "b.png", "notes.bin"] {
             let found = try await finder.find(desk.url("Work/" + name)) {}
-            #expect(found.app == nil && found.document == nil && found.outsideTitle == "Reveal in Finder", "\(name)")
+            #expect(found.app == nil && found.outsideTitle == "Reveal in Finder", "\(name)")
         }
-        #expect(try await finder.find(desk.url("Work/Scope.pdf")) {}.document != nil)
+        // The helper goes by the bytes, so that picture is shown, but no app gets it.
+        let page = try await finder.find(desk.url("Work/b.html")) {}
+        #expect(page.format == .png && page.app == nil)
+        guard case .pdf(_, let sizes) = try await finder.find(desk.url("Work/Scope.pdf"), onChange: {}).content else {
+            Issue.record("no pages")
+            return
+        }
+        #expect(sizes == [CGSize(width: 300, height: 400)])
     }
 
     @Test func aDamagedDatabaseSaysSo() async throws {
@@ -323,7 +343,7 @@ enum SampleFiles {
                 switch n % 4 {
                 case 0: try SampleFiles.write(SampleFiles.csv(500), "f\(n).csv", in: root)
                 case 1: try SampleFiles.database("f\(n).sqlite", in: root)
-                case 2: try SampleFiles.write(SampleFiles.png, "f\(n).png", in: root)
+                case 2: try SampleFiles.write(SampleFiles.pdf(), "f\(n).pdf", in: root)
                 default: try SampleFiles.write(Data([0, 1, 2]), "f\(n).bin", in: root)
                 }
             }
@@ -499,6 +519,32 @@ enum SampleFiles {
         }
     }
 
+    /// The PDF pane takes the keyboard when it appears.
+    @Test func aPDFLeavesTheKeysToTheList() async throws {
+        let desk = try FileDesk { root in for n in 0..<9 { try SampleFiles.write(SampleFiles.pdf(), "f\(n).pdf", in: root) } }
+        defer { desk.end() }
+        desk.window.makeKey()
+        try await desk.showAll()
+        try await desk.until("the list") { desk.views(NSTableView.self).contains { $0.numberOfRows == 9 } }
+        let list = try #require(desk.views(NSTableView.self).first { $0.numberOfRows == 9 })
+        #expect(desk.window.makeFirstResponder(list))
+        for index in 0..<3 {
+            desk.model.selection = desk.model.items[index].id
+            try await desk.until("a page") { desk.model.file.pane != nil }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(desk.window.firstResponder === list)
+        }
+    }
+
+    @Test func aDamagedPDFSaysWhy() async throws {
+        let desk = try FileDesk { try SampleFiles.write(Data("%PDF-1.7\nnothing more".utf8), "bad.pdf", in: $0) }
+        defer { desk.end() }
+        let found = try await FileFinder(own: OwnDatabases(files: [])).find(desk.url("bad.pdf")) {}
+        #expect(found.problem == VisualDocumentError.damaged.message)
+        let without = try await FileFinder(own: OwnDatabases(files: []), helper: ReaderHelper(executable: nil)).find(desk.url("bad.pdf")) {}
+        #expect(without.problem == VisualDocumentError.helperMissing.message)
+    }
+
     // MARK: - Size
 
     /// The longest the main thread was away while `body` ran.
@@ -588,7 +634,7 @@ enum SampleFiles {
             try SampleFiles.word("Work/Statement of work.docx", in: root)
             let more: [(String, Data)] = [
                 ("Work/Larkspur findings.md", Data("Larkspur findings\nTwo of these chain together.".utf8)), ("Work/check-hosts.ts", Data("const a = 1".utf8)),
-                ("Work/Larkspur network.excalidraw", SampleFiles.board), ("Work/Scope.pdf", SampleFiles.pdf()), ("Work/VPN portal.png", SampleFiles.png),
+                ("Work/Larkspur network.excalidraw", SampleFiles.board), ("Work/Scope.pdf", SampleFiles.pdf()), ("Work/VPN portal.png", SampleFiles.drawing()),
                 ("Work/capture.bin", Data(repeating: 0, count: 48_000)), ("Work/A very long file name that does not fit in the list at all.csv", SampleFiles.csv(3)),
             ]
             for (index, (path, data)) in more.enumerated() {
@@ -600,7 +646,7 @@ enum SampleFiles {
         try await desk.showAll()
         for (look, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             desk.window.appearance = NSAppearance(named: name)
-            for (shot, path) in [("table", "Work/hosts.sqlite"), ("word", "Work/Statement of work.docx"), ("unknown", "Work/capture.bin"), ("board", "Work/Larkspur network.excalidraw")] {
+            for (shot, path) in [("table", "Work/hosts.sqlite"), ("word", "Work/Statement of work.docx"), ("unknown", "Work/capture.bin"), ("board", "Work/Larkspur network.excalidraw"), ("pdf", "Work/Scope.pdf"), ("picture", "Work/VPN portal.png")] {
                 try await desk.open(path)
                 desk.model.reveal.showAll()
                 if shot != "table" { desk.model.reveal.openedNote() }

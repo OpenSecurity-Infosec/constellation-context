@@ -1,3 +1,4 @@
+import AppKit
 import ContextDocuments
 import ContextDomain
 import SwiftUI
@@ -15,11 +16,12 @@ struct FilePane {
     static func make(for file: FoundFile, openOutside: @escaping () -> Void) -> FilePane {
         switch file.format.kind {
         case .table: table(file)
-        // C18's PDF pane goes here: `case .pdf: …`
-        // C18's picture pane goes here: `case .image: …`
         // W2's board goes here, in place of this sentence.
         case .board: facts(file, "Context can’t show boards yet, but it will soon.", openOutside)
-        case .word, .pdf, .image, .note, .text, .code, .other: quickLook(file, openOutside)
+        case .pdf: pdf(file, openOutside)
+        case .image: picture(file, openOutside)
+        case .word: quickLook(file, openOutside)
+        case .note, .text, .code, .other: facts(file, nil, openOutside)
         }
     }
 
@@ -52,10 +54,33 @@ struct FilePane {
     @MainActor private final class Gate { var isClosed = false }
 
     private static func quickLook(_ file: FoundFile, _ openOutside: @escaping () -> Void) -> FilePane {
-        guard let document = file.document else { return facts(file, nil, openOutside) }
+        guard case .quickLook(let document) = file.content else { return facts(file, nil, openOutside) }
         return FilePane(view: AnyView(VStack(spacing: 0) {
             FileTitle(name: file.name)
             QuickLookPane(file: document, externalButtonTitle: file.outsideTitle, onOpenExternally: openOutside)
+        }))
+    }
+
+    // Leaving parts out needs an operation of `Workspace` that saves the mark.
+    // Until there is one, the panes get no passages, so nothing on a page
+    // looks as if it could be left out.
+
+    private static func pdf(_ file: FoundFile, _ openOutside: @escaping () -> Void) -> FilePane {
+        guard case .pdf(let document, let pageSizes) = file.content else { return facts(file, file.problem, openOutside) }
+        return FilePane(view: AnyView(VStack(spacing: 0) {
+            FileTitle(name: file.name)
+            PDFPane(
+                title: TableNames.shown(file.name), pageSizes: pageSizes, passages: [], leftOutIDs: [],
+                loadPage: { try await ReaderHelper().picture(ofPage: $0, in: document, longSide: $1) },
+                onOpenLink: { NSWorkspace.shared.open($0) }, onToggleLeaveOut: { _ in })
+        }))
+    }
+
+    private static func picture(_ file: FoundFile, _ openOutside: @escaping () -> Void) -> FilePane {
+        guard case .picture(let picture) = file.content else { return facts(file, file.problem, openOutside) }
+        return FilePane(view: AnyView(VStack(spacing: 0) {
+            FileTitle(name: file.name)
+            ImagePane(title: TableNames.shown(file.name), picture: picture, passages: [], leftOutIDs: [], onToggleLeaveOut: { _ in })
         }))
     }
 
@@ -112,17 +137,33 @@ struct FileFacts: View {
 /// The Library's canvas while a file is open.
 struct FileHostView: View {
     let host: FileHost
+    /// The list is on screen and has the keyboard. The PDF and picture panes
+    /// take it when they appear, and the next arrow key would go to them.
+    let leavesKeysToList: Bool
 
     var body: some View {
         if let pane = host.pane {
-            pane.view.id(host.shown)
+            pane.view.modifier(ArrivesQuietly(isQuiet: leavesKeysToList)).id(host.shown)
         } else if let message = host.message {
             FileFacts(name: host.name, sentence: message)
         } else {
             VStack(spacing: 0) {
                 FileTitle(name: host.name)
                 Spacer()
+                if host.isSlow { Text("Context is reading this file. A long scan can take a few minutes.").foregroundStyle(.secondary) }
+                Spacer()
             }
         }
+    }
+}
+
+/// Nothing in a disabled view can take the keyboard, so it is one until it is
+/// on screen.
+private struct ArrivesQuietly: ViewModifier {
+    let isQuiet: Bool
+    @State private var isThere = false
+
+    func body(content: Content) -> some View {
+        content.disabled(isQuiet && !isThere).task { isThere = true }
     }
 }
