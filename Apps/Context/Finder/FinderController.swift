@@ -32,7 +32,7 @@ final class FinderController: NSObject, NSWindowDelegate {
     let view: FinderView
     private weak var page: NSWindow?
     private weak var index: AppIndex?
-    private var vaultRoot: URL?
+    private var opening = 0
 
     init(index: AppIndex, actions: FinderActions) {
         model = FinderModel(
@@ -69,6 +69,13 @@ final class FinderController: NSObject, NSWindowDelegate {
         index.onIndexChanged = { [weak self] in
             if self?.isOpen == true { self?.model.refresh() }
         }
+        index.onVaultChanged = { [weak self] in
+            self?.close()
+            self?.model.forget()
+        }
+        view.isThere = { [weak index] in index?.isThere($0.path) == true }
+        panel.onInput = { [weak model] in model?.dropPress() }
+        panel.onDelete = { [weak view] in view?.commandDelete(isRepeat: $0) }
         view.onClose = { [weak self] in self?.close() }
         view.onOpen = { [weak self, weak index] item, beside in
             guard let self else { return }
@@ -99,8 +106,7 @@ final class FinderController: NSObject, NSWindowDelegate {
     /// Also for `context://search`, with its words.
     func show(over page: NSWindow, project: String? = nil, text: String = "") {
         self.page = page
-        if index?.vaultRoot != vaultRoot { model.forget() }
-        vaultRoot = index?.vaultRoot
+        opening += 1
         model.begin(text: text, project: project)
         view.reset()
         panel.appearance = page.appearance
@@ -120,6 +126,7 @@ final class FinderController: NSObject, NSWindowDelegate {
         page?.removeChildWindow(panel)
         panel.orderOut(nil)
         model.end()
+        index?.finderClosed()
         if hadKeyboard { page?.makeKey() }
     }
 
@@ -134,8 +141,10 @@ final class FinderController: NSObject, NSWindowDelegate {
     /// A click elsewhere closes it, but not a question it asked itself, such
     /// as a new name.
     func windowDidResignKey(_ notification: Notification) {
+        let current = opening
         Task { @MainActor in
-            guard NSApp.modalWindow == nil, !panel.isKeyWindow, panel.attachedSheet == nil else { return }
+            // It may have been closed and opened again since.
+            guard current == opening, NSApp.modalWindow == nil, !panel.isKeyWindow, panel.attachedSheet == nil else { return }
             close()
         }
     }
@@ -144,13 +153,26 @@ final class FinderController: NSObject, NSWindowDelegate {
 private final class FinderPanel: NSPanel {
     var onClose: () -> Void = {}
     var onUndo: () -> Bool = { false }
+    /// Before any key or click does what it does.
+    var onInput: () -> Void = {}
+    var onDelete: (_ isRepeat: Bool) -> Void = { _ in }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    override func sendEvent(_ event: NSEvent) {
+        if [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) { onInput() }
+        super.sendEvent(event)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.contains(.command) { onInput() }
         if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command {
             switch event.charactersIgnoringModifiers {
+            // Never on to the menu: there it is for the note on the page.
+            case "\u{7F}", "\u{8}":
+                onDelete(event.isARepeat)
+                return true
             case "k":
                 onClose()
                 return true

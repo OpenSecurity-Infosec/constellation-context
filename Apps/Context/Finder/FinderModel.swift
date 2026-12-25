@@ -68,8 +68,12 @@ final class FinderModel {
     private(set) var message: String?
     /// Why only notes are searched.
     private(set) var notice: String?
+    /// Why the last key did nothing. Gone at the next one.
+    private(set) var warning: String?
     private(set) var preview: FinderPreview?
     var onChange: (Change) -> Void = { _ in }
+    /// The answer that ↵ was waiting for.
+    var onReady: (_ first: FinderItem, _ beside: Bool) -> Void = { _, _ in }
 
     private let search: Search
     private let load: Load
@@ -84,6 +88,8 @@ final class FinderModel {
     private var home: (project: String?, rows: [FinderRow])?
     /// In the trash already, but maybe still in the index.
     private var trashed: Set<String> = []
+    /// ↵ came before the answer. True for ⌥↵.
+    private var pressed: Bool?
     private var undoTrash: (path: String, undo: () -> Void)?
 
     private struct PreviewKey: Equatable {
@@ -97,6 +103,9 @@ final class FinderModel {
         self.load = load
     }
 
+    /// `rows` answer what is in the field now.
+    var isCurrent: Bool { shown.map { $0.text == text && $0.project == project } ?? false }
+
     var markedItem: FinderItem? { marked.flatMap { rows[$0].item } }
 
     // MARK: - Searching
@@ -104,7 +113,7 @@ final class FinderModel {
     /// The finder opens, at once with the list it had last time, if that fits.
     func begin(text: String = "", project: String?) {
         (self.text, self.project) = (text, project)
-        (trashed, undoTrash, isChosen) = ([], nil, false)
+        (trashed, undoTrash, isChosen, pressed, warning) = ([], nil, false, nil, nil)
         if text.isEmpty, let home, home.project == project {
             (shown, terms) = ((text, project), [])
             set(home.rows, message: nil, marked: Self.nearest(0, in: home.rows))
@@ -115,21 +124,34 @@ final class FinderModel {
         ask()
     }
 
+    /// The finder closes. No text of a note is kept.
     func end() {
         number += 1
+        pressed = nil
         searching?.cancel()
-        previewing?.cancel()
-        (previewKey, preview) = (nil, nil)
+        (shown, terms) = (nil, [])
+        set([], message: nil)
     }
 
     /// Another vault: nothing of the old one is shown again.
     func forget() { home = nil }
 
+    /// Opens the first result once the answer to what is in the field is here.
+    func openWhenReady(beside: Bool) { pressed = beside }
+
+    /// Any other key or click.
+    func dropPress() { pressed = nil }
+
+    func warn(_ text: String) {
+        warning = text
+        onChange(.list)
+        refresh()
+    }
+
     func type(_ text: String) {
         guard text != self.text else { return }
         self.text = text
-        isChosen = false
-        undoTrash = nil
+        (isChosen, undoTrash, pressed, warning) = (false, nil, nil, nil)
         ask()
     }
 
@@ -137,7 +159,7 @@ final class FinderModel {
     func widen() {
         guard project != nil else { return }
         project = nil
-        isChosen = false
+        (isChosen, pressed, warning) = (false, nil, nil)
         ask()
     }
 
@@ -162,7 +184,7 @@ final class FinderModel {
                 return
             } catch {
                 guard current == number else { return }
-                notice = nil
+                (notice, pressed) = (nil, nil)
                 shown = (text, project)
                 set([], message: (error as? IndexError)?.message ?? "Context couldn't search. Try again.")
             }
@@ -181,7 +203,7 @@ final class FinderModel {
                 ?? (text.isEmpty ? "Nothing here yet." : "Nothing found.")
         }
         var row = rows.firstIndex { $0.item != nil }
-        if isSame || isChosen, let oldPath {
+        if pressed == nil, isSame || isChosen, let oldPath {
             if let same = rows.firstIndex(where: { $0.item?.path == oldPath }) {
                 row = same
             } else if isSame, let oldRow {
@@ -189,6 +211,10 @@ final class FinderModel {
             }
         }
         set(rows, message: message, marked: row)
+        if let beside = pressed {
+            pressed = nil
+            if let first = markedItem { onReady(first, beside) }
+        }
     }
 
     private func set(_ rows: [FinderRow], message: String?, marked: Int? = nil) {
@@ -213,6 +239,10 @@ final class FinderModel {
     func mark(_ row: Int) {
         guard rows.indices.contains(row), rows[row].item != nil else { return }
         isChosen = true
+        if warning != nil {
+            warning = nil
+            onChange(.list)
+        }
         guard row != marked else { return }
         marked = row
         onChange(.selection)
@@ -229,7 +259,7 @@ final class FinderModel {
     func didTrash(_ item: FinderItem, undo: @escaping () -> Void) {
         trashed.insert(item.path)
         undoTrash = (item.path, undo)
-        isChosen = true
+        (isChosen, warning) = (true, nil)
         let rows = Self.without([item.path], rows)
         let row = marked.flatMap { Self.nearest(min($0, rows.count - 1), in: rows) }
         set(rows, message: rows.isEmpty ? "Nothing left here." : nil, marked: row)

@@ -13,6 +13,8 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     var onAsk: (String) -> Void = { _ in }
     var onNewNote: (String) -> Void = { _ in }
     var onClose: () -> Void = {}
+    /// Is the file still where the list says?
+    var isThere: (FinderItem) -> Bool = { _ in true }
 
     let field = NSTextField()
     let table = NSTableView()
@@ -37,6 +39,9 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         super.init(frame: NSRect(x: 0, y: 0, width: 960, height: 610))
         build()
         model.onChange = { [weak self] in self?.show($0) }
+        model.onReady = { [weak self] in self?.open($0, beside: $1) }
+        // The hint for ⌘⌫ depends on where the cursor is.
+        NotificationCenter.default.addObserver(self, selector: #selector(cursorMoved), name: NSTextView.didChangeSelectionNotification, object: nil)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
@@ -172,7 +177,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             }
             message.stringValue = model.message ?? ""
             message.isHidden = model.message == nil
-            notice.stringValue = model.notice ?? ""
+            notice.stringValue = model.warning ?? model.notice ?? ""
             let project = model.project
             chip.isHidden = project == nil
             if let project, chip.title != "\(project) ×" {
@@ -217,6 +222,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         } else if model.project != nil, model.message != nil {
             hints.append(("↵", "search everything"))
         }
+        if wouldTrash { hints.append(("⌘⌫", "move to trash")) }
         if actions.ask != nil { hints.append(("⇥", "ask")) }
         let line = NSMutableAttributedString()
         for hint in hints {
@@ -282,6 +288,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     }
 
     func handle(_ selector: Selector) -> Bool {
+        model.dropPress()
         switch selector {
         case #selector(moveUp(_:)): model.move(-1)
         case #selector(moveDown(_:)): model.move(1)
@@ -294,7 +301,6 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         // ⌃↵ is the menu key of a Mac.
         case #selector(insertLineBreak(_:)): showMenuForMarked()
         case #selector(cancelOperation(_:)): onClose()
-        case #selector(deleteToBeginningOfLine(_:)): trashMarked()
         case #selector(deleteBackward(_:)) where field.stringValue.isEmpty && model.project != nil: model.widen()
         case #selector(insertTab(_:)):
             if actions.ask != nil { onAsk(model.text) }
@@ -305,22 +311,55 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     }
 
     private func openMarked(beside: Bool) {
-        guard let item = model.markedItem else {
-            if model.message != nil { model.widen() }
-            return
-        }
-        guard !beside || can(.openBeside, item) else { return NSSound.beep() }
-        onOpen(item, beside)
+        // Never what an earlier text found.
+        guard model.isCurrent else { return model.openWhenReady(beside: beside) }
+        if let item = model.markedItem { open(item, beside: beside) } else if model.message != nil { model.widen() }
     }
 
-    private func trashMarked() {
-        guard let item = model.markedItem else { return }
-        trash(item)
+    private func open(_ item: FinderItem, beside: Bool) {
+        guard !beside || can(.openBeside, item) else { return NSSound.beep() }
+        withFile(item) { onOpen(item, beside) }
+    }
+
+    /// An action is for this path only, never for what has its row now.
+    private func withFile(_ item: FinderItem, _ run: () -> Void) {
+        guard isThere(item) else { return model.warn("That file was moved, renamed or deleted.") }
+        run()
+    }
+
+    /// The cursor in the field, unless an input method is composing.
+    private var cursor: NSTextView? {
+        guard let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText() else { return nil }
+        return editor
+    }
+
+    private var wouldTrash: Bool {
+        guard model.isCurrent, let item = model.markedItem, let cursor else { return false }
+        return NSMaxRange(cursor.selectedRange()) == 0 && can(.trash, item)
+    }
+
+    @objc private func cursorMoved(_ notification: Notification) {
+        if let editor = notification.object as? NSTextView, editor === field.currentEditor() { showKeys() }
+    }
+
+    /// ⌘⌫ deletes to the start of the line, as everywhere. With nothing before
+    /// the cursor it is for the marked item, but holding the key down never
+    /// goes on from the one to the other.
+    func commandDelete(isRepeat: Bool) {
+        guard let cursor else { return }
+        if NSMaxRange(cursor.selectedRange()) > 0 {
+            cursor.deleteToBeginningOfLine(nil)
+        } else if !isRepeat, model.isCurrent, let item = model.markedItem {
+            trash(item)
+        }
     }
 
     private func trash(_ item: FinderItem) {
-        guard can(.trash, item), let undo = actions.trash?(item) else { return NSSound.beep() }
-        model.didTrash(item, undo: undo)
+        guard can(.trash, item) else { return NSSound.beep() }
+        withFile(item) {
+            guard let undo = actions.trash?(item) else { return NSSound.beep() }
+            model.didTrash(item, undo: undo)
+        }
     }
 
     private func can(_ action: FinderActions.Kind, _ item: FinderItem) -> Bool {
@@ -338,13 +377,13 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     // MARK: - Mouse and menu
 
     @objc private func openClicked() {
-        if let item = item(at: table.clickedRow) { onOpen(item, false) }
+        if let item = item(at: table.clickedRow) { open(item, beside: false) }
     }
 
     private func item(at row: Int) -> FinderItem? { drawn.indices.contains(row) ? drawn[row].item : nil }
 
     private func showMenuForMarked() {
-        guard let row = model.marked, let item = item(at: row) else { return }
+        guard model.isCurrent, let row = model.marked, let item = item(at: row) else { return }
         let menu = NSMenu()
         fill(menu, for: item)
         let frame = table.rect(ofRow: row)
@@ -353,19 +392,19 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        if let item = item(at: table.clickedRow) { fill(menu, for: item) }
+        if model.isCurrent, let item = item(at: table.clickedRow) { fill(menu, for: item) }
     }
 
     func fill(_ menu: NSMenu, for item: FinderItem) {
         func add(_ title: String, _ identifier: String, _ run: @escaping @MainActor () -> Void) {
             menu.addItem(ActionMenuItem(title, identifier: identifier, run))
         }
-        add("Open", "finder.open") { [weak self] in self?.onOpen(item, false) }
-        if can(.openBeside, item) { add("Open Beside", "finder.openBeside") { [weak self] in self?.onOpen(item, true) } }
+        add("Open", "finder.open") { [weak self] in self?.open(item, beside: false) }
+        if can(.openBeside, item) { add("Open Beside", "finder.openBeside") { [weak self] in self?.open(item, beside: true) } }
         menu.addItem(.separator())
-        if can(.rename, item), let rename = actions.rename { add("Rename…", "finder.rename") { rename(item) } }
-        if can(.move, item), let move = actions.move { add("Move…", "finder.move") { move(item) } }
-        if let reveal = actions.reveal { add("Show in Finder", "finder.reveal") { reveal(item) } }
+        if can(.rename, item), let rename = actions.rename { add("Rename…", "finder.rename") { [weak self] in self?.withFile(item) { rename(item) } } }
+        if can(.move, item), let move = actions.move { add("Move…", "finder.move") { [weak self] in self?.withFile(item) { move(item) } } }
+        if let reveal = actions.reveal { add("Show in Finder", "finder.reveal") { [weak self] in self?.withFile(item) { reveal(item) } } }
         if can(.trash, item) { add("Move to Trash", "finder.trash") { [weak self] in self?.trash(item) } }
         if actions.newNote != nil {
             menu.addItem(.separator())

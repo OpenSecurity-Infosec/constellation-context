@@ -75,6 +75,29 @@ import Testing
         }
     }
 
+    @Test func anEmojiOnItsOwn() async throws {
+        let vault = try vault()
+        try vault.write("Scratch/h.md", "# Trip 🐦\n\nnothing\n", modified: Self.day)
+        try vault.write("Scratch/i.md", "# Later\n\nI ❤️ this 🐦 and 👍🏽\n", modified: Self.day.addingTimeInterval(90 * 86_400))
+        try vault.write("Scratch/🦉.md", "# Owl\n", modified: Self.day)
+        try vault.write("Clipboard/j.md", "🐦\n")
+        let (_, reader) = try await vault.built()
+        let files = NoteFiles(vaultRoot: vault.root, databaseURL: vault.index)
+        for find in [{ try await reader.find($0) }, { try await files.find($0) }] as [(String) async throws -> PersonAnswer] {
+            #expect(try await find("🐦").hits.map(\.path) == ["Scratch/h.md", "Scratch/i.md"], "the title first")
+            let heart = try await find("❤").hits
+            #expect(heart.map(\.path) == ["Scratch/i.md"] && heart.first?.matches.isEmpty == false)
+            #expect(try await find("❤️").hits.map(\.path) == ["Scratch/i.md"])
+            #expect(try await find("🐦 👍").hits.map(\.path) == ["Scratch/i.md"])
+            #expect(try await find("🦉").hits.map(\.path) == ["Scratch/🦉.md"])
+            #expect(try await find("🚲").hits.isEmpty)
+        }
+        // An AI's search is as it was.
+        for includePrivate in [true, false] { #expect(try await reader.search(query: "🐦", includePrivate: includePrivate).isEmpty) }
+        let text = "a 🐦 b 🐦"
+        #expect(FoundWords(["🐦"]).ranges(in: text).map { (text as NSString).substring(with: $0) } == ["🐦", "🐦"])
+    }
+
     @Test func aFileByItsWholeName() async throws {
         let vault = try vault()
         try vault.write("Papers/River map.png", Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0]))
@@ -101,6 +124,8 @@ import Testing
         try FileManager.default.removeItem(at: vault.url("Scratch/b.md"))
         #expect(try await files.find("osprey").hits.map(\.path) == ["Scratch/a.md"])
         #expect(try await files.find("heron").hits.count == 4)
+        let held = await files.held
+        #expect(!held.contains("Scratch/b.md") && held.count == 6)
         #expect(!FileManager.default.fileExists(atPath: vault.index.path))
     }
 

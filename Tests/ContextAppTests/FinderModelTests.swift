@@ -60,6 +60,16 @@ private final class SlowSearch {
     }
 }
 
+/// A window the field can have its cursor in. It needn't be on the screen.
+@MainActor
+func finderHost(_ view: FinderView) -> NSWindow {
+    let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    window.makeFirstResponder(view.field)
+    return window
+}
+
 @MainActor
 private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> FinderModel {
     FinderModel(search: { text, project in (PersonAnswer(hits: hits(text, project), terms: text.isEmpty ? [] : [text]), nil) }, load: { item, _ in
@@ -188,10 +198,11 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
             return { inTrash.removeAll { $0 == item.path } }
         }
         let view = FinderView(model: model, actions: actions)
+        let window = finderHost(view)
         model.begin(project: nil)
         #expect(await finderWait { model.rows.count == 5 })
         model.moveToEnd(true)
-        #expect(view.handle(#selector(NSResponder.deleteToBeginningOfLine(_:))))
+        view.commandDelete(isRepeat: false)
         #expect(inTrash == ["3.md"] && model.rows.count == 3, "the day goes with its last item")
         #expect(model.markedItem?.path == "2.md")
         // The index may still have it.
@@ -202,6 +213,7 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
         #expect(await finderWait { model.rows.count == 5 })
         #expect(inTrash.isEmpty && !model.canUndoTrash)
         model.end()
+        window.contentView = nil
     }
 
     /// The list of last time is there at once, then the new one.
@@ -230,6 +242,108 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
         model.end()
     }
 
+    /// ↵ before the answer waits for it. Anything else done meanwhile, and
+    /// nothing opens.
+    @Test func returnWaitsForItsOwnAnswer() async throws {
+        let old = finderHit("old.md")
+        func open(_ key: Selector, answer: [SearchHit], _ meanwhile: (FinderView) -> Void = { _ in }) async -> [String] {
+            var reply: [CheckedContinuation<PersonAnswer, any Error>] = []
+            let model = FinderModel(search: { text, _ in
+                if text.isEmpty { return (PersonAnswer(hits: [old]), nil) }
+                return (try await withCheckedThrowingContinuation { reply.append($0) }, nil)
+            }, load: { item, _ in FinderPreview(path: item.path, title: "", detail: "", body: .facts("")) })
+            var actions = FinderActions(open: { _, _ in })
+            actions.openBeside = { _, _ in }
+            actions.trash = { _ in { Issue.record("not to be undone") } }
+            actions.rename = { _ in Issue.record("renamed") }
+            let view = FinderView(model: model, actions: actions)
+            var opened: [String] = []
+            view.onOpen = { opened.append($0.path + ($1 ? " beside" : "")) }
+            model.begin(project: nil)
+            #expect(await finderWait { model.markedItem != nil })
+            model.type("zebra")
+            #expect(await finderWait { reply.count == 1 })
+            #expect(model.markedItem?.path == "old.md" && !model.isCurrent)
+            // The old list is for looking at only.
+            let menu = NSMenu()
+            view.menuNeedsUpdate(menu)
+            #expect(menu.items.isEmpty)
+            view.commandDelete(isRepeat: false)
+            #expect(model.rows.count == 2)
+            #expect(view.handle(key) && opened.isEmpty)
+            meanwhile(view)
+            reply.forEach { $0.resume(returning: PersonAnswer(hits: answer, terms: ["zebra"])) }
+            #expect(await finderWait { model.shown?.text == "zebra" })
+            for _ in 0..<50 { await Task.yield() }
+            model.end()
+            return opened
+        }
+        let enter = #selector(NSResponder.insertNewline(_:))
+        let zebra = [finderHit("zebra.md"), finderHit("zebra 2.md")]
+        #expect(await open(enter, answer: zebra) == ["zebra.md"])
+        #expect(await open(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), answer: zebra) == ["zebra.md beside"])
+        #expect(await open(enter, answer: []) == [])
+        #expect(await open(enter, answer: zebra) { _ = $0.handle(#selector(NSResponder.moveDown(_:))) } == [])
+        #expect(await open(enter, answer: zebra) { _ = $0.handle(#selector(NSResponder.moveLeft(_:))) } == [])
+        #expect(await open(enter, answer: zebra) { $0.model.dropPress() } == [], "a click")
+    }
+
+    /// Esc, or closing in another way, and a letter more.
+    @Test func closingOrTypingDropsTheReturn() async throws {
+        let slow = SlowSearch()
+        let model = slow.model()
+        let view = FinderView(model: model, actions: FinderActions(open: { _, _ in }))
+        view.onOpen = { item, _ in Issue.record("opened \(item.path)") }
+        model.begin(text: "ab", project: nil)
+        #expect(await finderWait { slow.waiting.count == 1 })
+        _ = view.handle(#selector(NSResponder.insertNewline(_:)))
+        model.type("abc")
+        #expect(await finderWait { slow.waiting.count == 2 })
+        slow.reply(1)
+        slow.reply(0)
+        #expect(await finderWait { model.shown?.text == "abc" })
+        model.type("ab")
+        #expect(await finderWait { slow.waiting.count == 1 })
+        _ = view.handle(#selector(NSResponder.insertNewline(_:)))
+        model.end()
+        slow.reply(0)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(model.rows.isEmpty && model.shown == nil)
+    }
+
+    @Test func aFileThatIsGoneIsLeftAloneAndSaidSo() async throws {
+        let model = fixed { _, _ in [finderHit("1.md"), finderHit("2.md")] }
+        var actions = FinderActions(open: { _, _ in })
+        actions.openBeside = { _, _ in }
+        actions.trash = { _ in
+            Issue.record("trashed")
+            return nil
+        }
+        for path in [\FinderActions.rename, \.move, \.reveal] { actions[keyPath: path] = { _ in Issue.record("acted") } }
+        let view = FinderView(model: model, actions: actions)
+        let window = finderHost(view)
+        defer { window.contentView = nil }
+        view.onOpen = { _, _ in Issue.record("opened") }
+        var asked: [String] = []
+        view.isThere = { asked.append($0.path); return false }
+        model.begin(project: nil)
+        #expect(await finderWait { model.markedItem != nil })
+        let menu = NSMenu()
+        view.fill(menu, for: try #require(model.markedItem))
+        let acts = menu.items.filter { !$0.isSeparatorItem }.map { item in { _ = item.target?.perform(item.action, with: item) } }
+        #expect(acts.count == 6)
+        for act in acts + [{ _ = view.handle(#selector(NSResponder.insertNewline(_:))) }, { view.commandDelete(isRepeat: false) }] {
+            asked = []
+            act()
+            #expect(asked == ["1.md"] && view.notice.stringValue == "That file was moved, renamed or deleted.")
+            #expect(model.rows.count == 3)
+            model.moveToEnd(true)
+            #expect(view.notice.stringValue.isEmpty)
+            model.moveToEnd(false)
+        }
+        model.end()
+    }
+
     @Test func anErrorIsSaidInWords() async throws {
         let model = FinderModel(search: { _, _ in throw IndexError.vaultUnavailable }, load: { item, _ in
             FinderPreview(path: item.path, title: "", detail: "", body: .facts(""))
@@ -250,8 +364,17 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
         let slow = SlowSearch()
         let model = slow.model()
         var opened: String?
+        var waitingFor: (text: String, project: String?)?
+        var isPressing = false
         let view = FinderView(model: model, actions: FinderActions(open: { _, _ in }))
-        view.onOpen = { item, _ in opened = item.path }
+        view.onOpen = { item, _ in
+            opened = item.path
+            guard !isPressing else { return }
+            // Later than the key: only what that key waited for.
+            #expect(waitingFor != nil && waitingFor?.text == model.text)
+            #expect(item.path == waitingFor.flatMap { SlowSearch.answer($0.text, $0.project).hits.first?.path })
+            waitingFor = nil
+        }
         func check() {
             guard let shown = model.shown else { return }
             // What is on the screen is one whole answer, to the text it says.
@@ -267,16 +390,25 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
             switch random(9) {
             case 0, 1, 2: view.field.stringValue += ["a", "b", "ü", " "][random(4)]
             case 3: view.field.stringValue = String(view.field.stringValue.dropLast())
-            case 4: _ = view.handle(random(2) == 0 ? #selector(NSResponder.moveDown(_:)) : #selector(NSResponder.moveUp(_:)))
+            case 4:
+                waitingFor = nil
+                _ = view.handle(random(2) == 0 ? #selector(NSResponder.moveDown(_:)) : #selector(NSResponder.moveUp(_:)))
             case 5:
-                let marked = view.table.selectedRow >= 0 ? model.rows[view.table.selectedRow].item?.path : nil
+                let isCurrent = model.isCurrent
+                let marked = isCurrent && view.table.selectedRow >= 0 ? model.rows[view.table.selectedRow].item?.path : nil
                 opened = nil
-                if marked != nil || model.message == nil { _ = view.handle(#selector(NSResponder.insertNewline(_:))) }
+                if marked != nil || model.message == nil {
+                    isPressing = true
+                    _ = view.handle(#selector(NSResponder.insertNewline(_:)))
+                    isPressing = false
+                }
                 #expect(opened == marked)
+                waitingFor = isCurrent ? nil : (model.text, model.project)
             case 6, 7: if !slow.waiting.isEmpty { slow.reply(random(slow.waiting.count)) }
             default: model.refresh()
             }
             view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+            if waitingFor?.text != model.text { waitingFor = nil }
             for _ in 0..<random(8) { await Task.yield() }
             check()
         }

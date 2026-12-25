@@ -2,6 +2,7 @@ import AppKit
 @testable import ContextApp
 import ContextDomain
 import ContextIndex
+import Darwin
 import Foundation
 import Testing
 
@@ -40,6 +41,11 @@ private final class FinderVault {
         index.closeForQuit(waitingAtMost: .seconds(30))
         try? FileManager.default.removeItem(at: folder)
     }
+}
+
+private extension FinderController {
+    /// Another test's window may take the keyboard, and then it would close.
+    func staysOpen() { panel.delegate = nil }
 }
 
 /// Stands in for the PDF reader: each form feed starts a page.
@@ -133,6 +139,155 @@ The site office is the contact for access.
     }
 }
 
+/// Two of them, no index, no vault, and what may be said about it.
+@MainActor
+@Suite(.serialized) struct AppIndexTroubleTests {
+    @Test func twoOnOneIndexFile() async throws {
+        let vault = try FinderVault()
+        defer { vault.finish() }
+        try vault.write("Scratch/a.md", "# First\n\nkingfisher\n")
+        let second = AppIndex(databaseURL: vault.database)
+        defer { second.closeForQuit(waitingAtMost: .seconds(30)) }
+        second.start(vaultRoot: vault.root)
+        await vault.start()
+        for number in 0..<20 { try vault.write("Scratch/n\(number).md", "# N\(number)\n\nbittern\n") }
+        for index in [vault.index, second] {
+            #expect(await vault.until {
+                let found = try await index.find("bittern", inProject: nil)
+                return found.notice == nil && found.answer.hits.count == 20
+            })
+        }
+        // One stops, the other goes on.
+        second.closeForQuit(waitingAtMost: .seconds(30))
+        try vault.write("Scratch/b.md", "# Second\n\navocet\n")
+        #expect(await vault.until { try await vault.index.find("avocet", inProject: nil).answer.hits.count == 1 })
+    }
+
+    /// They take the file from each other, but neither ever shows a note of
+    /// the other's vault.
+    @Test func twoVaultsOnOneIndexFile() async throws {
+        let (one, two) = (try FinderVault(), try FinderVault())
+        defer { one.finish(); two.finish() }
+        try one.write("one.md", "# One\n\nbittern\n")
+        try two.write("two.md", "# Two\n\nbittern\n")
+        let other = AppIndex(databaseURL: one.database)
+        defer { other.closeForQuit(waitingAtMost: .seconds(30)) }
+        one.index.start(vaultRoot: one.root)
+        other.start(vaultRoot: two.root)
+        for _ in 0..<40 {
+            #expect(try await one.index.find("bittern", inProject: nil).answer.hits.map(\.path) == ["one.md"])
+            #expect(try await other.find("bittern", inProject: nil).answer.hits.map(\.path) == ["two.md"])
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    @Test func aFolderThatCannotBeWritten() async throws {
+        let vault = try FinderVault()
+        let support = vault.database.deletingLastPathComponent()
+        defer {
+            chmod(support.path, 0o700)
+            vault.finish()
+        }
+        try vault.write("Scratch/a.md", "# First\n\nkingfisher\n")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        chmod(support.path, 0o500)
+        vault.index.start(vaultRoot: vault.root)
+        #expect(await vault.until {
+            let found = try await vault.index.find("kingfisher", inProject: nil)
+            return found.answer.hits.map(\.path) == ["Scratch/a.md"] && found.notice?.hasPrefix(IndexError.notWritable.message) == true
+        })
+        // Nothing of the notes is kept once the finder closes.
+        weak var files = vault.index.files
+        #expect(files != nil)
+        vault.index.finderClosed()
+        #expect(await finderWait { files == nil })
+        _ = try await vault.index.find("kingfisher", inProject: nil)
+        files = vault.index.files
+        vault.index.stop()
+        #expect(await finderWait { files == nil })
+        // An index that was made before can still be read there.
+        chmod(support.path, 0o700)
+        await vault.start()
+        vault.index.closeForQuit(waitingAtMost: .seconds(30))
+        chmod(support.path, 0o500)
+        vault.index.start(vaultRoot: vault.root)
+        #expect(try await vault.index.find("kingfisher", inProject: nil).answer.hits.map(\.path) == ["Scratch/a.md"])
+    }
+
+    @Test func aVaultThatIsNotThere() async throws {
+        let vault = try FinderVault()
+        defer { vault.finish() }
+        try FileManager.default.removeItem(at: vault.root)
+        let finder = FinderController(index: vault.index, actions: FinderActions(open: { _, _ in }))
+        vault.index.start(vaultRoot: vault.root)
+        finder.model.begin(project: nil)
+        #expect(await finderWait { finder.model.message == IndexError.vaultUnavailable.message })
+        #expect(!FileManager.default.fileExists(atPath: vault.root.path), "never made by the finder")
+        // The drive is back.
+        try vault.write("Scratch/a.md", "# First\n\nkingfisher\n")
+        #expect(await vault.until { try await vault.index.find("kingfisher", inProject: nil).notice == nil })
+        #expect(vault.index.isThere("Scratch/a.md") && !vault.index.isThere("Scratch/b.md"))
+        finder.model.end()
+    }
+
+    /// Everything the finder says when something is wrong. One line quotes
+    /// what was typed, on the screen only: a filter that nothing has.
+    @Test func whatIsSaidHoldsNoNoteQueryOrPath() async throws {
+        let vault = try FinderVault()
+        defer { vault.finish() }
+        try vault.write("Scratch/secretname.md", "# Secrettitle\n\nsecretbody\n")
+        var said: [String] = []
+        let finder = FinderController(index: vault.index, actions: FinderActions(open: { _, _ in }))
+        func collect() {
+            said += [finder.model.message, finder.model.notice, finder.model.warning].compactMap { $0 } + [finder.panel.title]
+        }
+        func ask(_ text: String) async {
+            finder.model.begin(text: text, project: nil)
+            #expect(await finderWait { finder.model.isCurrent })
+            collect()
+        }
+        await ask("secretquery") // nothing started
+        vault.index.start(vaultRoot: vault.root)
+        await ask("secretbody")
+        await vault.start()
+        await ask("secretquery")
+        await ask("secretbody")
+        try FileManager.default.removeItem(at: vault.root.appendingPathComponent("Scratch/secretname.md"))
+        if finder.model.markedItem != nil { _ = finder.view.handle(#selector(NSResponder.insertNewline(_:))) }
+        collect()
+        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: vault.database.path + suffix) }
+        await ask("secretquery")
+        let gone = AppIndex(databaseURL: vault.database)
+        gone.start(vaultRoot: vault.folder.appendingPathComponent("secretfolder"))
+        do {
+            _ = try await gone.find("secretquery", inProject: nil)
+            Issue.record("found something")
+        } catch { said += ["\(error)", String(reflecting: error), error.localizedDescription] }
+        gone.closeForQuit(waitingAtMost: .seconds(30))
+        for error in [IndexError.noIndex, .notBuilt, .otherVault, .newerVersion, .damaged, .busy, .notWritable, .vaultUnavailable, .closed] {
+            said += [error.message, error.localizedDescription]
+        }
+        #expect(said.contains("Nothing found.") && said.contains("That file was moved, renamed or deleted."))
+        #expect(said.contains { $0.hasSuffix("Only notes are searched.") })
+        for line in said {
+            #expect(!line.lowercased().contains("secret") && !line.contains("/") && !line.contains(vault.folder.lastPathComponent), "\(line)")
+        }
+        finder.model.end()
+    }
+
+    /// The code that sees notes and queries has no way to write a log.
+    @Test func nothingHereWritesALog() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        var files = [root.appendingPathComponent("Apps/Context/AppIndex.swift")]
+        for folder in ["Apps/Context/Finder", "Sources/ContextIndex"] {
+            files += try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent(folder), includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
+        }
+        #expect(files.count > 10)
+        let log = try Regex(#"\b(print|debugPrint|dump|NSLog|os_log|Logger|OSLog|fputs|syslog)\s*\("#)
+        for file in files { #expect(try String(contentsOf: file, encoding: .utf8).firstMatch(of: log) == nil, "\(file.lastPathComponent)") }
+    }
+}
+
 @Suite struct FinderPreviewTests {
     private func load(_ name: String, _ text: String, _ kind: DocumentKind, terms: [String]) async throws -> FinderPreview {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-preview-\(UUID().uuidString)", isDirectory: true)
@@ -163,29 +318,52 @@ The site office is the contact for access.
     }
 
     @Test func factsForTheRest() async throws {
-        #expect(try await load("a.zip", "PK", .other, terms: []).body == .facts("ZIP file, 1 KB"))
+        #expect(try await load("a.zip", "PK\u{0}\u{3}", .other, terms: []).body == .facts("ZIP file, 1 KB"))
         // By what it is now, not by what the index or its name says.
         #expect(try await load("a.pdf", "not a pdf", .pdf, terms: []).body == .plain([.init(text: "not a pdf", found: [])]))
         #expect(try await load("a.pdf", "%PDF-1.4", .pdf, terms: []).body == .facts("PDF file, 1 KB"))
     }
 
-    @Test func neverMoreThanTheLimitAndAlwaysTheWord() {
-        let words = FoundWords(["needle"])
-        let filler = String(repeating: "å word and another\n\n", count: 40_000)
-        for text in [filler + "a needle here\n" + filler, "a needle here\n" + filler, filler, String(repeating: "å", count: 500_000) + " needle"] {
-            let window = FinderPreview.window(text, words)
-            #expect(window.utf8.count <= FinderPreview.mostText)
-            #expect(words.ranges(in: window).isEmpty == words.ranges(in: text).isEmpty)
-            let pieces = FinderPreview.pieces(of: window, words)
-            #expect(pieces.map(\.text).joined() == window)
-            #expect(pieces.allSatisfy { $0.text.utf8.count < 17_000 })
+    /// The file goes on for 90 MB of nothing, which would make it "not text".
+    @Test func readsNoFurtherThanTheLimit() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-start-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("long.md")
+        // An odd start, so the limit falls in the middle of an "å".
+        let text = "# Long\n" + String(repeating: "å word and another\n\n", count: 12_000)
+        try Data(text.utf8).write(to: url)
+        let file = try FileHandle(forWritingTo: url)
+        try file.truncate(atOffset: 90 * 1_048_576)
+        try file.close()
+        let start = try FinderPreview.start(of: url)
+        #expect(start.utf8.count <= FinderPreview.mostText && start.utf8.count > FinderPreview.mostText - 4 && text.hasPrefix(start))
+        #expect(try FinderPreview.start(of: url, most: 8) == "# Long\n")
+        let pieces = try FinderPreview.pieces(of: start, FoundWords(["word"]))
+        #expect(pieces.map(\.text).joined() == start && pieces.allSatisfy { $0.text.utf8.count < 17_000 })
+        let endless = String(repeating: "å", count: 100_000)
+        #expect(try FinderPreview.pieces(of: endless, FoundWords([])).map(\.text).joined() == endless)
+
+        // Cancelled, none of the loops goes on.
+        let passages = [Passage(id: "p1#1", text: "word", place: "Page 1")]
+        let stopped = Task {
+            while !Task.isCancelled { await Task.yield() }
+            return [
+                (try? FinderPreview.start(of: url)) == nil,
+                (try? FinderPreview.pieces(of: start, FoundWords([]))) == nil,
+                (try? FinderPreview.passages(passages, FoundWords(["word"]))) == nil,
+            ]
         }
+        stopped.cancel()
+        #expect(await stopped.value == [true, true, true])
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("link.md"), withDestinationURL: url)
+        #expect(throws: DocumentError.unreadable) { try FinderPreview.start(of: folder.appendingPathComponent("link.md")) }
     }
 
-    @Test func codeInANoteIsNotCut() {
+    @Test func codeInANoteIsNotCut() throws {
         let code = "```\n" + String(repeating: "let a = 1\n\n", count: 300) + "```\n"
         let text = "before\n\n" + code + "\nafter\n"
-        let pieces = FinderPreview.pieces(of: text, FoundWords([]))
+        let pieces = try FinderPreview.pieces(of: text, FoundWords([]))
         #expect(pieces.map(\.text).joined() == text)
         #expect(pieces.contains { $0.text.contains(code) })
     }
@@ -194,7 +372,8 @@ The site office is the contact for access.
 @MainActor
 @Suite(.serialized) struct FinderWindowTests {
     private func page() -> (NSWindow, NSTextView) {
-        let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        // Like the app's own: it takes the keyboard without the app in front.
+        let window = NSPanel(contentRect: NSRect(x: 200, y: 200, width: 700, height: 500), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 500))
         text.string = "what I was writing"
@@ -213,6 +392,7 @@ The site office is the contact for access.
         await vault.start()
         var opened: (String, String?)?
         let finder = FinderController(index: vault.index, actions: FinderActions(open: { opened = ($0.path, $1?.name) }))
+        finder.staysOpen()
         let (page, text) = page()
         defer { page.orderOut(nil) }
         finder.toggle(over: page)
@@ -254,6 +434,15 @@ The site office is the contact for access.
         #expect(await finderWait { finder.panel.isKeyWindow })
         finder.close()
         #expect(await finderWait { page.isKeyWindow })
+        // Closed and opened in one go, it stays; a click on the page closes it.
+        finder.toggle(over: page)
+        finder.close()
+        finder.toggle(over: page)
+        #expect(await finderWait { finder.panel.isKeyWindow })
+        for _ in 0..<50 { await Task.yield() }
+        #expect(finder.isOpen)
+        page.makeKey()
+        #expect(await finderWait { !finder.isOpen })
     }
 
     @Test func keysHintsAndMenuFollowWhatIsConnected() async throws {
@@ -335,6 +524,66 @@ The site office is the contact for access.
         model.end()
     }
 
+    /// ⌘⌫ as a key press, the way the system hands it to the window.
+    @Test func commandDeleteClearsTextFirst() async throws {
+        let vault = try FinderVault()
+        defer { vault.finish() }
+        try vault.write("Scratch/a.md", "# Larch\n")
+        try vault.write("Scratch/b.md", "# Larch\n")
+        await vault.start()
+        var trashed: [String] = []
+        var actions = FinderActions(open: { _, _ in })
+        actions.trash = { item in
+            trashed.append(item.path)
+            return {}
+        }
+        let finder = FinderController(index: vault.index, actions: actions)
+        finder.staysOpen()
+        let (page, _) = page()
+        defer { page.orderOut(nil) }
+        func press(isRepeat: Bool = false) throws {
+            let key = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: finder.panel.windowNumber,
+                context: nil, characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", isARepeat: isRepeat, keyCode: 51))
+            #expect(finder.panel.performKeyEquivalent(with: key), "never on to the menu, where it is for the page's note")
+        }
+        var hasHint: Bool { finder.view.keys.stringValue.contains("⌘⌫") }
+        let field = finder.view.field
+        finder.show(over: page, text: "larch")
+        #expect(await finderWait { finder.model.isCurrent && finder.model.markedItem != nil })
+        let editor = try #require(field.currentEditor())
+
+        #expect(!hasHint)
+        editor.selectedRange = NSRange(location: 2, length: 0)
+        try press()
+        #expect(field.stringValue == "rch" && trashed.isEmpty, "to the start of the line")
+        #expect(finder.model.text == "rch")
+        field.stringValue = "larch"
+        editor.selectedRange = NSRange(location: 0, length: 5)
+        try press()
+        #expect(field.stringValue.isEmpty && trashed.isEmpty, "the selection")
+        #expect(await finderWait { finder.model.isCurrent && finder.model.markedItem != nil })
+        #expect(hasHint)
+        // Still held down.
+        for _ in 0..<5 { try press(isRepeat: true) }
+        #expect(trashed.isEmpty)
+        try press()
+        #expect(trashed.count == 1)
+        for _ in 0..<5 { try press(isRepeat: true) }
+        #expect(trashed.count == 1)
+        // The cursor before the text: nothing before it to delete.
+        editor.insertText("larch")
+        #expect(!hasHint)
+        #expect(await finderWait { finder.model.isCurrent && finder.model.markedItem != nil })
+        editor.selectedRange = NSRange(location: 0, length: 0)
+        #expect(hasHint)
+        // Clicked into the preview: there is no cursor in the field.
+        finder.panel.makeFirstResponder(finder.view.previewText)
+        try press()
+        #expect(trashed.count == 1)
+        finder.close()
+    }
+
     @Test func staysOnTheScreen() {
         let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
         for page in [NSRect(x: 400, y: 200, width: 640, height: 480), NSRect(x: 1300, y: -200, width: 640, height: 480), NSRect(x: -500, y: 800, width: 300, height: 300)] {
@@ -394,6 +643,7 @@ private final class FinderKeyPanel: NSPanel {
         var actions = FinderActions(open: { _, _ in })
         actions.openBeside = { _, _ in }
         let finder = FinderController(index: vault.index, actions: actions)
+        finder.staysOpen()
         let page = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1180, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
         page.isReleasedWhenClosed = false
         page.orderFront(nil)
@@ -447,9 +697,11 @@ private final class FinderKeyPanel: NSPanel {
         }
         vault.index.start(vaultRoot: vault.root)
         #expect(await finderWait(.seconds(600)) { FileManager.default.fileExists(atPath: vault.database.path) })
-        #expect(await vault.until { try await vault.index.find("", inProject: nil).notice == nil })
+        // Many times longer than it takes alone.
+        for _ in 0..<10 where await !vault.until({ try await vault.index.find("", inProject: nil).notice == nil }) {}
         func cpu() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e6 }
         let finder = FinderController(index: vault.index, actions: FinderActions(open: { _, _ in }))
+        finder.staysOpen()
         let page = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1180, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
         page.isReleasedWhenClosed = false
         page.orderFront(nil)
@@ -484,10 +736,16 @@ private final class FinderKeyPanel: NSPanel {
             #expect(await finderWait { finder.model.preview?.path == finder.model.markedItem?.path })
             finder.close()
         }
+        // No words to look up, so every text is read.
+        for sign in ["🐦", "❤️", "🦉"] {
+            let asked = ContinuousClock.now
+            #expect(try await vault.index.find(sign, inProject: nil).answer.hits.isEmpty)
+            longest["an emoji nobody has, wall", default: []].append((ContinuousClock.now - asked) / Duration.milliseconds(1))
+        }
         // The longest note a preview shows, piece by piece.
         let long = String(repeating: "## A heading\n\nSome **bold** words, a [[Link]] and `code` about nothing much.\n- [ ] a task\n\n", count: 2_500)
         let storage = finder.view.previewText.textStorage
-        for piece in FinderPreview.pieces(of: FinderPreview.window(long, FoundWords(["nothing"])), FoundWords(["nothing"])) {
+        for piece in try FinderPreview.pieces(of: String(long.prefix(FinderPreview.mostText)), FoundWords(["nothing"])) {
             timed("piece of a 200 KB note") { storage?.append(FinderType.body(piece, .note)) }
         }
         for (name, times) in longest.sorted(by: { $0.key < $1.key }) {

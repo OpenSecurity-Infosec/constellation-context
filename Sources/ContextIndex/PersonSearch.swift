@@ -23,7 +23,7 @@ public struct PersonAnswer: Sendable {
 public struct FoundWords: Sendable {
     private let matcher: TextMatcher
 
-    public init(_ terms: [String]) { matcher = TextMatcher(terms: terms) }
+    public init(_ terms: [String]) { matcher = TextMatcher(forPerson: terms) }
 
     public var isEmpty: Bool { matcher.isEmpty }
 
@@ -107,7 +107,7 @@ extension IndexReader {
         try await call { call in try read(call) { db in
             func isKnown(_ sql: String, _ values: [SQLiteValue]) throws -> Bool { try !db.query(sql + " LIMIT 1", bindings: values).isEmpty }
             let query = try IndexQuery.forPerson(text) { try isKnown("SELECT 1 FROM prop WHERE key = ?", [.text($0)]) }
-            let matcher = TextMatcher(terms: query.terms)
+            let matcher = TextMatcher(forPerson: query.terms)
             var answer = PersonAnswer(terms: query.terms)
             guard query.terms.isEmpty || !matcher.isEmpty else { return answer }
 
@@ -131,6 +131,16 @@ extension IndexReader {
             var rows: [SQLiteRow]
             if matcher.isEmpty {
                 rows = try db.query("SELECT \(Self.columns) FROM item i WHERE i.companion = 0\(sql) ORDER BY \(touched) LIMIT 200", bindings: values)
+            } else if !matcher.signs.isEmpty {
+                // The search table has words only, so every text is looked at.
+                let signs = matcher.signs.map(SQLiteValue.text)
+                rows = try db.query(
+                    """
+                    SELECT \(Self.columns) FROM item i JOIN item_text t ON t.id = i.id WHERE i.companion = 0\(sql)
+                    \(signs.map { _ in " AND (instr(t.title, ?) OR instr(t.name, ?) OR instr(t.body, ?))" }.joined())
+                     ORDER BY \(signs.map { _ in "instr(t.title, ?) = 0" }.joined(separator: " OR ")), \(touched) LIMIT 50
+                    """,
+                    bindings: values + signs.flatMap { [$0, $0, $0] } + signs)
             } else {
                 let title = matcher.foldedText
                 rows = try db.query(
@@ -187,9 +197,15 @@ public actor NoteFiles {
 
     public init(vaultRoot: URL, databaseURL: URL) { folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL) }
 
+    /// For tests.
+    var held: Set<String> { Set(notes.keys) }
+
     public func find(_ text: String, inProject project: String? = nil) async throws -> PersonAnswer {
         let root = try folder.root()
         let files = try VaultFolder.list("", in: root).files.filter { ["md", "markdown"].contains(($0.path as NSString).pathExtension.lowercased()) }
+        // Nothing of a note that is gone stays in memory.
+        let listed = Set(files.map(\.path))
+        notes = notes.filter { listed.contains($0.key) }
         var found: [IndexRecord] = []
         for file in files {
             try Task.checkCancellation()
@@ -203,7 +219,7 @@ public actor NoteFiles {
             if let note = notes[file.path], !note.isCompanion { found.append(note) }
         }
         let query = IndexQuery.forPerson(text) { key in found.contains { $0.props.contains { $0.key == key } } }
-        let matcher = TextMatcher(terms: query.terms)
+        let matcher = TextMatcher(forPerson: query.terms)
         var answer = PersonAnswer(terms: query.terms)
         guard query.terms.isEmpty || !matcher.isEmpty else { return answer }
 
@@ -218,6 +234,10 @@ public actor NoteFiles {
             try Task.checkCancellation()
             guard !matcher.isEmpty else { ranked.append((0, note)); continue }
             guard note.answers(matcher, []) else { continue }
+            if !matcher.signs.isEmpty {
+                ranked.append((matcher.allMatch(names: [note.title], text: "") ? 0 : 1, note))
+                continue
+            }
             let name = TextMatcher.folded(note.title)
             ranked.append((name == title ? 0 : name.hasPrefix(title) ? 1 : 2, note))
         }

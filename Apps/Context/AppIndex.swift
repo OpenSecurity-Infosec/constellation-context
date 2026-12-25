@@ -13,6 +13,8 @@ final class AppIndex {
     var onFilesChanged: ([String]) -> Void = { _ in }
     /// A search may answer differently now.
     var onIndexChanged: () -> Void = {}
+    /// What was found before is of another vault.
+    var onVaultChanged: () -> Void = {}
 
     let registry: DocumentRegistry
     private let databaseURL: URL
@@ -30,6 +32,8 @@ final class AppIndex {
     /// Answers of an earlier vault are recognised by their number.
     private var number = 0
     private var hasScanned = false
+    /// Why the watcher can't write the index.
+    private var failure: IndexError?
     private var hasUsedFiles = false
     private var repair: Task<Void, Never>?
     private var nextRepair = ContinuousClock.now
@@ -79,7 +83,7 @@ final class AppIndex {
         guard let old = open else { return }
         open = nil
         number += 1
-        (hasScanned, hasUsedFiles, nextRepair) = (false, false, .now)
+        (hasScanned, hasUsedFiles, failure, nextRepair) = (false, false, nil, .now)
         repair?.cancel()
         repair = nil
         ending = Task.detached { [ending] in
@@ -88,6 +92,7 @@ final class AppIndex {
             await old.store.close()
             await old.reader.close()
         }
+        onVaultChanged()
     }
 
     /// For `applicationWillTerminate`. A scan that can't stop in time is no
@@ -106,22 +111,31 @@ final class AppIndex {
     private func handle(_ event: IndexWatcher.Event) {
         switch event {
         case .scanned(let stats):
-            hasScanned = true
+            (hasScanned, failure) = (true, nil)
             if stats.indexed + stats.removed > 0 || hasUsedFiles { indexChanged() }
         case .updated(let stats):
+            failure = nil
             if stats.indexed + stats.removed > 0 { indexChanged() }
-        case .failed: break // The next search says so.
+        case .failed(let error): failure = error // The next search says so.
         }
     }
 
     private func indexChanged() {
-        if hasUsedFiles, let old = open {
-            // Lets go of the notes it holds.
-            open?.files = NoteFiles(vaultRoot: old.vaultRoot, databaseURL: databaseURL)
-            hasUsedFiles = false
-        }
+        dropFiles()
         onIndexChanged()
     }
+
+    /// Lets go of the notes that were read without an index.
+    private func dropFiles() {
+        guard hasUsedFiles, let old = open else { return }
+        open?.files = NoteFiles(vaultRoot: old.vaultRoot, databaseURL: databaseURL)
+        hasUsedFiles = false
+    }
+
+    func finderClosed() { dropFiles() }
+
+    /// For tests: who holds the notes' text while there is no index.
+    var files: NoteFiles? { open?.files }
 
     // MARK: - Using it
 
@@ -136,8 +150,16 @@ final class AppIndex {
             let error = error as? IndexError ?? .busy
             repairIfNeeded(error)
             hasUsedFiles = true
-            return (try await open.files.find(text, inProject: project), error.message + " Only notes are searched.")
+            // "Not finished yet" is not the whole truth if it can't finish.
+            let reason = [.noIndex, .notBuilt].contains(error) ? failure ?? error : error
+            return (try await open.files.find(text, inProject: project), reason.message + " Only notes are searched.")
         }
+    }
+
+    /// One question to the disk, for a single file, before something is done to it.
+    func isThere(_ path: String) -> Bool {
+        guard let root = open?.vaultRoot else { return false }
+        return (try? root.appendingPathComponent(path).checkResourceIsReachable()) == true
     }
 
     /// The person opened this file.
