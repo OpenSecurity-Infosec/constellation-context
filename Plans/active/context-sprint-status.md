@@ -48,7 +48,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | C18 Images and PDFs | review said no, being repaired | Opus 5.6 High takes over from Ember 1.1; Ember reviews | `feat/pdf-image-readers-2` | | Many reads at once hung, scans with a footer were missed, small hostile PDFs could not be stopped (D40), marks could show on the wrong page |
 | C19 Word files | landed | Opus 5.6 Low, reviewed by Ember 1.1, last changes by the pilot | `feat/word-reader-2` `758ad4b` | 160 of 177 public Word files read, no crash, words compared with Apple's converter | Registered, so AIs get a Word file's words through `read_file`. No window shows Word files yet. White or tiny text counts as visible |
 | C20 SQLite and CSV as a table | review said no; the reviewer takes over | Opus 5.6 Low takes over from Ember 1.1; Ember reviews | `feat/table-files-2` from `190fc81` | Its own suites, 3,000 damaged files, 1M rows; 6,000 CSV files against Python (319 differed) | Healthy databases were called damaged, a busy one could show unsaved rows, moving a column put data under the wrong header, and one query ran 49 s past the 2 s limit. Originals were never changed. Not connected to the Library. Owns the SQLite and CSV readers and `TablePane` |
-| A10a Black out passwords and keys (first half of A10) | in review (second) | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/black-out-secrets` `0dc6c85` | 203 tests in the suites it touches; the reviewer's own 164 secrets (10 missed) and 126 harmless texts (0 false alarms) | The slowness and the missed languages are fixed; 5 of 30 fresh examples still got through at first sight, now added. Catches common shapes, not all. The app's own AI actions (`AIActions.propose`) are not covered yet; do that once E1 and M3 free `AIFlow`: cover the note and project text, and refuse a reply that holds the mark. Known limit: a note's `version` could help guess a short secret in a tiny note. Owns `Sources/ContextAutomation/*` and `Handover/*`. Levels per AI come with the edit tool |
+| A10a Black out passwords and keys (first half of A10) | landed, small follow-up running | Opus 5.6 Low, reviewed twice by Ember 1.1; landed by the pilot although the second review said to wait | `feat/black-out-secrets` `0dc6c85` | 1,132 tests on `master`, keyboard tests among them. Second reviewer: 0 of 200 harmless texts in nine languages lost a word, about 18 of 99 new labelled secrets got through | Before it, nothing was covered, and what is missing are more label words (token and secret key in Chinese, Japanese, Korean, Spanish, Italian, French), so waiting would have protected less. Common shapes only, never all. Text made only of label words takes up to 5 s for 4 MB. **The app's own AI actions (`AIActions.propose`) are not covered yet**: after E1, cover the note and project text and refuse a reply that holds the mark. Known limit: a note's `version` could help guess a short secret in a tiny note |
 | T1 Tests that can be trusted on cortex02 (new) | building | Opus 5.6 Low | `fix/tests-on-cortex02` | | cortex02 has installed nothing since `20e0489`, because its tests fail. Its run of `8d76206` finished nothing for 42 minutes, and 20 `create_note` calls with one key made 2 notes: a real fault until shown otherwise |
 
 Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 after C22. Connecting the file panes to the Library after C2, C18 and C19. C23 after C22. A2 in the editor after C15.
@@ -59,7 +59,7 @@ Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 afte
 | --- | --- |
 | `Apps/Context/ContextEditorView.swift` | E1, then A2 in the editor, then C15, then Z1 |
 | `Apps/Context/ContextAppMain.swift` | nobody. `ContextWindowController.swift`, `Library.swift`, `LibraryZen.swift`: E1 |
-| `Sources/ContextAutomation/*` | A10a, then C4 (T1 may fix `create_note` keys). `Sources/ContextHarness/*`: A10a |
+| `Sources/ContextAutomation/*` | C4 (T1 may fix `create_note` keys). `Sources/ContextDomain/BlackOut/*`: A10a. `Sources/ContextHarness/*`: nobody |
 | `Sources/ContextDomain/ContextSettings.swift` | nobody |
 | `Apps/Context/SettingsWindow.swift`, `LinkedVaultsSettings.swift` | nobody. `Settings/*`, `Usage/*` and `Sources/ContextMeter/*`: nobody |
 | `Sources/ContextStore/Workspace.swift` | nobody |
@@ -100,4 +100,4 @@ These are defaults Matt can change.
 
 ## Installed on Matt's Mac
 
-The commit named "M3 landed: limit line, dot on More, status", Dec 24, 2026. The Aa and code buttons are gone with it (see Base).
+The commit named "A10a landed: status", Dec 25, 2026. The Aa and code buttons are gone with it (see Base).
