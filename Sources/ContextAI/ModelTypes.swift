@@ -124,11 +124,21 @@ public struct ModelReply: Equatable, Sendable {
     public var text: String
     public var model: String
     public var use: TokenUse
+    /// Identifies this one call in the usage store, so a later outcome
+    /// (a suggestion taken or passed, card Z2) can be recorded against it.
+    public var callID: UUID
+    /// The note this call was about, when the caller has a UUID id for
+    /// it. Vault notes are named by path (see the sprint contracts), and
+    /// a path can hold a title, so it is never carried here: only a
+    /// `UUID` is accepted and callers with only a path pass nil.
+    public var noteID: UUID?
 
-    public init(text: String, model: String, use: TokenUse) {
+    public init(text: String, model: String, use: TokenUse, callID: UUID = UUID(), noteID: UUID? = nil) {
         self.text = text
         self.model = model
         self.use = use
+        self.callID = callID
+        self.noteID = noteID
     }
 }
 
@@ -144,12 +154,20 @@ public struct UsageRecord: Equatable, Sendable {
     public var model: String
     public var use: TokenUse
     public var outcome: ModelOutcome
+    /// The id of the call that produced this record; the gate receives
+    /// the same id before the call runs so a budget reservation can be
+    /// settled against exactly this record (card M2).
+    public var callID: UUID
+    /// UUID note id when the caller has one; see `ModelReply.noteID`.
+    public var noteID: UUID?
 
-    public init(job: ModelJob, model: String, use: TokenUse, outcome: ModelOutcome) {
+    public init(job: ModelJob, model: String, use: TokenUse, outcome: ModelOutcome, callID: UUID = UUID(), noteID: UUID? = nil) {
         self.job = job
         self.model = model
         self.use = use
         self.outcome = outcome
+        self.callID = callID
+        self.noteID = noteID
     }
 }
 
@@ -161,12 +179,16 @@ public typealias UsageSink = @Sendable (UsageRecord) -> Void
 /// Runs before the transport on every call and may refuse it by
 /// throwing (for example `ModelError.gateRefused`). Card M2 puts the
 /// meter gate here. `estimatedTokens` is the prompt estimate plus the
-/// output cap when one is set, for reserving budget. A nil gate does
-/// nothing. When the gate passes it may return a release closure
-/// (for example to give back a reservation); the client calls that
-/// closure exactly once for every passed gate, after the usage sink
-/// when a record exists. Returning nil means nothing to release.
-public typealias ModelGate = @Sendable (_ job: ModelJob, _ model: String, _ estimatedTokens: Int) async throws -> (@Sendable () -> Void)?
+/// output cap when one is set, for reserving budget. `callID` is the
+/// id the client will put on this call's `UsageRecord` and
+/// `ModelReply`, generated before the gate runs; the gate can key a
+/// reservation on it and settle that reservation when the matching
+/// record reaches the sink. A nil gate does nothing. When the gate
+/// passes it may return a release closure (for example to give back a
+/// reservation); the client calls that closure exactly once for every
+/// passed gate, after the usage sink when a record exists. Returning
+/// nil means nothing to release.
+public typealias ModelGate = @Sendable (_ job: ModelJob, _ model: String, _ estimatedTokens: Int, _ callID: UUID) async throws -> (@Sendable () -> Void)?
 
 /// One event from a streaming completion: text so far as deltas, then
 /// exactly one completed reply carrying the final usage.

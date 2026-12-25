@@ -48,6 +48,17 @@ public enum ModelError: Error, Equatable, Sendable {
     case timedOut
     /// The gate refused the call before anything was sent.
     case gateRefused(String)
+    /// The meter is holding this job back until the given date (the
+    /// next local midnight). Typed so later cards can show when the
+    /// job will run again instead of parsing a sentence.
+    case waitsUntil(Date)
+    /// The host could not be reached before anything was sent: no
+    /// model call ran, so the recorded use is zero.
+    case unreachable(host: String)
+    /// The endpoint answered with a non-success status. Whether the
+    /// call counted as run depends on the status (see
+    /// `didNotRunStatuses`), never on message text.
+    case answered(status: Int)
     case unavailable(String)
     case badResponse(String)
 
@@ -58,6 +69,12 @@ public enum ModelError: Error, Equatable, Sendable {
         case .rateLimited: "The model endpoint is busy. Try again in a moment."
         case .timedOut: "The model request timed out. Try again in a moment."
         case .gateRefused(let why): why
+        case .waitsUntil(let date):
+            "Waiting until \(date.formatted(date: .abbreviated, time: .shortened)): today's token limit is reached."
+        case .unreachable(let host):
+            "Couldn't reach \(host.isEmpty ? "the model endpoint" : host). Check your connection."
+        case .answered(let status):
+            "The model endpoint answered \(status). Try again or check Settings → AI."
         case .unavailable(let why), .badResponse(let why): why
         }
     }
@@ -75,33 +92,33 @@ extension ModelError {
         case 200..<300: nil
         case 401, 403: .unauthorized
         case 429: .rateLimited
-        default: .unavailable("The model endpoint answered \(status). Try again or check Settings → AI.")
+        default: .answered(status: status)
         }
     }
 
+    /// URLError codes that fail before a request can have been sent:
+    /// the name did not resolve, the connection was refused, DNS
+    /// failed, or the device is not online. A connection lost later
+    /// (`.networkConnectionLost`) is deliberately absent: by then the
+    /// server may have run the call and charged for it, so it keeps
+    /// its estimated use. Timeouts are absent for the same reason.
+    static let failedBeforeSendingCodes: Set<URLError.Code> = [
+        .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet,
+    ]
+
     /// Whether this error means the server clearly did not run the
-    /// call: a rejecting status, or the host could not be reached.
-    /// Timeouts, 5xx and broken replies are not in this set and keep
-    /// their estimated use.
+    /// call: a rejecting status, or the host could not be reached
+    /// before anything was sent. Timeouts, 5xx, a connection lost
+    /// midway and broken replies keep their estimated use.
     var serverDidNotRun: Bool {
         switch self {
-        case .unauthorized, .rateLimited:
+        case .unauthorized, .rateLimited, .unreachable:
             return true
-        case .unavailable(let why):
-            if why.hasPrefix("Couldn't reach") { return true }
-            if let status = Self.answeredStatus(in: why) {
-                return Self.didNotRunStatuses.contains(status)
-            }
-            return false
+        case .answered(let status):
+            return Self.didNotRunStatuses.contains(status)
         default:
             return false
         }
-    }
-
-    private static func answeredStatus(in message: String) -> Int? {
-        guard let range = message.range(of: "answered ") else { return nil }
-        let digits = message[range.upperBound...].prefix(while: { $0.isNumber })
-        return Int(digits)
     }
 
     /// The use to record for a failure: zero when the server clearly
@@ -112,10 +129,10 @@ extension ModelError {
             return .notRun
         }
         if let urlError = error as? URLError, urlError.code != .cancelled {
-            // A transport that surfaces URLError directly (rather
-            // than the URLSession transport's message) still means
-            // an unreachable host -- unless it timed out.
-            return urlError.code == .timedOut ? fallback : .notRun
+            // A transport that surfaces URLError directly still
+            // classifies by code: only failures before the request
+            // was sent count as not run.
+            return Self.failedBeforeSendingCodes.contains(urlError.code) ? .notRun : fallback
         }
         return fallback
     }
@@ -181,7 +198,13 @@ public struct URLSessionModelTransport: ModelTransport {
             throw CancellationError()
         } catch let error as URLError where error.code == .timedOut {
             throw ModelError.timedOut
+        } catch let error as URLError where ModelError.failedBeforeSendingCodes.contains(error.code) {
+            throw ModelError.unreachable(host: url.host ?? "the model endpoint")
         } catch {
+            // Anything else (a connection lost after the request was
+            // sent, a broken reply) may have cost tokens, so it is a
+            // plain unavailable failure with the same sentence -- never
+            // "not run".
             throw ModelError.unavailable("Couldn't reach \(url.host ?? "the model endpoint"). Check your connection.")
         }
     }
@@ -217,7 +240,11 @@ public struct URLSessionModelTransport: ModelTransport {
                     continuation.finish(throwing: CancellationError())
                 } catch let error as URLError where error.code == .timedOut {
                     continuation.finish(throwing: ModelError.timedOut)
+                } catch let error as URLError where ModelError.failedBeforeSendingCodes.contains(error.code) {
+                    continuation.finish(throwing: ModelError.unreachable(host: url.host ?? "the model endpoint"))
                 } catch {
+                    // Lost midway or otherwise after sending: may have
+                    // cost tokens, so not "not run" (see `post`).
                     continuation.finish(throwing: ModelError.unavailable("Couldn't reach \(url.host ?? "the model endpoint"). Check your connection."))
                 }
             }
@@ -265,22 +292,23 @@ public struct ModelClient: Sendable {
     /// applies).
     public func complete(
         job: ModelJob, system: String, user: String,
-        maxOutputTokens: Int? = nil, timeout: TimeInterval = 120
+        maxOutputTokens: Int? = nil, timeout: TimeInterval = 120, noteID: UUID? = nil
     ) async throws -> ModelReply {
         guard let apiKey, !apiKey.isEmpty else { throw ModelError.missingKey }
+        let callID = UUID()
         let estimate = Self.estimatedTokens(system: system, user: user, cap: effectiveCap(maxOutputTokens))
         let gateRelease = GateRelease()
         // Released exactly once whatever happens next; the defer runs
         // after any sink report inside this function.
         defer { gateRelease.call() }
         if let gate {
-            gateRelease.install(try await gate(job, config.model, estimate))
+            gateRelease.install(try await gate(job, config.model, estimate, callID))
         }
         try Task.checkCancellation()
         let spent = OnceFlag()
         func report(_ outcome: ModelOutcome, _ use: TokenUse, model: String? = nil) {
             guard spent.claim() else { return }
-            usageSink?(UsageRecord(job: job, model: model ?? config.model, use: use, outcome: outcome))
+            usageSink?(UsageRecord(job: job, model: model ?? config.model, use: use, outcome: outcome, callID: callID, noteID: noteID))
         }
         let body: Data
         do {
@@ -300,7 +328,7 @@ public struct ModelClient: Sendable {
             httpStatus = status
             responseData = data
             if let error = ModelError.forStatus(status) { throw error }
-            let reply = try Self.reply(from: data, fallbackModel: config.model, system: system, user: user)
+            let reply = try Self.reply(from: data, fallbackModel: config.model, system: system, user: user, callID: callID, noteID: noteID)
             report(.completed, reply.use, model: reply.model)
             return reply
         } catch is CancellationError {
@@ -341,7 +369,7 @@ public struct ModelClient: Sendable {
     /// `finish_reason` chunk, with no `[DONE]`, is also complete.
     public func completeStreaming(
         job: ModelJob, system: String, user: String,
-        maxOutputTokens: Int? = nil, timeout: TimeInterval = 120
+        maxOutputTokens: Int? = nil, timeout: TimeInterval = 120, noteID: UUID? = nil
     ) -> AsyncThrowingStream<ModelStreamEvent, Error> {
         let config = self.config
         let transport = self.transport
@@ -351,9 +379,12 @@ public struct ModelClient: Sendable {
         let cap = effectiveCap(maxOutputTokens)
         let estimate = Self.estimatedTokens(system: system, user: user, cap: cap)
         let spent = OnceFlag()
+        // One id per call, minted here so the gate, the sink record and
+        // the completed reply all carry the same callID.
+        let callID = UUID()
         func report(_ outcome: ModelOutcome, _ use: TokenUse, model: String? = nil) {
             guard spent.claim() else { return }
-            sink?(UsageRecord(job: job, model: model ?? config.model, use: use, outcome: outcome))
+            sink?(UsageRecord(job: job, model: model ?? config.model, use: use, outcome: outcome, callID: callID, noteID: noteID))
         }
         return AsyncThrowingStream { continuation in
             let taskBox = ProducerTaskBox()
@@ -380,7 +411,7 @@ public struct ModelClient: Sendable {
                 do {
                     guard let apiKey, !apiKey.isEmpty else { throw ModelError.missingKey }
                     if let gate {
-                        gateRelease.install(try await gate(job, config.model, estimate))
+                        gateRelease.install(try await gate(job, config.model, estimate, callID))
                     }
                     try Task.checkCancellation()
                     let body = try makeBody(system: system, user: user, stream: true, cap: cap)
@@ -447,7 +478,7 @@ public struct ModelClient: Sendable {
                         report(.completed, finalUse, model: model)
                     }
                     gateRelease.call()
-                    continuation.yield(.completed(ModelReply(text: text, model: model, use: finalUse)))
+                    continuation.yield(.completed(ModelReply(text: text, model: model, use: finalUse, callID: callID, noteID: noteID)))
                     continuation.finish()
                 } catch is CancellationError {
                     if timedOut.get() {
@@ -511,8 +542,17 @@ public struct ModelClient: Sendable {
         return try JSONSerialization.data(withJSONObject: object)
     }
 
+    /// Tokens reserved for the reply when a call sets no output cap.
+    /// Without an allowance an uncapped call would reserve only its
+    /// prompt estimate and could sail past the daily limit before its
+    /// (much larger) reply was counted. 4096 tokens covers a typical
+    /// long note rewrite while staying a meaningful ask; it is only a
+    /// reservation -- the real count replaces it when the call ends,
+    /// so an over-generous allowance costs a prompt, not tokens.
+    public static let uncappedOutputAllowance = 4096
+
     private static func estimatedTokens(system: String, user: String, cap: Int?) -> Int {
-        (system.count + user.count + 3) / 4 + (cap ?? 0)
+        (system.count + user.count + 3) / 4 + (cap ?? uncappedOutputAllowance)
     }
 
     /// A non-streaming reply: text, serving model and token use. With
@@ -528,7 +568,7 @@ public struct ModelClient: Sendable {
         return use
     }
 
-    static func reply(from data: Data, fallbackModel: String, system: String, user: String) throws -> ModelReply {
+    static func reply(from data: Data, fallbackModel: String, system: String, user: String, callID: UUID = UUID(), noteID: UUID? = nil) throws -> ModelReply {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ModelError.badResponse("The model's reply wasn't in the expected format.")
         }
@@ -541,7 +581,7 @@ public struct ModelClient: Sendable {
         let finalUse: TokenUse = (use?.total ?? 0) > 0
             ? (use ?? .estimated(inputText: system + user, outputText: text))
             : .estimated(inputText: system + user, outputText: text)
-        return ModelReply(text: text, model: model, use: finalUse)
+        return ModelReply(text: text, model: model, use: finalUse, callID: callID, noteID: noteID)
     }
 
     /// `choices[0].message.content`, as a string or an array of text parts.
