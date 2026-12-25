@@ -110,6 +110,8 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             main?.openSearch(query: query)
         case .append(let text):
             main?.appendToCurrent(text)
+        case .show(let path):
+            main?.showNote(path: path)
         }
     }
 
