@@ -221,8 +221,7 @@ struct LibraryCanvas: View {
         if model.selection == nil {
             Color.clear
         } else if model.editing {
-            PlainTextEditor(text: model.text, noteID: AnyHashable(model.selection),
-                            onChange: { model.textChanged($0) })
+            PlainTextEditor(editor: model.editor)
                 .accessibilityIdentifier("library.editor")
         } else {
             ScrollView {

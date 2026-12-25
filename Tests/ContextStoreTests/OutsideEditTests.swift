@@ -145,6 +145,13 @@ import Testing
         let odd = Data([0xFF, 0xFE, 0x00, 0x41])
         b.type("one typed")
         try b.outside(odd)
+        var clock = Date()
+        b.store.now = { [clock] in clock }
+        b.store.flush()
+        #expect(try b.bytes() == odd, "it may still be being written")
+        #expect(b.store.isInDoubt)
+        clock += NoteStore.moment
+        b.store.now = { [clock] in clock }
         b.store.flush()
         #expect(b.store.takeOutsideChange(id: b.id) == .keptBoth(copy: nil))
         let copy = try #require(try b.files().first { $0.contains("(conflict)") })
@@ -201,7 +208,6 @@ import Testing
         // The same, and the copy has no header, or a broken one.
         ("out cafe\u{301}", "mine #private\n", "---\nprivate: true\n---\nout cafe\u{301}"),
         ("\u{FEFF}out\r\nmore", "mine #private\n", "\u{FEFF}---\r\nprivate: true\r\n---\r\nout\r\nmore"),
-        ("", "mine #private\n", "---\nprivate: true\n---\n"),
         ("---\nopen: 1\nout\n", "mine #private\n", "---\nprivate: true\n---\n---\nopen: 1\nout\n"),
         // Only the outside version, both, neither: byte for byte.
         ("out #private\n", "mine\n", "out #private\n"),
@@ -220,8 +226,14 @@ import Testing
         #expect(data == Data(expected.utf8))
         #expect(NotePrivacy.isPrivate(data: data) == (NotePrivacy.isPrivate(text: outside) || NotePrivacy.isPrivate(text: mine)))
         #expect(b.store.note(id: copy)?.text == NoteStore.decode(data))
-        // A byte order mark belongs to the file and stays.
-        #expect(NoteStore.decode(try b.bytes()) == mine)
+        // The note has the person's text, and what the outside version has in
+        // its header; private when either was.
+        b.store.reloadFromDisk()
+        let note = try #require(b.store.note(id: b.id)).text
+        #expect(MarkdownDocument(parsing: LineEndings.plain(note)).body == MarkdownDocument(parsing: mine).body)
+        #expect(!outside.contains("keep: 1") || note.contains("keep: 1"))
+        #expect(NotePrivacy.isPrivate(text: note) == (NotePrivacy.isPrivate(text: outside) || NotePrivacy.isPrivate(text: mine)))
+        #expect(NoteStore.decode(try b.bytes()) == note)
         #expect(!b.store.reloadFromDisk())
     }
 

@@ -24,7 +24,7 @@ let package = Package(
     targets: [
         .target(name: "ContextAutomation", dependencies: ["ContextStore", "ContextVault", "ContextHarness", "ContextDomain", "ContextDocuments"]),
         .executableTarget(name: "contextctl", dependencies: ["ContextAutomation", "ContextVault"]),
-        .testTarget(name: "ContextAutomationTests", dependencies: ["ContextAutomation", "ContextStore", "ContextVault", "ContextDocuments", "ContextDomain"]),
+        .testTarget(name: "ContextAutomationTests", dependencies: ["ContextAutomation", "ContextStore", "ContextVault", "ContextDocuments", "ContextDomain", "ContextSQLite"]),
         .executableTarget(name: "ContextBench", dependencies: ["ContextVault"]),
         .target(name: "ContextDomain"),
         .target(name: "ContextMath", dependencies: ["ContextDomain"]),
@@ -46,7 +46,7 @@ let package = Package(
         ),
         .testTarget(name: "ContextDomainTests", dependencies: ["ContextDomain", "ContextExport"], path: "Tests/ContextDomainTests"),
         .testTarget(name: "ContextMathTests", dependencies: ["ContextMath", "ContextDomain"], path: "Tests/ContextMathTests"),
-        .testTarget(name: "ContextAppTests", dependencies: ["ContextApp", "ContextStore", "ContextVault", "ContextDomain", "ContextIndex", "InkCore"], path: "Tests/ContextAppTests"),
+        .testTarget(name: "ContextAppTests", dependencies: ["ContextApp", "ContextStore", "ContextVault", "ContextDomain", "ContextDocuments", "ContextIndex", "InkCore"], path: "Tests/ContextAppTests"),
         .testTarget(name: "ContextStoreTests", dependencies: ["ContextStore", "ContextDomain", "ContextVault"], path: "Tests/ContextStoreTests"),
         .testTarget(name: "ContextHarnessTests", dependencies: ["ContextHarness", "ContextStore", "ContextVault", "ContextDomain"], path: "Tests/ContextHarnessTests"),
         .testTarget(name: "ContextAITests", dependencies: ["ContextAI"], path: "Tests/ContextAITests"),
@@ -55,8 +55,8 @@ let package = Package(
         .testTarget(name: "ContextSQLiteTests", dependencies: ["ContextSQLite"], path: "Tests/ContextSQLiteTests"),
         .testTarget(name: "ContextMeterTests", dependencies: ["ContextMeter", "ContextAI", "ContextDomain", "ContextSQLite"], path: "Tests/ContextMeterTests"),
         // Readers that need PDFKit, Vision, ImageIO, AppKit or SQLite (ADR-0003).
-        .target(name: "ContextDocuments", dependencies: ["ContextDomain"]),
-        .testTarget(name: "ContextDocumentsTests", dependencies: ["ContextDocuments", "ContextDomain"]),
+        .target(name: "ContextDocuments", dependencies: ["ContextDomain", "ContextSQLite"]),
+        .testTarget(name: "ContextDocumentsTests", dependencies: ["ContextDocuments", "ContextDomain", "ContextSQLite"], exclude: ["TableFixtures"]),
         .testTarget(name: "ContextIndexTests", dependencies: ["ContextIndex", "ContextDomain", "ContextSQLite", "ContextVault"], path: "Tests/ContextIndexTests"),
     ]
 )

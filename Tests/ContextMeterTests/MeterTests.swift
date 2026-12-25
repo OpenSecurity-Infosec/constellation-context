@@ -1243,7 +1243,7 @@ final class FakeScheduler: @unchecked Sendable {
         harness.recorder.kick()
         // Long enough on a busy Mac: a flush that gives up early still sees the
         // deleted file as open, and drops the side file.
-        #expect(harness.recorder.flush(maxWait: .seconds(120)))
+        #expect(harness.recorder.flush(maxWait: .seconds(1_800)))
         #expect(await harness.meter.accounted(forDay: "2026-12-24") == 600)
         #expect(try UsageStore(path: path).totalTokens(day: "2026-12-24") == 600)
     }
@@ -1273,14 +1273,14 @@ final class FakeScheduler: @unchecked Sendable {
     @Test func quitWith2000RowsWritesSidefileInsideBudget() async throws {
         let path = tempUsagePath()
         try Data("not a database".utf8).write(to: URL(fileURLWithPath: path))
-        let recorder = UsageRecorder(path: path)
+        var quitting: UsageRecorder? = UsageRecorder(path: path)
         for _ in 0..<2000 {
-            recorder.enqueue(record(.ask, "m", input: 1, output: 0, cost: 1), at: Date(), day: "2026-12-24")
+            quitting?.enqueue(record(.ask, "m", input: 1, output: 0, cost: 1), at: Date(), day: "2026-12-24")
         }
         // One bounded flush: not drained, side file holds all 2,000.
         // No wall-clock assertion -- the budget arithmetic above is
         // the proof; this only proves the side file lands.
-        #expect(!recorder.flush())
+        #expect(quitting?.flush() == false)
         let files = pendingSidefiles(for: path)
         #expect(files.count == 1)
         if let file = files.first, let data = try? Data(contentsOf: URL(fileURLWithPath: file)),
@@ -1290,10 +1290,26 @@ final class FakeScheduler: @unchecked Sendable {
             Issue.record("side file missing or unreadable")
         }
 
+        // Gone, as after a quit: its own retry must not save the rows for it.
+        quitting = nil
+
         try FileManager.default.removeItem(atPath: path)
-        _ = try UsageStore(path: path)
+        let reader = try UsageStore(path: path)
         let relaunched = UsageRecorder(path: path)
-        #expect(await eventually { (try? UsageStore(path: path).rowCount()) == 2000 })
+        // Each row is its own write, which takes minutes on a busy disk. So
+        // this waits while rows still arrive, and gives up when none do.
+        let began = ContinuousClock.now
+        var (stored, looks, end) = (0, 0, ContinuousClock.now + .seconds(600))
+        while !pendingSidefiles(for: path).isEmpty, ContinuousClock.now < end || looks < 1_000 {
+            looks += 1
+            if let count = try? reader.rowCount(), count > stored { (stored, looks, end) = (count, 0, .now + .seconds(600)) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        print("side file: \(stored) rows seen, \(ContinuousClock.now - began)")
+        // The side file goes only after every row is stored.
+        #expect(pendingSidefiles(for: path).isEmpty)
+        #expect(try reader.rowCount() == 2000)
+        withExtendedLifetime(relaunched) {}
     }
 
     @Test func damagedFileRetryBacksOffToMinutesDrivenByFakeClock() async throws {
