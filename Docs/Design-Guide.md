@@ -1,64 +1,124 @@
 # Context — Design Guide
 
-Context should feel like a calm, native Mac utility where **text is the interface**. It belongs to the Constellation family. The visual and structural rules below follow Cue (`~/Projects/cue/Docs/Design-Guide.md` §16) and Crew (`~/Projects/Crew/Docs/Design-System.md`). When this guide is silent, follow those guides.
+Context is a calm, native Mac app where **text is the interface**. The look is set by the design drawings, one "board" per screen, and that look is the rule. When the code and a board disagree, the board wins; when no board covers a screen, build it from the tokens and parts below, and do not invent a second look. It belongs to the Constellation family, so when this guide is silent follow Cue (`~/Projects/cue/Docs/Design-Guide.md` §16) and Crew (`~/Projects/Crew/Docs/Design-System.md`).
+
+**Before you call a screen done, compare a picture of the app with its board.** Render the screen at the board's size and text size with the board's own text, look at both side by side, and correct until positions agree within 2 points and colors are equal. `SnapshotTests` draws pictures into `CONTEXT_SNAPSHOT_DIR`. A green test run is not a look check.
 
 ## Character
 
-- Restrained, typographic, and quiet. Not an AI dashboard.
+- Restrained, typographic and quiet. Not an AI dashboard, and no sparkle icons.
 - Fast and keyboard-first. Every action is reachable without the mouse and has a menu item with a key equivalent.
-- Dense where it helps and empty everywhere else.
+- Dense where it helps and empty everywhere else. Less is more: no setting, mode or visible control without a one-sentence reason tied to the Vision.
+
+## Tokens
+
+Every color is a named token, never a hex value in a view. A token is read as `ContextTheme.color(.panel)` (`NSColor`) or `Color.ctx(.panel)` (SwiftUI). The sets are pure data in `ColorTheme` (ContextDomain).
+
+| Token | Use | Navy |
+| --- | --- | --- |
+| `window` | The page and the window | `171825` |
+| `deep` | Wells, fields, dark text on a light fill | `12131E` |
+| `panel` | Tiles, cards, popovers | `212336` |
+| `panelRaised` | The chosen segment, a raised chip | `3A3E5A` |
+| `selected` | The chosen row or tab | `262A42` |
+| `line` | Borders that must be seen | `34374F` |
+| `lineSoft` | Dividers between rows | `282B40` |
+| `text`, `textSoft` | Primary text | `E6E8F6`, `D8DBEE` |
+| `secondary` | Captions, quiet rows | `A2A7C6` |
+| `tertiary` | The small centred title, placeholders | `7F85A8` |
+| `faint` | Outlines of quiet buttons, an off switch | `4A4E6C` |
+| `accent` | Selection, links, the caret | `8FB8FF` |
+| `strategy`, `good`, `bad`, `live`, `warn` | An AI's plan (purple), done (green), a problem (pink), work in progress (peach), a caution (yellow) | `C4B3FF`, `A6E3A1`, `F28CAA`, `FAB387`, `F9D698` |
+| `paperPage` | The light page of a document shown inside the app | `F4F3EF` |
+
+Color carries meaning and covers little of the surface. The accent is for what you can act on; the rest are signals.
+
+## Themes
+
+Navy (the default), Paper, Mocha and Forest. The choice is Settings › General › Theme, saved as `general.theme`, and every open window follows it at once.
+
+- **Navy** is dark only and stays navy when the Mac is in light mode. Its windows force the dark appearance, controls, menus and popovers included.
+- **Paper, Mocha and Forest** keep a light and a dark set and follow the system appearance.
+- Every set must read: `text` at 7:1 and `secondary` at 4.5:1 on `window` and on `panel` (`ColorThemeTests` checks it).
+- An unknown theme name reads as Navy and is kept in the file. The old top-level `colorTheme` key is not read and stays as it is.
+
+## Type and spacing
+
+System sans for the interface and the body; the system serif (New York) for titles; the system monospace for code and the Vim line. All of the page's numbers live in `CanvasTypography` as ratios of the text size, given here at the default 18.
+
+| Part | Value at size 18 |
+| --- | --- |
+| Page title | New York regular 36, line 46 |
+| Body | 18, line 28, 10 between lines (each line is its own paragraph) |
+| Title to body | 30 |
+| Column | 640 wide, scaling with the text size, never closer than 32 to the window's sides |
+| Title top | 96 from the window's top in a tall window, less in a short one; lines never pass under the header row |
+| Caret | accent, 2 wide |
+| Small text | 13 captions and section labels, 14 secondary lines, 15 rows in panels, 16 rows in settings |
+
+Typography is display only: it is attributes on the text view, and the Markdown file never changes. The Library's editor and reader use the same column.
+
+## The page and the window
+
+- The page is the window: one `window` color from edge to edge, a 1 point `line` border and a 12 point corner where the system allows.
+- The main window and the Library open at 1180 by 760, or the most of it that fits the screen, remember their own size and place afterwards, and never open off screen. Opening from the hotkey is instant.
+- **No visible window chrome.** No title bar, separator, toolbar or status bar. The traffic lights always show; hiding them makes the window look broken.
+
+## Header
+
+At rest nothing shows but the traffic lights. When the pointer is near the top edge, or a keyboard user focuses a header control, three square tiles fade in at the top right, 34 points each, 6 apart, 18 from the top and the right edge: an eye (what the AI gets), share, and more (⋯). On Clipboard and projects the pad name also shows, small and in `tertiary`, centred in the window; it opens the pad list. Scratch never shows its name.
+
+- There is no plus tile and no find tile. New Note (⌘N) and Find (⌘K) stay on their keys, in the Note menu, in the canvas's right-click menu and in ⋯.
+- Hidden, the header draws nothing at all, yet its controls stay in the accessibility tree and keep their labels (never `opacity(0)`); hit testing keeps the mouse out.
+- A tile is lit (accent fill, dark icon) while what it opens is open.
+- Typing or composing hides pointer-revealed chrome until the pointer moves again.
+
+## Shared parts
+
+All live in `Apps/Context/Look/`. Use them; do not restyle a control in place. Each has an accessibility label, shows a keyboard focus ring, and animates only when Reduce Motion is off.
+
+| Part | What it is |
+| --- | --- |
+| `CtxHeaderTile` | The 34 point tile with a sketched icon (`CtxIcon`: eye, share, more) |
+| `.ctxPrimary` button | Light `text` fill, dark text, 34 high, radius 8 |
+| `.ctxOutline` button | Transparent, 1 point `faint` line, same size |
+| `CtxChip` | A small label naming who or what: tinted fill, dark semibold text |
+| `CtxSegmented` | Choices side by side, one lit; `.pill` on a panel, `.tabs` for settings tabs |
+| `CtxToggle` | The 38 by 22 switch; accent when on |
+| `CtxMarkRow` | A radio or checkbox row with a title and an optional line under it |
+| `.ctxPanel()` | A raised surface: `panel` fill, 1 point line, radius 12 (14 for popovers), shadow |
+| `CtxPillBar` | The floating bar at the foot of a page, 52 high, fully rounded |
+| `CtxSectionLabel` | A 13 point `secondary` heading over a group of rows |
+| `CtxPageTitle` | A serif page title, 30 by default |
+| `CtxTwoColumnPage` | Two columns divided by a 1 point `line` |
 
 ## Structural rules
 
-- **Text only by default.** Chrome appears on hover or on command, and recedes while you type.
-- **System first.** Use system typography (SF Pro, and SF Mono for code), system window materials, SF Symbols, native menus, and context menus for object actions. Do not invent custom chrome when a system control exists.
-- **Appearance follows the system.** Light and dark come from system appearance, and Context respects the user's accent color.
-- **Brand color is a signal, not a theme.** It covers a few percent of the surface at most, the same rule as Cue.
-- **No AI sparkle.** AI lives behind one command entry point and shows up as inline proposals. Do not add a sparkle icon to every button.
-- **Progressive disclosure.** Model, vault, and harness configuration stay out of the writing surface (Crew rule).
-- **Accessibility identifiers.** Every actionable control gets a stable identifier for UI tests and agent verification (Crew rule).
-- **Avoid web-app patterns.** No oversized cards, floating pill navigation, or dashboard side rails.
-
-## Zen canvas
-
-The canvas starts with text and nothing else. These rules turn "less is more" into layout:
-
-- **No visible window chrome.** No title bar, separator, toolbar, or status bar. The traffic lights always show; hiding them makes the window look broken. Text never runs under that top row: the page starts below it, and lines scrolling out fade at its edge.
-- **Three layers of disclosure.**
-  1. **Hidden (the default).** Text, the caret, and generous margins. Nothing else is drawn.
-  2. **Hover bands.** When the pointer is near the top edge, the header fades in as small rounded tiles at the right: plus, search, an eye ("What the AI gets", a popover with exactly the text an AI would receive, blacked out as for any AI request, or a plain note that none is sent for a private note), share (the Mac's share picker with the note as plain Markdown) and ⋯ (More). On Clipboard and projects the pad name also appears, small and secondary, centred in the window (truncated in the middle when long); it opens the pad list. Scratch shows no name; its pad list is in ⋯ › Pads. When the pointer is near the bottom edge, the note-position dots fade in. The dots also flash briefly after a note switch. Typing or composing hides both until the pointer moves again; keyboard focus on a header control pins it open. Hidden, the header draws nothing at all (pixel-blank), yet its controls stay in the accessibility tree for VoiceOver, never opacity 0, while hit testing keeps the mouse out.
-  3. **Native menus.** Every note action is built once (`noteMenuItems`) and appears in the menu bar's Note menu, the canvas's right-click menu, and the header's ⋯ button (which adds Pads). "What the AI Gets" is ⇧⌘A and "Share…" is in the same menu. Deeper configuration stays in Settings.
-- **Settings inspector.** A panel that slides in from the right edge (⌥⌘I, or ⋯ › Show Inspector) with the current pad's project documents, delivery targets, AI model, and look (text size). The window grows to make room so the text stays put, and Esc closes it. Full configuration stays in Settings.
-- **Transient work floats.** AI proposals are floating material cards at the bottom of the canvas and disappear when accepted or rejected. Text commands insert ordinary Markdown; they have no mode readouts.
+- **Text only by default.** Chrome appears on hover or on command and recedes while you type.
+- **Native where it counts.** Native menus, context menus, the share picker and SF Symbols for object actions; the look above for everything drawn by Context.
+- **No AI sparkle.** AI lives behind one command entry point and shows up as inline proposals. Accepting is one undoable edit.
+- **Progressive disclosure.** Model, vault and harness configuration stay out of the writing surface.
+- **Accessibility identifiers.** Every actionable control gets a stable identifier for UI tests and agent verification.
+- **Three layers of disclosure.** Hidden (text, caret, margins); hover bands (the header at the top edge, the note-position dots at the bottom edge, which also flash after a note switch); native menus (every note action is built once in `noteMenuItems` and appears in the menu bar, the right-click menu and ⋯).
+- **Transient work floats.** AI proposals are floating cards at the bottom of the canvas and disappear when accepted or rejected. Text commands insert ordinary Markdown.
 - **No hint text.** Shortcuts live in menus, not in the canvas.
-
-### Typography and paper
-
-- **The first line is the title.** In a prose note, the first line is set in the system serif (New York) at 1.85× the body size, with space under it. Clipboard entries get no title. Legacy first-line mode words receive ordinary prose typography.
-- **Body rhythm.** System sans at the user's text size, with line spacing 0.3× and space after each line 0.45× (prose notes only).
-- **Display only.** Typography is attributes on the text view. The string, and so the Markdown file, never changes. The rules live in `CanvasTypography` (ContextDomain).
-- **Paper is the default theme.** Background `#F4F2EC` light and `#1F1D1A` dark, ink `#2B2925` and `#E9E4D8`, accent `#B57614`. Mocha and Forest keep the system label color for text.
 
 ## Surfaces
 
-- **Quick overlay.** One pad at a time, with full-bleed text. Switch pads by swipe or ⌘[ / ⌘]. The pad indicator stays minimal. The overlay opens ready to type.
+- **Quick overlay.** One pad at a time, with the page described above. Switch pads by swipe or ⌘[ / ⌘]. It opens ready to type.
 - **Finder.** ⌘K opens it over the page, and closes it. Empty, it lists what was touched lately by day; typing searches the base vault, the open project first. Esc puts the cursor back where it was.
-- **Library.** Bear-style sources, note list, and editor, but zen: it opens as the note alone. The pointer at the left edge (or ⌃⌘S) slides in the sources and the list. Opening a note hides the sources at once; the list stays until the pointer moves into the text. Read/Edit (⌘E) and the note's actions sit in a header that fades in at the top edge. Logic: `LibraryReveal`.
-- **Canvas editor.** Markdown is styled inline as you type, Bear-style, not shown in a split preview. Embedded objects render inline at reading size. The file on disk stays plain Markdown.
-- **AI proposals.** Proposals appear on the page as an inline diff or ghost text, with accept and reject. Accepting is one undoable edit.
-
-## Existing themes
-
-Paper follows system light/dark appearance. Text size remains adjustable. Legacy
-color-theme, appearance override and translucency preferences are ignored.
+- **Library.** Sources, note list and editor, but zen: it opens as the note alone. The pointer at the left edge (or ⌃⌘S) slides in the sources and the list. Read/Edit (⌘E) and the note's actions sit in a header that fades in at the top edge.
+- **Settings.** Tabs along the top, a serif page title, rows of 16 point text with their controls at the right; two columns where a page has a second list (keys, AIs).
+- **Settings inspector.** A panel that slides in from the right edge (⌥⌘I, or ⋯ › Show Inspector) with the current pad's project documents, delivery targets, AI model and text size. The window grows to make room so the text stays put.
+- **Canvas editor.** Markdown is styled inline as you type, not shown in a split preview. The file on disk stays plain Markdown.
 
 ## References
 
-These references are for feel and interaction only. Do not copy proprietary assets or code.
+These are for feel and interaction only. Do not copy proprietary assets or code.
 
 | Reference | Take from it |
 | --- | --- |
-| Antinote | Instant overlay, pads, and swipe navigation |
+| Antinote | Instant overlay, pads and swipe navigation |
 | Bear | Library layout and typographic Markdown editing |
-| Granola | AI working directly on the canvas (not its meeting features) |
-| Cue and Crew | Constellation family visuals and native chrome |
+| Granola | AI working directly on the canvas (not its meeting features), and its type |
+| Cue and Crew | Constellation family conventions and native chrome |
