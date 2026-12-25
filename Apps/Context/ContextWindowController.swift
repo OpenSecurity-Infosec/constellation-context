@@ -182,7 +182,49 @@ final class ContextWindowController {
     }
 
     func toggle() {
-        if window.isVisible { window.orderOut(nil) } else { show() }
+        guard window.isVisible else {
+            resetPointerFromMouseLocation()
+            show()
+            return
+        }
+        window.orderOut(nil)
+    }
+
+    /// Recomputes the hover bands from where the pointer really is, so
+    /// reopening the overlay never resurrects a header left up before.
+    func resetPointerFromMouseLocation() {
+        guard let content = window.contentView else {
+            chrome.pointer(nil, height: window.frame.height)
+            return
+        }
+        let inWindow = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let point = content.convert(inWindow, from: nil)
+        guard content.bounds.contains(point) else {
+            chrome.pointer(nil, height: content.bounds.height)
+            return
+        }
+        let fromTop = content.isFlipped ? point.y : content.bounds.height - point.y
+        chrome.pointer(CGPoint(x: point.x, y: fromTop), height: content.bounds.height)
+    }
+
+    /// Commits text an input method is still composing into the current
+    /// note. Marked text is provisional and never reaches the store on
+    /// its own; leaving the note would lose it.
+    func commitMarkedText() {
+        guard let tv = ContextTextView.active, tv.window === window, tv.hasMarkedText() else { return }
+        tv.unmarkText()
+    }
+
+    /// Puts the keyboard back in the text and drops any header pin a
+    /// focused header control held.
+    func focusTextView() {
+        chrome.setKeyboardPinned(false)
+        let focus = { [weak self] in
+            guard let self, let tv = ContextTextView.active, tv.window === window else { return }
+            window.makeFirstResponder(tv)
+        }
+        focus()
+        DispatchQueue.main.async(execute: focus)
     }
 
     func updatePin() {
@@ -237,12 +279,22 @@ final class ContextWindowController {
     }
 
     func newNote() {
+        commitMarkedText()
         flushNow()
+        // An empty current note is reused, not stacked: double-clicking
+        // plus (or pressing ⌘N twice) makes at most one new note.
+        if !pad.isProject, note.text.isEmpty {
+            render()
+            show()
+            focusTextView()
+            return
+        }
         if pad.isProject { pad = .scratch }
         guard case .note(let id)? = apply(.createNote(pad, text: "")) else { return }
         noteID = id
         render()
         show()
+        focusTextView()
     }
 
     func nextNote() {
@@ -273,6 +325,8 @@ final class ContextWindowController {
     }
 
     func trashCurrent() {
+        commitMarkedText()
+        flushNow()
         apply(.trash(pad, id: noteID))
         if let next = store.liveNotes.first {
             noteID = next.id
@@ -305,8 +359,11 @@ final class ContextWindowController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
     }
 
-    /// Immediate flush for navigate/new/terminate paths.
+    /// Immediate flush for navigate/new/terminate paths. Commits any
+    /// text still being composed first, so no path that leaves the note
+    /// through here can lose it.
     func flushNow() {
+        commitMarkedText()
         flushWork?.cancel()
         flushWork = nil
         workspace.flushAll()
@@ -402,18 +459,12 @@ final class ContextWindowController {
         let output = ScreenshotCapture.tempFileURL()
         defer { ScreenshotCapture.cleanup(at: output) }
         let ok = await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                proc.arguments = ScreenshotCapture.arguments(outputPath: output.path)
-                do {
-                    try proc.run()
-                    proc.waitUntilExit()
-                    cont.resume(returning: proc.terminationStatus == 0)
-                } catch {
-                    cont.resume(returning: false)
-                }
-            }
+            // No time limit: it waits for the person to choose a region.
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            proc.arguments = ScreenshotCapture.arguments(outputPath: output.path)
+            proc.terminationHandler = { cont.resume(returning: $0.terminationStatus == 0) }
+            do { try proc.run() } catch { cont.resume(returning: false) }
         }
         guard ok, ScreenshotCapture.isUsableCapture(at: output),
               let image = NSImage(contentsOf: output),
@@ -478,12 +529,14 @@ final class ContextWindowController {
     func copyNote() { NoteExport.copyToClipboard(note) }
 
     func sendToAppleNotes() {
-        do {
-            try NoteExport.sendToAppleNotes(note)
-        } catch let e as NoteExport.ExportError {
-            alert(e.message)
-        } catch {
-            alert(Handoff.UnavailableReason.notesScriptFailed.message)
+        Task {
+            do {
+                try await NoteExport.sendToAppleNotes(note)
+            } catch let e as NoteExport.ExportError {
+                alert(e.message)
+            } catch {
+                alert(Handoff.UnavailableReason.notesScriptFailed.message)
+            }
         }
     }
 

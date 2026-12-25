@@ -3,7 +3,7 @@ import Foundation
 
 /// Opens a `context://show` link. The production opener runs
 /// `/usr/bin/open` under a timeout; tests inject a recorder.
-public typealias LinkOpener = @Sendable (URL) throws -> Void
+public typealias LinkOpener = @Sendable (URL) async throws -> Void
 
 /// What a tool may reach: the shared workspace. Tools go through
 /// `Workspace.apply` like every other mutation path. Privacy is the
@@ -12,12 +12,16 @@ public struct ToolContext: Sendable {
     public let workspace: Workspace
     public let openLink: LinkOpener
     public let now: @Sendable () -> Date
+    /// The app on the other end, which decides whether it gets pictures.
+    public let app: ClientApp
 
     public init(
         workspace: Workspace,
         openLink: LinkOpener? = nil,
-        now: (@Sendable () -> Date)? = nil
+        now: (@Sendable () -> Date)? = nil,
+        app: ClientApp = .unknown
     ) {
+        self.app = app
         self.workspace = workspace
         self.openLink = openLink ?? Automation.openWithSystem
         self.now = now ?? { Date() }
@@ -39,6 +43,7 @@ public protocol ContextTool: Sendable {
     /// True when the tool changes nothing. Sent as `readOnlyHint`.
     var readOnlyHint: Bool { get }
     /// Runs the tool. Throw `ToolError` for failures the model can fix.
+    /// Never call this directly: `ToolRegistry.call` checks the answer.
     func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply
 }
 
@@ -78,6 +83,7 @@ public struct ToolRegistry: Sendable {
         CreateNoteTool(),
         ShowNoteTool(),
         ReadNoteTool(),
+        ReadFileTool(),
     ])
 
     /// A copy with one more tool (used by tests to register a test tool).
@@ -91,12 +97,16 @@ public struct ToolRegistry: Sendable {
         tools.first { $0.name == name }
     }
 
-    /// Runs a named tool, throwing `ToolError.unknownTool` when absent.
+    /// Runs a named tool, throwing `ToolError.unknownTool` when absent. The
+    /// only place a tool is run, so that every answer is checked. A tool's own
+    /// failure is a reply with `isError`.
     public func call(_ name: String, arguments: [String: JSONValue],
-                     context: ToolContext) async throws -> ToolReply {
+                     context: ToolContext) async throws -> CheckedReply {
         guard let tool = tool(named: name) else {
             throw ToolError.unknownTool(name: name, available: names)
         }
-        return try await tool.run(arguments: arguments, context: context)
+        return await CheckedReply.make(failure: "Tool \(truncatedForMessage(name)) could not complete. Check the arguments and try again.") {
+            try await tool.run(arguments: arguments, context: context)
+        }
     }
 }

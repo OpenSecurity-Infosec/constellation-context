@@ -95,9 +95,11 @@ public enum NoteExport: Sendable {
     // MARK: - One-click handoff
 
     /// Sends the note to Apple Notes via osascript. Throws when Notes is
-    /// missing or the script fails so the UI can show a graceful alert.
+    /// missing or the script fails so the UI can show a graceful alert. Gives
+    /// up after two minutes, which leaves time to answer the system's question
+    /// about controlling Notes.
     @MainActor
-    public static func sendToAppleNotes(_ note: ContextNote) throws {
+    public static func sendToAppleNotes(_ note: ContextNote) async throws {
         if Handoff.checkNotes(env: Handoff.Environment.live()) != nil {
             throw ExportError.handoffFailed(Handoff.UnavailableReason.notesMissing.message)
         }
@@ -110,7 +112,14 @@ public enum NoteExport: Sendable {
         } catch {
             throw ExportError.handoffFailed(Handoff.UnavailableReason.notesScriptFailed.message)
         }
-        proc.waitUntilExit()
+        let end = ContinuousClock.now + .seconds(120)
+        while proc.isRunning {
+            guard ContinuousClock.now < end, !Task.isCancelled else {
+                proc.terminate()
+                throw ExportError.handoffFailed(Handoff.UnavailableReason.notesScriptFailed.message)
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
         guard proc.terminationStatus == 0 else {
             throw ExportError.handoffFailed(Handoff.UnavailableReason.notesScriptFailed.message)
         }

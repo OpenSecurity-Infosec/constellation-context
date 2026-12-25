@@ -76,11 +76,14 @@ Ember 1.1 is offered by provider `muse` when that is enabled, and otherwise by `
 | `ContextDomain` | Value types, parsing, pure logic (`Note`, `Pad`, `ClipboardPolicy`, settings) | AppKit, SwiftUI, network |
 | `ContextVault` | `MarkdownDocument`, `BaseVault`, `VaultConnector` and its Anytype and Obsidian connectors, the linked-vault registry, `SecretStore` | UI, `ContextStore` |
 | `ContextSQLite` | One SQLite connection: typed values and errors, transactions, time limits, schema versions. No tables of its own | Other Context modules, UI |
+| `ContextIndex` | The search index over the vault's files: `IndexStore` (the app writes), `IndexReader` (anyone reads), `IndexWatcher`. Always rebuildable from the files | UI, `ContextStore` |
 | `ContextStore` | `NoteStore`, `Workspace` + `ContextCommand` (the one mutation path), the project model, migration | UI |
 | `ContextHarness` | Context assembly, delivery and the kept-current file, `HarnessConnector`/`RouterSync` interfaces and stubs | UI |
 | `ContextAI` | OpenAI-compatible model client, AI actions as proposals, line diff | UI, other Context modules |
+| `ContextMeter` | Counts every model call and holds it to the limits (`Meter`, `UsageRecorder`, `usage.sqlite`). Every `ModelClient` in the app is made with its gate and sink | UI, notes and their text |
 | `ContextMath` | Math, unit, and currency evaluation | UI |
 | `ContextExport` | Export and handoff | UI |
+| `InkCore`, `RoughSwift` | Whiteboards in Excalidraw's format: open, save, join two copies (`BoardFile`), shapes and the hand-drawn line. Copied in, see ADR-0004 | Other Context modules, disk, network, UI |
 | `ContextApp` (`Apps/Context`) | Composition root: overlay, Library, Settings, hotkeys | Privileged logic (keep it in modules) |
 | *planned* `ContextAutomation` | `contextctl` CLI and MCP | Alternate mutation paths |
 

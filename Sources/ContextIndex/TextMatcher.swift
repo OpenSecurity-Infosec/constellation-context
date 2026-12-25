@@ -1,0 +1,303 @@
+import Foundation
+
+/// Finds the words of a query in a text, by the same rules as the index
+/// (FTS5 `unicode61 remove_diacritics 2`): words are runs of letters and
+/// digits, case and accents don't count, and the last word of each term
+/// matches the start of a word.
+///
+/// One or two letters match the start of words in titles and file names only.
+/// In the text they must be a whole word: half of all notes have a word that
+/// starts with them, so finding those is slow and says nothing.
+struct TextMatcher: Sendable {
+    /// Each term as its words, written as typed.
+    private let phrases: [[String]]
+    /// The same, folded, as UTF-8.
+    private let needles: [[[UInt8]]]
+    /// Terms that must be a whole word in the text.
+    private let isShort: [Bool]
+
+    /// What to look for letter by letter, when nothing typed has a letter or a
+    /// digit: an emoji, say. Only with `forPerson`.
+    private(set) var signs: [String] = []
+
+    init(forPerson terms: [String]) {
+        self.init(terms: terms)
+        guard phrases.isEmpty else { return }
+        // "❤" and "❤️" differ by an invisible character at the end.
+        signs = terms.prefix(IndexQuery.mostTokens).map {
+            $0.unicodeScalars.last == "\u{FE0F}" ? String($0.unicodeScalars.dropLast()) : $0
+        }.filter { !$0.isEmpty }
+    }
+
+    init(terms: [String]) {
+        var left = IndexQuery.mostTokens
+        phrases = terms.compactMap { term in
+            var words: [String] = []
+            Self.eachWord(in: term) { bytes, range in
+                words.append(String(decoding: bytes[range], as: UTF8.self))
+                return words.count < left
+            }
+            left -= words.count
+            return words.isEmpty || left < 0 ? nil : words
+        }
+        var folder = Folder()
+        needles = phrases.map { $0.map { word in Array(word.utf8).withUnsafeBufferPointer { folder.fold($0, 0..<$0.count) } } }
+        // Two characters can be a whole word in Chinese or Japanese.
+        isShort = phrases.map { $0.count == 1 && $0[0].unicodeScalars.count <= 2 && $0[0].unicodeScalars.allSatisfy { $0.value < 0x2E80 } }
+    }
+
+    /// Nothing typed has a letter or a digit in it.
+    var isEmpty: Bool { phrases.isEmpty && signs.isEmpty }
+
+    /// Only quoted runs of letters and digits, so what the person typed is
+    /// never read as FTS5 syntax.
+    var ftsExpression: String {
+        zip(phrases, isShort).map { words, isShort in
+            let phrase = "\"\(words.joined(separator: " "))\""
+            return isShort ? "({title name} : \(phrase)* OR \(phrase))" : "\(phrase)*"
+        }.joined(separator: " AND ")
+    }
+
+    /// The typed words as `folded` writes a title.
+    var foldedText: String { needles.joined().map { String(decoding: $0, as: UTF8.self) }.joined(separator: " ") }
+
+    /// Only the words, in lowercase and without accents. Stored with each
+    /// title, so comparing titles costs nothing per row.
+    static func folded(_ title: String) -> String {
+        var folder = Folder()
+        var words: [String] = []
+        eachWord(in: title) { bytes, range in
+            words.append(String(decoding: folder.fold(bytes, range), as: UTF8.self))
+            return true
+        }
+        return words.joined(separator: " ")
+    }
+
+    /// True when every term is in one of the names or in the text.
+    func allMatch(names: [String], text: String) -> Bool {
+        guard signs.isEmpty else {
+            return signs.allSatisfy { sign in (names + [text]).contains { !Self.places(of: [sign], in: $0, most: 1).isEmpty } }
+        }
+        var missing = Set(needles.indices)
+        for (part, isText) in names.map({ ($0, false) }) + [(text, true)] where !missing.isEmpty {
+            scan(part, isText: isText) { phrase, _ in
+                missing.remove(phrase)
+                return !missing.isEmpty
+            }
+        }
+        return missing.isEmpty
+    }
+
+    func matches(in text: String, most: Int) -> [Range<Int>] {
+        guard signs.isEmpty else { return Self.places(of: signs, in: text, most: most) }
+        var found: [Range<Int>] = []
+        scan(text, isText: true) { _, range in
+            if found.last.map({ $0.upperBound <= range.lowerBound }) ?? true { found.append(range) }
+            return found.count < most
+        }
+        return found
+    }
+
+    /// Byte for byte.
+    private static func places(of signs: [String], in text: String, most: Int) -> [Range<Int>] {
+        var text = text
+        var found: [Range<Int>] = []
+        text.withUTF8 { bytes in
+            guard let base = bytes.baseAddress else { return }
+            for sign in signs.map({ Array($0.utf8) }) {
+                var at = 0
+                var count = 0
+                while count < most, let hit = memmem(base + at, bytes.count - at, sign, sign.count) {
+                    let start = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(hit))
+                    at = start + sign.count
+                    count += 1
+                    found.append(start..<at)
+                }
+            }
+        }
+        found.sort { $0.lowerBound < $1.lowerBound }
+        var end = 0
+        return Array(found.filter { range in
+            defer { end = max(end, range.upperBound) }
+            return range.lowerBound >= end
+        }.prefix(most))
+    }
+
+    // MARK: - Snippet
+
+    /// About 20 words around the first match, on one line.
+    func snippet(of text: String) -> (text: String, matches: [SnippetMatch]) {
+        let body = Self.bodyStart(of: text)
+        var text = text
+        text.makeContiguousUTF8()
+        let start: String.Index
+        if let match = matches(in: String(text[body...]), most: 1).first {
+            start = text.utf8.index(body, offsetBy: match.lowerBound)
+        } else if let match = matches(in: text, most: 1).first {
+            start = text.utf8.index(text.startIndex, offsetBy: match.lowerBound)
+        } else {
+            start = body
+        }
+        // Back to a word break, so the first word is whole.
+        let first = start < body ? text.startIndex : body
+        var from = text.index(start, offsetBy: -40, limitedBy: first) ?? first
+        if from != first {
+            from = text[from..<start].firstIndex(where: \.isWhitespace) ?? start
+        }
+        var to = text.index(start, offsetBy: 120, limitedBy: text.endIndex) ?? text.endIndex
+        if to != text.endIndex, let gap = text[start..<to].lastIndex(where: \.isWhitespace), gap > start { to = gap }
+
+        let words = text[from..<to].split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !words.isEmpty else { return ("", []) }
+        let snippet = (from > first ? "…" : "") + words + (to < text.endIndex ? "…" : "")
+        let ranges = matches(in: snippet, most: 50).map { range in
+            let lower = snippet.utf8.index(snippet.startIndex, offsetBy: range.lowerBound)
+            let upper = snippet.utf8.index(snippet.startIndex, offsetBy: range.upperBound)
+            return SnippetMatch(
+                location: snippet.distance(from: snippet.startIndex, to: lower),
+                length: snippet.distance(from: lower, to: upper))
+        }
+        return (snippet, ranges)
+    }
+
+    /// Past the front matter, if any.
+    private static func bodyStart(of text: String) -> String.Index {
+        guard text.hasPrefix("---\n") || text.hasPrefix("---\r\n"),
+              let fence = text.range(of: #"\r?\n(---|\.\.\.)[ \t]*(\r?\n|$)"#, options: .regularExpression)
+        else { return text.startIndex }
+        return fence.upperBound
+    }
+
+    // MARK: - Scanning
+
+    /// Reports each match as a range of UTF-8 offsets until told to stop.
+    private func scan(_ text: String, isText: Bool, _ onMatch: (_ phrase: Int, _ range: Range<Int>) -> Bool) {
+        guard !needles.isEmpty else { return }
+        var firstBytes = [Bool](repeating: false, count: 256)
+        for needle in needles { firstBytes[Int(needle[0].first ?? 0)] = true }
+        var folder = Folder()
+        Self.eachWord(in: text) { bytes, range in
+            let first = bytes[range.lowerBound]
+            // Most words end here. A word that starts outside ASCII is always
+            // folded, because "É" has to match "e".
+            guard first >= 0x80 || firstBytes[Int(Folder.lower(first))] else { return true }
+            let word = folder.fold(bytes, range)
+            for (index, needle) in needles.enumerated() {
+                if isText, isShort[index], word != needle[0] { continue }
+                guard let end = Self.end(of: needle, at: range, word, in: bytes, &folder) else { continue }
+                if !onMatch(index, range.lowerBound..<end) { return false }
+            }
+            return true
+        }
+    }
+
+    /// Where `needle` ends if it starts at the word in `range`.
+    private static func end(
+        of needle: [[UInt8]], at range: Range<Int>, _ word: [UInt8],
+        in bytes: UnsafeBufferPointer<UInt8>, _ folder: inout Folder
+    ) -> Int? {
+        if needle.count == 1 { return word.starts(with: needle[0]) ? range.upperBound : nil }
+        guard word == needle[0] else { return nil }
+        var end = range.upperBound
+        for (index, part) in needle.enumerated().dropFirst() {
+            guard let next = nextWord(in: bytes, from: end) else { return nil }
+            let word = folder.fold(bytes, next)
+            guard index == needle.count - 1 ? word.starts(with: part) : word == part else { return nil }
+            end = next.upperBound
+        }
+        return end
+    }
+
+    private static func eachWord(in text: String, _ body: (UnsafeBufferPointer<UInt8>, Range<Int>) -> Bool) {
+        var text = text
+        text.withUTF8 { bytes in
+            var at = 0
+            while let word = nextWord(in: bytes, from: at) {
+                guard body(bytes, word) else { return }
+                at = word.upperBound
+            }
+        }
+    }
+
+    private static func nextWord(in bytes: UnsafeBufferPointer<UInt8>, from: Int) -> Range<Int>? {
+        var at = from
+        var start: Int?
+        while at < bytes.count {
+            let byte = bytes[at]
+            let isWord: Bool
+            var length = 1
+            if byte < 0x80 {
+                isWord = (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
+            } else {
+                let scalar = Folder.scalar(in: bytes, at: at)
+                length = scalar.length
+                isWord = Folder.isWord(scalar.value, inside: start != nil)
+            }
+            if isWord {
+                if start == nil { start = at }
+            } else if let start {
+                return start..<at
+            }
+            at += length
+        }
+        return start.map { $0..<bytes.count }
+    }
+}
+
+/// Lowercases and drops accents.
+private struct Folder {
+    private var known: [Unicode.Scalar: [UInt8]] = [:]
+
+    static func lower(_ byte: UInt8) -> UInt8 { (65...90).contains(byte) ? byte + 32 : byte }
+
+    mutating func fold(_ bytes: UnsafeBufferPointer<UInt8>, _ range: Range<Int>) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(range.count)
+        var at = range.lowerBound
+        while at < range.upperBound {
+            guard bytes[at] >= 0x80 else {
+                out.append(Self.lower(bytes[at]))
+                at += 1
+                continue
+            }
+            let scalar = Self.scalar(in: bytes, at: at)
+            at += scalar.length
+            if let folded = known[scalar.value] {
+                out += folded
+            } else {
+                let plain = String(scalar.value).lowercased().decomposedStringWithCanonicalMapping.unicodeScalars
+                    .filter { !Self.isMark($0) }
+                let folded = Array(String(String.UnicodeScalarView(plain)).utf8)
+                known[scalar.value] = folded
+                out += folded
+            }
+        }
+        return out
+    }
+
+    /// `bytes` come from a String, so they are valid UTF-8.
+    static func scalar(in bytes: UnsafeBufferPointer<UInt8>, at: Int) -> (value: Unicode.Scalar, length: Int) {
+        let lead = bytes[at]
+        let length = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2
+        var value = UInt32(lead) & (length == 4 ? 0x07 : length == 3 ? 0x0F : 0x1F)
+        for offset in 1..<length where at + offset < bytes.count {
+            value = value << 6 | UInt32(bytes[at + offset] & 0x3F)
+        }
+        return (Unicode.Scalar(value) ?? "\u{FFFD}", length)
+    }
+
+    static func isWord(_ scalar: Unicode.Scalar, inside: Bool) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+             .decimalNumber, .letterNumber, .otherNumber, .privateUse: true
+        default: inside && isMark(scalar)
+        }
+    }
+
+    static func isMark(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .spacingMark, .enclosingMark: true
+        default: false
+        }
+    }
+}
