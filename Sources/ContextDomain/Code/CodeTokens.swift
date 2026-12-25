@@ -470,9 +470,11 @@ struct LineTokenizer {
             }
 
             // Numbers.
-            if isDigit(unit) || (unit == 46 && i + 1 < hi && isDigit(units[i + 1])
+            if isDigit(unit) || (unit == 45 && i + 1 < hi && isDigit(units[i + 1]))
+                || (unit == 46 && i + 1 < hi && isDigit(units[i + 1])
                                  && language != .yaml && language != .shell && language != .json) {
                 let start = i
+                if units[i] == 45 { i += 1 }
                 if unit == 48, i + 1 < hi, units[i + 1] == 120 || units[i + 1] == 88 || units[i + 1] == 98 || units[i + 1] == 111 {
                     i += 2
                     while i < hi, isDigit(units[i]) || (65...70).contains(units[i]) || (97...102).contains(units[i]) || units[i] == 95 { i += 1 }

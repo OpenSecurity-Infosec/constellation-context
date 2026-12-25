@@ -31,8 +31,12 @@ public enum JSONFormat {
             if segment.allSatisfy({ $0 == 32 || $0 == 9 || $0 == 0xFEFF }) {
                 out += segment
             } else {
-                guard let rendered = render(JSONLex.tokens(in: segment, jsonc: false), units: segment) else { return nil }
-                out += Array(rendered.utf16)
+                // One record per line stays one record per line: only the
+                // white space between tokens goes, nothing is re-wrapped.
+                if segment.first == 0xFEFF { out.append(0xFEFF) }
+                for token in JSONLex.tokens(in: segment, jsonc: false) {
+                    out += segment[token.start..<token.end]
+                }
             }
             if line + 1 < index.lineCount, let full = index.range(ofLine: line) {
                 out += units[(full.location + full.length - breakLength(ofLine: line, in: units))..<(full.location + full.length)]

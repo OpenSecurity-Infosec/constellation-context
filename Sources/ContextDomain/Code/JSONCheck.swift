@@ -257,12 +257,12 @@ struct JSONParser {
                         return nil
                     }
                     if (0xD800...0xDBFF).contains(first) {
-                        guard pos + 7 < units.count, units[pos + 6] == 92, units[pos + 7] == 117,
-                              let second = hex4(at: pos + 8), (0xDC00...0xDFFF).contains(second) else {
+                        guard pos + 6 < units.count, units[pos + 5] == 92, units[pos + 6] == 117,
+                              let second = hex4(at: pos + 7), (0xDC00...0xDFFF).contains(second) else {
                             _ = fail(escapeStart, 6, "This escape is not a whole character.")
                             return nil
                         }
-                        decoded.append(first); decoded.append(second); pos += 12
+                        decoded.append(first); decoded.append(second); pos += 11
                     } else if (0xDC00...0xDFFF).contains(first) {
                         _ = fail(escapeStart, 6, "This escape is not a whole character.")
                         return nil
