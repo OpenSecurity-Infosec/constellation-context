@@ -15,6 +15,7 @@ import Testing
     private let line = Fixtures.line
 
     @Test func sixtyFourPicturesAtOnceAllFinish() async throws {
+        try await Fixtures.waitForVision()
         let (image, _) = try Fixtures.textImage(size: CGSize(width: 500, height: 200), lines: [
             (text: "Harbour lantern", at: CGPoint(x: 30, y: 80), fontSize: 50),
         ])
@@ -35,6 +36,7 @@ import Testing
 
     /// Twenty real characters don't make a page readable.
     @Test func aScanWithARealFooterIsStillRead() async throws {
+        try await Fixtures.waitForVision()
         let scan = try Fixtures.scan([(text: "Harbour lantern book", at: CGPoint(x: 150, y: 1200), fontSize: 70)])
         let found = try await open(Fixtures.rawPDF(
             [Fixtures.RawPage(Fixtures.showScan + line("Page 1 of the ledger kept by the office", 72, 40, 10, "0 g"),
@@ -105,6 +107,7 @@ import Testing
     /// The picture shows the words, so the layer is honest. Where it says
     /// something else, only the picture counts.
     @Test func theInvisibleLayerOfAScanCountsOnlyWhereItIsTrue() async throws {
+        try await Fixtures.waitForVision()
         let scan = try Fixtures.scan([
             (text: "Harbour lantern book", at: CGPoint(x: 144, y: 1200), fontSize: 60),
             (text: "Ferry leaves at nine", at: CGPoint(x: 144, y: 900), fontSize: 60),

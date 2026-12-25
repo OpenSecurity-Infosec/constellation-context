@@ -67,7 +67,7 @@ public struct HandoverRequest: Sendable, Equatable {
 /// How large a picture a model sees. A larger one is scaled down on arrival,
 /// so sending it only costs time.
 /// https://platform.claude.com/docs/en/build-with-claude/vision
-public struct PictureSize: Sendable, Equatable {
+public struct PictureSize: Codable, Sendable, Equatable {
     public let longSide: Int
     /// The same page limits a picture's cost, which bites first on anything
     /// close to square.
@@ -146,6 +146,8 @@ public enum HandoverError: Error, Equatable, Sendable {
     case secretNotPlaced
     /// A picture's words couldn't be read, so nobody knows what is in it.
     case wordsNotChecked
+    /// macOS gets text recognition ready after an install or an update.
+    case stillPreparing
     case noSuchPage(Int, of: Int)
     case noSuchPassage
     case noRegions
@@ -169,6 +171,8 @@ public enum HandoverError: Error, Equatable, Sendable {
             "This picture shows a password or key, and Context can't tell where, so it can't be blacked out and the picture is not sent."
         case .wordsNotChecked:
             "Context couldn't read the words in this picture, so it can't tell whether a password or key is among them. The picture is not sent. Try again."
+        case .stillPreparing:
+            "Context is still preparing to read pictures on this Mac after an install or update, so try again in a few minutes."
         case .noSuchPage(let page, let count):
             "There is no page \(page). This file has \(count) page\(count == 1 ? "" : "s"), counted from 1."
         case .noSuchPassage: "There is no such passage in this file."

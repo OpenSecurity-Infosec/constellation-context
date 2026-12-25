@@ -40,6 +40,8 @@ struct PDFPageText {
     /// Form fields, stamps, free text and drawings on top of the page.
     private var notes: [Word] = []
     private let imageShareHere: Double
+    /// Drawn, and neither a known word nor a picture.
+    private var shapes: DrawnShapes?
 
     init(_ page: PDFPage, number: Int) throws {
         self.page = page
@@ -65,19 +67,34 @@ struct PDFPageText {
         }
         findOverlaps()
         readNotes()
+        // Where the pictures alone send the page to Vision, this can't add
+        // anything.
+        if imageShareHere < Self.imageShare {
+            shapes = DrawnShapes(on: sheet, outside: (words + notes).filter { !$0.isHidden }.compactMap(\.area)
+                + places.compactMap { PDFReader.displayArea($0, on: page, number: number) })
+        }
     }
 
     // MARK: - Passages
 
-    func passages(includesHidden: Bool, recognizer: any TextRecognizing) throws -> [Passage] {
+    /// Is there something that only Vision can read?
+    private var needsVision: Bool {
+        guard let shapes else { return true }
+        let letters = words.reduce(0) { $0 + ($1.isHidden ? 0 : Self.letters($1.text).count) }
+        return shapes.mayBeWords || letters < Self.almostNoText && !shapes.isEmpty || words.contains(where: \.needsVision)
+    }
+
+    func passages(includesHidden: Bool, recognizer: (any TextRecognizing)?) throws -> [Passage] {
         var words = words
         var blocks: [RecognizedBlock] = []
-        let letters = words.reduce(0) { $0 + ($1.isHidden ? 0 : Self.letters($1.text).count) }
-        if letters < Self.almostNoText || imageShareHere >= Self.imageShare || words.contains(where: \.needsVision) {
+        let needsVision = needsVision
+        if needsVision, let recognizer {
             guard let image = sheet.makeImage() else { throw VisualDocumentError.damaged }
             blocks = try recognizer.recognizeText(in: image)
             for at in words.indices where words[at].needsVision { words[at].isHidden = !Self.isRead(words[at], in: blocks) }
         }
+        // Without Vision nobody knows whether these can be seen.
+        words.removeAll { recognizer == nil && $0.needsVision }
         let seen = words.filter { !$0.isHidden }
         let known = seen + notes.filter { !$0.isHidden }
         blocks.removeAll { Self.isKnown($0, from: known) }
@@ -102,6 +119,10 @@ struct PDFPageText {
         if hasLostWords {
             // They may show anywhere, so marking this covers the whole page.
             found.append(passage("u", 0, "\(place) has words that Context couldn't place on the page. It left them out.",
+                                 [PassageArea(page: number, x: 0, y: 0, width: 1, height: 1)]))
+        }
+        if needsVision, recognizer == nil {
+            found.append(passage("u", 1, "\(place) has pictures or drawings, and Context couldn't check them for words. If there are any, they are missing here.",
                                  [PassageArea(page: number, x: 0, y: 0, width: 1, height: 1)]))
         }
         return found

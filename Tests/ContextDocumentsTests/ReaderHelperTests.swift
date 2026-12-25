@@ -1,8 +1,10 @@
+import AppKit
 @testable import ContextDocuments
 import ContextDomain
 import Darwin
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 
 /// The helper process: its limits, its end, and what is said when it fails.
 /// Nothing here passes or fails on how fast this Mac is.
@@ -91,13 +93,108 @@ import Testing
         let passages = try await read(with: """
             echo "$*" >> '\(log)'
             case "$*" in
-              prepare) echo '{"done":{}}' ;;
+              prepare*) echo '{"done":{}}' ;;
               *prepared) echo '{"page":{"_0":[{"id":"r1#1","text":"Hi","place":"Page 1","areas":[]}]}}'; echo '{"done":{}}' ;;
               *) echo '{"problem":{"_0":"visionNotReady"}}' ;;
             esac
             """)
         #expect(passages.map(\.text) == ["Hi"])
-        #expect(try String(contentsOfFile: log, encoding: .utf8) == "passages pdf\nprepare\npassages pdf prepared\n")
+        #expect(try String(contentsOfFile: log, encoding: .utf8) == "passages pdf\nprepare wait\npassages pdf prepared\n")
+    }
+
+    /// An AI's request can't wait that long. It is told so at once, the
+    /// preparing goes on, and later the same request works.
+    @Test func aHandoverSaysThatPicturesAreStillBeingPrepared() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let program = folder.appendingPathComponent("helper"), ready = folder.appendingPathComponent("ready")
+        try Data("""
+            #!/bin/sh
+            case "$*" in
+              prepare*) while [ ! -e '\(ready.path)' ]; do [ -e "$0" ] || exit 1; sleep 0.1; done; echo '{"done":{}}' ;;
+              *) if [ -e '\(ready.path)' ]; then echo '{"page":{"_0":[{"id":"i1#1","text":"Hi","place":"Image","areas":[{"page":1,"x":0,"y":0,"width":1,"height":1}]}]}}'; echo '{"done":{}}'
+                 else echo '{"problem":{"_0":"visionNotReady"}}'; fi ;;
+            esac
+            """.utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        let picture = Fixtures.tempURL("wait").appendingPathExtension("png")
+        try Fixtures.write(Fixtures.textImage(size: CGSize(width: 60, height: 40), lines: []).image, to: picture, utType: .png)
+        defer { try? FileManager.default.removeItem(at: picture) }
+
+        let file = try DocumentFile(reading: picture)
+        let registry = DocumentRegistry.standard.adding(ImageReader(helper: ReaderHelper(executable: program)))
+        var limits = HandoverLimits()
+        (limits.seconds, limits.readerSeconds) = (900, 900)
+        let maker = HandoverMaker(registry: registry, limits: limits, abandoned: AbandonedWork())
+        for marks in [LeaveOut.nothing, LeaveOut(ids: ["i1#1"], sourceHash: file.hash)] {
+            await #expect(throws: HandoverError.stillPreparing) {
+                try await maker.make(HandoverRequest(), file: file, name: "a.png", marks: marks)
+            }
+        }
+        await #expect(throws: HandoverError.stillPreparing) {
+            try await maker.picture(of: file, label: "a", marks: .nothing, size: .standard, budget: 5_000, maxBase64: 1_000_000, mayShrink: true)
+        }
+        #expect(HandoverError.stillPreparing.message.contains("try again in a few minutes"))
+
+        try Data().write(to: ready)
+        let pieces = try await maker.make(HandoverRequest(forms: [.words]), file: file, name: "a.png", marks: .nothing)
+        #expect(pieces.words.contains("Hi"))
+    }
+
+    /// Many short-lived callers must not start as many preparations.
+    @Test func onlyOnePreparationRunsAtATime() throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var ran = 0
+        try PreparedRecognizer.alone(in: folder, waits: false) {
+            #expect(throws: VisualDocumentError.visionNotReady) {
+                try PreparedRecognizer.alone(in: folder, waits: false) { ran += 1 }
+            }
+        }
+        #expect(ran == 0)
+        try PreparedRecognizer.alone(in: folder, waits: true) { ran += 1 }
+        #expect(ran == 1, "free again")
+    }
+
+    /// macOS may have a long line of other programs. A file waits for a while,
+    /// a cancelled one not at all, and the preparing goes on.
+    @Test func nobodyWaitsForeverForVision() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let program = folder.appendingPathComponent("helper")
+        try Data("""
+            #!/bin/sh
+            case "$1" in
+              prepare) while [ -e "$0" ]; do sleep 0.1; done ;;
+              *) echo '{"problem":{"_0":"visionNotReady"}}' ;;
+            esac
+            """.utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        let task = Task { try await ReaderHelper(executable: program).prepare() }
+        try await Task.sleep(for: .milliseconds(200))
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+
+        var limits = ReaderHelper.Limits()
+        limits.visionSeconds = 0.2
+        await #expect(throws: VisualDocumentError.visionNotReady) { try await ReaderHelper(executable: program, limits: limits).prepare() }
+    }
+
+    /// Where Vision can't be had at all, the rest of a PDF is still read.
+    @Test func aPDFIsReadWithoutVisionWhereItNeverWorks() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = folder.appendingPathComponent("log").path
+        let passages = try await read(with: """
+            echo "$*" >> '\(log)'
+            case "$*" in
+              prepare*) echo '{"problem":{"_0":"helperFailed"}}' ;;
+              *blind) echo '{"page":{"_0":[{"id":"p1#1","text":"Hi","place":"Page 1","areas":[]}]}}'; echo '{"done":{}}' ;;
+              *) echo '{"problem":{"_0":"visionNotReady"}}' ;;
+            esac
+            """)
+        #expect(passages.map(\.text) == ["Hi"])
+        #expect(try String(contentsOfFile: log, encoding: .utf8) == "passages pdf\nprepare wait\npassages pdf blind\n")
     }
 
     @Test func whenVisionCannotBePreparedThatIsWhatIsSaid() async throws {
@@ -110,6 +207,113 @@ import Testing
         let pdf = try Fixtures.temp(Data("%PDF-1.7 made up".utf8), "pdf")
         await #expect(throws: DocumentError.changedWhileReading) {
             _ = try await read(with: #"echo more >> '\#(pdf.path)'; echo '{"done":{}}'"#, file: pdf)
+        }
+    }
+
+    // MARK: - The jail, from inside
+
+    /// What a hostile file could try after taking over the helper. Everything
+    /// here works outside the jail, or the test would prove nothing.
+    @Test func theJailKeepsEverythingOut() async throws {
+        let name = "ctx-c18-jail-\(UUID().uuidString)"
+        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/\(name)")
+        let folder = try Self.folder()
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let board = NSPasteboard(name: .init(name))
+        defer {
+            for place in [home, folder] { try? FileManager.default.removeItem(at: place) }
+            board.releaseGlobally()
+        }
+        let mine = home.appendingPathComponent("made-up.txt").path, other = folder.appendingPathComponent("made-up.txt").path
+        for path in [mine, other] { try Data("made up".utf8).write(to: URL(fileURLWithPath: path)) }
+        board.clearContents()
+        board.setString("made up", forType: .string)
+        let (listener, port) = try Self.listen()
+        let memory = shmget(IPC_PRIVATE, 4_096, IPC_CREAT | 0o600)
+        defer {
+            close(listener)
+            shmctl(memory, IPC_RMID, nil)
+        }
+
+        let tries = [
+            ["read", mine], ["look", mine], ["list", home.path], ["write", home.path + "/new"],
+            ["read", other], ["look", other], ["list", folder.path], ["write", folder.path + "/new"],
+            ["read", "/private/etc/hosts"], ["list", "/Volumes"], ["list", "/Applications"], ["list", "/Users"],
+            ["pasteboard", name], ["connect", String(port)], ["run", "/usr/bin/true"], ["fork"], ["memory", String(memory)],
+            // Another program's arguments can hold a password.
+            ["arguments", String(getpid())],
+        ] + [
+            "com.apple.pasteboard.1", "com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.coreservices.appleevents",
+            "com.apple.coreservices.launchservicesd", "com.apple.distributed_notifications@Uv3", "com.apple.windowserver.active",
+            "com.apple.cfprefsd.agent", "com.apple.tccd", "com.apple.system.opendirectoryd.api", "com.apple.dnssd.service",
+        ].map { ["service", $0] }
+
+        let pdf = try DocumentFile(reading: Fixtures.temp(Data("%PDF-1.7 made up".utf8), "pdf"))
+        defer { try? FileManager.default.removeItem(at: pdf.url) }
+        func inside(_ what: [String]) async throws -> String {
+            String(decoding: try await ReaderHelper().run(["probe"] + what, on: pdf), as: UTF8.self)
+        }
+        #expect(try await inside(["read", "/System/Library/CoreServices/SystemVersion.plist"]) == "got it", "the probe itself works")
+        for what in tries {
+            #expect(ReaderProbe.run(["probe"] + what) == "got it", "outside: \(what)")
+            if what[0] == "write" { try FileManager.default.removeItem(atPath: what[1]) }
+            #expect(try await inside(what) == "refused", "inside: \(what)")
+        }
+        // Its own models: to read, not to change, or one file could leave
+        // something for the next.
+        #expect(try await inside(["write", PreparedRecognizer.folder.path + "/\(name)"]) == "refused")
+    }
+
+    private static func listen() throws -> (handle: Int32, port: UInt16) {
+        let handle = socket(AF_INET, SOCK_STREAM, 0)
+        var place = sockaddr_in(), size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        place.sin_family = sa_family_t(AF_INET)
+        place.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let isOpen = withUnsafeMutablePointer(to: &place) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(handle, $0, size) == 0 && Darwin.listen(handle, 5) == 0 && getsockname(handle, $0, &size) == 0
+            }
+        }
+        try #require(isOpen)
+        return (handle, UInt16(bigEndian: place.sin_port))
+    }
+
+    /// Fonts, forms and pictures look the same as without the jail.
+    @Test func pagesLookTheSameInsideTheJail() async throws {
+        let notes = ["/Subtype /FreeText /Rect [72 600 300 630] /Contents (Written on top) /DA (/Helv 12 Tf 0 g)",
+                     "/Subtype /Widget /FT /Tx /T (name) /V (Filled in name) /Rect [72 550 300 570] /DA (/Helv 12 Tf 0 g) /F 4",
+                     "/Subtype /Stamp /Name /Approved /Rect [220 480 340 520] /F 4"].map { "<< /Type /Annot \($0) >>" }.joined(separator: " ")
+        let scan = try Fixtures.scan([(text: "Harbour lantern book", at: CGPoint(x: 150, y: 400), fontSize: 70)])
+        let data = Fixtures.rawPDF([.init(Fixtures.showScan + Fixtures.line("Harbour lanterns", 72, 700), resources: Fixtures.scanResources, more: "/Annots [\(notes)]")], objects: [scan])
+        let url = try Fixtures.temp(data, "pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let inside = try await ReaderHelper().run(["page", "pdf", "1", "800"], on: DocumentFile(reading: url)), outside = try PDFReader.picture(data, page: 1, longSide: 800)
+        // The edges of a scaled picture come out one or two shades off.
+        let pixels = [inside, outside].map { [UInt8]($0.drop { $0 != 10 }) }
+        try #require(pixels[0].count == pixels[1].count && pixels[0].count > 800 * 600 * 4)
+        #expect(zip(pixels[0], pixels[1]).allSatisfy { abs(Int($0) - Int($1)) <= 4 })
+    }
+
+    /// Lines on the way, so the limit for one page can't stop a long file.
+    @Test func sizesComeAFewAtATime() async throws {
+        let page = Fixtures.RawPage(Fixtures.line("Harbour", 72, 700))
+        let url = try Fixtures.temp(Fixtures.rawPDF(Array(repeating: page, count: 250)), "pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = try DocumentFile(reading: url)
+        #expect(try await ReaderHelper().run(["sizes", "pdf"], on: file).split(separator: 10).count == 4)
+        #expect(try await ReaderHelper().pageCount(of: file) == 250)
+    }
+
+    /// Without the helper there is no picture. So nothing opens one here.
+    @Test func picturesForAnAIAreNeverDrawnInThisProcess() async throws {
+        let png = Fixtures.tempURL("never").appendingPathExtension("png")
+        try Fixtures.write(Fixtures.textImage(size: CGSize(width: 60, height: 40), lines: []).image, to: png, utType: .png)
+        let pdf = try Fixtures.temp(Fixtures.rawPDF([.init(Fixtures.line("Harbour", 72, 700))]), "pdf")
+        defer { for url in [png, pdf] { try? FileManager.default.removeItem(at: url) } }
+        let maker = HandoverMaker(registry: .standard, abandoned: AbandonedWork(), helper: ReaderHelper(executable: nil))
+        for url in [png, pdf] {
+            let file = try DocumentFile(reading: url)
+            await #expect(throws: HandoverError.unreadable) { try await maker.make(HandoverRequest(), file: file, name: "a", marks: .nothing) }
         }
     }
 

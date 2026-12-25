@@ -239,7 +239,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         #expect(open.text.contains("48200"))
         #expect(try await recognized(open.firstPicture()).contains("48200"))
 
-        try made.put(companion("a.png", picture, leave: ["i1#2"]), "Files/a.png.md")
+        try made.put(companion("a.png", picture, leave: [passages[1].mark]), "Files/a.png.md")
         let covered = try Reply(try await made.ask(ask))
         #expect(covered.text.contains("Harbour plan") && !covered.text.contains("48200") && !covered.text.contains("i1#2"))
         let read = try await recognized(covered.firstPicture())
@@ -425,6 +425,8 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
 @Suite struct ReadFileOverAPipeTests {
     /// The real `contextctl mcp`, as an app would start it.
     @Test func signInPageRoundTrips() async throws {
+        // After a new build the tool only says that pictures aren't ready yet.
+        try await ReaderHelper().prepare()
         let made = try Made()
         let picture = png(1200, 800, ["Sign in to Example", "Version 4.2.17"])
         try made.put(picture, "Files/signin.png")

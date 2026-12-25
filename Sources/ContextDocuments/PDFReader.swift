@@ -34,9 +34,10 @@ public struct PDFReader: DocumentReader {
 
     // MARK: - In the helper
 
-    /// Gives each page's passages as soon as they are known.
+    /// Gives each page's passages as soon as they are known. Without a
+    /// recognizer, a passage says where words may be missing.
     static func read(
-        _ data: Data, includesHidden: Bool, recognizer: any TextRecognizing = VisionTextRecognizer(),
+        _ data: Data, includesHidden: Bool, recognizer: (any TextRecognizing)? = VisionTextRecognizer(),
         page give: ([Passage]) throws -> Void
     ) throws {
         let document = try open(data)
@@ -49,27 +50,36 @@ public struct PDFReader: DocumentReader {
         }
     }
 
-    static func sizes(_ data: Data) throws -> [CGSize] {
+    /// A few pages at a time, so a long file is seen to get on.
+    static func sizes(_ data: Data, give: ([CGSize]) throws -> Void) throws {
         let document = try open(data)
-        return try (1...document.pageCount).map { number in try autoreleasepool { try shownSize(page(number, of: document)) } }
+        for start in stride(from: 1, through: document.pageCount, by: 100) {
+            try give((start...min(start + 99, document.pageCount)).map { number in
+                try autoreleasepool { try shownSize(page(number, of: document)) }
+            })
+        }
     }
 
     static func picture(_ data: Data, page number: Int, longSide: Int) throws -> Data {
-        let document = try open(data)
-        // A page doesn't keep its document, and draws badly without it.
-        defer { withExtendedLifetime(document) {} }
-        let page = try page(number, of: document)
-        let links = page.annotations.prefix(5_000).compactMap { note -> PagePicture.Link? in
-            guard note.type == "Link", let url = note.url, PagePicture.Link.isAllowed(url),
-                  let area = displayArea(note.bounds, on: page, number: number) else { return nil }
-            return PagePicture.Link(area: area, url: url)
+        try withPage(number, of: data) { page in
+            let links = page.annotations.prefix(5_000).compactMap { note -> PagePicture.Link? in
+                guard note.type == "Link", let url = note.url, PagePicture.Link.isAllowed(url),
+                      let area = displayArea(note.bounds, on: page, number: number) else { return nil }
+                return PagePicture.Link(area: area, url: url)
+            }
+            return try PagePicture.answer(draw(page, longSide: longSide), links: links)
         }
-        return try PagePicture.answer(draw(page, longSide: longSide), links: links)
+    }
+
+    /// A page doesn't keep its document, and draws badly without it.
+    static func withPage<T>(_ number: Int, of data: Data, maxPages: Int = maxPages, _ work: (PDFPage) throws -> T) throws -> T {
+        let document = try open(data, maxPages: maxPages)
+        return try withExtendedLifetime(document) { try work(page(number, of: document)) }
     }
 
     /// Locked is never an empty document, and a file that can't be opened is
     /// damaged, not "no text".
-    static func open(_ data: Data) throws -> PDFDocument {
+    static func open(_ data: Data, maxPages: Int = maxPages) throws -> PDFDocument {
         guard let document = PDFDocument(data: data) else { throw VisualDocumentError.damaged }
         if document.isLocked { throw VisualDocumentError.lockedPDF }
         guard document.pageCount > 0 else { throw VisualDocumentError.empty }

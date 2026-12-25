@@ -19,6 +19,8 @@ public struct ReaderHelper: Sendable {
         public var memory = 1_536 * 1_048_576
         /// The answer is held in the app, so it is bounded too.
         public var output = 64 * 1_048_576
+        /// How long a file waits for macOS to prepare Vision.
+        public var visionSeconds = 180.0
 
         public init() {}
 
@@ -57,38 +59,65 @@ public struct ReaderHelper: Sendable {
         let arguments = ["passages", file.format.rawValue] + options
         do { return try Self.passages(in: await run(arguments, on: file)) } catch VisualDocumentError.visionNotReady {
             // The first picture on this Mac, or since an update.
-            try await prepare()
-            return try Self.passages(in: await run(arguments + ["prepared"], on: file))
+            let isReady = try await waitForVision()
+            return try Self.passages(in: await run(arguments + [isReady ? "prepared" : "blind"], on: file))
         }
     }
 
     private static func passages(in answer: Data) throws -> [Passage] {
-        var passages: [Passage] = []
+        try replies(in: answer).flatMap { reply in
+            guard case .page(let found) = reply else { throw VisualDocumentError.helperFailed }
+            return found
+        }
+    }
+
+    /// The lines before "done".
+    private static func replies(in answer: Data) throws -> [ReaderReply] {
+        var replies: [ReaderReply] = []
         var isDone = false
         for line in answer.split(separator: UInt8(ascii: "\n")) {
             guard !isDone, let reply = try? JSONDecoder().decode(ReaderReply.self, from: line) else {
                 throw VisualDocumentError.helperFailed
             }
             switch reply {
-            case .page(let found): passages += found
             case .problem(let error): throw error
             case .done: isDone = true
+            default: replies.append(reply)
             }
         }
         // Without this line the helper died on the way, and some of the file
         // would be missing without a word.
         guard isDone else { throw VisualDocumentError.helperFailed }
-        return passages
+        return replies
     }
 
     /// The size of every page in points, as it is shown. An image is one page.
     public func pageSizes(of document: OpenedDocument) async throws -> [CGSize] {
         let answer = try await run(["sizes", document.file.format.rawValue], on: document.file)
-        if let error = Self.problem(in: answer) { throw error }
-        guard let sizes = try? JSONDecoder().decode([CGSize].self, from: answer), !sizes.isEmpty,
-              sizes.allSatisfy({ $0.width > 0 && $0.height > 0 })
-        else { throw VisualDocumentError.helperFailed }
+        let sizes = try Self.replies(in: answer).flatMap { reply in
+            guard case .sizes(let sizes) = reply else { throw VisualDocumentError.helperFailed }
+            return sizes
+        }
+        guard !sizes.isEmpty, sizes.allSatisfy({ $0.width > 0 && $0.height > 0 }) else { throw VisualDocumentError.helperFailed }
         return sizes
+    }
+
+    func pageCount(of file: DocumentFile) async throws -> Int {
+        let answer = try await run(["count", file.format.rawValue], on: file)
+        if let error = Self.problem(in: answer) { throw error }
+        guard case .count(let count)? = try? JSONDecoder().decode(ReaderReply.self, from: answer), count > 0 else {
+            throw VisualDocumentError.helperFailed
+        }
+        return count
+    }
+
+    /// A page or picture for an AI, with everything in `order.cover` painted over.
+    func drawing(ofPage number: Int, in file: DocumentFile, _ order: PictureDrawing.Order) async throws -> PictureDrawing.Outcome {
+        let order = String(decoding: try JSONEncoder().encode(order), as: UTF8.self)
+        let answer = try await run(["draw", file.format.rawValue, String(number), order], on: file)
+        if let error = Self.problem(in: answer) { throw error }
+        guard let outcome = PictureDrawing.Outcome(answer: answer) else { throw VisualDocumentError.helperFailed }
+        return outcome
     }
 
     /// One page as a picture for the person's own screen, with nothing painted
@@ -134,44 +163,77 @@ public struct ReaderHelper: Sendable {
     // MARK: - Getting Vision ready
 
     /// Before Vision can read for a program it doesn't know, macOS prepares
-    /// its models for that program, which takes a minute or so on Apple
-    /// silicon. If the program is killed meanwhile, that work is lost and the
-    /// next one starts again. So it is a job of its own, on a picture of our
-    /// own, with none of a file's limits, and it goes on when a reader stops
-    /// waiting for it.
+    /// its models for that program: a minute or two on Apple silicon. It does
+    /// so one program at a time for the whole Mac, and goes through with it
+    /// even if the program that asked is gone. So many at once, or killing
+    /// one and starting again, only make the line longer. That is why this is
+    /// a job of its own: on a picture of our own, one at a time, and it goes
+    /// on when nobody waits for it any more.
     ///
     /// Reading a picture does this when needed. Call it early to save the
-    /// person the wait.
+    /// person the wait. Throws `visionNotReady` if it takes longer than
+    /// anybody would wait. Ask again later.
     public func prepare() async throws {
-        guard let executable else { throw VisualDocumentError.helperMissing }
-        let job = Self.preparing.withLock { current in
-            if let job = current[executable], !job.hasFailed { return job }
-            let job = Preparation()
-            current[executable] = job
-            var limits = limits
-            (limits.pageSeconds, limits.totalSeconds) = (Preparation.seconds, Preparation.seconds)
-            Spawned.start(executable, ["prepare"], input: open("/dev/null", O_RDONLY | O_CLOEXEC), limits, Flag(), answer: job.finish, gone: {})
-            return job
-        }
-        while !job.isReady {
-            guard !job.hasFailed else { throw VisualDocumentError.visionNotReady }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        // The next time it is asked for, something changed. Look again.
-        Self.preparing.withLock { if $0[executable] === job { $0[executable] = nil } }
+        guard try await waitForVision() else { throw VisualDocumentError.visionNotReady }
     }
 
-    private static let preparing = Mutex<[URL: Preparation]>([:])
+    /// False if it can't be done on this Mac. Then a PDF is read without it.
+    private func waitForVision() async throws -> Bool {
+        guard let executable else { throw VisualDocumentError.helperMissing }
+        let arguments = Self.waitsForVision ? ["prepare", "wait"] : ["prepare"]
+        let key = [executable.path] + arguments
+        let job = Self.preparing.withLock { current in
+            if let job = current[key], !job.isWorthAnotherTry { return job }
+            let job = Preparation()
+            current[key] = job
+            var limits = limits
+            (limits.pageSeconds, limits.totalSeconds) = (Preparation.seconds, Preparation.seconds)
+            Spawned.start(executable, arguments, input: open("/dev/null", O_RDONLY | O_CLOEXEC), limits, Flag(), answer: job.finish, gone: {})
+            return job
+        }
+        let end = ContinuousClock.now + .seconds(limits.visionSeconds)
+        while true {
+            switch job.state {
+            case .ready:
+                // The next time it is asked for, something changed. Look again.
+                Self.preparing.withLock { if $0[key] === job { $0[key] = nil } }
+                return true
+            case .failed: return false
+            case .elsewhere: throw VisualDocumentError.visionNotReady
+            case .running:
+                guard Self.waitsForVision, .now < end else { throw VisualDocumentError.visionNotReady }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    /// False for a caller with less time than preparing takes. The job starts
+    /// all the same, and the caller is told `visionNotReady` at once.
+    @TaskLocal static var waitsForVision = true
+
+    private static let preparing = Mutex<[[String]: Preparation]>([:])
 
     final class Preparation: Sendable {
-        static let seconds = 600.0
-        private let result = Mutex<Bool?>(nil)
-        var isReady: Bool { result.withLock { $0 == true } }
-        var hasFailed: Bool { result.withLock { $0 == false } }
+        /// Long, because others may be in line at macOS. Waiting costs nothing
+        /// and ending it early would only bring it back later.
+        static let seconds = 1_800.0
+        enum State: Equatable { case running, ready, failed(ContinuousClock.Instant), elsewhere }
+        private let current = Mutex(State.running)
+        var state: State { current.withLock { $0 } }
+
+        /// Something may have changed after an hour. Until then every file
+        /// would wait for nothing.
+        var isWorthAnotherTry: Bool {
+            switch state {
+            case .elsewhere: true
+            case .failed(let when): ContinuousClock.now - when > .seconds(3_600)
+            case .running, .ready: false
+            }
+        }
 
         func finish(_ answer: Result<Data, any Error>) {
-            let isReady = (try? answer.get()).flatMap { try? JSONDecoder().decode(ReaderReply.self, from: $0) } == .done
-            result.withLock { $0 = isReady }
+            let reply = (try? answer.get()).flatMap { try? JSONDecoder().decode(ReaderReply.self, from: $0) }
+            current.withLock { $0 = reply == .done ? .ready : reply == .problem(.visionNotReady) ? .elsewhere : .failed(.now) }
         }
     }
 }
@@ -179,6 +241,8 @@ public struct ReaderHelper: Sendable {
 /// One line of the helper's answer.
 enum ReaderReply: Codable, Equatable, Sendable {
     case page([Passage])
+    case sizes([CGSize])
+    case count(Int)
     case problem(VisualDocumentError)
     case done
 }

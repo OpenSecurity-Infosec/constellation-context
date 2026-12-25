@@ -13,6 +13,7 @@ import UniformTypeIdentifiers
     }
 
     @Test func imageTextIsReadInBlocksWithAreas() async throws {
+        try await Fixtures.waitForVision()
         let (image, _) = try Fixtures.textImage(size: CGSize(width: 1600, height: 1100), lines: [
             (text: "Harbour lantern", at: CGPoint(x: 120, y: 850), fontSize: 110),
             (text: "signal fires", at: CGPoint(x: 120, y: 620), fontSize: 110),
@@ -60,6 +61,7 @@ import UniformTypeIdentifiers
     }
 
     @Test func rotatedImageAreasLandOnTheWord() async throws {
+        try await Fixtures.waitForVision()
         let (image, _) = try Fixtures.textImage(size: CGSize(width: 1600, height: 1000), lines: [
             (text: "Sideways", at: CGPoint(x: 200, y: 500), fontSize: 110),
         ])
@@ -147,6 +149,7 @@ import UniformTypeIdentifiers
     }
 
     @Test func tiffAndHeicInputsAreRead() async throws {
+        try await Fixtures.waitForVision()
         let (image, _) = try Fixtures.textImage(size: CGSize(width: 1200, height: 800), lines: [
             (text: "Harbour lantern", at: CGPoint(x: 100, y: 500), fontSize: 90),
         ])

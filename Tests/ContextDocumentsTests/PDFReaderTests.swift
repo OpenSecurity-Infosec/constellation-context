@@ -70,7 +70,9 @@ import Testing
         let counter = CountingRecognizer(blocks: [
             RecognizedBlock(text: "canned scan words", x: 0.1, y: 0.2, width: 0.5, height: 0.05),
         ])
-        let passages = try Fixtures.read(Fixtures.manualPDF(pages: [Fixtures.ManualPage()]), recognizer: counter)
+        let scan = try Fixtures.scan([(text: "Harbour lantern", at: CGPoint(x: 120, y: 1250), fontSize: 90)])
+        let page = Fixtures.RawPage(Fixtures.showScan, resources: Fixtures.scanResources)
+        let passages = try Fixtures.read(Fixtures.rawPDF([page], objects: [scan]), recognizer: counter)
         #expect(counter.calls == 1)
         #expect(passages.first?.text == "canned scan words")
         #expect(passages.first?.id == "r1#1")
@@ -78,6 +80,7 @@ import Testing
     }
 
     @Test func scannedPageGivesReadableTextWithRealVision() async throws {
+        try await Fixtures.waitForVision()
         let url = try tempPDF(Fixtures.rawPDF(
             [Fixtures.RawPage(Fixtures.showScan, resources: Fixtures.scanResources)],
             objects: [Fixtures.scan([
@@ -94,6 +97,7 @@ import Testing
     }
 
     @Test func rotatedAndCroppedPageAreasLandOnTheRightWords() async throws {
+        try await Fixtures.waitForVision()
         // Crop [40 40 572 752], rotation 90: displayed page is 712x532.
         // AlphaWord sits inside the crop; OutsideWord is above it.
         let page = Fixtures.ManualPage(

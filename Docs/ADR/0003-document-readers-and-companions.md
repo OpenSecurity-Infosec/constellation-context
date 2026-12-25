@@ -36,21 +36,26 @@ The name `word/document.xml` is often past the first 4096 bytes. `ZipDirectory` 
 **A separate process opens them.** PDFKit, Vision and ImageIO can't be interrupted inside a page, so in the app a hostile file could take the processor or the memory and never give them back. `Contents/Helpers/context-reader` does this work, for the app, `contextctl` and the MCP server alike. `ReaderHelper` starts one for each job, at most three at a time.
 
 - It gets the open file on standard input and the job as arguments, never a path. It answers with JSON, or raw pixels, on standard output.
-- It has no network, can't start programs, and can't write files. The one exception is `~/Library/Caches/context-reader`, where Vision keeps its prepared models; without it Vision finds no words.
+- `ReaderJail` forbids everything that isn't listed. The document is mapped first, then the jail closes, and from then on the helper can read only macOS's own folders, itself, and `~/Library/Caches/context-reader`, where Vision keeps its prepared models. It can't write anything, there either. The network, other programs and their arguments, the pasteboard, the Keychain, Apple events and Launch Services are out of reach.
+- Three services remain, because Vision and HEIC pictures don't work without them: the Neural Engine (`com.apple.appleneuralengine`), the video decoder (`com.apple.coremedia.videodecoder`), and the drivers of the graphics processor and the Neural Engine. A fault in one of these could still be used from inside. None of them opens a file by name for the helper.
 - It is killed when the caller cancels, after 30 seconds without a finished page, after 15 minutes, above 1.5 GB of memory, or above 64 MB of answer. It ends by itself when its caller is gone.
 - An answer without its last line is an error, so a helper that dies never looks like a file with less text.
 - A PDF of more than 5,000 pages is refused with a sentence. PDFKit finds a page by counting from the first, so the time grows with the square of the number of pages.
 
-**Vision has to be prepared.** After an install or a macOS update, the first use takes macOS one to two minutes, and the work is lost if the process is killed. It is therefore a job of its own, `context-reader prepare`, which opens no file, may take ten minutes, and goes on when nobody waits for it any more.
+**Vision has to be prepared.** After an install or a macOS update, the first use takes macOS one to two minutes, and the work is lost if the process is killed. It is therefore a job of its own, `context-reader prepare`. It opens no file, so it is the only one that may write to the models' folder, and it goes on when nobody waits for it any more.
+
+- macOS prepares for one program at a time, for the whole Mac, about half a minute for each model, and it finishes a job even when the program that asked is gone. So starting several, or ending one early, only makes the line longer. A lock lets one run at a time, for at most 30 minutes.
+- Whoever opens a file waits for three minutes, or until cancelled, and then gets a sentence. `read_file` doesn't wait: it says at once that pictures are still being prepared, and to try again in a few minutes.
+- If Vision doesn't work at all on a Mac, a PDF is read without it. Each page with something to check gets a `u` passage that says so. The next try is an hour later.
 
 **What becomes a passage.** What the picture shows, the person must be able to mark. What nobody can see is left out unless the person puts it back.
 
 - Words are compared with the drawn page. Words that leave no trace on it (white on white, covered, tiny, outside the page) are hidden. `PDFReader(includesHiddenText: true)` gives them with their own part letter.
 - Text and stamps put on top of a page and filled-in form fields are passages. What a closed sticky note says isn't on the page, so it is not.
-- If pictures cover a good part of a page, or it has hardly any text, Vision reads it too, and lines the PDF already has are not repeated. The invisible text layer of a scan counts where Vision agrees with it.
-- Part letters: `p` text in the PDF, `r` read by Vision on a PDF page, `i` a picture file, `a` things put on top, `h` hidden, `u` says that some words have no known place. Those words are not handed on, and leaving the `u` passage out covers the whole page.
+- Vision reads a page too if pictures cover a good part of it, or if it has drawn shapes that may be words: outside the known text, at least four pieces the size of letters, of at least three kinds. Tables, rules, bullets and charts don't look like that. A logo with a name in it does. A drawn word of three letters or fewer isn't noticed. Lines the PDF already has are not repeated. The invisible text layer of a scan counts where Vision agrees with it.
+- Part letters: `p` text in the PDF, `r` read by Vision on a PDF page, `i` a picture file, `a` things put on top, `h` hidden, `u` says that some words have no known place. Those words are not handed on, the page isn't sent to an AI as a picture, and leaving the `u` passage out covers the whole page.
 
-**The pane never opens the file.** It shows pictures from the helper, with the outlines as part of each page. Links are areas the helper reports: only `http` and `https`, and only on a click. Nothing else in a PDF can act.
+**Nothing else opens the file.** The pictures `read_file` gives an AI are drawn and covered by the helper too, and so is every page in the pane. A new helper for each page costs about as much for the last page of a long file as for the first, so none is kept open. The pane shows pictures from the helper, with the outlines as part of each page. Links are areas the helper reports: only `http` and `https`, and only on a click. Nothing else in a PDF can act.
 
 **A mark holds the words.** `Passage.mark` is the id and the first 12 hex digits of the SHA-256 of the passage's words, such as `p3#2.0f1e2d3c4b5a`, saved in `leave_out` as before. If the words behind an id are different, nothing is shared. An old mark without a hash still works, except on words Vision read, which can change with macOS. Older versions of Context don't find such an id and refuse, so they don't share it either.
 
@@ -119,4 +124,5 @@ See the comment on `DocumentReader` in `Sources/ContextDomain/Documents/Document
 - `DocumentReaderTests`: bytes and modification date unchanged for every format, typed errors, stable ids, and marks applied or refused.
 - `CompanionTests`: round trips, normal notes left alone, damaged companions refused, and nothing created in a linked vault.
 - `PDFContentTests`, `PDFReaderTests`, `ImageReaderTests`: what becomes a passage, and what is hidden.
-- `ReaderHelperTests`: hostile files, limits, cancelling, a missing, dead or lying helper, and no process left behind.
+- `ReaderHelperTests`: hostile files, limits, cancelling, a missing, dead or lying helper, no process left behind, and what the jail refuses, tried from inside.
+- `DrawnWordsTests`: words drawn as shapes reach Vision, tables and charts don't.

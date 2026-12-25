@@ -6,6 +6,7 @@ import CoreText
 import Foundation
 import ImageIO
 import PDFKit
+import Testing
 import UniformTypeIdentifiers
 
 /// Builders and pixel probes shared by the reader tests. Everything is
@@ -262,6 +263,16 @@ enum Fixtures {
         var passages: [Passage] = []
         try PDFReader.read(data, includesHidden: hidden, recognizer: recognizer) { passages += $0 }
         return passages
+    }
+
+    /// After each new build macOS prepares Vision for it, which can take many
+    /// minutes when other programs are in line. That is not what a test of
+    /// reading should fail on.
+    static func waitForVision() async throws {
+        for _ in 0..<8 {
+            do { return try await ReaderHelper().prepare() } catch VisualDocumentError.visionNotReady {}
+        }
+        Issue.record("macOS didn't get text recognition ready in time")
     }
 
     static func temp(_ data: Data, _ ext: String) throws -> URL {
