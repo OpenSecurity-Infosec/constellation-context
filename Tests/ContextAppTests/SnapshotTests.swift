@@ -55,6 +55,53 @@ import Testing
         controller.toggleInspector()
     }
 
+    /// A page scrolled part of a line must not show through the header row.
+    @Test func scrolledTextStaysBelowTheHeader() throws {
+        let controller = ContextWindowController(workspace: tempWorkspace(), live: false)
+        defer { controller.window.orderOut(nil) }
+        controller.window.setFrame(NSRect(x: 80, y: 80, width: 640, height: 460), display: true)
+        controller.window.makeKeyAndOrderFront(nil)
+        controller.appendToCurrent((["Scratch"] + (1...60).map { "line number \($0)" }).joined(separator: "\n"))
+        controller.render()
+        pump(0.3)
+        let tv = try #require(ContextTextView.active)
+        let scroll = try #require(tv.enclosingScrollView)
+        scroll.contentView.scroll(to: .zero)
+        pump(0.1)
+        let root = try #require(controller.window.contentView)
+        func fromTop(_ view: NSView) -> CGFloat {
+            let frame = view.convert(view.bounds, to: nil)
+            return root.bounds.height - frame.maxY
+        }
+        #expect(abs(fromTop(scroll) - ZenMetrics.headerHeight) < 1)
+        #expect(tv.textContainerOrigin.y >= ZenMetrics.headerFade)
+        try snap(controller.window, "30-header-page-at-top")
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 30))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 460)
+        try snap(controller.window, "31-header-page-scrolled")
+        #expect(abs(fromTop(scroll) - ZenMetrics.headerHeight) < 1)
+
+        // The last line still clears the note-position dots.
+        func line(_ index: Int) throws -> NSRect {
+            let onScreen = tv.firstRect(forCharacterRange: NSRange(location: index, length: 1), actualRange: nil)
+            let window = try #require(tv.window)
+            return tv.convert(window.convertFromScreen(onScreen), from: nil)
+        }
+        let text = tv.string as NSString
+        tv.scrollToEndOfDocument(nil)
+        pump(0.3)
+        try snap(controller.window, "32-header-page-end")
+        #expect(try tv.visibleRect.maxY - line(text.length - 1).maxY >= ZenMetrics.textBottomExtra)
+
+        // Going up line by line, the caret's line never stops in the fade.
+        tv.setSelectedRange(NSRange(location: text.length, length: 0))
+        for _ in 0..<30 { tv.moveUp(nil) }
+        pump(0.1)
+        try snap(controller.window, "33-header-caret-up")
+        #expect(try line(tv.selectedRange().location).minY - tv.visibleRect.minY >= ZenMetrics.headerFade - 1)
+    }
+
     @Test(.enabled(if: dir != nil)) func overlayMarkdown() throws {
         let controller = ContextWindowController(workspace: tempWorkspace(), live: false)
         defer { controller.window.orderOut(nil) }
