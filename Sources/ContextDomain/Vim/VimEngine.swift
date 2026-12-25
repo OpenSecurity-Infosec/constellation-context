@@ -164,11 +164,15 @@ public struct VimEngine: Sendable {
 
     /// Turns what the machine did into an effect.
     private mutating func finish(_ machine: VimMachine) -> VimEffect {
-        let text = machine.text, cursor = machine.cursor
+        let text = machine.text, typing = machine.state.mode.isTyping
+        // An edit can join what is on either side of the cursor.
+        var cursor = text.snap(machine.cursor)
+        if cursor != machine.cursor, typing, !text.isLineEnd(cursor) { cursor = text.next(cursor) }
         let edit = text.takeEdit()
         state = machine.state
         state.cursor = cursor
         state.typing?.cursor = cursor
+        state.anchor = text.snap(state.anchor)
         state.selection = selection(in: text)
 
         var effect = VimEffect(action: machine.action, edit: edit, selection: state.selection, cursor: cursor,
@@ -178,7 +182,6 @@ public struct VimEngine: Sendable {
         } else if effect.action == .handled, !pendingKeys.isEmpty || prompt != nil {
             effect.action = .pending
         }
-        let typing = state.mode.isTyping
         if (typing && !state.stepIsOpen) || (!typing && (state.stepIsOpen || machine.before != nil)) {
             var before = machine.before ?? machine.moment
             if let start = edit?.range.location, before.cursor.line > start {
@@ -247,7 +250,8 @@ public struct VimEngine: Sendable {
     }
 
     /// Forgets everything half done: a pending command, a selection, a
-    /// recording, the insert in progress. What registers hold, and what `.`,
+    /// recording, the insert in progress. Close the undo group if one is
+    /// open: the next change begins a new one. What registers hold, and what `.`,
     /// `;` and `n` repeat, stays. Marks belong to one note, so pass
     /// `keepingMarks: false` for another one.
     public mutating func reset(to mode: VimMode = .normal, keepingMarks: Bool = true) {
@@ -295,14 +299,17 @@ public struct VimEngine: Sendable {
     /// An undo or redo of one step was applied. Call it for each step.
     /// - Parameters:
     ///   - change: what the undo did, its range in the text before the undo.
-    ///   - before: what came with the step when it began.
+    ///   - before: what came with the step when it began, or nil for a step
+    ///     that wasn't the engine's, such as an AI edit.
     ///   - text: the note as it is now.
     /// - Returns: the selection to show, where Vim would put the cursor.
     @discardableResult
-    public mutating func didUndo(_ change: VimEdit, before: VimMoment, isRedo: Bool = false, in text: NSString) -> NSRange {
+    public mutating func didUndo(_ change: VimEdit, before: VimMoment?, isRedo: Bool = false, in text: NSString) -> NSRange {
         let text = VimText(text)
         let count = change.replacement.utf16.count
         let old = Self.clamp(change.range, to: max(text.length - count + max(change.range.length, 0), 0))
+        var machine = VimMachine(text: text, state: state, cursor: 0, visible: 0..<0)
+        let before = before ?? VimMoment(cursor: machine.mark(text.snap(old.lowerBound)), marks: [:])
         // Whole lines that come back push the line there down.
         let isLines = old.isEmpty && change.replacement.hasSuffix("\n") && text.lineStart(old.lowerBound) == old.lowerBound
         if !old.isEmpty {
@@ -324,7 +331,7 @@ public struct VimEngine: Sendable {
         }
 
         // Back to where the cursor was, unless that is far from the change.
-        let machine = VimMachine(text: text, state: state, cursor: 0, visible: 0..<0)
+        machine.state = state
         let first = text.lineStart(old.lowerBound), last = text.lineEnd(old.lowerBound + count)
         let nearFirst = text.previousLine(first) ?? first, nearLast = text.nextLine(last).map(text.lineEnd) ?? last
         var cursor = before.cursor

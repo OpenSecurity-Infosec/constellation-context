@@ -3,12 +3,17 @@ import ContextDomain
 #endif
 import Foundation
 
+extension VimKeyEvent {
+    var isArrow: Bool { [.leftArrow, .rightArrow, .upArrow, .downArrow].contains(key) }
+}
+
 /// Stands in for the text view: it does what `VimEngine`'s documentation asks
 /// of an editor, and nothing else. Shared by the tests and `VimFuzz.swift`.
 struct VimEditor {
     /// One undo group: what was there, and how far it reaches now.
     private struct Step {
-        var before: VimMoment
+        /// Nil when the engine had no part in it.
+        var before: VimMoment?
         var original: NSString
         var old: Range<Int>?
         var new: Range<Int> = 0..<0
@@ -122,6 +127,11 @@ struct VimEditor {
     }
 
     private mutating func change(_ range: Range<Int>, _ replacement: String) {
+        guard range.upperBound <= text.length else {
+            problem = "change \(range) outside the text"
+            return
+        }
+        if open == nil { problem = "a change outside any undo step" }
         open?.add(range, count: replacement.utf16.count)
         text.replaceCharacters(in: NSRange(range), with: replacement)
     }
@@ -140,6 +150,8 @@ struct VimEditor {
     static func splitsCharacter(_ text: NSString, _ offset: Int) -> Bool {
         guard offset > 0, offset < text.length else { return false }
         if text.character(at: offset) == 10, text.character(at: offset - 1) == 13 { return true }
+        // Foundation lets a stray joiner stick to a line break. No editor does.
+        if text.character(at: offset - 1) == 10 { return false }
         return text.rangeOfComposedCharacterSequence(at: offset).location != offset
     }
 
@@ -147,7 +159,10 @@ struct VimEditor {
 
     /// Replaces text without the engine, as typing or an AI edit does.
     mutating func replace(_ range: NSRange, with replacement: String, cursor: Int? = nil) {
+        let isOwnStep = open == nil
+        if isOwnStep { open = Step(before: nil, original: text.copy() as? NSString ?? "") }
         change(Range(range) ?? 0..<0, replacement)
+        if isOwnStep { closeStep() }
         engine.textDidChange(in: range, replacement: replacement, text: text)
         selection = NSRange(location: cursor ?? range.location + replacement.utf16.count, length: 0)
     }
@@ -156,7 +171,19 @@ struct VimEditor {
         selection = engine.didSelect(NSRange(location: offset, length: length), in: text)
     }
 
+    mutating func reset(to mode: VimMode = .normal, keepingMarks: Bool = true) {
+        closeStep()
+        engine.reset(to: mode, keepingMarks: keepingMarks)
+    }
+
     private mutating func type(_ key: VimKeyEvent) {
+        if selection.length > 0 {
+            if [.backspace, .deleteForward].contains(key.key) { return replace(selection, with: "") }
+            if key.isArrow {
+                selection = NSRange(location: key.key == .rightArrow ? NSMaxRange(selection) : selection.location, length: 0)
+                return
+            }
+        }
         let at = selection.location, line = text.lineRange(for: NSRange(location: at, length: 0))
         switch key.key {
         case .character(let character) where !key.control: replace(selection, with: String(character))

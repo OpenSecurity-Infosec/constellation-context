@@ -41,9 +41,16 @@ extension VimKeyEvent {
         ("\u{F729}", .home), ("\u{F72B}", .end), ("\u{F72C}", .pageUp), ("\u{F72D}", .pageDown),
     ]
 
-    /// Ctrl-[ is Esc, Ctrl-M is Return, and so on.
+    /// Ctrl-[ is Esc, Ctrl-M is Return, and so on. An editor may also pass
+    /// what `NSEvent.characters` holds for a key, such as `\r`.
     var normalized: VimKeyEvent {
-        guard control, case .character(let character) = key else { return self }
+        guard case .character(let character) = key else { return self }
+        guard control else {
+            if character == "\n" || character == "\r\n" { return .enter }
+            if character == "\u{7F}" { return .backspace }
+            guard let match = Self.named.first(where: { $0.0 == character }) else { return self }
+            return VimKeyEvent(key: match.1, option: option)
+        }
         switch character {
         case "[", "c": return .escape
         case "m": return .enter

@@ -608,6 +608,25 @@ enum VimFuzz {
                 story += key
                 let before = editor.marked, mode = editor.engine.mode
                 let start = Date()
+                switch Int.random(in: 0..<100, using: &maker.random) {
+                case 0:
+                    let at = editor.anyPlace(&maker.random)
+                    story += "(click \(at))"
+                    editor.click(at)
+                case 1:
+                    let ends = [editor.anyPlace(&maker.random), editor.anyPlace(&maker.random)].sorted()
+                    story += "(drag \(ends))"
+                    editor.click(ends[0], length: ends[1] - ends[0])
+                case 2 where !editor.engine.mode.isVisual:
+                    let ends = [editor.anyPlace(&maker.random), editor.anyPlace(&maker.random)].sorted()
+                    let new = maker.pick(["", "日本", "- a\n- b", "x"] + odd)
+                    story += "(replace \(ends) \(new.debugDescription))"
+                    editor.replace(NSRange(ends[0]..<ends[1]), with: new)
+                    if VimEditor.splitsCharacter(editor.text, editor.selection.location) { editor.click(0) }
+                case 3: editor.engine.setClipboard(maker.pick(odd) + maker.pick(["", "\n", "\r\n", " a\nb"]))
+                case 4 where maker.chance(10): editor.reset()
+                default: break
+                }
                 editor.press(key)
                 let spent = Date().timeIntervalSince(start)
                 if spent > slowest { (slowest, slowestKeys) = (spent, String(story.suffix(60))) }
@@ -650,6 +669,17 @@ enum VimFuzz {
             }
             print(String(format: "  slowest %.2f ms", worst))
         }
+    }
+}
+
+private extension VimEditor {
+    /// An offset where a click could land.
+    func anyPlace(_ random: inout SeededGenerator) -> Int {
+        guard text.length > 0 else { return 0 }
+        let at = Int.random(in: 0...text.length, using: &random)
+        guard at < text.length else { return at }
+        let start = text.rangeOfComposedCharacterSequence(at: at).location
+        return Self.splitsCharacter(text, start) ? start - 1 : start
     }
 }
 #endif
