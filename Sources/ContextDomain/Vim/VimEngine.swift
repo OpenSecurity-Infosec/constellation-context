@@ -179,7 +179,11 @@ public struct VimEngine: Sendable {
         }
         let typing = state.mode.isTyping
         if (typing && !state.stepIsOpen) || (!typing && (state.stepIsOpen || machine.before != nil)) {
-            effect.undo = VimUndoStep(begins: !state.stepIsOpen, ends: !typing, before: machine.before ?? machine.moment)
+            var before = machine.before ?? machine.moment
+            if let start = edit?.range.location, before.cursor.line > start {
+                before.linesDown = text.originalBreaks(in: start..<before.cursor.line)
+            }
+            effect.undo = VimUndoStep(begins: !state.stepIsOpen, ends: !typing, before: before)
         }
         state.stepIsOpen = typing
         return effect
@@ -297,7 +301,13 @@ public struct VimEngine: Sendable {
         let text = VimText(text)
         let count = change.replacement.utf16.count
         let old = Self.clamp(change.range, to: max(text.length - count + max(change.range.length, 0), 0))
-        follow(old, count: count, typing: true, in: text)
+        // Whole lines that come back push the line there down.
+        let isLines = old.isEmpty && change.replacement.hasSuffix("\n") && text.lineStart(old.lowerBound) == old.lowerBound
+        if !old.isEmpty {
+            // Marks on lines that go, such as the jump mark, go too.
+            state.marks = state.marks.filter { $0.value.line <= old.lowerBound || $0.value.line > old.upperBound }
+        }
+        follow(old, count: count, typing: !isLines, in: text)
         state.typing = nil
         state.stepIsOpen = false
         state.hasNoLines = false
@@ -315,9 +325,11 @@ public struct VimEngine: Sendable {
         let machine = VimMachine(text: text, state: state, cursor: 0, visible: 0..<0)
         let first = text.lineStart(old.lowerBound), last = text.lineEnd(old.lowerBound + count)
         let nearFirst = text.previousLine(first) ?? first, nearLast = text.nextLine(last).map(text.lineEnd) ?? last
-        let line = min(before.cursor.line, text.length)
+        var cursor = before.cursor
+        if isRedo, before.linesDown > 0 { cursor.line = text.line(before.linesDown, after: old.lowerBound).start }
+        let line = min(cursor.line, text.length)
         let isNear = (nearFirst...nearLast).contains(line) && text.lineStart(line) == line
-        state.cursor = isNear ? machine.position(of: before.cursor) : text.firstNonBlank(first)
+        state.cursor = isNear ? machine.position(of: cursor) : text.firstNonBlank(first)
         if state.mode == .normal { state.cursor = machine.settled(state.cursor) }
         finishJump(in: text)
         let shown = NSRange(location: state.cursor, length: 0)

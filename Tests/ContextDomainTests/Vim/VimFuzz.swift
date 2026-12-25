@@ -77,7 +77,7 @@ enum RealVim {
     private static let script = #"""
     set nocompatible encoding=utf-8 clipboard= backspace=indent,eol,start
     set shiftwidth=2 tabstop=4 noautoindent nojoinspaces startofline
-    set nomore belloff=all noswapfile noshowcmd noshowmode shortmess=aoOstTWIcFS cmdheight=5 nowrap
+    set nomore belloff=all noswapfile nofsync noshowcmd noshowmode shortmess=aoOstTWIcFS cmdheight=5 nowrap
     set timeoutlen=0 ttimeoutlen=0
     exe 'set lines=' . g:height
     let s:special = {SPECIAL}
@@ -116,14 +116,16 @@ enum RealVim {
       set scroll=0
       if g:window | redraw | endif
       let states = [s:State()]
+      let v:errors = []
       for k in a:case.keys
-        silent call feedkeys(s:Keys(k), 'xt')
-        " Also clears the pause Vim makes after an error message.
+        " Inside this, Vim doesn't pause for a second after an error message.
+        let s:keys = s:Keys(k)
+        silent call assert_fails("call feedkeys(s:keys, 'xt')")
         redraw
         call add(states, s:State())
       endfor
       if mode() =~# "[vV]" | exe "normal! \<Esc>" | endif
-      call writefile([json_encode(states)], g:output, 'a')
+      call writefile([json_encode(states)], g:output, 'aS')
     endfunc
     for s:line in readfile(g:input)
       call s:Run(json_decode(s:line))
@@ -485,6 +487,13 @@ enum VimFuzz {
         other.cursor = plain((one.text as NSString).substring(to: one.cursor)).utf16.count
         other.commands = one.commands.map(plain)
         if other.text != one.text || other.commands != one.commands, report(other, RealVim.run([other])[0]) == nil { return "bytes" }
+        // Vim's `gu` over nothing, such as `gu0` in column one, changes text
+        // that the motion doesn't cover.
+        other = one
+        other.commands = one.commands.map { command in
+            ["gu", "gU", "g~"].reduce(command) { $0.replacingOccurrences(of: $1, with: "y") }
+        }
+        if other.commands != one.commands, report(other, RealVim.run([other])[0]) == nil { return "case of nothing" }
         // `.` repeats what typing did, Vim repeats the keys. That shows when
         // a key had nothing to erase, or erases a word.
         other = one
@@ -518,6 +527,7 @@ enum VimFuzz {
                 kinds[reason ?? difference.kind, default: 0] += 1
                 if left > 0 {
                     left -= 1
+                    print("--- try \(one.marked.debugDescription) \(one.commands.map { "'\($0)'" }.joined(separator: " "))")
                     print("\(reason.map { "(\($0)) " } ?? "")\(difference.kind): \(difference.detail)")
                 }
             }

@@ -338,7 +338,9 @@ extension VimMachine {
         put(value, after: command.name.last == "p", times: command.times, cursorBehind: command.name.count == 2, shape: .asIs)
     }
 
-    private mutating func put(_ value: VimRegister, after: Bool, times: Int, cursorBehind: Bool, shape: PutShape) {
+    /// Returns where the text is now.
+    @discardableResult
+    private mutating func put(_ value: VimRegister, after: Bool, times: Int, cursorBehind: Bool, shape: PutShape) -> Range<Int>? {
         state.column = nil
         var one = adapted(value.text)
         let linewise = value.linewise || shape == .lines
@@ -346,9 +348,9 @@ extension VimMachine {
         if linewise, one.last != 10 { one += lineBreak }
         guard one.count * times <= Self.sizeLimit else {
             failed = true
-            return
+            return nil
         }
-        guard !one.isEmpty else { return }
+        guard !one.isEmpty else { return nil }
         var units = Array(repeatElement(one, count: times).joined())
 
         if linewise, shape == .splitting {
@@ -358,6 +360,7 @@ extension VimMachine {
             replace(at..<at, with: units)
             let first = at + lineBreak.count
             cursor = cursorBehind ? at + units.count : firstCharacter(first)
+            return first..<(at + units.count)
         } else if linewise {
             let start: Int
             if !after {
@@ -378,6 +381,7 @@ extension VimMachine {
             } else {
                 cursor = firstCharacter(start)
             }
+            return start..<min(start + one.count * times, text.length)
         } else {
             let at = after && !text.isLineEnd(cursor) ? text.next(cursor) : cursor
             replace(at..<at, with: units)
@@ -387,6 +391,7 @@ extension VimMachine {
             } else {
                 cursor = units.contains(10) ? at : text.previous(end)
             }
+            return at..<end
         }
     }
 
@@ -413,10 +418,21 @@ extension VimMachine {
             guard units.count * command.times <= Self.sizeLimit else { return }
             replace(0..<0, with: Array([[UInt16]](repeating: units, count: command.times).joined(separator: [10])))
             cursor = firstCharacter(0)
+            reselect(0..<text.length)
             return
         }
-        put(value, after: (linewise ? text.lineStart(cursor) : cursor) < start, times: command.times,
+        let range = put(value, after: (linewise ? text.lineStart(cursor) : cursor) < start, times: command.times,
             cursorBehind: command.name.count == 2, shape: linewise ? .lines : .splitting)
+        if let range { reselect(range) }
+    }
+
+    /// After a put over a selection, `gv` selects what was put.
+    private mutating func reselect(_ range: Range<Int>) {
+        var last = range.upperBound
+        if last > range.lowerBound { _ = text.backward(&last) }
+        let ends = (mark(range.lowerBound), mark(settled(last)))
+        state.lastSelection?.anchor = ends.0
+        state.lastSelection?.cursor = ends.1
     }
 
     /// Visual `I` and `A`. Vim treats the selection as whole lines, but `A`

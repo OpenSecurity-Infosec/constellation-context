@@ -144,6 +144,9 @@ public struct VimMoment: Equatable, Sendable {
     var cursor: VimMark
     var marks: [Character: VimMark]
     var selection: VimSelection?
+    /// How many lines the cursor was below the start of the change. A redo
+    /// puts it there, where offsets into the old text mean nothing.
+    var linesDown = 0
 }
 
 /// Where this key sits in an undo step. The editor owns undo; the engine

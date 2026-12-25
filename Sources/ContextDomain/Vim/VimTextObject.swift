@@ -137,7 +137,9 @@ extension VimMachine {
     }
 
     private mutating func toSentence(forward: Bool) {
-        if let target = sentence(from: cursor, forward: forward, times: 1) { cursor = target }
+        guard let target = sentence(from: cursor, forward: forward, times: 1) else { return }
+        markJump()
+        cursor = target
     }
 
     private mutating func overSentences(_ count: Int, startsAtSentence: Bool) {
@@ -324,6 +326,7 @@ extension VimMachine {
         func findClose(from at: Int) -> Int? { partner(from: at, same: open, other: close, forward: true) }
 
         if !hasSelection {
+            markJump()
             if isBrace {
                 while cursor < text.firstNonBlank(cursor) { cursor += 1 }
             }
@@ -633,6 +636,7 @@ extension VimMachine {
         if !selecting { _ = text.backwardSkippingEnd(&oldEnd) }
 
         if !hasSelection {
+            markJump()
             while cursor < text.firstNonBlank(cursor) { cursor += 1 }
             if insideTag(closing: false) {
                 while text.unit(cursor) != 0x3E, text.forward(&cursor) != .blocked {}

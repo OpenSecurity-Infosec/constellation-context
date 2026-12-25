@@ -94,6 +94,8 @@ struct VimMachine {
     var before: VimMoment?
     /// What `.` types instead of the user.
     var replay: VimTyped?
+    /// Which mode `gv` brings back, where that isn't the current one.
+    var reselectsLines: Bool?
     /// A macro is typing, not the user.
     var isPlaying = false
 
@@ -218,7 +220,7 @@ struct VimMachine {
         // `gv` means what the user selected, not what `.` did.
         if replay == nil {
             state.lastSelection = VimSelection(
-                linewise: state.mode == .visualLine, anchor: mark(state.anchor), cursor: mark(cursor), column: state.column)
+                linewise: reselectsLines ?? (state.mode == .visualLine), anchor: mark(state.anchor), cursor: mark(cursor), column: state.column)
         }
         state.mode = .normal
     }
@@ -252,10 +254,10 @@ struct VimMachine {
             if isUppercase {
                 // Whole lines for this command, but `gv` brings back what
                 // was selected.
-                let linewise = state.mode == .visualLine
+                reselectsLines = state.mode == .visualLine
                 state.mode = .visualLine
                 operate(command)
-                state.lastSelection?.linewise = linewise
+                reselectsLines = nil
                 return
             }
         }

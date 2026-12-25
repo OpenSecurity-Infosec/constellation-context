@@ -427,6 +427,11 @@ final class VimText {
         return VimEdit(range: NSRange(head..<tail), replacement: String(decoding: middle, as: UTF16.self))
     }
 
+    /// Line breaks in the text as it was.
+    func originalBreaks(in range: Range<Int>) -> Int {
+        range.reduce(0) { $0 + (base.character(at: $1) == 10 ? 1 : 0) }
+    }
+
     /// Back to the original.
     func revert() {
         isEdited = false
