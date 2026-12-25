@@ -153,3 +153,31 @@ final class Desk {
         return turn
     }
 }
+
+// MARK: - Held edits
+
+extension Desk {
+    /// An AI asks for changes to a note as it is on disk.
+    func ask(_ turn: String, agent: String = "sample-agent", in path: String? = nil, _ changes: [(find: String, replace: String)], saving: AgentEditSaving = .hold) throws {
+        let path = try path ?? #require(vault.relativePath(of: url))
+        let data = try Data(contentsOf: vault.url(forRelativePath: path))
+        try workspace.apply(.agent(.edit(AgentEditRequest(
+            path: path, base: NoteVersion.of(data), changes: changes.map { .init(find: $0.find, replace: $0.replace) }, turn: turn, agent: agent
+        ), saving: saving)))
+        controller.openNotes.held.hear([".context/turns/\(turn).json"])
+    }
+
+    /// Until every page shows what the turns on disk say.
+    func settleHeld() async {
+        let held = controller.openNotes.held
+        func pages() -> [HeldPage] { controller.openNotes.editors.map(\.held) }
+        let end = ContinuousClock.now + .seconds(600)
+        repeat {
+            pump(0.002)
+            // What comes back from another thread needs the main actor.
+            try? await Task.sleep(for: .milliseconds(2))
+            if pages().contains(where: \.waitsForPause) { time.pass(0.3) }
+        } while (held.isReading || pages().contains(where: \.isLooking)) && ContinuousClock.now < end
+        pump(0.01)
+    }
+}

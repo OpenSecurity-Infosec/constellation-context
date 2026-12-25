@@ -271,6 +271,7 @@ struct LibraryCanvas: View {
             VStack(spacing: 0) {
                 PlainTextEditor(editor: model.editor, vim: vim)
                     .accessibilityIdentifier("library.editor")
+                    .overlay(alignment: .bottom) { heldRow() }
                     .belowHeader()
                 VimLine(status: vim)
             }
@@ -290,8 +291,14 @@ struct LibraryCanvas: View {
                 }
             }
             .accessibilityIdentifier("library.reader")
+            // The changes themselves show while editing.
+            .overlay(alignment: .bottom) { heldRow { model.editing = true } }
             .belowHeader()
         }
+    }
+
+    private func heldRow(show: (() -> Void)? = nil) -> some View {
+        HeldRow(page: model.editor.held, show: show).padding(.bottom, model.status == nil ? 14 : 44)
     }
 
     /// A board stays until it is saved, whatever is selected by then.

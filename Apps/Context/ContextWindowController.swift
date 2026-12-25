@@ -121,6 +121,7 @@ final class ContextWindowController {
             self?.refreshProjectFile()
             if self?.index != nil { self?.notices.remember() }
         }
+        openNotes.held.showHistory = { [weak self] in self?.showAIHistory(turn: $0) }
         openNotes.onPadChanged = { [weak self] pad in
             guard let self else { return }
             if pad == self.pad { self.render(preservingFocus: true) }

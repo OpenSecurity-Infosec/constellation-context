@@ -66,7 +66,10 @@ final class OpenNotes: NSObject {
 
     private struct Weak { weak var editor: OpenEditor? }
 
-    private let workspace: () -> Workspace
+    /// What the AIs have waiting, for the pages to show.
+    private(set) lazy var held = HeldTurns(notes: self, workspace: workspace)
+
+    let workspace: () -> Workspace
     private var registered: [Weak] = []
     private var pages: [LibraryItemID: Page] = [:]
     private var typedInto: Set<Pad> = []
@@ -124,7 +127,7 @@ final class OpenNotes: NSObject {
         center.addObserver(self, selector: #selector(quitting), name: NSApplication.willTerminateNotification, object: nil)
     }
 
-    private var editors: [OpenEditor] { registered.compactMap(\.editor) }
+    var editors: [OpenEditor] { registered.compactMap(\.editor) }
 
     func register(_ editor: OpenEditor) {
         registered.removeAll { $0.editor == nil }
@@ -143,9 +146,10 @@ final class OpenNotes: NSObject {
 
     /// Every open editor shows what the store has now. Whatever changed since
     /// `beforeChange()` is one undo step of its own.
-    func afterChange() {
+    /// Not so when an AI's save is taken back: that was never a step.
+    func afterChange(asStep: Bool = true) {
         for id in openIDs { readFile(id) }
-        followAll(asStep: true)
+        followAll(asStep: asStep)
         lookAgainIfInDoubt()
     }
 
@@ -172,7 +176,9 @@ final class OpenNotes: NSObject {
     }
 
     @objc private func cameForward(_ notification: Notification) {
-        if concerns(notification) { checkFiles() }
+        guard concerns(notification) else { return }
+        checkFiles()
+        held.refresh()
     }
 
     /// Nothing typed waits while its window is out of sight.
@@ -386,6 +392,13 @@ final class OpenNotes: NSObject {
         scans = [:]
         holding = []
         lateWrite = nil
+        held.forget()
+    }
+
+    // MARK: - What the AIs have waiting
+
+    func heldChanged(fresh: [HeldTurns.Fresh]) {
+        editors.forEach { $0.held.turnsChanged(fresh: fresh) }
     }
 
     // MARK: - Saving
@@ -446,7 +459,8 @@ final class OpenNotes: NSObject {
         if case .linked(let ref) = id { ref.vaultID == Workspace.baseSourceID } else { true }
     }
 
-    private func url(of id: LibraryItemID) -> URL? {
+    /// Nil for a linked note.
+    func url(of id: LibraryItemID) -> URL? {
         switch id {
         case .note(let pad, let note): workspace().store(for: pad).file(id: note)?.url
         case .doc(let project, let file): workspace().project(project).docs.appendingPathComponent(file)

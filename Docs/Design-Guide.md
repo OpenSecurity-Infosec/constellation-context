@@ -111,6 +111,7 @@ All live in `Apps/Context/Look/`. Use them; do not restyle a control in place. E
 - **Settings.** Tabs along the top, a serif page title, rows of 16 point text with their controls at the right; two columns where a page has a second list (keys, AIs).
 - **Settings inspector.** A panel that slides in from the right edge (⌥⌘I, or ⋯ › Show Inspector) with the current pad's project documents, delivery targets, AI model and text size. The window grows to make room so the text stays put.
 - **Canvas editor.** Markdown is styled inline as you type, not shown in a split preview. The file on disk stays plain Markdown.
+- **Held changes.** What an AI holds for the person is drawn on the page and is never in its text: old words struck, new ones on a light accent wash with the AI's name, a bar in the margin. Undo and Keep take the name's place under the pointer or the keys. One pill at the bottom is for all of that AI's work. Nothing moves the caret or the line it is on.
 
 ## References
 
