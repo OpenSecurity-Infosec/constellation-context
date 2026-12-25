@@ -9,7 +9,7 @@ struct TurnNote {
     let url: URL
     var bytes: [UInt8]
 
-    /// The atomic write replaces the file and needs only the folder's
+    /// A write replaces the file and needs only the folder's
     /// permission, so a locked note has to be asked about.
     var isReadOnly: Bool { FileManager.default.isReadOnlyFile(at: url) }
     var version: String { NoteVersion.of(bytes) }
@@ -37,7 +37,7 @@ extension Workspace {
     /// Check `isReadOnly` first.
     func write(_ bytes: [UInt8], to note: TurnNote) -> Bool {
         let data = Data(bytes)
-        guard (try? data.write(to: note.url, options: .atomic)) != nil else { return false }
+        guard FileSave.replace(Data(note.bytes), with: data, at: note.url, swap: swap) else { return false }
         turnStore(for: note.path)?.reloadFromDisk()
         return (try? Data(contentsOf: note.url)) == data
     }

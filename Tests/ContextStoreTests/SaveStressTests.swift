@@ -348,7 +348,7 @@ private func bodyStart(_ lines: [String]) -> Int {
                 var lines = linesOf(text)
                 let w = freshWord(); personWords.insert(w)
                 lines.insert("para \(w)", at: max(bodyStart(lines), lines.count - 1))
-                store.update(id: primary, text: lines.joined(separator: "\n"))
+                try! store.update(id: primary, text: lines.joined(separator: "\n"), from: text)
             case 55..<65:
                 name = "reload"
                 if !doReload(step: step) { return }

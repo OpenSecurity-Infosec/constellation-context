@@ -1,0 +1,126 @@
+import ContextVault
+import Foundation
+
+/// Saves a person's text to a file that is in no pad: a project document, or
+/// another note in the base vault. It goes the way a pad's notes go: joined
+/// with what another program wrote, put in place by `Rewrite`, and words that
+/// would get lost are kept in a copy beside the file.
+struct FileSave {
+    enum Failure: Error { case missing, locked, notSaved }
+
+    let vault: BaseVault
+    let url: URL
+    var swap: @Sendable (URL, URL) -> Int32 = VaultFile.swap
+
+    /// `base` is the file's text that `text` was made from. Without it nothing
+    /// is known about what the file has now, so words of it that aren't in
+    /// `text` are kept.
+    func save(_ text: String, base: String?) throws {
+        guard let target = Self.target(of: url, in: vault) else { throw Failure.locked }
+        takeUpDrafts(of: target, beside: text)
+        for _ in 0..<4 {
+            if FileManager.default.isReadOnlyFile(at: target) { throw Failure.locked }
+            let data: Data
+            do { data = try Data(contentsOf: target) } catch CocoaError.fileReadNoSuchFile { throw Failure.missing }
+            let mine = Self.unmarked(text), theirs = NoteStore.decode(data)
+            var put = mine
+            if let theirs, !theirs.utf8.elementsEqual(mine.utf8) {
+                let joined: NoteMerge
+                if let base = base.map(Self.unmarked) {
+                    joined = NoteMerge.join(base: base, mine: mine, theirs: theirs, body: LineMerge.join)
+                } else {
+                    let lines = Set(NoteMerge.split(LineEndings.plain(mine)))
+                    joined = NoteMerge(text: mine, lost: NoteMerge.split(LineEndings.plain(theirs)).filter { !lines.contains($0) })
+                }
+                guard joined.lost.isEmpty || keep(data, joined.lost, beside: mine) else { throw Failure.notSaved }
+                put = joined.text
+            } else if theirs == nil, !keep(data, nil, beside: mine) {
+                throw Failure.notSaved
+            }
+            if theirs?.utf8.elementsEqual(put.utf8) == true { return }
+            let rewrite = Rewrite(url: target, old: data, base: theirs ?? "", swap: swap) { keep($0, $1, beside: mine) }
+            switch rewrite.put(put) {
+            case .done: return
+            case .missing: continue
+            case .failed: throw Failure.notSaved
+            }
+        }
+        throw Failure.notSaved
+    }
+
+    /// What a program that crashed while saving this file left: a version that
+    /// had been replaced goes, any other becomes a copy.
+    private func takeUpDrafts(of target: URL, beside mine: String) {
+        for draft in VaultFile.leftDrafts(in: target.deletingLastPathComponent()) where draft.stem == target.deletingPathExtension().lastPathComponent {
+            guard let data = try? Data(contentsOf: draft.url) else { continue }
+            if draft.version == NoteStore.version(data) || data == (try? Data(contentsOf: target)) || keep(data, nil, beside: mine) {
+                unlink(draft.url.path)
+            }
+        }
+    }
+
+    /// Puts `new` in the place of `old`, or changes nothing: a version another
+    /// program saved in between stays where it is.
+    static func replace(_ old: Data, with new: Data, at url: URL, swap: (URL, URL) -> Int32) -> Bool {
+        guard let draft = try? VaultFile.draft(
+            new, for: url.deletingPathExtension().lastPathComponent, in: url.deletingLastPathComponent(),
+            like: url, version: NoteStore.version(old)
+        ) else { return false }
+        let error = swap(draft, url)
+        if error == ENOTSUP || error == EINVAL, (try? Data(contentsOf: url)) == old, rename(draft.path, url.path) == 0 { return true }
+        guard error == 0 else {
+            unlink(draft.path)
+            return false
+        }
+        // Unreadable: it stays where it is, for the next start.
+        guard let found = try? Data(contentsOf: draft) else { return false }
+        if found == old {
+            unlink(draft.path)
+            return true
+        }
+        // Back it goes. Should yet another version come out by that, that one
+        // is the latest, and has to be there in the end.
+        var there = found
+        for _ in 0..<50 {
+            guard swap(draft, url) == 0, let out = try? Data(contentsOf: draft) else { return false }
+            if out == new || out == there { break }
+            there = out
+        }
+        if let left = try? Data(contentsOf: draft), left == new || left == found { unlink(draft.path) }
+        return false
+    }
+
+    /// The file to write to: `url`, or what it is a link to. Nil when that is
+    /// gone, out of the vault or in a hidden folder, where nothing is written.
+    static func target(of url: URL, in vault: BaseVault) -> URL? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK else { return url }
+        func real(_ path: String) -> String? {
+            guard let found = realpath(path, nil) else { return nil }
+            defer { free(found) }
+            return String(cString: found)
+        }
+        guard let file = real(url.path), let root = real(vault.root.path), file.hasPrefix(root + "/"),
+              !file.dropFirst(root.count + 1).split(separator: "/").contains(where: { $0.hasPrefix(".") })
+        else { return nil }
+        return URL(fileURLWithPath: file)
+    }
+
+    private static func unmarked(_ text: String) -> String {
+        text.unicodeScalars.first == "\u{FEFF}" ? String(text.unicodeScalars.dropFirst()) : text
+    }
+
+    /// Keeps a version beside the file, unless a copy has the words already.
+    private func keep(_ other: Data, _ lost: [String]?, beside mine: String) -> Bool {
+        let stem = url.deletingPathExtension().lastPathComponent + " (conflict)", folder = url.deletingLastPathComponent()
+        let text = NoteStore.decode(other).map { NoteMerge.copy(of: $0, beside: mine) }
+        let data = text.map { Data($0.utf8) } ?? other, isPrivate = text.map(NotePrivacy.isPrivate(text:)) ?? false
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        let isKept = files.contains { file in
+            guard file.lastPathComponent.hasPrefix(stem), let copy = try? Data(contentsOf: file) else { return false }
+            guard let lost, let text = NoteStore.decode(copy) else { return copy == data }
+            return NoteMerge.holds(text, lost) && (!isPrivate || NotePrivacy.isPrivate(text: text))
+        }
+        return isKept || (try? VaultFile.create(data, stem: stem, ext: url.pathExtension, in: folder)) != nil
+    }
+}

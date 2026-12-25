@@ -447,10 +447,10 @@ import Testing
         let (tv, url) = try open(.file, "alpha", in: desk)
         let notes = desk.controller.openNotes, gate = Gate(), write = notes.write
         notes.patience = 0.05
-        notes.write = { workspace, note in
+        notes.write = { workspace, note, base in
             gate.call()
             while !gate.state.isOpen { try? await Task.sleep(for: .milliseconds(5)) }
-            return await write(workspace, note)
+            return await write(workspace, note, base)
         }
         desk.type("1", into: tv)
         notes.beforeChange() // Returns, or this test never ends.

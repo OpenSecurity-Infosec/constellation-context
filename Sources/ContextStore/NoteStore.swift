@@ -40,6 +40,9 @@ public final class NoteStore: @unchecked Sendable {
     /// Called while long texts are joined, outside the lock. For tests.
     var whileJoining: (@Sendable () -> Void)?
     private var prepared: [UUID: Prepared] = [:]
+    /// For a note whose file can't be written to: its copy, the note's text in
+    /// it, and what the copy says.
+    private var keptBeside: [UUID: (copy: UUID, of: String, text: String)] = [:]
     /// What the conflict copies hold, so that each is read once.
     private var copies: [String: Copy] = [:]
     /// The copies made for a note since the start, which may have been under
@@ -247,10 +250,21 @@ public final class NoteStore: @unchecked Sendable {
         }
     }
 
-    public func update(id: UUID, text: String) {
+    /// Replaces the note's text and saves it. `base` is the text it was made
+    /// from; without one, that is what the file said. Typing that isn't in
+    /// `base` is joined in. Where both changed the same words nothing happens
+    /// and this throws `WorkspaceError.changedSince`: read the note again.
+    public func update(id: UUID, text: String, from base: String? = nil) throws {
         prepare(id, text: text)
-        lock.withLock {
-            guard entries[id] != nil else { return }
+        try lock.withLock {
+            guard let entry = entries[id] else { return }
+            let typed = entry.note.text, base = base ?? entry.base
+            var text = text
+            if entry.dirty, !base.utf8.elementsEqual(typed.utf8), !text.utf8.elementsEqual(typed.utf8) {
+                let joined = NoteMerge.join(base: base, mine: typed, theirs: text, body: LineMerge.join)
+                guard joined.lost.isEmpty else { throw WorkspaceError.changedSince }
+                text = joined.text
+            }
             edit(id, text: text)
             write(id, certain: true)
         }
@@ -469,11 +483,13 @@ public final class NoteStore: @unchecked Sendable {
         for _ in 0..<4 {
             guard let url = entry.url else { break }
             entry.identity = FileIdentity(of: url) ?? entry.identity
-            let stamp = FileStamp(of: url)
-            if FileManager.default.isReadOnlyFile(at: url) { return (.readOnly, nil) }
+            // A link is written through, but never to a place out of the vault.
+            guard let file = FileSave.target(of: url, in: vault) else { return (.readOnly, keepBeside(entry.note, url)) }
+            let stamp = FileStamp(of: file)
+            if FileManager.default.isReadOnlyFile(at: file) { return (.readOnly, nil) }
             let data: Data
             do {
-                data = try Data(contentsOf: url)
+                data = try Data(contentsOf: file)
             } catch CocoaError.fileReadNoSuchFile {
                 if let place = entry.identity?.location(in: vault) {
                     if adopt(&entry, at: place) { continue }
@@ -495,7 +511,7 @@ public final class NoteStore: @unchecked Sendable {
                 // The same bytes under another name or date need no write.
                 if theirs.map({ $0.utf8.elementsEqual(mine.utf8) }) == true {
                     entry.settle(mine, file: data, says: mine, stamp: stamp)
-                } else if put(mine, over: data, at: url, &entry, &kept) == nil {
+                } else if put(mine, over: data, at: file, &entry, &kept) == nil {
                     continue
                 }
                 break
@@ -509,10 +525,10 @@ public final class NoteStore: @unchecked Sendable {
             if joined?.lost.isEmpty != true {
                 guard keep(data, joined?.lost, of: entry.note, beside: url, &kept) else { break }
             }
-            guard (try? Data(contentsOf: url)) == data else { continue }
+            guard (try? Data(contentsOf: file)) == data else { continue }
             if let joined, let theirs, joined.text.utf8.elementsEqual(theirs.utf8) {
                 entry.settle(mine, file: data, says: theirs, stamp: stamp)
-            } else if put(joined?.text ?? mine, over: data, at: url, &entry, &kept) == nil {
+            } else if put(joined?.text ?? mine, over: data, at: file, &entry, &kept) == nil {
                 continue
             }
             if kept == nil, isNew, !entry.dirty { return (.merged, nil) }
@@ -533,6 +549,24 @@ public final class NoteStore: @unchecked Sendable {
         copiesMade[note.id, default: []].insert(copy.url.path)
         kept = (.keptBoth(copy: copy.id), copy.id)
         return true
+    }
+
+    /// Keeps a note's text beside its file, which can't be written to. While
+    /// nobody else changes that copy, it follows the note.
+    private func keepBeside(_ note: ContextNote, _ url: URL) -> UUID? {
+        if let last = keptBeside[note.id], let copy = entries[last.copy], !copy.dirty, !copy.note.isTrashed,
+           copy.note.text.utf8.elementsEqual(last.text.utf8) {
+            guard !note.text.utf8.elementsEqual(last.of.utf8) else { return last.copy }
+            let text = NoteMerge.copy(of: note.text, beside: last.text)
+            entries[last.copy]?.note.text = text
+            entries[last.copy]?.note.updatedAt = Date()
+            write(last.copy, certain: true)
+            keptBeside[note.id] = (last.copy, note.text, text)
+            return last.copy
+        }
+        guard let id = keepCopy(of: Data(note.text.utf8), text: note.text, against: note.text, beside: url, trashedAt: note.trashedAt)?.id else { return nil }
+        keptBeside[note.id] = (id, note.text, note.text)
+        return id
     }
 
     /// Whether to wait for a second look at a file that is suddenly empty or
@@ -572,18 +606,17 @@ public final class NoteStore: @unchecked Sendable {
 
     /// The write itself. Keeps a byte order mark the file starts with, which
     /// is not part of the note's text. Nil when the file is gone.
-    private func put(_ text: String, over old: Data, at url: URL, _ entry: inout Entry, _ kept: inout Kept?) -> Void? {
-        let note = entry.note
+    private func put(_ text: String, over old: Data, at file: URL, _ entry: inout Entry, _ kept: inout Kept?) -> Void? {
+        let note = entry.note, url = entry.url ?? file
         var made: Kept?
-        let rewrite = Rewrite(url: url, old: old, base: Self.decode(old) ?? "", swap: swap) { [unowned self] other, lost in
+        let rewrite = Rewrite(url: file, old: old, base: Self.decode(old) ?? "", swap: swap) { [unowned self] other, lost in
             keep(other, lost, of: note, beside: url, &made)
         }
         let outcome = rewrite.put(text)
         kept = made ?? kept
         switch outcome {
-        case .done(let full, let stamp):
-            let mark = old.starts(with: Self.byteOrderMark) ? Self.byteOrderMark : []
-            entry.settle(entry.note.text, file: Data(mark + Array(full.utf8)), says: full, stamp: stamp)
+        case .done(let full, let data, let stamp):
+            entry.settle(entry.note.text, file: data, says: full, stamp: stamp)
             return ()
         case .missing: return nil
         case .failed: return ()
