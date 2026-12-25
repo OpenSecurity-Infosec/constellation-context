@@ -217,4 +217,21 @@ import Testing
             await other.close()
         }
     }
+
+    // MARK: - Two versions of Context
+
+    /// The newer one trusts what is stored, so the older one must stop.
+    @Test func anOpenStoreStopsWhenANewerOneTookOver() async throws {
+        let vault = try TempVault()
+        try vault.write("a.md", prompt())
+        let (store, _) = try await vault.built()
+        let raw = try SQLiteDatabase(path: vault.index.path, busyTimeoutMs: 60_000)
+        defer { raw.close() }
+        try raw.setUserVersion(IndexFile.schemaVersion + 1)
+        try vault.write("b.md", prompt())
+        await #expect(throws: IndexError.newerVersion) { try await store.update(["b.md"]) }
+        await #expect(throws: IndexError.newerVersion) { try await store.rebuild() }
+        await #expect(throws: IndexError.newerVersion) { try await store.markOpened(path: "a.md") }
+        #expect(try raw.query("SELECT path FROM item").count == 1)
+    }
 }

@@ -117,7 +117,14 @@ public actor IndexStore {
     private func write(_ body: (SQLiteDatabase) throws -> Void) throws {
         let db = try database()
         try patiently {
-            do { try db.transaction(body) } catch { throw IndexFile.isDamage(error) ? error : IndexFile.translate(error) }
+            do {
+                try db.transaction { db in
+                    // A newer Context may have made its own tables since this
+                    // one opened the file. It would trust rows we store.
+                    guard try db.userVersion() <= IndexFile.schemaVersion else { throw IndexError.newerVersion }
+                    try body(db)
+                }
+            } catch { throw IndexFile.isDamage(error) ? error : IndexFile.translate(error) }
         }
     }
 
