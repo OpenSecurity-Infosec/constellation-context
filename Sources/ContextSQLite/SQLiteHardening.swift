@@ -1,91 +1,229 @@
 import Foundation
 import SQLite3
-import Synchronization
 
-/// Hardening for reading a database file that came from someone else.
+/// Reading a database file that came from someone else.
 ///
-/// Additive only: nothing here changes what a normal connection does. Call
-/// `applyUntrustedReadOnlyHardening()` on a connection opened on a private
-/// copy, before any stranger's schema is touched. The order matters: the
-/// three pragmas run first, while no authorizer is set yet, then limits,
-/// defensive mode and an authorizer that allows a plain SELECT and a short
-/// list of harmless built-in functions and nothing else — no writes, no
-/// ATTACH, no extension loading, no unknown functions.
+/// Nothing here changes a normal connection. Open a private copy, call
+/// `hardenForUntrustedFile()`, then `readUntrustedSchema()`, then read only
+/// through `untrustedQuery`. Three layers hold a hostile file back:
+///
+/// 1. An authorizer allows a plain SELECT over the file's own tables and views.
+/// 2. Limits keep one value, one pattern and one program small.
+/// 3. SQLite can stop a query only between loop rounds, not inside a function
+///    or a long straight run of them. So before a query that runs formulas from
+///    the file (a view or a generated column), its compiled program is listed
+///    with EXPLAIN. Every function in it must be known, and together they
+///    must be cheap enough for one round. EXPLAIN also shows functions the
+///    authorizer never hears about, such as those in generated columns.
+///
+/// Compiling can't be stopped either, so `SQLiteViewSizes` looks at a view first.
 extension SQLiteDatabase {
-    public func applyUntrustedReadOnlyHardening() throws {
-        try execute("PRAGMA trusted_schema = OFF")
-        try execute("PRAGMA cell_size_check = ON")
-        try execute("PRAGMA mmap_size = 0")
-        let box = AuthorizerBox()
+    /// What a query may cost.
+    public enum UntrustedWork: Sendable {
+        /// Our own SELECT over stored values. No formula from the file runs.
+        case stored
+        /// Formulas from the file run.
+        case formulas
+    }
+
+    /// The largest value a formula may read or make, in bytes.
+    public static let largestFormulaValue = 50_000
+    /// The largest stored value our own queries load, in bytes.
+    public static let largestStoredValue = 10_000_000
+    /// The longest LIKE or GLOB pattern, in bytes.
+    public static let longestPattern = 1_000
+    static let longestFormulaPattern = 100
+
+    /// Call before anything is read. `isCancelled` is asked while a query runs.
+    public func hardenForUntrustedFile(isCancelled: @escaping @Sendable () -> Bool) throws {
+        for pragma in ["trusted_schema = OFF", "cell_size_check = ON", "mmap_size = 0", "query_only = ON"] {
+            try execute("PRAGMA \(pragma)")
+        }
+        let state = UntrustedState()
         try withHandle { db in
-            _ = sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 10_000_000)
-            _ = sqlite3_limit(db, SQLITE_LIMIT_SQL_LENGTH, 100_000)
-            _ = sqlite3_limit(db, SQLITE_LIMIT_EXPR_DEPTH, 500)
-            _ = sqlite3_limit(db, SQLITE_LIMIT_COMPOUND_SELECT, 50)
-            _ = sqlite3_limit(db, SQLITE_LIMIT_VDBE_OP, 50_000_000)
-            _ = sqlite3_limit(db, SQLITE_LIMIT_ATTACHED, 0)
-            // Defensive mode and load-extension are db_config options, and
-            // sqlite3_db_config is C-variadic, which Swift cannot call
-            // safely. The authorizer below already denies extension loading
-            // and every pragma that defensive mode would block, so nothing
-            // is lost by leaving those two options unset.
-            let context = Unmanaged.passRetained(box).toOpaque()
-            let code = sqlite3_set_authorizer(db, untrustedReadOnlyAuthorizer, context)
-            guard code == SQLITE_OK else {
-                Unmanaged<AuthorizerBox>.fromOpaque(context).release()
-                throw SQLiteError.from(code: code, phase: .open)
+            sqlite3_limit(db, SQLITE_LIMIT_SQL_LENGTH, 1_000_000)
+            sqlite3_limit(db, SQLITE_LIMIT_EXPR_DEPTH, 500)
+            sqlite3_limit(db, SQLITE_LIMIT_COMPOUND_SELECT, 50)
+            sqlite3_limit(db, SQLITE_LIMIT_ATTACHED, 0)
+            sqlite3_limit(db, SQLITE_LIMIT_WORKER_THREADS, 0)
+            let code = sqlite3_set_authorizer(db, untrustedAuthorizer, Unmanaged.passUnretained(state).toOpaque())
+            guard code == SQLITE_OK else { throw SQLiteError.from(code: code, phase: .open) }
+        }
+        untrusted = state
+        stopRequested = isCancelled
+    }
+
+    public struct UntrustedItem: Sendable, Equatable {
+        public enum Kind: Sendable, Equatable { case table, view, virtualTable }
+        public let name: String
+        public let kind: Kind
+        public let hasGeneratedColumns: Bool
+    }
+
+    /// The file's tables and views by name, at most `limit`, and how many there
+    /// are. Afterwards only these can be read.
+    public func readUntrustedSchema(limit: Int) throws -> (items: [UntrustedItem], total: Int) {
+        guard let state = untrusted else { throw SQLiteError.closed }
+        state.isReadingSchema = true
+        defer { state.isReadingSchema = false }
+        try prepareLimits(.stored)
+        // A virtual table has no page of its own (rootpage 0).
+        let rows = try query("""
+            SELECT name, type, ifnull(rootpage, 0), CASE type WHEN 'view' THEN sql END FROM sqlite_schema
+             WHERE type IN ('table', 'view') ORDER BY name
+            """)
+        // Hidden 2 is a generated column worked out on every read.
+        let generated = Set(try query("""
+            SELECT DISTINCT m.name FROM sqlite_schema AS m, pragma_table_xinfo(m.name) AS x
+             WHERE m.type = 'table' AND m.rootpage > 0 AND x.hidden = 2
+            """).compactMap { $0.text(at: 0) })
+        var items: [UntrustedItem] = []
+        var total = 0
+        var views: [String: String] = [:]
+        for row in rows {
+            guard let name = row.text(at: 0) else { continue }
+            let isVirtual = row.text(at: 1) == "table" && (row.int(at: 2) ?? 0) <= 0
+            if isVirtual { state.virtualTables.insert(name.lowercased()) } else { state.readable.insert(name.lowercased()) }
+            if row.text(at: 1) == "view" { views[name.lowercased()] = row.text(at: 3) ?? "" }
+            guard !name.lowercased().hasPrefix("sqlite_") else { continue }
+            total += 1
+            guard items.count < limit else { continue }
+            items.append(UntrustedItem(
+                name: name, kind: isVirtual ? .virtualTable : row.text(at: 1) == "view" ? .view : .table,
+                hasGeneratedColumns: generated.contains(name)))
+        }
+        state.viewSizes = SQLiteViewSizes(texts: views)
+        return (items, total)
+    }
+
+    /// Runs one SELECT over `table`, or its `PRAGMA table_xinfo`, inside the
+    /// caller's time limit.
+    public func untrustedQuery(
+        _ sql: String, bindings: [SQLiteValue] = [], reading table: String, work: UntrustedWork
+    ) throws -> [SQLiteRow] {
+        guard let state = untrusted else { throw SQLiteError.closed }
+        state.refusal = nil
+        if state.viewSizes.isTooLarge(table) { throw UntrustedRefusal.tooComplicated }
+        do {
+            try prepareLimits(work)
+            if work == .formulas, !sql.hasPrefix("PRAGMA") {
+                try Self.checkCost(of: try query("EXPLAIN " + sql, bindings: bindings))
+            }
+            return try query(sql, bindings: bindings)
+        } catch let error as SQLiteError {
+            guard !error.isStop else { throw error }
+            if let refusal = state.refusal { throw refusal }
+            // The program was longer than the limit; SQLite reports that as
+            // running out of memory.
+            if error.code == SQLITE_NOMEM { throw UntrustedRefusal.tooComplicated }
+            throw error
+        }
+    }
+
+    private func prepareLimits(_ work: UntrustedWork) throws {
+        let formulas = work == .formulas
+        try withHandle { db in
+            sqlite3_limit(db, SQLITE_LIMIT_LENGTH, Int32(formulas ? Self.largestFormulaValue : Self.largestStoredValue))
+            sqlite3_limit(db, SQLITE_LIMIT_LIKE_PATTERN_LENGTH, Int32(formulas ? Self.longestFormulaPattern : Self.longestPattern))
+            sqlite3_limit(db, SQLITE_LIMIT_VDBE_OP, formulas ? 10_000 : 25_000)
+            // One round of a loop with a formula in it can be slow, so look
+            // at the clock after every round.
+            checkProgress(every: formulas ? 1 : 1_000, on: db)
+        }
+    }
+
+    /// The most one round may cost, in units of about 0.15 ms (one pass over
+    /// the largest value): about half a second.
+    static let largestCost = 3_500
+
+    private static func checkCost(of program: [SQLiteRow]) throws {
+        var cost = 0
+        for row in program {
+            switch row.text(at: 1) ?? "" {
+            case "Function", "PureFunc", "AggStep", "AggStep1", "AggInverse", "AggValue", "AggFinal":
+                // "like(2)": the name and the number of arguments.
+                let parts = (row.text(at: 5) ?? "").split(separator: "(")
+                let name = parts.first.map { $0.lowercased() } ?? ""
+                guard let unit = UntrustedState.functions[name] else { throw UntrustedRefusal.function }
+                // With a second argument, trimming compares every letter with
+                // every letter.
+                if name.hasSuffix("trim"), parts.last != "1)" { throw UntrustedRefusal.function }
+                cost += unit
+            case "Cast": cost += 1
+            case "VOpen", "VFilter": throw UntrustedRefusal.virtualTable
+            default: break
             }
         }
-        authorizerStorage = box
-    }
-
-    /// Sets one SQLite limit and returns the previous value. For tests that
-    /// need to build a fixture the reader itself would refuse, such as a
-    /// table with more columns than the reader will show.
-    public func setLimit(_ limit: Int32, to value: Int32) throws -> Int32 {
-        try withHandle { db in sqlite3_limit(db, limit, value) }
+        guard cost <= largestCost else { throw UntrustedRefusal.tooComplicated }
     }
 }
 
-/// What the authorizer decided for the last denied action, if anything.
-/// Only an action code and a function or pragma name — never row data.
-final class AuthorizerBox: @unchecked Sendable {
-    static let harmlessFunctions: Set<String> = [
-        "abs", "char", "coalesce", "count", "date", "datetime", "format", "glob",
-        "hex", "ifnull", "instr", "julianday", "length", "like", "likelihood",
-        "likely", "lower", "ltrim", "max", "min", "nullif", "printf",
-        "replace", "round", "rtrim", "sign", "strftime", "substr", "substring",
-        "time", "total", "trim", "typeof", "unicode", "unhex", "unlikely",
-        "upper"
-    ]
-    static let harmlessPragmas: Set<String> = [
-        // data_version is read internally by quick_check.
-        "cell_size_check", "data_version", "encoding", "mmap_size", "quick_check",
-        "schema_version", "table_info", "table_xinfo", "trusted_schema",
-        "user_version"
-    ]
+/// Why a stranger's formula was not run.
+public enum UntrustedRefusal: Error, Sendable, Equatable {
+    case function
+    case virtualTable
+    case tooComplicated
+    case notReading
 }
 
-private func untrustedReadOnlyAuthorizer(
-    _ context: UnsafeMutableRawPointer?,
-    _ action: Int32,
-    _ first: UnsafePointer<CChar>?,
-    _ second: UnsafePointer<CChar>?,
-    _ database: UnsafePointer<CChar>?,
-    _ source: UnsafePointer<CChar>?
-) -> Int32 {
-    switch action {
-    case SQLITE_SELECT, SQLITE_READ, SQLITE_RECURSIVE:
-        return SQLITE_OK
-    case SQLITE_FUNCTION:
-        guard let second else { return SQLITE_DENY }
-        let name = String(cString: second).lowercased()
-        return AuthorizerBox.harmlessFunctions.contains(name) ? SQLITE_OK : SQLITE_DENY
-    case SQLITE_PRAGMA:
-        guard let first else { return SQLITE_DENY }
-        let name = String(cString: first).lowercased()
-        return AuthorizerBox.harmlessPragmas.contains(name) ? SQLITE_OK : SQLITE_DENY
-    default:
+extension SQLiteError {
+    var isStop: Bool { self == .timedOut || self == .interrupted || self == .closed }
+}
+
+/// What the authorizer knows. Guarded by the connection's turn: SQLite calls
+/// the authorizer only while a statement is being prepared or run.
+final class UntrustedState {
+    /// Allowed functions and what one call can cost, in passes over the
+    /// largest value. `instr` and `replace` are missing because one call can
+    /// take the square of that.
+    static let functions: [String: Int] = [
+        "typeof": 0, "octet_length": 0, "coalesce": 0, "ifnull": 0, "nullif": 0, "iif": 0, "if": 0,
+        "likely": 0, "unlikely": 0, "likelihood": 0, "char": 0, "unicode": 0, "sign": 1, "count": 0,
+        "row_number": 0, "rank": 0, "dense_rank": 0,
+        "abs": 1, "avg": 1, "concat": 1, "concat_ws": 1, "date": 1, "datetime": 1, "format": 1,
+        "group_concat": 1, "hex": 1, "julianday": 1, "length": 1, "lower": 1, "ltrim": 1, "max": 1,
+        "min": 1, "printf": 1, "round": 1, "rtrim": 1, "strftime": 1, "string_agg": 1, "substr": 1,
+        "substring": 1, "sum": 1, "time": 1, "timediff": 1, "total": 1, "trim": 1, "unhex": 1,
+        "unixepoch": 1, "upper": 1, "current_date": 0, "current_time": 0, "current_timestamp": 0,
+        "like": 70, "glob": 70
+    ]
+
+    var readable: Set<String> = ["sqlite_master", "sqlite_schema"]
+    var virtualTables: Set<String> = []
+    var viewSizes = SQLiteViewSizes(texts: [:])
+    var isReadingSchema = false
+    var refusal: UntrustedRefusal?
+
+    func refuse(_ reason: UntrustedRefusal) -> Int32 {
+        if refusal == nil { refusal = reason }
         return SQLITE_DENY
+    }
+}
+
+private let untrustedAuthorizer: @convention(c) (
+    UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
+    UnsafePointer<CChar>?, UnsafePointer<CChar>?
+) -> Int32 = { context, action, first, second, _, _ in
+    guard let context else { return SQLITE_DENY }
+    let state = Unmanaged<UntrustedState>.fromOpaque(context).takeUnretainedValue()
+    func name(_ pointer: UnsafePointer<CChar>?) -> String { pointer.map { String(cString: $0).lowercased() } ?? "" }
+    switch action {
+    case SQLITE_SELECT, SQLITE_RECURSIVE:
+        return SQLITE_OK
+    case SQLITE_READ:
+        let table = name(first)
+        if state.virtualTables.contains(table) { return state.refuse(.virtualTable) }
+        if state.readable.contains(table) { return SQLITE_OK }
+        if state.isReadingSchema, table == "pragma_table_xinfo" { return SQLITE_OK }
+        // With no column this can be a name made up inside the query, such as
+        // a WITH table, so only a real column proves a table we don't know:
+        // one of SQLite's built-in virtual tables.
+        return name(second).isEmpty ? SQLITE_OK : state.refuse(.virtualTable)
+    case SQLITE_FUNCTION:
+        return UntrustedState.functions[name(second)] != nil ? SQLITE_OK : state.refuse(.function)
+    case SQLITE_PRAGMA:
+        return name(first) == "table_xinfo" ? SQLITE_OK : state.refuse(.notReading)
+    default:
+        return state.refuse(.notReading)
     }
 }

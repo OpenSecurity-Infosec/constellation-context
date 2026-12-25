@@ -1,217 +1,248 @@
-import ContextDocuments
 import ContextDomain
-import ContextSQLite
+@testable import ContextDocuments
 import Foundation
 import Testing
 
 @Suite struct CSVTableTests {
-    @Test func quotedAndDelimiterVariants() async throws {
-        let dir = try tempDir()
-        defer { remove(dir) }
+    private func open(_ text: String, _ name: String = "t.csv", in folder: TableFolder) async throws -> CSVTableFile {
+        try await CSVTableFile.open(folder.write(name, Data(text.utf8)), timeLimit: .seconds(60))
+    }
 
-        let quoted = dir.appendingPathComponent("quoted.csv")
-        try Data("name,note,ports\r\n\"lk-a\",\"said \"\"hi\"\", then\nleft\",18\r\nlk-b,plain,3\r\n".utf8).write(to: quoted)
-        let quotedFile = try await TableFiles.open(quoted)
-        let tables = try await quotedFile.tables()
-        #expect(tables.first?.rowCount == 2)
-        #expect(tables.first?.columns.map(\.name) == ["name", "note", "ports"])
-        let page = try await quotedFile.page(table: "quoted", offset: 0)
-        #expect(page.rows.count == 2)
-        guard case .text(let note) = page.rows[0][1] else { Issue.record("note"); return }
-        #expect(note == "said \"hi\", then\nleft")
-        await quotedFile.close()
+    private func rows(_ file: CSVTableFile, _ sort: TableSort? = nil, _ filter: TableFilter? = nil) async throws -> [[String]] {
+        let name = try await file.tables()[0].name
+        return try await file.page(table: name, offset: 0, sort: sort, filter: filter).rows.map { $0.map(\.displayText) }
+    }
 
-        for (name, body, expectedColumns) in [
-            ("semi.csv", "a;b;c\n1;2;3\n", 3),
-            ("pipe.csv", "a|b\n1;2|3\n", 2),
-            ("tabs.tsv", "a\tb\tc\n1\t2\t3\n", 3)
+    // MARK: - Finding rows and cells
+
+    /// 500 random files in five encodings against what Python's csv module
+    /// says, with pieces of every size, so a piece can end anywhere.
+    @Test func storedPythonAnswers() throws {
+        struct Case: Decodable { let bytes: Data; let rows: [String: [[String]]] }
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("TableFixtures")
+        let path = ProcessInfo.processInfo.environment["CONTEXT_CSV_CASES"].map { URL(fileURLWithPath: $0) }
+        let cases = try JSONDecoder().decode([Case].self, from: Data(contentsOf: path ?? folder.appendingPathComponent("csv-cases.json")))
+        #expect(cases.count >= 500)
+        var wrong: [Int] = []
+        for (number, item) in cases.enumerated() {
+            let bytes = [UInt8](item.bytes)
+            let (encoding, mark) = CSVEncoding.detect(bytes, isWhole: true)
+            let read: CSVWalker.Read = { offset, buffer in
+                buffer.copyBytes(from: bytes[offset..<(offset + buffer.count)])
+                return buffer.count
+            }
+            for (delimiter, expected) in item.rows {
+                let layout = try CSVLayout(encoding: encoding, delimiter: Array(delimiter.utf8)[0], start: mark, end: bytes.count, read: read)
+                for piece in [2, 6, CSVWalker.pieceSize] {
+                    var walker = layout.walker(at: mark, pieceSize: piece, read: read)
+                    var row = CSVRow(limits: Array(repeating: 10_000, count: 100))
+                    var found: [[String]] = []
+                    while try walker.next(into: &row) == .row { found.append((0..<row.count).map { encoding.decode(row.cell($0)) }) }
+                    // Compare letter by letter: "\r\n" and "\n" differ, NUL counts.
+                    if found.map({ $0.map { Array($0.unicodeScalars) } }) != expected.map({ $0.map { Array($0.unicodeScalars) } })
+                        || layout.rowCount != expected.count || layout.width != (expected.map(\.count).max() ?? 0) { wrong.append(number) }
+                }
+            }
+        }
+        #expect(wrong.isEmpty, "\(Set(wrong).count) files differ, first \(wrong.prefix(5))")
+    }
+
+    @Test func manyRowsKeepTheIndexSmallAndRight() throws {
+        let bytes = Array((0..<100_000).map { "\($0),x\n" }.joined().utf8)
+        let read: CSVWalker.Read = { offset, buffer in buffer.copyBytes(from: bytes[offset..<(offset + buffer.count)]); return buffer.count }
+        let layout = try CSVLayout(encoding: .utf8, delimiter: 44, start: 0, end: bytes.count, read: read)
+        #expect(layout.rowCount == 100_000)
+        for index in [0, 1, 15, 16, 17, 50_001, 99_999] {
+            var walker = try layout.walker(atRow: index, read: read)
+            var row = CSVRow(limits: [100])
+            _ = try walker.next(into: &row)
+            #expect(String(decoding: row.cell(0), as: UTF8.self) == String(index))
+        }
+    }
+
+    @Test func markBeforeAQuotedFirstCellWithALineBreak() async throws {
+        let folder = try TableFolder()
+        let file = try await open("\u{FEFF}\"full\nname\",city\nAna,Oslo\n", in: folder)
+        #expect(try await file.shape(of: "t").columns.map(\.name) == ["full\nname", "city"])
+        #expect(try await rows(file) == [["Ana", "Oslo"]])
+    }
+
+    @Test func aShortLatin1FileEndingInAnAccent() async throws {
+        let folder = try TableFolder()
+        let file = try await CSVTableFile.open(folder.write("t.csv", Data("name,city\nAna,Caf".utf8) + [0xE9]))
+        #expect(try await rows(file) == [["Ana", "Café"]])
+        // Latin-1 that first shows up far into the file.
+        let late = Data("name,city\n".utf8) + Data(String(repeating: "a,b\n", count: 400_000).utf8) + Data("Ana,Caf".utf8) + [0xE9, 10]
+        let lateFile = try await CSVTableFile.open(folder.write("late.csv", late), timeLimit: .seconds(60))
+        let last = try await lateFile.page(table: "late", offset: 400_000).rows
+        #expect(last == [[.text("Ana"), .text("Café")]])
+    }
+
+    @Test func encodingsWithAMark() async throws {
+        let folder = try TableFolder()
+        let text = "name,city\nAna,Zürich 😀\n"
+        for (name, bytes) in [("little", Data([0xFF, 0xFE]) + (text.data(using: .utf16LittleEndian) ?? Data())),
+                              ("big", Data([0xFE, 0xFF]) + (text.data(using: .utf16BigEndian) ?? Data())),
+                              ("utf8", Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8))] {
+            let file = try await CSVTableFile.open(folder.write("\(name).csv", bytes))
+            #expect(try await rows(file) == [["Ana", "Zürich 😀"]], "\(name)")
+        }
+    }
+
+    @Test func aQuoteThatIsNeverClosedIsText() async throws {
+        let folder = try TableFolder()
+        let file = try await open("a,b\n1,\"oops\n" + String(repeating: "2,x\n", count: 5_000), in: folder)
+        #expect(try await file.count(table: "t", filter: nil) == .exact(5_001))
+        #expect(try await rows(file).prefix(2) == [["1", "\"oops"], ["2", "x"]])
+    }
+
+    @Test func separators() async throws {
+        let folder = try TableFolder()
+        for (name, text, count) in [
+            ("semi.csv", "a;b;c\n1;2;3\n", 3), ("pipe.csv", "a|b\n1;2|3\n", 2), ("tabs.tsv", "a\tb\tc\n1\t2\t3\n", 3),
+            ("decimals.csv", "1,5;2,5;3,5\n1,7;2,8;3,9\n", 3),
+            ("address.tsv", "Name\tAddress (street, city, zip, country)\nAna\t1 Main St\n", 2),
+            ("tags.csv", "id,tags\n1,a;b\n2,c;d\n", 2), ("one.csv", "a,b;c,d\n", 3), ("single.csv", "name\nAna\nBo\n", 1)
         ] {
-            let url = dir.appendingPathComponent(name)
-            try Data(body.utf8).write(to: url)
-            let file = try await TableFiles.open(url)
-            let info = try await file.tables()
-            let stem = (name as NSString).deletingPathExtension
-            #expect(info.first?.columns.count == expectedColumns)
-            #expect(info.first?.rowCount == 1)
-            #expect(try await file.page(table: stem, offset: 0).rows.first?.count == expectedColumns)
-            await file.close()
+            let file = try await open(text, name, in: folder)
+            #expect(try await file.shape(of: (name as NSString).deletingPathExtension).columnCount == count, "\(name)")
         }
     }
 
-    @Test func encodings() async throws {
-        let dir = try tempDir()
-        defer { remove(dir) }
+    @Test func headerAndWiderRows() async throws {
+        let folder = try TableFolder()
+        let words = try await open("name,city\nAna,Oslo\nBo,Rome\n", in: folder)
+        #expect(try await words.shape(of: "t").columns.map(\.name) == ["name", "city"])
+        #expect(try await words.count(table: "t", filter: nil) == .exact(2))
 
-        var bom = Data([0xEF, 0xBB, 0xBF])
-        bom.append(Data("name,city,age\nAna,Zürich,41\n".utf8))
-        let bomURL = dir.appendingPathComponent("bom.csv")
-        try bom.write(to: bomURL)
-        let bomFile = try await TableFiles.open(bomURL)
-        var page = try await bomFile.page(table: "bom", offset: 0)
-        #expect(page.rows.first?.first == .text("Ana"))
-        #expect(page.rows.first?[1] == .text("Zürich"))
-        await bomFile.close()
+        let title = try await open("Report\na,b,c\n1,2,3,4\n", "title.csv", in: folder)
+        #expect(try await title.shape(of: "title").columns.map(\.name) == ["Report", "Column 2", "Column 3", "Column 4"])
+        #expect(try await rows(title) == [["a", "b", "c", ""], ["1", "2", "3", "4"]])
 
-        var utf16 = Data([0xFF, 0xFE])
-        utf16.append(Data("name,city,age\nAna,Zürich,41\n".utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] }))
-        let utf16URL = dir.appendingPathComponent("utf16.csv")
-        try utf16.write(to: utf16URL)
-        let utf16File = try await TableFiles.open(utf16URL)
-        page = try await utf16File.page(table: "utf16", offset: 0)
-        #expect(page.rows.first?[1] == .text("Zürich"))
-        await utf16File.close()
-
-        var latin = Data("name,city,age\nAna,Z".utf8)
-        latin.append(Data([0xFC])) // ü in Latin-1
-        latin.append(Data("rich,41\n".utf8))
-        let latinURL = dir.appendingPathComponent("latin.csv")
-        try latin.write(to: latinURL)
-        let latinFile = try await TableFiles.open(latinURL)
-        page = try await latinFile.page(table: "latin", offset: 0)
-        #expect(page.rows.first?[1] == .text("Zürich"))
-        await latinFile.close()
+        for text in ["10,20\n30,40\n", "a,a\n1,2\n", "a,\n1,2\n"] {
+            let file = try await open(text, "none.csv", in: folder)
+            #expect(try await file.shape(of: "none").columns.map(\.name) == ["Column 1", "Column 2"], "\(text)")
+            #expect(try await file.count(table: "none", filter: nil) == .exact(2))
+        }
+        let clash = try await open("Column 2\nx,y\n", "clash.csv", in: folder)
+        #expect(try await clash.shape(of: "clash").columns.map(\.name) == ["Column 2", "Column 2 (2)"])
     }
 
-    @Test func noHeaderRaggedAndFormulas() async throws {
-        let dir = try tempDir()
-        defer { remove(dir) }
-        let url = dir.appendingPathComponent("nohead.csv")
-        try Data("10,20,30\n40,50\n60,70,80,90\n=2+5,hello,world\n".utf8).write(to: url)
-        let file = try await TableFiles.open(url)
-        let tables = try await file.tables()
-        #expect(tables.first?.columns.map(\.name) == ["Column 1", "Column 2", "Column 3"])
-        #expect(tables.first?.rowCount == 4)
-        let page = try await file.page(table: "nohead", offset: 0)
-        #expect(page.rows[1].count == 3)
-        #expect(page.rows[1][2] == .null)
-        #expect(page.rows[2].count == 3)
-        #expect(page.rows[3][0] == .text("=2+5"))
-        #expect(page.rows[3][0].copyText == "'=2+5")
-        await file.close()
+    @Test func aVeryWideRowShowsTheFirstColumns() async throws {
+        let folder = try TableFolder()
+        let file = try await open((0..<20_000).map { "c\($0)" }.joined(separator: ","), in: folder)
+        let shape = try await file.shape(of: "t")
+        #expect(shape.columnCount == 20_000)
+        #expect(shape.columns.count == TableShape.mostColumns)
     }
 
-    @Test func filtersSortsAndScanLimit() async throws {
-        let dir = try tempDir()
-        defer { remove(dir) }
-        let url = dir.appendingPathComponent("data.csv")
-        try Data("name,system,ports\nlk-a,Windows,18\nlk-b,Ubuntu,22\nlk-c,Windows,3\n".utf8).write(to: url)
-        let file = try await TableFiles.open(url)
-        let windows = try await file.page(table: "data", offset: 0,
-            filter: TableFilter(column: "system", op: .contains, value: "windows"))
-        #expect(windows.rows.count == 2)
-        #expect(try await file.matchingCount(table: "data", filter: TableFilter(column: "ports", op: .greaterThan, value: "10")) == 2)
-        #expect(try await file.matchingCount(table: "data", filter: TableFilter(column: "name", op: .isEqual, value: "lk-b")) == 1)
-        let sorted = try await file.page(table: "data", offset: 0,
-            sort: TableSort(column: "ports", direction: .descending), filter: nil)
-        #expect(sorted.rows.first?[0] == .text("lk-b"))
-        await file.close()
+    // MARK: - Pages, filters, order
 
-        let limited = try await CSVTableFile.open(url, scanBudget: 1)
-        do {
-            _ = try await limited.matchingCount(table: "data", filter: TableFilter(column: "system", op: .contains, value: "Windows"))
-            Issue.record("the scan budget should stop the count")
-        } catch let error as TableError {
-            #expect(error == .timedOut)
+    @Test func pastTheEndIsEmpty() async throws {
+        let folder = try TableFolder()
+        let file = try await open("name,city\nAna,Oslo\n", in: folder)
+        #expect(try await file.page(table: "t", offset: 200).rows.isEmpty)
+        #expect(try await file.page(table: "t", offset: -5, limit: .max, sort: nil, filter: nil).rows.count == 1)
+    }
+
+    @Test func isComparesTextUnlessBothArePlainNumbers() async throws {
+        let folder = try TableFolder()
+        let file = try await open("zip\n02134\n2134\nNaN\n18.0\n18\n1e2\n9007199254740993\n9007199254740992\n", in: folder)
+        for (wanted, found) in [("02134", ["02134"]), ("2134", ["2134"]), ("NaN", ["NaN"]), ("18", ["18.0", "18"]), ("100", []),
+                                ("9007199254740993", ["9007199254740993"])] {
+            #expect(try await rows(file, nil, TableFilter(column: "zip", op: .isEqual, value: wanted)) == found.map { [$0] }, "\(wanted)")
         }
     }
 
-    @Test func largeFileIsIndexedNotHeld() async throws {
-        let dir = try tempDir()
-        defer { remove(dir) }
-        let url = dir.appendingPathComponent("large.csv")
-        var body = "id,name,note\n"
-        for i in 0..<20_000 {
-            body += "\(i),name-\(i),\"note \(i) with, comma and\nnewline\"\n"
-        }
-        try Data(body.utf8).write(to: url)
-        let file = try await TableFiles.open(url)
-        #expect(try await file.tables().first?.rowCount == 20_000)
-        let last = try await file.page(table: "large", offset: 19_998)
-        #expect(last.rows.count == 2)
-        #expect(last.rows.last?[0] == .text("19999"))
-        await file.close()
+    @Test func oneOrderForAnyMix() async throws {
+        let folder = try TableFolder()
+        let file = try await open("n,v\n" + ["9", "NaN", "10", "", "2", "5x", "-1", "b", "1.5", "30", "NaN", "02"].enumerated()
+            .map { "\($0),\($1)\n" }.joined(), in: folder)
+        let up = try await rows(file, TableSort(column: "v", direction: .ascending)).map { $0[1] }
+        #expect(up == ["", "-1", "1.5", "2", "9", "10", "30", "02", "5x", "NaN", "NaN", "b"])
+        #expect(try await rows(file, TableSort(column: "v", direction: .descending)).map { $0[1] } == up.reversed())
     }
 
-    // MARK: - Passages for an AI
+    @Test func filtersCountAndPageTogether() async throws {
+        let folder = try TableFolder()
+        let file = try await open("id,name\n" + (0..<1_000).map { "\($0),\($0 % 3 == 0 ? "Ünit" : "other")\n" }.joined(), in: folder)
+        let filter = TableFilter(column: "name", op: .contains, value: "ünI")
+        #expect(try await file.count(table: "t", filter: filter) == .exact(334))
+        #expect(try await file.page(table: "t", offset: 200, filter: filter).rows.count == 134)
+        #expect(try await file.count(table: "t", filter: TableFilter(column: "id", op: .greaterThan, value: "989")) == .exact(10))
+        #expect(try await file.count(table: "t", filter: TableFilter(column: "name", op: .greaterThan, value: "p")) == .exact(334))
+        let page = try await file.page(table: "t", offset: 1, limit: 2, sort: TableSort(column: "id", direction: .descending), filter: filter)
+        #expect(page.rows.map { $0[0] } == [.text("996"), .text("993")])
+    }
 
-    @Test func csvPassagesAreStableAndLeavesOut() async throws {
-        let dir = try tempDir()
-        defer { remove(dir) }
-        let url = dir.appendingPathComponent("hosts.csv")
-        var body = "name,system,ports\n"
-        for i in 0..<9 { body += "lk-\(i),Windows \(i),\(i * 3)\n" }
-        try Data(body.utf8).write(to: url)
-        let before = try Data(contentsOf: url)
+    @Test func timeLimitAndCancel() async throws {
+        let folder = try TableFolder()
+        let url = folder.write("t.csv", Data("a,b\n1,2\n".utf8))
+        let filter = TableFilter(column: "a", op: .contains, value: "1")
+        let slow = try await CSVTableFile.open(url, timeLimit: .zero)
+        await #expect(throws: TableError.timedOut) { try await slow.page(table: "t", offset: 0, filter: filter) }
+        #expect(try await slow.count(table: "t", filter: filter) == .moreThan(0))
+        let task = Task { withUnsafeCurrentTask { $0?.cancel() }; return try await slow.count(table: "t", filter: nil) }
+        await #expect(throws: TableError.cancelled) { try await task.value }
+    }
+
+    @Test func aFileChangedWhileOpenIsNoticed() async throws {
+        let folder = try TableFolder()
+        let file = try await open("a,b\n1,2\n3,4\n", in: folder)
+        _ = try await rows(file)
+        folder.write("t.csv", Data("a,b\n99999,12345\n3,4\n5,6\n".utf8))
+        await #expect(throws: TableError.fileChanged) { try await file.page(table: "t", offset: 0) }
+        await #expect(throws: TableError.fileChanged) { try await file.count(table: "t", filter: nil) }
+    }
+
+    @Test func emptyLinkAndFolder() async throws {
+        let folder = try TableFolder()
+        await #expect(throws: TableError.empty) { try await CSVTableFile.open(folder.write("e.csv", Data())) }
+        let link = folder.url.appendingPathComponent("l.csv")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder.write("r.csv", Data("a\n".utf8)))
+        await #expect(throws: TableError.link) { try await TableFiles.open(link) }
+        await #expect(throws: TableError.notAFile) { try await TableFiles.open(folder.url) }
+    }
+
+    @Test func cellsForTheClipboard() {
+        for (text, copy) in [("plain", "plain"), ("a\tb", "\"a\tb\""), ("a\nb", "\"a\nb\""), ("say \"hi\"", "\"say \"\"hi\"\"\""),
+                             ("=1+1", "'=1+1"), ("+1+cmd|' /C calc'!A0", "'+1+cmd|' /C calc'!A0"), ("-5", "-5"), ("-a", "'-a"),
+                             ("+1 (555) 010-0100", "+1 (555) 010-0100"), ("=A\t1", "\"'=A\t1\"")] {
+            #expect(TableCell.text(text).copyText == copy)
+        }
+        #expect(TableCell.int(-5).copyText == "-5")
+    }
+
+    // MARK: - What an AI gets
+
+    @Test func passagesAreStableAndLeaveTheFileAlone() async throws {
+        let folder = try TableFolder()
+        let url = folder.write("hosts.csv", Data(("name,system,ports\n" + (0..<9).map { "lk-\($0),Windows \($0),\($0 * 3)\n" }.joined()).utf8))
+        let before = folder.contents()
         let opened = try await DocumentRegistry.context.open(url)
-        #expect(opened.file.kind == .table)
-        #expect(!opened.isNameOnly)
         let again = try await DocumentRegistry.context.open(url)
         #expect(again.passagesForPerson.map(\.id) == opened.passagesForPerson.map(\.id))
-        let passages = opened.passagesForPerson
-        #expect(passages.first?.text.contains("9 rows") == true)
-        let samples = passages.last
-        #expect(samples?.place.contains("sample") == true)
-        #expect(samples?.text.components(separatedBy: "\n").count == 6) // heading + 5 rows
-        let leftColumn = passages.first { $0.place.contains("column system") }
-        let kept = try opened.textForAI(leaving: LeaveOut(ids: [leftColumn?.id ?? ""], sourceHash: opened.file.hash))
+        #expect(opened.passagesForPerson.first?.text == "Table hosts: 9 rows, 3 columns.")
+        #expect(opened.passagesForPerson.last?.text.components(separatedBy: "\n").count == 6)
+        let system = opened.passagesForPerson.first { $0.place.contains("column system") }
+        let kept = try opened.textForAI(leaving: LeaveOut(ids: [system?.id ?? ""], sourceHash: opened.file.hash))
         #expect(!kept.contains("Column system"))
         #expect(kept.contains("lk-0"))
-        #expect(try Data(contentsOf: url) == before)
+        #expect(folder.contents() == before)
     }
 
-    @Test func sqlitePassagesCapTablesAndSamples() async throws {
-        let dir = try tempDir()
-        defer { remove(dir) }
-        let url = dir.appendingPathComponent("many.sqlite")
-        let db = try SQLiteDatabase(path: url.path)
-        for t in 0..<25 {
-            try db.execute("CREATE TABLE t\(t)(id INTEGER, v TEXT)")
-            for i in 0..<7 { try db.execute("INSERT INTO t\(t) VALUES(\(i), 'x')") }
+    @Test func passagesStaySmallWhateverTheFile() async throws {
+        let folder = try TableFolder()
+        for (name, text) in [
+            ("line.csv", String(repeating: "a", count: 3_000_000)),
+            ("wide.csv", (0..<50_000).map { "c\($0)" }.joined(separator: ",") + "\n1,2\n"),
+            ("names.csv", (0..<60).map { "\($0)x" + String(repeating: "é", count: 5_000) }.joined(separator: ",")
+                + "\n" + Array(repeating: String(repeating: "z", count: 5_000), count: 60).joined(separator: ",") + "\n")
+        ] {
+            let passages = try await DocumentRegistry.context.open(folder.write(name, Data(text.utf8))).passagesForPerson
+            #expect(passages.reduce(0) { $0 + $1.text.utf8.count } < TablePassages.bytes + 1_000, "\(name)")
+            #expect(passages.count <= 64)
+            if name == "wide.csv" { #expect(passages.last?.text.hasPrefix("Left out") == true, "\(name)") }
         }
-        db.close()
-        let opened = try await DocumentRegistry.context.open(url)
-        let summaries = opened.passagesForPerson.filter { $0.text.hasPrefix("Table ") }
-        #expect(summaries.count == 20)
-        let firstSamples = opened.passagesForPerson.first { $0.place.contains("sample") }
-        #expect(firstSamples?.text.components(separatedBy: "\n").count == 6)
-        let again = try await DocumentRegistry.context.open(url)
-        #expect(again.passagesForPerson.map(\.id) == opened.passagesForPerson.map(\.id))
-    }
-
-    @Test func cancellationStopsAHostileCount() async throws {
-        let dir = try tempDir()
-        defer { remove(dir) }
-        let url = dir.appendingPathComponent("endless.sqlite")
-        let db = try SQLiteDatabase(path: url.path)
-        try db.execute("CREATE VIEW endless AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 1000000000) SELECT x FROM c")
-        db.close()
-        let file = try await SQLiteTableFile.open(url, timeLimit: .seconds(30))
-        let task = Task { try await file.matchingCount(table: "endless", filter: nil) }
-        try await Task.sleep(for: .milliseconds(50))
-        task.cancel()
-        do {
-            _ = try await task.value
-            Issue.record("the cancelled count should not succeed")
-        } catch let error as TableError {
-            #expect(error == .cancelled)
-        }
-        await file.close()
-    }
-
-    @Test func staleCopyCleanup() async throws {
-        let base = SQLiteTableFile.baseFolder()
-        let stale = base.appendingPathComponent("stale-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
-        try "2147483647".write(to: stale.appendingPathComponent("pid"), atomically: true, encoding: .utf8)
-        SQLiteTableFile.cleanupStaleCopies()
-        #expect(!FileManager.default.fileExists(atPath: stale.path))
     }
 }
-
-private func tempDir() throws -> URL {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("csv-table-tests-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    return url
-}
-
-private func remove(_ url: URL) { try? FileManager.default.removeItem(at: url) }

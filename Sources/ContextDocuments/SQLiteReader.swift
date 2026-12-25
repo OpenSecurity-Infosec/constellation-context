@@ -5,454 +5,583 @@ import Foundation
 import Synchronization
 
 /// Reads a SQLite database through a private copy, hardened for a file that
-/// came from someone else.
+/// came from someone else (see `SQLiteHardening`).
 ///
-/// The original is never opened by SQLite at all: the database and any
-/// `-wal` or `-journal` beside it are copied together (size and times are
-/// checked before and after, and the copy is redone when they moved, up to
-/// ten times), into a folder only this user can read, removed on `close()`
-/// and by `cleanupStaleCopies()` at the next launch.
-///
-/// Shown: ordinary tables and views. Not shown: virtual tables, whose code
-/// runs length-of-module code on read, and internal `sqlite_%` tables. A
-/// view or a generated column is only ever read through the authorizer and
-/// limits in `ContextSQLite`, under the two-second limit, so a stored
-/// `load_extension`, `writefile` or endless recursion fails as a plain
-/// sentence. Triggers never fire on a SELECT. A table with more than 512
-/// columns is listed with its first 512 columns and refuses to page.
+/// The original is never opened by SQLite. `SQLiteCopy` takes a copy that is
+/// one moment of the database; SQLite then recovers the copy as it would the
+/// original after a crash. The file is not checked as a whole: damage shows
+/// when the damaged page is reached, and the rows before it stay readable.
 public actor SQLiteTableFile: TableFile {
     public static let largestCopy = 2 * 1_073_741_824
-    public static let largestColumnsShown = 512
+    static let magic = Array("SQLite format 3\u{0}".utf8)
+    /// Tables and views listed. More than this is not a file for people.
+    static let mostTables = 2_000
+    /// A stored text longer than this shows its size instead.
+    static let largestShownText = 1_000_000
 
-    nonisolated let copyFolder: URL
+    nonisolated let folder: CopyFolder
     nonisolated let database: SQLiteDatabase
-    let timeLimitValue: Duration
-
+    private nonisolated let stop: StopFlag
+    private let timeLimit: Duration
+    private let items: [String: SQLiteDatabase.UntrustedItem]
+    private let list: [TableInfo]
+    private var shapes: [String: Shape] = [:]
     private var closed = false
-    private var cachedTables: [TableInfo]?
 
-    init(copyFolder: URL, database: SQLiteDatabase, timeLimit: Duration = .seconds(2)) {
-        self.copyFolder = copyFolder
+    /// Set by the task that is being served when it is cancelled.
+    private final class StopFlag: Sendable {
+        let isSet = Atomic<Bool>(false)
+    }
+
+    private struct Shape {
+        var columns: [TableColumn]
+        var generated: Set<Int>
+        var count: Int
+        /// False once a generated column turned out to need a refused function.
+        var showsGenerated = true
+    }
+
+    private init(folder: CopyFolder, database: SQLiteDatabase, stop: StopFlag, timeLimit: Duration,
+                 items: [SQLiteDatabase.UntrustedItem], unlisted: Int) {
+        self.folder = folder
         self.database = database
-        self.timeLimitValue = timeLimit
+        self.stop = stop
+        self.timeLimit = timeLimit
+        self.items = Dictionary(items.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        list = items.map {
+            TableInfo(name: $0.name, isView: $0.kind == .view, problem: $0.kind == .virtualTable ? .specialTable : nil)
+        } + (unlisted > 0 ? [TableInfo(name: "\(unlisted.formatted()) more", problem: .tooManyTables)] : [])
     }
 
+    // Folder first: SQLite doesn't bother to tidy up a database whose file is
+    // gone, so closing never copies a large -wal back into a copy we delete.
     deinit {
+        folder.remove()
         database.close()
-        Self.unregister(copyFolder)
-        try? FileManager.default.removeItem(at: copyFolder)
     }
 
-    // MARK: - Opening: the safe copy
+    // MARK: - Opening
 
-    private static let activeFolders = Mutex<Set<String>>([])
-
-    public static func baseFolder() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("ContextTableCopies", isDirectory: true)
-    }
-
-    static func register(_ folder: URL) {
-        activeFolders.withLock { _ = $0.insert(folder.path) }
-    }
-
-    static func unregister(_ folder: URL) {
-        activeFolders.withLock { _ = $0.remove(folder.path) }
-    }
-
-    /// Removes copies left behind by a launch that died. Folders registered
-    /// by this process, and folders whose recorded process is still alive,
-    /// are left alone.
-    public static func cleanupStaleCopies() {
-        let base = baseFolder()
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: base.path) else { return }
-        let active = activeFolders.withLock { $0 }
-        for name in names {
-            let folder = base.appendingPathComponent(name, isDirectory: true)
-            guard !active.contains(folder.path) else { continue }
-            let marker = folder.appendingPathComponent("pid")
-            var remove = false
-            if let text = try? String(contentsOf: marker, encoding: .utf8),
-               let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                remove = pid != getpid() && kill(pid, 0) != 0 && errno == ESRCH
-            } else if let info = try? FileManager.default.attributesOfItem(atPath: folder.path),
-                      let modified = info[.modificationDate] as? Date,
-                      Date.now.timeIntervalSince(modified) > 7 * 24 * 3600 {
-                remove = true
-            }
-            if remove { try? FileManager.default.removeItem(at: folder) }
-        }
-    }
-
-    private struct Snapshot: Equatable {
-        let size: Int64
-        let modified: [Int]
-        let changed: [Int]
-    }
-
-    private static func snapshot(_ url: URL) -> Snapshot? {
-        var info = stat()
-        guard lstat(url.path, &info) == 0 else { return nil }
-        return Snapshot(size: Int64(info.st_size),
-                        modified: [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec],
-                        changed: [info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec])
-    }
-
-    private static func isRegularNonSymlink(_ url: URL) -> Bool {
-        var info = stat()
-        guard lstat(url.path, &info) == 0 else { return false }
-        return info.st_mode & S_IFMT == S_IFREG
-    }
-
-    /// Opens a private copy of the database at `url`. Throws `TableError`
-    /// with a plain sentence; the original is never touched.
+    /// Opens a private copy of the database at `url`. Throws `TableError`.
     public static func open(_ url: URL, timeLimit: Duration = .seconds(2)) async throws -> SQLiteTableFile {
-        cleanupStaleCopies()
-        guard isRegularNonSymlink(url) else { throw TableError.unreadable }
-        let mainSize = snapshot(url)?.size ?? -1
-        guard mainSize >= 0 else { throw TableError.unreadable }
-        guard mainSize > 0 else { throw TableError.empty }
-        let head: Data
+        try await open(url, timeLimit: timeLimit, copy: SQLiteCopy())
+    }
+
+    static func open(_ url: URL, timeLimit: Duration, copy: SQLiteCopy) async throws -> SQLiteTableFile {
+        CopyFolder.cleanUpStale()
+        // Whatever goes wrong below, letting go of `folder` removes the copy.
+        let folder = try await copy.make(of: url)
+        let stop = StopFlag()
         do {
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            head = try handle.read(upToCount: 16) ?? Data()
-        } catch { throw TableError.unreadable }
-        guard head.starts(with: Array("SQLite format 3\u{0}".utf8)) else { throw TableError.notADatabase }
-
-        let wal = URL(fileURLWithPath: url.path + "-wal")
-        let journal = URL(fileURLWithPath: url.path + "-journal")
-        let sidecars = [wal, journal].filter { snapshot($0) != nil }
-        let total = mainSize + sidecars.reduce(Int64(0)) { $0 + (snapshot($1)?.size ?? 0) }
-        guard total <= Int64(largestCopy) else { throw TableError.tooLarge }
-        let base = baseFolder()
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: base.path)
-        if let free = (try? FileManager.default.attributesOfFileSystem(forPath: base.path))?[.systemFreeSize] as? NSNumber {
-            guard free.int64Value >= total + 16 * 1_048_576 else { throw TableError.noSpace }
-        }
-
-        let folder = base.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-            try "\(getpid())".write(to: folder.appendingPathComponent("pid"), atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: folder.appendingPathComponent("pid").path)
-        } catch { throw TableError.unreadable }
-        register(folder)
-
-        let sources = [url] + sidecars
-        // SQLite only recognises sidecars named after the database file, so
-        // the copies are "db", "db-wal" and "db-journal".
-        let names = ["db"] + sidecars.map { $0.path.hasSuffix("-wal") ? "db-wal" : "db-journal" }
-        let destinations = names.map { folder.appendingPathComponent($0) }
-        var copied = false
-        for _ in 0..<10 {
-            try TableError.checkCancelled()
-            let before = sources.map { snapshot($0) }
-            guard !before.contains(nil) else { break }
+            let database = try SQLiteDatabase(path: folder.database.path, busyTimeoutMs: 2_000)
             do {
-                for (source, destination) in zip(sources, destinations) {
-                    try? FileManager.default.removeItem(at: destination)
-                    try FileManager.default.copyItem(at: source, to: destination)
-                }
-            } catch { break }
-            let after = sources.map { snapshot($0) }
-            let sizesMatch = zip(after, destinations).allSatisfy { pair in
-                pair.0.map { FileManager.default.fileSize(atPath: pair.1.path) == $0.size } ?? false
+                try database.hardenForUntrustedFile { stop.isSet.load(ordering: .relaxed) }
+                // The first read recovers a journal or a -wal.
+                let schema = try await withTaskCancellationHandler {
+                    try database.withTimeLimit(timeLimit) { try $0.readUntrustedSchema(limit: mostTables) }
+                } onCancel: { stop.isSet.store(true, ordering: .relaxed); database.cancel() }
+                try TableError.checkCancelled()
+                return SQLiteTableFile(folder: folder, database: database, stop: stop, timeLimit: timeLimit,
+                                       items: schema.items, unlisted: schema.total - schema.items.count)
+            } catch {
+                folder.remove()
+                database.close()
+                throw error
             }
-            if before == after, sizesMatch { copied = true; break }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        guard copied else {
-            unregister(folder)
-            try? FileManager.default.removeItem(at: folder)
-            throw TableError.changedWhileCopying
-        }
-
-        let copyPath = destinations[0].path
-        let database: SQLiteDatabase
-        do {
-            database = try SQLiteDatabase(path: copyPath, readOnly: true, busyTimeoutMs: 2_000)
-        } catch {
-            // A hot journal or a WAL that needs recovery cannot be rolled
-            // back through a read-only handle. The copy is ours alone, and
-            // the authorizer below still refuses every write statement.
-            do { database = try SQLiteDatabase(path: copyPath, readOnly: false, busyTimeoutMs: 2_000) }
-            catch {
-                unregister(folder)
-                try? FileManager.default.removeItem(at: folder)
-                throw TableError.damaged
-            }
-        }
-        do {
-            try database.applyUntrustedReadOnlyHardening()
-            let ok = try database.withTimeLimit(timeLimit) { try $0.quickCheckOK() }
-            guard ok else { throw TableError.damaged }
-        } catch let error as TableError {
-            database.close()
-            unregister(folder)
-            try? FileManager.default.removeItem(at: folder)
-            throw error
-        } catch let error as SQLiteError where error == .timedOut {
-            database.close()
-            unregister(folder)
-            try? FileManager.default.removeItem(at: folder)
-            throw TableError.timedOut
-        } catch {
-            database.close()
-            unregister(folder)
-            try? FileManager.default.removeItem(at: folder)
-            throw TableError.damaged
-        }
-        return SQLiteTableFile(copyFolder: folder, database: database, timeLimit: timeLimit)
+        } catch { throw plain(error) }
     }
 
     public func close() async {
         guard !closed else { return }
         closed = true
+        folder.remove()
         database.close()
-        Self.unregister(copyFolder)
-        try? FileManager.default.removeItem(at: copyFolder)
     }
 
     // MARK: - TableFile
 
     public func tables() async throws -> [TableInfo] {
-        try await withTaskCancellationHandler { try self.tablesSync() } onCancel: { self.database.cancel() }
+        guard !closed else { throw TableError.closed }
+        return list
+    }
+
+    public func shape(of table: String) async throws -> TableShape {
+        try await serve { _ in
+            let shape = try self.shapeNow(table)
+            return TableShape(columns: shape.columns, columnCount: shape.count)
+        }
     }
 
     public func page(table: String, offset: Int, limit: Int, sort: TableSort?, filter: TableFilter?) async throws -> TablePage {
-        try await withTaskCancellationHandler {
-            try self.pageSync(table: table, offset: offset, limit: limit, sort: sort, filter: filter)
-        } onCancel: { self.database.cancel() }
+        try await serve { try self.pageNow($0, table: table, offset: max(0, offset), limit: max(0, min(limit, 1_000)), sort: sort, filter: filter) }
     }
 
-    public func matchingCount(table: String, filter: TableFilter?) async throws -> Int64 {
-        try await withTaskCancellationHandler { try self.matchingCountSync(table: table, filter: filter) } onCancel: { self.database.cancel() }
-    }
-
-    // MARK: - Queries (synchronous, on this actor)
-
-    private func run<T>(_ body: (SQLiteDatabase) throws -> T) throws -> T {
-        guard !closed else { throw TableError.closed }
-        try TableError.checkCancelled()
+    public func count(table: String, filter: TableFilter?) async throws -> TableCount {
         do {
-            return try database.withTimeLimit(timeLimitValue) { try body($0) }
-        } catch let error as SQLiteError {
-            switch error {
-            case .timedOut: throw TableError.timedOut
-            case .interrupted: throw Task.isCancelled ? TableError.cancelled : TableError.timedOut
-            case .closed: throw TableError.closed
-            default: throw TableError("Context can't read this table. It may be damaged or unsafe.")
+            return try await serve { .exact(try self.countNow($0, table: table, filter: filter, atMost: nil)) }
+        } catch let error as TableError where error == .timedOut {
+            // Too many to count in time. Find out whether there are at least this many.
+            for floor in [100_000, 1_000] as [Int64] {
+                do {
+                    let found = try await serve { try self.countNow($0, table: table, filter: filter, atMost: floor + 1) }
+                    return found > floor ? .moreThan(floor) : .exact(found)
+                } catch let error as TableError where error == .timedOut { continue }
             }
+            return .moreThan(0)
         }
     }
 
-    private func query(_ sql: String, bindings: [SQLiteValue] = []) throws -> [SQLiteRow] {
-        try run { try $0.query(sql, bindings: bindings) }
-    }
+    // MARK: - Queries, on this actor
 
-    private func tablesSync() throws -> [TableInfo] {
-        if let cachedTables { return cachedTables }
-        let schema = try query("""
-            SELECT name, type, sql FROM sqlite_schema
-             WHERE type IN ('table', 'view') AND substr(name, 1, 7) <> 'sqlite_'
-             ORDER BY name
-            """)
-        var result: [TableInfo] = []
-        for row in schema.prefix(1_000) {
-            let name = row.text(at: 0) ?? ""
-            let type = row.text(at: 1) ?? ""
-            let sql = row.text(at: 2) ?? ""
-            guard !sql.uppercased().hasPrefix("CREATE VIRTUAL TABLE") else { continue }
-            // A hostile view can make even asking its columns fail (its
-            // stored functions are refused). List it with no columns; paging
-            // it will fail the same way, per table, not for the whole file.
-            let (columns, tooWide) = (try? columns(table: name)) ?? ([], false)
-            let count = try? countSync(table: name, columns: columns, filter: nil)
-            result.append(TableInfo(name: name, columns: columns, rowCount: count,
-                                    isView: type == "view", isTooWide: tooWide))
+    private func serve<T: Sendable>(_ body: (SQLiteDatabase) throws -> T) async throws -> T {
+        guard !closed else { throw TableError.closed }
+        stop.isSet.store(false, ordering: .relaxed)
+        return try await withTaskCancellationHandler {
+            // The handler may already have run, before the flag was cleared.
+            try TableError.checkCancelled()
+            do {
+                return try database.withTimeLimit(timeLimit) { try body($0) }
+            } catch {
+                if Task.isCancelled { throw TableError.cancelled }
+                throw Self.plain(error)
+            }
+        } onCancel: { [stop, database] in
+            stop.isSet.store(true, ordering: .relaxed)
+            database.cancel()
         }
-        cachedTables = result
-        return result
     }
 
-    private func columns(table: String) throws -> (columns: [TableColumn], tooWide: Bool) {
-        let rows = try query("PRAGMA table_xinfo(\(table.sqlQuotedLiteral))")
-        let all = rows.map { TableColumn(name: $0.text(at: 1) ?? "", declaredType: $0.text(at: 2) ?? "") }
-        let tooWide = all.count > Self.largestColumnsShown
-        return (Array(all.prefix(Self.largestColumnsShown)), tooWide)
-    }
-
-    private func columnsOrThrow(table: String) throws -> [TableColumn] {
-        guard try tablesSync().contains(where: { $0.name == table }) else { throw TableError.noSuchTable }
-        let (columns, tooWide) = try columns(table: table)
-        guard !tooWide else { throw TableError.tooWide }
-        return columns
-    }
-
-    private func filterClause(_ filter: TableFilter?, columns: [TableColumn]) throws -> (sql: String, bindings: [SQLiteValue]) {
-        guard let filter else { return ("", []) }
-        guard columns.contains(where: { $0.name == filter.column }) else {
-            throw TableError("Context can't find that column.")
+    /// "Damaged" only when SQLite says so.
+    static func plain(_ error: any Error) -> TableError {
+        switch error {
+        case let error as TableError: return error
+        case UntrustedRefusal.function: return .refusedFunction
+        case UntrustedRefusal.virtualTable: return .specialTable
+        case UntrustedRefusal.tooComplicated: return .tooComplicated
+        case is UntrustedRefusal: return .unsupported
+        case SQLiteError.timedOut: return .timedOut
+        case SQLiteError.interrupted: return .cancelled
+        case SQLiteError.closed: return .closed
+        case let error as SQLiteError:
+            switch error.code {
+            case 11: return .damaged // SQLITE_CORRUPT
+            case 26: return .notADatabase // SQLITE_NOTADB
+            case 18: return .valueTooBig // SQLITE_TOOBIG
+            case 10, 13, 14: return .copyFailed // IOERR, FULL, CANTOPEN
+            default: return .unsupported
+            }
+        default: return .copyFailed
         }
-        let column = filter.column.sqlQuotedIdentifier
+    }
+
+    private func shapeNow(_ table: String) throws -> Shape {
+        guard let item = items[table] else { throw TableError.noSuchTable }
+        guard item.kind != .virtualTable else { throw TableError.specialTable }
+        if let known = shapes[table] { return known }
+        let rows = try database.untrustedQuery("PRAGMA table_xinfo(\(table.sqlQuotedLiteral))", reading: table, work: .formulas)
+        let shown = rows.prefix(TableShape.mostColumns)
+        let shape = Shape(
+            columns: shown.map { TableColumn(name: $0.text(at: 1) ?? "", declaredType: String(($0.text(at: 2) ?? "").prefix(100))) },
+            generated: Set(shown.indices.filter { shown[$0].int(at: 6) == 2 }), count: rows.count)
+        shapes[table] = shape
+        return shape
+    }
+
+    /// What a query needs to know about a table.
+    private struct Target {
+        let name: String
+        let from: String
+        let shape: Shape
+        let work: SQLiteDatabase.UntrustedWork
+        /// Texts longer than this are not loaded.
+        let largestText: Int
+
+        /// The column, quoted, or nil when its formula isn't run.
+        func quoted(_ index: Int) -> String? {
+            shape.generated.contains(index) && !shape.showsGenerated ? nil : shape.columns[index].name.sqlQuotedIdentifier
+        }
+
+        func quoted(named name: String) throws -> String {
+            guard let index = shape.columns.firstIndex(where: { $0.name == name }) else { throw TableError.noSuchColumn }
+            guard let quoted = quoted(index) else { throw TableError.refusedFunction }
+            return quoted
+        }
+    }
+
+    private func target(_ table: String) throws -> Target {
+        let shape = try shapeNow(table)
+        guard shape.count <= TableShape.mostColumns else { throw TableError.tooWide }
+        guard let item = items[table] else { throw TableError.noSuchTable }
+        let runsFormulas = item.kind == .view || (!shape.generated.isEmpty && shape.showsGenerated)
+        return Target(
+            name: table, from: " FROM \(table.sqlQuotedIdentifier)", shape: shape, work: runsFormulas ? .formulas : .stored,
+            largestText: runsFormulas ? SQLiteDatabase.largestFormulaValue : Self.largestShownText)
+    }
+
+    private func whereClause(_ filter: TableFilter, _ target: Target) throws -> (sql: String, bindings: [SQLiteValue]) {
+        let column = try target.quoted(named: filter.column)
+        guard filter.value.count <= TableFilter.longestValue else { throw TableError.filterTooLong }
+        // Our own size check keeps one huge value from stopping the search.
+        let largest = target.work == .formulas ? SQLiteDatabase.largestFormulaValue : SQLiteDatabase.largestStoredValue
+        let small = "typeof(\(column)) <> 'blob' AND octet_length(\(column)) <= \(largest)"
+        let number = PlainNumber(filter.value).flatMap { $0.isExact ? $0 : nil }.map { number -> SQLiteValue in
+            Int64(exactly: number.value).map(SQLiteValue.int) ?? .double(number.value)
+        }
         switch filter.op {
         case .contains:
-            let escaped = filter.value
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "%", with: "\\%")
-                .replacingOccurrences(of: "_", with: "\\_")
-            return (" WHERE CAST(\(column) AS TEXT) LIKE ?1 ESCAPE '\\'", [.text("%\(escaped)%")])
-        case .isEqual:
-            return (" WHERE \(column) = ?1", [Self.binding(filter.value)])
-        case .greaterThan:
-            return (" WHERE \(column) > ?1", [Self.binding(filter.value)])
-        case .lessThan:
-            return (" WHERE \(column) < ?1", [Self.binding(filter.value)])
-        }
-    }
-
-    private static func binding(_ value: String) -> SQLiteValue {
-        if let number = Int64(value) { return .int(number) }
-        if let number = Double(value) { return .double(number) }
-        return .text(value)
-    }
-
-    private func matchingCountSync(table: String, filter: TableFilter?) throws -> Int64 {
-        try countSync(table: table, columns: try columnsOrThrow(table: table), filter: filter)
-    }
-
-    private func countSync(table: String, columns: [TableColumn], filter: TableFilter?) throws -> Int64 {
-        let clause = try filterClause(filter, columns: columns)
-        let rows = try query("SELECT count(*) FROM \(table.sqlQuotedIdentifier)\(clause.sql)", bindings: clause.bindings)
-        return rows.first?.int(at: 0) ?? 0
-    }
-
-    private func pageSync(table: String, offset: Int, limit: Int, sort: TableSort?, filter: TableFilter?) throws -> TablePage {
-        let columns = try columnsOrThrow(table: table)
-        let clause = try filterClause(filter, columns: columns)
-        var expressions: [String] = []
-        for column in columns {
-            let quoted = column.name.sqlQuotedIdentifier
-            expressions.append("typeof(\(quoted))")
-            expressions.append("CASE WHEN typeof(\(quoted)) = 'blob' THEN NULL ELSE substr(CAST(\(quoted) AS TEXT), 1, \(TableCell.displayLimit + 1)) END")
-            expressions.append("length(\(quoted))")
-        }
-        var sql = "SELECT \(expressions.joined(separator: ", ")) FROM \(table.sqlQuotedIdentifier)\(clause.sql)"
-        if let sort {
-            guard columns.contains(where: { $0.name == sort.column }) else {
-                throw TableError("Context can't find that column.")
+            var pattern = "%"
+            for character in filter.value.unicodeScalars {
+                if "\\%_".unicodeScalars.contains(character) { pattern += "\\" }
+                pattern.unicodeScalars.append(character)
             }
-            sql += " ORDER BY \(sort.column.sqlQuotedIdentifier) \(sort.direction == .ascending ? "ASC" : "DESC")"
+            pattern += "%"
+            let longest = target.work == .formulas ? 100 : SQLiteDatabase.longestPattern
+            guard pattern.utf8.count <= longest else { throw TableError.filterTooLong }
+            return (" WHERE \(small) AND CAST(\(column) AS TEXT) LIKE ?1 ESCAPE '\\'", [.text(pattern)])
+        case .isEqual:
+            let text = "(\(small) AND CAST(\(column) AS TEXT) = ?1)"
+            guard let number else { return (" WHERE \(text)", [.text(filter.value)]) }
+            return (" WHERE \(text) OR (typeof(\(column)) IN ('integer', 'real') AND \(column) = ?2)", [.text(filter.value), number])
+        case .greaterThan, .lessThan:
+            let sign = filter.op == .greaterThan ? ">" : "<"
+            guard let number else {
+                return (" WHERE typeof(\(column)) = 'text' AND octet_length(\(column)) <= \(largest) AND \(column) \(sign) ?1", [.text(filter.value)])
+            }
+            // A number kept as text counts as a number when it reads back the same.
+            return (" WHERE (typeof(\(column)) IN ('integer', 'real') AND \(column) \(sign) ?1)"
+                + " OR (typeof(\(column)) = 'text' AND octet_length(\(column)) <= 40"
+                + " AND CAST(CAST(\(column) AS NUMERIC) AS TEXT) = \(column) AND CAST(\(column) AS NUMERIC) \(sign) ?1)", [number])
         }
-        var bindings = clause.bindings
-        sql += " LIMIT ?\(bindings.count + 1) OFFSET ?\(bindings.count + 2)"
-        bindings.append(.int(Int64(max(0, min(limit, 10_000)))))
-        bindings.append(.int(Int64(max(0, offset))))
-        let rows = try query(sql, bindings: bindings)
-        let cells = rows.map { row -> [TableCell] in
-            columns.indices.map { index in
-                let type = row.text(at: index * 3) ?? "null"
-                let value = row.text(at: index * 3 + 1) ?? ""
-                let length = row.int(at: index * 3 + 2) ?? 0
-                switch type {
-                case "null": return .null
-                case "blob": return .blob(byteCount: Int(length))
-                case "integer": return Int64(value).map(TableCell.int) ?? .text(value)
-                case "real": return Double(value).map(TableCell.double) ?? .text(value)
-                default:
-                    if length > TableCell.displayLimit {
-                        return .text(String(value.prefix(TableCell.displayLimit)) + "… (truncated)")
-                    }
-                    return .text(value)
+    }
+
+    private func countNow(_ database: SQLiteDatabase, table: String, filter: TableFilter?, atMost: Int64?) throws -> Int64 {
+        let target = try target(table)
+        // `WHERE ?1` keeps SQLite from its one-step count, which can't be
+        // stopped by the time limit.
+        let (condition, bindings) = try filter.map { try whereClause($0, target) } ?? (" WHERE ?1", [.int(1)])
+        let sql = atMost.map { "SELECT count(*) FROM (SELECT 1\(target.from)\(condition) LIMIT \($0))" }
+            ?? "SELECT count(*)\(target.from)\(condition)"
+        return try database.untrustedQuery(sql, bindings: bindings, reading: target.name, work: target.work).first?.int(at: 0) ?? 0
+    }
+
+    private func pageNow(
+        _ database: SQLiteDatabase, table: String, offset: Int, limit: Int, sort: TableSort?, filter: TableFilter?
+    ) throws -> TablePage {
+        let target = try target(table)
+        do {
+            return try pageNow(database, target, offset: offset, limit: limit, sort: sort, filter: filter)
+        } catch UntrustedRefusal.function where !target.shape.generated.isEmpty && target.shape.showsGenerated {
+            // Show the stored columns and say the generated ones aren't run.
+            shapes[table]?.showsGenerated = false
+            return try pageNow(database, try self.target(table), offset: offset, limit: limit, sort: sort, filter: filter)
+        }
+    }
+
+    private func pageNow(
+        _ database: SQLiteDatabase, _ target: Target, offset: Int, limit: Int, sort: TableSort?, filter: TableFilter?
+    ) throws -> TablePage {
+        // Three per column: its type, its size, and its value if that is small.
+        let values = target.shape.columns.indices.map { index -> String in
+            guard let column = target.quoted(index) else { return "'note', 0, NULL" }
+            return "typeof(\(column)), octet_length(\(column)), CASE typeof(\(column)) WHEN 'blob' THEN NULL"
+                + " WHEN 'text' THEN CASE WHEN octet_length(\(column)) <= \(target.largestText)"
+                + " THEN substr(\(column), 1, \(TableCell.displayLimit + 1)) END ELSE \(column) END"
+        }.joined(separator: ", ")
+        let (condition, bindings) = try filter.map { try whereClause($0, target) } ?? ("", [])
+        let sortColumn = try sort.map { try target.quoted(named: $0.column) }
+
+        func rows(_ limit: Int, sortingHugeLast: Bool = false) throws -> [SQLiteRow] {
+            var sql = "SELECT \(values)\(target.from)\(condition)"
+            if let sortColumn, let sort {
+                let key = sortingHugeLast
+                    ? "CASE WHEN octet_length(\(sortColumn)) <= \(target.largestText) THEN \(sortColumn) END" : sortColumn
+                sql += " ORDER BY \(key) \(sort.direction == .ascending ? "ASC" : "DESC")"
+            }
+            return try database.untrustedQuery(sql + " LIMIT \(limit) OFFSET \(offset)", bindings: bindings, reading: target.name, work: target.work)
+        }
+
+        var found: [SQLiteRow]
+        var problem: TableError?
+        do {
+            do { found = try rows(limit) } catch let error as SQLiteError where error.code == 18 && sort != nil {
+                found = try rows(limit, sortingHugeLast: true)
+            }
+        } catch let error as SQLiteError where error.code == 11 {
+            // A damaged page stops the whole query. Find the last row before it.
+            found = []
+            problem = .damaged
+            var good = 0, bad = limit
+            while bad - good > 1 {
+                let middle = (good + bad) / 2
+                do { found = try rows(middle); good = middle } catch let error as SQLiteError where error.code == 11 { bad = middle }
+            }
+            if found.isEmpty { throw error }
+        }
+        return TablePage(rows: found.map { row in target.shape.columns.indices.map { Self.cell(row, at: $0 * 3) } },
+                         offset: offset, problem: problem)
+    }
+
+    private static func cell(_ row: SQLiteRow, at index: Int) -> TableCell {
+        let size = row.int(at: index + 1) ?? 0
+        switch row.text(at: index) {
+        case "note": return .note("Formula, not run")
+        case "blob": return .blob(byteCount: Int(size))
+        case "integer": return row.int(at: index + 2).map(TableCell.int) ?? .null
+        case "real": return row.double(at: index + 2).map(TableCell.double) ?? .null
+        case "text":
+            guard let text = row.text(at: index + 2) else { return .note("Text, \(size.formatted()) bytes") }
+            return .shortened(text)
+        default: return .null
+        }
+    }
+}
+
+extension String {
+    /// A SQL identifier, quoted by doubling any quote inside it.
+    var sqlQuotedIdentifier: String { "\"" + replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+
+    /// A SQL string literal, quoted by doubling any quote inside it.
+    var sqlQuotedLiteral: String { "'" + replacingOccurrences(of: "'", with: "''") + "'" }
+}
+
+// MARK: - The private copy
+
+/// The folder one private copy lives in. It is removed by `remove()`, by
+/// letting go of the last reference, and, after a crash, by `cleanUpStale()`
+/// the next time a database is opened.
+final class CopyFolder: Sendable {
+    let url: URL
+    /// Held locked for as long as the copy is in use. The system lets go of it
+    /// when this process ends, however it ends.
+    private let lock: Mutex<Int32?>
+
+    var database: URL { url.appendingPathComponent("db") }
+
+    static func base() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("ContextTableCopies", isDirectory: true)
+    }
+
+    init() throws {
+        let base = Self.base()
+        mkdir(base.path, 0o700)
+        var info = stat()
+        // Only a real folder of our own, never a link someone put there.
+        guard lstat(base.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(),
+              chmod(base.path, 0o700) == 0 else { throw TableError.copyFailed }
+        url = base.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        guard mkdir(url.path, 0o700) == 0 else { throw TableError.copyFailed }
+        let descriptor = open(url.appendingPathComponent("lock").path, O_RDWR | O_CREAT | O_EXCL | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else {
+            rmdir(url.path)
+            throw TableError.copyFailed
+        }
+        lock = Mutex(descriptor)
+    }
+
+    deinit { remove() }
+
+    func remove() {
+        lock.withLock { descriptor in
+            guard let open = descriptor else { return }
+            try? FileManager.default.removeItem(at: url)
+            Darwin.close(open)
+            descriptor = nil
+        }
+    }
+
+    /// Removes copies whose process is gone. A copy in use, by this process or
+    /// another, holds its lock and is left alone. So is anything in the folder
+    /// that isn't named like a copy.
+    static func cleanUpStale() {
+        let base = base()
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? [] where UUID(uuidString: name) != nil {
+            let folder = base.appendingPathComponent(name, isDirectory: true)
+            let descriptor = open(folder.appendingPathComponent("lock").path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+            if descriptor >= 0 {
+                if flock(descriptor, LOCK_EX | LOCK_NB) == 0 { try? FileManager.default.removeItem(at: folder) }
+                Darwin.close(descriptor)
+            } else {
+                // No lock file: it was being made a moment ago, or never finished.
+                var info = stat()
+                if errno == ENOENT, lstat(folder.path, &info) == 0,
+                   Date.now.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) > 24 * 3_600 {
+                    try? FileManager.default.removeItem(at: folder)
                 }
             }
         }
-        return TablePage(rows: cells, matchingCount: nil, offset: offset)
     }
 }
 
-extension FileManager {
-    func fileSize(atPath path: String) -> Int64 {
-        guard let attributes = try? attributesOfItem(atPath: path),
-              let size = attributes[.size] as? NSNumber else { return -1 }
-        return size.int64Value
+/// Copies a database so that the copy is one moment of it.
+///
+/// A database with a rollback journal is copied the way SQLite itself reads
+/// one: under a shared lock, which keeps every writer out of the file while it
+/// lasts. A journal is copied only when nobody holds the writer's lock; then it
+/// is left from a crash and the copy must be rolled back with it. The lock is
+/// taken only if it is free, held for one copy, and changes nothing in the
+/// file. It belongs to the open file, not to the process, so two copies at
+/// once don't undo each other's.
+///
+/// With a `-wal` there is no such lock. The file, its `-wal` and its journal
+/// are listed before and after the copy; the copy counts only if both lists
+/// are the same. SQLite ignores the unfinished end of a `-wal`.
+struct SQLiteCopy: Sendable {
+    var largest = SQLiteTableFile.largestCopy
+    var tries = 20
+    var canClone = true
+    var freeSpace: @Sendable (URL) -> Int64 = { folder in
+        var info = statfs()
+        guard statfs(folder.path, &info) == 0 else { return 0 }
+        return Int64(info.f_bavail) * Int64(info.f_bsize)
+    }
+    /// For tests: runs after the first list, before the copy.
+    var beforeCopy: @Sendable () -> Void = {}
+
+    /// Free space to leave for SQLite's own small files.
+    static let spare: Int64 = 16 * 1_048_576
+
+    private enum Lock { case taken(writerWaiting: Bool), busy, unavailable }
+
+    func make(of url: URL) async throws -> CopyFolder {
+        let folder = try CopyFolder()
+        for _ in 0..<tries {
+            try TableError.checkCancelled()
+            if try attempt(url, into: folder) { return folder }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        try TableError.checkCancelled()
+        throw TableError.busy
+    }
+
+    /// False when something moved. Then the copies made so far are useless.
+    private func attempt(_ url: URL, into folder: CopyFolder) throws -> Bool {
+        let main = try TableSource(url)
+        guard main.version.size > 0 else { throw TableError.empty }
+        let head = try main.bytes(at: 0, count: 100)
+        guard head.starts(with: SQLiteTableFile.magic) else { throw TableError.notADatabase }
+        let paths = [url.path, url.path + "-wal", url.path + "-journal"]
+        let before = paths.map { TableSource.Version(at: $0) }
+        guard before[0] == main.version else { return false }
+        guard before.reduce(0, { $0 + ($1?.size ?? 0) }) <= largest else { throw TableError.tooLarge }
+        beforeCopy()
+
+        var copiesJournal = before[2] != nil
+        var isLocked = false
+        let usesWAL = (head.count > 19 && head[19] == 2) || before[1] != nil
+        if !usesWAL {
+            switch lock(main.descriptor) {
+            case .taken(let writerWaiting):
+                isLocked = true
+                // That writer has saved its journal but not touched the file.
+                if writerWaiting { copiesJournal = false }
+            case .busy: return false
+            case .unavailable: break // Such as a network disk: the lists decide.
+            }
+        }
+        defer { if isLocked { set(F_UNLCK, main.descriptor, start: Self.sharedStart, length: Self.sharedLength) } }
+
+        try copy(main, to: folder.database.path, in: folder.url)
+        for (index, suffix) in [(1, "-wal"), (2, "-journal")] {
+            let destination = folder.database.path + suffix
+            unlink(destination)
+            guard before[index] != nil, index == 1 || copiesJournal else { continue }
+            guard let sidecar = try? TableSource(URL(fileURLWithPath: paths[index])) else {
+                if TableSource.Version(at: paths[index]) == nil { return false }
+                throw TableError.copyFailed
+            }
+            guard sidecar.version == before[index] else { return false }
+            try copy(sidecar, to: destination, in: folder.url)
+        }
+        let after = paths.map { TableSource.Version(at: $0) }
+        guard after[0] == before[0], after[1] == before[1] else { return false }
+        // Under the lock, a writer may start a new journal without touching
+        // the file. Without the lock, a journal that appears means trouble.
+        if copiesJournal || !isLocked { guard after[2] == before[2] else { return false } }
+        if copiesJournal, try namesAnotherJournal(folder.database.path + "-journal") { throw TableError.unfinished }
+        return true
+    }
+
+    // MARK: Copying one file
+
+    /// A clone shares the original's blocks, so it takes no time and no space.
+    /// Neither way brings along a Finder lock or permissions.
+    private func copy(_ source: TableSource, to destination: String, in folder: URL) throws {
+        unlink(destination)
+        let free = freeSpace(folder)
+        guard free >= Self.spare else { throw TableError.noSpace }
+        if canClone, fclonefileat(source.descriptor, AT_FDCWD, destination, 0) == 0 {
+            guard chflags(destination, 0) == 0, chmod(destination, 0o600) == 0 else { throw TableError.copyFailed }
+            return
+        }
+        guard free >= Int64(source.version.size) + Self.spare else { throw TableError.noSpace }
+        let output = open(destination, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard output >= 0 else { throw TableError.copyFailed }
+        defer { Darwin.close(output) }
+        var offset = 0
+        while offset < source.version.size {
+            try TableError.checkCancelled()
+            let bytes = try source.bytes(at: offset, count: min(1_048_576, source.version.size - offset))
+            // Shorter than it was: the lists will differ.
+            guard !bytes.isEmpty else { return }
+            var written = 0
+            while written < bytes.count {
+                let count = bytes.withUnsafeBytes { write(output, $0.baseAddress.map { $0 + written }, bytes.count - written) }
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { throw errno == ENOSPC ? TableError.noSpace : TableError.copyFailed }
+                written += count
+            }
+            offset += bytes.count
+        }
+    }
+
+    /// A journal can end with the name of another file that belongs to a
+    /// change over several databases. Recovering such a copy would make SQLite
+    /// look for, and perhaps delete, that file at its real place.
+    private func namesAnotherJournal(_ path: String) throws -> Bool {
+        let journal = try TableSource(URL(fileURLWithPath: path))
+        guard journal.version.size >= 16 else { return false }
+        let end = try journal.bytes(at: journal.version.size - 8, count: 8)
+        return end == [0xD9, 0xD5, 0x05, 0xF9, 0x20, 0xA1, 0x63, 0xD7]
+    }
+
+    // MARK: SQLite's locks (sqlite.org/lockingv3.html)
+
+    private static let pendingByte: off_t = 0x4000_0000
+    private static let reservedByte = pendingByte + 1
+    private static let sharedStart = pendingByte + 2
+    private static let sharedLength: off_t = 510
+
+    @discardableResult
+    private func set(_ type: Int32, _ descriptor: Int32, start: off_t, length: off_t) -> Int32 {
+        var lock = flock(l_start: start, l_len: length, l_pid: 0, l_type: Int16(type), l_whence: Int16(SEEK_SET))
+        return fcntl(descriptor, F_OFD_SETLK, &lock) == 0 ? 0 : errno
+    }
+
+    private func lock(_ descriptor: Int32) -> Lock {
+        // Through the pending byte first, so a waiting writer isn't starved.
+        for (start, length) in [(Self.pendingByte, off_t(1)), (Self.sharedStart, Self.sharedLength)] {
+            let failure = set(F_RDLCK, descriptor, start: start, length: length)
+            guard failure != 0 else { continue }
+            if start == Self.sharedStart { set(F_UNLCK, descriptor, start: Self.pendingByte, length: 1) }
+            return failure == EAGAIN || failure == EACCES ? .busy : .unavailable
+        }
+        set(F_UNLCK, descriptor, start: Self.pendingByte, length: 1)
+        var writer = flock(l_start: Self.reservedByte, l_len: 1, l_pid: 0, l_type: Int16(F_WRLCK), l_whence: Int16(SEEK_SET))
+        guard fcntl(descriptor, F_OFD_GETLK, &writer) == 0 else { return .taken(writerWaiting: false) }
+        return .taken(writerWaiting: writer.l_type != Int16(F_UNLCK))
     }
 }
 
-/// The AI-facing reader: table names, columns with types, row counts and at
-/// most five sample rows per table, for at most twenty tables. Each table,
-/// column and sample block is its own passage, so any of them can be left
-/// out on its own. Nothing here ever reads the whole file into passages.
+// MARK: - What an AI gets
+
+/// Table names, columns with types, row counts and a few sample rows, within
+/// `TablePassages`' limits.
 public struct SQLiteReader: DocumentReader {
     public init() {}
 
     public var formats: Set<DocumentFormat> { [.sqlite] }
 
     public func passages(of file: DocumentFile) async throws -> [Passage] {
-        let tableFile: SQLiteTableFile
-        do {
-            tableFile = try await SQLiteTableFile.open(file.url)
-        } catch let error as TableError where error == .tooLarge {
-            throw DocumentError.tooLarge(limit: SQLiteTableFile.largestCopy)
-        } catch {
-            throw DocumentError.unreadable
-        }
-        do {
-            return try await Self.passages(tableFile: tableFile)
-        } catch let error as TableError where error == .tooLarge {
-            throw DocumentError.tooLarge(limit: SQLiteTableFile.largestCopy)
-        } catch is TableError {
-            throw DocumentError.unreadable
-        }
-    }
-
-    static func passages(tableFile: SQLiteTableFile) async throws -> [Passage] {
-        let tables: [TableInfo]
-        do { tables = try await tableFile.tables() } catch { await tableFile.close(); throw error }
-        guard !tables.isEmpty else {
-            await tableFile.close()
-            return [Passage(id: Passage.id("t", 1, 1), text: "This database has no tables.", place: "Database")]
-        }
-        var passages: [Passage] = []
-        for (index, table) in tables.prefix(20).enumerated() {
-            let tableNumber = index + 1
-            let countText = table.rowCount.map { "\($0) rows" } ?? "an unknown number of rows"
-            let kind = table.isView ? "View" : "Table"
-            passages.append(Passage(
-                id: Passage.id("t", tableNumber, 1),
-                text: "\(kind) \(table.name): \(countText), \(table.columns.count) columns.",
-                place: "\(kind) \(table.name)"))
-            for (columnIndex, column) in table.columns.enumerated() {
-                let type = column.declaredType.isEmpty ? "" : " (\(column.declaredType))"
-                passages.append(Passage(
-                    id: Passage.id("t", tableNumber, columnIndex + 2),
-                    text: "Column \(column.name)\(type) in \(table.name).",
-                    place: "\(table.name), column \(column.name)"))
-            }
-            let sampleID = Passage.id("t", tableNumber, table.columns.count + 2)
-            if table.isTooWide {
-                passages.append(Passage(id: sampleID,
-                    text: "Sample rows for \(table.name) were not read because the table has too many columns.",
-                    place: "\(table.name), sample rows"))
-            } else {
-                do {
-                    let sample = try await tableFile.page(table: table.name, offset: 0, limit: 5, sort: nil, filter: nil)
-                    let lines = sample.rows.map { row in
-                        zip(table.columns, row).map { "\($0.name): \($1.displayText)" }.joined(separator: "; ")
-                    }
-                    passages.append(Passage(id: sampleID,
-                        text: lines.isEmpty ? "No sample rows in \(table.name)." : "Sample rows from \(table.name):\n" + lines.joined(separator: "\n"),
-                        place: "\(table.name), sample rows"))
-                } catch {
-                    passages.append(Passage(id: sampleID,
-                        text: "Sample rows for \(table.name) could not be read safely.",
-                        place: "\(table.name), sample rows"))
-                }
-            }
-        }
-        await tableFile.close()
-        return passages
+        try await TablePassages.read(largest: SQLiteTableFile.largestCopy) { try await SQLiteTableFile.open(file.url) }
     }
 }

@@ -56,7 +56,7 @@ let package = Package(
         .testTarget(name: "ContextMeterTests", dependencies: ["ContextMeter", "ContextAI", "ContextDomain", "ContextSQLite"], path: "Tests/ContextMeterTests"),
         // Readers that need PDFKit, Vision, ImageIO, AppKit or SQLite (ADR-0003).
         .target(name: "ContextDocuments", dependencies: ["ContextDomain", "ContextSQLite"]),
-        .testTarget(name: "ContextDocumentsTests", dependencies: ["ContextDocuments", "ContextDomain", "ContextSQLite"]),
+        .testTarget(name: "ContextDocumentsTests", dependencies: ["ContextDocuments", "ContextDomain", "ContextSQLite"], exclude: ["TableFixtures"]),
         .testTarget(name: "ContextIndexTests", dependencies: ["ContextIndex", "ContextDomain", "ContextSQLite", "ContextVault"], path: "Tests/ContextIndexTests"),
     ]
 )
