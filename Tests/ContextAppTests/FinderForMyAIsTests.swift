@@ -175,6 +175,34 @@ private final class SlowAISearch {
         model.end()
     }
 
+    /// ↵ pressed just after switching the filter: it waits for the new
+    /// filter's answer and opens only that answer's first row.
+    @Test func returnJustAfterSwitchingTheFilterWaitsForTheNewAnswer() async throws {
+        let slow = SlowAISearch()
+        let model = slow.model()
+        let view = FinderView(model: model, actions: FinderActions(open: { _, _ in }))
+        var opened: [String] = []
+        view.onOpen = { item, _ in opened.append(item.path) }
+        model.begin(project: nil)
+        #expect(await finderWait { slow.waiting.count == 1 })
+        slow.reply(0)
+        #expect(await finderWait { model.shown?.text == "" })
+
+        model.type("zebra")
+        model.setForMyAIs(true)
+        #expect(await finderWait { slow.waiting.count == 2 })
+        #expect(view.handle(#selector(NSResponder.insertNewline(_:))))
+        #expect(opened.isEmpty && !model.isCurrent)
+
+        slow.reply(0)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(opened.isEmpty, "the unfiltered answer must not open")
+        slow.reply(0)
+        #expect(await finderWait { !opened.isEmpty })
+        #expect(opened == ["ai-zebra-first.md"])
+        model.end()
+    }
+
     @Test func turningTheFilterWhileReturnWaitsDropsTheReturn() async throws {
         let slow = SlowAISearch()
         let model = slow.model()
@@ -340,6 +368,23 @@ private final class SlowAISearch {
         #expect(Set(typed.answer.hits.map(\.path)) == ["Notes/prompt.md", "Skills/client-report/SKILL.md", "Notes/voice.md", "Notes/pack.md", "AGENTS.md"])
         let ordinary = try await vault.index.find("quokka", inProject: nil)
         #expect(ordinary.answer.hits.contains { $0.path == "plain.md" })
+    }
+
+    /// Project and AI filter together, on the real index: both must hold.
+    @Test func theRealIndexFiltersByProjectAndAIsTogether() async throws {
+        let vault = try AIVault()
+        defer { vault.finish() }
+        try vault.fill()
+        try vault.write("Projects/HeronAtelier/brief.md", "---\ntype: prompt\n---\nquokka words here\n", daysAgo: 0.2)
+        try vault.write("Projects/HeronAtelier/plain.md", "# HeronAtelier plain\n\nquokka words here\n", daysAgo: 0.1)
+        await vault.start()
+
+        let both = try await vault.index.find("quokka", inProject: "HeronAtelier", forMyAIs: true)
+        #expect(both.answer.hits.map(\.path) == ["Projects/HeronAtelier/brief.md"])
+        let listed = try await vault.index.find("", inProject: "HeronAtelier", forMyAIs: true)
+        #expect(listed.answer.hits.map(\.path) == ["Projects/HeronAtelier/brief.md"])
+        let projectOnly = try await vault.index.find("quokka", inProject: "HeronAtelier")
+        #expect(Set(projectOnly.answer.hits.map(\.path)) == ["Projects/HeronAtelier/brief.md", "Projects/HeronAtelier/plain.md"])
     }
 
     @Test func keyboardOnlyFromToggleToOpen() async throws {
