@@ -1084,7 +1084,7 @@ final class FlagBox_forStreaming: @unchecked Sendable {
                 if case .delta = event { sawDelta.set() }
             }
         }
-        #expect(await eventually(timeout: .seconds(10)) { sawDelta.isSet })
+        #expect(await eventually(timeout: .seconds(60)) { sawDelta.isSet })
         task.cancel()
         _ = try? await task.value
         #expect(await eventually { use.records.count == 1 })

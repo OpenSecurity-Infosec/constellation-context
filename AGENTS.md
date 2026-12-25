@@ -79,6 +79,7 @@ Ember 1.1 is offered by provider `muse` when that is enabled, and otherwise by `
 | `ContextStore` | `NoteStore`, `Workspace` + `ContextCommand` (the one mutation path), the project model, migration | UI |
 | `ContextHarness` | Context assembly, delivery and the kept-current file, `HarnessConnector`/`RouterSync` interfaces and stubs | UI |
 | `ContextAI` | OpenAI-compatible model client, AI actions as proposals, line diff | UI, other Context modules |
+| `ContextMeter` | Counts every model call and holds it to the limits (`Meter`, `UsageRecorder`, `usage.sqlite`). Every `ModelClient` in the app is made with its gate and sink | UI, notes and their text |
 | `ContextMath` | Math, unit, and currency evaluation | UI |
 | `ContextExport` | Export and handoff | UI |
 | `InkCore`, `RoughSwift` | Whiteboards in Excalidraw's format: open, save, join two copies (`BoardFile`), shapes and the hand-drawn line. Copied in, see ADR-0004 | Other Context modules, disk, network, UI |

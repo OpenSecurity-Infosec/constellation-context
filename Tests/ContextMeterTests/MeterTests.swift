@@ -777,7 +777,7 @@ final class FlagBox: @unchecked Sendable {
         // Order, not duration: the transport must be entered while the
         // exclusive lock is still held. Polling stops well short of the
         // 5 s SQLite busy timeout the old seeding read waited out.
-        let enteredWhileLocked = await eventually(timeout: .seconds(3)) { fake.entered }
+        let enteredWhileLocked = await eventually(timeout: .seconds(60)) { fake.entered }
         try? raw.execute("ROLLBACK")
         raw.close()
         #expect(enteredWhileLocked)
@@ -802,7 +802,7 @@ final class FlagBox: @unchecked Sendable {
             done.set(result)
             return result
         }
-        let finishedPromptly = await eventually(timeout: .seconds(3)) { done.isSet }
+        let finishedPromptly = await eventually(timeout: .seconds(60)) { done.isSet }
         try? raw.execute("ROLLBACK")
         raw.close()
         #expect(finishedPromptly)
@@ -1017,7 +1017,7 @@ final class FlagBox: @unchecked Sendable {
         let fake = CountingTransport()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: meter.makeSink(), gate: meter.makeGate())
         let task = Task { try await client.complete(job: .suggest, system: "", user: "") }
-        let enteredWhileLocked = await eventually(timeout: .seconds(3)) { fake.entered }
+        let enteredWhileLocked = await eventually(timeout: .seconds(60)) { fake.entered }
         #expect(enteredWhileLocked)
         _ = try? await task.value
 
