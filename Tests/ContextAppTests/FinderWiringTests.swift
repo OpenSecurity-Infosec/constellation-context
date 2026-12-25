@@ -85,6 +85,7 @@ final class SearchDesk {
         await search.start()
         search.desk.type("unsaved words", into: tv)
         try search.write("Scratch/Heron.md", "# Heron\n\nkingfisher\n")
+        try search.write("Scratch/Later.md", "written after it")
         let finder = try await search.find("kingfisher", "Scratch/Heron.md")
         #expect(finder.panel.parent === search.controller.window)
         #expect(try search.desk.file() == "First\nunsaved words", "saved before searching")
@@ -95,7 +96,12 @@ final class SearchDesk {
         #expect(search.controller.note.text == "# Heron\n\nkingfisher\n")
         #expect(tv.string == "# Heron\n\nkingfisher\n")
         #expect(try search.desk.file() == "First\nunsaved words, more")
-        #expect(await search.eventually { try await search.index.find("", inProject: nil).answer.hits.first?.path == "Scratch/Heron.md" })
+        // Not the first: the note left behind was saved in the same moment.
+        #expect(await search.eventually {
+            let paths = try await search.index.find("", inProject: nil).answer.hits.map(\.path)
+            guard let opened = paths.firstIndex(of: "Scratch/Heron.md"), let later = paths.firstIndex(of: "Scratch/Later.md") else { return false }
+            return opened < later
+        })
     }
 
     @Test func everyKindOfFileOpensSomewhere() async throws {
@@ -307,7 +313,9 @@ final class SearchDesk {
         try escape(in: finder.panel)
         #expect(!finder.isOpen && window.isVisible && window.firstResponder === tv)
         try escape(in: window)
-        #expect(!finder.isOpen && window.isVisible && window.childWindows?.isEmpty != false)
+        #expect(!finder.isOpen && !window.isVisible, "the second one closes the overlay, as without a finder")
+        #expect(try search.desk.file() == "First\ntyped")
+        search.controller.toggle()
         search.desk.type(" on", into: tv)
         #expect(tv.string == "First\ntyped on")
 
