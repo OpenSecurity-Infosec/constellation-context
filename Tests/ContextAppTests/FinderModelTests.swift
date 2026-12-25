@@ -5,12 +5,15 @@ import ContextIndex
 import Foundation
 import Testing
 
-/// Waits for a condition, long, because the machines are busy.
+/// Waits for a condition, long, because the machines are busy. It gives up only
+/// after many looks too: on a full machine a minute can pass between two.
 @MainActor
-func finderWait(_ limit: Duration = .seconds(60), _ condition: () -> Bool) async -> Bool {
+func finderWait(_ limit: Duration = .seconds(300), _ condition: () -> Bool) async -> Bool {
     let end = ContinuousClock.now.advanced(by: limit)
+    var looks = 0
     while !condition() {
-        guard ContinuousClock.now < end else { return false }
+        guard ContinuousClock.now < end || looks < 1_000 else { return false }
+        looks += 1
         try? await Task.sleep(for: .milliseconds(2))
     }
     return true

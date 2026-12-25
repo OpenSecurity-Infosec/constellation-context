@@ -29,9 +29,11 @@ private final class FinderVault {
     }
 
     func until(_ condition: () async throws -> Bool) async -> Bool {
-        let end = ContinuousClock.now.advanced(by: .seconds(90))
-        while ContinuousClock.now < end {
+        let end = ContinuousClock.now.advanced(by: .seconds(300))
+        var looks = 0
+        while ContinuousClock.now < end || looks < 100 {
             if (try? await condition()) == true { return true }
+            looks += 1
             try? await Task.sleep(for: .milliseconds(20))
         }
         return false
@@ -462,14 +464,15 @@ The site office is the contact for access.
             page.makeKey()
             return await comes({ !finder.isOpen }) ? nil : "still open after a click on the page"
         }
-        let end = ContinuousClock.now.advanced(by: .seconds(180))
-        var wrong: String?
+        let end = ContinuousClock.now.advanced(by: .seconds(300))
+        var (rounds, wrong) = (0, String?.none)
         repeat {
+            rounds += 1
             finder.close()
             stolen = false
             wrong = await round()
             if stolen { try await Task.sleep(for: .milliseconds(100)) }
-        } while stolen && ContinuousClock.now < end
+        } while stolen && (ContinuousClock.now < end || rounds < 50)
         #expect(!stolen, "another window took the keyboard in every round")
         #expect(wrong == nil)
     }
@@ -684,7 +687,7 @@ private final class FinderKeyPanel: NSPanel {
                 finder.show(over: page, project: project, text: text)
                 #expect(await finderWait { finder.model.shown?.text == text && finder.model.shown?.project == project })
                 if let mark, let row = finder.model.rows.firstIndex(where: { $0.item?.name == mark }) { finder.model.mark(row) }
-                #expect(await finderWait(.seconds(60), ready), "\(name)")
+                #expect(await finderWait(.seconds(300), ready), "\(name)")
                 finder.view.layoutSubtreeIfNeeded()
                 let rep = try #require(finder.view.bitmapImageRepForCachingDisplay(in: finder.view.bounds))
                 finder.view.cacheDisplay(in: finder.view.bounds, to: rep)

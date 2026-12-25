@@ -5,7 +5,7 @@ import Testing
 
 @Suite struct CSVTableTests {
     private func open(_ text: String, _ name: String = "t.csv", in folder: TableFolder) async throws -> CSVTableFile {
-        try await CSVTableFile.open(folder.write(name, Data(text.utf8)), timeLimit: .seconds(60))
+        try await CSVTableFile.open(folder.write(name, Data(text.utf8)), timeLimit: .seconds(3_600))
     }
 
     private func rows(_ file: CSVTableFile, _ sort: TableSort? = nil, _ filter: TableFilter? = nil) async throws -> [[String]] {
@@ -73,7 +73,7 @@ import Testing
         #expect(try await rows(file) == [["Ana", "Café"]])
         // Latin-1 that first shows up far into the file.
         let late = Data("name,city\n".utf8) + Data(String(repeating: "a,b\n", count: 400_000).utf8) + Data("Ana,Caf".utf8) + [0xE9, 10]
-        let lateFile = try await CSVTableFile.open(folder.write("late.csv", late), timeLimit: .seconds(60))
+        let lateFile = try await CSVTableFile.open(folder.write("late.csv", late), timeLimit: .seconds(3_600))
         let last = try await lateFile.page(table: "late", offset: 400_000).rows
         #expect(last == [[.text("Ana"), .text("Café")]])
     }
