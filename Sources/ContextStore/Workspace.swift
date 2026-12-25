@@ -113,7 +113,8 @@ public final class Workspace: @unchecked Sendable {
             let day = NoteTemplate.expand("{{date}}", at: date, timeZone: zone)
             let url = vault.scratch.appendingPathComponent(day + ".md")
             if !FileManager.default.fileExists(atPath: url.path) {
-                try Data(("# " + day + "\n\n").utf8).write(to: url, options: .withoutOverwriting)
+                // Made by another program a moment ago is as good.
+                do { try VaultFile.create(Data(("# " + day + "\n\n").utf8), at: url) } catch let error as POSIXError where error.code == .EEXIST {}
             }
             let s = store(for: .scratch)
             _ = s.reloadFromDisk()
@@ -169,8 +170,11 @@ public final class Workspace: @unchecked Sendable {
             try FileManager.default.createDirectory(at: p.docs, withIntermediateDirectories: true)
             let stem = file.deletingPathExtension().lastPathComponent
             let ext = file.pathExtension.isEmpty ? "md" : file.pathExtension
-            let dest = NoteFileName.available(stem: stem, ext: ext, in: p.docs)
-            try FileManager.default.copyItem(at: file, to: dest)
+            // Copied under a hidden name first: another program never sees half.
+            let draft = p.docs.appendingPathComponent(".\(UUID().uuidString).context-copy")
+            defer { try? FileManager.default.removeItem(at: draft) }
+            try FileManager.default.copyItem(at: file, to: draft)
+            _ = try VaultFile.move(draft, stem: stem, ext: ext, to: p.docs)
             return .project(name)
         case .writeDocument(let name, let fileName, let text):
             let p = try existingProject(name)
@@ -192,7 +196,7 @@ public final class Workspace: @unchecked Sendable {
             if old == destination { return .project(project) }
             guard FileManager.default.fileExists(atPath: old.path),
                   !FileManager.default.fileExists(atPath: destination.path) else { throw WorkspaceError.noSuchDocument }
-            try FileManager.default.moveItem(at: old, to: destination)
+            try VaultFile.move(old, to: destination)
             return .project(project)
         case .removeDocument(let name, let fileName):
             let p = try existingProject(name)
@@ -203,7 +207,7 @@ public final class Workspace: @unchecked Sendable {
             let trash = vault.trash.appendingPathComponent("Projects/\(name)/docs", isDirectory: true)
             try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
             let stem = url.deletingPathExtension().lastPathComponent
-            try FileManager.default.moveItem(at: url, to: NoteFileName.available(stem: stem, ext: url.pathExtension, in: trash))
+            _ = try VaultFile.move(url, stem: stem, ext: url.pathExtension, to: trash)
             return .project(name)
         case .attachReference(let name, let reference):
             try updateManifest(name) { m in
@@ -262,8 +266,7 @@ public final class Workspace: @unchecked Sendable {
         let fm = FileManager.default
         if !fm.fileExists(atPath: folder.path) {
             try fm.createDirectory(at: folder.appendingPathComponent("docs", isDirectory: true), withIntermediateDirectories: true)
-            let context = folder.appendingPathComponent("context.md")
-            try "# \(name)\n\n".write(to: context, atomically: true, encoding: .utf8)
+            do { try VaultFile.create(Data("# \(name)\n\n".utf8), at: folder.appendingPathComponent("context.md")) } catch let error as POSIXError where error.code == .EEXIST {}
         }
         lock.withLock { stores[.project(name)] = nil }
         return name

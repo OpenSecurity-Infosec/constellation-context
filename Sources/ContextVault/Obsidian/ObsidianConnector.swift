@@ -124,8 +124,10 @@ public struct ObsidianConnector: VaultConnector {
     public func create(title: String, body: String) async throws -> VaultNote {
         try ensureRoot()
         let folder = try newNoteFolder()
-        let url = NoteFileName.available(stem: NoteFileName.slug(title), in: folder)
-        try write(body, to: url)
+        let url: URL
+        do { url = try VaultFile.create(Data(body.utf8), stem: NoteFileName.slug(title), in: folder) } catch {
+            throw VaultError.unavailable("Could not write to \(folder.lastPathComponent). Check the vault folder's permissions.")
+        }
         guard let rel = relativePath(url) else { throw VaultError.invalid("Could not create the note.") }
         return try await read(VaultNoteRef(vaultID: id, noteID: rel))
     }
