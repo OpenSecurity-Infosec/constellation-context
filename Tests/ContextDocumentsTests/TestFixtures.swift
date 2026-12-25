@@ -268,9 +268,9 @@ enum Fixtures {
     /// After each new build macOS prepares Vision for it, which can take many
     /// minutes when other programs are in line. That is not what a test of
     /// reading should fail on.
-    static func waitForVision() async throws {
+    static func waitForVision(_ helper: ReaderHelper = ReaderHelper()) async throws {
         for _ in 0..<8 {
-            do { return try await ReaderHelper().prepare() } catch VisualDocumentError.visionNotReady {}
+            do { return try await helper.prepare() } catch VisualDocumentError.visionNotReady {}
         }
         Issue.record("macOS didn't get text recognition ready in time")
     }
