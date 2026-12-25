@@ -31,6 +31,10 @@ public final class NoteStore: @unchecked Sendable {
     private var entries: [UUID: Entry] = [:]
     private var index = Index()
     private var outsideChanges: [UUID: OutsideChange] = [:]
+    /// The files of notes that are no longer in the folder.
+    private var departed: [UUID: FileIdentity] = [:]
+    /// The clock for `Doubt`. Tests have their own.
+    var now: @Sendable () -> Date = { Date() }
 
     /// What a save did about a file that another app had changed since the
     /// store last read or wrote it.
@@ -38,7 +42,7 @@ public final class NoteStore: @unchecked Sendable {
         /// Different lines were changed, so the file now has both edits. The
         /// note's text here is still only the person's until `reloadFromDisk`.
         case merged
-        /// The same lines were changed. The note has the person's text, and
+        /// The same lines were changed. The note has the person's there, and
         /// the other version is a note of its own in the same folder. Its id
         /// is nil when that version isn't readable as text.
         case keptBoth(copy: UUID?)
@@ -62,7 +66,19 @@ public final class NoteStore: @unchecked Sendable {
         var diskHash: SHA256Digest?
         /// The file also has an outside edit this text doesn't show yet.
         var behind = false
+        var identity: FileIdentity?
+        var doubt: Doubt?
     }
+
+    /// A file that is suddenly empty or not text is probably being written.
+    /// It is a change only when a second look, `moment` later, finds the same.
+    struct Doubt {
+        var hash: SHA256Digest
+        var since: Date
+        var isSettled = false
+    }
+
+    public static let moment: TimeInterval = 1
 
     struct Index: Codable {
         var version = 1
@@ -155,6 +171,32 @@ public final class NoteStore: @unchecked Sendable {
         lock.withLock { entries[id]?.url }
     }
 
+    /// The note's file whatever its name, also after it left the folder.
+    public func identity(id: UUID) -> FileIdentity? {
+        lock.withLock { entries[id]?.identity ?? departed[id] }
+    }
+
+    /// Whether the note has text that isn't in its file.
+    public func isUnsaved(id: UUID) -> Bool {
+        lock.withLock { entries[id]?.dirty ?? false }
+    }
+
+    /// Whether a file has to be looked at again after `moment`.
+    public var isInDoubt: Bool {
+        lock.withLock { entries.values.contains { $0.doubt.map { !$0.isSettled } ?? false } }
+    }
+
+    /// Lets go of a note whose file went to another folder, with what was
+    /// typed and the text it was typed into. Nil when nothing is unsaved.
+    public func release(id: UUID) -> (text: String, base: String)? {
+        lock.withLock {
+            guard let entry = entries[id], entry.dirty else { return nil }
+            entries[id] = nil
+            departed[id] = nil
+            return (entry.note.text, entry.base)
+        }
+    }
+
     /// The outside change the last saves of this note met, once: asking
     /// clears it.
     public func takeOutsideChange(id: UUID) -> OutsideChange? {
@@ -182,7 +224,7 @@ public final class NoteStore: @unchecked Sendable {
         lock.withLock {
             guard entries[id] != nil else { return }
             edit(id, text: text)
-            write(id)
+            write(id, certain: true)
         }
     }
 
@@ -209,17 +251,18 @@ public final class NoteStore: @unchecked Sendable {
     }
 
     /// Writes staged changes to disk. Safe to call redundantly. A note that
-    /// could not be saved stays staged.
-    public func flush() {
+    /// could not be saved stays staged, and so does one whose file is in
+    /// doubt or in another folder now, unless this is the last chance.
+    public func flush(certain: Bool = false) {
         lock.withLock {
-            for id in entries.keys where entries[id]?.dirty == true { write(id) }
+            for id in entries.keys where entries[id]?.dirty == true { write(id, certain: certain) }
         }
     }
 
     public func trash(id: UUID) {
         lock.withLock {
             guard entries[id] != nil else { return }
-            if entries[id]?.dirty == true { write(id) }
+            if entries[id]?.dirty == true { write(id, certain: true) }
             let now = Date()
             entries[id]?.note.trashedAt = now
             guard let url = entries[id]?.url else {
@@ -318,7 +361,7 @@ public final class NoteStore: @unchecked Sendable {
 
     /// Returns the copy it had to make of an outside version, if any.
     @discardableResult
-    private func write(_ id: UUID) -> UUID? {
+    private func write(_ id: UUID, certain: Bool = false) -> UUID? {
         guard var entry = entries[id] else { return nil }
         entry.dirty = false
         if entry.url == nil {
@@ -336,8 +379,8 @@ public final class NoteStore: @unchecked Sendable {
             }
         }
         var copy: UUID?
-        if let url = entry.url {
-            let outcome = save(&entry, to: url)
+        if entry.url != nil {
+            let outcome = save(&entry, certain: certain)
             copy = outcome.copy
             if outsideChanges[id] == .readOnly { outsideChanges[id] = nil }
             // Nothing that comes after a copy matters more than the copy.
@@ -351,59 +394,101 @@ public final class NoteStore: @unchecked Sendable {
     }
 
     /// Writes the note over the file only if the file is still the one last
-    /// seen. Otherwise the outside edit is merged in, or kept as a copy.
+    /// seen. Otherwise the outside edit is joined in, and words that would get
+    /// lost by that are kept as a copy.
     ///
     /// What remains: another app that saves between the last read here and
     /// the rename that ends the atomic write (well under a millisecond for a
     /// normal note) is still overwritten. macOS has no compare-and-swap for
     /// files.
-    private func save(_ entry: inout Entry, to url: URL) -> (change: OutsideChange?, copy: UUID?) {
+    private func save(_ entry: inout Entry, certain: Bool) -> (change: OutsideChange?, copy: UUID?) {
         let mine = entry.note.text
         var kept: (change: OutsideChange, copy: UUID?)?
         // Stays staged unless a write below succeeds.
         entry.dirty = true
-        if FileManager.default.isReadOnlyFile(at: url) { return (.readOnly, nil) }
-        // Merging takes time, so the file is read again before the write and
+        // Joining takes time, so the file is read again before the write and
         // the work redone if it moved. A file that never rests waits for the
         // next save.
         for _ in 0..<4 {
+            guard let url = entry.url else { break }
+            if FileManager.default.isReadOnlyFile(at: url) { return (.readOnly, nil) }
             let data: Data
             do {
                 data = try Data(contentsOf: url)
             } catch CocoaError.fileReadNoSuchFile {
+                if let place = entry.identity?.location(in: vault) {
+                    if adopt(&entry, at: place) { continue }
+                    if !certain { break }
+                }
                 // Deleted elsewhere: the text goes back.
                 try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 put(mine, over: nil, at: url, &entry)
-                return (kept?.change, kept?.copy)
+                break
             } catch {
-                return (kept?.change, kept?.copy)
+                break
             }
             let hash = SHA256.hash(data: data)
             let isNew = hash != entry.diskHash
             if !isNew, !entry.behind {
                 put(mine, over: data, at: url, &entry)
-                return (kept?.change, kept?.copy)
+                break
             }
             let theirs = Self.decode(data)
-            let merged = theirs.flatMap { LineMerge.merge(base: entry.base, mine: mine, theirs: $0) }
-            if merged == nil {
+            if isInDoubt(&entry, data, theirs), !certain { break }
+            let joined = theirs.map { NoteMerge.join(base: entry.base, mine: mine, theirs: $0, body: LineMerge.join) }
+            if joined?.lost.isEmpty != true, !hasCopy(of: data, joined?.lost, against: mine, beside: url) {
                 guard let copy = keepCopy(of: data, text: theirs, against: mine, beside: url, trashedAt: entry.note.trashedAt) else {
-                    return (kept?.change, kept?.copy)
+                    break
                 }
                 kept = (.keptBoth(copy: copy.id), copy.id)
                 // The person's version stays the newer of the two.
                 entry.note.updatedAt = Date()
             }
             guard (try? Data(contentsOf: url)) == data else { continue }
-            if let merged, let theirs, merged.utf8.elementsEqual(theirs.utf8) {
+            if let joined, let theirs, joined.text.utf8.elementsEqual(theirs.utf8) {
                 entry.settle(mine, file: data, says: theirs, date: Self.freshDate(url))
             } else {
-                put(merged ?? mine, over: data, at: url, &entry)
+                put(joined?.text ?? mine, over: data, at: url, &entry)
             }
             if kept == nil, isNew, !entry.dirty { return (.merged, nil) }
             break
         }
         return (kept?.change, kept?.copy)
+    }
+
+    /// Whether to wait for a second look at a file that is suddenly empty or
+    /// not text; see `Doubt`.
+    private func isInDoubt(_ entry: inout Entry, _ data: Data, _ text: String?) -> Bool {
+        guard text?.isEmpty != false, !entry.base.isEmpty else {
+            entry.doubt = nil
+            return false
+        }
+        let hash = SHA256.hash(data: data), now = now()
+        guard let doubt = entry.doubt, doubt.hash == hash else {
+            entry.doubt = Doubt(hash: hash, since: now)
+            return true
+        }
+        if now.timeIntervalSince(doubt.since) >= Self.moment { entry.doubt?.isSettled = true }
+        return entry.doubt?.isSettled != true
+    }
+
+    /// The note's file has another name now, or is in the trash. False when it
+    /// is in neither of this pad's folders.
+    private func adopt(_ entry: inout Entry, at url: URL) -> Bool {
+        let parent = vault.relativePath(of: url.deletingLastPathComponent())
+        let isTrashed = parent == vault.relativePath(of: trashFolder)
+        guard isTrashed || parent == vault.relativePath(of: folder) else { return false }
+        guard let new = vault.relativePath(of: url) else { return false }
+        if let old = entry.url.flatMap(vault.relativePath(of:)), old != new {
+            index.notes[new] = index.notes.removeValue(forKey: old) ?? Index.Record(id: entry.note.id, createdAt: entry.note.createdAt)
+            if isTrashed != entry.note.isTrashed {
+                entry.note.trashedAt = isTrashed ? Date() : nil
+                index.notes[new]?.trashedAt = entry.note.trashedAt
+            }
+            saveIndex()
+        }
+        entry.url = vault.url(forRelativePath: new)
+        return true
     }
 
     /// The write itself. Keeps a byte order mark the file starts with, which
@@ -414,7 +499,7 @@ public final class NoteStore: @unchecked Sendable {
         entry.settle(entry.note.text, file: Data(full.utf8), says: text, date: Self.freshDate(url))
     }
 
-    private static let byteOrderMark: [UInt8] = [0xEF, 0xBB, 0xBF]
+    static let byteOrderMark: [UInt8] = [0xEF, 0xBB, 0xBF]
 
     /// The file's text without a byte order mark, or nil if it isn't UTF-8.
     static func decode(_ data: Data) -> String? {
@@ -459,9 +544,22 @@ public final class NoteStore: @unchecked Sendable {
         for (id, entry) in entries {
             if let url = entry.url, let rel = vault.relativePath(of: url) { byPath[rel] = id }
         }
-        for (dir, trashed) in [(folder, false), (trashFolder, true)] {
-            for url in Self.markdownFiles(in: dir) {
+        let files = [(folder, false), (trashFolder, true)].map { dir, trashed in (Self.markdownFiles(in: dir), trashed) }
+        // A file under a new name is the note whose file it was.
+        let listed = Set(files.flatMap(\.0).compactMap(vault.relativePath(of:)))
+        var missing: [FileIdentity: UUID] = [:]
+        for (rel, id) in byPath where !listed.contains(rel) {
+            if let identity = entries[id]?.identity { missing[identity] = id }
+        }
+        for (urls, trashed) in files {
+            for url in urls {
                 guard let rel = vault.relativePath(of: url) else { continue }
+                if byPath[rel] == nil, !missing.isEmpty, let id = FileIdentity(of: url).flatMap({ missing[$0] }),
+                   var entry = entries[id], adopt(&entry, at: url) {
+                    entries[id] = entry
+                    byPath[rel] = id
+                    changed = true
+                }
                 let diskDate = Self.modificationDate(url)
                 if let id = byPath[rel], let entry = entries[id] {
                     seen.insert(id)
@@ -471,7 +569,11 @@ public final class NoteStore: @unchecked Sendable {
                         changed = true
                         guard entries[id]?.behind == true else { continue }
                     }
-                    guard let data = try? Data(contentsOf: url), let text = Self.decode(data) else { continue }
+                    guard let data = try? Data(contentsOf: url), var latest = entries[id] else { continue }
+                    let read = Self.decode(data)
+                    let isDoubtful = isInDoubt(&latest, data, read)
+                    entries[id]?.doubt = latest.doubt
+                    guard let text = read, !isDoubtful else { continue }
                     let date = entry.dirty ? Self.freshDate(url) : diskDate
                     // Bytes, because Swift calls both spellings of é equal.
                     if !text.utf8.elementsEqual(entry.note.text.utf8) {
@@ -495,7 +597,9 @@ public final class NoteStore: @unchecked Sendable {
                     expiresAt: rec?.expiresAt
                 )
                 if rec == nil { index.notes[rel] = Index.Record(id: id, createdAt: created) }
-                entries[id] = Entry(note: note, url: url)
+                // Not `url`: the spelling a listing gives a file behind a link
+                // (`/private/var`) is not under the vault once it is gone.
+                entries[id] = Entry(note: note, url: vault.url(forRelativePath: rel))
                 entries[id]?.settle(text, file: data, says: text, date: diskDate)
                 seen.insert(id)
                 changed = true
@@ -507,6 +611,7 @@ public final class NoteStore: @unchecked Sendable {
             if entry.dirty {
                 write(id)
             } else {
+                departed[id] = entry.identity
                 entries[id] = nil
             }
             changed = true
@@ -516,6 +621,19 @@ public final class NoteStore: @unchecked Sendable {
         for key in stale { index.notes[key] = nil }
         if changed || !stale.isEmpty { saveIndex() }
         return changed
+    }
+
+    /// Whether the words that would get lost are in a copy already. Without
+    /// `lost` the file isn't text and only the same bytes will do. A copy of
+    /// a private note has to be private too.
+    private func hasCopy(of outside: Data, _ lost: [String]?, against mine: String, beside url: URL) -> Bool {
+        let isPrivate = NotePrivacy.isPrivate(text: mine) || NotePrivacy.isPrivate(data: outside)
+        return Self.markdownFiles(in: url.deletingLastPathComponent()).contains { file in
+            guard file.lastPathComponent.contains("(conflict)"), file != url, let data = try? Data(contentsOf: file) else { return false }
+            guard let lost else { return data == outside }
+            guard let text = Self.decode(data), !isPrivate || NotePrivacy.isPrivate(text: text) else { return false }
+            return NoteMerge.holds(text, lost)
+        }
     }
 
     /// Saves an outside version as a note beside `url`, byte for byte, except
@@ -602,6 +720,8 @@ private extension NoteStore.Entry {
         behind = !fileText.utf8.elementsEqual(text.utf8)
         diskDate = behind ? nil : date
         dirty = false
+        doubt = nil
+        identity = url.flatMap(FileIdentity.init(of:)) ?? identity
     }
 }
 
