@@ -60,6 +60,7 @@ cortex02 is the default computer-use and testing machine. It is a dedicated MacB
 | `Sources/ContextDomain` | Value types and pure logic: `Note`, `Pad`, `ClipboardPolicy`, paste normalizing, modes, checklist, search, slash commands, URL scheme, settings. No AppKit/SwiftUI. |
 | `Sources/ContextVault` | `MarkdownDocument` (lossless frontmatter), `MarkdownBlocks`, `BaseVault` layout, `VaultConnector` + `ObsidianConnector` + `AnytypeConnector`/`AnytypeClient`, the linked-vault registry, `NotePrivacy` (**the one check** for what an AI may never see), and `SecretStore` (Keychain) |
 | `Sources/ContextSQLite` | A small wrapper over the system SQLite: one connection, transactions, time limits, schema versions. Used only for data that can be rebuilt, or app data outside the vault |
+| `Sources/ContextIndex` | The search index, one SQLite file outside the vault: `IndexStore` writes it, `IndexReader` searches it and checks each file again before an AI gets it, `IndexWatcher` keeps it up to date |
 | `Sources/ContextStore` | `NoteStore` (one pad's files, trash, and index), `Workspace` + `ContextCommand` (**the single mutation path**), the project model (`ProjectFiles`, `project.json`), and the `notes.json` migration |
 | `Sources/ContextHarness` | `ContextAssembler`, `ContextDelivery` (kept-current file and delivery log), and the `HarnessConnector`/`RouterSync` interfaces with stubs |
 | `Sources/ContextAI` | OpenAI-compatible `ModelClient`, `AIActions` → `Proposal`, `LineDiff`, and `OpencodeConfig` |

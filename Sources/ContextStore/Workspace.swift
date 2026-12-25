@@ -36,7 +36,10 @@ public enum ContextCommand: Equatable, Sendable {
     case setRouterSync(project: String, enabled: Bool)
     /// What an AI may ask for, and what the person decides about it (Turns/).
     case agent(AgentCommand)
-    case turn(TurnCommand)
+    /// `seen` is what the person had on screen when they pressed: the state of
+    /// each change. If a note the command touches has anything else in the turn
+    /// by now, nothing happens and it throws `somethingNew`.
+    case turn(TurnCommand, seen: [Int: AgentChange.State]? = nil)
 }
 
 public enum CommandResult: Equatable, Sendable {
@@ -101,8 +104,10 @@ public final class Workspace: @unchecked Sendable {
         for s in lock.withLock({ Array(stores.values) }) { s.flush() }
     }
 
+    /// `patience` is how long an `.agent` or `.turn` command waits while another
+    /// process changes the turns. A button on the main thread passes a short one.
     @discardableResult
-    public func apply(_ command: ContextCommand) throws -> CommandResult {
+    public func apply(_ command: ContextCommand, patience: Duration = .seconds(5)) throws -> CommandResult {
         switch command {
         case .openDailyNote(let date, let zone):
             let day = NoteTemplate.expand("{{date}}", at: date, timeZone: zone)
@@ -219,9 +224,9 @@ public final class Workspace: @unchecked Sendable {
             try updateManifest(name) { $0.routerSync = enabled }
             return .project(name)
         case .agent(let command):
-            return .agent(try applyAgent(command))
-        case .turn(let command):
-            return .turn(try applyTurn(command))
+            return .agent(try applyAgent(command, patience: patience))
+        case .turn(let command, let seen):
+            return .turn(try applyTurn(command, seen: seen, patience: patience))
         }
     }
 
