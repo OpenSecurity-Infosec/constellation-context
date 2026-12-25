@@ -167,7 +167,115 @@ func summaryRow(
     }
 }
 
+/// A confirm closure the test holds open, then answers or cancels.
+final class ConfirmGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var enteredStorage = false
+    var hasEntered: Bool { lock.lock(); defer { lock.unlock() }; return enteredStorage }
+    func wait() async -> Bool {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                lock.withLock {
+                    continuation = cont
+                    enteredStorage = true
+                }
+            }
+        } onCancel: {
+            let cont = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+                let cont = continuation
+                continuation = nil
+                return cont
+            }
+            cont?.resume(returning: false)
+        }
+    }
+    func open(_ value: Bool) {
+        let cont = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+            let cont = continuation
+            continuation = nil
+            return cont
+        }
+        cont?.resume(returning: value)
+    }
+}
+
+func gatedMeter(gate: ConfirmGate) -> Meter {
+    let gmt = TimeZone(secondsFromGMT: 0)!
+    let recorder = UsageRecorder(path: tempUsagePath())
+    return Meter(
+        recorder: recorder,
+        rules: makeRules(dailyLimit: 250_000, askOver: 100, atLimit: .pauseAll),
+        confirm: { _ in await gate.wait() },
+        now: { tempDate(2026, 12, 24, 9, timeZone: gmt) },
+        timeZone: { gmt }
+    )
+}
+
 @Suite struct UsagePausedAndExportTests {
+    @Test func pauseWhileTheQuestionIsOpenRefusesAfterYes() async throws {
+        let gate = ConfirmGate()
+        let meter = gatedMeter(gate: gate)
+        await awaitTotalsLoaded(meter, day: "2026-12-24")
+        let attempt = Task {
+            do {
+                try await meter.reserve(callID: UUID(), job: .ask, estimate: 5_000)
+                return "sent"
+            } catch {
+                return "\(error)"
+            }
+        }
+        #expect(await eventually { gate.hasEntered })
+        meter.setPaused(true)
+        gate.open(true)
+        let outcome = await attempt.value
+        #expect(outcome.contains("paused") || outcome.contains("Pause"))
+        #expect(await meter.accounted(forDay: "2026-12-24") == 0)
+    }
+
+    @Test func limitAndOtherCallsWhileTheQuestionIsOpenAreRechecked() async throws {
+        let gate = ConfirmGate()
+        let meter = gatedMeter(gate: gate)
+        await awaitTotalsLoaded(meter, day: "2026-12-24")
+        let attempt = Task {
+            do {
+                try await meter.reserve(callID: UUID(), job: .ask, estimate: 5_000)
+                return "sent"
+            } catch {
+                return "\(error)"
+            }
+        }
+        #expect(await eventually { gate.hasEntered })
+        // Another call reserves against the day while the question
+        // is up, and the limit itself drops far below both.
+        try await meter.reserve(callID: UUID(), job: .ask, estimate: 50)
+        meter.updateRules(makeRules(dailyLimit: 1_000, askOver: 100, atLimit: .pauseAll))
+        gate.open(true)
+        let outcome = await attempt.value
+        #expect(outcome != "sent")
+        #expect(outcome.contains("2026-12-25") || outcome.contains("tomorrow") || outcome.contains("aint"))
+    }
+
+    @Test func cancellingWhileTheQuestionIsOpenCancels() async throws {
+        let gate = ConfirmGate()
+        let meter = gatedMeter(gate: gate)
+        await awaitTotalsLoaded(meter, day: "2026-12-24")
+        let attempt = Task {
+            do {
+                try await meter.reserve(callID: UUID(), job: .ask, estimate: 5_000)
+                return "sent"
+            } catch is CancellationError {
+                return "cancelled"
+            } catch {
+                return "other"
+            }
+        }
+        #expect(await eventually { gate.hasEntered })
+        attempt.cancel()
+        #expect(await attempt.value == "cancelled")
+        #expect(await meter.accounted(forDay: "2026-12-24") == 0)
+    }
+
     @Test func pausedRefusesForegroundAndBackgroundWithoutAsking() async throws {
         let confirm = ConfirmBox(true)
         let harness = makeHarness(

@@ -209,10 +209,21 @@ public enum AtLimit: String, Codable, CaseIterable, Sendable { case pauseBackgro
 
 /// Limits on the tokens Context itself uses.
 public struct UsageRules: SettingsGroup {
+    /// The largest limit either number may hold. A saved or typed
+    /// value past this (for example `Int.max`) is clamped to it, and
+    /// a negative one to 0, rather than crashing the arithmetic
+    /// that shows or enforces it -- and rather than losing the
+    /// neighbouring settings in the same file.
+    public static let tokenLimitCeiling = 1_000_000_000
+
     /// Tokens a day.
-    public var dailyLimit = 250_000
+    public var dailyLimit = 250_000 {
+        didSet { dailyLimit = min(max(dailyLimit, 0), Self.tokenLimitCeiling) }
+    }
     /// Ask before one job estimated above this many tokens.
-    public var askOver = 100_000
+    public var askOver = 100_000 {
+        didSet { askOver = min(max(askOver, 0), Self.tokenLimitCeiling) }
+    }
     public var atLimit = AtLimit.pauseBackground
     /// "Pause all of it": while on, no job runs and nobody is asked.
     public var paused = false
@@ -220,12 +231,40 @@ public struct UsageRules: SettingsGroup {
 
     public init() {}
 
+    /// Both token limits clamped to `0...tokenLimitCeiling`; every
+    /// other field, and the leftovers, unchanged.
+    public func clamped() -> UsageRules {
+        var copy = self
+        copy.dailyLimit = dailyLimit
+        copy.askOver = askOver
+        return copy
+    }
+
     public static let fields: [SettingsField<Self>] = [
-        .value("dailyLimit", \.dailyLimit, valid: { $0 >= 0 }),
-        .value("askOver", \.askOver, valid: { $0 >= 0 }),
+        // No `valid:` range here: an out-of-range number is clamped
+        // by the property observers above when it is read in, which
+        // keeps the rest of the file. `repair:` rescues a number too
+        // large for `Int` to decode at all, clamping it the same way.
+        .value("dailyLimit", \.dailyLimit, repair: { clampedTokenLimit($0) }),
+        .value("askOver", \.askOver, repair: { clampedTokenLimit($0) }),
         .value("atLimit", \.atLimit),
         .value("paused", \.paused),
     ]
+}
+
+/// A JSON number clamped into `0...UsageRules.tokenLimitCeiling`, or
+/// nil for anything that is not a number.
+private func clampedTokenLimit(_ raw: JSONValue) -> Int? {
+    let value: Double
+    switch raw {
+    case .int(let v): value = Double(v)
+    case .uint(let v): value = min(Double(v), Double(UsageRules.tokenLimitCeiling))
+    case .decimal(let v): value = Double(truncating: v as NSNumber)
+    case .double(let v): value = v
+    default: return nil
+    }
+    guard value.isFinite else { return nil }
+    return Int(min(max(value.rounded(), 0), Double(UsageRules.tokenLimitCeiling)))
 }
 
 // MARK: - Refresh
