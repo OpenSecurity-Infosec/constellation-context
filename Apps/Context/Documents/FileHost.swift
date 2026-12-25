@@ -1,0 +1,359 @@
+import AppKit
+import ContextDomain
+import ContextVault
+import Darwin
+import Foundation
+import Observation
+import UniformTypeIdentifiers
+
+/// A file as it was when it was opened.
+struct FoundFile: Sendable {
+    let url: URL
+    let format: DocumentFormat
+    let size: Int
+    /// Only for what Quick Look may show, because this reads all of it.
+    let document: DocumentFile?
+    /// The app to open it in. Nil means it is only pointed out in the Finder.
+    let app: URL?
+    let outsideTitle: String
+    fileprivate let watch: FileWatch?
+    fileprivate let version: FileVersion?
+
+    var name: String { url.lastPathComponent }
+    @MainActor var summary: String { QuickLookPane.summary(name: name, kind: format.kind, size: size) }
+}
+
+struct FileVersion: Equatable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+    let size: off_t
+    let modified: [Int]
+
+    init?(at path: String) {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        self.init(info)
+    }
+
+    init(_ info: stat) {
+        (device, inode, size) = (info.st_dev, info.st_ino, info.st_size)
+        modified = [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec]
+    }
+
+    func isSameFile(as other: FileVersion) -> Bool { device == other.device && inode == other.inode }
+}
+
+/// Hears of changes to one file, and knows where it went. The handle it holds
+/// can't read or write.
+final class FileWatch: Sendable {
+    private let descriptor: Int32
+    private let source: any DispatchSourceFileSystemObject
+    let version: FileVersion
+
+    init?(_ path: String, onChange: @escaping @Sendable () -> Void) {
+        let descriptor = open(path, O_EVTONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            Darwin.close(descriptor)
+            return nil
+        }
+        self.descriptor = descriptor
+        version = FileVersion(info)
+        source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor, eventMask: [.write, .extend, .delete, .rename, .revoke, .link],
+            queue: DispatchQueue(label: "context.file-watch"))
+        source.setEventHandler(handler: onChange)
+        source.setCancelHandler { Darwin.close(descriptor) }
+        source.activate()
+    }
+
+    deinit { source.cancel() }
+
+    /// Where the file is now. Nil when it is deleted.
+    var place: String? {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_nlink > 0 else { return nil }
+        var path = [UInt8](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(descriptor, F_GETPATH, &path) == 0 else { return nil }
+        return String(decoding: path.prefix { $0 != 0 }, as: UTF8.self)
+    }
+}
+
+/// Looks at files for the host, on a thread of its own.
+actor FileFinder {
+    private let queue = DispatchSerialQueue(label: "context.library.open", qos: .userInitiated)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    enum Place: Equatable, Sendable {
+        case same
+        case changed
+        /// Now at this path in the vault.
+        case moved(String)
+        case gone
+    }
+
+    struct OwnData: Error {}
+
+    private let own: OwnDatabases
+
+    init(own: OwnDatabases) { self.own = own }
+
+    func find(_ url: URL, onChange: @escaping @Sendable () -> Void) async throws -> FoundFile {
+        try Task.checkCancellation()
+        var info = stat()
+        if lstat(url.path, &info) == 0, own.contain(url.lastPathComponent, info) { throw OwnData() }
+        // Listening starts before reading, so nothing falls between the two.
+        let watch = FileWatch(url.path, onChange: onChange)
+        let format = try DocumentRecognizer.recognize(url).format
+        guard let version = watch?.version ?? FileVersion(at: url.path) else { throw DocumentError.notFound }
+        let isPreviewed = await QuickLookPane.canPreview(name: url.lastPathComponent, format: format)
+        let document = isPreviewed ? try DocumentFile(reading: url) : nil
+        let app = isPreviewed || Self.isHarmless(url.pathExtension) ? Self.app(for: url, isWord: format == .docx) : nil
+        var title = "Reveal in Finder"
+        if let app {
+            title = await QuickLookPane.title(
+                isWord: app.isWord, defaultAppName: (app.url.lastPathComponent as NSString).deletingPathExtension)
+        }
+        return FoundFile(
+            url: url, format: format, size: Int(version.size), document: document, app: app?.url,
+            outsideTitle: title, watch: watch, version: version)
+    }
+
+    /// Files that an app shows or plays. Anything else could be run by the app
+    /// that opens it, as a script is by Terminal, so it is only pointed out.
+    private static func isHarmless(_ ending: String) -> Bool {
+        guard let type = UTType(filenameExtension: ending) else { return false }
+        return [.spreadsheet, .presentation, .audiovisualContent].contains { type.conforms(to: $0) }
+    }
+
+    private static func app(for url: URL, isWord: Bool) -> (url: URL, isWord: Bool)? {
+        if isWord, let word = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.Word") { return (word, true) }
+        return NSWorkspace.shared.urlForApplication(toOpen: url).map { ($0, false) }
+    }
+
+    /// Is it still the kind of file it was when the button was drawn?
+    func isStill(_ file: FoundFile) -> Bool {
+        (try? DocumentRecognizer.recognize(file.url).format) == file.format
+    }
+
+    /// What became of an open file.
+    func place(of file: FoundFile, in vault: BaseVault) -> Place {
+        let there = FileVersion(at: file.url.path)
+        let place = file.watch?.place
+        if let there {
+            // Only the case of a letter may differ, and it is still the file.
+            if let place, let version = file.version, there.isSameFile(as: version), (place as NSString).lastPathComponent != file.name,
+               let path = Self.visible(place, in: vault) { return .moved(path) }
+            return there == file.version ? .same : .changed
+        }
+        return place.flatMap { Self.visible($0, in: vault) }.map(Place.moved) ?? .gone
+    }
+
+    private static func visible(_ place: String, in vault: BaseVault) -> String? {
+        guard let path = vault.relativePath(of: URL(fileURLWithPath: place)),
+              !path.split(separator: "/").contains(where: { $0.hasPrefix(".") }) else { return nil }
+        return path
+    }
+}
+
+/// Shows one file of the base vault at a time and follows it. Opening another
+/// one, or none, closes what the last one held.
+@MainActor
+@Observable
+final class FileHost {
+    private(set) var name = ""
+    private(set) var pane: FilePane?
+    /// Changes with each new pane.
+    private(set) var shown = 0
+    /// Instead of a pane, in one sentence.
+    private(set) var message: String?
+
+    /// It has another path in the vault now.
+    @ObservationIgnored var onMoved: (String) -> Void = { _ in }
+    /// Something happened to it, so a list may be out of date.
+    @ObservationIgnored var onChanged: () -> Void = {}
+    @ObservationIgnored var openInApp: (_ file: URL, _ app: URL) -> Void = { file, app in
+        NSWorkspace.shared.open([file], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+    }
+    @ObservationIgnored var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+
+    /// A changing file is read again once it is quiet for so long, and at the
+    /// latest after `longestWait`.
+    private static let quiet = Duration.milliseconds(500)
+    private static let longestWait = Duration.seconds(5)
+
+    @ObservationIgnored private let finder: FileFinder
+    @ObservationIgnored private var place: (url: URL, vault: BaseVault)?
+    @ObservationIgnored private var file: FoundFile?
+    /// The log of a database, where other programs write first.
+    @ObservationIgnored private var log: FileWatch?
+    @ObservationIgnored private var number = 0
+    @ObservationIgnored private var opening: Task<Void, Never>?
+    @ObservationIgnored private var waiting: Task<Void, Never>?
+    @ObservationIgnored private var firstChange: ContinuousClock.Instant?
+    @ObservationIgnored private var isLooking = false
+    @ObservationIgnored private var hasMissed = false
+    @ObservationIgnored private var lastRead = Duration.zero
+
+    init(own: OwnDatabases = .standard) { finder = FileFinder(own: own) }
+
+    var isOpen: Bool { place != nil }
+
+    func open(_ path: String, in vault: BaseVault) {
+        close()
+        let url = vault.url(forRelativePath: path)
+        place = (url, vault)
+        name = url.lastPathComponent
+        read(certain: false)
+    }
+
+    func close() {
+        number += 1
+        opening?.cancel()
+        waiting?.cancel()
+        (opening, waiting, firstChange, log, file, place) = (nil, nil, nil, nil, nil, nil)
+        (isLooking, hasMissed) = (false, false)
+        (name, message) = ("", nil)
+        drop()
+    }
+
+    private func drop() {
+        guard let old = pane else { return }
+        pane = nil
+        Task { await old.close() }
+    }
+
+    /// Opens the file, or opens it again after a change. `certain` when a
+    /// second look has been taken already.
+    private func read(certain: Bool) {
+        guard let place else { return }
+        opening?.cancel()
+        let current = number
+        opening = Task { [finder, weak self] in
+            do {
+                let found = try await finder.find(place.url) { [weak self] in
+                    Task { @MainActor in self?.changed(current) }
+                }
+                guard let self, current == self.number, !Task.isCancelled else { return }
+                await self.show(found)
+            } catch is CancellationError {
+            } catch {
+                guard let self, current == self.number, !Task.isCancelled else { return }
+                // It is written while it is read. Its writer will be done soon.
+                if !certain, error as? DocumentError == .changedWhileReading {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard current == self.number, !Task.isCancelled else { return }
+                    return self.read(certain: true)
+                }
+                self.say(error is FileFinder.OwnData
+                    ? "This is one of Context’s own databases, so it doesn’t open here."
+                    : (error as? DocumentError)?.message ?? "Context can’t open this file.")
+            }
+        }
+    }
+
+    private func say(_ sentence: String) {
+        (file, log) = (nil, nil)
+        drop()
+        message = sentence
+    }
+
+    private func show(_ found: FoundFile) async {
+        let current = number
+        let isSameKind = file?.format == found.format
+        file = found
+        message = nil
+        log = found.format == .sqlite ? FileWatch(found.url.path + "-wal") { [weak self] in
+            Task { @MainActor in self?.changed(current) }
+        } : nil
+        if isSameKind, let refresh = pane?.refresh {
+            let start = ContinuousClock.now
+            await refresh()
+            lastRead = .now - start
+            return
+        }
+        drop()
+        shown += 1
+        pane = FilePane.make(for: found) { [weak self] in self?.openOutside() }
+    }
+
+    // MARK: - Following it
+
+    /// Something may have changed: the window came forward, or a watcher of
+    /// the vault says so.
+    func check() {
+        guard place != nil else { return }
+        look(certain: false, hasEvent: false)
+    }
+
+    private func changed(_ from: Int) {
+        guard from == number else { return }
+        let now = ContinuousClock.now
+        let first = firstChange ?? now
+        firstChange = first
+        // A file that takes long to read is read less often.
+        let quiet = max(Self.quiet, lastRead * 3)
+        let wait = min(quiet, max(.zero, first + max(Self.longestWait, quiet) - now))
+        waiting?.cancel()
+        waiting = Task { [weak self] in
+            guard (try? await Task.sleep(for: wait)) != nil, let self, from == self.number else { return }
+            self.firstChange = nil
+            self.look(certain: false, hasEvent: true)
+        }
+    }
+
+    private func look(certain: Bool, hasEvent: Bool) {
+        guard let place else { return }
+        guard let file else {
+            // It wasn't there or couldn't be read. Perhaps now.
+            if pane == nil, message != nil { read(certain: false) }
+            return
+        }
+        guard !isLooking else { return hasMissed = true }
+        isLooking = true
+        let current = number
+        Task { [finder] in
+            let found = await finder.place(of: file, in: place.vault)
+            guard current == number else { return }
+            switch found {
+            case .same where !hasEvent: break
+            case .same, .changed:
+                read(certain: false)
+                await opening?.value
+                guard current == number else { return }
+                onChanged()
+            case .moved(let path):
+                onChanged()
+                return onMoved(path)
+            case .gone where !certain:
+                // Some programs take a file away before they put the new one there.
+                try? await Task.sleep(for: .seconds(1))
+                guard current == number else { return }
+                isLooking = false
+                return look(certain: true, hasEvent: hasEvent)
+            case .gone:
+                say("This file was deleted or moved out of your vault.")
+                onChanged()
+            }
+            isLooking = false
+            if hasMissed {
+                hasMissed = false
+                look(certain: false, hasEvent: true)
+            }
+        }
+    }
+
+    // MARK: - Outside Context
+
+    private func openOutside() {
+        guard let file else { return }
+        guard let app = file.app else { return reveal(file.url) }
+        let current = number
+        Task { [finder] in
+            // A file that became something else since isn't handed on.
+            guard await finder.isStill(file), current == number else { return check() }
+            openInApp(file.url, app)
+        }
+    }
+}
