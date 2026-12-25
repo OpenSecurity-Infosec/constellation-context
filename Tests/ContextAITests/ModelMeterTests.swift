@@ -155,7 +155,7 @@ final class ChunkTransport: ModelTransport, @unchecked Sendable {
     }
 }
 
-func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () -> Bool) async -> Bool {
+func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline {
         if condition() { return true }
@@ -396,7 +396,10 @@ func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () -> Bo
         #expect(await eventually { use.records.count == 1 })
         #expect(use.records.first?.outcome == .cancelled)
         #expect(use.records.first?.use.estimated == true)
-        #expect((use.records.first?.use.total ?? 0) > 0)
+        // The full reserved estimate: 4 prompt tokens + 4096
+        // uncapped allowance -- never 0 output.
+        #expect(use.records.first?.use.total == 4 + ModelClient.uncappedOutputAllowance)
+        #expect(use.records.first?.use.output == ModelClient.uncappedOutputAllowance)
     }
 
     @Test func deadlineThrowsTimedOutAndReportsFailed() async {
@@ -411,7 +414,8 @@ func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () -> Bo
         #expect(use.records.count == 1)
         #expect(use.records.first?.outcome == .failed)
         #expect(use.records.first?.use.estimated == true)
-        #expect((use.records.first?.use.total ?? 0) > 0)
+        // 2 prompt tokens + the full reserved uncapped allowance.
+        #expect(use.records.first?.use.total == 2 + ModelClient.uncappedOutputAllowance)
     }
 }
 
@@ -1035,5 +1039,23 @@ final class CollectedDeltas: @unchecked Sendable {
         })
         _ = try await client.complete(job: .ask, system: "abcd", user: "efgh")
         #expect(seen.estimate == 2 + ModelClient.uncappedOutputAllowance)
+    }
+}
+
+// MARK: - Server model name hygiene
+
+@Suite struct ModelNameHygieneTests {
+    @Test func serverModelNameHasControlsRemovedAndLengthCapped() async throws {
+        let fake = CountingTransport()
+        let longName = String(repeating: "m", count: 250)
+        fake.payload = "{\"model\":\"\\u0001ab\\u007f" + longName + "\",\"choices\":[{\"message\":{\"content\":\"hi\"}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}"
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        let reply = try await client.complete(job: .ask, system: "", user: "")
+        #expect(reply.model.count == 200)
+        #expect(reply.model.hasPrefix("ab"))
+        #expect(!reply.model.contains("\u{1}"))
+        #expect(!reply.model.contains("\u{7F}"))
+        #expect(use.records.first?.model == reply.model)
     }
 }

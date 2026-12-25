@@ -49,9 +49,20 @@ public enum ModelError: Error, Equatable, Sendable {
     /// The gate refused the call before anything was sent.
     case gateRefused(String)
     /// The meter is holding this job back until the given date (the
-    /// next local midnight). Typed so later cards can show when the
-    /// job will run again instead of parsing a sentence.
+    /// next local midnight) because today's token limit is reached.
+    /// Typed so later cards can show when the job will run again
+    /// instead of parsing a sentence.
     case waitsUntil(Date)
+    /// A background job over the ask-before limit. Background work
+    /// never asks and never waits for tomorrow: it needs the
+    /// person's yes first, so it is refused with this answer.
+    case tooLargeNeedsApproval(estimate: Int)
+    /// Background work is held because the usage counts cannot be
+    /// read yet (the usage file is locked, missing, read-only or
+    /// damaged, and the store worker is retrying). Foreground work
+    /// still runs and counts in memory; this is its own reason,
+    /// neither the daily limit nor tomorrow.
+    case usageStoreUnavailable
     /// The host could not be reached before anything was sent: no
     /// model call ran, so the recorded use is zero.
     case unreachable(host: String)
@@ -71,6 +82,10 @@ public enum ModelError: Error, Equatable, Sendable {
         case .gateRefused(let why): why
         case .waitsUntil(let date):
             "Waiting until \(date.formatted(date: .abbreviated, time: .shortened)): today's token limit is reached."
+        case .tooLargeNeedsApproval(let estimate):
+            "That call is estimated at \(estimate) tokens, over your ask-before limit, so it needs your yes before it runs. Background work doesn't ask."
+        case .usageStoreUnavailable:
+            "Context can't read its usage counts yet, so background work is waiting. Foreground work still runs."
         case .unreachable(let host):
             "Couldn't reach \(host.isEmpty ? "the model endpoint" : host). Check your connection."
         case .answered(let status):
@@ -297,6 +312,10 @@ public struct ModelClient: Sendable {
         guard let apiKey, !apiKey.isEmpty else { throw ModelError.missingKey }
         let callID = UUID()
         let estimate = Self.estimatedTokens(system: system, user: user, cap: effectiveCap(maxOutputTokens))
+        // What a timeout or cancellation stores: the full reserved
+        // estimate, estimated -- never a prompt-only count with 0
+        // output, which repeated timeouts would slip past limits.
+        let reservedUse = TokenUse.estimatedReserved(promptText: system + user, estimate: estimate)
         let gateRelease = GateRelease()
         // Released exactly once whatever happens next; the defer runs
         // after any sink report inside this function.
@@ -332,13 +351,13 @@ public struct ModelClient: Sendable {
             report(.completed, reply.use, model: reply.model)
             return reply
         } catch is CancellationError {
-            report(.cancelled, .estimated(inputText: system + user, outputText: ""))
+            report(.cancelled, reservedUse)
             throw CancellationError()
         } catch is DeadlineExceeded {
-            report(.failed, .estimated(inputText: system + user, outputText: ""))
+            report(.failed, reservedUse)
             throw ModelError.timedOut
         } catch {
-            let fallback = TokenUse.estimated(inputText: system + user, outputText: "")
+            let fallback = reservedUse
             var failureUse: TokenUse
             if let httpStatus, ModelError.didNotRunStatuses.contains(httpStatus) {
                 failureUse = .notRun
@@ -406,7 +425,8 @@ public struct ModelClient: Sendable {
                 let gateRelease = GateRelease()
                 func fallbackUse() -> TokenUse {
                     if let use, use.total > 0 { return use }
-                    return .estimated(inputText: system + user, outputText: text)
+                    if !text.isEmpty { return .estimated(inputText: system + user, outputText: text) }
+                    return .estimatedReserved(promptText: system + user, estimate: estimate)
                 }
                 do {
                     guard let apiKey, !apiKey.isEmpty else { throw ModelError.missingKey }
@@ -432,7 +452,8 @@ public struct ModelClient: Sendable {
                             case .usage(let chunkUse):
                                 use = chunkUse
                             case .model(let chunkModel):
-                                model = chunkModel
+                                let cleaned = cleanedModelName(chunkModel)
+                                if !cleaned.isEmpty { model = cleaned }
                             case .finishReason:
                                 // Complete once the stream ends, but
                                 // keep reading: usage may arrive on
@@ -458,7 +479,8 @@ public struct ModelClient: Sendable {
                             case .usage(let chunkUse):
                                 use = chunkUse
                             case .model(let chunkModel):
-                                model = chunkModel
+                                let cleaned = cleanedModelName(chunkModel)
+                                if !cleaned.isEmpty { model = cleaned }
                             case .finishReason:
                                 sawFinishReason = true
                             case .done:

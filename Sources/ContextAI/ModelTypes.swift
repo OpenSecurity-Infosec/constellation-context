@@ -116,6 +116,31 @@ extension TokenUse {
         if use.total == 0 { use.input = 1 }
         return use
     }
+
+    /// The use to store when a call ends without known counts (a
+    /// non-streaming timeout or cancellation): the full estimate
+    /// that was reserved for it -- prompt estimate plus the output
+    /// allowance -- split the same way, marked estimated. Storing
+    /// only the prompt would store 0 output, and repeated timeouts
+    /// would slip past any limit.
+    static func estimatedReserved(promptText: String, estimate: Int) -> TokenUse {
+        let prompt = (promptText.count + 3) / 4
+        let input = min(prompt, max(estimate, 0))
+        var use = TokenUse(input: input, output: max(0, estimate - input), estimated: true)
+        if use.total == 0 { use.input = 1 }
+        return use
+    }
+}
+
+/// A model name as it may be shown and stored: control characters
+/// removed, ends trimmed, at most 200 characters. Server-supplied
+/// names are untrusted text; they land in usage rows, the by-model
+/// table and (later) a screen.
+func cleanedModelName(_ raw: String) -> String {
+    let scalars = raw.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }
+    var cleaned = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleaned.count > 200 { cleaned = String(cleaned.prefix(200)) }
+    return cleaned
 }
 
 /// One completed model reply: its text, the serving model, and what
@@ -135,7 +160,7 @@ public struct ModelReply: Equatable, Sendable {
 
     public init(text: String, model: String, use: TokenUse, callID: UUID = UUID(), noteID: UUID? = nil) {
         self.text = text
-        self.model = model
+        self.model = cleanedModelName(model)
         self.use = use
         self.callID = callID
         self.noteID = noteID
@@ -163,7 +188,7 @@ public struct UsageRecord: Equatable, Sendable {
 
     public init(job: ModelJob, model: String, use: TokenUse, outcome: ModelOutcome, callID: UUID = UUID(), noteID: UUID? = nil) {
         self.job = job
-        self.model = model
+        self.model = cleanedModelName(model)
         self.use = use
         self.outcome = outcome
         self.callID = callID
