@@ -72,6 +72,8 @@ final class OpenNotes: NSObject {
     private var typedInto: Set<Pad> = []
     /// Open notes that can't be saved because their file is locked.
     private var locked: Set<LibraryItemID> = []
+    /// The copies of open documents that can't be saved, and what they say.
+    private var asides: [LibraryItemID: (copy: LibraryItemID, text: String)] = [:]
     private var cancelSave: (() -> Void)?
     private var cancelFollow: (() -> Void)?
     private var cancelLook: (() -> Void)?
@@ -82,8 +84,8 @@ final class OpenNotes: NSObject {
 
     var timing = Timing.real
     /// Writes a base-vault file that is in no pad.
-    var write: @Sendable (Workspace, VaultNote) async -> Bool = { workspace, note in
-        (try? await workspace.apply(BaseVaultCommand.write(note))) != nil
+    var write: @Sendable (Workspace, VaultNote, _ base: String) async -> Bool = { workspace, note, base in
+        (try? await workspace.apply(BaseVaultCommand.write(note, base: base))) != nil
     }
     /// The longest a save may hold up the main thread for such a file.
     var patience: TimeInterval = 2
@@ -97,7 +99,7 @@ final class OpenNotes: NSObject {
     /// What a linked vault is called.
     var vaultName: ((String) -> String?)?
 
-    static let lockedMessage = "This note’s file is locked. Your typing stays here and is saved when it is unlocked."
+    static let lockedMessage = "This note’s file is locked, or is a link to a place outside your notes. Your typing stays here and is saved when it can be."
 
     init(workspace: @escaping () -> Workspace) {
         self.workspace = workspace
@@ -334,6 +336,7 @@ final class OpenNotes: NSObject {
         pages = [:]
         typedInto = []
         locked = []
+        asides = [:]
         lateWrite = nil
     }
 
@@ -463,17 +466,34 @@ final class OpenNotes: NSObject {
         switch id {
         case .note: return true
         case .doc(let project, let file):
-            guard (try? workspace().apply(.writeDocument(project: project, fileName: file, text: output))) != nil else { return true }
+            do { try workspace().apply(.writeDocument(project: project, fileName: file, text: output, base: page.saved)) } catch WorkspaceError.notWritable {
+                keepBeside(id, output)
+                return false
+            } catch { return true }
         case .linked(let ref):
-            guard writeBaseFile(VaultNote(ref: ref, document: MarkdownDocument(parsing: output), modified: Self.date(of: url)), output, for: id) else { return true }
+            guard writeBaseFile(VaultNote(ref: ref, document: MarkdownDocument(parsing: output), modified: Self.date(of: url)), output, base: page.saved, for: id) else { return true }
         }
         written(output, to: id)
         return true
     }
 
+    /// A document that is a link out of the vault can't be saved. One copy
+    /// beside it keeps up with the page, as long as nobody else changes it.
+    private func keepBeside(_ id: LibraryItemID, _ output: String) {
+        guard case .doc(let project, let file) = id, asides[id].map({ TextEdit.same($0.text, output) }) != true else { return }
+        if case .doc(_, let copy)? = asides[id]?.copy, let last = asides[id]?.text,
+           (try? String(contentsOf: workspace().project(project).docs.appendingPathComponent(copy), encoding: .utf8)) == last,
+           (try? workspace().apply(.writeDocument(project: project, fileName: copy, text: output, base: last))) != nil {
+            asides[id]?.text = output
+        } else if let copy = addDocument(project, text: output, name: (file as NSString).deletingPathExtension + " (conflict)") {
+            asides[id] = (copy, output)
+        }
+    }
+
     private func written(_ file: String, to id: LibraryItemID) {
         pages[id]?.settle(file)
-        pages[id]?.identity = url(of: id).flatMap(FileIdentity.init(of:))
+        // Another program's words may have been joined in on the way.
+        readFile(id)
     }
 
     /// The command is async for the sake of slow vaults, but the base vault is
@@ -481,12 +501,12 @@ final class OpenNotes: NSObject {
     /// work runs off the main thread and needs nothing from it. The main
     /// thread waits for `patience` at most, and not at all while an earlier
     /// write hasn't come back; the text then stays unsaved until a write has.
-    private func writeBaseFile(_ note: VaultNote, _ file: String, for id: LibraryItemID) -> Bool {
+    private func writeBaseFile(_ note: VaultNote, _ file: String, base: String, for id: LibraryItemID) -> Bool {
         guard lateWrite == nil else { return false }
         final class Answer: @unchecked Sendable { var done = false }
         let answer = Answer(), finished = DispatchSemaphore(value: 0), workspace = workspace(), write = write, ticket = UUID()
         Task.detached { [weak self] in
-            answer.done = await write(workspace, note)
+            answer.done = await write(workspace, note, base)
             finished.signal()
             await self?.cameLate(ticket, answer.done ? file : nil, for: id)
         }

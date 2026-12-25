@@ -17,7 +17,7 @@ swift test
 CONTEXT_REBUILD=1 ./Scripts/run-app.sh
 ```
 
-`run-app.sh` packages the debug build into `/Applications/Context.app` and opens it. The package step stamps the build: `CFBundleVersion` is the short git hash (cortex02's auto-installer compares it to `origin/master`), and **Context › About Context** and the Inspector footer show `<hash> · built <local time>`. The About panel also shows the commit subject. **⌥A** (Option+A) toggles the overlay from anywhere. **⇧⌘L** opens the Library.
+`run-app.sh` packages the debug build into `/Applications/Context.app` and opens it. The package step stamps the build: `CFBundleVersion` is the short git hash (cortex02's auto-installer compares it to `origin/master`), and **Context › About Context** and the Inspector footer show `<hash> · built <local time>`. The About panel also shows the commit subject. **⌥A** (Option+A) toggles the overlay from anywhere. **⌘K** finds any note or file in the base vault. **⇧⌘L** opens the Library, which also searches linked vaults.
 
 ## Typing regression tests
 
@@ -33,11 +33,14 @@ CONTEXT_REBUILD=1 ./Scripts/run-app.sh
 | **Anytype connector**: link with the 4-digit code or an API key, pick a space, objects as Markdown with properties as frontmatter, edits send only what changed | Partial (tested against a fake of the documented API v1 `2025-11-08`; not yet linked to a real Anytype) |
 | **Obsidian connector**: link a vault folder in place, never touches `.obsidian/`, refuses conflicting writes | Partial (fixture-vault tests; the real iCloud vault not yet linked) |
 | **Pads**: Scratch, Clipboard (editable history, password-manager copies skipped, untouched entries expire after 30 days), one Context pad per project; ⌘1–⌘9, ⇧⌘N new project | Partial |
-| **Projects and injection**: live context, `docs/`, linked references; Copy as Context (⇧⌘C); kept-current `~/Context/.context/projects/<name>.md` for `@` import; delivery log | Partial |
+| **Projects and injection**: live context, `docs/`, linked references; Copy as Context (⇧⌘C); kept-current `~/Context/.context/projects/<name>.md` for `@` import, also when another program changes the project or makes a note in it private; delivery log | Partial |
 | **Harness connectors** (Claude Code, opencode) and **router sync** | Stubs by design. They report "not built yet" |
-| **AI actions** via `gpt-6.1-terra` (CXN router): Summarize, Tidy, Extract to Project, Compact as diff proposals with Accept/Reject and one-step undo | Partial (the client is verified live against the real endpoint; the overlay flow has not been run by hand) |
+| **AI actions** via `gpt-6.1-terra` (CXN router): Summarize, Tidy, Extract to Project, Compact as diff proposals with Accept/Reject and one-step undo. Passwords and keys of common shapes are blacked out before anything is sent, a reply that holds the blacked out mark is refused, and private notes are never sent | Partial (the client is verified live against the real endpoint; the overlay flow has not been run by hand). Tidy and Compact on a note that holds a password usually end in that refusal |
+| **Finder** (⌘K, also ⌘F and the magnifier): notes and files of the base vault as you type, by day when empty, with a preview, open, trash with ⌘Z, Show in Finder | Partial. Linked vaults are searched in the Library. PDFs and other files open in the Mac's Finder. Project documents can't be trashed from here |
+| **What the AIs changed** (Window menu): each AI's changes, with undo by note and by turn | Partial |
 | **Library**: sources, search across all of them, Read view with images inline, Edit view (⌘E), Add to Project | Partial |
 | Paste keeps Markdown (lists, quotes, tables, code) | Partial |
+| **Vim mode** in the editor, off by default (Settings → General) | Partial (tests on a real text view; keyboard focus, input methods and the pasteboard registers not tried by hand) |
 
 Not in the MVP: the `contextctl` CLI and MCP server, real harness connectors, router-level injection, MCP-backed vaults, widgets, and rich objects beyond images. See [Vision.md](Docs/Vision.md#mvp).
 
@@ -69,7 +72,7 @@ This is the pre-pivot parity record. Antinote parity work is closed, and the tab
 | Native `::` commands (`today`, `now`, `sort_lines`, `uuid`) + JS extensions | Partial (builtins + sandboxed .js work; no extension gallery) |
 | Checklist nesting (Tab) + marker cycling (⌘⇧M) | Partial |
 | Two-finger swipe navigation | Partial (same as swipe row above) |
-| Note search pane (⌘F) | Partial (title+body search with fuzzy match for typos/partial tokens, exact ranked first; no saved searches) |
+| Note search pane (⌘F) | Replaced by the finder (⌘K; ⌘F still opens it) |
 | iCloud sync | Removed. Notes are Markdown files in the base vault; use iCloud Drive, Obsidian Sync, or git to sync the folder (ADR-0001) |
 | URL schemes (`context://`) | Partial (open/new/search/append parse + handle; malformed URLs (unknown or duplicate parameters, credentials, ports, fragments, empty append) are rejected; real Raycast/Alfred flows untested) |
 | Raycast/Alfred | Partial via URL schemes (see Automation below; no native extensions) |
@@ -85,7 +88,7 @@ Shortcuts, or the terminal (`open "context://..."`):
 | --- | --- |
 | `context://open` | Show the overlay |
 | `context://new?text=hello` | New note, optionally prefilled |
-| `context://search?query=milk` | Open search with a query |
+| `context://search?query=milk` | Open the finder with these words |
 | `context://append?text=more` | Append to the current note |
 
 Raycast: Script Commands or Quicklinks calling `open "context://new?text=…"`.

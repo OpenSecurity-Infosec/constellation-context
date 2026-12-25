@@ -1,3 +1,4 @@
+import ContextDomain
 import Foundation
 
 /// One ⌘Z on a page: the edit, and where the selection was around it.
@@ -10,6 +11,10 @@ struct EditStep: Equatable {
     /// Not an edit to this page: an AI's change to another note, accepted
     /// here. It is taken back by its own undo manager, in its turn.
     var isElsewhere = false
+    /// Vim's cursor and marks from before one of its steps.
+    var vim: VimMoment?
+    /// Vim's step isn't over: one stay in insert mode is one step.
+    var isOpen = false
 
     /// One letter typed or deleted, however many code units it has.
     var isOneLetter: Bool {
@@ -34,6 +39,14 @@ struct EditStep: Equatable {
         return EditStep(edit: TextEdit(changes: [change]), before: before, after: next.after, name: name)
     }
 
+    /// This step going on with another edit, whatever it is.
+    func continued(with next: EditStep) -> EditStep {
+        var step = self
+        step.edit = edit.followed(by: next.edit)
+        step.after = next.after
+        return step
+    }
+
     /// The steps behind and ahead of a page after an outside change to it, as
     /// if that change had been there first. Where a step and the change touch
     /// the same words the step gives way; one with nothing left goes.
@@ -43,6 +56,9 @@ struct EditStep: Equatable {
             return NSRange(location: start, length: max(0, edit.place(of: NSMaxRange(range), lineStart: false) - start))
         }
         var steps = steps, undone = undone
+        // Where Vim's cursor and marks were is said in places that no longer hold.
+        for i in steps.indices { steps[i].vim = nil }
+        for i in undone.indices { undone[i].vim = nil }
         var change = outside
         for i in steps.indices.reversed() {
             let fitted = TextEdit.fit(weak: steps[i].edit.inverse, strong: change)

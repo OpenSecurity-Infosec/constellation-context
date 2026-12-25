@@ -39,6 +39,41 @@ struct TextEdit: Equatable {
         return String(decoding: out, as: UTF16.self)
     }
 
+    /// This edit and one made to the text it gives, as one edit.
+    func followed(by next: TextEdit) -> TextEdit {
+        // Both told from the text between them.
+        var back = inverse.changes[...], on = next.changes[...]
+        var out: [Change] = [], shift = 0
+        while let first = [back.first, on.first].compactMap({ $0 }).min(by: { $0.at < $1.at }) {
+            let start = first.at
+            var end = start, mine: [Change] = [], theirs: [Change] = []
+            while true {
+                if let change = back.first, change.at <= end { mine.append(back.removeFirst()) }
+                else if let change = on.first, change.at <= end { theirs.append(on.removeFirst()) }
+                else { break }
+                end = max(end, mine.last?.end ?? 0, theirs.last?.end ?? 0)
+            }
+            var middle = [UInt16](repeating: 0, count: end - start)
+            for change in mine + theirs { middle.replaceSubrange((change.at - start)..<(change.end - start), with: change.old) }
+            func result(_ changes: [Change]) -> [UInt16] {
+                changes.reversed().reduce(into: middle) { $0.replaceSubrange(($1.at - start)..<($1.end - start), with: $1.new) }
+            }
+            let old = result(mine), new = result(theirs)
+            if old != new { out.append(Change(at: start + shift, old: old, new: new)) }
+            shift += mine.reduce(0) { $0 + $1.growth }
+        }
+        return TextEdit(changes: out)
+    }
+
+    /// From the first change to the last as one replacement in `text`, which
+    /// is the text after this edit.
+    func whole(in text: NSString) -> (range: NSRange, replacement: String)? {
+        guard let first = changes.first, let last = changes.last else { return nil }
+        let growth = changes.reduce(0) { $0 + $1.growth }
+        return (NSRange(location: first.at, length: last.end - first.at),
+                text.substring(with: NSRange(location: first.at, length: last.end + growth - first.at)))
+    }
+
     // MARK: - Difference
 
     /// A key at `caret` gives just the letter typed. With `wholeWords`, a word

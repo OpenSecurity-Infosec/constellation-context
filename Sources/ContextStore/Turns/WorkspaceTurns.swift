@@ -1,3 +1,4 @@
+import ContextDomain
 import ContextVault
 import Foundation
 
@@ -13,13 +14,32 @@ extension Workspace {
             return try files.locked { try edit(request, saving: saving, files) }
         case .undo(let id, let agent):
             return try files.locked {
-                guard TurnFiles.isValid(id: id) else { throw AgentEditError.badTurnID }
-                // Why it can't be had is none of the AI's business.
-                guard let turn = try? existing(id, files), turn.agent == agent else { throw AgentEditError.noSuchTurn }
+                let turn = try own(id, of: agent, files)
                 let report = undo(turn, by: .agent, files)
                 return AgentReply(turn: id, notes: report.notes.map { .init(path: $0.path, outcome: .init($0.outcome)) })
             }
+        case .withdraw(let id, let agent):
+            return try files.locked {
+                var turn = try own(id, of: agent, files)
+                let waiting = Set(turn.waiting.map(\.id)), dropped = turn.paths(of: waiting)
+                let saved = Set(turn.changes.filter { $0.state == .kept }.map(\.path))
+                if !waiting.isEmpty {
+                    turn.set(.dropped, waiting)
+                    try files.save(turn)
+                }
+                return AgentReply(turn: id, notes: turn.paths.compactMap { path in
+                    if saved.contains(path) { return .init(path: path, outcome: .staysSaved) }
+                    return dropped.contains(path) ? .init(path: path, outcome: .unchanged) : nil
+                })
+            }
         }
+    }
+
+    private func own(_ id: String, of agent: String, _ files: TurnFiles) throws -> AgentTurn {
+        guard TurnFiles.isValid(id: id) else { throw AgentEditError.badTurnID }
+        // Why it can't be had is none of the AI's business.
+        guard let turn = try? existing(id, files), turn.agent == agent else { throw AgentEditError.noSuchTurn }
+        return turn
     }
 
     /// Call through `apply(.turn(…))`, on the thread that stages typing.
@@ -72,7 +92,9 @@ extension Workspace {
 
     /// The note as this asker may know it: for an AI a private one is missing.
     private func turnNote(_ path: String, for asker: Asker) -> TurnNote? {
-        guard let note = turnNote(path), asker == .person || !NotePrivacy.isPrivate(data: Data(note.bytes)) else { return nil }
+        guard let note = turnNote(path) else { return nil }
+        // A companion says which parts of its file no AI may see.
+        if asker == .agent, NotePrivacy.isPrivate(data: Data(note.bytes)) || Companion.isCompanion(note.text) { return nil }
         return note
     }
 
@@ -94,6 +116,11 @@ extension Workspace {
 
         guard let note = turnNote(request.path, for: .agent) else { throw AgentEditError.noSuchNote }
         let ranges = try request.place(in: note.bytes)
+        let edits = zip(ranges, request.changes).map { ByteEdit(range: $0, replacement: Array($1.replace.utf8), changes: []) }
+            .sorted { $0.range.lowerBound < $1.range.lowerBound }
+        guard BlackOut.staysHidden(from: note.bytes, by: edits, to: TextMerge.apply(edits, to: note.bytes).text) else {
+            throw AgentEditError.wouldShowSecret
+        }
         let key = turn.remember(note.bytes)
 
         // Move what already waits here onto the same text, so the new
@@ -287,7 +314,9 @@ extension Workspace {
             }
             let plan = TextMerge.rebase(edits, from: turn.text(save.inverse[0].spot.text), to: bytes)
             clashes = clashes || plan.contains(where: \.conflicts)
-            bytes = TextMerge.apply(plan, to: bytes).text
+            let next = TextMerge.apply(plan, to: bytes).text
+            if asker == .agent { clashes = clashes || !BlackOut.staysHidden(from: bytes, by: plan, to: next) }
+            bytes = next
         }
         if clashes, bytes != note.bytes {
             let conflict = self.conflict(of: turn, .undo, note, other: bytes)

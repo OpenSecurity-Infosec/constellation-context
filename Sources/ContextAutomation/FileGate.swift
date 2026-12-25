@@ -82,6 +82,23 @@ struct FileGate {
         return Allowed(file: file, path: path, marks: try marks(for: file))
     }
 
+    /// Whether this file's companion files let it be shown whole: none may be
+    /// private, none damaged or unclear, and none may leave parts out. This is
+    /// the `marks(for:)` verdict for callers that already hold the file's
+    /// bytes and hash, such as `read_note`, which pages notes of any size.
+    func companionAllowsWhole(_ file: URL, hash: String) -> Bool {
+        guard let places = try? companionPlaces(file), places.allSatisfy(mayBeShared) else { return false }
+        for store in stores(for: file) {
+            switch try? store.find(for: file, fileHash: hash) {
+            case .none?, .nameTaken?: break
+            case .found(let companion):
+                guard Self.isPublic(companion), companion.leaveOut.isEmpty else { return false }
+            case .movedFrom?, .notFullyChecked?, nil: return false
+            }
+        }
+        return true
+    }
+
     /// Call it when the answer is ready. The person may have made the file
     /// private or left something out while it was being made.
     func confirm(_ allowed: Allowed) throws {

@@ -26,7 +26,7 @@ public struct NoteMerge: Equatable, Sendable {
         func plain(_ text: String) -> String {
             LineEndings.plain(text.unicodeScalars.first == "\u{FEFF}" ? String(text.unicodeScalars.dropFirst()) : text)
         }
-        if isBlank(theirs), !isBlank(base), !mine.utf8.elementsEqual(base.utf8) { return NoteMerge(text: mine, lost: []) }
+        if isBlank(theirs), !isBlank(base), !mine.isSame(as: base) { return NoteMerge(text: mine, lost: []) }
         let b = HeaderMerge.split(plain(base)), m = HeaderMerge.split(plain(mine)), t = HeaderMerge.split(plain(theirs))
         let words = body(b.body, m.body, t.body)
         let header = HeaderMerge.join(base: b.header, mine: m.header, theirs: t.header)

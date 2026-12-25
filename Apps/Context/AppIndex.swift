@@ -41,7 +41,8 @@ final class AppIndex {
     /// both use the same index file.
     private var ending: Task<Void, Never>?
 
-    init(databaseURL: URL = IndexStore.defaultDatabaseURL(), registry: DocumentRegistry = .context) {
+    /// No default for the place, so that no test gets the person's index.
+    init(databaseURL: URL, registry: DocumentRegistry = .context) {
         self.databaseURL = databaseURL
         self.registry = registry
     }
@@ -111,6 +112,8 @@ final class AppIndex {
     private func handle(_ event: IndexWatcher.Event) {
         switch event {
         case .scanned(let stats):
+            // What changed before the watcher listened went unseen.
+            if !hasScanned { onFilesChanged([]) }
             (hasScanned, failure) = (true, nil)
             if stats.indexed + stats.removed > 0 || hasUsedFiles { indexChanged() }
         case .updated(let stats):

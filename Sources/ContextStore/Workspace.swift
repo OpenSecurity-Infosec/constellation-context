@@ -11,6 +11,7 @@ public enum ContextCommand: Equatable, Sendable {
     case openDailyNote(date: Date, timeZone: TimeZone)
     case createFromTemplate(String, date: Date, timeZone: TimeZone)
     /// Saves now. Use for discrete edits (commands, AI, checklist taps).
+    /// Unsaved typing is joined in, or it throws `changedSince`.
     case setText(Pad, id: UUID, text: String)
     /// Keystroke path: memory now, disk on the next flush.
     case stageText(Pad, id: UUID, text: String)
@@ -25,8 +26,10 @@ public enum ContextCommand: Equatable, Sendable {
     case captureClip(text: String)
     /// Copies a file into the project's `docs/`.
     case addDocument(project: String, file: URL)
-    /// Overwrites a text file in the project's `docs/`.
-    case writeDocument(project: String, fileName: String, text: String)
+    /// Saves a text file in the project's `docs/`. `base` is what the file
+    /// said when `text` was made from it. Whatever another program wrote since
+    /// is joined in, and what can't be is kept in a copy beside it.
+    case writeDocument(project: String, fileName: String, text: String, base: String? = nil)
     /// Moves a `docs/` file to the vault trash.
     case renameDocument(project: String, fileName: String, name: String)
     case removeDocument(project: String, fileName: String)
@@ -57,6 +60,10 @@ public enum WorkspaceError: Error, Equatable, Sendable {
     case badProjectName
     case noSuchProject
     case noSuchDocument
+    /// The same words were changed since the text was read. Read it again.
+    case changedSince
+    /// The file is locked, or a link to a place outside the vault.
+    case notWritable
 }
 
 /// The base vault's pads and the single place commands are applied.
@@ -64,10 +71,14 @@ public final class Workspace: @unchecked Sendable {
     public let vault: BaseVault
     private let lock = NSLock()
     private var stores: [Pad: NoteStore] = [:]
+    /// For files in no pad, and for an AI's edits. Tests put another
+    /// program's save beside it.
+    var swap: @Sendable (URL, URL) -> Int32 = VaultFile.swap
 
     public init(vault: BaseVault) {
         self.vault = vault
         try? vault.ensure()
+        for name in projects { FileSave.takeUpDrafts(in: project(name).docs, of: vault) }
     }
 
     public func store(for pad: Pad) -> NoteStore {
@@ -131,7 +142,7 @@ public final class Workspace: @unchecked Sendable {
             return .note(id)
         case .setText(let pad, let id, let text):
             let s = try existing(pad, id)
-            s.update(id: id, text: text)
+            try s.update(id: id, text: text)
             return .note(id)
         case .stageText(let pad, let id, let text):
             let s = try existing(pad, id)
@@ -140,13 +151,13 @@ public final class Workspace: @unchecked Sendable {
         case .append(let pad, let id, let text):
             let s = try existing(pad, id)
             let base = s.note(id: id)?.text ?? ""
-            s.update(id: id, text: base.isEmpty ? text : base + "\n" + text)
+            try s.update(id: id, text: base.isEmpty ? text : base + "\n" + text, from: base)
             return .note(id)
         case .replace(let pad, let id, let range, let replacement):
             let s = try existing(pad, id)
             let base = (s.note(id: id)?.text ?? "") as NSString
             guard range.location != NSNotFound, NSMaxRange(range) <= base.length else { throw WorkspaceError.badRange }
-            s.update(id: id, text: base.replacingCharacters(in: range, with: replacement))
+            try s.update(id: id, text: base.replacingCharacters(in: range, with: replacement), from: base as String)
             return .note(id)
         case .trash(let pad, let id):
             try existing(pad, id).trash(id: id)
@@ -176,14 +187,16 @@ public final class Workspace: @unchecked Sendable {
             try FileManager.default.copyItem(at: file, to: draft)
             _ = try VaultFile.move(draft, stem: stem, ext: ext, to: p.docs)
             return .project(name)
-        case .writeDocument(let name, let fileName, let text):
+        case .writeDocument(let name, let fileName, let text, let base):
             let p = try existingProject(name)
             let url = p.docs.appendingPathComponent(fileName)
             guard !fileName.contains("/"), !fileName.hasPrefix("."), FileManager.default.fileExists(atPath: url.path) else {
                 throw WorkspaceError.noSuchDocument
             }
-            if (try? String(contentsOf: url, encoding: .utf8)) != text {
-                try text.write(to: url, atomically: true, encoding: .utf8)
+            do { try FileSave(vault: vault, url: url, swap: swap).save(text, base: base) } catch FileSave.Failure.missing {
+                throw WorkspaceError.noSuchDocument
+            } catch FileSave.Failure.locked {
+                throw WorkspaceError.notWritable
             }
             return .project(name)
         case .renameDocument(let project, let fileName, let name):

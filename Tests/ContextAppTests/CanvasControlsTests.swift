@@ -15,9 +15,9 @@ import Testing
 
     func pump(_ s: TimeInterval) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
 
-    func makeController() -> ContextWindowController {
+    func makeController(index: AppIndex? = nil) -> ContextWindowController {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-canvas-\(UUID().uuidString)", isDirectory: true)
-        let controller = ContextWindowController(workspace: Workspace(vault: BaseVault(root: root)), live: false)
+        let controller = ContextWindowController(workspace: Workspace(vault: BaseVault(root: root)), live: false, index: index)
         controller.window.setFrame(NSRect(x: 80, y: 80, width: 640, height: 460), display: true)
         controller.window.makeKeyAndOrderFront(nil)
         pump(0.3)
@@ -120,10 +120,11 @@ import Testing
         #expect(window.firstResponder === newTV, "the cursor is in the new note")
     }
 
-    /// The search button opens the search window and leaves the note alone.
+    /// The search button opens the finder and leaves the note alone.
     @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await Self.windowsCanTakeKeys() })
-    func searchClickOpensSearchWindow() throws {
-        let controller = makeController()
+    func searchClickOpensTheFinder() throws {
+        let controller = makeController(index: AppIndex(databaseURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("ctx-canvas-index-\(UUID().uuidString)/index.sqlite")))
         let window = controller.window
         defer { window.orderOut(nil) }
         let tv = try #require(window.contentView.flatMap(findTextView))
@@ -134,15 +135,13 @@ import Testing
 
         controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 460)
         pump(0.35)
-        let before = Set(NSApp.windows.map(ObjectIdentifier.init))
         let point = try pointLeftOfMore(in: window, steps: 1)
         click(window, at: point)
 
         #expect(controller.noteID == oldID)
         #expect(controller.note.text == "keep this note")
-        let opened = NSApp.windows.filter { !before.contains(ObjectIdentifier($0)) && $0.isVisible }
-        #expect(!opened.isEmpty, "clicking search opened a window")
-        opened.forEach { $0.orderOut(nil) }
+        #expect(controller.finder != nil, "clicking search opened the finder")
+        controller.hideFinder()
     }
 
     /// The traffic lights show in every chrome state.

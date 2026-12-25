@@ -91,7 +91,10 @@ public struct ReadNoteTool: ContextTool {
               !NotePrivacy.isPrivate(data: data),
               let text = NoteFileText.decode(data),
               // It lists what was left out of a file, and so where to look.
-              !Companion.isCompanion(text) else { throw notFound() }
+              !Companion.isCompanion(text),
+              // A companion file beside the note can mark it private or leave
+              // parts out, as `FileGate` judges for every other tool.
+              FileGate(vault: workspace.vault).companionAllowsWhole(file, hash: sha256Hex(data)) else { throw notFound() }
 
         let version = String(sha256Hex(data).prefix(16))
         let covered = BlackOut.cover(text)
@@ -128,7 +131,9 @@ public struct ReadNoteTool: ContextTool {
         reply.structuredContent = nil
         reply.content.insert(.text("\(flattened(canonical)), page \(page) of \(pages.count), version \(version)."), at: 0)
         // Pictures take a while, and the note may have become private.
-        guard let now = try? Data(contentsOf: file), !NotePrivacy.isPrivate(data: now) else { throw notFound() }
+        guard let now = try? Data(contentsOf: file), !NotePrivacy.isPrivate(data: now),
+              let nowText = NoteFileText.decode(now), !Companion.isCompanion(nowText),
+              FileGate(vault: workspace.vault).companionAllowsWhole(file, hash: sha256Hex(now)) else { throw notFound() }
         return reply
     }
 }

@@ -1,0 +1,1 @@
+../ContextDomainTests/Vim/VimHarness.swift
