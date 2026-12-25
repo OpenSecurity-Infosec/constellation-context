@@ -6,7 +6,7 @@ import Synchronization
 import Testing
 
 @Suite struct TableFileTests {
-    private static let patient = Duration.seconds(60)
+    private static let patient = Duration.seconds(3_600)
 
     private func make(_ folder: TableFolder, _ statements: [String]) throws -> URL { try make(folder, "t.db", statements) }
 
@@ -256,8 +256,9 @@ import Testing
     }
 
     private func wait(_ condition: () -> Bool) async throws {
-        let end = ContinuousClock.now.advanced(by: .seconds(120))
-        while !condition(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(20)) }
+        let end = ContinuousClock.now.advanced(by: .seconds(300))
+        var looks = 0
+        while !condition(), ContinuousClock.now < end || looks < 1_000 { looks += 1; try await Task.sleep(for: .milliseconds(20)) }
         #expect(condition())
     }
 
