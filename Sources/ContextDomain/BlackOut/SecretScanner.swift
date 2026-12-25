@@ -154,9 +154,9 @@ struct SecretScanner {
         while at < b.count {
             let end = lineEnd(at)
             var from = at
-            while from < end, Self.isBlank(b[from]) || (!isFirst && [62, 124, 42, 34, 39].contains(b[from])) { from += 1 }
+            while from < end, Self.isBlank(b[from]) || (!isFirst && Self.isAny(b[from], 62, 124, 42, 34, 39)) { from += 1 }
             var to = end
-            while to > from, Self.isBlank(b[to - 1]) || [34, 39, 44, 92].contains(b[to - 1]) { to -= 1 }
+            while to > from, Self.isBlank(b[to - 1]) || Self.isAny(b[to - 1], 34, 39, 44, 92) { to -= 1 }
             if to > from {
                 let line = from..<to
                 let isKey = line.allSatisfy { Self.isBase64(b[$0]) || b[$0] == 92 || b[$0] == 45 || b[$0] == 95 }
@@ -231,7 +231,7 @@ struct SecretScanner {
         }
         while end < b.count, belongs(b[end]) { end += 1 }
         // A full stop or dash after it is the sentence's.
-        while end > from, [45, 46, 95, 47].contains(b[end - 1]), end - from > token.least { end -= 1 }
+        while end > from, Self.isAny(b[end - 1], 45, 46, 95, 47), end - from > token.least { end -= 1 }
         if case .capitals = token.body {
             guard end - from <= 20, end == b.count || !Self.isAlnum(b[end]) else { return nil }
         }
@@ -361,7 +361,7 @@ struct SecretScanner {
             // One plain word may be the end of a key. A second is a list.
             let isLast = !isKeyish(next, after: 0)
             var to = next
-            while to < b.count, Self.isBase64URL(b[to]) || [43, 47, 61, 46].contains(b[to]) { to += 1 }
+            while to < b.count, Self.isBase64URL(b[to]) || Self.isAny(b[to], 43, 47, 61, 46) { to += 1 }
             guard to > next else { break }
             have += to - next
             end = to
@@ -628,7 +628,7 @@ struct SecretScanner {
     private func lastWord(before end: Int) -> String? {
         var end = end
         let limit = max(0, end - 24)
-        while end > limit, [32, 34, 39, 42, 92].contains(b[end - 1]) { end -= 1 }
+        while end > limit, Self.isAny(b[end - 1], 32, 34, 39, 42, 92) { end -= 1 }
         var start = end
         while start > limit, (65...90).contains(b[start - 1] & 0xDF) { start -= 1 }
         guard start < end, end - start <= 8 else { return nil }
@@ -641,7 +641,7 @@ struct SecretScanner {
     private mutating func labelled(_ at: Int) {
         guard at > 0 else { return }
         var from = at + 1
-        while from < b.count, from <= at + 2, [58, 61, 62, 126].contains(b[from]) { from += 1 }
+        while from < b.count, from <= at + 2, Self.isAny(b[from], 58, 61, 62, 126) { from += 1 }
         let hadBlank = from < b.count && Self.isBlank(b[from])
         while from < b.count, Self.isBlank(b[from]) { from += 1 }
         let isTight = b[at] == 61 && !hadBlank && !Self.isBlank(b[at - 1])
@@ -653,9 +653,9 @@ struct SecretScanner {
         guard let word = lastWord(before: at) else { return pairAtHost(at) }
         if SecretShapes.nameLabels.contains(word) {
             var start = from
-            while start < b.count, [34, 39, 92].contains(b[start]) { start += 1 }
+            while start < b.count, Self.isAny(b[start], 34, 39, 92) { start += 1 }
             var end = start
-            while end < b.count, end - start < 64, Self.isAlnum(b[end]) || [95, 45, 46].contains(b[end]) { end += 1 }
+            while end < b.count, end - start < 64, Self.isAlnum(b[end]) || Self.isAny(b[end], 95, 45, 46) { end += 1 }
             if end > start, let label = label(before: end, from: start) { named = (label.kind, end) }
         } else if SecretShapes.valueLabels.contains(word), let named, at - named.end < 200 {
             value(Label(kind: named.kind, end: at, lead: 0, isFlag: false, counts: false, isPlural: false), from: from, isTight: true)
@@ -714,13 +714,13 @@ struct SecretScanner {
     private mutating func argument(_ at: Int) {
         var from = at + 1
         while from < b.count, from < at + 4, b[from] == 32 { from += 1 }
-        guard at > 3, from + 2 < b.count, [34, 39].contains(b[from]) else { return }
+        guard at > 3, from + 2 < b.count, Self.isAny(b[from], 34, 39) else { return }
         if b[at] == 40 {
             guard Self.isAlnum(b[at - 1]), let label = label(before: at), let close = closing(b[from], from: from + 1, to: min(b.count, from + 256), isEscaped: false),
                   isStrong(from + 1..<close), !(from + 1..<close).contains(where: { Self.isSpace(b[$0]) }) else { return }
             return value(label, from: from, isTight: true)
         }
-        guard [34, 39].contains(b[at - 1]) else { return }
+        guard Self.isAny(b[at - 1], 34, 39) else { return }
         var open = at - 2
         while open > 0, at - open < 64, b[open] != b[at - 1] { open -= 1 }
         guard open > 0, b[open] == b[at - 1], b[open - 1] == 40, let label = label(before: at - 1, from: open + 1) else { return }
@@ -744,7 +744,7 @@ struct SecretScanner {
             let command = max(0, at - 200)..<at
             guard contains(command, "mysql") || contains(command, "sshpass") || contains(command, "mongo") || b[at + 1] == 97 || contains(command, " login") else { return }
             var from = at + 2
-            while from < b.count, [32, 34, 39].contains(b[from]) { from += 1 }
+            while from < b.count, Self.isAny(b[from], 32, 34, 39) { from += 1 }
             let end = valueEnd(from, runEnd(from))
             if end > from, !isPlaceholder(from..<end), !isPath(from..<end), isStrong(from..<end) { add(from..<end) }
             return
@@ -774,7 +774,7 @@ struct SecretScanner {
         if label.isFlag { return value(label, from: at + 1, isTight: true) }
         let end = valueEnd(at + 1, runEnd(at + 1))
         guard end > at + 1, !isPlaceholder(at + 1..<end), !(at + 1..<min(end, at + 5)).contains(where: { isMark($0) }) else { return }
-        let isQuoted = [34, 39, 96].contains(b[at + 1])
+        let isQuoted = Self.isAny(b[at + 1], 34, 39, 96)
         switch label.kind {
         case .password, .phrase, .key:
             if isQuoted { value(label, from: at + 1, isTight: false) } else if end - at > 6, isStrong(at + 1..<end), hasLetterAndDigit(at + 1..<end) || label.kind != .key {
@@ -782,9 +782,9 @@ struct SecretScanner {
                 add(at + 1..<end)
             }
         case .pin:
-            if [67, 86].contains(b[at - 1]), digits(at + 1..<end), end - at == 4 { return add(at + 1..<end) } // CVC 731
+            if Self.isAny(b[at - 1], 67, 86), digits(at + 1..<end), end - at == 4 { return add(at + 1..<end) } // CVC 731
             // "pin 4821" may be a chip's, "PIN 4821" and "door code 4821" aren't.
-            guard [78, 101, 69].contains(b[at - 1]), digits(at + 1..<end), (4...8).contains(end - at - 1) else { return }
+            guard Self.isAny(b[at - 1], 78, 101, 69), digits(at + 1..<end), (4...8).contains(end - at - 1) else { return }
             add(at + 1..<end)
         default: break
         }
@@ -842,7 +842,7 @@ struct SecretScanner {
             return
         }
         guard [.password, .phrase, .key, .token, .pin].contains(label.kind) else { return }
-        if [34, 39, 96].contains(b[from]) || from + 1 < b.count && b[from] == 42 && b[from + 1] == 42 { return value(label, from: from, isTight: false) }
+        if Self.isAny(b[from], 34, 39, 96) || from + 1 < b.count && b[from] == 42 && b[from + 1] == 42 { return value(label, from: from, isTight: false) }
         let end = valueEnd(from, stop ?? runEnd(from))
         guard end > from, !isPlaceholder(from..<end), !isPath(from..<end), !isCode(from..<end) else { return }
         if label.kind == .pin {
@@ -870,20 +870,20 @@ struct SecretScanner {
         }
         let end = lineEnd(from)
         if from >= end || isBlockSign(from..<end) { return below(label, end, isBlock: from < end) }
-        if b[from] == 91, !isMark(from), label.isPlural || (from + 1 < end && [34, 39].contains(b[from + 1])) { from += 1 }
+        if b[from] == 91, !isMark(from), label.isPlural || (from + 1 < end && Self.isAny(b[from + 1], 34, 39)) { from += 1 }
 
         var rounds = 0
         // `password=&user=ada`
-        if from + 1 < end, [38, 59, 44].contains(b[from]), startsSetting(from + 1, end) { return }
+        if from + 1 < end, Self.isAny(b[from], 38, 59, 44), startsSetting(from + 1, end) { return }
         while from < end, let next = one(label, from: from, lineEnd: end, isTight: isTight) {
             // "Passwords: a, b and c"
-            guard label.isPlural || [44, 47].contains(next < b.count ? b[next] : 0) && start != from, rounds < 64 else { break }
+            guard label.isPlural || Self.isAny(next < b.count ? b[next] : 0, 44, 47) && start != from, rounds < 64 else { break }
             rounds += 1
             from = next
             while from < end, [32, 44, 47, 59, 34, 39, 96].contains(b[from]), from < next + 6 { from += 1 }
             for word in Self.joins where matches(from, word) { from += word.utf8CodeUnitCount }
             if from == next { break }
-            if from < end, [34, 39, 96].contains(b[from - 1]) { from -= 1 }
+            if from < end, Self.isAny(b[from - 1], 34, 39, 96) { from -= 1 }
         }
     }
 
@@ -893,11 +893,11 @@ struct SecretScanner {
         var from = start
         guard !isMark(from) else { return nil }
         // Python's `b"x"` and C#'s `@"x"`
-        if from + 1 < end, [98, 114, 117, 102, 64].contains(b[from]), [34, 39].contains(b[from + 1]) { from += 1 }
+        if from + 1 < end, Self.isAny(b[from], 98, 114, 117, 102, 64), Self.isAny(b[from + 1], 34, 39) { from += 1 }
         // `"x"`, `'x'`, `` `x` `` and `\"x\"` inside other quotes.
-        let isEscaped = b[from] == 92 && from + 1 < end && [34, 39].contains(b[from + 1])
+        let isEscaped = b[from] == 92 && from + 1 < end && Self.isAny(b[from + 1], 34, 39)
         let quote = isEscaped ? b[from + 1] : b[from]
-        if [34, 39, 96].contains(quote) {
+        if Self.isAny(quote, 34, 39, 96) {
             var open = from + (isEscaped ? 2 : 1)
             while open < end, b[open] == quote, open - from < 3 { open += 1 }
             if let close = closing(quote, from: open, to: min(end, open + 16_384), isEscaped: isEscaped) {
@@ -931,7 +931,7 @@ struct SecretScanner {
         if label.kind == .pin { return pin(from, stop, label.isPlural ? run : end) }
         if label.kind == .login, run < end { // "ada / x"
             var second = run
-            while second < end, [32, 47, 58, 124].contains(b[second]) { second += 1 }
+            while second < end, Self.isAny(b[second], 32, 47, 58, 124) { second += 1 }
             var isPair = second > run + 1 || b[run - 1] == 44
             for word in Self.joins where matches(second, word) { second += word.utf8CodeUnitCount; isPair = true; break }
             let last = valueEnd(second, min(end, runEnd(second)))
@@ -977,11 +977,11 @@ struct SecretScanner {
                 continue
             }
             var isItem = false
-            if from + 1 < end, [45, 42].contains(b[from]), b[from + 1] == 32 { from += 2; isItem = true }
+            if from + 1 < end, Self.isAny(b[from], 45, 42), b[from + 1] == 32 { from += 2; isItem = true }
             if covered, !isItem, !label.isPlural { return }
             let content = trimmed(from..<end, from: from)
             guard !content.isEmpty, !isMark(content.lowerBound) else { return }
-            let isQuoted = [34, 39, 96].contains(b[from])
+            let isQuoted = Self.isAny(b[from], 34, 39, 96)
             if label.kind == .pin {
                 guard pin(content.lowerBound, content.upperBound, content.upperBound) != nil else { return }
             } else if label.kind == .authorization {
@@ -1030,13 +1030,13 @@ struct SecretScanner {
         var at = from, count = 0, last = from
         while at < end, count <= 12 {
             if (48...57).contains(b[at]) { count += 1; at += 1; last = at } else if
-                [32, 45].contains(b[at]), at + 1 < end, at > from, b[at - 1] != b[at], (48...57).contains(b[at + 1]) { at += 1 } else { break }
+                Self.isAny(b[at], 32, 45), at + 1 < end, at > from, b[at - 1] != b[at], (48...57).contains(b[at + 1]) { at += 1 } else { break }
         }
         let isWholeWord = last >= end || !Self.isAlnum(b[last])
         // "PIN: 4821", but not "PIN: 4 digits" or "pin: 13" on a chip.
         if isWholeWord, count >= 4 || count == 3 && standsAlone(last, end), count <= 12 {
             if !(count < 5 && startsWithUnit(last, end)) {
-                while last < end, [35, 42].contains(b[last]) { last += 1 }
+                while last < end, Self.isAny(b[last], 35, 42) { last += 1 }
                 add(from..<last)
                 return last
             }
@@ -1121,7 +1121,7 @@ struct SecretScanner {
             return label.kind == .password && isAlone && range.count { (48...57).contains(b[$0]) } >= 6
         }
         if label.kind == .login {
-            guard isAlone, let middle = range.first(where: { [58, 47, 124].contains(b[$0]) }), middle > range.lowerBound else { return false }
+            guard isAlone, let middle = range.first(where: { Self.isAny(b[$0], 58, 47, 124) }), middle > range.lowerBound else { return false }
             return range.upperBound - middle > 3 && isStrong(middle + 1..<range.upperBound)
         }
         if isStrong(range) { return !(label.counts && !isAlone) }
@@ -1220,7 +1220,7 @@ struct SecretScanner {
             if b[at] == 46 { hasDot = true } else if b[at] >= 48, b[at] <= 57 { isPlain = false }
             at += 1
         }
-        if at < range.upperBound, [40, 91].contains(b[at]), isPlain {
+        if at < range.upperBound, Self.isAny(b[at], 40, 91), isPlain {
             let close: UInt8 = b[at] == 40 ? 41 : 93
             return at + 1 < range.upperBound && [34, 39, close].contains(b[at + 1]) || b[range.upperBound - 1] == close
         }
@@ -1238,7 +1238,7 @@ struct SecretScanner {
         guard let first = range.first else { return false }
         let limit = min(range.upperBound, first + 256)
         if b[first] == 126 || b[first] == 46, first + 1 < limit, b[first + 1] == 47 || matches(first, "../") { return true }
-        if b[first] == 47 { return (first + 1..<limit).contains { b[$0] == 47 } && !(first..<limit).contains { [43, 61].contains(b[$0]) } }
+        if b[first] == 47 { return (first + 1..<limit).contains { b[$0] == 47 } && !(first..<limit).contains { Self.isAny(b[$0], 43, 61) } }
         if first + 2 < limit, b[first + 1] == 58, b[first + 2] == 92 { return true }
         var at = first
         while at < limit, at - first < 16, (97...122).contains(b[at]) || b[at] == 43 { at += 1 }
@@ -1260,7 +1260,7 @@ struct SecretScanner {
             default: false
             }
         }
-        func isWords(_ inner: Range<Int>) -> Bool { inner.allSatisfy { Self.isAlnum(b[$0]) || [32, 95, 45, 46, 58].contains(b[$0]) } }
+        func isWords(_ inner: Range<Int>) -> Bool { inner.allSatisfy { Self.isAlnum(b[$0]) || Self.isAny(b[$0], 32, 95, 45, 46, 58) } }
         switch b[first] {
         case 36: // $
             if second == 123 || second == 40 { return true }
@@ -1278,7 +1278,7 @@ struct SecretScanner {
         }
         if range.count >= 2, isFiller(b[first]), isFiller(second), range.allSatisfy({ isFiller(b[$0]) }),
            Set(range.map { b[$0] }).count <= 3, !range.contains(where: { b[$0] >= 128 }) || range.count >= 3 && isDots(range) { return true }
-        guard range.count <= 48, [121, 109, 105, 101, 100].contains(b[first] | 0x20), isNameLike(range, dots: false) else { return false }
+        guard range.count <= 48, Self.isAny(b[first] | 0x20, 121, 109, 105, 101, 100), isNameLike(range, dots: false) else { return false }
         let text = lowered(range)
         return text.hasPrefix("your") || text.hasPrefix("my-") || text.hasPrefix("insert") || text.hasPrefix("enter") || text.hasPrefix("dein")
     }
@@ -1290,7 +1290,7 @@ struct SecretScanner {
         }
     }
 
-    private func isMark(_ at: Int) -> Bool { matches(at, "[blacked") }
+    private func isMark(_ at: Int) -> Bool { at < b.count && b[at] == 91 && matches(at, "[blacked") }
 
     private func digits(_ range: Range<Int>) -> Bool { range.allSatisfy { (48...57).contains(b[$0]) } }
 
@@ -1315,7 +1315,7 @@ struct SecretScanner {
 
     private func startsWithUnit(_ at: Int, _ end: Int) -> Bool {
         var from = at
-        while from < end, [32, 45].contains(b[from]) { from += 1 }
+        while from < end, Self.isAny(b[from], 32, 45) { from += 1 }
         var stop = from
         while stop < end, stop - from < 16, Self.isAlnum(b[stop]) { stop += 1 }
         return stop > from && SecretShapes.units.contains(lowered(from..<stop))
@@ -1323,9 +1323,10 @@ struct SecretScanner {
 
     /// `|` or `>`, with which YAML says that the text is on the next lines.
     private func isBlockSign(_ range: Range<Int>) -> Bool {
+        guard let first = range.first, Self.isAny(b[first], 124, 62, 92) || Self.isSpace(b[first]) else { return false }
         let content = trimmed(range, from: range.lowerBound, quotes: false)
-        return content.count <= 2 && !content.isEmpty && [124, 62].contains(b[content.lowerBound])
-            && content.dropFirst().allSatisfy { [45, 43].contains(b[$0]) }
+        return content.count <= 2 && !content.isEmpty && Self.isAny(b[content.lowerBound], 124, 62)
+            && content.dropFirst().allSatisfy { Self.isAny(b[$0], 45, 43) }
             || content.count == 1 && b[content.lowerBound] == 92
     }
 
@@ -1349,8 +1350,8 @@ struct SecretScanner {
             case 124: // |
                 if at > from { end = at; break scan }
             case 92: // \n \r \t in JSON or code, and \"
-                if at + 1 < run, at > from, [110, 114, 116, 34].contains(b[at + 1]),
-                   at + 2 >= run || b[at + 1] == 34 || [92, 34].contains(b[at + 2]) || startsSetting(at + 2, run) || matches(at + 2, "--") { end = at; break scan }
+                if at + 1 < run, at > from, Self.isAny(b[at + 1], 110, 114, 116, 34),
+                   at + 2 >= run || b[at + 1] == 34 || Self.isAny(b[at + 2], 92, 34) || startsSetting(at + 2, run) || matches(at + 2, "--") { end = at; break scan }
             default: break
             }
             at += 1
@@ -1359,7 +1360,7 @@ struct SecretScanner {
         while end > from, taken < 3 {
             let last = b[end - 1]
             let open: UInt8 = last == 41 ? 40 : last == 93 ? 91 : last == 125 ? 123 : 0
-            guard [44, 59, 46, 58].contains(last) || open != 0 && !(from..<min(end, from + 256)).contains(where: { b[$0] == open }) else { break }
+            guard Self.isAny(last, 44, 59, 46, 58) || open != 0 && !(from..<min(end, from + 256)).contains(where: { b[$0] == open }) else { break }
             end -= 1
             taken += 1
         }
@@ -1369,8 +1370,8 @@ struct SecretScanner {
     /// `user=` or `"user":`
     private func startsSetting(_ from: Int, _ run: Int) -> Bool {
         var at = from
-        if at < run, [34, 39].contains(b[at]) { return true }
-        while at < run, at - from < 40, Self.isAlnum(b[at]) || [95, 45, 46].contains(b[at]) { at += 1 }
+        if at < run, Self.isAny(b[at], 34, 39) { return true }
+        while at < run, at - from < 40, Self.isAlnum(b[at]) || Self.isAny(b[at], 95, 45, 46) { at += 1 }
         return at > from && at < run && (b[at] == 61 || b[at] == 58)
     }
 
@@ -1393,7 +1394,7 @@ struct SecretScanner {
         var low = max(range.lowerBound, from), high = max(range.upperBound, low)
         while low < high, Self.isSpace(b[low]) { low += 1 }
         while high > low, Self.isSpace(b[high - 1]) { high -= 1 }
-        if quotes, high - low > 2, [34, 39, 96].contains(b[low]), b[high - 1] == b[low] { low += 1; high -= 1 }
+        if quotes, high - low > 2, Self.isAny(b[low], 34, 39, 96), b[high - 1] == b[low] { low += 1; high -= 1 }
         while quotes, high - low > 4, b[low] == 42, b[high - 1] == 42 { low += 1; high -= 1 }
         return low..<high
     }
@@ -1426,7 +1427,7 @@ struct SecretScanner {
                    !isPlaceholder(content), !isPath(content), !isCode(content), b[content.upperBound - 1] != 58 {
                     if label.kind == .pin {
                         let count = content.count { (48...57).contains(b[$0]) }
-                        if (4...8).contains(count), content.allSatisfy({ (48...57).contains(b[$0]) || [32, 45].contains(b[$0]) }) { add(content) }
+                        if (4...8).contains(count), content.allSatisfy({ (48...57).contains(b[$0]) || Self.isAny(b[$0], 32, 45) }) { add(content) }
                     } else if isStrong(content) {
                         add(content.lowerBound..<(joined(content.upperBound, have: content.count, full: nil) ?? content.upperBound))
                     }
@@ -1465,7 +1466,7 @@ struct SecretScanner {
             waited = 0
             if line.count <= 48, csv == nil {
                 var start = from
-                while start < end, [35, 32, 42].contains(b[start]) { start += 1 }
+                while start < end, Self.isAny(b[start], 35, 32, 42) { start += 1 }
                 var stop = end
                 while stop > start, Self.isSpace(b[stop - 1]) || b[stop - 1] == 42 { stop -= 1 }
                 if stop > start, Self.isAlnum(b[stop - 1]) || b[stop - 1] == 41, let label = label(before: stop, from: start),
@@ -1606,6 +1607,14 @@ struct SecretScanner {
     private static func isAlnum(_ byte: UInt8) -> Bool {
         // Asked for every byte, and ranges are slow in a debug build.
         byte >= 128 || byte >= 97 && byte <= 122 || byte >= 48 && byte <= 57 || byte >= 65 && byte <= 90
+    }
+
+    /// `[x, y].contains(byte)`, without the array that a debug build makes.
+    private static func isAny(_ byte: UInt8, _ a: UInt8, _ b: UInt8) -> Bool { byte == a || byte == b }
+    private static func isAny(_ byte: UInt8, _ a: UInt8, _ b: UInt8, _ c: UInt8) -> Bool { byte == a || byte == b || byte == c }
+    private static func isAny(_ byte: UInt8, _ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8) -> Bool { byte == a || byte == b || byte == c || byte == d }
+    private static func isAny(_ byte: UInt8, _ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8, _ e: UInt8) -> Bool {
+        byte == a || byte == b || byte == c || byte == d || byte == e
     }
 
     private static func isBase64(_ byte: UInt8) -> Bool { byte < 128 && isAlnum(byte) || byte == 43 || byte == 47 || byte == 61 }
