@@ -678,6 +678,9 @@ final class ContextTextView: NSTextView {
         return undo && undoElsewhere?.canUndo == true ? undoElsewhere?.undoActionName : nil
     }
 
+    /// How many times ⌘Z has something to take back on this page.
+    var stepCount: Int { steps.count }
+
     func nameLastStep(_ name: String) {
         if !steps.isEmpty { steps[steps.count - 1].name = name }
     }

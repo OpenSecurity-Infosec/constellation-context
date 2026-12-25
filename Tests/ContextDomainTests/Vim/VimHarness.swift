@@ -94,7 +94,7 @@ struct VimEditor {
     }
 
     var cursor: Int { engine.mode.isVisual ? effect.cursor : selection.location }
-    var undoCount: Int { done.count + (open?.old == nil ? 0 : 1) }
+    var undoCount: Int { done.count + (open.map(isChange) == true ? 1 : 0) }
 
     // MARK: Keys
 
@@ -239,11 +239,16 @@ struct VimEditor {
 
     // MARK: Undo
 
+    /// Changed and changed back is no step.
+    private func isChange(_ step: Step) -> Bool {
+        guard let old = step.old else { return false }
+        let before = step.original.substring(with: NSRange(old)) as NSString
+        return !before.isEqual(to: text.substring(with: NSRange(step.new)))
+    }
+
     private mutating func closeStep() {
-        if let step = open, let old = step.old {
-            // Changed and changed back is no step either.
-            let isSame = step.original.substring(with: NSRange(old)) == text.substring(with: NSRange(step.new))
-            if !isSame || keepsEmptySteps { done.append(step) }
+        if let step = open, step.old != nil {
+            if isChange(step) || keepsEmptySteps { done.append(step) }
             undone = []
         }
         open = nil
