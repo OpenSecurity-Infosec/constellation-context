@@ -16,6 +16,7 @@ let package = Package(
         .library(name: "ContextExport", targets: ["ContextExport"]),
         .library(name: "InkCore", targets: ["InkCore"]),
         .library(name: "ContextSQLite", targets: ["ContextSQLite"]),
+        .library(name: "ContextIndex", targets: ["ContextIndex"]),
         .library(name: "ContextMeter", targets: ["ContextMeter"]),
         .executable(name: "context-bench", targets: ["ContextBench"]),
         .executable(name: "Context", targets: ["ContextApp"]),
@@ -32,6 +33,7 @@ let package = Package(
         .target(name: "ContextHarness", dependencies: ["ContextStore", "ContextVault"]),
         .target(name: "ContextAI"),
         .target(name: "ContextExport", dependencies: ["ContextDomain"]),
+        .target(name: "ContextIndex", dependencies: ["ContextDomain", "ContextSQLite", "ContextVault"]),
         // Copied in from InkDraw (MIT). See Docs/ADR/0004 and THIRD-PARTY-NOTICES.md.
         .target(name: "RoughSwift", exclude: ["LICENSE"]),
         .target(name: "InkCore", dependencies: ["RoughSwift"], exclude: ["Upstream/LICENSE"]),
@@ -55,5 +57,6 @@ let package = Package(
         // Readers that need PDFKit, Vision, ImageIO, AppKit or SQLite (ADR-0003).
         .target(name: "ContextDocuments", dependencies: ["ContextDomain"]),
         .testTarget(name: "ContextDocumentsTests", dependencies: ["ContextDocuments", "ContextDomain"]),
+        .testTarget(name: "ContextIndexTests", dependencies: ["ContextIndex", "ContextDomain", "ContextSQLite", "ContextVault"], path: "Tests/ContextIndexTests"),
     ]
 )
