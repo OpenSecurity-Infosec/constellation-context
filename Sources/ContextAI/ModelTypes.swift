@@ -137,10 +137,26 @@ extension TokenUse {
 /// names are untrusted text; they land in usage rows, the by-model
 /// table and (later) a screen.
 func cleanedModelName(_ raw: String) -> String {
-    let scalars = raw.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }
-    var cleaned = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
-    if cleaned.count > 200 { cleaned = String(cleaned.prefix(200)) }
-    return cleaned
+    // Drop C0/C1 controls, DEL, and bidi controls (marks, embeddings,
+    // overrides and isolates) that can disguise a name on screen.
+    let scalars = raw.unicodeScalars.filter { scalar in
+        let value = scalar.value
+        if value < 0x20 || (0x7F...0x9F).contains(value) { return false }
+        if value == 0x061C || value == 0x200E || value == 0x200F { return false }
+        if (0x202A...0x202E).contains(value) || (0x2066...0x2069).contains(value) { return false }
+        return true
+    }
+    let trimmed = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+    // Cap by UTF-8 bytes (200), never splitting a scalar.
+    var result = ""
+    var bytes = 0
+    for scalar in trimmed.unicodeScalars {
+        let width = String(scalar).utf8.count
+        if bytes + width > 200 { break }
+        result.unicodeScalars.append(scalar)
+        bytes += width
+    }
+    return result
 }
 
 /// One completed model reply: its text, the serving model, and what

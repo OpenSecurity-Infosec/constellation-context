@@ -53,6 +53,9 @@ public enum ModelError: Error, Equatable, Sendable {
     /// Typed so later cards can show when the job will run again
     /// instead of parsing a sentence.
     case waitsUntil(Date)
+    /// Background work is held at the daily limit until tomorrow
+    /// while foreground work still runs (`pauseBackground`).
+    case backgroundWaitsUntilTomorrow(Date)
     /// A background job over the ask-before limit. Background work
     /// never asks and never waits for tomorrow: it needs the
     /// person's yes first, so it is refused with this answer.
@@ -82,8 +85,10 @@ public enum ModelError: Error, Equatable, Sendable {
         case .gateRefused(let why): why
         case .waitsUntil(let date):
             "Waiting until \(date.formatted(date: .abbreviated, time: .shortened)): today's token limit is reached."
-        case .tooLargeNeedsApproval(let estimate):
-            "That call is estimated at \(estimate) tokens, over your ask-before limit, so it needs your yes before it runs. Background work doesn't ask."
+        case .backgroundWaitsUntilTomorrow:
+            "Work you start yourself still runs. Background work waits until tomorrow."
+        case .tooLargeNeedsApproval:
+            "This job is larger than your limit for one run, so it didn't start. Background work never asks first."
         case .usageStoreUnavailable:
             "Context can't read its usage counts yet, so background work is waiting. Foreground work still runs."
         case .unreachable(let host):
@@ -423,9 +428,20 @@ public struct ModelClient: Sendable {
                 var sawFinishReason = false
                 var reachedTransport = false
                 let gateRelease = GateRelease()
-                func fallbackUse() -> TokenUse {
-                    if let use, use.total > 0 { return use }
-                    if !text.isEmpty { return .estimated(inputText: system + user, outputText: text) }
+                func fallbackUse(reservedFloor: Bool = false) -> TokenUse {
+                    if let use, use.total > 0 {
+                        guard reservedFloor else { return use }
+                        let reserved = TokenUse.estimatedReserved(promptText: system + user, estimate: estimate)
+                        return use.total >= reserved.total ? use : reserved
+                    }
+                    if !text.isEmpty {
+                        let textEstimate = TokenUse.estimated(inputText: system + user, outputText: text)
+                        guard reservedFloor else { return textEstimate }
+                        let reserved = TokenUse.estimatedReserved(promptText: system + user, estimate: estimate)
+                        // Cancelled/timed out after one word: never
+                        // store that small count over the reservation.
+                        return textEstimate.total >= reserved.total ? textEstimate : reserved
+                    }
                     return .estimatedReserved(promptText: system + user, estimate: estimate)
                 }
                 do {
@@ -505,20 +521,20 @@ public struct ModelClient: Sendable {
                 } catch is CancellationError {
                     if timedOut.get() {
                         if reachedTransport {
-                            report(.failed, fallbackUse())
+                            report(.failed, fallbackUse(reservedFloor: true))
                         }
                         gateRelease.call()
                         continuation.finish(throwing: ModelError.timedOut)
                     } else {
                         if reachedTransport {
-                            report(.cancelled, fallbackUse())
+                            report(.cancelled, fallbackUse(reservedFloor: true))
                         }
                         gateRelease.call()
                         continuation.finish(throwing: CancellationError())
                     }
                 } catch is DeadlineExceeded {
                     if reachedTransport {
-                        report(.failed, fallbackUse())
+                        report(.failed, fallbackUse(reservedFloor: true))
                     }
                     gateRelease.call()
                     continuation.finish(throwing: ModelError.timedOut)

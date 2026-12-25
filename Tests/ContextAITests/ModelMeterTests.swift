@@ -1059,3 +1059,44 @@ final class CollectedDeltas: @unchecked Sendable {
         #expect(use.records.first?.model == reply.model)
     }
 }
+
+// MARK: - Second review
+
+final class FlagBox_forStreaming: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.lock(); value = true; lock.unlock() }
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+}
+
+@Suite struct SecondReviewModelTests {
+    @Test func streamingCancelledAfterWordStoresLargerReservedEstimate() async throws {
+        let fake = ChunkTransport()
+        fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"word\"}}]}\n\n".utf8)]
+        fake.hangsAfterChunks = true
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        let sawDelta = FlagBox_forStreaming()
+        let task = Task {
+            for try await event in client.completeStreaming(job: .ask, system: "prompt text here", user: "", maxOutputTokens: 4000) {
+                if case .delta = event { sawDelta.set() }
+            }
+        }
+        #expect(await eventually(timeout: .seconds(10)) { sawDelta.isSet })
+        task.cancel()
+        _ = try? await task.value
+        #expect(await eventually { use.records.count == 1 })
+        // Reserved 4 prompt tokens + 4000, not the 1-token word estimate.
+        #expect(use.records.first?.use.total == 4004)
+        #expect(use.records.first?.outcome == .cancelled)
+    }
+
+    @Test func modelNameCappedByUTF8BytesAndStripsDirectionOverrides() {
+        let direction = "\u{202E}\u{2066}m\u{200F}"
+        let emojiName = direction + String(repeating: "😀", count: 100)
+        let reply = ModelReply(text: "x", model: emojiName, use: TokenUse())
+        #expect(reply.model.utf8.count <= 200)
+        #expect(!reply.model.unicodeScalars.contains { (0x202A...0x202E).contains($0.value) || (0x2066...0x2069).contains($0.value) || $0.value == 0x200E || $0.value == 0x200F || $0.value == 0x061C })
+        #expect(reply.model.hasPrefix("m"))
+    }
+}
