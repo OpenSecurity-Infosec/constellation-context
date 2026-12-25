@@ -58,6 +58,13 @@ enum UsageFormatting {
         case ModelJob.embed.rawValue: "Find by meaning"
         case ModelJob.voice.rawValue: "Turn speech into text"
         case ModelJob.summarize.rawValue: "Summarize a note"
+        case ModelJob.stretch.rawValue: "Stretch a paragraph"
+        case ModelJob.lens.rawValue: "Look through a lens"
+        case ModelJob.drop.rawValue: "Drop one thing on another"
+        case ModelJob.offer.rawValue: "Offer the rest"
+        case ModelJob.goBig.rawValue: "Try on a copy"
+        case ModelJob.onCall.rawValue: "Cards beside you on a call"
+        case ModelJob.style.rawValue: "How I write"
         default: raw
         }
     }
@@ -74,6 +81,13 @@ enum UsageFormatting {
         case ModelJob.embed.rawValue: "Searched by meaning"
         case ModelJob.voice.rawValue: "Turned speech into text"
         case ModelJob.summarize.rawValue: "Summarized a note"
+        case ModelJob.stretch.rawValue: "Stretched a paragraph"
+        case ModelJob.lens.rawValue: "Looked through a lens"
+        case ModelJob.drop.rawValue: "Dropped one thing on another"
+        case ModelJob.offer.rawValue: "Offered the rest"
+        case ModelJob.goBig.rawValue: "Tried a change on a copy"
+        case ModelJob.onCall.rawValue: "Put a card beside you on a call"
+        case ModelJob.style.rawValue: "Learned how you write"
         default: jobTitle(raw: jobRaw)
         }
         switch outcome {
