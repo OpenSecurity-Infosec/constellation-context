@@ -40,6 +40,25 @@ public struct HiddenFromAIs: Equatable, Sendable {
             }
         }
 
+        /// For a folder the person chose. Nil for one that isn't in the vault,
+        /// for the vault itself, and for one whose name begins with a dot,
+        /// which AIs never get into.
+        public init?(folder: URL, in vault: BaseVault) {
+            func spelled(_ url: URL) -> String? {
+                (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath
+            }
+            guard let root = spelled(vault.root), let path = spelled(folder), path.hasPrefix(root + "/"), HiddenFromAIs.FolderID(path) != nil else { return nil }
+            let inside = String(path.dropFirst(root.count + 1))
+            guard !inside.split(separator: "/").contains(where: { $0.hasPrefix(".") }) else { return nil }
+            self = .folder(inside)
+        }
+
+        /// False for a folder that has another name now, or is gone.
+        public func isThere(in vault: BaseVault) -> Bool {
+            guard case .folder(let path) = self else { return true }
+            return HiddenFromAIs.folderID(path, in: vault.root) != nil
+        }
+
         public var stored: String {
             switch self {
             case .tag(let name): "#" + name
@@ -160,6 +179,9 @@ public enum HiddenListError: Error, Equatable, Sendable {
     /// For an AI, and the same whatever the reason: it names nothing.
     public static let message = "Context can't tell which notes the person keeps from AIs, so it gives out nothing. "
         + "The person can put this right in Context, under Settings, AIs, at “No AI ever sees”."
+    /// The same for the person.
+    public static let messageForPerson = "Context can't tell which notes you keep from AIs, so nothing goes to an AI. "
+        + "You can put this right in Settings, AIs, at “No AI ever sees”."
 }
 
 /// Where "No AI ever sees" is stored. It is read again for every question, so

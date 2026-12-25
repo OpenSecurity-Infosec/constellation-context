@@ -42,7 +42,7 @@ public struct AssembledContext: Equatable, Sendable {
     }
 
     init(project: String, withheld: Withheld) {
-        self.init(project: project, text: withheld.sentence, sources: [], warnings: [withheld.sentence], truncated: false)
+        self.init(project: project, text: withheld.sentence, sources: [], warnings: [withheld == .unknown ? HiddenListError.messageForPerson : withheld.sentence], truncated: false)
         self.withheld = withheld
     }
 
@@ -132,7 +132,7 @@ public struct ContextAssembler: Sendable {
         for url in project.documents() {
             let title = url.deletingPathExtension().lastPathComponent
             guard Self.textExtensions.contains(url.pathExtension.lowercased()) else {
-                guard !hidden.hides(at: url), Self.mayBeNamed(url, rule) else {
+                guard !hidden.hides(at: url), !Self.saysHidden(url, hidden), Self.mayBeNamed(url, rule) else {
                     privateLeftOut += 1
                     continue
                 }
@@ -198,6 +198,13 @@ public struct ContextAssembler: Sendable {
             return try? opened.textForAI(leaving: LeaveOut(ids: ids, sourceHash: hash))
         case .unclear, .hidden: return nil
         }
+    }
+
+    /// A table or a script is text too, and can carry a tag. Other kinds have
+    /// a zero byte early on; what is written in those isn't looked at here.
+    private static func saysHidden(_ file: URL, _ hidden: HiddenFromAIs) -> Bool {
+        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe), !data.prefix(8_192).contains(0), let text = decode(data) else { return false }
+        return hidden.hides(text: text)
     }
 
     private static func mayBeNamed(_ file: URL, _ rule: CompanionRule) -> Bool {
