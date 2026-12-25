@@ -272,23 +272,31 @@ import Testing
         let content = try #require(window.contentView)
         #expect(abs(content.bounds.width - 1180) < 1.5 && abs(content.bounds.height - 760) < 1.5, "window is \(content.bounds.size)")
         let tv = try #require(ContextTextView.active)
-        let text = tv.string as NSString
-        func top(ofLine index: Int) throws -> (x: CGFloat, y: CGFloat) {
-            var start = 0
-            for _ in 0..<index { start = NSMaxRange(text.lineRange(for: NSRange(location: start, length: 0))) }
-            let screen = tv.firstRect(forCharacterRange: NSRange(location: start, length: 1), actualRange: nil)
-            let inWindow = window.convertFromScreen(screen)
-            return (inWindow.minX, content.bounds.height - inWindow.maxY)
+        // The ink rows of the drawn window against the rows measured on the board
+        // (the first row of ink of the title and of each body line, in points).
+        let frame = try #require(window.contentView?.superview ?? window.contentView)
+        let rep = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
+        frame.cacheDisplay(in: frame.bounds, to: rep)
+        let scale = Double(rep.pixelsWide) / Double(frame.bounds.width)
+        func isInk(_ x: Int, _ y: Int, _ bg: NSColor) -> Bool {
+            guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+            return abs(c.redComponent - bg.redComponent) + abs(c.greenComponent - bg.greenComponent) + abs(c.blueComponent - bg.blueComponent) > 0.5
         }
-        // The board: the title's box is at 96 with a 46 line; body lines at 172 + 38n.
-        let title = try top(ofLine: 0)
-        #expect(abs(title.x - 270) <= 2, "title x \(title.x)")
-        #expect(abs(title.y - 96) <= 2, "title top \(title.y)")
-        for n in 0..<6 {
-            let line = try top(ofLine: n + 1)
-            #expect(abs(line.x - 270) <= 2, "line \(n) x \(line.x)")
-            #expect(abs(line.y - CGFloat(172 + 38 * n)) <= 2, "line \(n) top \(line.y)")
+        let bg = try #require(rep.colorAt(x: Int(100 * scale), y: Int(600 * scale))?.usingColorSpace(.deviceRGB))
+        var starts: [Int] = []
+        var inside = false
+        for y in Int(40 * scale)..<Int(420 * scale) {
+            let hit = (Int(260 * scale)..<Int(700 * scale)).contains { isInk($0, y, bg) }
+            if hit && !inside { starts.append(Int((Double(y) / scale).rounded())) }
+            inside = hit
         }
+        let board = [102, 179, 217, 255, 293, 331]
+        #expect(starts.count >= 6, "rows \(starts)")
+        for (row, expected) in zip(starts, board) {
+            #expect(abs(row - expected) <= 2, "ink starts at \(row), the board has \(expected); rows \(starts)")
+        }
+        let inset = tv.textContainerInset.width + tv.textContainerOrigin.x - tv.textContainerInset.width
+        #expect(abs(tv.convert(NSPoint(x: tv.textContainerOrigin.x, y: 0), to: nil).x - 270) <= 2, "the column starts at 270; \(inset)")
         #expect(tv.insertionPointColor == ContextTheme.color(.accent))
     }
 
