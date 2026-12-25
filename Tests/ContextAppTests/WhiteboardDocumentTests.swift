@@ -402,4 +402,148 @@ struct WhiteboardDocumentTests {
             #expect(try second.file.encoded() == disk.data)
         }
     }
+
+    // MARK: - Somebody saves over the file while the board is open
+
+    enum Look: CaseIterable { case close, saveNow, call }
+
+    func look(_ look: Look, _ document: WhiteboardDocument, _ disk: Disk) async -> Bool {
+        switch look {
+        case .close: return await document.close()
+        case .saveNow: return await document.saveNow()
+        case .call:
+            document.fileMayHaveChanged()
+            return await waitUntil { document.state == .saved && !document.isDirty && document.expectedVersion == disk.version }
+        }
+    }
+
+    /// Drawn, saved, and gone from the file again by an older copy.
+    @Test(arguments: Look.allCases) func anOlderCopySavedOverACleanBoardTakesNothing(_ way: Look) async throws {
+        let (editor, disk, document) = try open()
+        draw(editor, 0)
+        #expect(await document.saveNow())
+        let older = disk.data
+        draw(editor, 100)
+        #expect(await document.saveNow())
+        #expect(document.state == .saved && !document.isDirty)
+        disk.write(older)
+        #expect(disk.shapes == 1)
+        #expect(await look(way, document, disk))
+        #expect(disk.shapes == 2)
+        #expect(try editor.file.encoded() == disk.data)
+        // My steps are still mine to take back.
+        editor.undo()
+        #expect(editor.visibleElements.count == 1)
+    }
+
+    @Test func whatIsNewOutsideIsShownWithoutWritingAnything() async throws {
+        let (editor, disk, document) = try open()
+        let other = try makeEditor(disk.data)
+        draw(other, 0)
+        disk.write(try other.file.encoded())
+        var joined = 0
+        document.onJoin = { joined += $0.changedIDs.count }
+        document.fileMayHaveChanged()
+        #expect(await waitUntil { !document.isDirty && document.expectedVersion == "v1" && document.state == .saved })
+        #expect(editor.visibleElements.count == 1)
+        #expect(joined == 1)
+        #expect(disk.tries == 0)
+        #expect(!document.isDirty)
+        // Told of its own save, or of nothing at all.
+        document.fileMayHaveChanged()
+        #expect(await document.close())
+        #expect(disk.tries == 0 && joined == 1)
+    }
+
+    @Test func aChangeOutsideLeavesADragAndOpenWordsAlone() async throws {
+        let (editor, disk, document) = try open()
+        draw(editor, 0)
+        #expect(await document.saveNow())
+        let id = try #require(editor.visibleElements.first).id
+        let other = try makeEditor(disk.data)
+        draw(other, 300)
+        editor.handle(.key(.tool(.select)))
+        editor.handle(.pointer(EditorPointer(phase: .down, point: Point2D(x: 40, y: 25))))
+        editor.handle(.pointer(EditorPointer(phase: .moved, point: Point2D(x: 70, y: 25))))
+        #expect(editor.isInteracting)
+        let dragged = editor.element(id: id)?.x
+        disk.write(try other.file.encoded())
+        document.fileMayHaveChanged()
+        #expect(await waitUntil { !document.isDirty && document.expectedVersion == disk.version && document.state == .saved })
+        #expect(editor.isInteracting)
+        #expect(editor.element(id: id)?.x == dragged)
+        #expect(editor.visibleElements.count == 2)
+        editor.finishGesture()
+        #expect(editor.element(id: id)?.x == dragged)
+
+        let text = try #require(editor.beginNewText(at: Point2D(x: 0, y: 300), containerID: nil).editingTextID)
+        #expect(await document.saveNow())
+        try other.applyRemote(data: disk.data)
+        draw(other, 600)
+        disk.write(try other.file.encoded())
+        document.fileMayHaveChanged()
+        #expect(await waitUntil { !document.isDirty && document.expectedVersion == disk.version && document.state == .saved })
+        #expect(editor.editingTextID == text)
+        editor.commitText(id: text, text: "Lobby")
+        #expect(await document.close())
+        #expect(disk.shapes == 4)
+    }
+
+    @Test func aCleanBoardWhoseFileIsGoneCanBeCopied() async throws {
+        let editor = try makeEditor()
+        let disk = Disk(try editor.file.encoded())
+        let document = WhiteboardDocument(
+            editor: editor, expectedVersion: "v0", save: disk.save, load: { throw Broken() }, saveCopy: disk.saveCopy,
+            delay: .milliseconds(5), pauses: [.milliseconds(5)])
+        #expect(await !document.close())
+        #expect(await waitUntil { document.state == .stuck })
+        #expect(await document.saveCopy())
+        #expect(await document.close())
+        #expect(document.state == .saved)
+    }
+
+    /// Another program that never looks: it saves the copy it opened long ago,
+    /// at any moment, also in the middle of a save.
+    @Test func aBlindWriterWithAnOlderCopyTakesNothing() async throws {
+        for seed in 1...40 {
+            let (editor, disk, document) = try open()
+            var random = UInt64(seed)
+            func next(_ limit: UInt64) -> UInt64 {
+                random = random &* 6364136223846793005 &+ 1442695040888963407
+                return (random >> 33) % limit
+            }
+            var copies = [disk.data]
+            var drawn: Set<String> = []
+            for step in 0..<30 {
+                switch next(8) {
+                case 0, 1, 2:
+                    draw(editor, Double(step) * 100)
+                    drawn.formUnion(editor.selection)
+                    document.markChanged()
+                case 3:
+                    copies.append(disk.data)
+                case 4, 5:
+                    disk.write(copies[Int(next(UInt64(copies.count)))])
+                    if next(2) == 0 { document.fileMayHaveChanged() }
+                case 6:
+                    let old = copies[Int(next(UInt64(copies.count)))]
+                    disk.during = {
+                        disk.during = {}
+                        disk.write(old)
+                    }
+                default:
+                    #expect(await document.saveNow(), "seed \(seed)")
+                }
+                if next(3) == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            }
+            disk.during = {}
+            #expect(await document.saveNow(), "seed \(seed)")
+            disk.write(copies[Int(next(UInt64(copies.count)))])
+            #expect(await document.close(), "seed \(seed)")
+            #expect(document.state == .saved, "seed \(seed)")
+            #expect(try editor.file.encoded() == disk.data, "seed \(seed)")
+            let saved = Set(try BoardFile(disk.data).board.elements.filter { !$0.isDeleted }.map(\.id))
+            #expect(!drawn.isEmpty && saved == drawn, "seed \(seed)")
+        }
+    }
 }

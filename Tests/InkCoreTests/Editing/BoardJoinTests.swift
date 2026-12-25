@@ -220,4 +220,77 @@ struct BoardJoinTests {
             #expect(BoardEditor.isSame(mine, read, links: true), "\(mine.kind) \(mine.id)")
         }
     }
+
+    /// Two people with a copy each. `Kit`'s clock starts at the same time for
+    /// both, so who was last is set here.
+    @Test func aDeletedShapeGoesUnlessItWasChangedAfterwards() throws {
+        for changesAfter in [true, false] {
+            for changes in [1, 5] {
+                let file = try Kit.board(Kit.rect("a", 0, 0, index: "a0"))
+                func person(_ start: Int) -> BoardEditor {
+                    var tick = start
+                    return BoardEditor(file: file, now: { tick += 1; return tick })
+                }
+                let mine = person(changesAfter ? 2000 : 1000)
+                let its = person(changesAfter ? 1000 : 2000)
+                mine.setSelection(["a"])
+                for _ in 0..<changes { mine.moveSelection(by: Point2D(x: 10, y: 0)) }
+                its.setSelection(["a"])
+                // More changes, or fewer, than the one that deletes it.
+                for _ in 0..<2 { its.moveSelection(by: Point2D(x: 0, y: 10)) }
+                its.deleteSelection()
+                let (one, other) = (try mine.file.encoded(), try its.file.encoded())
+                try mine.applyRemote(data: other)
+                try its.applyRemote(data: one)
+                for editor in [mine, its] {
+                    #expect(editor.element(id: "a")?.isDeleted == !changesAfter)
+                    if changesAfter { #expect(editor.element(id: "a")?.x == Double(changes) * 10) }
+                }
+                #expect(mine.element(id: "a") == its.element(id: "a"))
+                let settled = try mine.file.encoded()
+                try mine.applyRemote(data: its.file.encoded())
+                #expect(try mine.file.encoded() == settled)
+            }
+        }
+    }
+
+    @Test func aShapeMissingOutsideWithoutAMarkStays() throws {
+        let editor = try Kit.editor(Kit.board(Kit.rect("a", 0, 0, index: "a0") + "," + Kit.rect("b", 200, 0, index: "a1")))
+        try editor.applyRemote(data: Kit.board(Kit.rect("a", 0, 0, index: "a0")).encoded())
+        #expect(editor.visibleElements.map(\.id) == ["a", "b"])
+    }
+
+    @Test func aLabelChangedAfterItsShapeWasDeletedStaysAsAText() throws {
+        let editor = try Kit.editor()
+        let box = editor.draw(.rectangle, 0, 0, 200, 100)
+        let label = editor.write("Old", in: box)
+        let older = try editor.file.encoded()
+        let other = BoardEditor(file: try BoardFile(older), now: { 1_700_000_500_000 })
+        other.setSelection([box])
+        other.deleteSelection()
+        let mine = BoardEditor(file: try BoardFile(older), now: { 1_700_000_900_000 })
+        mine.beginTextEditing(hitID: label)
+        mine.commitText(id: label, text: "New")
+        try mine.applyRemote(data: other.file.encoded())
+        #expect(mine.text(label)?.isDeleted == false)
+        #expect(mine.text(label)?.text == "New")
+        #expect(mine.element(id: box)?.isDeleted == false || mine.text(label)?.containerId == nil)
+        #expect(mine.brokenLink == nil)
+    }
+
+    /// Freehand lines are as thick as in Excalidraw, which is some four times
+    /// thicker than its line tool. The areas are from perfect-freehand 1.2.0 with
+    /// Excalidraw's options.
+    @Test func freehandIsAsThickAsInExcalidraw() {
+        for (width, step, area) in [(1.0, 2.0, 786.05), (1, 6, 1040.65), (2, 2, 2612.55), (2, 6, 3366.25)] {
+            let line = StrokeElement(
+                id: "s", points: (0..<60).map { StrokePoint(point: Point2D(x: Double($0) * step, y: 30 * sin(Double($0) / 8))) },
+                strokeWidth: width, customData: ["inkDraw": .object(["penStyle": .string("ballpoint")])],
+                extraFields: ["simulatePressure": true])
+            let ink = BoardDrawing.drawnShape(for: .stroke(line)).inkPolygons.first ?? []
+            var twice = 0.0
+            for (p, q) in zip(ink, ink.dropFirst() + ink.prefix(1)) { twice += p.x * q.y - q.x * p.y }
+            #expect(abs(abs(twice / 2) / area - 1) < 0.03)
+        }
+    }
 }

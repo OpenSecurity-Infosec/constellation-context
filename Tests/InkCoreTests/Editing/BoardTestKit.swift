@@ -10,8 +10,8 @@ enum Kit {
     }
 
     /// Every run makes the same ids, so a failure can be repeated.
-    static func editor(_ file: BoardFile? = nil, name: String = "me") throws -> BoardEditor {
-        var (tick, ids, nonces, seeds) = (1_700_000_000_000, 0, name.utf8.reduce(0) { $0 * 7 + Int($1) }, UInt32(5))
+    static func editor(_ file: BoardFile? = nil, name: String = "me", from start: Int = 1_700_000_000_000) throws -> BoardEditor {
+        var (tick, ids, nonces, seeds) = (start, 0, name.utf8.reduce(0) { $0 * 7 + Int($1) }, UInt32(5))
         return BoardEditor(
             file: try file ?? board(), now: { tick += 1000; return tick }, makeID: { ids += 1; return "\(name)-\(ids)" },
             makeNonce: { nonces = (nonces * 48271 + 11) % 2_147_483_647; return nonces }, makeSeed: { seeds += 7; return seeds })
@@ -45,7 +45,9 @@ extension BoardEditor {
 
     /// What somebody else does with a copy of this board, then joined here.
     func joinOther(_ change: (BoardEditor) throws -> Void) throws {
-        let other = try Kit.editor(BoardFile(file.encoded()), name: "other\(revision)")
+        // Their clock goes on from here: what they do comes after what is there.
+        let other = try Kit.editor(BoardFile(file.encoded()), name: "other\(revision)",
+                                   from: max(1_700_000_000_000, file.board.elements.map(\.updated).max() ?? 0))
         try change(other)
         try applyRemote(data: other.file.encoded())
     }

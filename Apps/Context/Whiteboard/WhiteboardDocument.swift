@@ -14,6 +14,9 @@ public struct WhiteboardSaveConflict: Error, Equatable, Sendable {
 /// clean only when the version that reached the disk is the one on screen, so
 /// an edit during a save is saved next. A failed save is tried again with
 /// growing pauses until it works; the document keeps itself alive for that.
+///
+/// The file may change while the board is clean, too. The app calls
+/// `fileMayHaveChanged()` then, and `close()` and `saveNow()` look by themselves.
 @MainActor
 public final class WhiteboardDocument {
     /// Writes the bytes if the file is still at `expectedVersion`, and answers
@@ -63,6 +66,10 @@ public final class WhiteboardDocument {
     public var onJoin: ((EditOutcome) -> Void)?
 
     public var isDirty: Bool { editor.revision != savedRevision }
+    /// Somebody may have saved over the file since it was last looked at.
+    private var needsLook = false
+    private var isAbandoned = false
+    private var isUnsettled: Bool { isDirty || needsLook }
 
     private var save: Save
     private var load: Load
@@ -108,6 +115,17 @@ public final class WhiteboardDocument {
         if running == nil, failures == 0 { wait(delay) }
     }
 
+    /// Call when the file may have changed: from a file watcher, or when the app
+    /// comes to the front. Joins what others saved into the board, and saves the
+    /// result when the file lacks something. A drag or an open text goes on. It
+    /// costs one reading of the file when nothing has changed.
+    public func fileMayHaveChanged() {
+        guard !isAbandoned else { return }
+        needsLook = true
+        // A running save, or the pause after a failed one, looks again itself.
+        if running == nil, failures == 0 { wait(.zero) }
+    }
+
     private func wait(_ time: Duration) {
         timer?.cancel()
         timer = Task {
@@ -118,11 +136,13 @@ public final class WhiteboardDocument {
         }
     }
 
-    /// Saves everything there is now. False when it could not; the board is
-    /// kept, and is tried again.
+    /// Saves everything there is now, and looks at the file even when there is
+    /// nothing to save. False when it could not; the board is kept, and is tried
+    /// again.
     @discardableResult
     public func saveNow() async -> Bool {
-        while isDirty {
+        needsLook = true
+        while isUnsettled {
             // One that is running may have begun before the last edit.
             let hadBegun = running != nil
             if await !saveOnce(), !hadBegun { return false }
@@ -150,12 +170,14 @@ public final class WhiteboardDocument {
             guard let data = try? await Self.encoded(editor.file), let place = try? await copy(data) else { return .stuck }
             (expectedVersion, save, load) = (place.version, place.save, place.load)
             savedRevision = revision
+            needsLook = false
             return .saved
         }
     }
 
     /// Stops trying. Only when the user said that their changes may go.
     public func closeWithoutSaving() async {
+        isAbandoned = true
         while let running { _ = await running.value }
         timer?.cancel()
         timer = nil
@@ -165,8 +187,8 @@ public final class WhiteboardDocument {
         if let running { return await running.value }
         timer?.cancel()
         timer = nil
-        guard isDirty else { return true }
-        return await run(write)
+        guard isUnsettled else { return true }
+        return await run(settle)
     }
 
     private enum Result { case saved, failed, mismatch, stuck }
@@ -175,7 +197,8 @@ public final class WhiteboardDocument {
     private func run(_ save: @escaping () async -> Result) async -> Bool {
         timer?.cancel()
         timer = nil
-        state = .saving
+        // Only looking at the file is nothing to tell anybody about.
+        if isDirty { state = .saving }
         let task = Task {
             let result = await save()
             running = nil
@@ -191,6 +214,9 @@ public final class WhiteboardDocument {
             } else if isDirty {
                 state = .unsaved
                 wait(delay)
+            } else if needsLook {
+                state = .saved
+                wait(.zero)
             } else {
                 state = .saved
             }
@@ -200,9 +226,34 @@ public final class WhiteboardDocument {
         return await task.value
     }
 
+    /// Makes the file and the board the same: takes in what changed in the file,
+    /// and writes what it lacks.
+    private func settle() async -> Result {
+        let result = await write()
+        // Not known yet what is in the file, so do not call the board clean.
+        if result != .saved { needsLook = true }
+        return result
+    }
+
     private func write() async -> Result {
         // A busy file may change again between reading and writing it.
         for _ in 0..<5 {
+            // From here on. A call during the reading or saving asks for another.
+            needsLook = false
+            if !isDirty {
+                // A file that is gone can only be answered with a copy.
+                guard let newest = try? await load() else { return .mismatch }
+                if newest.version == expectedVersion { return .saved }
+                guard join(newest) else { return .mismatch }
+                let revision = editor.revision
+                guard let data = try? await Self.encoded(editor.file) else { return .mismatch }
+                if data == newest.data {
+                    savedRevision = revision
+                    return .saved
+                }
+                // The file lacks something that is here.
+                state = .saving
+            }
             let revision = editor.revision
             guard let data = try? await Self.encoded(editor.file) else { return .mismatch }
             do {
@@ -210,15 +261,20 @@ public final class WhiteboardDocument {
                 savedRevision = revision
                 return .saved
             } catch is WhiteboardSaveConflict {
-                guard let newest = try? await load() else { return .failed }
-                guard let outcome = try? editor.applyRemote(data: newest.data) else { return .mismatch }
-                expectedVersion = newest.version
-                onJoin?(outcome)
+                guard let newest = try? await load() else { return .mismatch }
+                guard join(newest) else { return .mismatch }
             } catch {
                 return .failed
             }
         }
         return .failed
+    }
+
+    private func join(_ newest: (data: Data, version: String)) -> Bool {
+        guard let outcome = try? editor.applyRemote(data: newest.data) else { return false }
+        expectedVersion = newest.version
+        onJoin?(outcome)
+        return true
     }
 
     /// Away from the main thread: a large board takes a while.

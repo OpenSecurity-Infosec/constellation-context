@@ -136,10 +136,9 @@ public enum BoardDrawing {
             result.inkPolygons = [PerfectFreehand.outline(for: stroke.penStyle, points: stroke.points, width: stroke.strokeWidth)]
             return result
         }
-        // As in Excalidraw's `getFreeDrawSvgPath`; its sine easing is within a
-        // few hundredths of this one.
+        // The same numbers as Excalidraw's `getFreeDrawSvgPath`.
         let options = FreehandOptions(
-            size: stroke.strokeWidth * 4.25, thinning: 0.6, smoothing: 0.5, streamline: 0.5, easing: .easeOutQuad,
+            size: stroke.strokeWidth * 4.25, thinning: 0.6, smoothing: 0.5, streamline: 0.5, easing: .easeOutSine,
             simulatePressure: stroke.extraFields["simulatePressure"]?.boolValue ?? false, last: true)
         result.inkPolygons = [PerfectFreehand.getStroke(stroke.points, options: options)]
         return result

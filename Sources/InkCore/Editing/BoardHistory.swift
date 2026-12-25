@@ -110,10 +110,16 @@ extension BoardEditor {
     /// what somebody else sent. The other copy is the base, so everything in it
     /// that is not a shape stays as it is there. A running gesture or an open
     /// text goes on. When it throws, nothing has changed.
+    ///
+    /// A shape goes only when one copy marks it as deleted and the other has not
+    /// changed it after that; one that is merely missing from a copy was never
+    /// deleted by a person, and stays.
     @discardableResult
     public func applyRemote(data: Data) throws -> EditOutcome {
-        var next = try BoardFile(data)
+        let other = try BoardFile(data)
+        var next = other
         try next.join(file)
+        settleDeletions(in: &next, from: other)
 
         let before = scene
         file = next
@@ -139,5 +145,36 @@ extension BoardEditor {
         rebaseGesture()
         pruneSelection()
         return outcome
+    }
+
+    /// Versions count changes, so they do not say which of a deletion and a
+    /// change came last. Both sides find the same result, down to its version.
+    private func settleDeletions(in next: inout BoardFile, from other: BoardFile) {
+        let theirs = Dictionary(other.board.elements.map { ($0.id, $0) }) { first, _ in first }
+        let unclear = unreadable.union(other.unreadableShapes)
+        var gone: Set<String> = []
+        for position in next.board.elements.indices {
+            let winner = next.board.elements[position]
+            guard let mine = scene[winner.id], let its = theirs[winner.id], mine.isDeleted != its.isDeleted,
+                  mine.kind != .unknown, its.kind != .unknown, !unclear.contains(winner.id) else { continue }
+            let loser = winner.isDeleted == mine.isDeleted ? its : mine
+            guard loser.updated > winner.updated else {
+                if winner.isDeleted { gone.insert(winner.id) }
+                continue
+            }
+            var element = loser
+            element.version = winner.version &+ 1
+            element.index = winner.index
+            next.board.elements[position] = element
+            if element.isDeleted { gone.insert(element.id) }
+        }
+        // A label whose shape is gone stays as a text of its own.
+        for position in next.board.elements.indices {
+            guard case .text(var text) = next.board.elements[position], !text.isDeleted, !unclear.contains(text.id),
+                  let container = text.containerId, gone.contains(container) else { continue }
+            text.version &+= 1
+            text.containerId = nil
+            next.board.elements[position] = .text(text)
+        }
     }
 }
