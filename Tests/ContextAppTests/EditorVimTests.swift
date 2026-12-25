@@ -165,6 +165,28 @@ extension VimKeyEvent.Key: Hashable {
         }
     }
 
+    /// Lines coming or going above the cursor move the block with the text.
+    @Test func theBlockStandsOnItsLetter() throws {
+        let page = VimPage((1...300).map { "line number \($0)" }.joined(separator: "\n"))
+        defer { page.close() }
+        let layout = try #require(page.tv.textLayoutManager)
+        page.press("<Esc>")
+        for keys in ["gg", "yyP", "3dd", "150G", "Oabove<Esc>", "j", "ggdd``", "u", "<C-r>", "G", "<C-u>", "dd", "ggO<CR><CR><CR><Esc>200G", "kddj", ">>", "p", "..", "uu"] {
+            page.press(keys)
+            page.window.displayIfNeeded()
+            let index = page.tv.selectedRange().location
+            let height = try #require(page.tv.block(at: index)).frame.minY - page.tv.visibleRect.minY
+            #expect(height >= -2 && height < page.tv.visibleRect.height, "\(keys): the cursor is out of sight, \(height) of \(page.tv.visibleRect.height)")
+            // Laid out from nothing, the letter is as far below the first one shown.
+            let shown = try #require(page.tv.shownRange).location
+            let was = try #require(page.tv.block(at: index)).frame.minY - #require(page.tv.block(at: shown)).frame.minY
+            layout.invalidateLayout(for: layout.documentRange)
+            layout.ensureLayout(for: layout.documentRange)
+            let new = try #require(page.tv.block(at: index)).frame.minY - #require(page.tv.block(at: shown)).frame.minY
+            #expect(abs(was - new) < 1, "\(keys)")
+        }
+    }
+
     @Test func offIsTheEditorAsItWas() throws {
         let desk = try Desk("one two\n")
         defer { desk.close() }

@@ -522,9 +522,13 @@ final class ContextTextView: NSTextView {
     }
 
     private func scroll(_ index: Int, to top: CGFloat) {
-        // Places are guesses until everything above is laid out.
+        // Places are guesses until everything above is laid out, and lines
+        // laid out before the edit still say where they were then.
         if let layout = textLayoutManager, let end = layout.location(layout.documentRange.location, offsetBy: index),
-           let above = NSTextRange(location: layout.documentRange.location, end: end) { layout.ensureLayout(for: above) }
+           let above = NSTextRange(location: layout.documentRange.location, end: end) {
+            layout.invalidateLayout(for: layout.documentRange)
+            layout.ensureLayout(for: above)
+        }
         guard let scroll = enclosingScrollView, let now = self.top(of: index) else { return }
         let clip = scroll.contentView
         let off = now - clip.bounds.minY - top
