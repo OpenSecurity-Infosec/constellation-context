@@ -49,6 +49,7 @@ import Testing
 
     @Test func typingASentenceReadsBackInOrder() throws {
         let controller = makeController()
+        defer { controller.window.orderOut(nil) }
         let tv = try textView(controller)
         let sentence = "the quick brown fox jumps over the lazy dog"
         type(sentence, into: controller.window)
@@ -60,6 +61,7 @@ import Testing
 
     @Test func typingSurvivesTimerRendersBetweenKeys() throws {
         let controller = makeController()
+        defer { controller.window.orderOut(nil) }
         let tv = try textView(controller)
         let sentence = "slow typing across many timer ticks"
         // Longer than the 0.25 s render tick between some keys.
@@ -71,6 +73,7 @@ import Testing
 
     @Test func typingInTheMiddleKeepsTheCaretThere() throws {
         let controller = makeController()
+        defer { controller.window.orderOut(nil) }
         let tv = try textView(controller)
         type("hello world", into: controller.window)
         tv.setSelectedRange(NSRange(location: 5, length: 0))
@@ -82,6 +85,7 @@ import Testing
 
     @Test func savedFileMatchesWhatWasTyped() throws {
         let controller = makeController()
+        defer { controller.window.orderOut(nil) }
         _ = try textView(controller)
         let sentence = "the quick brown fox"
         type(sentence, into: controller.window)
@@ -95,6 +99,7 @@ import Testing
     /// as real characters.
     @Test func markedTextIsNeverCommitted() throws {
         let controller = makeController()
+        defer { controller.window.orderOut(nil) }
         let tv = try textView(controller)
         type("asdfdd", into: controller.window)
         tv.setMarkedText("da", selectedRange: NSRange(location: 0, length: 0), replacementRange: tv.selectedRange())
@@ -111,6 +116,7 @@ import Testing
 
     @Test func committedCompositionIsSaved() throws {
         let controller = makeController()
+        defer { controller.window.orderOut(nil) }
         let tv = try textView(controller)
         type("caf", into: controller.window)
         tv.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: tv.selectedRange())
@@ -124,6 +130,7 @@ import Testing
 
     @Test func editsFromElsewhereShowUpAndNoteSwitchesLoadTheRightText() throws {
         let controller = makeController()
+        defer { controller.window.orderOut(nil) }
         let tv = try textView(controller)
         type("first", into: controller.window)
         controller.appendToCurrent("appended by a command")

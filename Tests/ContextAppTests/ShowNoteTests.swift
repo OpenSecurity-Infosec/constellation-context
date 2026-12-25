@@ -23,6 +23,11 @@ import Testing
         ContextWindowController(workspace: workspace, live: false)
     }
 
+    func putAway(_ controller: ContextWindowController) {
+        controller.library.window?.orderOut(nil)
+        controller.window.orderOut(nil)
+    }
+
     func pump(_ seconds: TimeInterval = 0.2) {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
     }
@@ -50,6 +55,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: vault.root) }
         let current = try scratchNote(ws, named: "Current Note", text: "current body")
         let controller = makeController(ws)
+        defer { putAway(controller) }
         #expect(controller.noteID == current)
         let target = try scratchNote(ws, named: "Target Note", text: "target body")
         // Typing that has not flushed yet (the keystroke path stages it).
@@ -79,6 +85,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: vault.root) }
         #expect(try ws.apply(.createProject(name: "Apollo")) == .project("Apollo"))
         let controller = makeController(ws)
+        defer { putAway(controller) }
 
         #expect(controller.showNote(path: "Projects/Apollo/context.md"))
 
@@ -95,6 +102,7 @@ import Testing
         try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         try "# Guide\n\nbody\n".write(to: docs.appendingPathComponent("Guide.md"), atomically: true, encoding: .utf8)
         let controller = makeController(ws)
+        defer { putAway(controller) }
         controller.libraryRegistry = LinkedVaultRegistry(fileURL: vault.state.appendingPathComponent("vaults.json"))
 
         #expect(controller.showNote(path: "Projects/Apollo/docs/Guide.md"))
@@ -111,6 +119,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: vault.root) }
         let current = try scratchNote(ws, named: "Current Note", text: "current body")
         let controller = makeController(ws)
+        defer { putAway(controller) }
         #expect(controller.noteID == current)
         try ws.apply(.stageText(.scratch, id: current, text: "typed, not yet saved"))
         var message: String?
@@ -136,6 +145,7 @@ import Testing
         }
         let file = try #require(ws.store(for: .clipboard).fileURL(id: clipID)).lastPathComponent
         let controller = makeController(ws)
+        defer { putAway(controller) }
         let before = controller.noteID
         var message: String?
         controller.missingNoteAlert = { message = $0 }
