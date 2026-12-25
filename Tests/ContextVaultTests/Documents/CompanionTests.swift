@@ -1,0 +1,225 @@
+import Foundation
+import Testing
+@testable import ContextVault
+
+@Suite struct CompanionTests {
+    final class Folders {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-companion-\(UUID().uuidString)", isDirectory: true)
+        deinit { try? FileManager.default.removeItem(at: root) }
+    }
+    let folders = Folders()
+    let docs: URL
+    let linked: URL
+    let store: CompanionStore
+    let hash = String(repeating: "a", count: 64)
+    let newer = String(repeating: "b", count: 64)
+
+    init() throws {
+        let base = BaseVault(root: folders.root.appendingPathComponent("Context"))
+        try base.ensure()
+        docs = base.projects.appendingPathComponent("Acme/docs", isDirectory: true)
+        linked = folders.root.appendingPathComponent("Obsidian", isDirectory: true)
+        for dir in [docs, linked] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        store = CompanionStore(base: base, linked: [LinkedVault(kind: .obsidian, name: "Mine", path: linked.path), LinkedVault(kind: .anytype, name: "A", spaceID: "s")])
+    }
+
+    func file(_ name: String = "Scope.pdf", in folder: URL? = nil) throws -> URL {
+        let url = (folder ?? docs).appendingPathComponent(name)
+        try Data("%PDF-1.7".utf8).write(to: url)
+        return url
+    }
+    func files(_ folder: URL) throws -> [String] { try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted() }
+    func found(_ file: URL) throws -> Companion? {
+        if case .found(let companion) = try store.find(for: file) { companion } else { nil }
+    }
+
+    // MARK: Round trip
+
+    @Test func marksAndNoteRoundTrip() throws {
+        let scope = try file()
+        #expect(try store.find(for: scope) == .none)
+        let first = try #require(try store.save(.leaveOut(["p3#2", "p9#1"], fileHash: hash), for: scope, basedOn: nil))
+        #expect(try found(scope) == first)
+        #expect(first.url.lastPathComponent == "Scope.pdf.md")
+        #expect(try files(docs) == ["Scope.pdf", "Scope.pdf.md"])
+        let second = try #require(try store.save(.note("Sam confirmed.\n\n---\nMore\n", fileHash: hash), for: scope, basedOn: first))
+        #expect(try found(scope) == second)
+        #expect(second.note == "Sam confirmed.\n\n---\nMore\n")
+        #expect(second.leaveOut == ["p3#2", "p9#1"])
+        #expect(!second.changedSinceMarked(fileHash: hash))
+        #expect(try Data(contentsOf: scope) == Data("%PDF-1.7".utf8))
+    }
+
+    @Test func nothingToSaveMakesNoFile() throws {
+        let scope = try file()
+        #expect(try store.save(.leaveOut([], fileHash: hash), for: scope, basedOn: nil) == nil)
+        #expect(try store.save(.note(" \n", fileHash: hash), for: scope, basedOn: nil) == nil)
+        #expect(try files(docs) == ["Scope.pdf"])
+    }
+
+    @Test func unknownFrontMatterAndLineEndingsSurvive() throws {
+        let scope = try file()
+        let text = "---\r\n# mine\r\nsource: Scope.pdf\r\nstatus: \"open\"\r\nsource_hash: \(hash)\r\nleave_out: [\"p3#2\", 'p9#1']\r\ntags:\r\n  - x\r\n---\r\nNote [[Link]]\r\n"
+        let url = docs.appendingPathComponent("Scope.pdf.md")
+        try Data(text.utf8).write(to: url)
+        let companion = try #require(try found(scope))
+        #expect(companion.leaveOut == ["p3#2", "p9#1"])
+        // Saving the same thing does not rewrite the file.
+        #expect(try store.save(.leaveOut(["p3#2", "p9#1"], fileHash: hash), for: scope, basedOn: companion) == companion)
+        #expect(try Data(contentsOf: url) == Data(text.utf8))
+        try store.save(.leaveOut(["p1#1"], fileHash: hash), for: scope, basedOn: companion)
+        let expected = text.replacingOccurrences(of: "leave_out: [\"p3#2\", 'p9#1']", with: "leave_out:\r\n  - \"p1#1\"")
+        #expect(try Data(contentsOf: url) == Data(expected.utf8))
+    }
+
+    @Test func awkwardNamesRoundTrip() throws {
+        for name in ["a \"b\" c.pdf", "back\\slash.pdf", "- x: #1.pdf", "'q'.pdf", "é😀.pdf", "no extension", "Plan.md"] {
+            let url = try file(name)
+            let saved = try store.save(.leaveOut(["t1#1"], fileHash: hash), for: url, basedOn: nil)
+            #expect(try found(url) == saved, "\(name)")
+        }
+        #expect(throws: CompanionError.notAllowed) { try store.location(for: docs.appendingPathComponent("a\nb.pdf")) }
+    }
+
+    @Test func aFenceWithNoLineBreakStillTakesANote() throws {
+        let scope = try file()
+        try "---\nsource: Scope.pdf\nsource_hash: \(hash)\n---".write(to: docs.appendingPathComponent("Scope.pdf.md"), atomically: true, encoding: .utf8)
+        try store.save(.note("Hi", fileHash: hash), for: scope, basedOn: found(scope))
+        #expect(try found(scope)?.note == "Hi")
+    }
+
+    // MARK: Changed file
+
+    @Test func aChangedFileKeepsItsMarks() throws {
+        let scope = try file()
+        let marked = try #require(try store.save(.leaveOut(["p3#2"], fileHash: hash), for: scope, basedOn: nil))
+        #expect(marked.changedSinceMarked(fileHash: newer))
+        #expect(throws: CompanionError.changedSinceMarked) {
+            try store.save(.leaveOut(["p3#2", "p4#1"], fileHash: newer), for: scope, basedOn: marked)
+        }
+        #expect(try found(scope) == marked)
+        // A note about the new version doesn't pretend the marks were checked.
+        let noted = try #require(try store.save(.note("New draft", fileHash: newer), for: scope, basedOn: marked))
+        #expect(noted.sourceHash == hash && noted.leaveOut == ["p3#2"])
+        let again = try #require(try store.save(.markAgain(["p5#1"], fileHash: newer), for: scope, basedOn: noted))
+        #expect(again.sourceHash == newer && again.leaveOut == ["p5#1"] && again.note == "New draft")
+    }
+
+    // MARK: Never overwrite
+
+    @Test func aNormalNoteWithTheNameIsLeftAlone() throws {
+        let scope = try file()
+        let url = docs.appendingPathComponent("Scope.pdf.md")
+        for text in ["My notes on the scope", "", "---\nsource: Scope.pdf\ntags: [a]\n---\nMine", "---\n\nsource_hash in prose"] {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            #expect(!Companion.isCompanion(text))
+            #expect(try store.find(for: scope) == .nameTaken)
+            #expect(throws: CompanionError.nameTaken) { try store.save(.leaveOut(["p1#1"], fileHash: hash), for: scope, basedOn: nil) }
+            #expect(try String(contentsOf: url, encoding: .utf8) == text)
+        }
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: docs.appendingPathComponent("elsewhere.md"))
+        #expect(throws: CompanionError.nameTaken) { try store.save(.leaveOut(["p1#1"], fileHash: hash), for: scope, basedOn: nil) }
+        #expect(try files(docs) == ["Scope.pdf", "Scope.pdf.md"])
+    }
+
+    @Test func aBoardWithTheNameIsLeftAlone() throws {
+        let board = try file("Plan.excalidraw")
+        let note = docs.appendingPathComponent("Plan.excalidraw.md")
+        try "---\nexcalidraw-plugin: parsed\n---\n# Drawing".write(to: note, atomically: true, encoding: .utf8)
+        #expect(try store.find(for: board) == .nameTaken)
+    }
+
+    /// Each of these holds marks we could misread. None may count as "no marks".
+    @Test func damagedCompanionsAreRefusedNotIgnored() throws {
+        let scope = try file()
+        let url = docs.appendingPathComponent("Scope.pdf.md")
+        let top = "source: Scope.pdf\nsource_hash: \(hash)\n"
+        let bad = [
+            "---\nsource: Scope.pdf\nleave_out: [\"p1#1\"]\n---\n", "---\nsource: Scope.pdf\nsource_hash: 5f2c\n---\n",
+            "---\nsource: Other.pdf\nsource_hash: \(hash)\n---\n", "---\nsource_hash: \(hash)\n---\n",
+            "---\n\(top)leave_out: [\n  \"p1#1\"]\n---\n", "---\n\(top)leave_out: [\"p1#1\"] # fees\n---\n",
+            "---\n\(top)leave_out:\n  p1#1\n---\n", "---\n\(top)leave_out:\n  - \"p1#1\" # fees\n---\n",
+            "---\n\(top)leave_out: []\nleave_out: [\"p1#1\"]\n---\n", "---\n\(top)\"leave_out\": [\"p1#1\"]\n---\n",
+            "---\n\(top)leave_out: [\"p1#1\"]\n", "\u{FEFF}---\n\(top)leave_out: [\"p1#1\"]\n---\n",
+        ]
+        for text in bad {
+            try Data(text.utf8).write(to: url)
+            #expect(throws: CompanionError.damaged, "\(text)") { try store.find(for: scope) }
+            #expect(throws: CompanionError.damaged) { try store.save(.markAgain(["p1#1"], fileHash: hash), for: scope, basedOn: nil) }
+            #expect(try Data(contentsOf: url) == Data(text.utf8))
+            #expect(Companion.isCompanion(text))
+        }
+        try Data([0xFF, 0xFE, 0]).write(to: url)
+        #expect(throws: CompanionError.damaged) { try store.find(for: scope) }
+    }
+
+    @Test func aCompanionEditedElsewhereIsAConflict() throws {
+        let scope = try file()
+        let mine = try #require(try store.save(.leaveOut(["p1#1"], fileHash: hash), for: scope, basedOn: nil))
+        #expect(throws: CompanionError.conflict) { try store.save(.leaveOut(["p2#1"], fileHash: hash), for: scope, basedOn: nil) }
+        try store.save(.note("From another window", fileHash: hash), for: scope, basedOn: mine)
+        #expect(throws: CompanionError.conflict) { try store.save(.note("Mine", fileHash: hash), for: scope, basedOn: mine) }
+        #expect(try found(scope)?.note == "From another window")
+    }
+
+    @Test func badMarksAreRefused() throws {
+        let scope = try file()
+        for ids in [["a,b"], [""], ["p1#1", "p1#1"], ["a\"b"]] {
+            #expect(throws: CompanionError.invalidMark) { try store.save(.leaveOut(ids, fileHash: hash), for: scope, basedOn: nil) }
+        }
+        #expect(throws: CompanionError.invalidMark) { try store.save(.leaveOut(["p1#1"], fileHash: "5F2C"), for: scope, basedOn: nil) }
+    }
+
+    // MARK: Where
+
+    @Test func aLinkedVaultIsNeverWrittenTo() throws {
+        let folder = linked.appendingPathComponent("Clients")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let scope = try file(in: folder)
+        let before = try files(linked)
+        let saved = try #require(try store.save(.leaveOut(["p1#1"], fileHash: hash), for: scope, basedOn: nil))
+        #expect(try files(linked) == before)
+        #expect(store.base.relativePath(of: saved.url)?.hasPrefix("Companions/Clients ") == true)
+        #expect(try found(scope) == saved)
+        // Same names in another folder do not share marks.
+        let other = folders.root.appendingPathComponent("Other/Clients")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        #expect(try store.find(for: file(in: other)) == .none)
+    }
+
+    @Test func theInnermostVaultDecides() throws {
+        let inside = docs.appendingPathComponent("Vault")
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+        let nested = CompanionStore(base: store.base, linkedFolders: [inside])
+        #expect(try nested.location(for: file(in: inside)).path.contains("/Companions/"))
+        let around = CompanionStore(base: store.base, linkedFolders: [folders.root])
+        #expect(try around.location(for: file()).lastPathComponent == "Scope.pdf.md")
+        #expect(try !around.location(for: file()).path.contains("/Companions/"))
+    }
+
+    @Test func linksAndLetterCaseLeadToTheSamePlace() throws {
+        let scope = try file(in: linked)
+        let alias = docs.appendingPathComponent("Alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: linked)
+        #expect(try store.location(for: alias.appendingPathComponent("Scope.pdf")) == store.location(for: scope))
+        let shouted = folders.root.appendingPathComponent("OBSIDIAN/Scope.pdf")
+        if FileManager.default.fileExists(atPath: shouted.path) {
+            #expect(try store.location(for: shouted) == store.location(for: scope))
+        }
+    }
+
+    @Test func companionsFolderThatLeadsAwayIsRefused() throws {
+        try FileManager.default.createSymbolicLink(at: store.base.root.appendingPathComponent("Companions"), withDestinationURL: linked)
+        let scope = try file(in: linked)
+        #expect(throws: CompanionError.notAllowed) { try store.save(.leaveOut(["p1#1"], fileHash: hash), for: scope, basedOn: nil) }
+        #expect(try files(linked) == ["Scope.pdf"])
+    }
+
+    @Test func hiddenFoldersAreRefused() throws {
+        for name in [".obsidian", ".trash"] {
+            let url = store.base.root.appendingPathComponent("\(name)/Scope.pdf")
+            #expect(throws: CompanionError.notAllowed) { try store.location(for: url) }
+        }
+    }
+}
