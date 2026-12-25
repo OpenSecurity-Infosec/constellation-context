@@ -592,7 +592,7 @@ The last paragraph has no newline
 }
 
 @Suite struct TurnsReviewTests {
-    @Test(arguments: [Data("PWNED".utf8), Data([0xFF, 0xFE, 0x41]), Data("cookie".utf8)])
+    @Test(arguments: [Data("PWNED".utf8), Data([0xFF, 0xFE, 0x41]), Data("cookie".utf8), Data("COOKIES".utf8)])
     func anAlteredInverseIsNeverWritten(original: Data) throws {
         let b = TurnBench()
         try b.put(page)
