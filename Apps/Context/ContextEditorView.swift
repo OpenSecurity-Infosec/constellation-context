@@ -10,7 +10,7 @@ import SwiftUI
 struct ContextEditorRoot: View {
     weak var controller: ContextWindowController?
     @ObservedObject var chrome: ZenChrome
-    var note: ContextNote
+    let editor: OpenEditor
     var pad: Pad = .scratch
     var pads: [Pad] = []
     var project: ProjectInfo?
@@ -39,7 +39,7 @@ struct ContextEditorRoot: View {
 
     private var canvas: some View {
         ZStack {
-            editor
+            page
             VStack(spacing: 0) {
                 // Hidden draws clear, never opacity 0: opacity removes the
                 // controls from the accessibility tree. Hit testing is off
@@ -60,9 +60,9 @@ struct ContextEditorRoot: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: chrome.positionFlash)
     }
 
-    private var editor: some View {
+    private var page: some View {
         ZStack(alignment: .topLeading) {
-            PlainTextEditor(text: note.text, noteID: note.id, titlesFirstLine: pad != .clipboard, onChange: { controller?.onTextChange($0) }, onSlash: { fragment, range in
+            PlainTextEditor(editor: editor, isOverlay: true, undoElsewhere: controller?.undoElsewhere, titlesFirstLine: pad != .clipboard, onSlash: { fragment, range in
                 slashFragment = fragment
                 slashRange = range
                 slashSelected = 0
@@ -251,17 +251,18 @@ struct ContextEditorRoot: View {
     }
 }
 
-/// The note's text view. The store is the single source of truth: typing
-/// is reported through `onChange` (which saves synchronously), and
-/// `updateNSView` only pushes text that changed somewhere else — a note
-/// switch, a command, an AI edit. Provisional (marked) text from input
-/// methods and macOS inline predictions is never saved or overwritten.
+/// The note's text view. What it says is the `OpenEditor`'s business: typing
+/// goes to it, and it puts text that changed somewhere else on the page.
+/// SwiftUI only mounts and styles the view. Provisional (marked) text from
+/// input methods and macOS inline predictions is never saved or overwritten.
 struct PlainTextEditor: NSViewRepresentable {
-    var text: String
-    var noteID: AnyHashable
+    let editor: OpenEditor
+    /// The overlay's commands and AI proposals act on `ContextTextView.active`.
+    var isOverlay = false
+    /// See `ContextTextView.undoElsewhere`.
+    var undoElsewhere: UndoManager?
     /// Clipboard entries are snippets, not documents, so they get no title.
     var titlesFirstLine = true
-    var onChange: (String) -> Void
     var onCaret: ((Int) -> Void)?
     var onIndent: ((ChecklistItem.IndentDirection) -> Void)?
     var onSlash: ((String, NSRange) -> Void)?
@@ -272,8 +273,10 @@ struct PlainTextEditor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let tv = ContextTextView()
-        ContextTextView.active = tv
-        tv.onChange = { newText in context.coordinator.onChange?(newText) }
+        if isOverlay {
+            ContextTextView.active = tv
+            tv.undoElsewhere = undoElsewhere
+        }
         tv.onCaret = { caret in onCaret?(caret) }
         tv.onIndent = { direction in onIndent?(direction) }
         tv.onSlash = { fragment, range in onSlash?(fragment, range) }
@@ -286,7 +289,6 @@ struct PlainTextEditor: NSViewRepresentable {
         tv.titlesFirstLine = titlesFirstLine
         tv.isRichText = false
         tv.usesFontPanel = false
-        tv.allowsUndo = true
         tv.backgroundColor = .clear
         tv.insertionPointColor = ContextTheme.ink
         tv.textContainerInset = ZenMetrics.textInset
@@ -295,22 +297,16 @@ struct PlainTextEditor: NSViewRepresentable {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
-        context.coordinator.view = tv
-        context.coordinator.onChange = onChange
-        context.coordinator.noteID = noteID
+        context.coordinator.editor = editor
         context.coordinator.styleKey = ContextTheme.typographyKey
-        tv.string = text
-        tv.refreshStyling()
+        editor.attach(tv)
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let tv = scroll.documentView as? ContextTextView else { return }
-        context.coordinator.onChange = onChange
         tv.onComposing = { composing in onComposing?(composing) }
         tv.contextMenuItems = contextMenuItems
-        let switched = context.coordinator.noteID != noteID
-        context.coordinator.noteID = noteID
         // Restyle when the text size, theme, or pad changes. Renders run
         // several times a second, so only on a real change.
         let key = ContextTheme.typographyKey
@@ -320,44 +316,18 @@ struct PlainTextEditor: NSViewRepresentable {
             tv.insertionPointColor = ContextTheme.ink
             tv.refreshStyling()
         }
-        // Mid-composition the view holds provisional text the store
-        // deliberately lacks; leave it alone until it resolves.
-        guard switched || !tv.hasMarkedText(), tv.string != text else { return }
-        let caret = tv.selectedRange()
-        tv.string = text
-        let length = (text as NSString).length
-        tv.setSelectedRange(switched
-            ? NSRange(location: length, length: 0)
-            : NSRange(location: min(caret.location, length), length: min(caret.length, max(0, length - caret.location))))
-        tv.refreshStyling()
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        guard let tv = scroll.documentView as? ContextTextView else { return }
+        coordinator.editor?.detach(tv)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    @MainActor final class Coordinator: NSObject {
-        override init() {
-            super.init()
-            for name in [Notification.Name.NSUndoManagerDidUndoChange, Notification.Name.NSUndoManagerDidRedoChange] {
-                NotificationCenter.default.addObserver(self, selector: #selector(historyDidChange(_:)), name: name, object: nil)
-            }
-        }
-
-        deinit { NotificationCenter.default.removeObserver(self) }
-
-        // Native undo changes text storage without calling didChangeText.
-        // Commit before SwiftUI can push the previous model value back in.
-        @objc private func historyDidChange(_ notification: Notification) {
-            guard let tv = view as? ContextTextView,
-                  let manager = notification.object as? UndoManager,
-                  manager === tv.undoManager, !tv.hasMarkedText() else { return }
-            tv.refreshStyling()
-            onChange?(tv.string)
-        }
-
-        var view: NSTextView?
-        var noteID: AnyHashable?
+    @MainActor final class Coordinator {
+        var editor: OpenEditor?
         var styleKey: String?
-        var onChange: ((String) -> Void)?
     }
 }
 
@@ -365,8 +335,49 @@ struct PlainTextEditor: NSViewRepresentable {
 /// reports changes.
 /// Applies Link Shrink: pasted URLs display shortened while the full URL
 /// is preserved for open/copy. Links render clickable.
+///
+/// It keeps its own undo list, because AppKit's holds bare positions that are
+/// wrong once text from elsewhere is put in. The list is this page's alone: a
+/// field in the same window has another, and it ends with the note. The rule:
+///
+/// - ⌘Z takes back what the person did on this page, and a change made for
+///   them between `beforeChange()` and `afterChange()` (an AI's edit they
+///   kept), which is one step of its own.
+/// - A change from outside is never a step. It goes in underneath: every step
+///   is moved to where its words are now, and the part of a step whose words
+///   the outside change touched is dropped. So no ⌘Z or ⇧⌘Z, however many,
+///   brings back a text without the outside change.
+/// - Taking back a kept AI edit is an edit to the text and not the engine's
+///   undo, which would take back the whole turn, in other notes too, and has
+///   no way forward again. The engine reads the file and sees for itself: with
+///   the old bytes back the change is waiting again, and after ⇧⌘Z it is kept.
 final class ContextTextView: NSTextView {
+    /// The page has new text from the person, never provisional.
     var onChange: ((String) -> Void)?
+    /// Called before the person's edit, so that it is made to the latest text.
+    var willEdit: (() -> Void)?
+    /// The text without what is being composed: what `steps` lead up to.
+    private(set) var page = ""
+    private var steps: [EditStep] = []
+    private var undone: [EditStep] = []
+    /// Whether the next letter may join the last step.
+    private var isTypingRun = false
+    private var selectionBeforeEdit: NSRange?
+    /// What the next edit is called in the menu.
+    private var nextName = "Typing"
+    /// Inside one of AppKit's own edits, which must finish before the page is
+    /// handed on, since handing it on can change it.
+    private var editDepth = 0
+    private var hasTokenUnderCaret = false
+    /// The mouse is selecting on this page, or dragging text from it. Nothing
+    /// from elsewhere is put in meanwhile, and a drop is handed on when it is
+    /// over, because it is made of more than one edit.
+    var isMouseSelecting = false { didSet { mouseChanged() } }
+    var isMouseDragging = false { didSet { mouseChanged() } }
+    var isMouseBusy: Bool { isMouseSelecting || isMouseDragging }
+    private var editWaits = false
+    /// The mouse is done here; what waited can go in.
+    var onMouseUp: (() -> Void)?
     var onCaret: ((Int) -> Void)?
     var onIndent: ((ChecklistItem.IndentDirection) -> Void)?
     var onOpenURL: ((URL) -> Void)?
@@ -383,6 +394,299 @@ final class ContextTextView: NSTextView {
     /// as a native, undoable edit.
     static weak var active: ContextTextView?
 
+    // MARK: - Text from elsewhere
+
+    override var string: String {
+        get { super.string }
+        set {
+            super.string = newValue
+            page = newValue
+            forgetSteps()
+        }
+    }
+
+    /// AppKit's undo stays off; see the rule above.
+    override var allowsUndo: Bool {
+        get { false }
+        set {}
+    }
+
+    private lazy var history = PageHistory(self)
+    override var undoManager: UndoManager? { history }
+
+    /// Undoes changes accepted here to other notes. ⌘Z goes there in its turn,
+    /// and when this page has no steps left.
+    weak var undoElsewhere: UndoManager?
+
+    /// Another note: a fresh page with the caret at the end.
+    func load(_ text: String) {
+        string = text
+        setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        refreshStyling()
+    }
+
+    /// Makes the page say `text` by changing only the words that differ, with
+    /// the caret and selection on the same words and the page standing still.
+    func show(_ text: String, asStep: Bool) {
+        guard !hasMarkedText() else { return }
+        let edit = TextEdit.between(page, text, wholeWords: true)
+        guard !edit.isEmpty else { return }
+        let selection = selectedRange(), place = placeOnScreen()
+        let moved = edit.place(of: selection, in: page)
+        if asStep {
+            record(EditStep(edit: edit, before: selection, after: moved, name: "AI Edit"))
+        } else {
+            (steps, undone) = EditStep.moved(steps, undone, over: edit)
+        }
+        isTypingRun = false
+        make(edit)
+        setSelectedRange(moved)
+        refreshStyling()
+        // Only lines coming or going above move what is on screen.
+        if let place, edit.changes.contains(where: { $0.at < place.index && ($0.old + $0.new).contains(0x0A) }) {
+            scroll(edit.place(of: place.index, lineStart: false), to: place.top)
+        }
+        // The `::` list holds a position in the text.
+        if hasTokenUnderCaret { checkSlashTrigger() }
+    }
+
+    private func make(_ edit: TextEdit) {
+        guard let storage = textStorage else { return }
+        storage.beginEditing()
+        for change in edit.changes.reversed() {
+            storage.replaceCharacters(in: NSRange(location: change.at, length: change.old.count), with: String(decoding: change.new, as: UTF16.self))
+        }
+        storage.endEditing()
+        page = edit.applied(to: page)
+    }
+
+    /// The caret if it shows, or else the first letter that does, and how far
+    /// down the visible part it is.
+    private func placeOnScreen() -> (index: Int, top: CGFloat)? {
+        guard window != nil, let visible = enclosingScrollView?.contentView.bounds else { return nil }
+        let caret = selectedRange().location
+        if let top = top(of: caret), top >= visible.minY, top < visible.maxY { return (caret, top - visible.minY) }
+        let first = characterIndexForInsertion(at: NSPoint(x: textContainerOrigin.x, y: visible.minY + 1))
+        return top(of: first).map { (first, $0 - visible.minY) }
+    }
+
+    private func top(of index: Int) -> CGFloat? {
+        guard let layout = textLayoutManager, let place = layout.location(layout.documentRange.location, offsetBy: index) else { return nil }
+        var top: CGFloat?
+        layout.enumerateTextSegments(in: NSTextRange(location: place), type: .standard, options: [.rangeNotRequired]) { _, frame, _, _ in
+            top = frame.minY
+            return false
+        }
+        return top.map { $0 + textContainerOrigin.y }
+    }
+
+    private func scroll(_ index: Int, to top: CGFloat) {
+        // Places are guesses until everything above is laid out.
+        if let layout = textLayoutManager, let end = layout.location(layout.documentRange.location, offsetBy: index),
+           let above = NSTextRange(location: layout.documentRange.location, end: end) { layout.ensureLayout(for: above) }
+        guard let scroll = enclosingScrollView, let now = self.top(of: index) else { return }
+        let clip = scroll.contentView
+        let off = now - clip.bounds.minY - top
+        guard abs(off) > 0.5 else { return }
+        var bounds = clip.bounds
+        bounds.origin.y += off
+        // The view gets its new height at its next layout; until then the
+        // place may be past its end.
+        if off > 0, bounds.maxY > frame.height { setFrameSize(NSSize(width: frame.width, height: bounds.maxY)) }
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    // MARK: - The person's edits
+
+    /// The page has text the person entered. Provisional text is not theirs yet.
+    private func commitPage() {
+        guard editDepth == 0, !hasMarkedText() else { return }
+        var new = string
+        new.makeContiguousUTF8()
+        let before = selectionBeforeEdit ?? selectedRange()
+        selectionBeforeEdit = nil
+        let edit = TextEdit.between(page, new, wholeWords: false, caret: before.location)
+        if !edit.isEmpty {
+            page = new
+            let step = EditStep(edit: edit, before: before, after: selectedRange(), name: nextName)
+            if isTypingRun, let last = steps.last, let joined = last.joined(with: step) {
+                steps[steps.count - 1] = joined
+                undone = []
+            } else {
+                record(step)
+            }
+            isTypingRun = step.isOneLetter
+        }
+        refreshStyling()
+        // Also when nothing changed: an outside change may have waited for
+        // the input method to finish.
+        if isMouseBusy { editWaits = true } else { onChange?(new) }
+        onCaret?(selectedRange().location)
+        checkSlashTrigger()
+    }
+
+    private func mouseChanged() {
+        guard !isMouseBusy else { return }
+        handOnWaitingEdit()
+        onMouseUp?()
+    }
+
+    func handOnWaitingEdit() {
+        guard editWaits else { return }
+        editWaits = false
+        onChange?(page)
+    }
+
+    /// For leaving the note, whatever the mouse is doing.
+    func releaseMouse() {
+        guard isMouseBusy else { return }
+        isMouseSelecting = false
+        isMouseDragging = false
+    }
+
+    private func edit(_ body: () -> Void) {
+        editDepth += 1
+        body()
+        editDepth -= 1
+        if editDepth == 0, !hasMarkedText() { commitPage() }
+    }
+
+    override func breakUndoCoalescing() {
+        super.breakUndoCoalescing()
+        isTypingRun = false
+    }
+
+    override func shouldChangeText(inRanges ranges: [NSValue], replacementStrings: [String]?) -> Bool {
+        if selectionBeforeEdit == nil { selectionBeforeEdit = selectedRange() }
+        // Here AppKit notes its own undo step, whatever `allowsUndo` says.
+        let manager = undoManager
+        manager?.disableUndoRegistration()
+        defer { manager?.enableUndoRegistration() }
+        return super.shouldChangeText(inRanges: ranges, replacementStrings: replacementStrings)
+    }
+
+    /// Brings the page up to date before an edit to `range`, and says where
+    /// that range is then.
+    private func upToDate(_ range: NSRange) -> NSRange {
+        guard !hasMarkedText() else { return range }
+        let old = page
+        willEdit?()
+        guard range.location != NSNotFound, !TextEdit.same(old, page) else { return range }
+        return TextEdit.between(old, page, wholeWords: true).place(of: range, in: old)
+    }
+
+    private func bringUpToDate() { _ = upToDate(NSRange(location: NSNotFound, length: 0)) }
+
+    override func insertText(_ text: Any, replacementRange: NSRange) {
+        let range = upToDate(replacementRange)
+        edit { super.insertText(text, replacementRange: range) }
+    }
+
+    override func unmarkText() {
+        edit { super.unmarkText() }
+    }
+
+    override func cut(_ sender: Any?) {
+        bringUpToDate()
+        named("Cut") { super.cut(sender) }
+    }
+
+    override func delete(_ sender: Any?) {
+        bringUpToDate()
+        named("Delete") { super.delete(sender) }
+    }
+
+    private func named(_ name: String, _ body: () -> Void) {
+        nextName = name
+        body()
+        nextName = "Typing"
+    }
+
+    // MARK: - Undo
+
+    private func record(_ step: EditStep) {
+        steps.append(step)
+        // Each outside change moves every step, so there is an end to them.
+        if steps.count > 500 { steps.removeFirst() }
+        undone = []
+    }
+
+    /// An AI's change to another note, accepted while this page was open.
+    func recordElsewhere(_ name: String) {
+        let place = selectedRange()
+        record(EditStep(edit: TextEdit(), before: place, after: place, name: name, isElsewhere: true))
+        isTypingRun = false
+    }
+
+    /// The name of the step ⌘Z or ⇧⌘Z would take, nil without one.
+    func nextStep(undo: Bool) -> String? {
+        if let step = undo ? steps.last : undone.last { return step.name }
+        return undo && undoElsewhere?.canUndo == true ? undoElsewhere?.undoActionName : nil
+    }
+
+    func nameLastStep(_ name: String) {
+        if !steps.isEmpty { steps[steps.count - 1].name = name }
+    }
+
+    @objc func undo(_ sender: Any?) { history.undo() }
+    @objc func redo(_ sender: Any?) { history.redo() }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        guard item.action == #selector(undo(_:)) || item.action == #selector(redo(_:)) else {
+            return super.validateUserInterfaceItem(item)
+        }
+        let isUndo = item.action == #selector(undo(_:))
+        (item as? NSMenuItem)?.title = isUndo ? history.undoMenuItemTitle : history.redoMenuItemTitle
+        return isUndo ? history.canUndo : history.canRedo
+    }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool { validateUserInterfaceItem(item) }
+
+    private func forgetSteps() {
+        steps = []
+        undone = []
+        isTypingRun = false
+        selectionBeforeEdit = nil
+        nextName = "Typing"
+    }
+
+    func stepThroughHistory(undo isUndo: Bool) {
+        if hasMarkedText() { discardComposition() }
+        willEdit?()
+        isTypingRun = false
+        if isUndo, steps.last?.isElsewhere ?? true {
+            _ = steps.popLast()
+            if undoElsewhere?.canUndo == true { undoElsewhere?.undo() }
+            return
+        }
+        guard let step = isUndo ? steps.popLast() : undone.popLast() else { return }
+        make(isUndo ? step.edit.inverse : step.edit)
+        if isUndo { undone.append(step) } else { steps.append(step) }
+        let length = (string as NSString).length, wanted = isUndo ? step.before : step.after
+        let start = min(wanted.location, length)
+        setSelectedRange(NSRange(location: start, length: min(wanted.length, length - start)))
+        refreshStyling()
+        scrollRangeToVisible(selectedRange())
+        onChange?(page)
+    }
+
+    /// ⌘Z while composing takes the provisional text away as well.
+    private func discardComposition() {
+        editDepth += 1
+        inputContext?.discardMarkedText()
+        super.unmarkText()
+        let extra = TextEdit.between(string, page, wholeWords: false)
+        textStorage?.beginEditing()
+        for change in extra.changes.reversed() {
+            textStorage?.replaceCharacters(in: NSRange(location: change.at, length: change.old.count), with: String(decoding: change.new, as: UTF16.self))
+        }
+        textStorage?.endEditing()
+        editDepth -= 1
+        selectionBeforeEdit = nil
+        onComposing?(false)
+    }
+
     override func paste(_ sender: Any?) {
         paste(from: .general, sender: sender)
     }
@@ -393,7 +697,7 @@ final class ContextTextView: NSTextView {
         // Text only, Markdown kept: styling is dropped, structure stays.
         if let s = board.string(forType: .string) {
             let clean = PlainText.normalizePaste(s)
-            insertText(clean, replacementRange: selectedRange())
+            named("Paste") { insertText(clean, replacementRange: selectedRange()) }
             shrinkURLsAroundSelection()
             return
         }
@@ -407,6 +711,7 @@ final class ContextTextView: NSTextView {
     }
 
     override func doCommand(by selector: Selector) {
+        bringUpToDate()
         // Tab nests / Shift+Tab outdents the current checklist line.
         if selector == #selector(insertTab(_:)), onIndent != nil {
             onIndent?(.in)
@@ -424,7 +729,8 @@ final class ContextTextView: NSTextView {
         selectedRange: NSRange,
         replacementRange: NSRange
     ) {
-        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        let range = upToDate(replacementRange)
+        edit { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: range) }
         onComposing?(hasMarkedText())
     }
 
@@ -437,17 +743,16 @@ final class ContextTextView: NSTextView {
             return
         }
         onComposing?(false)
-        refreshStyling()
-        onChange?(string)
-        onCaret?(selectedRange().location)
-        checkSlashTrigger()
+        commitPage()
     }
 
     /// Fires onSlash while the caret sits on a `::token`.
     private func checkSlashTrigger() {
         guard let caretIndex = Range(NSRange(location: selectedRange().location, length: 0), in: string)?.lowerBound else { return }
         let caret = string.distance(from: string.startIndex, to: caretIndex)
-        guard let found = SlashCommand.token(at: caret, in: string) else {
+        let token = SlashCommand.token(at: caret, in: string)
+        hasTokenUnderCaret = token != nil
+        guard let found = token else {
             hideSlashCompletion()
             return
         }
@@ -571,7 +876,20 @@ final class ContextTextView: NSTextView {
                 }
             }
         }
+        // Comes back when the button is up, or a drag has begun.
+        isMouseSelecting = true
         super.mouseDown(with: event)
+        isMouseSelecting = false
+    }
+
+    override func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+        isMouseDragging = true
+        super.draggingSession(session, willBeginAt: screenPoint)
+    }
+
+    override func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        super.draggingSession(session, endedAt: screenPoint, operation: operation)
+        isMouseDragging = false
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -586,6 +904,7 @@ final class ContextTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        bringUpToDate()
         // ⌘↩ opens the URL under the caret.
         if event.modifierFlags.contains(.command),
            event.keyCode == 36 || event.characters == "\r" || event.characters == "\n"

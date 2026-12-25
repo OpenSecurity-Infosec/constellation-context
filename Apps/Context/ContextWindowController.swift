@@ -26,6 +26,24 @@ final class ContextWindowController {
     private(set) var noteID: UUID
     private var commandTimers: [UUID: Date] = [:]
     private var hosting: NSHostingView<ContextEditorRoot>?
+    /// Every open editor, here and in the Library, kept in step with the files.
+    private(set) lazy var openNotes = OpenNotes(workspace: { [weak self, workspace] in self?.workspace ?? workspace })
+    private lazy var editor = OpenEditor(notes: openNotes)
+    /// The open note was moved out of the pads by another program. It stays
+    /// open here until the person goes to another one.
+    private var movedAway: (from: LibraryItemID, to: LibraryItemID)?
+    private var openID: LibraryItemID {
+        let id = LibraryItemID.note(pad, noteID)
+        return movedAway?.from == id ? movedAway?.to ?? id : id
+    }
+    /// The open note's text as the page has it, with LF.
+    var openText: String { editor.note == openID ? editor.text : LineEndings.plain(note.text) }
+    /// Takes back AI changes accepted here to notes that aren't on the page.
+    let undoElsewhere: UndoManager = {
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        return manager
+    }()
     /// Hover chrome for the zen canvas.
     let chrome = ZenChrome()
     /// Whether the settings panel is open on the right.
@@ -56,6 +74,28 @@ final class ContextWindowController {
         window.isMovableByWindowBackground = false
         window.onSwipe = { [weak self] direction in self?.applySwipe(direction) }
         ContextTheme.apply(mode: ContextSettings.shared.themeMode)
+        editor.window = window
+        editor.onTyped = { [weak self] in
+            self?.chrome.typing()
+            self?.render(preservingFocus: true)
+        }
+        editor.onMoved = { [weak self] id in
+            guard let self else { return }
+            guard case .note(let pad, let note) = id else {
+                movedAway = (.note(self.pad, noteID), id)
+                return
+            }
+            self.pad = pad
+            noteID = note
+        }
+        editor.onLocked = { [weak self] locked in
+            guard let self else { return }
+            let message = AIState.failed(OpenNotes.lockedMessage)
+            guard aiState == (locked ? .idle : message) else { return }
+            aiState = locked ? message : .idle
+            render(preservingFocus: true)
+        }
+        openNotes.onSaved = { [weak self] in self?.refreshProjectFile() }
         render()
         applyLook()
         updatePin()
@@ -80,6 +120,10 @@ final class ContextWindowController {
         ContextSettings.shared.baseVaultPath = url.path
         ContextSettings.shared.save()
         workspace = Self.openWorkspace()
+        openNotes.forgetAll()
+        undoElsewhere.removeAllActions()
+        movedAway = nil
+        library.model?.vaultSwitched()
         commandTimers.removeAll()
         pad = .scratch
         noteID = store.liveNotes.first?.id ?? store.create().id
@@ -92,11 +136,14 @@ final class ContextWindowController {
     /// deleted under us) are dropped; the next render shows the truth.
     @discardableResult
     func apply(_ command: ContextCommand) -> CommandResult? {
-        try? workspace.apply(command)
+        let result = try? workspace.apply(command)
+        openNotes.followAll(asStep: false)
+        return result
     }
 
     private func setText(_ text: String) {
-        apply(.setText(pad, id: noteID, text: text))
+        editor.typed(text)
+        openNotes.save()
     }
 
     var pads: [Pad] { workspace.pads }
@@ -152,18 +199,18 @@ final class ContextWindowController {
         }
     }
 
-    var note: ContextNote { store.note(id: noteID) ?? ContextNote(text: "") }
+    /// A note deleted outside is still the one on the page.
+    var note: ContextNote { store.note(id: noteID) ?? ContextNote(id: noteID, text: editor.text) }
 
     func show() {
         flushNow()
         projectInfoCache = nil
         refreshProjectFile()
-        if store.reloadFromDisk() {
-            if store.note(id: noteID) == nil {
-                noteID = store.liveNotes.first?.id ?? store.create().id
-            }
-            render(preservingFocus: true)
+        openNotes.checkFiles()
+        if openNotes.text(of: openID) == nil {
+            noteID = store.liveNotes.first?.id ?? store.create().id
         }
+        render(preservingFocus: true)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
@@ -187,6 +234,7 @@ final class ContextWindowController {
             show()
             return
         }
+        flushNow()
         window.orderOut(nil)
     }
 
@@ -211,8 +259,7 @@ final class ContextWindowController {
     /// note. Marked text is provisional and never reaches the store on
     /// its own; leaving the note would lose it.
     func commitMarkedText() {
-        guard let tv = ContextTextView.active, tv.window === window, tv.hasMarkedText() else { return }
-        tv.unmarkText()
+        editor.commitComposition()
     }
 
     /// Puts the keyboard back in the text and drops any header pin a
@@ -337,36 +384,17 @@ final class ContextWindowController {
     }
 
     func onTextChange(_ text: String) {
-        apply(.stageText(pad, id: noteID, text: text))
-        scheduleFlush()
-        chrome.typing()
-        render(preservingFocus: true)
+        editor.typed(text)
     }
 
     // MARK: - Coalesced persistence
-
-    private var flushWork: DispatchWorkItem?
-
-    /// Coalesces per-keystroke disk writes: memory update now,
-    /// atomic Markdown write at most ~0.6s after typing pauses.
-    private func scheduleFlush() {
-        flushWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.workspace.flushAll()
-            self?.refreshProjectFile()
-        }
-        flushWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
-    }
 
     /// Immediate flush for navigate/new/terminate paths. Commits any
     /// text still being composed first, so no path that leaves the note
     /// through here can lose it.
     func flushNow() {
         commitMarkedText()
-        flushWork?.cancel()
-        flushWork = nil
-        workspace.flushAll()
+        openNotes.save()
     }
 
     // MARK: - Extensions
@@ -378,7 +406,10 @@ final class ContextWindowController {
     /// Explicit text commands share the Workspace mutation path and native undo.
     func runSlashCommand(name: String, tokenRange: NSRange, now: Date = Date()) {
         if let tv = ContextTextView.active, tv.window === window, tv.hasMarkedText() { return }
-        let fullText = note.text
+        let fullText = openText
+        // The text may have changed under an open `::` list.
+        guard NSMaxRange(tokenRange) <= (fullText as NSString).length,
+              (fullText as NSString).substring(with: tokenRange).hasPrefix("::") else { return }
         let chars = Array(fullText)
         let intRange = Range(tokenRange, in: fullText).map {
             fullText.distance(from: fullText.startIndex, to: $0.lowerBound)..<fullText.distance(from: fullText.startIndex, to: $0.upperBound)
@@ -409,7 +440,7 @@ final class ContextWindowController {
 
 
     private func applyCommandText(_ text: String, name: String) {
-        if let tv = ContextTextView.active, tv.window === window, tv.string == note.text, !tv.hasMarkedText() {
+        if let tv = ContextTextView.active, tv.window === window, tv.string == openText, !tv.hasMarkedText() {
             let all = NSRange(location: 0, length: (tv.string as NSString).length)
             if tv.shouldChangeText(in: all, replacementString: text) {
                 tv.replaceCharacters(in: all, with: text)
@@ -434,7 +465,7 @@ final class ContextWindowController {
     func appendRecognizedText(_ text: String) {
         let clean = PlainText.sanitize(text)
         guard !clean.isEmpty else { return }
-        let base = store.note(id: noteID)?.text ?? ""
+        let base = openText
         let next = base.isEmpty ? clean : base + "\n" + clean
         setText(next)
         render(preservingFocus: true)
@@ -444,6 +475,7 @@ final class ContextWindowController {
     /// shot, runs the system crosshair picker, OCRs the capture into the
     /// current note, then reshows. Esc in the picker cancels cleanly.
     func captureScreenshotToText() {
+        flushNow()
         window.orderOut(nil)
         // Small delay so the panel is gone before the picker arms.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -610,7 +642,8 @@ final class ContextWindowController {
     var libraryRegistry: LinkedVaultRegistry? = .standard
     private(set) lazy var library = LibraryWindowController(
         workspace: { [unowned self] in self.workspace },
-        registry: libraryRegistry
+        registry: libraryRegistry,
+        notes: openNotes
     )
 
     func openLibrary() {
@@ -672,7 +705,7 @@ final class ContextWindowController {
     }
 
     func appendToCurrent(_ text: String) {
-        let base = note.text
+        let base = openText
         let next = base.isEmpty ? text : base + "\n" + text
         setText(next)
         render(preservingFocus: true)
@@ -691,12 +724,12 @@ final class ContextWindowController {
     // MARK: - Render
 
     func render(preservingFocus: Bool = false) {
-        let current = note
+        editor.show(openID)
         let live = store.liveNotes
         let view = ContextEditorRoot(
             controller: self,
             chrome: chrome,
-            note: current,
+            editor: editor,
             pad: pad,
             pads: pads,
             project: cachedProjectInfo,

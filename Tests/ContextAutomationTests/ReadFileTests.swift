@@ -1,6 +1,7 @@
 @testable import ContextAutomation
 import ContextDocuments
 import ContextDomain
+import ContextSQLite
 import ContextStore
 import ContextVault
 import CoreGraphics
@@ -17,8 +18,8 @@ private final class Made {
     var outside: URL { root.deletingLastPathComponent().appendingPathComponent(root.lastPathComponent + "-outside") }
     let api: Automation
 
-    init(passages: [Passage]? = nil) throws {
-        let registry = passages.map { DocumentRegistry.standard.adding(FixedReader(found: $0)) } ?? .standard
+    init(passages: [Passage]? = nil, base: DocumentRegistry = .standard) throws {
+        let registry = passages.map { base.adding(FixedReader(found: $0)) } ?? base
         // Time limits have their own tests. Here a busy Mac must not trip them.
         var limits = HandoverLimits()
         (limits.seconds, limits.readerSeconds) = (900, 900)
@@ -250,6 +251,38 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         let changed = try Reply(try await made.ask(ask))
         #expect(changed.object["isError"] == .bool(true) && changed.pictures.isEmpty)
         #expect(changed.text.contains("Nothing can be shared"))
+    }
+
+    /// A database, all the way from the file to what an app gets.
+    @Test func aDatabaseIsBlackedOutMarkedAndHidden() async throws {
+        let made = try Made(base: .context) // as the app and `contextctl` do
+        let url = made.root.appendingPathComponent("Files/made.db")
+        let db = try SQLiteDatabase(path: url.path)
+        try db.execute("CREATE TABLE people(name TEXT, password TEXT)")
+        try db.execute("INSERT INTO people VALUES('Example Person', 'plum-Tractor-93')")
+        try db.execute("CREATE TABLE rooms(floor TEXT)")
+        try db.execute("INSERT INTO rooms VALUES('attic')")
+        db.close()
+        let path: [String: JSONValue] = ["path": .string("Files/made.db")]
+
+        let plain = try Reply(await made.ask(path)).text
+        #expect(plain.contains("Example Person") && plain.contains("attic") && plain.contains("Column password"))
+        #expect(!plain.contains("plum-Tractor-93"))
+
+        // The rows of `people`, by the id the reader gives them.
+        let passages = try await DocumentRegistry.context.open(url).passagesForPerson
+        let rows = try #require(passages.first { $0.text.contains("Example Person") })
+        let data = try Data(contentsOf: url)
+        try made.put(companion("made.db", data, leave: [rows.id]), "Files/made.db.md")
+        let marked = try Reply(await made.ask(path)).text
+        #expect(!marked.contains("Example Person") && !marked.contains("plum-Tractor-93"))
+        #expect(marked.contains("attic"))
+
+        try made.put(companion("made.db", data, extra: "private: true\n"), "Files/made.db.md")
+        let hidden = try Reply(await made.ask(path))
+        let missing = try Reply(await made.ask(["path": .string("Files/none.db")]))
+        #expect(hidden.text == missing.text.replacingOccurrences(of: "none.db", with: "made.db"))
+        #expect(hidden.object["isError"] == missing.object["isError"])
     }
 
     @Test func becomingPrivateWhileReadingStopsTheAnswer() async throws {

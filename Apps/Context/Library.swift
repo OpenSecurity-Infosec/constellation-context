@@ -43,13 +43,17 @@ final class LibraryModel {
     var selection: LibraryItemID? {
         didSet {
             guard oldValue != selection else { return }
-            commitPending(oldValue)
+            // The open note itself got another id.
+            if selection == editor.note { return loadItems() }
+            editor.commitComposition()
+            notes.save()
             open(selection)
             if selection != nil { reveal.openedNote() } else { reveal.showAll() }
         }
     }
-    var text = ""
-    var editing = false
+    /// The open note's text, for reading. `editor` keeps it current.
+    private(set) var text = ""
+    var editing = false { didSet { if !editing { editor.commitComposition() } } }
     /// Which side panels show. Starts as the note alone.
     var reveal = LibraryReveal()
 
@@ -60,18 +64,40 @@ final class LibraryModel {
         if next != reveal { reveal = next }
     }
     var status: String?
-    private var loadedLinked: VaultNote?
-    private var saveTask: Task<Void, Never>?
-    /// Saves run one after another so each sees the previous write.
-    private var lastSave: Task<Void, Never>?
+    @ObservationIgnored let notes: OpenNotes
+    @ObservationIgnored let editor: OpenEditor
+    /// Linked notes as their connector last gave them.
+    private var loadedLinked: [VaultNoteRef: VaultNote] = [:]
+    /// Work with connectors runs one after another, so each save sees the
+    /// previous write.
+    private var linkedWork: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
 
     private let registry: LinkedVaultRegistry?
 
     /// Tests pass a temp registry so they never read the real one.
-    init(workspace: @escaping () -> Workspace, registry: LinkedVaultRegistry? = .standard) {
+    init(workspace: @escaping () -> Workspace, registry: LinkedVaultRegistry? = .standard, notes: OpenNotes? = nil) {
+        let notes = notes ?? OpenNotes(workspace: workspace)
         self.workspace = workspace
         self.registry = registry
+        self.notes = notes
+        editor = OpenEditor(notes: notes)
+        editor.onText = { [weak self] in self?.text = $0 }
+        editor.onMoved = { [weak self] in self?.selection = $0 }
+        editor.onKeptOther = { [weak self] in self?.status = "This note also changed elsewhere. That version is in a note marked “conflict”." }
+        editor.onLocked = { [weak self] locked in
+            guard let self else { return }
+            if locked { status = OpenNotes.lockedMessage } else if status == OpenNotes.lockedMessage { status = nil }
+        }
+        notes.vaultName = { [weak self] id in self?.linked.first { $0.id == id }?.name }
+        notes.saveLinked = { [weak self] in self?.saveLinked($0) }
+        notes.readLinked = { [weak self] in self?.readLinked($0) }
+        reloadSources()
+    }
+
+    /// The open note belongs to the vault Context just left.
+    func vaultSwitched() {
+        selection = nil
         reloadSources()
     }
 
@@ -128,38 +154,32 @@ final class LibraryModel {
         alert.addButton(withTitle: "Rename")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        Task {
-            await lastSave?.value
-            do {
-                switch selected {
-                case .note(let pad, let id):
-                    try workspace().apply(.renameNote(pad, id: id, name: field.stringValue))
-                case .doc(let project, let file):
-                    try workspace().apply(.renameDocument(project: project, fileName: file, name: field.stringValue))
-                    let name = field.stringValue
-                    selection = .doc(project: project, fileName: name.hasSuffix(".md") ? name : name + ".md")
-                case .linked: return
-                }
-                loadItems()
-            } catch { status = "Couldn't rename the note. Check the name or an existing file." }
-        }
+        do {
+            switch selected {
+            case .note(let pad, let id):
+                try workspace().apply(.renameNote(pad, id: id, name: field.stringValue))
+            case .doc(let project, let file):
+                try workspace().apply(.renameDocument(project: project, fileName: file, name: field.stringValue))
+                let name = field.stringValue
+                selection = .doc(project: project, fileName: name.hasSuffix(".md") ? name : name + ".md")
+            case .linked: return
+            }
+            loadItems()
+        } catch { status = "Couldn't rename the note. Check the name or an existing file." }
     }
 
     func deleteNote() {
         guard let id = selection else { return }
         saveNow()
-        Task {
-            await lastSave?.value
-            do {
-                switch id {
-                case .note(let pad, let note): try workspace().apply(.trash(pad, id: note))
-                case .doc(let project, let file): try workspace().apply(.removeDocument(project: project, fileName: file))
-                case .linked: return
-                }
-                if selection == id { selection = nil }
-                loadItems()
-            } catch { status = "Couldn't move the note to The Void." }
-        }
+        do {
+            switch id {
+            case .note(let pad, let note): try workspace().apply(.trash(pad, id: note))
+            case .doc(let project, let file): try workspace().apply(.removeDocument(project: project, fileName: file))
+            case .linked: return
+            }
+            if selection == id { selection = nil }
+            loadItems()
+        } catch { status = "Couldn't move the note to The Void." }
     }
 
     func followLink(_ target: String) {
@@ -322,89 +342,68 @@ final class LibraryModel {
     // MARK: - Opening and saving
 
     private func open(_ id: LibraryItemID?) {
-        loadedLinked = nil
         status = nil
-        guard let id else { text = ""; return }
-        switch id {
-        case .note(let pad, let noteID):
-            text = workspace().store(for: pad).note(id: noteID)?.text ?? ""
-        case .doc(let project, let file):
-            text = (try? String(contentsOf: workspace().project(project).docs.appendingPathComponent(file), encoding: .utf8)) ?? ""
-        case .linked(let ref):
-            text = ""
-            guard let connector = connectors[ref.vaultID] else { status = "This vault isn't linked anymore."; return }
-            Task {
-                do {
-                    let note = try await connector.read(ref)
-                    guard selection == id else { return }
-                    loadedLinked = note
-                    text = note.document.text
-                } catch let error as VaultError {
-                    status = error.message
-                } catch {
-                    status = "Couldn't open this note."
-                }
+        guard let id else { return editor.show(nil) }
+        editor.show(id)
+        guard case .linked(let ref) = id, ref.vaultID != Workspace.baseSourceID else {
+            if notes.text(of: id) == nil { status = "Couldn't open this note." }
+            return
+        }
+        guard connectors[ref.vaultID] != nil else { status = "This vault isn't linked anymore."; return }
+        readLinked(id)
+    }
+
+    /// The person's edit; saved after a short pause.
+    func textChanged(_ newText: String) {
+        editor.typed(newText)
+    }
+
+    /// Everything typed is in the store and on disk when this returns. For a
+    /// linked note the save has only started.
+    func saveNow() {
+        notes.save()
+    }
+
+    private func linked(_ id: LibraryItemID, _ work: @escaping (VaultNoteRef, any VaultConnector) async throws -> Void) {
+        guard case .linked(let ref) = id, let connector = connectors[ref.vaultID] else { return }
+        let previous = linkedWork
+        linkedWork = Task {
+            await previous?.value
+            do {
+                try await work(ref, connector)
+                if selection == id { status = nil }
+            } catch let error as VaultError {
+                if selection == id || notes.unsavedText(of: id) != nil { status = error.message }
+            } catch {
+                status = "Couldn't reach \(connector.displayName)."
             }
         }
     }
 
-    /// Called on every edit; saves after a short pause.
-    func textChanged(_ newText: String) {
-        guard newText != text else { return }
-        text = newText
-        saveTask?.cancel()
-        saveTask = Task {
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            guard !Task.isCancelled, let id = selection else { return }
-            saveTask = nil
-            enqueueSave(id: id, text: text, loaded: loadedLinked)
+    private func readLinked(_ id: LibraryItemID) {
+        linked(id) { [self] ref, connector in
+            let note = try await connector.read(ref)
+            guard selection == id || notes.unsavedText(of: id) != nil else { return }
+            loadedLinked[ref] = note
+            notes.linkedRead(note.document.text, for: id)
         }
     }
 
-    func saveNow() {
-        commitPending(selection)
-    }
-
-    /// Saves typing still waiting for its pause, for the note it was typed
-    /// into (captured now, before the selection moves on).
-    private func commitPending(_ id: LibraryItemID?) {
-        guard saveTask != nil, let id else { return }
-        saveTask?.cancel()
-        saveTask = nil
-        enqueueSave(id: id, text: text, loaded: loadedLinked)
-    }
-
-    private func enqueueSave(id: LibraryItemID, text: String, loaded: VaultNote?) {
-        let previous = lastSave
-        lastSave = Task {
-            await previous?.value
-            // A linked note written by the previous save has a newer
-            // modification date; use it so our own write isn't a conflict.
-            let latest = selection == id ? (loadedLinked ?? loaded) : loaded
-            await save(id: id, text: text, loaded: latest)
-        }
-    }
-
-    private func save(id: LibraryItemID, text: String, loaded: VaultNote?) async {
-        let ws = workspace()
-        switch id {
-        case .note(let pad, let noteID):
-            guard ws.store(for: pad).note(id: noteID)?.text != text else { return }
-            _ = try? ws.apply(.setText(pad, id: noteID, text: text))
-        case .doc(let project, let file):
-            _ = try? ws.apply(.writeDocument(project: project, fileName: file, text: text))
-        case .linked(let ref):
-            guard var note = loaded, note.document.text != text, let connector = connectors[ref.vaultID] else { return }
-            note.document = MarkdownDocument(parsing: text)
-            do {
-                let written = try await (ref.vaultID == Workspace.baseSourceID
-                    ? ws.apply(BaseVaultCommand.write(note)) : connector.write(note))
-                if selection == id { loadedLinked = written }
-                status = nil
-            } catch let error as VaultError {
-                status = error.message
-            } catch {
-                status = "Couldn't save to \(connector.displayName)."
+    /// What isn't saved stays with `notes` and is tried again. When another
+    /// app changed the note, both changes are joined first.
+    private func saveLinked(_ id: LibraryItemID) {
+        linked(id) { [self] ref, connector in
+            for attempt in 0..<2 {
+                guard let text = notes.unsavedText(of: id), var note = loadedLinked[ref] else { return }
+                note.document = MarkdownDocument(parsing: text)
+                do {
+                    loadedLinked[ref] = try await connector.write(note)
+                    return notes.linkedSaved(text, for: id)
+                } catch VaultError.conflict where attempt == 0 {
+                    let latest = try await connector.read(ref)
+                    loadedLinked[ref] = latest
+                    notes.linkedRead(latest.document.text, for: id)
+                }
             }
         }
     }
@@ -583,10 +582,12 @@ final class LibraryWindowController {
     private(set) var model: LibraryModel?
     private let workspace: () -> Workspace
     private let registry: LinkedVaultRegistry?
+    private let notes: OpenNotes?
 
-    init(workspace: @escaping () -> Workspace, registry: LinkedVaultRegistry? = .standard) {
+    init(workspace: @escaping () -> Workspace, registry: LinkedVaultRegistry? = .standard, notes: OpenNotes? = nil) {
         self.workspace = workspace
         self.registry = registry
+        self.notes = notes
     }
 
     func show() {
@@ -607,7 +608,7 @@ final class LibraryWindowController {
             window.makeKeyAndOrderFront(nil)
             return
         }
-        let model = LibraryModel(workspace: workspace, registry: registry)
+        let model = LibraryModel(workspace: workspace, registry: registry, notes: notes)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 660),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -640,6 +641,7 @@ final class LibraryWindowController {
         ])
         container.onPointer = { [weak model] point, _ in model?.pointer(point) }
         window.contentView = container
+        model.editor.window = window
         window.center()
         self.window = window
         self.model = model

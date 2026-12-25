@@ -6,8 +6,29 @@ import Foundation
 public struct BaseVault: Equatable, Sendable {
     public let root: URL
 
+    /// Links in the way to the root are followed here, once.
     public init(root: URL) {
-        self.root = root.standardizedFileURL
+        self.root = URL(fileURLWithPath: Self.realPath(root), isDirectory: true)
+    }
+
+    /// The path without links, `..` and the `/private` that some calls put in
+    /// front of `/var` and `/tmp` and others leave out. What doesn't exist
+    /// (yet, or any more) keeps its name in the folder that does.
+    static func realPath(_ url: URL) -> String {
+        var folder = url.standardizedFileURL.path, rest = ""
+        while folder != "/", !folder.isEmpty {
+            if let found = realpath(folder, nil) {
+                defer { free(found) }
+                return plain(String(cString: found) + rest)
+            }
+            rest = "/" + (folder as NSString).lastPathComponent + rest
+            folder = (folder as NSString).deletingLastPathComponent
+        }
+        return plain(url.standardizedFileURL.path)
+    }
+
+    private static func plain(_ path: String) -> String {
+        ["/private/var/", "/private/tmp/", "/private/etc/"].contains(where: path.hasPrefix) ? String(path.dropFirst(8)) : path
     }
 
     /// `~/Context`. Outside `~/Documents` so ad-hoc-signed development
@@ -37,9 +58,12 @@ public struct BaseVault: Equatable, Sendable {
     /// Path relative to the vault root, using `/` separators.
     public func relativePath(of url: URL) -> String? {
         let base = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        let path = url.standardizedFileURL.path
-        guard path.hasPrefix(base) else { return nil }
-        return String(path.dropFirst(base.count))
+        let path = Self.plain(url.standardizedFileURL.path)
+        if path.hasPrefix(base) { return String(path.dropFirst(base.count)) }
+        // By another way to the same folder. The file itself may be a link.
+        let folder = Self.realPath(url.deletingLastPathComponent()) + "/"
+        guard folder.hasPrefix(base) else { return nil }
+        return String(folder.dropFirst(base.count)) + url.lastPathComponent
     }
 
     public func url(forRelativePath path: String) -> URL {

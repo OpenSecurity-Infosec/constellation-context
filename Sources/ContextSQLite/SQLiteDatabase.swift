@@ -24,6 +24,10 @@ public final class SQLiteDatabase: @unchecked Sendable {
     private var inTransaction = false
     private var deadline: ContinuousClock.Instant?
     private var timedOut = false
+    /// Set only for a stranger's file (`SQLiteHardening`). The authorizer reads it.
+    var untrusted: UntrustedState?
+    /// Asked during a statement; true stops it with `.interrupted`. Nil for our own files.
+    var stopRequested: (() -> Bool)?
 
     /// Opens a database, or a private in-memory one when `path` is nil.
     /// `readOnly` never creates or changes the file.
@@ -39,11 +43,17 @@ public final class SQLiteDatabase: @unchecked Sendable {
         }
         db = handle
         sqlite3_busy_timeout(handle, busyTimeoutMs)
-        sqlite3_progress_handler(handle, 1_000, { context in
+        checkProgress(every: 1_000, on: handle)
+    }
+
+    /// Looks at the deadline, and at `stopRequested` when it is set, after
+    /// about this many of SQLite's own steps.
+    func checkProgress(every steps: Int32, on handle: OpaquePointer) {
+        sqlite3_progress_handler(handle, steps, { context in
             guard let context else { return 0 }
             // Runs inside a statement, on the thread that has the turn.
             let database = Unmanaged<SQLiteDatabase>.fromOpaque(context).takeUnretainedValue()
-            guard database.isPastDeadline else { return 0 }
+            guard database.isPastDeadline else { return database.stopRequested?() == true ? 1 : 0 }
             database.timedOut = true
             return 1
         }, Unmanaged.passUnretained(self).toOpaque())
@@ -57,6 +67,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
             handleGuard.withLock {
                 sqlite3_close_v2(db)
                 db = nil
+                untrusted = nil
             }
         }
     }
@@ -110,7 +121,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
     }
 
     /// Takes a turn and hands over the open connection.
-    private func withHandle<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+    func withHandle<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
         try turn.withLock {
             guard let db else { throw SQLiteError.closed }
             timedOut = false

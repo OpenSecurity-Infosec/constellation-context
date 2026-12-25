@@ -6,16 +6,28 @@ enum LineMerge {
     /// changed on both sides, or lines added at the same place. The same edit
     /// on both sides counts once.
     static func merge(base: String, mine: String, theirs: String) -> String? {
+        let joined = join(base: base, mine: mine, theirs: theirs)
+        return joined.clash ? nil : joined.text
+    }
+
+    /// The same, but where they meet `mine` has its way and `clash` is set.
+    static func join(base: String, mine: String, theirs: String) -> (text: String, clash: Bool) {
         let old = Array(base.utf8), a = Array(mine.utf8), b = Array(theirs.utf8)
-        if a == old || a == b { return theirs }
-        if b == old { return mine }
+        if a == old || a == b { return (theirs, false) }
+        if b == old { return (mine, false) }
 
         let edits = ByteDiff.hunks(from: old, to: a, by: .lines).map { (old: $0.old, text: a[$0.new]) }
-        var all = edits
+        var all = edits, clash = false, first = 0
         for hunk in ByteDiff.hunks(from: old, to: b, by: .lines) {
+            // Both are in order, so what ends above this one is done with.
+            while first < edits.count, edits[first].old.upperBound < hunk.old.lowerBound { first += 1 }
+            let near = edits[first...].prefix { $0.old.lowerBound <= hunk.old.upperBound }
             let text = b[hunk.new]
-            if edits.contains(where: { $0.old == hunk.old && $0.text.elementsEqual(text) }) { continue }
-            if edits.contains(where: { meet($0.old, hunk.old) }) { return nil }
+            if near.contains(where: { $0.old == hunk.old && $0.text.elementsEqual(text) }) { continue }
+            if near.contains(where: { meet($0.old, hunk.old) }) {
+                clash = true
+                continue
+            }
             all.append((hunk.old, text))
         }
         all.sort { ($0.old.lowerBound, $0.old.upperBound) < ($1.old.lowerBound, $1.old.upperBound) }
@@ -30,11 +42,11 @@ enum LineMerge {
         }
         var position = 0
         for edit in all {
-            guard add(old[position..<edit.old.lowerBound]), add(edit.text) else { return nil }
+            guard add(old[position..<edit.old.lowerBound]), add(edit.text) else { return (mine, true) }
             position = edit.old.upperBound
         }
-        guard add(old[position...]) else { return nil }
-        return String(decoding: out, as: UTF8.self)
+        guard add(old[position...]) else { return (mine, true) }
+        return (String(decoding: out, as: UTF8.self), clash)
     }
 
     private static func meet(_ a: Range<Int>, _ b: Range<Int>) -> Bool {
