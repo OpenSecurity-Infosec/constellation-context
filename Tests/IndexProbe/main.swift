@@ -6,7 +6,7 @@ import Foundation
 ///
 ///     index-probe rebuild <vault> <index>          scan, over and over until killed
 ///     index-probe search <vault> <index> <word> <count> <seconds>
-///     index-probe bench <notes>                    run it from a release build
+///     index-probe bench <notes> [natural]          run it from a release build
 @main struct IndexProbe {
     static func main() async {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -14,7 +14,7 @@ import Foundation
             switch args.first {
             case "rebuild" where args.count == 3: try await rebuild(args[1], args[2])
             case "search" where args.count == 6: try await search(args)
-            case "bench" where args.count == 2: try await bench(Int(args[1]) ?? 10_000)
+            case "bench" where args.count >= 2: try await bench(Int(args[1]) ?? 10_000, natural: args.last == "natural")
             default: fail("usage: index-probe rebuild | search | bench")
             }
         } catch { fail("failed: \(error)") }
@@ -57,16 +57,29 @@ import Foundation
 
     static func cpu() -> Double { Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)) / 1e6 }
 
-    static func bench(_ count: Int) async throws {
+    /// `natural` uses 20,000 made-up words, some far more common than others,
+    /// as in real text. Otherwise 2,000 words that all start with "word",
+    /// which is the worst case for searching while typing.
+    static func bench(_ count: Int, natural: Bool) async throws {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent("index-bench-\(UUID().uuidString)")
         let vault = folder.appendingPathComponent("vault"), index = folder.appendingPathComponent("index.sqlite")
         defer { try? fm.removeItem(at: folder) }
-        // 300 words a note from 2,000, in folders of 500.
+        let parts = ["ka", "lo", "mi", "ter", "san", "pro", "ve", "ri", "con", "da", "ne", "stu", "bel", "for", "ga", "hu", "in", "jo", "qui", "ex"]
+        let vocabulary = natural
+            ? (0..<20_000).map { n in [n % 20, n / 20 % 20, n / 400 % 20, n / 8_000].map { parts[$0] }.joined() }
+            : (0..<2_000).map { "word\($0)" }
+        var seed: UInt64 = 1
+        func word(_ note: Int, _ place: Int) -> String {
+            guard natural else { return vocabulary[(note * 31 + place * 17) % vocabulary.count] }
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return vocabulary[min(Int(pow(Double(vocabulary.count), Double(seed >> 40) / Double(1 << 24))), vocabulary.count - 1)]
+        }
+        // 300 words a note, in folders of 500.
         for note in 0..<count {
             let place = vault.appendingPathComponent("Folder \(note / 500)")
             if note % 500 == 0 { try fm.createDirectory(at: place, withIntermediateDirectories: true) }
-            let words = (0..<300).map { "word\((note * 31 + $0 * 17) % 2_000)" }.joined(separator: " ")
+            let words = (0..<300).map { word(note, $0) }.joined(separator: " ")
             try "---\nproject: P\(note % 40)\n---\n# Note \(note)\n\n\(words)\n"
                 .write(to: place.appendingPathComponent("note-\(note).md"), atomically: false, encoding: .utf8)
         }
@@ -94,11 +107,12 @@ import Foundation
 
         let reader = IndexReader(databaseURL: index, vaultRoot: vault, registry: .standard)
         _ = try await reader.search(query: "warm", includePrivate: true)
-        let words = (0..<200).map { "word\($0 * 13 % 2_000)" }
+        let words = (0..<200).map { vocabulary[$0 * 13 % vocabulary.count] }
+        let typed = natural ? String(vocabulary[437].prefix(8)) : "word13"
         for (name, queries, includePrivate) in [
             ("search, whole words", words, true),
             ("search for an AI, whole words", words, false),
-            ("search as typed, w to word13", ["w", "wo", "wor", "word", "word1", "word13"], true),
+            ("search as typed, one letter at a time", (1...typed.count).map { String(typed.prefix($0)) }, true),
             ("search in one project", words.map { "\($0) project:P7" }, true),
         ] {
             var times: [Double] = []
