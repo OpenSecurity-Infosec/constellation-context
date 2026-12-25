@@ -30,7 +30,7 @@ let package = Package(
         .target(name: "ContextMath", dependencies: ["ContextDomain"]),
         .target(name: "ContextVault"),
         .target(name: "ContextStore", dependencies: ["ContextDomain", "ContextVault"]),
-        .target(name: "ContextHarness", dependencies: ["ContextStore", "ContextVault"]),
+        .target(name: "ContextHarness", dependencies: ["ContextStore", "ContextVault", "ContextDomain"]),
         .target(name: "ContextAI"),
         .target(name: "ContextExport", dependencies: ["ContextDomain"]),
         .target(name: "ContextIndex", dependencies: ["ContextDomain", "ContextSQLite", "ContextVault"]),
@@ -41,12 +41,12 @@ let package = Package(
         .target(name: "ContextMeter", dependencies: ["ContextAI", "ContextDomain", "ContextSQLite"]),
         .executableTarget(
             name: "ContextApp",
-            dependencies: ["ContextDomain", "ContextMath", "ContextVault", "ContextStore", "ContextHarness", "ContextAI", "ContextExport", "ContextDocuments", "ContextMeter"],
+            dependencies: ["ContextDomain", "ContextMath", "ContextVault", "ContextStore", "ContextHarness", "ContextAI", "ContextExport", "ContextMeter", "ContextIndex", "ContextDocuments"],
             path: "Apps/Context"
         ),
         .testTarget(name: "ContextDomainTests", dependencies: ["ContextDomain", "ContextExport"], path: "Tests/ContextDomainTests"),
         .testTarget(name: "ContextMathTests", dependencies: ["ContextMath", "ContextDomain"], path: "Tests/ContextMathTests"),
-        .testTarget(name: "ContextAppTests", dependencies: ["ContextApp", "ContextStore", "ContextVault", "ContextDomain", "ContextDocuments"], path: "Tests/ContextAppTests"),
+        .testTarget(name: "ContextAppTests", dependencies: ["ContextApp", "ContextStore", "ContextVault", "ContextDomain", "ContextDocuments", "ContextIndex"], path: "Tests/ContextAppTests"),
         .testTarget(name: "ContextStoreTests", dependencies: ["ContextStore", "ContextDomain", "ContextVault"], path: "Tests/ContextStoreTests"),
         .testTarget(name: "ContextHarnessTests", dependencies: ["ContextHarness", "ContextStore", "ContextVault", "ContextDomain"], path: "Tests/ContextHarnessTests"),
         .testTarget(name: "ContextAITests", dependencies: ["ContextAI"], path: "Tests/ContextAITests"),

@@ -61,6 +61,19 @@ struct DrawingLimitsTests {
         #expect(svg.components(separatedBy: "stroke-width").count > 12)
     }
 
+    /// Written by hand for speed, so compared with the system's own.
+    @Test func numbersReadAsTheSystemWritesThem() {
+        var random = SystemRandomNumberGenerator()
+        var values = [0, -0.0, 0.004, -0.004, 0.005, -0.005, 0.05, -0.05, 0.1, 0.995, -0.995, 1.5, 99.999, 1e11 + 0.25, 1e12 + 0.25, -1e15]
+        for size in [1.0, 100, 10_000, 1e8, 1e12] { values += (0..<2_000).map { _ in Double.random(in: -size...size, using: &random) } }
+        for value in values {
+            var expected = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), (value * 100).rounded() / 100)
+            while expected.hasSuffix("0") { expected.removeLast() }
+            if expected.hasSuffix(".") { expected.removeLast() }
+            #expect(SVGExporter.number(value) == (["-0", "-", ""].contains(expected) ? "0" : expected), "\(value)")
+        }
+    }
+
     @Test func anUnpackedFileIsMeasuredInBytes() throws {
         let packed = LZString.compressToBase64(String(repeating: "日", count: 100))
         #expect(throws: LZString.Failure.tooLarge) { try LZString.decompressFromBase64(packed, maximumBytes: 299) }

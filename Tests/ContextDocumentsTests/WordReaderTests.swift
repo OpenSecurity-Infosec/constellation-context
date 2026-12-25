@@ -83,7 +83,7 @@ private func richDocument() -> Data {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/textutil")
         process.arguments = ["-convert", "docx", "-output", output.path, input.path]
         try process.run()
-        process.waitUntilExit()
+        while process.isRunning { try await Task.sleep(for: .milliseconds(20)) } // `waitUntilExit` can hang on Swift's shared threads
         #expect(process.terminationStatus == 0)
         let opened = try await DocumentRegistry.context.open(output)
         #expect(opened.file.format == .docx)
