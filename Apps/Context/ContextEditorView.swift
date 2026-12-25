@@ -52,6 +52,8 @@ struct ContextEditorRoot: View {
                     if aiState != .idle {
                         // Above the line that says which mode Vim is in.
                         aiCard.padding(.bottom, vim.mode != nil && liveCount <= 1 ? VimLine.height - 10 : 0)
+                    } else {
+                        HeldRow(page: editor.held).padding(.bottom, vim.mode != nil ? VimLine.height - (liveCount <= 1 ? 10 : 0) : 0)
                     }
                     CanvasFooter(footerVisible: chrome.footer, positionFlash: chrome.positionFlash, liveCount: liveCount, noteIndex: noteIndex)
                 }
@@ -432,6 +434,8 @@ final class ContextTextView: NSTextView {
             page = newValue
             isStyled = false
             forgetSteps()
+            held?.end()
+            held = nil
             vim?.begin()
         }
     }
@@ -491,6 +495,15 @@ final class ContextTextView: NSTextView {
         }
         storage.endEditing()
         page = edit.applied(to: page)
+        held?.follow(edit)
+    }
+
+    /// Does something to the lines from `index` on that leaves the text as it
+    /// is, with the lines on screen staying where they are.
+    func standStill(from index: Int, _ change: () -> Void) {
+        let place = placeOnScreen()
+        change()
+        if let place, index < place.index { scroll(place.index, to: place.top) }
     }
 
     /// The caret if it shows, or else the first letter that does, and how far
@@ -526,7 +539,7 @@ final class ContextTextView: NSTextView {
         let off = now - clip.bounds.minY - top
         guard abs(off) > 0.5 else { return }
         var bounds = clip.bounds
-        bounds.origin.y += off
+        bounds.origin.y = (bounds.origin.y + off).rounded()
         // The view gets its new height at its next layout; until then the
         // place may be past its end.
         if off > 0, bounds.maxY > frame.height { setFrameSize(NSSize(width: frame.width, height: bounds.maxY)) }
@@ -560,8 +573,10 @@ final class ContextTextView: NSTextView {
                 record(step)
             }
             isTypingRun = step.isOneLetter
+            held?.follow(edit)
         }
         refreshStyling(after: edit)
+        held?.catchUp()
         vim?.refresh()
         // Also when nothing changed: an outside change may have waited for
         // the input method to finish.
@@ -686,6 +701,7 @@ final class ContextTextView: NSTextView {
     @objc func redo(_ sender: Any?) { history.redo() }
 
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if let isOn = validateHeld(item) { return isOn }
         guard item.action == #selector(undo(_:)) || item.action == #selector(redo(_:)) else {
             return super.validateUserInterfaceItem(item)
         }
@@ -991,6 +1007,54 @@ final class ContextTextView: NSTextView {
         super.keyDown(with: event)
     }
 
+    // MARK: - What the AIs would change
+
+    /// Nil while nothing is held here, and then nothing here differs.
+    private(set) var held: EditorHeld?
+    weak var heldPage: HeldPage?
+
+    func showHeld(_ marks: [HeldMark], saved: [NSRange], chosen: HeldKey?) {
+        if marks.isEmpty, saved.isEmpty {
+            guard let held else { return }
+            held.show([], saved: [], chosen: nil)
+            // The last paragraphs go plain when the input method is done.
+            if !hasMarkedText() {
+                held.end()
+                self.held = nil
+            }
+            return
+        }
+        let held = held ?? EditorHeld(self)
+        self.held = held
+        held.show(marks, saved: saved, chosen: chosen)
+    }
+
+    /// The last lines can be scrolled out from under what lies over the page
+    /// at the bottom. Nothing moves by itself.
+    func leaveRoom(below height: CGFloat) {
+        guard let scroll = enclosingScrollView, scroll.contentInsets.bottom != height else { return }
+        // Only while it is needed does AppKit leave the insets alone.
+        scroll.automaticallyAdjustsContentInsets = height == 0
+        scroll.contentInsets.bottom = height
+        scroll.scrollerInsets.bottom = -height
+    }
+
+    @objc func nextHeldChange(_ sender: Any?) { heldPage?.choose(by: 1) }
+    @objc func previousHeldChange(_ sender: Any?) { heldPage?.choose(by: -1) }
+    @objc func keepHeldChange(_ sender: Any?) { heldPage?.keep() }
+    @objc func undoHeldChange(_ sender: Any?) { heldPage?.undo() }
+
+    private func validateHeld(_ item: any NSValidatedUserInterfaceItem) -> Bool? {
+        guard let action = item.action, EditMenu.heldActions.contains(action) else { return nil }
+        if let item = item as? NSMenuItem, let title = EditMenu.title(of: action, isOne: heldPage?.chosen != nil) { item.title = title }
+        return heldPage?.marks.isEmpty == false
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        guard let elements = held?.elements, !elements.isEmpty else { return super.accessibilityChildren() }
+        return (super.accessibilityChildren() ?? []).filter { !($0 is HeldChip) } + elements
+    }
+
     // MARK: - Vim
 
     private var visibleObserver: NSKeyValueObservation?
@@ -1043,6 +1107,7 @@ final class ContextTextView: NSTextView {
 
     override func layout() {
         super.layout()
+        held?.placeChips()
         vim?.placeCursor()
     }
 

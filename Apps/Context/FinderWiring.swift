@@ -10,7 +10,10 @@ extension ContextWindowController {
     /// Once the first window is on screen, and again for another vault.
     func startIndex() {
         guard let index else { return }
-        index.onFilesChanged = { [weak self] in self?.notices.hear($0) }
+        index.onFilesChanged = { [weak self] in
+            self?.notices.hear($0)
+            self?.openNotes.held.hear($0)
+        }
         index.start(vaultRoot: workspace.vault.root)
         // A note may have been made private while Context wasn't running.
         refreshProjectFiles(workspace.projects)
@@ -144,7 +147,7 @@ extension ContextWindowController {
 
     // MARK: - What the AIs changed
 
-    func showAIHistory() {
+    func showAIHistory(turn: String? = nil) {
         if !hasAIHistory {
             hasAIHistory = true
             AIHistoryWindowController.configure(
@@ -153,6 +156,6 @@ extension ContextWindowController {
                 beforeChange: { [weak self] in self?.openNotes.beforeChange() },
                 afterChange: { [weak self] in self?.openNotes.afterChange() })
         }
-        AIHistoryWindowController.shared?.show()
+        AIHistoryWindowController.shared?.show(turn: turn)
     }
 }

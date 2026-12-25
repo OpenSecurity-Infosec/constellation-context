@@ -254,6 +254,7 @@ struct LibraryCanvas: View {
             VStack(spacing: 0) {
                 PlainTextEditor(editor: model.editor, vim: vim)
                     .accessibilityIdentifier("library.editor")
+                    .overlay(alignment: .bottom) { heldRow() }
                 VimLine(status: vim)
             }
         } else {
@@ -266,7 +267,13 @@ struct LibraryCanvas: View {
                     .frame(maxWidth: .infinity)
             }
             .accessibilityIdentifier("library.reader")
+            // The changes themselves show while editing.
+            .overlay(alignment: .bottom) { heldRow { model.editing = true } }
         }
+    }
+
+    private func heldRow(show: (() -> Void)? = nil) -> some View {
+        HeldRow(page: model.editor.held, show: show).padding(.bottom, model.status == nil ? 14 : 44)
     }
 
     private var isFile: Bool { model.selection?.filePath != nil }

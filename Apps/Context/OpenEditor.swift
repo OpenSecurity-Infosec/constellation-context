@@ -11,7 +11,9 @@ final class OpenEditor {
     /// holds text an input method is still composing.
     private(set) var text = ""
     /// Nil while the note is only read, not edited.
-    private weak var view: ContextTextView?
+    private(set) weak var view: ContextTextView?
+    /// What the AIs would change on this page.
+    private(set) lazy var held = HeldPage(self)
     /// The window this is in. When it gets the keyboard the files are checked.
     weak var window: NSWindow?
 
@@ -48,6 +50,7 @@ final class OpenEditor {
             follow(asStep: waitingIsStep)
             if !isBusy { waitingIsStep = false }
         }
+        held.attached(view)
     }
 
     func detach(_ view: ContextTextView) {
@@ -76,10 +79,12 @@ final class OpenEditor {
         waitingIsStep = false
         view?.load(text)
         onText?(text)
+        held.noteChanged()
     }
 
     func moved(to id: LibraryItemID) {
         note = id
+        held.noteChanged()
         onMoved?(id)
     }
 
@@ -94,6 +99,7 @@ final class OpenEditor {
         text = record
         view?.show(record, asStep: asStep)
         onText?(record)
+        held.textChanged()
     }
 
     /// The person made the page say `new`. If the record moved on since the
@@ -117,6 +123,7 @@ final class OpenEditor {
         notes.accept(result, for: note)
         view?.show(result, asStep: isStep)
         guard changed else { return }
+        held.textChanged(byHand: true)
         onText?(result)
         onTyped?()
         notes.followSoon(except: self)

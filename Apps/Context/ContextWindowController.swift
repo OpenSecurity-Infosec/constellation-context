@@ -113,6 +113,7 @@ final class ContextWindowController {
             self?.refreshProjectFile()
             if self?.index != nil { self?.notices.remember() }
         }
+        openNotes.held.showHistory = { [weak self] in self?.showAIHistory(turn: $0) }
         projects.registry = { [weak self] in self?.libraryRegistry }
         render()
         applyLook()

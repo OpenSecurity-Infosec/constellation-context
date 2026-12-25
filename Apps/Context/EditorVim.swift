@@ -328,8 +328,10 @@ extension ContextTextView {
             letter = NSAttributedString(string: text.substring(with: character), attributes: [.font: font, .foregroundColor: ContextTheme.editorBackground])
         }
         // Before some letters a wide one gets less room than it takes.
-        let width = letter.map { max(place.frame.width, $0.size().width) } ?? ("0" as NSString).size(withAttributes: [.font: font]).width
-        let frame = NSRect(x: place.frame.minX + textContainerOrigin.x, y: textContainerOrigin.y + baseline - ascent,
+        // A character with an AI's words in front of it takes their room too.
+        let spot = letter.flatMap { held?.letterFrame(at: index, in: place.frame, width: $0.size().width) } ?? place.frame
+        let width = letter.map { max(spot.width, $0.size().width) } ?? ("0" as NSString).size(withAttributes: [.font: font]).width
+        let frame = NSRect(x: spot.minX + textContainerOrigin.x, y: textContainerOrigin.y + baseline - ascent,
                            width: width, height: ascent + descent)
         return VimBlock(frame: frame, baseline: ascent, letter: letter)
     }
