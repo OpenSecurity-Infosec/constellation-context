@@ -83,9 +83,9 @@ struct LibraryView: View {
                     .transition(.move(edge: .leading))
             }
             LibraryCanvas(model: model)
-            if model.ai.isOpen {
-                AIReadingPanel(model: model.ai)
-                    .frame(width: AIReadingPanel.width(in: width))
+            if let accessory = LibraryAccessories.open(model) {
+                accessory.view(model)
+                    .frame(width: accessory.width(width))
                     .transition(.move(edge: .trailing))
             }
         }
@@ -122,44 +122,69 @@ struct LibraryView: View {
     }
 
     private var sources: some View {
-        List(selection: $model.source) {
-            Section("Context") {
-                Label("Base Vault", systemImage: "books.vertical")
-                    .tag(LibrarySource.linked(Workspace.baseSourceID))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                heading("Context")
+                row("Base Vault", "books.vertical", .linked(Workspace.baseSourceID))
                 folderRows(Workspace.baseSourceID)
-                Label("Scratch", systemImage: "note.text").tag(LibrarySource.pad(.scratch))
-                Label("Clipboard", systemImage: "doc.on.clipboard").tag(LibrarySource.pad(.clipboard))
-            }
-            if !model.projects.isEmpty {
-                Section("Projects") {
-                    ForEach(model.projects, id: \.self) { name in
-                        Label(name, systemImage: "folder").tag(LibrarySource.pad(.project(name)))
-                    }
+                row("Scratch", "note.text", .pad(.scratch))
+                row("Clipboard", "doc.on.clipboard", .pad(.clipboard))
+                if !model.projects.isEmpty {
+                    heading("Projects")
+                    ForEach(model.projects, id: \.self) { name in row(name, "folder", .pad(.project(name))) }
                 }
-            }
-            if !model.linked.isEmpty {
-                Section("Linked") {
+                if !model.linked.isEmpty {
+                    heading("Linked")
                     ForEach(model.linked) { vault in
-                        Label(vault.name, systemImage: vault.kind == .anytype ? "square.stack" : "books.vertical")
-                            .tag(LibrarySource.linked(vault.id))
+                        row(vault.name, vault.kind == .anytype ? "square.stack" : "books.vertical", .linked(vault.id))
                         folderRows(vault.id)
                     }
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.top, 70)
+            .padding(.bottom, 12)
         }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
-        .padding(.top, 32)
         .background(Color.ctxPanelBackground)
+        .overlay(alignment: .trailing) { Rectangle().fill(Color.ctx(.line)).frame(width: 1) }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.sources")
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 13))
+            .foregroundStyle(Color.ctx(.secondary))
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// A source: 38 high, 8 round, the chosen one in the selection color.
+    private func row(_ title: String, _ image: String, _ source: LibrarySource, indent: CGFloat = 0, identifier: String? = nil) -> some View {
+        let isChosen = model.source == source
+        return Button { model.source = source } label: {
+            HStack(spacing: 10) {
+                Image(systemName: image).foregroundStyle(Color.ctx(.secondary)).frame(width: 20)
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 15))
+            .foregroundStyle(Color.ctx(.text))
+            .padding(.horizontal, 12)
+            .padding(.leading, indent)
+            .frame(height: CtxMetrics.rowHeight)
+            .background(RoundedRectangle(cornerRadius: CtxMetrics.tileRadius, style: .continuous).fill(isChosen ? Color.ctx(.selected) : .clear))
+            .contentShape(RoundedRectangle(cornerRadius: CtxMetrics.tileRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+        .accessibilityIdentifier(identifier ?? "library.source.\(title)")
     }
 
     private func folderRows(_ id: String) -> some View {
         ForEach(model.folders[id] ?? [], id: \.self) { folder in
-            Label(folder, systemImage: "folder")
-                .padding(.leading, 12)
-                .tag(LibrarySource.linkedFolder(id, folder))
-                .accessibilityIdentifier("library.folder.\(id).\(folder)")
+            row(folder, "folder", .linkedFolder(id, folder), indent: 12, identifier: "library.folder.\(id).\(folder)")
         }
     }
 
@@ -194,6 +219,7 @@ struct LibraryView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .tint(Color.ctx(.selected))
         }
         .background(Color.ctxEditorBackground)
         .overlay(alignment: .trailing) {
@@ -235,9 +261,8 @@ struct LibraryCanvas: View {
     var body: some View {
         ZStack(alignment: .top) {
             content
+            ForEach(Array(LibraryOverlays.all.enumerated()), id: \.offset) { _, make in make(model) }
             header
-                .opacity(model.reveal.header ? 1 : 0)
-                .allowsHitTesting(model.reveal.header)
             if let status = model.status {
                 VStack {
                     Spacer()
@@ -267,6 +292,8 @@ struct LibraryCanvas: View {
             FileHostView(host: model.file, window: model.editor.window)
         } else if model.selection == nil {
             Color.clear
+        } else if let id = model.selection, let kind = LibraryKindViews.view(for: id, text: model.text, model: model) {
+            kind.belowHeader()
         } else if model.editing {
             VStack(spacing: 0) {
                 PlainTextEditor(editor: model.editor, vim: vim)
@@ -305,66 +332,6 @@ struct LibraryCanvas: View {
     private var isFile: Bool { model.file.isOpen || model.selection?.filePath != nil }
 
     private var header: some View {
-        HStack(spacing: 14) {
-            Spacer(minLength: 0)
-            if model.selection != nil, !isFile {
-                Button {
-                    model.editing.toggle()
-                } label: {
-                    Image(systemName: model.editing ? "book" : "pencil")
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(model.editing ? "Read (⌘E)" : "Edit (⌘E)")
-                .accessibilityIdentifier("library.mode")
-            }
-            if model.selection != nil {
-                Button { model.toggleAIReading() } label: {
-                    Image(systemName: "eye")
-                        .foregroundStyle(model.ai.isOpen ? Color.ctxAccent : .secondary)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("What the AI reads (⌥⌘I)")
-                .accessibilityLabel("What the AI reads")
-                .accessibilityValue(model.ai.isOpen ? "Shown" : "Hidden")
-                .accessibilityIdentifier("library.ai.button")
-                Menu {
-                    Button("New Note") { model.createNote() }.keyboardShortcut("n").accessibilityIdentifier("library.new")
-                    Button("Rename Note…") { model.renameNote() }.disabled(!model.canRename).accessibilityIdentifier("library.rename")
-                    Button("Move to The Void") { model.deleteNote() }.disabled(!model.canDelete).accessibilityIdentifier("library.trash")
-                    Button(model.ai.isOpen ? "Hide What the AI Reads" : "What the AI Reads") { model.toggleAIReading() }
-                        .accessibilityIdentifier("library.more.ai")
-                    if !model.projects.isEmpty, !isFile {
-                        Menu("Add to Project") {
-                            ForEach(model.projects, id: \.self) { p in Button(p) { model.addToProject(p) } }
-                        }
-                        .accessibilityIdentifier("library.addToProject")
-                    }
-                    if let file = model.selectedFile {
-                        Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("More")
-                .accessibilityIdentifier("library.more")
-            }
-        }
-        .font(.system(size: 12))
-        .foregroundStyle(Color.ctx(.secondary))
-        .padding(.horizontal, 12)
-        .frame(height: ZenMetrics.headerHeight)
-        .background {
-            // A file's name stays readable under it.
-            (isFile ? Color.clear : Color.ctxEditorBackground)
-                .contentShape(Rectangle())
-                .gesture(WindowDragGesture())
-        }
+        LibraryHeader(model: model, isFile: isFile)
     }
 }

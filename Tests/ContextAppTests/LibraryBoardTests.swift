@@ -495,6 +495,9 @@ extension FileDesk {
         desk.drawBox()
         try await desk.until("saved") { desk.shapes(path).count == 2 }
         desk.model.cameForward()
+        // A move before the save's new file is watched can't be followed: no
+        // notice comes, and the file can't be found by where it was.
+        try await desk.until("watching the saved file") { desk.model.file.isListening }
         try await Task.sleep(for: .seconds(1))
         try FileManager.default.moveItem(at: desk.url(path), to: desk.url("Work/Lan.excalidraw"))
         try await desk.until("followed") { desk.model.selection == .file("Work/Lan.excalidraw") }

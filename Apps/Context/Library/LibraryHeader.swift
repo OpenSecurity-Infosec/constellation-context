@@ -1,0 +1,129 @@
+import AppKit
+import ContextDocuments
+import ContextDomain
+import SwiftUI
+
+/// The title row of the Library for every kind of file and note, as on the
+/// canvas: the file's name small and centered, three tiles at the right (the
+/// eye, share, more), and nothing else at rest. The tiles show when the pointer
+/// is near the top edge; hidden, they stay in the accessibility tree.
+struct LibraryHeader: View {
+    @Bindable var model: LibraryModel
+    let isFile: Bool
+    @State private var shareAnchor = ViewBox()
+    @FocusState private var focused: Bool
+
+    private static let tilesWidth = 3 * CtxMetrics.tile + 2 * CtxMetrics.tileGap
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if model.selection != nil { tiles }
+            if isFile, !model.file.name.isEmpty { title }
+        }
+        .frame(height: ZenMetrics.headerHeight)
+        .background {
+            // Empty header space drags the window, like a title bar. A file's
+            // page reaches up behind it.
+            (isFile ? Color.clear : Color.ctxEditorBackground)
+                .contentShape(Rectangle())
+                .gesture(WindowDragGesture())
+        }
+    }
+
+    private var title: some View {
+        Text(TableNames.shown(model.file.name))
+            .font(.system(size: 13))
+            .foregroundStyle(Color.ctx(.tertiary))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(height: 20)
+            .padding(.horizontal, Self.tilesWidth + HeaderMetrics.tileTrailing + 12)
+            .padding(.top, HeaderMetrics.titleTop)
+            .allowsHitTesting(false)
+            .accessibilityLabel("File \(TableNames.shown(model.file.name))")
+    }
+
+    private var tiles: some View {
+        let visible = model.reveal.header
+        return HStack(spacing: CtxMetrics.tileGap) {
+            Spacer(minLength: 0)
+            if model.selection != nil, !isFile {
+                Button { model.editing.toggle() } label: {
+                    Image(systemName: model.editing ? "book" : "pencil")
+                        .frame(width: 22, height: 22)
+                        .foregroundStyle(visible ? Color.ctx(.secondary) : .clear)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 8)
+                .help(model.editing ? "Read (⌘E)" : "Edit (⌘E)")
+                .accessibilityLabel(model.editing ? "Read" : "Edit")
+                .accessibilityIdentifier("library.mode")
+            }
+            ForEach(LibraryAccessories.all) { accessory in
+                CtxHeaderTile(
+                    icon: accessory.icon, label: accessory.label, help: accessory.help, visible: visible,
+                    lit: accessory.isOpen(model)
+                ) { accessory.toggle(model) }
+                    .accessibilityValue(accessory.isOpen(model) ? "Shown" : "Hidden")
+                    .accessibilityIdentifier(accessory.identifier)
+            }
+            CtxHeaderTile(icon: .share, label: "Share", help: "Share…", visible: visible) {
+                if let view = shareAnchor.view {
+                    model.share(from: view, in: view.bounds)
+                }
+            }
+            .background(ViewAnchor(box: shareAnchor))
+            .accessibilityIdentifier("library.share")
+            LibraryMoreTile(model: model, isFile: isFile, visible: visible)
+        }
+        .padding(.top, HeaderMetrics.tileTop)
+        .padding(.trailing, HeaderMetrics.tileTrailing)
+        .allowsHitTesting(visible)
+    }
+}
+
+/// The ⋯ tile: the note's actions as a menu under it.
+private struct LibraryMoreTile: View {
+    @Bindable var model: LibraryModel
+    let isFile: Bool
+    let visible: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        Menu {
+            Button("New Note") { model.createNote() }.keyboardShortcut("n").accessibilityIdentifier("library.new")
+            Button("Rename Note…") { model.renameNote() }.disabled(!model.canRename).accessibilityIdentifier("library.rename")
+            Button("Move to The Void") { model.deleteNote() }.disabled(!model.canDelete).accessibilityIdentifier("library.trash")
+            ForEach(LibraryAccessories.all) { accessory in
+                Button(accessory.isOpen(model) ? "Hide \(accessory.label)" : accessory.label) { accessory.toggle(model) }
+                    .accessibilityIdentifier("library.more.ai")
+            }
+            if !model.projects.isEmpty, !isFile {
+                Menu("Add to Project") {
+                    ForEach(model.projects, id: \.self) { p in Button(p) { model.addToProject(p) } }
+                }
+                .accessibilityIdentifier("library.addToProject")
+            }
+            if let file = model.selectedFile {
+                Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+            }
+        } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: CtxMetrics.tileRadius, style: .continuous)
+                    .fill(visible ? Color.ctx(hovering ? .panelRaised : .panel) : .clear)
+                CtxIconShape(icon: .more, color: visible ? Color.ctx(.text) : .clear)
+            }
+            .frame(width: CtxMetrics.tile, height: CtxMetrics.tile)
+            .contentShape(RoundedRectangle(cornerRadius: CtxMetrics.tileRadius, style: .continuous))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .help(visible ? "More" : "")
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("library.more")
+    }
+}

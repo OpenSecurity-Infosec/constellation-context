@@ -20,9 +20,12 @@ struct FilePane {
 
     static func make(
         for file: FoundFile, marks: AIReadingModel, openOutside: @escaping () -> Void, onRetry: @escaping () -> Void = {},
+        host: FileHost? = nil,
         board: (FoundBoard) -> FilePane
     ) -> FilePane {
-        switch file.format.kind {
+        // A kind that a feature registered comes first.
+        if let host, let made = FilePaneMakers.pane(for: file, host: host) { return made }
+        return switch file.format.kind {
         case .table: table(file)
         case .board: if case .board(let found) = file.content { board(found) } else { facts(file, file.problem, openOutside) }
         case .pdf: pdf(file, marks, openOutside, onRetry)
@@ -46,7 +49,7 @@ struct FilePane {
             return try await TableFiles.open(url)
         }
         return FilePane(
-            view: AnyView(TablePane(model: model, title: file.name)),
+            view: AnyView(TablePane(model: model, title: "").padding(.top, ZenMetrics.headerHeight - 33)),
             refresh: {
                 let (table, sort, filter) = (model.selectedTable, model.sort, model.filter)
                 await model.close()
@@ -132,20 +135,15 @@ private struct Marked<Pane: View>: View {
     var body: some View { pane(marks.markable, marks.leftOut) }
 }
 
-/// The name at the top, as over a table.
+/// Room for the Library's header. The file's name is drawn there, small and
+/// centered between the window's buttons and the tiles (`LibraryHeader`).
 struct FileTitle: View {
     let name: String
 
     var body: some View {
-        Text(TableNames.shown(name))
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .padding(.horizontal, 80) // clear of the window's buttons
-            .accessibilityLabel("File \(TableNames.shown(name))")
+        Color.clear
+            .frame(height: ZenMetrics.headerHeight - 12)
+            .accessibilityHidden(true)
     }
 }
 

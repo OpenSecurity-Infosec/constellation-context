@@ -5,6 +5,7 @@ import SwiftUI
 /// here: they come from `Color.ctx(_:)`.
 enum CtxMetrics {
     static let tile: CGFloat = 34
+    static let rowHeight: CGFloat = 38
     static let tileRadius: CGFloat = 8
     static let tileGap: CGFloat = 6
     static let tileIcon: CGFloat = 18
