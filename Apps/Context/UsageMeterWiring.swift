@@ -11,31 +11,57 @@ import Foundation
 /// M3); this only counts and holds calls to the limits.
 ///
 /// The usage file is `~/Library/Application Support/ConstellationContext/usage.sqlite`.
-/// It cannot be rebuilt, so if it cannot be opened the recorder
-/// keeps counts in memory for the session (foreground calls still
-/// run; background jobs wait) instead of deleting or recreating it.
+/// Creating the recorder and meter touches no disk: the recorder's
+/// worker opens and migrates the file off the main thread and loads
+/// confirmed day totals into the meter. If the file cannot be used,
+/// the worker retries with back-off and keeps rows in memory;
+/// foreground calls still run and count, background jobs wait with
+/// their own reason (see `ModelError.usageStoreUnavailable`).
 ///
-/// On quit, `NSApplication.willTerminateNotification` drains the
-/// writer queue synchronously, so queued rows reach the file before
-/// the process exits.
+/// Rules are handed over as a value: the meter never reads
+/// `ContextSettings.shared` itself (the settings panel writes that
+/// on the main actor -- a data race). `refreshRules()` runs on the
+/// main thread when a usage setting changes (the panel's relayer)
+/// and again whenever a client is made, updating the meter's copy.
+///
+/// Two app instances running at once each keep their own in-memory
+/// reservations and day totals, so each enforces the limit on its
+/// own calls; rows still land in the one shared file. Accepted:
+/// the alternative is cross-process reservation, which a meter
+/// should not need.
+///
+/// On quit, `NSApplication.willTerminateNotification` hands the
+/// recorder the reservations of calls still running (stored as
+/// estimated rows) and runs one bounded flush -- at most a second,
+/// then whatever is left goes to the side file the next launch
+/// imports exactly once.
 enum UsageMetering {
     static let recorder: UsageRecorder = {
         let directory = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ConstellationContext", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return UsageRecorder(path: directory.appendingPathComponent("usage.sqlite").path)
     }()
 
     static let meter = Meter(
         recorder: recorder,
-        // Re-read on every call, so a limit changed in Settings
-        // applies to the next call without rebuilding the client.
-        rules: { ContextSettings.shared.usage },
+        // The initial value, read where the shared meter is first
+        // touched (in practice the main thread, from `AIFlow`);
+        // `refreshRules` keeps it current afterwards.
+        rules: ContextSettings.shared.usage,
         // No confirmation screen exists yet (card M3), so a call over
         // the ask-before limit is refused with a plain sentence.
         confirm: { _ in false }
     )
+
+    /// Copies the current usage rules from the shared settings into
+    /// the meter. Must run on the main thread (where the panel
+    /// writes the shared settings); off the main thread it leaves
+    /// the meter's copy alone rather than racing the panel.
+    static func refreshRules() {
+        guard Thread.isMainThread else { return }
+        meter.updateRules(ContextSettings.shared.usage)
+    }
 
     private nonisolated(unsafe) static var terminateObserver: NSObjectProtocol?
 
@@ -57,7 +83,10 @@ enum UsageMetering {
             forName: NSApplication.willTerminateNotification,
             object: nil, queue: nil
         ) { _ in
-            recorder.flush()
+            // Rows for calls still running, then one bounded flush
+            // (at most a second, then the side file) -- quit never
+            // waits row by row on a locked file.
+            recorder.finishAtQuit(reservationRows: meter.reservationRows())
         }
     }
 }

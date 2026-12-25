@@ -16,7 +16,12 @@ enum AIConfig {
     }
 
     static var client: ModelClient {
-        ModelClient(
+        // Hand the meter the current usage rules as a value (on the
+        // thread that made this client -- the main thread for AI
+        // actions), so a limit changed in Settings applies to the
+        // next call without the meter reading shared settings.
+        UsageMetering.refreshRules()
+        return ModelClient(
             config: model,
             apiKey: KeychainSecretStore().secret(for: keyAccount),
             usageSink: UsageMetering.sink,
