@@ -1,0 +1,148 @@
+import CryptoKit
+import Foundation
+
+/// The version of a note's file: the first 16 hex characters of the
+/// SHA-256 of its bytes. `read_note` hands it out and an edit sends it back.
+public enum NoteVersion {
+    public static func of(_ bytes: some Sequence<UInt8>) -> String {
+        String(fullHash(bytes).prefix(16))
+    }
+
+    static func isWellFormed(_ version: String) -> Bool {
+        version.utf8.count == 16 && version.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    static func fullHash(_ bytes: some Sequence<UInt8>) -> String {
+        SHA256.hash(data: Data(bytes)).map { byte in
+            let hex = String(byte, radix: 16)
+            return hex.count == 1 ? "0" + hex : hex
+        }.joined()
+    }
+}
+
+/// One replacement an AI asks for. `find` must occur exactly once.
+public struct AgentReplacement: Codable, Equatable, Sendable {
+    public var find: String
+    public var replace: String
+    public var why: String
+
+    public init(find: String, replace: String, why: String = "") {
+        self.find = find
+        self.replace = replace
+        self.why = why
+    }
+}
+
+/// An AI's edit to one note. All its changes are accepted, or none are.
+public struct AgentEditRequest: Codable, Equatable, Sendable {
+    public static let maxChanges = 100
+    public static let maxCharacters = 200_000
+
+    /// Path inside the base vault, such as `Scratch/Findings.md`.
+    public var path: String
+    /// The `NoteVersion` the AI read.
+    public var base: String
+    public var changes: [AgentReplacement]
+    /// Groups the edits of one piece of work, across notes.
+    public var turn: String
+    public var agent: String
+    /// What the person asked for, in their words, when known.
+    public var asked: String?
+
+    public init(
+        path: String, base: String, changes: [AgentReplacement],
+        turn: String, agent: String, asked: String? = nil
+    ) {
+        self.path = path
+        self.base = base
+        self.changes = changes
+        self.turn = turn
+        self.agent = agent
+        self.asked = asked
+    }
+}
+
+/// What happens to an accepted edit. Always passed in by the caller, which
+/// reads the person's setting; the engine has no default.
+public enum AgentEditSaving: String, Codable, Equatable, Sendable {
+    /// Wait in the vault's `.context/turns/` until the person keeps it.
+    case hold
+    /// Save now, undoable as part of the turn.
+    case rightAway
+}
+
+/// A piece of work by one AI: every change it asked for, in any number of
+/// notes, and what is needed to take the kept ones back. Stored as
+/// `.context/turns/<id>.json`. Holds note text, so never log one.
+public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let agent: String
+    public internal(set) var asked: String?
+    public let started: Date
+    public internal(set) var changes: [AgentChange] = []
+    /// Every save this turn made, oldest first.
+    var saves: [TurnSave] = []
+    /// Note texts that `changes` and `saves` point into, by full hash.
+    var texts: [String: Data] = [:]
+
+    init(id: String, agent: String, asked: String?, started: Date) {
+        self.id = id
+        self.agent = agent
+        self.asked = asked
+        self.started = started
+    }
+
+    /// The notes this turn touches, in the order it touched them.
+    public var paths: [String] {
+        var seen = Set<String>()
+        return changes.map(\.path).filter { seen.insert($0).inserted }
+    }
+
+    public var waiting: [AgentChange] { changes.filter { $0.state == .waiting } }
+    /// True while some saved change can still be taken back.
+    public var canUndo: Bool { changes.contains { $0.state == .kept } }
+}
+
+public struct AgentChange: Codable, Equatable, Sendable, Identifiable {
+    public enum State: String, Codable, Sendable {
+        case waiting, kept, dropped, undone
+    }
+
+    /// Unique within its turn.
+    public let id: Int
+    public let path: String
+    public let find: String
+    public let replace: String
+    public let why: String
+    public internal(set) var state: State
+    /// Where `find` is, in one of the turn's texts.
+    var spot: TextSpot
+}
+
+struct TextSpot: Codable, Equatable, Sendable {
+    var text: String
+    var start: Int
+    var length: Int
+
+    var range: Range<Int> { start..<(start + length) }
+}
+
+/// One write to one note, with the edits that reverse it.
+struct TurnSave: Codable, Equatable, Sendable {
+    struct Inverse: Codable, Equatable, Sendable {
+        var spot: TextSpot
+        var original: Data
+        var changes: [Int]
+    }
+
+    var path: String
+    var changes: [Int]
+    /// Full hash and size of the file this save replaced, to prove that
+    /// `inverse` leads back to it and to notice a save that never happened.
+    var before: String
+    var beforeSize: Int
+    /// All in the same text, which is what was written.
+    var inverse: [Inverse]
+
+    var after: String? { inverse.first?.spot.text }
+}

@@ -18,6 +18,7 @@ struct ContextEditorRoot: View {
     var aiState: AIState = .idle
     var liveCount: Int
     var noteIndex: Int = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var slashFragment: String? = nil
     @State private var slashRange: NSRange = NSRange(location: 0, length: 0)
     @State private var slashSelected: Int = 0
@@ -40,96 +41,23 @@ struct ContextEditorRoot: View {
         ZStack {
             editor
             VStack(spacing: 0) {
-                header
-                    .opacity(chrome.header ? 1 : 0)
+                // Hidden draws clear, never opacity 0: opacity removes the
+                // controls from the accessibility tree. Hit testing is off
+                // while hidden, so the mouse cannot click them either.
+                CanvasHeader(controller: controller, pad: pad, pads: pads, visible: chrome.header, onKeyboardFocus: { chrome.setKeyboardPinned($0) })
                     .allowsHitTesting(chrome.header)
                 Spacer(minLength: 0)
                 VStack(spacing: 8) {
                     if aiState != .idle { aiCard }
-                    positionDots
+                    CanvasFooter(footerVisible: chrome.footer, positionFlash: chrome.positionFlash, liveCount: liveCount, noteIndex: noteIndex)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: chrome.header)
-        .animation(.easeOut(duration: 0.18), value: chrome.footer)
-        .animation(.easeOut(duration: 0.25), value: chrome.positionFlash)
-    }
-
-    // MARK: - Header (hover only)
-
-    private var header: some View {
-        HStack(spacing: 14) {
-            // Room for the traffic lights, which always show.
-            Color.clear.frame(width: 64, height: 1)
-            Menu(pad.title) {
-                ForEach(Array(pads.enumerated()), id: \.element) { index, p in
-                    Button(index < 9 ? "\(p.title)  ⌘\(index + 1)" : p.title) { controller?.switchPad(p) }
-                }
-                Divider()
-                Button("New Project…") { controller?.promptNewProject() }
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
-            .accessibilityIdentifier("overlay.padMenu")
-            Spacer(minLength: 0)
-            headerText("More", help: "Note actions", id: "overlay.more") { controller?.showMoreMenu() }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: ZenMetrics.headerHeight)
-        .background {
-            // Empty header space drags the window, like a title bar.
-            Color.ctxEditorBackground
-                .contentShape(Rectangle())
-                .gesture(WindowDragGesture())
-        }
-    }
-
-    private func headerText(_ title: String, help: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .regular))
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(minWidth: 22, minHeight: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
-        .help(help)
-        .accessibilityIdentifier(id)
-    }
-
-    // MARK: - Footer
-
-    /// Where this note sits in the pad. Shown after a note switch and when
-    /// the pointer is near the bottom edge; hidden for a single note.
-    @ViewBuilder
-    private var positionDots: some View {
-        if liveCount > 1 {
-            Group {
-                if liveCount <= 12 {
-                    HStack(spacing: 6) {
-                        ForEach(0..<liveCount, id: \.self) { i in
-                            Circle()
-                                .fill(i == noteIndex ? Color.primary : Color.secondary.opacity(0.4))
-                                .frame(width: 5, height: 5)
-                        }
-                    }
-                } else {
-                    Text("\(noteIndex + 1) / \(liveCount)")
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(height: 12)
-            .opacity(chrome.footer || chrome.positionFlash ? 0.8 : 0)
-            .allowsHitTesting(false)
-            .accessibilityIdentifier("overlay.position")
-        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: chrome.header)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: chrome.footer)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: chrome.positionFlash)
     }
 
     private var editor: some View {
@@ -140,6 +68,8 @@ struct ContextEditorRoot: View {
                 slashSelected = 0
             }, onImagePaste: { image in
                 controller?.handleImageDrop(image)
+            }, onComposing: { composing in
+                if composing { controller?.chrome.typing() }
             }, contextMenuItems: {
                 controller?.noteMenuItems(for: .canvas) ?? []
             })
@@ -336,6 +266,8 @@ struct PlainTextEditor: NSViewRepresentable {
     var onIndent: ((ChecklistItem.IndentDirection) -> Void)?
     var onSlash: ((String, NSRange) -> Void)?
     var onImagePaste: ((NSImage) -> Void)?
+    /// Reports input-method composition starting and ending.
+    var onComposing: ((Bool) -> Void)?
     var contextMenuItems: (() -> [NSMenuItem])?
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -347,6 +279,7 @@ struct PlainTextEditor: NSViewRepresentable {
         tv.onSlash = { fragment, range in onSlash?(fragment, range) }
         tv.onOpenURL = { url in NSWorkspace.shared.open(url) }
         tv.onImagePaste = { image in onImagePaste?(image) }
+        tv.onComposing = { composing in onComposing?(composing) }
         tv.contextMenuItems = contextMenuItems
         tv.isAutomaticLinkDetectionEnabled = false
         tv.font = ContextTheme.bodyFont
@@ -374,6 +307,7 @@ struct PlainTextEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let tv = scroll.documentView as? ContextTextView else { return }
         context.coordinator.onChange = onChange
+        tv.onComposing = { composing in onComposing?(composing) }
         tv.contextMenuItems = contextMenuItems
         let switched = context.coordinator.noteID != noteID
         context.coordinator.noteID = noteID
@@ -438,6 +372,8 @@ final class ContextTextView: NSTextView {
     var onOpenURL: ((URL) -> Void)?
     var onSlash: ((String, NSRange) -> Void)?
     var onImagePaste: ((NSImage) -> Void)?
+    /// True while an input method is composing marked text.
+    var onComposing: ((Bool) -> Void)?
     /// Note actions shown above the standard text items on right-click.
     var contextMenuItems: (() -> [NSMenuItem])?
     /// Whether a prose note's first line is set as a title.
@@ -483,11 +419,24 @@ final class ContextTextView: NSTextView {
         super.doCommand(by: selector)
     }
 
+    override func setMarkedText(
+        _ string: Any,
+        selectedRange: NSRange,
+        replacementRange: NSRange
+    ) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onComposing?(hasMarkedText())
+    }
+
     override func didChangeText() {
         super.didChangeText()
         // Marked text is provisional (an input method mid-composition or a
         // macOS inline prediction). Report only committed text.
-        guard !hasMarkedText() else { return }
+        guard !hasMarkedText() else {
+            onComposing?(true)
+            return
+        }
+        onComposing?(false)
         refreshStyling()
         onChange?(string)
         onCaret?(selectedRange().location)

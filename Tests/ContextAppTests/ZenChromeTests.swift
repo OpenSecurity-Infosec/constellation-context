@@ -29,6 +29,39 @@ import Testing
         #expect(!chrome.header && !chrome.footer, "leaving the window hides everything")
     }
 
+    @Test func bandsHysteresisStopFlickerAtTheEdge() {
+        let chrome = ZenChrome()
+        chrome.pointer(CGPoint(x: 200, y: 50), height: 480)
+        #expect(!chrome.header, "outside the enter band nothing shows")
+        chrome.pointer(CGPoint(x: 200, y: 44), height: 480)
+        #expect(chrome.header, "at the band edge the header shows")
+        chrome.pointer(CGPoint(x: 200, y: 56), height: 480)
+        #expect(chrome.header, "still shows inside the exit band")
+        chrome.pointer(CGPoint(x: 200, y: 57), height: 480)
+        #expect(!chrome.header, "leaving the exit band hides it")
+        chrome.pointer(CGPoint(x: 200, y: 50), height: 480)
+        #expect(!chrome.header, "re-entry needs the enter band again")
+
+        chrome.pointer(CGPoint(x: 200, y: 440), height: 480)
+        #expect(chrome.footer, "at the bottom band edge the footer shows")
+        chrome.pointer(CGPoint(x: 200, y: 428), height: 480)
+        #expect(chrome.footer, "still shows inside the footer exit band")
+        chrome.pointer(CGPoint(x: 200, y: 427), height: 480)
+        #expect(!chrome.footer, "leaving the footer exit band hides it")
+    }
+
+    @Test func keyboardPinKeepsHeaderForFocusAndTyping() {
+        let chrome = ZenChrome()
+        chrome.setKeyboardPinned(true)
+        #expect(chrome.header, "a focused control pins the header open")
+        chrome.pointer(CGPoint(x: 320, y: 240), height: 480)
+        #expect(chrome.header, "the pointer in the middle does not hide a pinned header")
+        chrome.typing()
+        #expect(chrome.header, "typing does not hide a header holding keyboard focus")
+        chrome.setKeyboardPinned(false)
+        #expect(!chrome.header, "releasing focus hides it again")
+    }
+
     @Test func everyNoteActionIsInTheSharedMenu() {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-zen-\(UUID().uuidString)", isDirectory: true)
         let controller = ContextWindowController(workspace: Workspace(vault: BaseVault(root: root)), live: false)
