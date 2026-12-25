@@ -52,6 +52,9 @@ struct WordStyles {
         var basedOn: String?
         var hides: Bool?
         var isHeading: Bool?
+        /// The list its paragraphs are in, as numbered headings are.
+        var list: String?
+        var level: Int?
         /// Two styles with one id, or one that contradicts itself.
         var isDoubtful = false
     }
@@ -60,7 +63,14 @@ struct WordStyles {
     /// Ids without regard to case, for a reference that fits no id exactly.
     private var folded: [String: String] = [:]
     private var defaults: [Kind: String] = [:]
-    private var known: [String: (visibility: WordVisibility, isHeading: Bool)] = [:]
+    /// What a style decides once its parents have been asked.
+    struct Effect {
+        var visibility = WordVisibility.shown
+        var isHeading = false
+        var list: String?
+        var level = 0
+    }
+    private var known: [String: Effect] = [:]
     private(set) var hidesEverything = false
 
     init() {}
@@ -104,6 +114,10 @@ struct WordStyles {
                 if let current, let level = try scanner.value(.word, "val", of: tag).flatMap({ Int($0) }) {
                     styles[current]?.isHeading = (0...8).contains(level)
                 }
+            case "numId", "ilvl":
+                let value = try scanner.value(.word, "val", of: tag)
+                guard let current, path.last == "numPr" else { return }
+                if tag.name == "numId" { styles[current]?.list = value } else { styles[current]?.level = value.flatMap { Int($0) } }
             default: break
             }
         }
@@ -121,33 +135,36 @@ struct WordStyles {
             chain.append(step)
             next = style.basedOn.flatMap { find($0) }
         }
-        var visibility = WordVisibility.shown, isHeading = false
+        var effect = Effect()
         if let next, let above = known[next] {
-            (visibility, isHeading) = above
+            effect = above
         } else if next != nil {
             // A loop. Word breaks it somewhere; one hiding style hides all.
             if chain.contains(where: { styles[$0]?.hides == true }) {
-                for step in chain { known[step] = (.unsure, false) }
+                for step in chain { known[step] = Effect(visibility: .unsure) }
                 return
             }
         }
         for step in chain.reversed() {
             guard let style = styles[step] else { continue }
-            if let hides = style.hides { visibility = hides ? .hidden : .shown }
-            if style.isDoubtful { visibility = .unsure }
-            isHeading = style.isHeading ?? isHeading
-            known[step] = (visibility, isHeading)
+            if let hides = style.hides { effect.visibility = hides ? .hidden : .shown }
+            if style.isDoubtful { effect.visibility = .unsure }
+            effect.isHeading = style.isHeading ?? effect.isHeading
+            effect.list = style.list ?? effect.list
+            effect.level = style.level ?? effect.level
+            known[step] = effect
         }
     }
 
     private func find(_ id: String) -> String? { styles[id] == nil ? folded[id.lowercased()] : id }
 
     /// The style named, or the default one when the name is missing or wrong.
-    private func resolved(_ id: String?, _ kind: Kind) -> (visibility: WordVisibility, isHeading: Bool)? {
+    private func resolved(_ id: String?, _ kind: Kind) -> Effect? {
         (id.flatMap { find($0) } ?? defaults[kind]).flatMap { known[$0] }
     }
 
-    func isHeading(_ id: String?) -> Bool { resolved(id, .paragraph)?.isHeading ?? Self.isHeading(id) }
+    /// A heading's name says enough when the file has no style for it.
+    func paragraph(_ id: String?) -> Effect { resolved(id, .paragraph) ?? Effect(isHeading: Self.isHeading(id)) }
 
     func visibility(of id: String?, _ kind: Kind) -> WordVisibility { resolved(id, kind)?.visibility ?? .shown }
 
@@ -166,35 +183,6 @@ struct WordStyles {
     }
 }
 
-enum WordNumbering {
-    /// numId, then level, then the number format ("bullet", "decimal").
-    typealias Formats = [String: [Int: String]]
-
-    static func read(_ part: XMLScanner) throws -> Formats {
-        var part = part
-        var lists: [String: [Int: String]] = [:]
-        var result: Formats = [:]
-        var list: String?, number: String?, level: Int?
-        try part.eachTag(root: "numbering") { scanner, tag, path in
-            switch tag.name {
-            case "abstractNum": list = try scanner.value(.word, "abstractNumId", of: tag)
-            case "lvl": level = try scanner.value(.word, "ilvl", of: tag).flatMap { Int($0) }
-            case "numFmt":
-                if path.contains("abstractNum"), let list, let level, (0...8).contains(level) {
-                    lists[list, default: [:]][level] = try scanner.value(.word, "val", of: tag)
-                }
-            case "num": number = try scanner.value(.word, "numId", of: tag)
-            case "abstractNumId":
-                if path.contains("num"), let number, let id = try scanner.value(.word, "val", of: tag) {
-                    result[number] = lists[id]
-                }
-            default: break
-            }
-        }
-        return result
-    }
-}
-
 enum WordSettings {
     /// Headers for even pages are kept in the file but not shown without
     /// this. Nil when the value makes no sense.
@@ -210,60 +198,5 @@ enum WordSettings {
             }
         }
         return result
-    }
-}
-
-/// The number or bullet in front of each list item.
-struct WordListCounter {
-    private var counts: [String: [Int]] = [:]
-    /// Work done, so a test can prove it stays small.
-    private(set) var steps = 0
-
-    mutating func prefix(list: String?, level: Int, formats: WordNumbering.Formats) -> String {
-        // 0 means "not in a list", even when the style says otherwise.
-        guard let list, list != "0" else { return "" }
-        let level = min(max(level, 0), 8)
-        guard let format = formats[list]?[level] else { return "- " }
-        if format == "none" { return "" }
-        guard ["decimal", "lowerLetter", "upperLetter", "lowerRoman", "upperRoman"].contains(format) else { return "- " }
-        var counts = self.counts[list] ?? Array(repeating: 0, count: 9)
-        counts[level] += 1
-        for deeper in (level + 1)..<10 where deeper < 9 { counts[deeper] = 0 }
-        steps += 9 - level
-        self.counts[list] = counts
-        let number = counts[level]
-        return switch format {
-        case "lowerLetter": "\(Self.letters(number)). "
-        case "upperLetter": "\(Self.letters(number).uppercased()). "
-        case "lowerRoman": "\(Self.roman(number).lowercased()). "
-        case "upperRoman": "\(Self.roman(number)). "
-        default: "\(number). "
-        }
-    }
-
-    private static func letters(_ number: Int) -> String {
-        var rest = number
-        var text: [UInt8] = []
-        while rest > 0 {
-            rest -= 1
-            text.append(UInt8(ascii: "a") + UInt8(rest % 26))
-            rest /= 26
-        }
-        return String(decoding: text.reversed(), as: UTF8.self)
-    }
-
-    private static func roman(_ number: Int) -> String {
-        // Roman numbers past this only get longer.
-        guard number < 4000 else { return "\(number)" }
-        var rest = number
-        var text = ""
-        for (value, mark) in [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"),
-                              (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")] {
-            while rest >= value {
-                text += mark
-                rest -= value
-            }
-        }
-        return text
     }
 }

@@ -16,12 +16,13 @@ import Foundation
 public struct WordReader: DocumentReader {
     /// The `.docx` itself.
     public static let largestFile = 50 * 1_048_576
-    /// The document, and each header, footer or notes part, unpacked.
-    public static let largestPart = 10 * 1_048_576
+    /// The document, and each header, footer or notes part, unpacked. An
+    /// ordinary contract with many tracked formats has reached 12 MB.
+    public static let largestPart = 32 * 1_048_576
     /// Styles, numbering, settings and relationships.
     static let largestAuxiliaryPart = 5 * 1_048_576
     /// All parts together, unpacked.
-    static let largestUnpacked = 40 * 1_048_576
+    static let largestUnpacked = 64 * 1_048_576
     /// All text together, in UTF-8 bytes.
     static let largestText = 5 * 1_048_576
 
@@ -46,7 +47,7 @@ public struct WordReader: DocumentReader {
         } catch DocumentError.unreadable { hasEvenPages = nil }
         let output = WordOutput(
             styles: try parts.auxiliary("styles").map { try WordStyles(reading: $0) } ?? WordStyles(),
-            numbering: try parts.auxiliary("numbering").map { try WordNumbering.read($0) } ?? [:],
+            numbering: try parts.auxiliary("numbering").map { try WordNumbering(reading: $0) } ?? WordNumbering(),
             hasEvenPages: hasEvenPages ?? false)
         if hasEvenPages == nil { output.notices.insert(.unsure) }
 

@@ -60,7 +60,7 @@ import Testing
 
     /// One Character, however many marks it carries.
     @Test func textIsCountedInBytes() throws {
-        let output = WordOutput(styles: WordStyles(), numbering: [:], hasEvenPages: false)
+        let output = WordOutput(styles: WordStyles(), numbering: WordNumbering(), hasEvenPages: false)
         let half = "e" + String(repeating: "\u{301}", count: WordReader.largestText / 4)
         #expect(half.count == 1)
         try output.charge(half)
@@ -69,16 +69,12 @@ import Testing
 
     @Test func listNumberingDoesLittleWork() {
         var lists = WordListCounter()
-        let formats = Dictionary(uniqueKeysWithValues: (1...40_000).map { ("\($0)", [0: "decimal"]) })
-        for id in 1...40_000 { #expect(lists.prefix(list: "\(id)", level: 0, formats: formats) == "1. ") }
+        var numbering = WordNumbering()
+        numbering.lists["a"] = [0: .init()]
+        // The first of each instance starts over, as the reviewer's file did.
+        for id in 1...40_000 { numbering.instances["\(id)"] = .init(list: "a", starts: [0: 1]) }
+        for id in 1...40_000 { #expect(lists.next("\(id)", level: 0, in: numbering) == "1. ") }
         #expect(lists.steps <= 40_000 * 9)
-    }
-
-    @Test func listNumbersCountByLevel() {
-        var lists = WordListCounter()
-        let formats = ["1": [0: "decimal", 1: "lowerLetter", 2: "upperRoman", 3: "none"]]
-        let found = [0, 1, 1, 2, 0, 1, 3, 8, -4].map { lists.prefix(list: "1", level: $0, formats: formats) }
-        #expect(found == ["1. ", "a. ", "b. ", "I. ", "2. ", "a. ", "", "- ", "3. "])
     }
 
     /// The task is cancelled from inside, at an exact byte.

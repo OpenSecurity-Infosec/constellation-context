@@ -20,7 +20,7 @@ final class WordOutput {
     }
 
     let styles: WordStyles
-    let numbering: WordNumbering.Formats
+    let numbering: WordNumbering
     let hasEvenPages: Bool
     var notices: Set<Notice> = []
     var lists = WordListCounter()
@@ -36,7 +36,7 @@ final class WordOutput {
     private var paragraph = 0
     private var table = 0
 
-    init(styles: WordStyles, numbering: WordNumbering.Formats, hasEvenPages: Bool) {
+    init(styles: WordStyles, numbering: WordNumbering, hasEvenPages: Bool) {
         self.styles = styles
         self.numbering = numbering
         self.hasEvenPages = hasEvenPages

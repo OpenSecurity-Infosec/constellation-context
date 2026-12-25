@@ -58,12 +58,20 @@ struct WordText {
 
     private struct Paragraph {
         var text = ""
-        var styleVisibility: WordVisibility
-        var isHeading = false
+        var style: WordStyles.Effect
+        var isHeading: Bool
         var list: String?
-        var level = 0
+        var level: Int?
         var isMarkDeleted = false
+        /// Something in it is not shown, so it may not be there in Word.
+        var hasLeftOut = false
         let isInCell: Bool
+
+        init(style: WordStyles.Effect, isInCell: Bool) {
+            self.style = style
+            self.isInCell = isInCell
+            isHeading = style.isHeading
+        }
     }
 
     private struct Table {
@@ -201,7 +209,7 @@ struct WordText {
             }
             if isCanvas, tag.name == "p" {
                 frame.isDrawnParagraph = true
-                paragraphs.append(Paragraph(styleVisibility: .shown, isInCell: !cells.isEmpty))
+                paragraphs.append(Paragraph(style: .init(), isInCell: !cells.isEmpty))
             } else if isCanvas, tag.name == "br" { try add("\n") }
             try hideShape(tag, &frame)
         case .compatibility:
@@ -224,10 +232,7 @@ struct WordText {
             frame.isInRun = true
             runs.append(Run())
         case "p":
-            var paragraph = Paragraph(
-                styleVisibility: output.styles.visibility(of: nil, .paragraph), isInCell: !cells.isEmpty)
-            paragraph.isHeading = output.styles.isHeading(nil)
-            paragraphs.append(paragraph)
+            paragraphs.append(Paragraph(style: output.styles.paragraph(nil), isInCell: !cells.isEmpty))
         case "tbl":
             tables.append(Table(styleVisibility: output.styles.visibility(of: nil, .table)))
         case "tr":
@@ -331,9 +336,8 @@ struct WordText {
                 if owner?.isInRun == true, !runs.isEmpty { runs[runs.count - 1].style = try value() }
             case ("pPr", "pStyle"):
                 if let last = paragraphs.indices.last {
-                    let style = try value()
-                    paragraphs[last].styleVisibility = output.styles.visibility(of: style, .paragraph)
-                    paragraphs[last].isHeading = output.styles.isHeading(style)
+                    paragraphs[last].style = try output.styles.paragraph(value())
+                    paragraphs[last].isHeading = paragraphs[last].style.isHeading
                 }
             case ("pPr", "outlineLvl"):
                 if let last = paragraphs.indices.last, let level = try value().flatMap({ Int($0) }) {
@@ -342,7 +346,7 @@ struct WordText {
             case ("numPr", "numId"):
                 if let last = paragraphs.indices.last { paragraphs[last].list = try value() }
             case ("numPr", "ilvl"):
-                if let last = paragraphs.indices.last { paragraphs[last].level = try value().flatMap { Int($0) } ?? 0 }
+                if let last = paragraphs.indices.last { paragraphs[last].level = try value().flatMap { Int($0) } }
             case ("tblPr", "tblStyle"):
                 if let last = tables.indices.last { tables[last].styleVisibility = try output.styles.visibility(of: value(), .table) }
             case ("trPr", "tblHeader"):
@@ -470,7 +474,7 @@ struct WordText {
                 if hides { hideLast(run.isDoubtful ? .unsure : .hidden) }
             } else {
                 hideLast(output.styles.visibility(
-                    run: run.style, inside: [paragraphs.last?.styleVisibility ?? .shown] + tables.map(\.styleVisibility)))
+                    run: run.style, inside: [paragraphs.last?.style.visibility ?? .shown] + tables.map(\.styleVisibility)))
             }
         } else if frame.name == "tr", let table = tables.last {
             hideLast(table.isRowDeleted ? .hidden : table.rowVisibility)
@@ -556,6 +560,7 @@ struct WordText {
     private mutating func add(_ text: String) throws {
         guard !text.isEmpty else { return }
         guard isShown, let last = paragraphs.indices.last else {
+            if let last = paragraphs.indices.last { paragraphs[last].hasLeftOut = true }
             // Not in a paragraph, or in something we can't judge.
             if hidingFields == 0, frames.last?.visibility != .hidden, !text.allSatisfy(\.isWhitespace) {
                 output.notices.insert(.unsure)
@@ -569,8 +574,12 @@ struct WordText {
     private mutating func endParagraph() throws {
         let paragraph = paragraphs.removeLast()
         let words = paragraph.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An empty item has a number too, and the next one counts on from it.
+        guard !words.isEmpty || !(paragraph.hasLeftOut || paragraph.isMarkDeleted) else { return }
+        let mark = output.lists.next(
+            paragraph.list ?? paragraph.style.list,
+            level: paragraph.level ?? (paragraph.list == nil ? paragraph.style.level : 0), in: output.numbering)
         guard !words.isEmpty else { return }
-        let mark = output.lists.prefix(list: paragraph.list, level: paragraph.level, formats: output.numbering)
         try output.charge(mark)
         let text = mark + words
         if paragraph.isInCell, !cells.isEmpty {

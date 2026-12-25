@@ -109,4 +109,75 @@ import Testing
         }
         #expect(try await wordText(Docx.p(Docx.r("shown") + Docx.r("SECRET", "<w:vanish/><w:specVanish/>"))) == "shown")
     }
+
+    // MARK: Found in the public test files of Apache POI and python-docx
+
+    private func item(_ text: String, _ list: Int?, _ level: Int? = nil, style: String? = nil) -> String {
+        "<w:p><w:pPr>" + (style.map { "<w:pStyle w:val=\"\($0)\"/>" } ?? "") + "<w:numPr>"
+            + (level.map { "<w:ilvl w:val=\"\($0)\"/>" } ?? "") + (list.map { "<w:numId w:val=\"\($0)\"/>" } ?? "")
+            + "</w:numPr></w:pPr>\(text.isEmpty ? "" : Docx.r(text))</w:p>"
+    }
+    private func level(_ level: Int, _ format: String, _ more: String) -> String {
+        "<w:lvl w:ilvl=\"\(level)\"><w:numFmt w:val=\"\(format)\"/>\(more)</w:lvl>"
+    }
+    private func text(_ text: String) -> String { "<w:lvlText w:val=\"\(text)\"/>" }
+
+    @Test func listsStartRestartAndContinueAsWordDoes() async throws {
+        let numbering = Docx.part("numbering", """
+        <w:abstractNum w:abstractNumId="0">\(level(0, "decimal", "<w:start w:val=\"10\"/>" + text("%1.")))\(level(1, "lowerLetter", text("(%2)")))\
+        \(level(2, "lowerRoman", text("%1.%2.%3")))</w:abstractNum>\
+        <w:abstractNum w:abstractNumId="1">\(level(0, "decimal", ""))</w:abstractNum>\
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>\
+        <w:num w:numId="3"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="3"/></w:lvlOverride></w:num>\
+        <w:num w:numId="4"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0">\(level(0, "upperLetter", text("Part %1")))</w:lvlOverride></w:num>
+        """)
+        let body = item("ten", 1, 0) + item("a", 1, 1) + item("b", 1, 1) + item("deep", 1, 2) + item("eleven", 1, 0) + item("a again", 1, 1)
+            + item("twelve, continued", 2, 0) + item("", 2, 0) + item("fourteen", 2, 0) + item("three", 3, 0) + item("four", 3, 0)
+            + item("first", 4, 0) + item("unknown list", 9, 0)
+        #expect(try await wordText(body, [("numbering.xml", numbering)]) == """
+        10. ten
+        (a) a
+        (b) b
+        10.b.i deep
+        11. eleven
+        (a) a again
+        12. twelve, continued
+        14. fourteen
+        3. three
+        4. four
+        Part A first
+        - unknown list
+        """)
+    }
+
+    @Test func headingsNumberedByTheirStyle() async throws {
+        let numbering = Docx.part("numbering", "<w:abstractNum w:abstractNumId=\"0\">\(level(0, "upperRoman", text("%1")))"
+            + "\(level(1, "decimal", "<w:isLgl/>" + text("%1.%2")))</w:abstractNum><w:num w:numId=\"5\"><w:abstractNumId w:val=\"0\"/></w:num>")
+        func style(_ id: String, _ list: String, _ base: String = "") -> String {
+            "<w:style w:type=\"paragraph\" w:styleId=\"\(id)\">\(base)<w:pPr><w:numPr>\(list)</w:numPr></w:pPr></w:style>"
+        }
+        let styles = Docx.part("styles", style("Heading1", "<w:numId w:val=\"5\"/>")
+            + style("Heading2", "<w:ilvl w:val=\"1\"/>", "<w:basedOn w:val=\"Heading1\"/>"))
+        func heading(_ text: String, _ level: Int, _ more: String = "") -> String {
+            "<w:p><w:pPr><w:pStyle w:val=\"Heading\(level)\"/>\(more)</w:pPr>\(Docx.r(text))</w:p>"
+        }
+        let body = heading("Scope", 1) + heading("Terms", 2) + heading("Fees", 2) + heading("Law", 1)
+            + heading("Plain", 1, "<w:numPr><w:numId w:val=\"0\"/></w:numPr>") + heading("Place", 2)
+        #expect(try await wordText(body, [("numbering.xml", numbering), ("styles.xml", styles)])
+            == "I Scope\n1.1 Terms\n1.2 Fees\nII Law\nPlain\n2.1 Place")
+    }
+
+    @Test func aLargeOrdinaryDocumentReads() async throws {
+        let filler = "<!--" + String(repeating: " ", count: 13_000_000) + "-->"
+        #expect(try await wordText(filler + Docx.p(Docx.r("hello"))) == "hello")
+    }
+
+    /// Letters repeat in Word: z, then aa, bb. No number runs away.
+    @Test func longListsKeepShortNumbers() async throws {
+        let numbering = Docx.part("numbering", "<w:abstractNum w:abstractNumId=\"0\">\(level(0, "lowerLetter", "<w:start w:val=\"26\"/>"))"
+            + "\(level(1, "decimal", "<w:start w:val=\"99999999999999999999\"/>"))\(level(2, "upperRoman", "<w:start w:val=\"9223372036854775807\"/>"))"
+            + "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>")
+        let body = item("x", 1, 0) + item("x", 1, 0) + item("x", 1, 0) + item("x", 1, 1) + item("x", 1, 2) + item("x", 1, 2)
+        #expect(try await wordText(body, [("numbering.xml", numbering)]) == "z. x\naa. x\nbb. x\n1. x\n32767. x\n32768. x")
+    }
 }
