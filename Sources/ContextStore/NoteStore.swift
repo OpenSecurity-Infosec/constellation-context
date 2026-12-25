@@ -42,6 +42,7 @@ public final class NoteStore: @unchecked Sendable {
     var whileJoining: (@Sendable () -> Void)?
     /// Called between a scan's listing and what is done about it. For tests.
     var whileScanning: (@Sendable () -> Void)?
+    private var held: Set<UUID> = []
     private var isFilling = false
     private let filling = DispatchGroup()
     /// Garbage was to be collected while the pad was being read.
@@ -333,9 +334,9 @@ public final class NoteStore: @unchecked Sendable {
         prepare(id, text: text)
         try lock.withLock {
             guard let entry = entries[id] else { return }
-            let typed = entry.note.text, base = base ?? entry.base
+            let typed = entry.note.text, isKnown = base != nil, base = base ?? entry.base
             var text = text
-            if entry.dirty, !base.isSame(as: typed), !text.isSame(as: typed) {
+            if entry.dirty || isKnown, !base.isSame(as: typed), !text.isSame(as: typed) {
                 let joined = NoteMerge.join(base: base, mine: typed, theirs: text, body: LineMerge.join)
                 guard joined.lost.isEmpty else { throw WorkspaceError.changedSince }
                 text = joined.text
@@ -489,6 +490,10 @@ public final class NoteStore: @unchecked Sendable {
     /// unsaved typing are left to their next save. It may take as long as it
     /// likes: whatever it found is looked at again, file by file, before it
     /// counts, so nothing done in Context meanwhile is undone by it.
+    ///
+    /// Notes that are held, being open in an editor, are left alone too.
+    /// Otherwise one could change between the moment an editor reads it and
+    /// the moment it puts a key in.
     @discardableResult
     public func reloadInBackground() async -> Bool {
         await withCheckedContinuation { done in
@@ -498,6 +503,11 @@ public final class NoteStore: @unchecked Sendable {
                 done.resume(returning: self.scan(savesTyping: false) || wasFilling)
             }
         }
+    }
+
+    /// The notes only `reload` may change, for all scans in the background.
+    public func hold(_ ids: Set<UUID>) {
+        lock.withLock { held = ids }
     }
 
     /// Looks at one note's file, and no other: what `reloadFromDisk` does for
@@ -891,6 +901,8 @@ public final class NoteStore: @unchecked Sendable {
         }
         var new = listing.stamps.compactMap { path, stamp in paths.contains(path) ? nil : (path: path, stamp: stamp) }
         var changed = false
+        /// Whether this scan may change the note. Asked under the lock.
+        func isFree(_ id: UUID) -> Bool { savesTyping || !held.contains(id) && entries[id]?.dirty != true }
         // A file under a new name is the note whose file it was.
         if !missing.isEmpty, !new.isEmpty {
             lock.withLock {
@@ -899,7 +911,7 @@ public final class NoteStore: @unchecked Sendable {
                 new.removeAll { file in
                     guard let identity = file.stamp?.identity, let id = ids[identity], var entry = entries[id],
                           entries.byPath[file.path] == nil, FileIdentity(of: URL(fileURLWithPath: file.path)) == entry.identity,
-                          entry.path.map({ listing.misses($0) }) == true, adopt(&entry, at: URL(fileURLWithPath: file.path)) else { return false }
+                          isFree(id), entry.path.map({ listing.misses($0) }) == true, adopt(&entry, at: URL(fileURLWithPath: file.path)) else { return false }
                     entries[id] = entry
                     missing.removeAll { $0 == id }
                     other.append(id)
@@ -909,7 +921,7 @@ public final class NoteStore: @unchecked Sendable {
             }
         }
         inTurns(other) { id in
-            if savesTyping || entries[id]?.dirty != true, take(id, savesTyping: savesTyping) { changed = true }
+            if isFree(id), take(id, savesTyping: savesTyping) { changed = true }
         }
         let trash = trashFolder.path + "/"
         let small = missing.isEmpty ? [] : Set(listing.stamps.keys.map { $0.lowercased() })
@@ -923,7 +935,7 @@ public final class NoteStore: @unchecked Sendable {
         // Files deleted by another app disappear, unless we hold unsaved text
         // for them: then the note is written back.
         inTurns(missing) { id in
-            guard let path = entries[id]?.path, listing.misses(path) else { return }
+            guard isFree(id), let path = entries[id]?.path, listing.misses(path) else { return }
             let isRenamed = small.contains(path.lowercased())
             guard isRenamed || !exists(URL(fileURLWithPath: path)) else { return }
             if leave(id, savesTyping: savesTyping) { changed = true }

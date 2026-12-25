@@ -77,6 +77,8 @@ final class OpenNotes: NSObject {
     private var cancelSave: (() -> Void)?
     private var cancelFollow: (() -> Void)?
     private var cancelLook: (() -> Void)?
+    /// The pads whose stores know which notes are open.
+    private var holding: Set<Pad> = []
     /// The pads being looked through, and whether to do it once more.
     private var scans: [Pad: Bool] = [:]
     /// The write that ran out of time and is still going.
@@ -202,6 +204,7 @@ final class OpenNotes: NSObject {
     /// Reads the open notes' files and no others, so it costs the same in a
     /// pad with ten notes and with ten thousand.
     private func checkOpenFiles() {
+        holdOpen()
         if !locked.isEmpty { save() }
         followMoves()
         for id in Set(openIDs) {
@@ -210,6 +213,14 @@ final class OpenNotes: NSObject {
         }
         followAll(asStep: false)
         lookAgainIfInDoubt()
+    }
+
+    /// The open notes change only here, on the main thread.
+    func holdOpen() {
+        var held: [Pad: Set<UUID>] = [:]
+        for case .note(let pad, let note) in openIDs { held[pad, default: []].insert(note) }
+        for pad in Set(held.keys).union(holding) { workspace().store(for: pad).hold(held[pad] ?? []) }
+        holding = Set(held.keys)
     }
 
     /// Looks through a pad's whole folder away from the main thread. Asked
@@ -373,6 +384,7 @@ final class OpenNotes: NSObject {
         locked = []
         asides = [:]
         scans = [:]
+        holding = []
         lateWrite = nil
     }
 

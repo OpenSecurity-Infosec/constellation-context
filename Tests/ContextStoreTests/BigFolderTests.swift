@@ -164,6 +164,22 @@ import Testing
         init(_ value: Value) { self.value = value }
     }
 
+    /// An editor reads a note and puts a key in; nothing may come in between.
+    @Test func aHeldNoteIsLeftAlone() async throws {
+        let b = try Bench(files: 2)
+        defer { b.done() }
+        let store = b.store, ids = store.liveNotes.map(\.id)
+        store.hold([ids[0]])
+        for id in ids { try b.save("outside\n", try #require(store.fileURL(id: id))) }
+        #expect(await store.reloadInBackground())
+        #expect(ids.map { store.note(id: $0)?.text } == ["note 1\n", "outside\n"])
+        store.reload(id: ids[0])
+        #expect(store.note(id: ids[0])?.text == "outside\n")
+        // A command that read the note before the outside change came in.
+        try store.update(id: ids[1], text: "note 0\nmore\n", from: "note 0\n")
+        #expect(store.note(id: ids[1])?.text == "outside\nmore\n")
+    }
+
     /// Random doings here and by another program, most of them between a scan's
     /// listing and its end. Every word anyone wrote is still somewhere, and in
     /// the end memory says what the files say.

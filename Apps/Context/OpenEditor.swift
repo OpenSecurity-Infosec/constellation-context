@@ -71,6 +71,7 @@ final class OpenEditor {
         view?.releaseMouse()
         notes.saveWhatWaits()
         note = next
+        notes.holdOpen()
         // One whose file turns out to be gone shows what it last said.
         let last = next.flatMap(notes.text(of:))
         next.map(notes.open)
@@ -82,6 +83,7 @@ final class OpenEditor {
 
     func moved(to id: LibraryItemID) {
         note = id
+        notes.holdOpen()
         onMoved?(id)
     }
 
