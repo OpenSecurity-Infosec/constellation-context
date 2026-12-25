@@ -165,6 +165,13 @@ struct SettingsPanelView: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 sectionCaption("The page")
+                switchRow(
+                    id: "general.vimMode", identifier: "settings.vimMode",
+                    isOn: Binding(
+                        get: { model.settings.general.vimMode },
+                        set: { model.setBool("general.vimMode", $0) }
+                    )
+                )
                 highlighted("fontSize") {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {

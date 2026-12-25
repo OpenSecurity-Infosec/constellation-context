@@ -58,10 +58,10 @@ import Foundation
 /// and 日本 repeats with `.` like anything else. In replace mode, composed
 /// text is inserted and doesn't overwrite.
 ///
-/// **The clipboard** is a value. Hand it over with ``setClipboard(_:)`` when
-/// the pasteboard's change count shows that someone else wrote to it, and
-/// not after writing `effect.clipboard` yourself. (Handing back the same
-/// text is harmless: it stays whole lines if it was.)
+/// **The clipboard** is a value. When ``mayReadClipboard(_:)`` says so and the
+/// pasteboard's change count shows that someone else wrote to it, hand it over
+/// with ``setClipboard(_:)`` before the key. (Handing back what
+/// `effect.clipboard` gave is harmless: it stays whole lines if it was.)
 ///
 /// **The bottom line** can show ``mode``, ``pendingKeys``, ``prompt``
 /// and ``recordingRegister``.
@@ -133,6 +133,9 @@ public struct VimEngine: Sendable {
     public var prompt: VimPrompt? { state.parser.prompt }
     /// The register a macro is being recorded into.
     public var recordingRegister: Character? { state.recording?.register }
+
+    /// Where the next command starts: in visual mode the end that moves.
+    public var cursor: Int { state.cursor }
 
     // MARK: Keys
 
@@ -366,7 +369,10 @@ public struct VimEngine: Sendable {
     ///   - range: what was replaced, in the text as it was.
     ///   - replacement: what is there now.
     ///   - text: the note as it is now.
-    public mutating func textDidChange(in range: NSRange, replacement: String, text: NSString) {
+    /// - Returns: in visual mode the selection to show, which moved with its
+    ///   words. Otherwise nil: the text view knows where its caret went.
+    @discardableResult
+    public mutating func textDidChange(in range: NSRange, replacement: String, text: NSString) -> NSRange? {
         let text = VimText(text)
         let count = replacement.utf16.count
         expect(text.length, after: count - max(range.length, 0))
@@ -385,6 +391,7 @@ public struct VimEngine: Sendable {
             state.column = nil
             state.selection = state.mode.isVisual ? selection(in: text) : nil
         }
+        return state.mode.isVisual ? state.selection : nil
     }
 
     /// An undo or redo of one step was applied. Call it for each step.
@@ -483,6 +490,18 @@ public struct VimEngine: Sendable {
     }
 
     // MARK: Registers
+
+    /// Whether this key may read `"+`. Only then does an editor need to look
+    /// at the Mac clipboard, which macOS may ask the user about.
+    public func mayReadClipboard(_ key: VimKeyEvent) -> Bool {
+        guard let name = key.character, !key.command else { return false }
+        func isClipboard(_ name: Character?) -> Bool { name == "+" || name == "*" }
+        if isClipboard(name) {
+            return state.typing?.awaitsRegister == true || state.parser.keys.hasSuffix("\"") || state.parser.keys.hasSuffix("@")
+        }
+        if name == "." { return isClipboard(state.lastChange?.command.register) }
+        return state.parser.keys.hasSuffix("@") && state.registers.values.contains { $0.text.contains(where: isClipboard) }
+    }
 
     /// The Mac clipboard now holds `text`, copied by another app or by ⌘C.
     /// As in Vim, text that ends in a line break counts as whole lines.

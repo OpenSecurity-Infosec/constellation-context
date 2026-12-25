@@ -240,8 +240,10 @@ struct VimEditor {
     // MARK: Undo
 
     private mutating func closeStep() {
-        if let step = open, step.old != nil {
-            done.append(step)
+        if let step = open, let old = step.old {
+            // Changed and changed back is no step either.
+            let isSame = step.original.substring(with: NSRange(old)) == text.substring(with: NSRange(step.new))
+            if !isSame || keepsEmptySteps { done.append(step) }
             undone = []
         }
         open = nil

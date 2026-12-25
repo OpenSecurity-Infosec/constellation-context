@@ -22,6 +22,7 @@ struct ContextEditorRoot: View {
     @State private var slashFragment: String? = nil
     @State private var slashRange: NSRange = NSRange(location: 0, length: 0)
     @State private var slashSelected: Int = 0
+    @State private var vim = VimStatus()
 
     var body: some View {
         HStack(spacing: 0) {
@@ -48,7 +49,10 @@ struct ContextEditorRoot: View {
                     .allowsHitTesting(chrome.header)
                 Spacer(minLength: 0)
                 VStack(spacing: 8) {
-                    if aiState != .idle { aiCard }
+                    if aiState != .idle {
+                        // Above the line that says which mode Vim is in.
+                        aiCard.padding(.bottom, vim.mode != nil && liveCount <= 1 ? VimLine.height - 10 : 0)
+                    }
                     CanvasFooter(footerVisible: chrome.footer, positionFlash: chrome.positionFlash, liveCount: liveCount, noteIndex: noteIndex)
                 }
                 .padding(.horizontal, 16)
@@ -60,9 +64,24 @@ struct ContextEditorRoot: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: chrome.positionFlash)
     }
 
+    /// The `::` list has the keys, unless an input method is using them.
+    private var slashTakesKeys: Bool {
+        slashFragment != nil && !(vim.mode != nil && ContextTextView.active?.hasMarkedText() == true)
+    }
+
     private var page: some View {
+        VStack(spacing: 0) {
+            editorPage
+            VimLine(status: vim)
+        }
+        .onChange(of: vim.mode) { _, mode in
+            if let mode, mode != .insert { slashFragment = nil }
+        }
+    }
+
+    private var editorPage: some View {
         ZStack(alignment: .topLeading) {
-            PlainTextEditor(editor: editor, isOverlay: true, undoElsewhere: controller?.undoElsewhere, titlesFirstLine: pad != .clipboard, onSlash: { fragment, range in
+            PlainTextEditor(editor: editor, vim: vim, isOverlay: true, undoElsewhere: controller?.undoElsewhere, titlesFirstLine: pad != .clipboard, onSlash: { fragment, range in
                 slashFragment = fragment
                 slashRange = range
                 slashSelected = 0
@@ -79,7 +98,7 @@ struct ContextEditorRoot: View {
             }
         }
         .onKeyPress(.return) {
-            if slashFragment != nil, let fragment = slashFragment {
+            if slashTakesKeys, let fragment = slashFragment {
                 let matches = SlashCommand.completions(matching: fragment, extensions: [])
                 if slashSelected < matches.count {
                     runSlashCommand(matches[slashSelected].name)
@@ -89,14 +108,14 @@ struct ContextEditorRoot: View {
             return .ignored
         }
         .onKeyPress(.escape) {
-            if slashFragment != nil {
+            if slashTakesKeys {
                 slashFragment = nil
                 return .handled
             }
             return .ignored
         }
         .onKeyPress(.downArrow) {
-            if let fragment = slashFragment {
+            if slashTakesKeys, let fragment = slashFragment {
                 let matches = SlashCommand.completions(matching: fragment, extensions: [])
                 slashSelected = min(slashSelected + 1, matches.count - 1)
                 return .handled
@@ -104,14 +123,14 @@ struct ContextEditorRoot: View {
             return .ignored
         }
         .onKeyPress(.upArrow) {
-            if slashFragment != nil {
+            if slashTakesKeys {
                 slashSelected = max(slashSelected - 1, 0)
                 return .handled
             }
             return .ignored
         }
         .onKeyPress(.tab) {
-            if let fragment = slashFragment {
+            if slashTakesKeys, let fragment = slashFragment {
                 let matches = SlashCommand.completions(matching: fragment, extensions: [])
                 if slashSelected < matches.count {
                     runSlashCommand(matches[slashSelected].name)
@@ -257,6 +276,8 @@ struct ContextEditorRoot: View {
 /// input methods and macOS inline predictions is never saved or overwritten.
 struct PlainTextEditor: NSViewRepresentable {
     let editor: OpenEditor
+    /// What the line below the page shows; see `VimLine`.
+    let vim: VimStatus
     /// The overlay's commands and AI proposals act on `ContextTextView.active`.
     var isOverlay = false
     /// See `ContextTextView.undoElsewhere`.
@@ -299,6 +320,8 @@ struct PlainTextEditor: NSViewRepresentable {
         scroll.drawsBackground = false
         context.coordinator.editor = editor
         context.coordinator.styleKey = ContextTheme.typographyKey
+        tv.vimStatus = vim
+        tv.followVimSwitch()
         editor.attach(tv)
         return scroll
     }
@@ -315,6 +338,7 @@ struct PlainTextEditor: NSViewRepresentable {
             tv.titlesFirstLine = titlesFirstLine
             tv.insertionPointColor = ContextTheme.ink
             tv.refreshStyling()
+            tv.vim?.refresh()
         }
     }
 
@@ -389,10 +413,23 @@ final class ContextTextView: NSTextView {
     var contextMenuItems: (() -> [NSMenuItem])?
     /// Whether a prose note's first line is set as a title.
     var titlesFirstLine = true
+    /// All of the text has its styling.
+    private var isStyled = false
     private var slashCompletion: NSView?
     /// The overlay's text view, so accepted AI proposals can be applied
     /// as a native, undoable edit.
     static weak var active: ContextTextView?
+    /// Nil while Vim mode is off, and then nothing here differs.
+    private(set) var vim: EditorVim?
+    var vimStatus = VimStatus()
+    /// Vim has begun an undo step that isn't over.
+    private var isVimStepOpen = false
+    private var vimMoment: VimMoment?
+    /// The edit under way is this one of Vim's, so nothing needs to be compared.
+    private var vimEdit: TextEdit?
+    /// Inside an edit by the keyboard or the Edit menu, not one made by a
+    /// command or an AI.
+    private var handDepth = 0
 
     // MARK: - Text from elsewhere
 
@@ -401,7 +438,9 @@ final class ContextTextView: NSTextView {
         set {
             super.string = newValue
             page = newValue
+            isStyled = false
             forgetSteps()
+            vim?.begin()
         }
     }
 
@@ -434,14 +473,16 @@ final class ContextTextView: NSTextView {
         let selection = selectedRange(), place = placeOnScreen()
         let moved = edit.place(of: selection, in: page)
         if asStep {
+            closeVimStep()
             record(EditStep(edit: edit, before: selection, after: moved, name: "AI Edit"))
         } else {
             (steps, undone) = EditStep.moved(steps, undone, over: edit)
         }
         isTypingRun = false
         make(edit)
-        setSelectedRange(moved)
-        refreshStyling()
+        setSelectedRange(vim?.changed(edit, selection: moved) ?? moved)
+        refreshStyling(after: edit)
+        vim?.refresh()
         // Only lines coming or going above move what is on screen.
         if let place, edit.changes.contains(where: { $0.at < place.index && ($0.old + $0.new).contains(0x0A) }) {
             scroll(edit.place(of: place.index, lineStart: false), to: place.top)
@@ -506,19 +547,26 @@ final class ContextTextView: NSTextView {
         new.makeContiguousUTF8()
         let before = selectionBeforeEdit ?? selectedRange()
         selectionBeforeEdit = nil
-        let edit = TextEdit.between(page, new, wholeWords: false, caret: before.location)
+        // Vim's `.` needs to know which way a letter was deleted.
+        let caret = vim == nil ? before.location : min(before.location, selectedRange().location)
+        let edit = vimEdit ?? TextEdit.between(page, new, wholeWords: false, caret: caret)
         if !edit.isEmpty {
             page = new
             let step = EditStep(edit: edit, before: before, after: selectedRange(), name: nextName)
-            if isTypingRun, let last = steps.last, let joined = last.joined(with: step) {
+            if vimEdit != nil { vim?.madeEdit() } else { vim?.changedByHand(edit) }
+            if isVimStepOpen, vimEdit != nil || handDepth > 0 {
+                continueVimStep(step)
+            } else if isTypingRun, !isVimStepOpen, let last = steps.last, let joined = last.joined(with: step) {
                 steps[steps.count - 1] = joined
                 undone = []
             } else {
+                closeVimStep()
                 record(step)
             }
             isTypingRun = step.isOneLetter
         }
-        refreshStyling()
+        refreshStyling(after: edit)
+        vim?.refresh()
         // Also when nothing changed: an outside change may have waited for
         // the input method to finish.
         if isMouseBusy { editWaits = true } else { onChange?(new) }
@@ -547,8 +595,10 @@ final class ContextTextView: NSTextView {
 
     private func edit(_ body: () -> Void) {
         editDepth += 1
+        handDepth += 1
         body()
         editDepth -= 1
+        defer { handDepth -= 1 }
         if editDepth == 0, !hasMarkedText() { commitPage() }
     }
 
@@ -599,7 +649,9 @@ final class ContextTextView: NSTextView {
 
     private func named(_ name: String, _ body: () -> Void) {
         nextName = name
+        handDepth += 1
         body()
+        handDepth -= 1
         nextName = "Typing"
     }
 
@@ -615,6 +667,7 @@ final class ContextTextView: NSTextView {
     /// An AI's change to another note, accepted while this page was open.
     func recordElsewhere(_ name: String) {
         let place = selectedRange()
+        closeVimStep()
         record(EditStep(edit: TextEdit(), before: place, after: place, name: name, isElsewhere: true))
         isTypingRun = false
     }
@@ -649,6 +702,7 @@ final class ContextTextView: NSTextView {
         isTypingRun = false
         selectionBeforeEdit = nil
         nextName = "Typing"
+        endVimStep()
     }
 
     func stepThroughHistory(undo isUndo: Bool) {
@@ -660,19 +714,23 @@ final class ContextTextView: NSTextView {
             if undoElsewhere?.canUndo == true { undoElsewhere?.undo() }
             return
         }
-        guard let step = isUndo ? steps.popLast() : undone.popLast() else { return }
-        make(isUndo ? step.edit.inverse : step.edit)
+        guard var step = isUndo ? steps.popLast() : undone.popLast() else { return }
+        step.isOpen = false
+        let edit = isUndo ? step.edit.inverse : step.edit
+        make(edit)
         if isUndo { undone.append(step) } else { steps.append(step) }
-        let length = (string as NSString).length, wanted = isUndo ? step.before : step.after
+        let length = (string as NSString).length
+        let wanted = vim?.steppedThrough(edit, step, isUndo: isUndo) ?? (isUndo ? step.before : step.after)
         let start = min(wanted.location, length)
         setSelectedRange(NSRange(location: start, length: min(wanted.length, length - start)))
-        refreshStyling()
+        refreshStyling(after: edit)
+        vim?.refresh()
         scrollRangeToVisible(selectedRange())
         onChange?(page)
     }
 
     /// ⌘Z while composing takes the provisional text away as well.
-    private func discardComposition() {
+    func discardComposition() {
         editDepth += 1
         inputContext?.discardMarkedText()
         super.unmarkText()
@@ -721,7 +779,9 @@ final class ContextTextView: NSTextView {
             onIndent?(.out)
             return
         }
+        handDepth += 1
         super.doCommand(by: selector)
+        handDepth -= 1
     }
 
     override func setMarkedText(
@@ -748,18 +808,26 @@ final class ContextTextView: NSTextView {
 
     /// Fires onSlash while the caret sits on a `::token`.
     private func checkSlashTrigger() {
-        guard let caretIndex = Range(NSRange(location: selectedRange().location, length: 0), in: string)?.lowerBound else { return }
-        let caret = string.distance(from: string.startIndex, to: caretIndex)
-        let token = SlashCommand.token(at: caret, in: string)
+        // The list is for someone typing.
+        if let vim, vim.engine.mode != .insert { return }
+        // A token never reaches over a line, and the note can be long.
+        guard let text = textStorage?.mutableString else { return }
+        let place = selectedRange().location
+        let lineRange = text.lineRange(for: NSRange(location: place, length: 0))
+        let line = text.substring(with: lineRange)
+        guard let caretIndex = Range(NSRange(location: place - lineRange.location, length: 0), in: line)?.lowerBound else { return }
+        let caret = line.distance(from: line.startIndex, to: caretIndex)
+        let token = SlashCommand.token(at: caret, in: line)
         hasTokenUnderCaret = token != nil
         guard let found = token else {
             hideSlashCompletion()
             return
         }
         let fragment = String(found.token.dropFirst(2))
-        let start = string.index(string.startIndex, offsetBy: found.range.lowerBound)
-        let end = string.index(string.startIndex, offsetBy: found.range.upperBound)
-        let range = NSRange(start..<end, in: string)
+        let start = line.index(line.startIndex, offsetBy: found.range.lowerBound)
+        let end = line.index(line.startIndex, offsetBy: found.range.upperBound)
+        var range = NSRange(start..<end, in: line)
+        range.location += lineRange.location
         onSlash?(fragment, range)
         showSlashCompletion(fragment: fragment, tokenRange: range)
     }
@@ -776,20 +844,33 @@ final class ContextTextView: NSTextView {
         slashCompletion = nil
     }
 
-    /// Re-applies display styling: typography, then links.
-    func refreshStyling() {
-        guard !hasMarkedText() else { return }
-        applyTypography()
-        if CanvasTypography.isProse(string), let storage = textStorage {
-            MarkdownStyling.apply(to: storage)
-        }
-        refreshLinkAttributes()
+    /// Re-applies display styling: typography, then links. After an edit that
+    /// can't reach further, only on the lines it touched.
+    func refreshStyling(after edit: TextEdit? = nil) {
+        guard !hasMarkedText(), let storage = textStorage else { return }
+        let lines = edit.flatMap(linesToStyle)
+        applyTypography(in: lines)
+        MarkdownStyling.apply(to: storage, lines: lines)
+        refreshLinkAttributes(in: lines)
+        isStyled = true
+    }
+
+    /// Nil for all lines: a code fence may have come or gone.
+    private func linesToStyle(after edit: TextEdit) -> NSRange? {
+        guard isStyled, let text = textStorage?.mutableString, text.length > 0, let whole = edit.whole(in: text) else { return nil }
+        let fence: Set<UInt16> = [0x60, 0x7E]
+        guard !edit.changes.contains(where: { !fence.isDisjoint(with: $0.old) || !fence.isDisjoint(with: $0.new) }) else { return nil }
+        // The next line too: a line that comes in above changes what it is.
+        let end = min(whole.range.location + (whole.replacement as NSString).length + 1, text.length)
+        let lines = text.lineRange(for: NSRange(location: whole.range.location, length: end - whole.range.location))
+        return MarkdownStyling.hasFence(text, in: lines) ? nil : lines
     }
 
     /// Sets the title and body type. Display attributes only; the string,
     /// and so the file, never changes.
-    private func applyTypography() {
+    private func applyTypography(in lines: NSRange?) {
         guard let storage = textStorage else { return }
+        let lines = lines ?? NSRange(location: 0, length: storage.length)
         let prose = CanvasTypography.isProse(string)
         let body: [NSAttributedString.Key: Any] = [
             .font: ContextTheme.bodyFont,
@@ -800,10 +881,10 @@ final class ContextTextView: NSTextView {
             .font: ContextTheme.titleFont,
             .paragraphStyle: ContextTheme.titleParagraph,
         ]) { _, new in new }
-        let titleRange = titlesFirstLine ? CanvasTypography.titleRange(in: string) : nil
+        let titleRange = titlesFirstLine && lines.location == 0 ? CanvasTypography.titleRange(in: string) : nil
         storage.beginEditing()
         if storage.length > 0 {
-            storage.setAttributes(body, range: NSRange(location: 0, length: storage.length))
+            storage.setAttributes(body, range: lines)
         }
         if let titleRange {
             storage.addAttributes(title, range: titleRange)
@@ -827,15 +908,16 @@ final class ContextTextView: NSTextView {
     /// Shortens display of long URLs while keeping full text intact.
     /// Uses link attributes with a shortened tooltip so the buffer stays
     /// plain text and copy/paste preserves the real URL.
-    func refreshLinkAttributes() {
+    func refreshLinkAttributes(in lines: NSRange? = nil) {
         guard let storage = textStorage else { return }
-        let full = string as NSString
-        let range = NSRange(location: 0, length: full.length)
+        let range = lines ?? NSRange(location: 0, length: storage.length)
         storage.removeAttribute(.link, range: range)
         storage.removeAttribute(.toolTip, range: range)
-        for urlRange in LinkShrink.urlRanges(in: string) {
-            let ns = NSRange(urlRange, in: string)
-            let raw = String(string[urlRange])
+        let text = storage.mutableString.substring(with: range)
+        for urlRange in LinkShrink.urlRanges(in: text) {
+            var ns = NSRange(urlRange, in: text)
+            ns.location += range.location
+            let raw = String(text[urlRange])
             guard let url = LinkShrink.openableURL(raw) else { continue }
             storage.addAttribute(.link, value: url, range: ns)
             let short = LinkShrink.shortened(raw)
@@ -911,9 +993,144 @@ final class ContextTextView: NSTextView {
         {
             if openURLAtCaret() { return }
         }
+        if vim?.takes(event) == true { return }
         super.keyDown(with: event)
     }
 
+    // MARK: - Vim
+
+    private var visibleObserver: NSKeyValueObservation?
+
+    /// On or off as Settings has it, now and when that changes.
+    func followVimSwitch() {
+        setVim(on: VimSwitch.isOn)
+        NotificationCenter.default.addObserver(self, selector: #selector(vimSwitched), name: VimSwitch.changed, object: nil)
+    }
+
+    @objc private func vimSwitched() { setVim(on: VimSwitch.isOn) }
+
+    func setVim(on: Bool) {
+        guard on != (vim != nil) else { return }
+        endVimStep()
+        if hasMarkedText() { unmarkText() }
+        vim?.end()
+        vim = on ? EditorVim(self, status: vimStatus) : nil
+        vim?.begin()
+        watchWindow()
+    }
+
+    /// An editor that comes back is one to type in at once, so what is hidden
+    /// goes to insert mode, not what appears.
+    private func watchWindow() {
+        visibleObserver = vim == nil ? nil : window?.observe(\.isVisible) { [weak self] window, _ in
+            MainActor.assumeIsolated {
+                guard let self, !window.isVisible, !self.hasMarkedText() else { return }
+                self.endVimStep()
+                self.vim?.begin(keepingMarks: true)
+            }
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        watchWindow()
+        vim?.refresh()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        defer { vim?.refresh() }
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        defer { vim?.refresh() }
+        return super.resignFirstResponder()
+    }
+
+    override func layout() {
+        super.layout()
+        vim?.placeCursor()
+    }
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        if !stillSelecting { vim?.selectionChanged() }
+    }
+
+    func beginVimStep(_ before: VimMoment) {
+        endVimStep()
+        isVimStepOpen = true
+        vimMoment = before
+    }
+
+    func endVimStep() {
+        closeVimStep()
+        isVimStepOpen = false
+    }
+
+    /// What comes next is another step, though Vim's goes on.
+    private func closeVimStep() {
+        vimMoment = nil
+        if !steps.isEmpty { steps[steps.count - 1].isOpen = false }
+    }
+
+    private func continueVimStep(_ next: EditStep) {
+        guard let last = steps.last, last.isOpen else {
+            var step = next
+            step.isOpen = true
+            step.vim = vimMoment
+            return record(step)
+        }
+        let joined = last.continued(with: next)
+        undone = []
+        if joined.edit.isEmpty { steps.removeLast() } else { steps[steps.count - 1] = joined }
+    }
+
+    /// Makes an edit of Vim's the way typing is made. False if the page
+    /// doesn't take it.
+    func make(_ edit: VimEdit, selecting selection: NSRange) -> Bool {
+        guard let storage = textStorage, shouldChangeText(in: edit.range, replacementString: edit.replacement) else {
+            selectionBeforeEdit = nil
+            return false
+        }
+        let change = TextEdit.Change(
+            at: edit.range.location, old: Array(storage.mutableString.substring(with: edit.range).utf16), new: Array(edit.replacement.utf16))
+        vimEdit = TextEdit(changes: change.old == change.new ? [] : [change])
+        storage.replaceCharacters(in: edit.range, with: edit.replacement)
+        setSelectedRange(selection)
+        didChangeText()
+        vimEdit = nil
+        return true
+    }
+
+    /// The characters on screen.
+    var shownRange: NSRange? {
+        guard let visible = enclosingScrollView?.contentView.bounds else { return nil }
+        let x = textContainerOrigin.x
+        let first = characterIndexForInsertion(at: NSPoint(x: x, y: visible.minY + 1))
+        let last = characterIndexForInsertion(at: NSPoint(x: x, y: visible.maxY - 1))
+        return NSRange(location: first, length: max(0, last - first))
+    }
+
+    /// Scrolls by whole lines of the note, as Ctrl-d does.
+    func scroll(lines: Int) {
+        guard let storage = textStorage, let from = shownRange?.location, let scroll = enclosingScrollView else { return }
+        let text = storage.mutableString
+        let start = text.lineRange(for: NSRange(location: from, length: 0)).location
+        var line = start
+        for _ in 0..<min(abs(lines), 10_000) {
+            let next = lines > 0 ? NSMaxRange(text.lineRange(for: NSRange(location: line, length: 0)))
+                : line == 0 ? 0 : text.lineRange(for: NSRange(location: line - 1, length: 0)).location
+            if next == line { break }
+            line = next
+        }
+        guard let old = top(of: start), let new = top(of: line) else { return }
+        let clip = scroll.contentView
+        var bounds = clip.bounds
+        bounds.origin.y += new - old
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
 }
 
 import ContextMath

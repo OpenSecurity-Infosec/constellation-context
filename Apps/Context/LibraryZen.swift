@@ -187,6 +187,7 @@ struct LibraryView: View {
 /// Controls live in a header that fades in at the top edge.
 struct LibraryCanvas: View {
     @Bindable var model: LibraryModel
+    @State private var vim = VimStatus()
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -221,8 +222,11 @@ struct LibraryCanvas: View {
         if model.selection == nil {
             Color.clear
         } else if model.editing {
-            PlainTextEditor(editor: model.editor)
-                .accessibilityIdentifier("library.editor")
+            VStack(spacing: 0) {
+                PlainTextEditor(editor: model.editor, vim: vim)
+                    .accessibilityIdentifier("library.editor")
+                VimLine(status: vim)
+            }
         } else {
             ScrollView {
                 CanvasReader(text: model.text, imageURL: model.imageURL, followLink: model.followLink)
