@@ -16,13 +16,15 @@ struct FilePane {
     /// Lets go of everything it holds. May be called more than once.
     var close: () async -> Void = {}
 
-    static func make(for file: FoundFile, openOutside: @escaping () -> Void) -> FilePane {
+    static func make(
+        for file: FoundFile, openOutside: @escaping () -> Void, onRetry: @escaping () -> Void = {}
+    ) -> FilePane {
         switch file.format.kind {
         case .table: table(file)
         // W2's board goes here, in place of this sentence.
         case .board: facts(file, "Context can’t show boards yet, but it will soon.", openOutside)
-        case .pdf: pdf(file, openOutside)
-        case .image: picture(file, openOutside)
+        case .pdf: pdf(file, openOutside, onRetry)
+        case .image: picture(file, openOutside, onRetry)
         case .word: quickLook(file, openOutside)
         case .note, .text, .code, .other: facts(file, nil, openOutside)
         }
@@ -68,8 +70,10 @@ struct FilePane {
     // Until there is one, the panes get no passages, so nothing on a page
     // looks as if it could be left out.
 
-    private static func pdf(_ file: FoundFile, _ openOutside: @escaping () -> Void) -> FilePane {
-        guard case .pdf(let document, let pageSizes) = file.content else { return facts(file, file.problem, openOutside) }
+    private static func pdf(
+        _ file: FoundFile, _ openOutside: @escaping () -> Void, _ onRetry: @escaping () -> Void = {}
+    ) -> FilePane {
+        guard case .pdf(let document, let pageSizes) = file.content else { return facts(file, file.problem, openOutside, retry: onRetry) }
         return FilePane(view: AnyView(VStack(spacing: 0) {
             FileTitle(name: file.name).zIndex(1) // the pane's background reaches up behind the title
             PDFPane(
@@ -79,20 +83,29 @@ struct FilePane {
         }), takesKeys: true)
     }
 
-    private static func picture(_ file: FoundFile, _ openOutside: @escaping () -> Void) -> FilePane {
-        guard case .picture(let picture) = file.content else { return facts(file, file.problem, openOutside) }
+    private static func picture(
+        _ file: FoundFile, _ openOutside: @escaping () -> Void, _ onRetry: @escaping () -> Void = {}
+    ) -> FilePane {
+        guard case .picture(let picture) = file.content else { return facts(file, file.problem, openOutside, retry: onRetry) }
         return FilePane(view: AnyView(VStack(spacing: 0) {
             FileTitle(name: file.name).zIndex(1) // the pane's background reaches up behind the title
             ImagePane(title: TableNames.shown(file.name), picture: picture, passages: [], leftOutIDs: [], onToggleLeaveOut: { _ in })
         }), takesKeys: true)
     }
 
-    private static func facts(_ file: FoundFile, _ sentence: String?, _ openOutside: @escaping () -> Void) -> FilePane {
+    private static func facts(
+        _ file: FoundFile, _ sentence: String?, _ openOutside: @escaping () -> Void,
+        retry: (() -> Void)? = nil
+    ) -> FilePane {
         FilePane(view: AnyView(VStack(spacing: 0) {
             FileTitle(name: file.name)
             FileFacts(name: file.name, facts: file.summary, sentence: sentence)
             HStack {
                 Spacer()
+                if let retry, sentence != nil {
+                    Button("Try again", action: retry)
+                        .accessibilityIdentifier("library.file.retry")
+                }
                 Button(file.outsideTitle, action: openOutside).accessibilityIdentifier("library.file.outside")
             }
             .padding(8)
