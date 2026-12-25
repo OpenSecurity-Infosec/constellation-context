@@ -87,10 +87,12 @@ public struct NoteMerge: Equatable, Sendable {
                 let gone = LostLines.of(String(decoding: old[hunk.old], as: UTF8.self), notIn: "", base: String(decoding: new[hunk.new], as: UTF8.self))
                 missing += gone
                 let known = Set(gone.map { Array($0.utf8) })
-                for line in old[hunk.old].split(separator: 0x0A, omittingEmptySubsequences: false).dropLast(old[hunk.old].last == 0x0A ? 1 : 0)
-                where !known.contains(Array(line)) {
-                    common += line
-                    if line.endIndex < old.count { common.append(0x0A) }
+                var start = hunk.old.lowerBound
+                while start < hunk.old.upperBound {
+                    let end = old[start..<hunk.old.upperBound].firstIndex(of: 0x0A) ?? hunk.old.upperBound
+                    let next = min(end + 1, hunk.old.upperBound)
+                    if !known.contains(Array(old[start..<end])) { common += old[start..<next] }
+                    start = next
                 }
             }
             common += old[position...]
