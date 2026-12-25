@@ -40,6 +40,7 @@ CONTEXT_REBUILD=1 ./Scripts/run-app.sh
 | **What the AIs changed** (Window menu): each AI's changes, with undo by note and by turn | Partial |
 | **Library**: sources, search across all of them, Read view with images inline, Edit view (⌘E), Add to Project | Partial |
 | Paste keeps Markdown (lists, quotes, tables, code) | Partial |
+| **Vim mode** in the editor, off by default (Settings → General) | Partial (tests on a real text view; keyboard focus, input methods and the pasteboard registers not tried by hand) |
 
 Not in the MVP: the `contextctl` CLI and MCP server, real harness connectors, router-level injection, MCP-backed vaults, widgets, and rich objects beyond images. See [Vision.md](Docs/Vision.md#mvp).
 

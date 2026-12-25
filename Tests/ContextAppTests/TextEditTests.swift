@@ -38,6 +38,43 @@ struct TextEditTests {
         }
     }
 
+    @Test func oneEditAfterAnotherIsOneEdit() {
+        var dice = Dice(state: 5)
+        for _ in 0..<3000 {
+            let a = Self.text(&dice), b = Self.changed(a, &dice), c = Bool.random(using: &dice) ? a : Self.changed(b, &dice)
+            let both = TextEdit.between(a, b, wholeWords: false).followed(by: .between(b, c, wholeWords: Bool.random(using: &dice)))
+            #expect(TextEdit.same(both.applied(to: a), c) && TextEdit.same(both.inverse.applied(to: c), a), "\(a.debugDescription) \(b.debugDescription)")
+            for (one, next) in zip(both.changes, both.changes.dropFirst()) { #expect(one.end < next.at) }
+            let whole = both.whole(in: c as NSString)
+            if let whole { #expect(TextEdit.same((a as NSString).replacingCharacters(in: whole.range, with: whole.replacement), c)) }
+        }
+    }
+
+    /// Only the lines an edit touched are styled again, with the same result.
+    @MainActor @Test func stylingTheLinesOfAnEditIsEnough() {
+        var dice = Dice(state: 3)
+        let bits = ["# Head", "**bold**", "_it_", "`code`", "```", "```\n", "~~~\n", "- [ ] x", "> q", "[[n]]", "www.example.com", "\n", "\n", "\n", " ", "word", "\"", "`", "1. "]
+        let tv = ContextTextView()
+        tv.load("")
+        for _ in 0..<1500 {
+            var text = tv.string as NSString
+            if text.length > 400 { tv.load("Title\n```\ncode\n```\nrest\n"); text = tv.string as NSString }
+            let at = Int.random(in: 0...text.length, using: &dice)
+            let count = Bool.random(using: &dice) ? 0 : min(text.length - at, Int.random(in: 0...12, using: &dice))
+            tv.setSelectedRange(NSRange(location: at, length: count))
+            switch Int.random(in: 0..<5, using: &dice) {
+            case 0: tv.deleteBackward(nil)
+            case 1: tv.undoManager?.undo()
+            default: tv.insertText(bits.randomElement(using: &dice)!, replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+            let mine = NSAttributedString(attributedString: tv.textStorage!)
+            tv.refreshStyling()
+            // Said by place, because two whole texts are hard to compare by eye.
+            let wrong = (0..<mine.length).filter { !(mine.attributes(at: $0, effectiveRange: nil) as NSDictionary).isEqual(to: tv.textStorage!.attributes(at: $0, effectiveRange: nil)) }
+            #expect(wrong.isEmpty, "\(tv.string.debugDescription) at \(at)")
+        }
+    }
+
     @Test func twoEditsFitTogetherEitherWayRound() {
         var dice = Dice(state: 11)
         for _ in 0..<3000 {

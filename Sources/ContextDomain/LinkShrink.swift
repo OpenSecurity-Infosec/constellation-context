@@ -36,11 +36,11 @@ public enum LinkShrink: Sendable {
 
     // MARK: - Detection
 
-    private static let pattern = #"(?i)(?:[a-z][a-z0-9+.\-]*://[^\s<>"']+|(?:mailto|tel):[^\s<>"']+|www\.[^\s<>"']+|[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}|(?:localhost|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,})(?::[0-9]{1,5})?(?:[/?#][^\s<>"']*)?)"#
+    private static let regex = try? NSRegularExpression(pattern: #"(?i)(?:[a-z][a-z0-9+.\-]*://[^\s<>"']+|(?:mailto|tel):[^\s<>"']+|www\.[^\s<>"']+|[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}|(?:localhost|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,})(?::[0-9]{1,5})?(?:[/?#][^\s<>"']*)?)"#)
 
     /// All links in plain text, in document order.
     public static func links(in text: String) -> [Link] {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let regex else { return [] }
         var found: [Link] = []
         for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let matched = Range(match.range, in: text) else { continue }
