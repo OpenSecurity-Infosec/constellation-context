@@ -843,7 +843,7 @@ final class ContextStatusItem: NSObject {
         onToggle = toggle
         onNewNote = newNote
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.title = "◍"
+        ContextMark.apply(to: item.button)
         item.button?.action = #selector(handle(_:))
         item.button?.target = self
         let menu = NSMenu()
