@@ -6,10 +6,16 @@ import SwiftUI
 /// (see `noteMenuItems`), carries a label and a tooltip with its key,
 /// and stays reachable by keyboard while it is not drawn: focus pins
 /// the header open through `onKeyboardFocus`.
+///
+/// Hidden is drawn with clear colours, never `opacity(0)`: opacity 0
+/// removes the controls from the accessibility tree, so VoiceOver could
+/// not reach them. Clear stays in the tree; the caller disables hit
+/// testing while hidden, so the mouse cannot click them either.
 struct CanvasHeader: View {
     weak var controller: ContextWindowController?
     var pad: Pad = .scratch
     var pads: [Pad] = []
+    var visible = true
     var onKeyboardFocus: (Bool) -> Void = { _ in }
 
     private enum Field: Hashable { case pad, newNote, search, more }
@@ -19,18 +25,24 @@ struct CanvasHeader: View {
         HStack(spacing: 14) {
             // Room for the traffic lights, which always show.
             Color.clear.frame(width: 64, height: 1)
-            Menu(pad.title) {
+            Menu {
                 ForEach(Array(pads.enumerated()), id: \.element) { index, p in
                     Button(index < 9 ? "\(p.title)  ⌘\(index + 1)" : p.title) { controller?.switchPad(p) }
                 }
                 Divider()
                 Button("New Project…") { controller?.promptNewProject() }
+            } label: {
+                // A long pad name truncates in the middle instead of
+                // pushing the page sideways, even at minimum width.
+                Text(pad.title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .fixedSize()
+            .frame(maxWidth: 220)
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(visible ? Color.secondary : Color.clear)
             .help("Switch pad (⌘1–⌘9)")
             .accessibilityIdentifier("overlay.padMenu")
             .focused($focused, equals: .pad)
@@ -44,7 +56,7 @@ struct CanvasHeader: View {
         .frame(height: ZenMetrics.headerHeight)
         .background {
             // Empty header space drags the window, like a title bar.
-            Color.ctxEditorBackground
+            (visible ? Color.ctxEditorBackground : Color.clear)
                 .contentShape(Rectangle())
                 .gesture(WindowDragGesture())
         }
@@ -58,7 +70,7 @@ struct CanvasHeader: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(visible ? Color.secondary : Color.clear)
         .help(help)
         .accessibilityLabel(label)
         .accessibilityIdentifier(id)
@@ -74,7 +86,7 @@ struct CanvasHeader: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(visible ? Color.secondary : Color.clear)
         .help(help)
         .accessibilityIdentifier(id)
         .focused($focused, equals: field)
@@ -97,18 +109,21 @@ struct CanvasFooter: View {
                     HStack(spacing: 6) {
                         ForEach(0..<liveCount, id: \.self) { i in
                             Circle()
-                                .fill(i == noteIndex ? Color.primary : Color.secondary.opacity(0.4))
+                                .fill(
+                                    footerVisible || positionFlash
+                                        ? (i == noteIndex ? Color.primary.opacity(0.8) : Color.secondary.opacity(0.4))
+                                        : Color.clear
+                                )
                                 .frame(width: 5, height: 5)
                         }
                     }
                 } else {
                     Text("\(noteIndex + 1) / \(liveCount)")
                         .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(footerVisible || positionFlash ? Color.secondary : Color.clear)
                 }
             }
             .frame(height: 12)
-            .opacity(footerVisible || positionFlash ? 0.8 : 0)
             .allowsHitTesting(false)
             .accessibilityLabel("Note \(noteIndex + 1) of \(liveCount)")
             .accessibilityIdentifier("overlay.position")

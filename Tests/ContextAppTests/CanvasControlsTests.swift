@@ -72,7 +72,7 @@ import Testing
             with: type, location: point, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber, context: nil,
-            eventNumber: 1, clickCount: type == .leftMouseDown ? 1 : 1, pressure: 1
+            eventNumber: 1, clickCount: 1, pressure: 1
         ) else { return }
         window.sendEvent(event)
     }
@@ -157,37 +157,250 @@ import Testing
         #expect(lightsVisible(), "top edge")
         controller.chrome.pointer(CGPoint(x: 300, y: 450), height: 460)
         #expect(lightsVisible(), "bottom edge")
-        controller.chrome.pointer(CGPoint(x: 630, y: 10), height: 460, width: 640)
-        #expect(controller.chrome.corner)
-        #expect(lightsVisible(), "top right corner")
         controller.chrome.typing()
         #expect(lightsVisible(), "typing")
     }
 
-    /// The header controls stay reachable while they are not drawn, so
-    /// VoiceOver and Full Keyboard Access can reach them. The AX tree
-    /// itself cannot be read back from the test host (the accessibility
-    /// API answers kAXErrorAPIDisabled there), so this checks the
-    /// in-process evidence: at rest every header button still has its
-    /// Full Keyboard Access proxy and the pad menu its popup button,
-    /// none of it hidden. Focus pinning is covered in ZenChromeTests
-    /// (`keyboardPinKeepsHeaderForFocusAndTyping`); labels, tooltips with
-    /// keys and menu items are checked there and in
-    /// `everyNoteActionIsInTheSharedMenu`.
-    @Test func controlsStayReachableAtRest() {
+    /// The header controls stay in the accessibility tree while they are
+    /// not drawn, so VoiceOver can reach them, but the mouse cannot click
+    /// them in that state. Read through the real AX tree: SwiftUI only
+    /// exposes it in-process once the app is enhanced
+    /// (`setAccessibilityEnhancedUserInterface:` on NSApp — the AX API
+    /// itself answers kAXErrorNotImplemented from the test host).
+    /// SwiftUI's elements are private AccessibilityNodes, not
+    /// NSAccessibilityElement, so the walk reads the ObjC accessors
+    /// dynamically.
+    @Test func controlsStayInAccessibilityTreeAtRest() throws {
+        _ = NSApp.perform(NSSelectorFromString("setAccessibilityEnhancedUserInterface:"), with: NSNumber(value: true))
+        defer { _ = NSApp.perform(NSSelectorFromString("setAccessibilityEnhancedUserInterface:"), with: NSNumber(value: false)) }
         let controller = makeController()
         let window = controller.window
         defer { window.orderOut(nil) }
         #expect(!controller.chrome.header && !controller.chrome.footer)
-        pump(0.3)
-        #expect(controlProxies(in: window).count == 3, "new, search and more keep keyboard proxies at rest")
-        var popups = 0
-        func walk(_ v: NSView) {
-            if v is NSPopUpButton { popups += 1 }
-            v.subviews.forEach(walk)
+        pump(0.5)
+        var ids: [String] = []
+        var seen = Set<ObjectIdentifier>()
+        func axString(_ object: Any, _ selectorName: String) -> String? {
+            guard let obj = object as? NSObject else { return nil }
+            let sel = NSSelectorFromString(selectorName)
+            guard obj.responds(to: sel), let result = obj.perform(sel)?.takeUnretainedValue() else { return nil }
+            return result as? String
         }
-        if let content = window.contentView { walk(content) }
-        #expect(popups == 1, "the pad menu popup is present at rest")
+        func axChildren(_ object: Any) -> [Any] {
+            guard let obj = object as? NSObject else { return [] }
+            let sel = NSSelectorFromString("accessibilityChildren")
+            guard obj.responds(to: sel), let result = obj.perform(sel)?.takeUnretainedValue() else { return [] }
+            return (result as? [Any]) ?? []
+        }
+        func collect(_ object: Any, depth: Int) {
+            guard depth < 24, seen.insert(ObjectIdentifier(object as AnyObject)).inserted else { return }
+            if let id = axString(object, "accessibilityIdentifier"), !id.isEmpty {
+                ids.append(id)
+            }
+            for child in axChildren(object) { collect(child, depth: depth + 1) }
+            if let view = object as? NSView {
+                for sub in view.subviews { collect(sub, depth: depth + 1) }
+            }
+        }
+        if let hosting = window.contentView?.subviews.first {
+            collect(hosting, depth: 0)
+        }
+        #expect(ids.contains("overlay.padMenu"), "pad menu in AX tree at rest: \(ids)")
+        #expect(ids.contains("overlay.more"), "more in AX tree at rest: \(ids)")
+        #expect(ids.contains("overlay.newNote"), "new note in AX tree at rest: \(ids)")
+        #expect(ids.contains("overlay.search"), "search in AX tree at rest: \(ids)")
+
+        // Hidden controls must not take mouse clicks.
+        let oldID = controller.noteID
+        let point = try pointLeftOfMore(in: window, steps: 2)
+        mouse(window, .leftMouseDown, at: point)
+        mouse(window, .leftMouseUp, at: point)
+        pump(0.35)
+        #expect(controller.noteID == oldID, "a hidden plus button must not create a note")
+    }
+
+    /// A controller whose current note holds "abc " plus text still being
+    /// composed by an input method.
+    func makeComposingController() throws -> (ContextWindowController, ContextTextView, UUID) {
+        let controller = makeController()
+        let window = controller.window
+        let tv = try #require(window.contentView.flatMap(findTextView))
+        window.makeFirstResponder(tv)
+        tv.insertText("abc ", replacementRange: tv.selectedRange())
+        pump(0.1)
+        tv.setMarkedText(
+            NSAttributedString(string: "にほん"),
+            selectedRange: NSRange(location: 0, length: 3),
+            replacementRange: tv.selectedRange()
+        )
+        pump(0.1)
+        #expect(tv.hasMarkedText(), "the text is still being composed")
+        return (controller, tv, controller.noteID)
+    }
+
+    /// Clicking plus while text is being composed keeps the composed text
+    /// in the old note.
+    @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await Self.windowsCanTakeKeys() })
+    func plusClickKeepsTextStillBeingComposed() throws {
+        let (controller, _, oldID) = try makeComposingController()
+        let window = controller.window
+        defer { window.orderOut(nil) }
+
+        controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 460)
+        pump(0.35)
+        let point = try pointLeftOfMore(in: window, steps: 2)
+        click(window, at: point)
+
+        #expect(controller.noteID != oldID, "a new note became current")
+        #expect(controller.note.text == "", "the new note is empty")
+        #expect(controller.store.note(id: oldID)?.text == "abc にほん", "composed text was committed to the old note")
+    }
+
+    /// Switching pads (the pad menu, ⌘1–⌘9) also commits composing text.
+    @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await Self.windowsCanTakeKeys() })
+    func switchPadKeepsTextStillBeingComposed() throws {
+        let (controller, _, oldID) = try makeComposingController()
+        defer { controller.window.orderOut(nil) }
+        controller.switchPad(.clipboard)
+        #expect(controller.workspace.store(for: .scratch).note(id: oldID)?.text == "abc にほん")
+    }
+
+    /// Moving the note to trash (the More menu) also commits composing text.
+    @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await Self.windowsCanTakeKeys() })
+    func trashKeepsTextStillBeingComposed() throws {
+        let (controller, _, oldID) = try makeComposingController()
+        defer { controller.window.orderOut(nil) }
+        controller.trashCurrent()
+        #expect(controller.store.note(id: oldID)?.text == "abc にほん")
+    }
+
+    /// The header hides while an input method is composing, not only when
+    /// the text commits.
+    @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await Self.windowsCanTakeKeys() })
+    func composingHidesHeader() throws {
+        let controller = makeController()
+        let window = controller.window
+        defer { window.orderOut(nil) }
+        let tv = try #require(window.contentView.flatMap(findTextView))
+        window.makeFirstResponder(tv)
+        tv.insertText("abc ", replacementRange: tv.selectedRange())
+        pump(0.1)
+        controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 460)
+        pump(0.2)
+        #expect(controller.chrome.header, "the header is up before composing")
+
+        tv.setMarkedText(
+            NSAttributedString(string: "にほん"),
+            selectedRange: NSRange(location: 0, length: 3),
+            replacementRange: tv.selectedRange()
+        )
+        pump(0.2)
+        #expect(!controller.chrome.header, "composing hides the header")
+    }
+
+    /// Activating plus from the keyboard moves focus into the new note's
+    /// text and releases the header pin.
+    @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await Self.windowsCanTakeKeys() })
+    func keyboardFocusOnPlusEndsInTextViewAfterNewNote() throws {
+        let controller = makeController()
+        let window = controller.window
+        defer { window.orderOut(nil) }
+        let tv = try #require(window.contentView.flatMap(findTextView))
+        window.makeFirstResponder(tv)
+        tv.insertText("before", replacementRange: tv.selectedRange())
+        pump(0.1)
+
+        // Focus on the plus control (its proxy is the first of the three
+        // header buttons); the pin is what SwiftUI focus reports.
+        let plusProxy = try #require(controlProxies(in: window).first)
+        window.makeFirstResponder(plusProxy)
+        pump(0.2)
+        controller.chrome.setKeyboardPinned(true)
+        #expect(controller.chrome.header, "keyboard focus pins the header")
+
+        controller.newNote()
+        pump(0.35)
+        let newTV = try #require(window.contentView.flatMap(findTextView))
+        #expect(window.firstResponder === newTV, "the text view is first responder")
+        #expect(!controller.chrome.header, "the header is not pinned any more")
+    }
+
+    /// ⌘N on an already empty note reuses it instead of stacking empties
+    /// (double-clicking plus must make at most one new note).
+    @Test func newNoteReusesCurrentEmptyNote() throws {
+        let controller = makeController()
+        defer { controller.window.orderOut(nil) }
+        let firstID = controller.noteID
+        let firstCount = controller.store.liveNotes.count
+        #expect(controller.note.text == "")
+
+        controller.newNote()
+        #expect(controller.noteID == firstID, "an empty current note is reused")
+        #expect(controller.store.liveNotes.count == firstCount)
+
+        let tv = try #require(controller.window.contentView.flatMap(findTextView))
+        controller.window.makeFirstResponder(tv)
+        tv.insertText("x", replacementRange: tv.selectedRange())
+        pump(0.1)
+        controller.newNote()
+        let secondID = controller.noteID
+        #expect(secondID != firstID, "a non-empty note gets a new neighbour")
+        #expect(controller.note.text == "")
+        controller.newNote()
+        #expect(controller.noteID == secondID, "the second ⌘N reuses the empty note")
+    }
+
+    /// A long pad name truncates in the middle; at the minimum window
+    /// width it must not push the text off the page, header hidden or not.
+    @Test func longPadNameDoesNotPushTextSideways() throws {
+        let controller = makeController()
+        let window = controller.window
+        defer { window.orderOut(nil) }
+        let name = String(repeating: "A", count: 25)
+        _ = try controller.workspace.apply(.createProject(name: name))
+        controller.switchPad(.project(name))
+        window.setFrame(NSRect(x: 80, y: 80, width: 360, height: 460), display: true)
+        controller.render()
+        pump(0.5)
+
+        #expect(window.contentView?.bounds.width == 360)
+        let tv = try #require(window.contentView.flatMap(findTextView))
+        let inWindow = tv.convert(tv.bounds, to: nil)
+        #expect(inWindow.minX >= 0, "the text starts on the page, got \(inWindow)")
+        #expect(inWindow.maxX <= 360, "the text ends on the page, got \(inWindow)")
+        var popupMaxX: CGFloat = 0
+        func findPopup(_ v: NSView) {
+            if v is NSPopUpButton { popupMaxX = max(popupMaxX, v.convert(v.bounds, to: nil).maxX) }
+            v.subviews.forEach(findPopup)
+        }
+        if let content = window.contentView { findPopup(content) }
+        #expect(popupMaxX <= 360, "the pad menu stays in the window, got \(popupMaxX)")
+    }
+
+    /// Hiding and reopening the overlay recomputes the header from where
+    /// the pointer really is, instead of leaving it up from before.
+    @Test func toggleResetsHeaderFromRealPointerPosition() throws {
+        let controller = makeController()
+        let window = controller.window
+        defer { window.orderOut(nil) }
+        controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 460)
+        #expect(controller.chrome.header)
+
+        controller.toggle()
+        #expect(!window.isVisible)
+        controller.toggle()
+        pump(0.35)
+        #expect(window.isVisible)
+
+        let content = try #require(window.contentView)
+        let origin = content.convert(content.bounds.origin, to: nil)
+        let screenPoint = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let x = screenPoint.x - origin.x
+        let fromTop = origin.y + content.bounds.height - screenPoint.y
+        let inside = x >= 0 && x <= content.bounds.width && fromTop >= 0 && fromTop <= content.bounds.height
+        let expected = inside && fromTop <= ZenMetrics.headerBand
+        #expect(controller.chrome.header == expected,
+                "header=\(controller.chrome.header) expected=\(expected) fromTop=\(fromTop) inside=\(inside)")
     }
 
     // MARK: - Snapshots
@@ -221,10 +434,8 @@ import Testing
             try snap(controller.window, "10-c13-rest-\(mode)")
             controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 460)
             try snap(controller.window, "11-c13-top-\(mode)")
-            controller.chrome.pointer(CGPoint(x: 630, y: 10), height: 460, width: 640)
-            try snap(controller.window, "12-c13-corner-\(mode)")
             controller.chrome.pointer(CGPoint(x: 300, y: 450), height: 460)
-            try snap(controller.window, "13-c13-bottom-\(mode)")
+            try snap(controller.window, "12-c13-bottom-\(mode)")
         }
         controller.window.appearance = nil
     }

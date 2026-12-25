@@ -50,27 +50,6 @@ import Testing
         #expect(!chrome.footer, "leaving the footer exit band hides it")
     }
 
-    @Test func hotCornerIsTrackedAndTypingHidesIt() {
-        let chrome = ZenChrome()
-        chrome.pointer(CGPoint(x: 560, y: 10), height: 480, width: 640)
-        #expect(!chrome.corner, "outside the corner nothing is tracked")
-        chrome.pointer(CGPoint(x: 568, y: 44), height: 480, width: 640)
-        #expect(chrome.corner, "the top right corner is tracked")
-        chrome.pointer(CGPoint(x: 552, y: 56), height: 480, width: 640)
-        #expect(chrome.corner, "stays inside the corner exit band")
-        chrome.pointer(CGPoint(x: 551, y: 56), height: 480, width: 640)
-        #expect(!chrome.corner, "leaving the corner hides it")
-
-        chrome.pointer(CGPoint(x: 630, y: 10), height: 480, width: 640)
-        #expect(chrome.corner)
-        chrome.typing()
-        #expect(!chrome.corner && !chrome.header, "typing clears the corner")
-        chrome.pointer(CGPoint(x: 630, y: 10), height: 480, width: 640)
-        #expect(chrome.corner)
-        chrome.pointer(nil, height: 480, width: 640)
-        #expect(!chrome.corner)
-    }
-
     @Test func keyboardPinKeepsHeaderForFocusAndTyping() {
         let chrome = ZenChrome()
         chrome.setKeyboardPinned(true)

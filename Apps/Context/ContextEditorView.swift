@@ -41,8 +41,10 @@ struct ContextEditorRoot: View {
         ZStack {
             editor
             VStack(spacing: 0) {
-                CanvasHeader(controller: controller, pad: pad, pads: pads, onKeyboardFocus: { chrome.setKeyboardPinned($0) })
-                    .opacity(chrome.header ? 1 : 0)
+                // Hidden draws clear, never opacity 0: opacity removes the
+                // controls from the accessibility tree. Hit testing is off
+                // while hidden, so the mouse cannot click them either.
+                CanvasHeader(controller: controller, pad: pad, pads: pads, visible: chrome.header, onKeyboardFocus: { chrome.setKeyboardPinned($0) })
                     .allowsHitTesting(chrome.header)
                 Spacer(minLength: 0)
                 VStack(spacing: 8) {
@@ -66,6 +68,8 @@ struct ContextEditorRoot: View {
                 slashSelected = 0
             }, onImagePaste: { image in
                 controller?.handleImageDrop(image)
+            }, onComposing: { composing in
+                if composing { controller?.chrome.typing() }
             }, contextMenuItems: {
                 controller?.noteMenuItems(for: .canvas) ?? []
             })
@@ -262,6 +266,8 @@ struct PlainTextEditor: NSViewRepresentable {
     var onIndent: ((ChecklistItem.IndentDirection) -> Void)?
     var onSlash: ((String, NSRange) -> Void)?
     var onImagePaste: ((NSImage) -> Void)?
+    /// Reports input-method composition starting and ending.
+    var onComposing: ((Bool) -> Void)?
     var contextMenuItems: (() -> [NSMenuItem])?
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -273,6 +279,7 @@ struct PlainTextEditor: NSViewRepresentable {
         tv.onSlash = { fragment, range in onSlash?(fragment, range) }
         tv.onOpenURL = { url in NSWorkspace.shared.open(url) }
         tv.onImagePaste = { image in onImagePaste?(image) }
+        tv.onComposing = { composing in onComposing?(composing) }
         tv.contextMenuItems = contextMenuItems
         tv.isAutomaticLinkDetectionEnabled = false
         tv.font = ContextTheme.bodyFont
@@ -300,6 +307,7 @@ struct PlainTextEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let tv = scroll.documentView as? ContextTextView else { return }
         context.coordinator.onChange = onChange
+        tv.onComposing = { composing in onComposing?(composing) }
         tv.contextMenuItems = contextMenuItems
         let switched = context.coordinator.noteID != noteID
         context.coordinator.noteID = noteID
@@ -364,6 +372,8 @@ final class ContextTextView: NSTextView {
     var onOpenURL: ((URL) -> Void)?
     var onSlash: ((String, NSRange) -> Void)?
     var onImagePaste: ((NSImage) -> Void)?
+    /// True while an input method is composing marked text.
+    var onComposing: ((Bool) -> Void)?
     /// Note actions shown above the standard text items on right-click.
     var contextMenuItems: (() -> [NSMenuItem])?
     /// Whether a prose note's first line is set as a title.
@@ -409,11 +419,24 @@ final class ContextTextView: NSTextView {
         super.doCommand(by: selector)
     }
 
+    override func setMarkedText(
+        _ string: Any,
+        selectedRange: NSRange,
+        replacementRange: NSRange
+    ) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onComposing?(hasMarkedText())
+    }
+
     override func didChangeText() {
         super.didChangeText()
         // Marked text is provisional (an input method mid-composition or a
         // macOS inline prediction). Report only committed text.
-        guard !hasMarkedText() else { return }
+        guard !hasMarkedText() else {
+            onComposing?(true)
+            return
+        }
+        onComposing?(false)
         refreshStyling()
         onChange?(string)
         onCaret?(selectedRange().location)

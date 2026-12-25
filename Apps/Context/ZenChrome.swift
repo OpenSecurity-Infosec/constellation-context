@@ -18,45 +18,34 @@ enum ZenMetrics {
     static let footerBand: CGFloat = 40
     /// Once revealed, the footer stays until the pointer retreats this far.
     static let footerExitBand: CGFloat = 52
-    /// The hot corner at the top right. Nothing is drawn there yet: this
-    /// is the reserved place for the Vim toggle (card C15). Its state is
-    /// tracked now so that card only has to draw its control.
-    static let cornerWidth: CGFloat = 72
-    static let cornerExitWidth: CGFloat = 88
     /// How long the note-position dots stay after switching notes.
     static let positionFlash: Duration = .milliseconds(1200)
 }
 
 /// What chrome is visible right now. One rule for every group: nothing
-/// but the text at rest; the pointer near the top edge, the bottom edge
-/// or the top right corner reveals the matching group; it stays while
-/// the pointer is on it (with hysteresis past the band edge, so it cannot
-/// flicker) and goes when the pointer leaves or typing starts. The
-/// header also stays while a keyboard user has focus on one of its
-/// controls (`setKeyboardPinned`), so Full Keyboard Access can reach
-/// controls that are not drawn. The traffic lights are window buttons,
-/// not chrome: they always show.
+/// but the text at rest; the pointer near the top edge or the bottom
+/// edge reveals the matching group; it stays while the pointer is on it
+/// (with hysteresis past the band edge, so it cannot flicker) and goes
+/// when the pointer leaves or typing starts. The header also stays
+/// while a keyboard user has focus on one of its controls
+/// (`setKeyboardPinned`), so Full Keyboard Access can reach controls
+/// that are not drawn. The traffic lights are window buttons, not
+/// chrome: they always show.
 @MainActor
 final class ZenChrome: ObservableObject {
     @Published private(set) var header = false
     @Published private(set) var footer = false
-    /// The pointer is in the reserved hot corner. No control is drawn
-    /// there yet (see `ZenMetrics.cornerWidth`); card C15 puts the Vim
-    /// toggle in this corner.
-    @Published private(set) var corner = false
     @Published private(set) var positionFlash = false
     private var flashTask: Task<Void, Never>?
     private var pointerHeader = false
     private var keyboardPinned = false
 
     /// `point` is measured from the top-left of the canvas; nil means the
-    /// pointer left the window. `width` is the canvas width (0 when the
-    /// caller does not know it, which disables the corner).
-    func pointer(_ point: CGPoint?, height: CGFloat, width: CGFloat = 0) {
+    /// pointer left the window.
+    func pointer(_ point: CGPoint?, height: CGFloat) {
         guard let point else {
             pointerHeader = false
             if footer { footer = false }
-            if corner { corner = false }
             refreshHeader()
             return
         }
@@ -67,10 +56,6 @@ final class ZenChrome: ObservableObject {
             ? point.y >= height - ZenMetrics.footerExitBand
             : point.y >= height - ZenMetrics.footerBand
         if footer != nearBottom { footer = nearBottom }
-        let inCorner = width > 0 && (corner
-            ? point.x >= width - ZenMetrics.cornerExitWidth && point.y <= ZenMetrics.headerExitBand
-            : point.x >= width - ZenMetrics.cornerWidth && point.y <= ZenMetrics.headerBand)
-        if corner != inCorner { corner = inCorner }
         refreshHeader()
     }
 
@@ -80,7 +65,6 @@ final class ZenChrome: ObservableObject {
     func typing() {
         pointerHeader = false
         if footer { footer = false }
-        if corner { corner = false }
         refreshHeader()
     }
 
@@ -115,7 +99,7 @@ final class ZenChrome: ObservableObject {
 /// pointer, so the bands work over the full-bleed editor.
 @MainActor
 final class ZenContainerView: NSView {
-    var onPointer: ((CGPoint?, CGSize) -> Void)?
+    var onPointer: ((CGPoint?, CGFloat) -> Void)?
     private var tracking: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -132,13 +116,13 @@ final class ZenContainerView: NSView {
 
     override func mouseMoved(with event: NSEvent) { report(event) }
     override func mouseEntered(with event: NSEvent) { report(event) }
-    override func mouseExited(with event: NSEvent) { onPointer?(nil, bounds.size) }
+    override func mouseExited(with event: NSEvent) { onPointer?(nil, bounds.height) }
 
     private func report(_ event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         // Measure from the top so callers don't care about flipping.
         let fromTop = isFlipped ? p.y : bounds.height - p.y
-        onPointer?(CGPoint(x: p.x, y: fromTop), bounds.size)
+        onPointer?(CGPoint(x: p.x, y: fromTop), bounds.height)
     }
 }
 
