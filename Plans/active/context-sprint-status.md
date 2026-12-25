@@ -35,7 +35,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | C2 A link that opens one note | landed | Ember 1.1 High, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac | Opening a real link with the app running and quit still needs a check |
 | C3 Tools to create, read and show notes | landed | Ember 1.1 High, reviewed by the pilot | `4705836` | 653 tests. A Claude Code session used the installed tools on a made-up vault: list, print, create, safe repeat, read, and a private note answers like a missing one | `show_note` opening a real link. The project file goes stale when a note is made private in another app, until Context next refreshes it |
 | C13 Hidden controls, new-note button | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/near-mouse-controls` `15acf3c` | 591 tests, pictures compared with the screen | Not tried in the installed app |
-| A2 AI edits: the engine, no editor or tool | second review | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `98b150a` | 665 tests | No editor, no tool, not tried in the app |
+| A2 AI edits: the engine, no editor or tool | landed | Opus 5.6 Low, reviewed twice by Ember 1.1 | `feat/agent-turns` `98b150a` | All tests on `master`, 560 random steps and 40-step fuzz runs | No editor, no tool, not tried in the app. Known and small: an AI that guesses another AI's turn id learns that it is taken; a damaged undo record is listed as healthy until someone uses it; if another app marks a note private while the same lines are being typed in Context, only the copy stays private |
 | A1 Pictures, pages and crops for an AI | building | Opus 5.6 Low | `feat/handover` | | Which apps really take pictures needs a test with each app |
 | M2 Usage table, meter and limits | building | Ember 1.1 High | `feat/usage-meter` | | Owns `Sources/ContextAI`, `AISettings.swift` |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
@@ -53,7 +53,7 @@ Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 afte
 | `Sources/ContextAutomation/*` | A1, then C4. `Sources/ContextHarness/*`: nobody |
 | `Sources/ContextDomain/ContextSettings.swift` | nobody |
 | `Apps/Context/SettingsWindow.swift`, `LinkedVaultsSettings.swift`, `Settings/*` | nobody. `AISettings.swift` and `Sources/ContextAI/*`: M2 |
-| `Sources/ContextStore/Workspace.swift` | A2 (its own cases in `apply` only) |
+| `Sources/ContextStore/Workspace.swift` | nobody |
 | `Sources/ContextStore/NoteStore.swift` | nobody |
 | `Package.swift` | C16, C22 and W1 each add targets. The pilot settles clashes |
 
