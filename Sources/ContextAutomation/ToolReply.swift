@@ -55,6 +55,21 @@ public struct ToolReply: Sendable, Equatable {
         ToolReply(content: [.text(message)], isError: true)
     }
 
+    /// The `tools/call` result object. `isError` is sent only when true,
+    /// matching what this server sent before ToolReply existed.
+    var jsonValue: JSONValue {
+        var object: [String: JSONValue] = ["content": .array(content.map(\.jsonValue))]
+        if let structuredContent {
+            if case .object = structuredContent {
+                object["structuredContent"] = structuredContent
+            } else {
+                object["structuredContent"] = .object(["value": structuredContent])
+            }
+        }
+        if isError { object["isError"] = .bool(true) }
+        return .object(object)
+    }
+
     /// All text blocks joined in order.
     var plainText: String {
         content.compactMap { block in
@@ -131,20 +146,8 @@ public struct CheckedReply: Sendable, Equatable {
     /// All text blocks joined in order (the CLI's plain-string view).
     public var plainText: String { ToolReply(content: content).plainText }
 
-    /// The `tools/call` result object. `isError` is sent only when true,
-    /// matching what this server sent before ToolReply existed.
-    public var jsonValue: JSONValue {
-        var object: [String: JSONValue] = ["content": .array(content.map(\.jsonValue))]
-        if let structuredContent {
-            if case .object = structuredContent {
-                object["structuredContent"] = structuredContent
-            } else {
-                object["structuredContent"] = .object(["value": structuredContent])
-            }
-        }
-        if isError { object["isError"] = .bool(true) }
-        return .object(object)
-    }
+    /// The `tools/call` result object.
+    public var jsonValue: JSONValue { ToolReply(content: content, structuredContent: structuredContent, isError: isError).jsonValue }
 }
 
 /// Blacks out one text and counts it for the answer being made.

@@ -6,6 +6,8 @@ extension DocumentRegistry {
     ///
     /// Add a reader as one line of its own: `.adding(PDFReader())`.
     public static let context = DocumentRegistry.standard
+        .adding(ImageReader())
+        .adding(PDFReader())
         .adding(WordReader())
         .adding(SQLiteReader())
         .adding(CSVReader())

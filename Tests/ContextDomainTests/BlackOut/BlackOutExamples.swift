@@ -84,6 +84,9 @@ enum BlackOutExamples {
         #"{"name": "DB_PASSWORD", "value": "⟦hunter22⟧"}"#, "- name: DB_PASSWORD\n  value: ⟦hunter22⟧", "let password = \"⟦hunter22⟧\"", "config['password'] = '⟦hunter22⟧'",
         "password => '⟦hunter22⟧',", "if password == \"⟦hunter22⟧\" {", "Login: ⟦bob/hunter22⟧", "credentials: ⟦admin:hunter22⟧", "Passwords: ⟦hunter22⟧, ⟦Winter77⟧ and ⟦Sommer88⟧",
         "password:⟦hunter22⟧", "Password = ⟦12345678⟧", "bob:⟦hunter22⟧@db.example.com",
+        "password\t⟦hunter22⟧", "password\t\t⟦hunter22⟧", "password \t⟦hunter22⟧", "password\t ⟦hunter22⟧", "password\u{A0}⟦hunter22⟧",
+        "Passwort\t⟦Sommer2024!⟧", "api_key\t⟦9f8e7d6c5b4a3928⟧", "--password\t⟦hunter22⟧", "The password\tis\t⟦hunter22⟧.", "PIN\t⟦4821⟧",
+        "Password\t⟦p@ssw0rd99⟧ (old)",
     ]
 
     // MARK: - In tables, forms and over two lines
@@ -92,6 +95,7 @@ enum BlackOutExamples {
         "| Site | User | Password |\n|---|---|---|\n| Mail | bob | ⟦hunter22⟧ |\n| Shop | ada | ⟦swordfish⟧ |", "| User | bob |\n|---|---|\n| Password | ⟦hunter22⟧ |",
         "Site | PIN\n--- | ---\nDoor | ⟦4821⟧", "> | API key |\n> |:--|\n> | ⟦Xk29dLmQp47v⟧ |", "|Name|Token|\n|-|-|\n|`ci`|`⟦Xk29dLmQp47v⟧`|",
         "site,user,password\nmail,bob,⟦hunter22⟧\nshop,ada,⟦swordfish⟧\n", "user;Passwort\r\nbob;⟦hunter22⟧\r\n", "name\tapi_key\nci\t⟦Xk29dLmQp47v⟧",
+        "host\tuser\tpassword\nmail1\tbob\t⟦hunter22⟧\nshop\tada\t⟦swordfish⟧\n", "host\tPIN\nmail1\t⟦4821⟧\n", "user\tpassword\nbob\t⟦hunter22⟧\n",
         "url,username,password,note\nhttps://example.com,bob,\"⟦hunter22⟧\",\"old, unused\"\n",
         "password:\n  ⟦hunter22⟧", "Password:\n\n⟦hunter22⟧\n", "Password:\n```\n⟦hunter22⟧\n```\n", "password: |\n  ⟦swordfish⟧\nuser: bob", "Password:\n- ⟦hunter22⟧\n- ⟦Winter77⟧\n",
         "> Password:\n> ⟦hunter22⟧", "Password\n⟦hunter22⟧\nForgot password?", "## API key\n\n⟦Xk29dLmQp47v⟧\n", "PIN\n⟦48 21⟧\n",
@@ -134,5 +138,8 @@ enum BlackOutExamples {
         "Login: Tuesday 9:00", "login: https://example.com/login", "Credentials: see the vault", "pass: 12, fail: 3", "Pass: all of them", "auth: none", "Auth: OAuth2", "session cookie: set by the server",
         "phone: +49 30 1234567", "IBAN: DE00 1234 5678 9012 3456 78", "Order 48211234 shipped", "version: 1.2.3-beta4", "![[Screenshot 2026-12-24.png]]", "[[Passwords]]", "[Password reset](https://example.com/reset)",
         "# Passwords\n\nWe talked about how to keep them.", "Password\nRequirements", "Password:\nThe rules are below.", "Password:\n- at least 8 characters\n- one digit", "eyJ is how they begin", "eyJhbGciOiJIUzI1NiJ9 alone is a header",
+        "password\tchanged monthly", "password\tsee the vault", "the\tpassword\tis\tchanged monthly", "Password:\tsee the vault",
+        "name\tvalue\nbob\t1234", "host\tuser\tpassword\nmail\tbob\task Ada\n", "just\tsome\ttabbed\twords here", "PIN\tinsert the card slowly",
+        "a trailing dash -",
     ]
 }

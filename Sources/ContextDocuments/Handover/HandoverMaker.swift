@@ -14,8 +14,14 @@ public struct HandoverMaker: Sendable {
     public let registry: DocumentRegistry
     public let limits: HandoverLimits
     let abandoned: AbandonedWork
+    /// Opens the file. This process never does.
+    private let helper: ReaderHelper
 
-    public init(registry: DocumentRegistry = .context, limits: HandoverLimits = HandoverLimits(), abandoned: AbandonedWork = .shared) {
+    public init(
+        registry: DocumentRegistry = .context, limits: HandoverLimits = HandoverLimits(), abandoned: AbandonedWork = .shared,
+        helper: ReaderHelper = ReaderHelper()
+    ) {
+        self.helper = helper
         self.abandoned = abandoned
         self.registry = registry
         self.limits = limits
@@ -66,11 +72,8 @@ public struct HandoverMaker: Sendable {
             } catch where marks.ids.isEmpty { throw Self.unchecked(error) }
             let order = PictureDrawing.Order(
                 region: nil, cover: cover, size: size, budget: budget,
-                maxBase64: min(maxBase64, limits.pictureBase64), mayShrink: mayShrink)
-            let data = try file.data(limit: limits.fileBytes)
-            let outcome = try await deadline.run { [limits] in
-                try autoreleasepool { try PictureDrawing.image(data, format: file.format, order: order, limits: limits) }
-            }
+                maxBase64: min(maxBase64, limits.pictureBase64), mayShrink: mayShrink, maxSide: limits.side, maxPixels: limits.pixels)
+            let outcome = try await deadline.runAsync { [helper] in try await helper.drawing(ofPage: 1, in: file, order) }
             try file.checkUnchanged()
             guard case .picture(let bytes, let type, let width, let height, let frames) = outcome else { return (nil, isChecked) }
             BlackOutTally.current?.add(secrets)
@@ -82,7 +85,8 @@ public struct HandoverMaker: Sendable {
 
     private func open(_ file: DocumentFile, _ deadline: Deadline) async throws -> OpenedDocument {
         let opened = try await deadline.capped(seconds: limits.readerSeconds).runAsync { [registry] in
-            try await registry.open(file.url)
+            // That takes minutes, longer than any limit here.
+            try await ReaderHelper.$waitsForVision.withValue(false) { try await registry.open(file.url) }
         }
         // The marks were looked up for these bytes, so the words must be too.
         guard opened.file.hash == file.hash else { throw HandoverError.changedWhileReading }
@@ -96,6 +100,12 @@ public struct HandoverMaker: Sendable {
         case DocumentError.changedSinceMarked, DocumentError.markedPassageMissing, DocumentError.cannotCoverPicture:
             HandoverError.marksUnclear
         case DocumentError.changedWhileReading, DocumentError.notFound: HandoverError.changedWhileReading
+        case VisualDocumentError.visionNotReady: HandoverError.stillPreparing
+        case VisualDocumentError.damaged: HandoverError.damaged
+        case VisualDocumentError.lockedPDF: HandoverError.locked
+        case VisualDocumentError.empty: HandoverError.empty
+        case VisualDocumentError.imageTooLarge: HandoverError.tooManyPixels
+        case VisualDocumentError.tookTooLong: HandoverError.tookTooLong
         case DocumentError.tooLarge(let limit): HandoverError.tooLarge(megabytes: limit / 1_048_576)
         default: HandoverError.unreadable
         }
@@ -117,6 +127,9 @@ public struct HandoverMaker: Sendable {
         var passages: [Passage] = []
         /// The passwords and keys each passage held, by its id.
         var secrets: [String: Set<Int>] = [:]
+        /// Pages with words the reader couldn't get at (part letter "u").
+        /// One could be a password, so these pages aren't shown.
+        var uncheckedPages: Set<Int> = []
         /// Why there are none, for the AI.
         var problem: String?
     }
@@ -148,6 +161,7 @@ public struct HandoverMaker: Sendable {
                 let opened = try await open(file, deadline)
                 let covered = CoveredPassages(try opened.passagesForAI(leaving: marks))
                 words.passages = covered.passages
+                words.uncheckedPages = Set(opened.passagesForPerson.filter { $0.id.hasPrefix("u") }.flatMap { $0.areas.map(\.page) })
                 words.secrets = Dictionary(zip(covered.passages.map(\.id), covered.secrets)) { $0.union($1) }
                 if opened.isNameOnly {
                     words = Words(problem: "Context can't read the words in this kind of file yet.")
@@ -175,9 +189,7 @@ public struct HandoverMaker: Sendable {
             asked = found
         }
 
-        let data = try file.data(limit: limits.fileBytes)
-        let pdf: PDFPages? = file.kind == .pdf ? try await deadline.run { try PDFPages(data) } : nil
-        let count = pdf?.count ?? 1
+        let count = file.kind == .pdf ? try await deadline.runAsync { [helper] in try await helper.pageCount(of: file) } : 1
         if wantsPicture, !cover.allSatisfy({ $0.page <= count }) {
             // The reader and the page don't agree, so paint can't be trusted.
             notes.append(Self.cannotCover)
@@ -230,6 +242,12 @@ public struct HandoverMaker: Sendable {
             // The label costs tokens too.
             let room = answer.tokensLeft - 80
             if !isFirst, textTokens(body) > room { (stopped, next) = (Self.budgetReason(request), index); break }
+            if wantsPicture, words.uncheckedPages.contains(number) {
+                answer.add("\(place) isn't sent as a picture, because Context couldn't read all the words on it.")
+                if !body.isEmpty { answer.add(isFirst ? Self.cut(body, to: room) : body) }
+                countSecrets()
+                continue
+            }
             guard wantsPicture else {
                 answer.add(isFirst ? Self.cut(body, to: room) : body)
                 countSecrets()
@@ -240,7 +258,8 @@ public struct HandoverMaker: Sendable {
             }
             var order = PictureDrawing.Order(
                 region: region, cover: cover.filter { $0.page == number }, size: request.size,
-                budget: room - textTokens(body), maxBase64: limits.pictureBase64, mayShrink: isFirst)
+                budget: room - textTokens(body), maxBase64: limits.pictureBase64, mayShrink: isFirst,
+                maxSide: limits.side, maxPixels: limits.pixels)
             if isFirst, order.budget < request.size.maxTokens {
                 // Words may take half. The picture gets what they leave.
                 body = Self.cut(body, to: max(room / 2, room - request.size.maxTokens))
@@ -249,13 +268,10 @@ public struct HandoverMaker: Sendable {
 
             let outcome: PictureDrawing.Outcome
             do {
-                outcome = try await deadline.run { [order, limits] in
-                    if let pdf { return try pdf.draw(number, order: order) }
-                    return try autoreleasepool { try PictureDrawing.image(data, format: file.format, order: order, limits: limits) }
-                }
+                outcome = try await deadline.runAsync { [order, helper] in try await helper.drawing(ofPage: number, in: file, order) }
             } catch HandoverError.tookTooLong where !isFirst {
                 (stopped, next) = ("Drawing took too long.", index); break
-            } catch HandoverError.damaged where file.kind == .pdf {
+            } catch VisualDocumentError.damaged where file.kind == .pdf {
                 answer.add("\(place) can't be drawn. It may be damaged." + (body.isEmpty ? "" : "\n\n" + body))
                 countSecrets()
                 continue

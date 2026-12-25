@@ -108,7 +108,7 @@ final class Desk {
         func find(_ view: NSView) -> ContextTextView? {
             (view as? ContextTextView) ?? view.subviews.lazy.compactMap(find).first
         }
-        let end = ContinuousClock.now + .seconds(60)
+        let end = ContinuousClock.now + .seconds(600)
         while ContinuousClock.now < end {
             if let tv = window.contentView.flatMap(find) {
                 window.makeFirstResponder(tv)

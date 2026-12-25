@@ -710,11 +710,14 @@ struct CSVSortKeys {
 /// The table's name, columns, row count and a few sample rows, within
 /// `TablePassages`' limits.
 public struct CSVReader: DocumentReader {
-    public init() {}
+    private let limits: TablePassages.Limits
+    public init() { self.init(limits: .init()) }
+    /// For tests, where a busy Mac must not trip a time limit.
+    init(limits: TablePassages.Limits) { self.limits = limits }
 
     public var formats: Set<DocumentFormat> { [.csv, .tsv] }
 
     public func passages(of file: DocumentFile) async throws -> [Passage] {
-        try await TablePassages.read(largest: file.size) { try await CSVTableFile.open(file.url) }
+        try await TablePassages.read(largest: file.size, limits: limits) { try await CSVTableFile.open(file.url, timeLimit: limits.query) }
     }
 }

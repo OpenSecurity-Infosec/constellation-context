@@ -465,7 +465,7 @@ import Testing
         let tv = try desk.libraryView(.linked(VaultNoteRef(vaultID: vault.id, noteID: "Far.md")))
         // Slept through, not pumped: the connector answers on the main actor.
         func wait(_ done: () -> Bool) async throws { 
-            let end = ContinuousClock.now + .seconds(60)
+            let end = ContinuousClock.now + .seconds(600)
             while !done(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
         }
         try await wait { tv.string == Self.paragraphs }

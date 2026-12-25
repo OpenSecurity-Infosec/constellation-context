@@ -2,6 +2,7 @@
 import ContextDomain
 import ContextStore
 import ContextVault
+import ContextIndex
 import CryptoKit
 import Foundation
 import Testing
@@ -22,7 +23,8 @@ private final class Vault {
     var workspace: Workspace { api.workspace }
 
     init(tools: ToolRegistry = .standard) throws {
-        api = Automation(vault: BaseVault(root: root), tools: tools, openLink: { _ in })
+        api = Automation(vault: BaseVault(root: root), tools: tools, openLink: { _ in },
+                         indexURL: root.appendingPathComponent(".context/absent-index.sqlite"))
         try workspace.apply(.createProject(name: project))
         try workspace.apply(.createProject(name: "Plain"))
         let body = "# Shop \(Secret.key)\n\nPassword: \(Secret.password)\nPIN: \(Secret.pin)\n![[\(Secret.token).png]]\n"
@@ -49,6 +51,8 @@ private final class Vault {
         let process = Process(), input = Pipe()
         let output = root.appendingPathComponent(".out-\(UUID().uuidString)"), error = root.appendingPathComponent(".err-\(UUID().uuidString)")
         for file in [output, error] { FileManager.default.createFile(atPath: file.path, contents: nil) }
+        // Foundation then looks for Application Support here, not at the person's.
+        process.environment = ["CFFIXED_USER_HOME": root.appendingPathComponent(".context").path]
         process.executableURL = Bundle(for: Vault.self).bundleURL.deletingLastPathComponent().appendingPathComponent("contextctl")
         process.arguments = ["--vault", root.path] + arguments
         process.standardInput = input
@@ -102,6 +106,8 @@ private func leaks(_ text: String) -> [String] {
             "read_file": [["path": .string("Files/shop.txt")], ["path": .string("Files/shop.csv")], ["path": file],
                           ["path": file, "forms": .array([.string("data")])], ["path": file, "max_tokens": .integer(500)], ["path": .string("Files/\(Secret.token).png")],
                           ["path": .string("Files/none \(Secret.token)")]],
+            "search_context": [["query": .string("Shop")], ["query": .string(Secret.token)],
+                               ["query": .string("   ")], ["query": .string("Shop"), "limit": .integer(99)]],
         ]
     }
 
@@ -123,9 +129,17 @@ private func leaks(_ text: String) -> [String] {
             #expect(leaks(text).isEmpty, "\(line): \(text)")
         }
         // Every tool that hands over words said how many it covered.
-        for name in ["print_context", "read_note", "read_file", "list_projects"] {
+        for name in ["print_context", "read_note", "read_file", "list_projects", "search_context"] {
             let index = try #require(lines.firstIndex { $0.0 == name })
-            #expect(String(decoding: answers[index + 1], as: UTF8.self).contains("blacked out."), "\(name)")
+            var text = String(decoding: answers[index + 1], as: UTF8.self)
+            // On a busy Mac a search may run out of its two seconds and say so.
+            for _ in 0..<60 where text.contains("Not everything was searched") {
+                try await Task.sleep(for: .seconds(1))
+                let again = try await vault.pipe(["mcp"], [hello, lines[index].1]).output.split(separator: 10)
+                text = String(decoding: try #require(again.last), as: UTF8.self)
+                #expect(leaks(text).isEmpty, "\(name): \(text)")
+            }
+            #expect(text.contains("blacked out."), "\(name)")
         }
     }
 

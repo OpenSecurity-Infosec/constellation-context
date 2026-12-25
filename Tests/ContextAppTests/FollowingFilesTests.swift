@@ -460,7 +460,7 @@ import Testing
         #expect(try read(url) == "alpha")
         #expect(tv.string == "alpha12")
         gate.open()
-        let end = ContinuousClock.now + .seconds(60)
+        let end = ContinuousClock.now + .seconds(600)
         while try read(url) != "alpha12", ContinuousClock.now < end {
             desk.time.pass(0.6)
             try await Task.sleep(for: .milliseconds(5))

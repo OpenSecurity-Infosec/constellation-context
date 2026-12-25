@@ -197,6 +197,38 @@ private struct FakeReader: DocumentReader {
         #expect(throws: DocumentError.markedPassageMissing) { try nameOnly.textForAI(leaving: LeaveOut(ids: ["p1#2"], sourceHash: hash)) }
     }
 
+    /// An id is a position. If other words turn up there, the mark must not
+    /// move to them without a word.
+    @Test func aMarkHoldsTheWordsItWasMadeFor() async throws {
+        let url = try folder.add("a.pdf", Sample.pdf)
+        func open(_ text: String, id: String = "p1#1") async throws -> OpenedDocument {
+            try await DocumentRegistry([FakeReader(passages: [
+                Passage(id: id, text: text, place: ""), Passage(id: "p2#1", text: "Terms", place: ""),
+            ])]).open(url)
+        }
+        let before = try await open("Fees 4,000")
+        let mark = before.passagesForPerson[0].mark
+        #expect(mark.hasPrefix("p1#1.") && Passage.isValid(id: mark))
+        let marks = LeaveOut(ids: [mark], sourceHash: before.file.hash)
+        #expect(try before.textForAI(leaving: marks) == "Terms")
+        #expect(marks.leavesOut(before.passagesForPerson[0]) && !marks.leavesOut(before.passagesForPerson[1]))
+
+        let after = try await open("Scope")
+        #expect(throws: DocumentError.markedPassageMissing) { try after.textForAI(leaving: marks) }
+
+        // Marks from before the hash hold for words from the file itself, but
+        // not for words Vision found.
+        let old = LeaveOut(ids: ["p1#1"], sourceHash: before.file.hash)
+        #expect(try before.textForAI(leaving: old) == "Terms")
+        for id in ["i1#1", "r1#1"] {
+            let read = try await open("Fees 4,000", id: id)
+            #expect(throws: DocumentError.markedPassageMissing) {
+                try read.textForAI(leaving: LeaveOut(ids: [id], sourceHash: read.file.hash))
+            }
+            #expect(try read.textForAI(leaving: LeaveOut(ids: [read.passagesForPerson[0].mark], sourceHash: read.file.hash)) == "Terms")
+        }
+    }
+
     // MARK: Registry
 
     @Test func theLastReaderForAFormatWins() async throws {

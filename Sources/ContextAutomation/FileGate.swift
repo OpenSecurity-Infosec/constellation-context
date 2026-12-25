@@ -9,6 +9,8 @@ import Foundation
 struct FileGate {
     let vault: BaseVault
     var largestFile = HandoverLimits().fileBytes
+    /// See `CompanionStore.companionNames`.
+    var companionNames: (@Sendable (URL) -> [String]?)?
 
     /// A file that may be shared.
     struct Allowed {
@@ -170,8 +172,11 @@ struct FileGate {
     /// folder belongs to a linked vault. Nothing tells `contextctl` which
     /// folders are linked, so look in both places.
     private func stores(for file: URL) -> [CompanionStore] {
-        [CompanionStore(base: vault, linkedFolders: []),
-         CompanionStore(base: vault, linkedFolders: [file.deletingLastPathComponent()])]
+        [[], [file.deletingLastPathComponent()]].map {
+            var store = CompanionStore(base: vault, linkedFolders: $0)
+            store.companionNames = companionNames
+            return store
+        }
     }
 
     private func companionPlaces(_ file: URL) throws -> [URL] {

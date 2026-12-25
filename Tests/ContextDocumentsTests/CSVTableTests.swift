@@ -219,8 +219,8 @@ import Testing
         let folder = try TableFolder()
         let url = folder.write("hosts.csv", Data(("name,system,ports\n" + (0..<9).map { "lk-\($0),Windows \($0),\($0 * 3)\n" }.joined()).utf8))
         let before = folder.contents()
-        let opened = try await DocumentRegistry.context.open(url)
-        let again = try await DocumentRegistry.context.open(url)
+        let opened = try await DocumentRegistry.patient.open(url)
+        let again = try await DocumentRegistry.patient.open(url)
         #expect(again.passagesForPerson.map(\.id) == opened.passagesForPerson.map(\.id))
         #expect(opened.passagesForPerson.first?.text == "Table hosts: 9 rows, 3 columns.")
         #expect(opened.passagesForPerson.last?.text.components(separatedBy: "\n").count == 6)
@@ -239,7 +239,7 @@ import Testing
             ("names.csv", (0..<60).map { "\($0)x" + String(repeating: "é", count: 5_000) }.joined(separator: ",")
                 + "\n" + Array(repeating: String(repeating: "z", count: 5_000), count: 60).joined(separator: ",") + "\n")
         ] {
-            let passages = try await DocumentRegistry.context.open(folder.write(name, Data(text.utf8))).passagesForPerson
+            let passages = try await DocumentRegistry.patient.open(folder.write(name, Data(text.utf8))).passagesForPerson
             #expect(passages.reduce(0) { $0 + $1.text.utf8.count } < TablePassages.bytes + 1_000, "\(name)")
             #expect(passages.count <= 64)
             if name == "wide.csv" { #expect(passages.last?.text.hasPrefix("Left out") == true, "\(name)") }

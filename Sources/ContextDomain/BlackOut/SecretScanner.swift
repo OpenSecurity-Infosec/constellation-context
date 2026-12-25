@@ -78,13 +78,13 @@ struct SecretScanner {
                 if before != 45, let end = keyBlock(at) { next = end } else if before == 32, at >= coveredTo {
                     if at + 1 < b.count, b[at + 1] == 32 { stated(at, valueAt: at + 2) } else { flag(at) }
                 }
-            case 32: if at >= coveredTo { spaced(at) }
+            case 32, 9: if at >= coveredTo, at == 0 || !Self.isBlank(b[at - 1]) { spaced(at) }
             case 39: if at >= coveredTo, matches(at, "'s ") { stated(at, valueAt: at + 3) }
             default:
                 if let end = token(at, isStart: isStart) { next = end } else if isStart {
                     switch byte | 0x20 {
                     case 98: bearerOrBasic(at) // b
-                    case 105, 119, 108, 101, 116, 97, 115, 102, 99, 0xE3: if before == 32, at >= coveredTo { linked(at) } // i w l e t a s f c é
+                    case 105, 119, 108, 101, 116, 97, 115, 102, 99, 0xE3: if Self.isBlank(before), at >= coveredTo { linked(at) } // i w l e t a s f c é
                     case 48...57: if let end = telegram(at) { next = end }
                     default: break
                     }
@@ -741,6 +741,7 @@ struct SecretScanner {
 
     /// `curl -u name:x`, `redis-cli -a x` and `sshpass -p x`. `--password x` is in `spaced`.
     private mutating func flag(_ at: Int) {
+        guard at + 1 < b.count else { return }
         if b[at + 1] == 45 {
             for name in Self.userFlags where matches(at, name) {
                 let from = at + name.utf8CodeUnitCount
@@ -784,27 +785,30 @@ struct SecretScanner {
         add(colon + 1..<end)
     }
 
-    /// `password hunter22`, with only a space between.
+    /// `password hunter22`, with only blanks between: spaces, tabs, or both.
+    /// `at` is the first blank of the run, so a long run is read once.
     private mutating func spaced(_ at: Int) {
-        guard at > 2, at + 3 < b.count, !Self.isSpace(b[at + 1]) else { return }
-        if matches(at, " d'") { return } // Parola d'ordine
+        var from = at
+        while from < b.count, Self.isBlank(b[from]) { from += 1 }
+        guard at > 2, from < b.count, !Self.isSpace(b[from]) else { return }
+        if b[from] == 100, from + 1 < b.count, b[from + 1] == 39 { return } // Parola d'ordine
         // Other scripts are for `native`.
-        guard b[at - 1] < 128, Self.isAlnum(b[at - 1]), mayHoldSecret(from: at + 1, to: runEnd(at + 1)) || isFlag(before: at), let label = label(before: at), !label.isLinked else { return }
-        if label.isFlag { return value(label, from: at + 1, isTight: true) }
-        let end = valueEnd(at + 1, runEnd(at + 1))
-        guard end > at + 1, !isPlaceholder(at + 1..<end), !(at + 1..<min(end, at + 5)).contains(where: { isMark($0) }) else { return }
-        let isQuoted = Self.isAny(b[at + 1], 34, 39, 96)
+        guard b[at - 1] < 128, Self.isAlnum(b[at - 1]), mayHoldSecret(from: from, to: runEnd(from)) || isFlag(before: at), let label = label(before: at), !label.isLinked else { return }
+        if label.isFlag { return value(label, from: from, isTight: true) }
+        let end = valueEnd(from, runEnd(from))
+        guard end > from, !isPlaceholder(from..<end), !(from..<min(end, from + 4)).contains(where: { isMark($0) }) else { return }
+        let isQuoted = Self.isAny(b[from], 34, 39, 96)
         switch label.kind {
         case .password, .phrase, .key:
-            if isQuoted { value(label, from: at + 1, isTight: false) } else if end - at > 6, isStrong(at + 1..<end), hasLetterAndDigit(at + 1..<end) || label.kind != .key {
-                guard !isPath(at + 1..<end), !isCode(at + 1..<end) else { return }
-                add(at + 1..<end)
+            if isQuoted { value(label, from: from, isTight: false) } else if end - from > 5, isStrong(from..<end), hasLetterAndDigit(from..<end) || label.kind != .key {
+                guard !isPath(from..<end), !isCode(from..<end) else { return }
+                add(from..<end)
             }
         case .pin:
-            if Self.isAny(b[at - 1], 67, 86), digits(at + 1..<end), end - at == 4 { return add(at + 1..<end) } // CVC 731
+            if Self.isAny(b[at - 1], 67, 86), digits(from..<end), end - from == 3 { return add(from..<end) } // CVC 731
             // "pin 4821" may be a chip's, "PIN 4821" and "door code 4821" aren't.
-            guard Self.isAny(b[at - 1], 78, 101, 69), !label.isSentence, isCode(ofPin: at + 1..<end) else { return }
-            add(at + 1..<end)
+            guard Self.isAny(b[at - 1], 78, 101, 69), !label.isSentence, isCode(ofPin: from..<end) else { return }
+            add(from..<end)
         default: break
         }
     }
@@ -832,16 +836,17 @@ struct SecretScanner {
         "now ", "set to ", "still ", "currently ", "just ", "jetzt ", "actually ", "dann ", "agora ", "ahora ", "maintenant ", "adesso ", "ora ",
     ]
 
-    /// The password *is* hunter22. `at` begins the word between.
+    /// The password *is* hunter22. `at` begins the word between. The blank
+    /// after the word may be a space or a tab, or blanks mixed.
     private mutating func linked(_ at: Int) {
-        for word in Self.links where (word.utf8Start[0] == b[at] || word.utf8Start[0] == b[at] | 0x20) && matchesAnyCase(at, word) {
-            var from = at + word.utf8CodeUnitCount
+        for word in Self.links where (word.utf8Start[0] == b[at] || word.utf8Start[0] == b[at] | 0x20) && matchesLink(at, word) {
+            var from = at + word.utf8CodeUnitCount - 1
             while from < b.count, from < at + 16, Self.isBlank(b[from]) { from += 1 }
             for filler in Self.fillers where matchesAnyCase(from, filler) {
                 from += filler.utf8CodeUnitCount
             }
             var end = at
-            while end > 0, b[end - 1] == 32 || b[end - 1] == 44 { end -= 1 } // "…, c'est x"
+            while end > 0, Self.isBlank(b[end - 1]) || b[end - 1] == 44 { end -= 1 } // "…, c'est x"
             return stated(end, valueAt: from)
         }
     }
@@ -906,7 +911,7 @@ struct SecretScanner {
             // 2024年 is a year.
             guard isCode(ofPin: from..<end), !matches(end, "年"), !matches(end, "년") else { return }
         } else if label.kind == .password, digits(from..<end) {
-            guard end - from >= 5, end >= b.count || b[end] != 32 || standsAlone(end, lineEnd(end)) else { return }
+            guard end - from >= 5, end >= b.count || !Self.isBlank(b[end]) || standsAlone(end, lineEnd(end)) else { return }
         } else { guard isStrong(from..<end) else { return } }
         add(from..<end)
     }
@@ -937,7 +942,7 @@ struct SecretScanner {
             guard label.isPlural || Self.isAny(next < b.count ? b[next] : 0, 44, 47) && start != from, rounds < 64 else { break }
             rounds += 1
             from = next
-            while from < end, [32, 44, 47, 59, 34, 39, 96].contains(b[from]), from < next + 6 { from += 1 }
+            while from < end, [32, 9, 44, 47, 59, 34, 39, 96].contains(b[from]), from < next + 6 { from += 1 }
             for word in Self.joins where matches(from, word) { from += word.utf8CodeUnitCount }
             if from == next { break }
             if from < end, Self.isAny(b[from - 1], 34, 39, 96) { from -= 1 }
@@ -1641,6 +1646,14 @@ struct SecretScanner {
         return true
     }
 
+    /// A link word (`"is "`) in any case, followed by a blank of either kind.
+    private func matchesLink(_ at: Int, _ text: StaticString) -> Bool {
+        let count = text.utf8CodeUnitCount
+        guard at + count <= b.count, Self.isBlank(b[at + count - 1]) else { return false }
+        for i in 0..<(count - 1) where b[at + i] != text.utf8Start[i] && b[at + i] | 0x20 != text.utf8Start[i] { return false }
+        return true
+    }
+
     /// `text` is lower case, with letters and spaces only.
     private func matchesAnyCase(_ at: Int, _ text: StaticString) -> Bool {
         let count = text.utf8CodeUnitCount
@@ -1830,7 +1843,7 @@ private struct PlainBytes {
             case 0x2000...0x200A, 0x202F, 0x205F, 0x3000: return .as(32)
             case 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x2069, 0xFE00...0xFE0F, 0xFEFF: return .nothing
             case 0x2028, 0x2029: return .as(10)
-            case 0x2010...0x2015: return .as(45)
+            case 0x2010...0x2015, 0x2212: return .as(45)
             case 0x2192, 0x21D2: return .as(61) // "password → x"
             case 0x2018...0x201B, 0x2039, 0x203A: return .as(39)
             case 0x201C...0x201F, 0x300C...0x300F: return .as(34) // “ and 「
