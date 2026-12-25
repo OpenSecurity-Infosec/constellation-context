@@ -148,6 +148,30 @@ import UniformTypeIdentifiers
         }
     }
 
+    /// Every writing Vision knows, with the real helper in its jail. One that
+    /// fails there takes the whole picture with it, also in a mixed one.
+    @Test(arguments: [
+        ("Latin", ["The ferry leaves at nine"], ["ferry leaves"]),
+        ("Chinese", ["渡轮早上九点出发", "请在码头等候"], ["渡轮", "码头"]),
+        ("Japanese", ["フェリーは九時に出ます", "港で待ってください"], ["フェリー", "ください"]),
+        ("Korean", ["배는 아홉 시에 떠난다", "항구에서 기다리세요"], ["아홉", "항구"]),
+        ("Cyrillic", ["Паром уходит утром"], ["Паром"]),
+        ("Arabic", ["تغادر العبارة في التاسعة"], ["العبارة"]),
+        ("Thai", ["เรือออกเก้าโมงเช้า"], ["เรือ"]),
+        ("Hindi", ["नाव सुबह नौ बजे जाती है"], ["सुबह"]),
+        ("mixed", ["The ferry leaves at nine", "フェリーは九時に出ます", "Wait at the harbour"], ["ferry leaves", "フェリー", "harbour"]),
+    ])
+    func everyWritingIsRead(_ name: String, _ lines: [String], _ words: [String]) async throws {
+        try await Fixtures.waitForVision()
+        let url = Fixtures.tempURL("writing").appendingPathExtension("png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Fixtures.write(Fixtures.textImage(size: CGSize(width: 1_000, height: 500), lines: lines.enumerated().map {
+            (text: $1, at: CGPoint(x: 60, y: 380 - 130 * $0), fontSize: 56)
+        }).image, to: url, utType: .png)
+        let found = try await DocumentRegistry.standard.adding(ImageReader()).open(url).passagesForPerson.map(\.text).joined(separator: "\n")
+        for word in words { #expect(found.contains(word), "\(name): \(found)") }
+    }
+
     @Test func tiffAndHeicInputsAreRead() async throws {
         try await Fixtures.waitForVision()
         let (image, _) = try Fixtures.textImage(size: CGSize(width: 1200, height: 800), lines: [

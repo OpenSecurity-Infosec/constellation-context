@@ -70,6 +70,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             if !presented { controller.show() }
         }
         controller.startIndex()
+        ReaderWarmUp.start()
     }
 
     /// The old "Obsidian vault folder" setting becomes a linked vault once.

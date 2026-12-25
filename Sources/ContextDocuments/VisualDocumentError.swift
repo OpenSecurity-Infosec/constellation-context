@@ -34,7 +34,7 @@ public enum VisualDocumentError: String, Error, Codable, Sendable {
         case .noSuchPage: "This file doesn't have that page."
         case .tookTooLong: "This file took too long to read, so Context stopped."
         case .tooMuchMemory: "This file needs too much memory, so Context stopped reading it."
-        case .visionNotReady: "Text recognition isn't ready on this Mac yet. Try again in a few minutes."
+        case .visionNotReady: "Context is still getting ready to read pictures on this Mac. Try again in a few minutes."
         case .visionFailed: "macOS couldn't look for text in this picture."
         case .helperMissing: "Context can't read this file because part of the app is missing. Install Context again."
         case .helperFailed: "Something in this file stopped Context from reading it."
