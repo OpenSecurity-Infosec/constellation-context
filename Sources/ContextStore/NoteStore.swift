@@ -166,10 +166,11 @@ public final class NoteStore: @unchecked Sendable {
         }
         // The last notes are there at once, and the rest a moment later.
         let last = listing.stamps.compactMap { path, stamp in stamp.map { (path: path, date: $0.date) } }
-            .filter { !$0.path.hasPrefix(trash.path + "/") }.sorted { $0.date > $1.date }.prefix(20)
-        for file in last {
+            .filter { !$0.path.hasPrefix(trash.path + "/") }.sorted { $0.date > $1.date }
+        var shown = 0
+        for file in last where shown < 20 {
             guard let found = Found(URL(fileURLWithPath: file.path), false) else { continue }
-            lock.withLock { _ = add(found, isFirst: true) }
+            if lock.withLock({ add(found, isFirst: true) != nil }) { shown += 1 }
         }
         isFilling = true
         filling.enter()
@@ -861,6 +862,38 @@ public final class NoteStore: @unchecked Sendable {
 
     // MARK: - The folder
 
+    /// Whether `url` could be a companion (ADR-0003): its name without the
+    /// last `.md` has a dot (`Plan.md` in `Plan.md.md`, `Scope.pdf` in
+    /// `Scope.pdf.md`). Plain notes never pass this, so they cost nothing.
+    private static func couldBeCompanion(_ url: URL) -> Bool {
+        let name = url.lastPathComponent
+        guard name.utf8.count > 3, name.lowercased().hasSuffix(".md") else { return false }
+        return name.dropLast(3).contains(".")
+    }
+
+    /// True when `url` is a companion of the regular file beside it (the
+    /// name without the last `.md`): the source exists and the text is one.
+    /// An ordinary note that merely uses `leave_out:`/`source_hash:` with
+    /// no such file beside it is not a companion and stays a note.
+    private static func isExcludedCompanion(_ url: URL, _ text: String) -> Bool {
+        guard couldBeCompanion(url) else { return false }
+        let sibling = url.deletingLastPathComponent()
+            .appendingPathComponent(String(url.lastPathComponent.dropLast(3)))
+        var info = stat()
+        guard stat(sibling.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
+        return Companion.isCompanion(text)
+    }
+
+    /// Drops a companion from the notes. Its file stays untouched (nothing
+    /// trashed or deleted) and its index record stays, so it may show up
+    /// again under the same id when the source file goes away.
+    private func expelCompanion(_ id: UUID) -> Bool {
+        guard let entry = entries[id], let url = entry.url else { return false }
+        departed[id] = (url, entry.identity)
+        entries[id] = nil
+        return true
+    }
+
     /// A file no note is known for, as read away from the lock.
     private struct Found {
         var url: URL, isTrashed: Bool
@@ -871,7 +904,8 @@ public final class NoteStore: @unchecked Sendable {
             (self.url, self.isTrashed) = (url, isTrashed)
             stamp = FileStamp(of: url)
             identity = stamp?.identity
-            guard let data = try? Data(contentsOf: url), let text = NoteStore.decode(data) else { return nil }
+            guard let data = try? Data(contentsOf: url), let text = NoteStore.decode(data),
+                  !NoteStore.isExcludedCompanion(url, text) else { return nil }
             (self.data, self.text) = (data, text)
         }
     }
@@ -894,7 +928,9 @@ public final class NoteStore: @unchecked Sendable {
         for note in known {
             paths.insert(note.path)
             if let stamp = listing.stamps[note.path] {
-                if stamp == nil || stamp != note.stamp { other.append(note.id) }
+                // A candidate companion is looked at even when its file did
+                // not change: its source may have appeared beside it.
+                if stamp == nil || stamp != note.stamp || Self.couldBeCompanion(URL(fileURLWithPath: note.path)) { other.append(note.id) }
             } else if listing.misses(note.path) {
                 missing.append(note.id)
             }
@@ -988,7 +1024,9 @@ public final class NoteStore: @unchecked Sendable {
     private func add(_ file: Found, isFirst: Bool) -> UUID? {
         var file = file
         guard entries.byPath[file.url.path] == nil else { return nil }
-        if !isFirst, file.stamp == nil || FileStamp(of: file.url) != file.stamp {
+        // A candidate companion is re-read even on the first fill: its
+        // source may have appeared, or its text changed, since it was read.
+        if Self.couldBeCompanion(file.url) || (!isFirst && (file.stamp == nil || FileStamp(of: file.url) != file.stamp)) {
             guard let now = Found(file.url, file.isTrashed) else { return nil }
             file = now
         }
@@ -1021,6 +1059,12 @@ public final class NoteStore: @unchecked Sendable {
     @discardableResult
     private func take(_ id: UUID, savesTyping: Bool) -> Bool {
         guard let entry = entries[id], let url = entry.url else { return false }
+        // Before the stamp check and before any write: a file that became
+        // a companion (or gained its source) leaves the list untouched.
+        if Self.couldBeCompanion(url), let data = try? Data(contentsOf: url),
+           let text = Self.decode(data), Self.isExcludedCompanion(url, text) {
+            return expelCompanion(id)
+        }
         let stamp = FileStamp(of: url)
         guard stamp == nil || stamp != entry.stamp else { return false }
         var changed = false
@@ -1041,6 +1085,7 @@ public final class NoteStore: @unchecked Sendable {
             return changed
         }
         let read = Self.decode(data)
+        if let text = read, Self.isExcludedCompanion(url, text) { return changed || expelCompanion(id) }
         let isDoubtful = isInDoubt(&latest, data, read, now)
         entries[id]?.doubt = latest.doubt
         guard let text = read, !isDoubtful else { return changed }

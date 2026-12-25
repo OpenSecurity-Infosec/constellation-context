@@ -13,10 +13,15 @@ struct FolderListing {
     /// A folder that can't be read says nothing about its files.
     private var unread: Set<String> = []
 
+    /// Tests force the slow listing. Not for production use.
+    nonisolated(unsafe) static var forceOneByOne = false
+
     init(_ folders: [URL]) {
         for folder in folders {
             let path = folder.path
-            if !list(path), !listOneByOne(path) { unread.insert(path) }
+            if Self.forceOneByOne {
+                if !listOneByOne(path) { unread.insert(path) }
+            } else if !list(path), !listOneByOne(path) { unread.insert(path) }
         }
     }
 
