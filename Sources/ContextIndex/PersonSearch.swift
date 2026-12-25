@@ -104,7 +104,8 @@ extension IndexReader {
     /// the words, then text. The recent win ties, and matches in the text that
     /// are about as good count as a tie.
     /// - Parameter aiKinds: only files that are for the person's AIs in one
-    ///   of these kinds, without those no AI may see. Nil is no limit; an empty
+    ///   of these kinds. Hidden notes stay in, with their lock: this is the
+    ///   person's own view, and no AI gets anything from it. Nil is no limit; an empty
     ///   set matches nothing. With an empty `text` it lists everything of those
     ///   kinds, newest first.
     public func find(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil) async throws -> PersonAnswer {
@@ -137,7 +138,7 @@ extension IndexReader {
 
             var rows: [SQLiteRow]
             if matcher.isEmpty {
-                rows = try db.query("SELECT \(Self.columns) FROM item i WHERE i.companion = 0\(sql) ORDER BY \(touched) LIMIT \(aiKinds == nil ? 200 : -1)", bindings: values)
+                rows = try db.query("SELECT \(Self.columns) FROM item i WHERE i.companion = 0\(sql) ORDER BY \(touched) LIMIT 200", bindings: values)
             } else if !matcher.signs.isEmpty {
                 // The search table has words only, so every text is looked at.
                 let signs = matcher.signs.map(SQLiteValue.text)
@@ -145,7 +146,7 @@ extension IndexReader {
                     """
                     SELECT \(Self.columns) FROM item i JOIN item_text t ON t.id = i.id WHERE i.companion = 0\(sql)
                     \(signs.map { _ in " AND (instr(t.title, ?) OR instr(t.name, ?) OR instr(t.body, ?))" }.joined())
-                     ORDER BY \(signs.map { _ in "instr(t.title, ?) = 0" }.joined(separator: " OR ")), \(touched) LIMIT \(aiKinds == nil ? 50 : -1)
+                     ORDER BY \(signs.map { _ in "instr(t.title, ?) = 0" }.joined(separator: " OR ")), \(touched) LIMIT 50
                     """,
                     bindings: values + signs.flatMap { [$0, $0, $0] } + signs)
             } else {
@@ -157,28 +158,26 @@ extension IndexReader {
                       FROM item_fts f JOIN item i ON i.id = f.rowid
                      WHERE item_fts MATCH ? AND i.companion = 0\(sql)
                      ORDER BY place, CASE WHEN place < 2 THEN 0 ELSE round(bm25(item_fts, 8.0, 4.0, 1.0)) END, \(touched)
-                     LIMIT \(aiKinds == nil ? 50 : -1)
+                     LIMIT 50
                     """,
                     bindings: [.text(title), .text(title), .text(title + "\u{10FFFF}"), .text(matcher.ftsExpression)] + values)
                 // The index has names without their extension.
                 let typed = query.terms.joined(separator: " ")
                 if typed.contains(".") {
                     rows = try db.query(
-                        "SELECT \(Self.columns) FROM item i WHERE i.companion = 0 AND i.path LIKE ? ESCAPE '\\'\(sql) ORDER BY \(touched) LIMIT \(aiKinds == nil ? 20 : -1)",
+                        "SELECT \(Self.columns) FROM item i WHERE i.companion = 0 AND i.path LIKE ? ESCAPE '\\'\(sql) ORDER BY \(touched) LIMIT 20",
                         bindings: [.text("%\(Self.escaped(typed))%")] + values) + rows
                 }
             }
             var seen = Set<String>()
             for var item in rows.map({ Row($0).item }) where seen.insert(item.path).inserted {
                 try Task.checkCancellation()
-                if aiKinds != nil, answer.hits.count == (matcher.isEmpty ? 200 : 50) { break }
                 var body = ""
                 if !matcher.isEmpty || hidden.needsText {
                     body = try db.query("SELECT t.body FROM item i JOIN item_text t ON t.id = i.id WHERE i.path = ?", bindings: [.text(item.path)])
                         .first?.text(at: 0) ?? ""
                 }
                 item.isHiddenFromAI = item.isHiddenFromAI || hidden.holds(item.path, body)
-                if aiKinds != nil, item.isHiddenFromAI { continue }
                 guard !matcher.isEmpty else { answer.hits.append(SearchHit(item: item)); continue }
                 let snippet = matcher.snippet(of: body)
                 answer.hits.append(SearchHit(item: item, snippet: snippet.text, matches: snippet.matches))
@@ -276,7 +275,6 @@ public actor NoteFiles {
         func isHidden(_ note: IndexRecord) -> Bool { note.isHiddenFromAI || hidden.holds(note.path, note.body) }
         for note in found where filters.allSatisfy({ fits(note, $0) }) && kindFits(note) {
             try Task.checkCancellation()
-            if aiKinds != nil, isHidden(note) { continue }
             guard !matcher.isEmpty else { ranked.append((0, note)); continue }
             guard note.answers(matcher, []) else { continue }
             if !matcher.signs.isEmpty {

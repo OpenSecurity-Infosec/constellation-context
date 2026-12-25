@@ -1,13 +1,12 @@
 # No AI ever sees (card N4b)
 
-**State: built and tested, not reviewed, not ready to land.** Every way out in the table is covered. After joining the newest `master`, two tests fail because two cards disagree (see "Open"). The person lists tags (`#client`, also `#client/…`) and folders of the vault under Settings, AIs. For every AI such a note or file is as if it were `#private`. How it works is in ADR-0003. Not yet tried by hand in the installed app.
+**State: joined with the newest `master`, tests pass, not yet reviewed by someone else and not tried by hand in the installed app.** Every way out in the table is covered. The person lists tags (`#client`, also `#client/…`) and folders of the vault under Settings, AIs. For every AI such a note or file is as if it were `#private`. How it works is in ADR-0003.
 
 ## Open
 
-1. **"For my AIs" in ⌘K.** This card says that view leaves hidden notes out, `#private` ones included. The finder's filter landed later and shows them with a lock. So `FinderForMyAIsTests.theRealIndexFiltersIncludingPrivateOnes` and `notesWithoutAnIndexAreFilteredToo` fail here. No AI sees more either way. To leave them out: change those two tests. To show them: remove the two lines that skip hidden notes when `aiKinds` is set in `Sources/ContextIndex/PersonSearch.swift` (`find` in both types), and change `HiddenListIndexTests` and `AIKindTests.privateKindsStayCorrectForThePersonAndVanishForAnAI`.
-2. **A review by somebody else**, and the installed app: nobody has tried the row, the folder picker, VoiceOver or the keyboard by hand.
+1. **A review by somebody else**, and the installed app: nobody has tried the row, the folder picker, VoiceOver or the keyboard by hand.
 
-Tests: the whole suite passed before the last join (1948 tests, `eaa5353`). After it only the suites this touches were run: 348 tests, all but those two pass.
+Decided: ⌘K is the person's own view, so hidden notes stay in it with a lock, also under "For my AIs". No AI gets anything from that view.
 
 ## What a reviewer should try first
 
@@ -29,8 +28,8 @@ Tests: the whole suite passed before the last join (1948 tests, `eaa5353`). Afte
 | Notes from linked vaults in a pack | `HiddenFromAIsPackTests.linkedNotesAreAskedToo` |
 | Companions | `HiddenFromAIsTests.aCompanionWithSuchATagHidesItsFile` |
 | The index, without a new scan, and its limits | `HiddenListIndexTests` |
-| ⌘K: everything, with a lock; "For my AIs" leaves it out | `HiddenListIndexTests.everyAnswerFollowsTheList` |
-| The app's AI actions | `AIActionPrivacyTests.whatThePersonKeepsFromAIsSendsNothing` |
+| ⌘K: everything, with a lock, also under "For my AIs" | `HiddenListIndexTests.everyAnswerFollowsTheList` |
+| The app's AI actions, and "What the AI gets" (`AIGets` asks the same guard and the file) | `AIActionPrivacyTests.whatThePersonKeepsFromAIsSendsNothing` |
 | Building block for the suggester | `HiddenListTests.theBuildingBlockGoesByWordsAndPlace` |
 | Damaged settings, or a listed folder that is gone: nothing goes out | `damagedSettingsGiveNothingOut`, `aRenamedFolderStopsEverything` |
 | No tool writes `settings.json` | `noToolCanWriteTheSettings` |

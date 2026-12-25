@@ -65,10 +65,13 @@ import Testing
             let files = try await b.files.find("herons").hits
             #expect(Set(files.map(\.path)) == Self.every.subtracting(["Files/herons.csv"]))
             #expect(Set(files.filter(\.item.isHiddenFromAI).map(\.path)) == hidden.subtracting(["Files/herons.csv"]), "\(line)")
-            // "For my AIs", with words and without.
+            // "For my AIs" is still the person's own view: hidden notes stay in,
+            // with the lock, with words and without.
             for query in ["herons", ""] {
-                #expect(Set(try await b.reader.find(query, aiKinds: [.prompt]).hits.map(\.path)) == Self.notes.subtracting(hidden), "\(line)")
-                #expect(Set(try await b.files.find(query, aiKinds: [.prompt]).hits.map(\.path)) == Self.notes.subtracting(hidden), "\(line)")
+                for hits in [try await b.reader.find(query, aiKinds: [.prompt]).hits, try await b.files.find(query, aiKinds: [.prompt]).hits] {
+                    #expect(Set(hits.map(\.path)) == Self.notes, "\(line)")
+                    #expect(Set(hits.filter(\.item.isHiddenFromAI).map(\.path)) == hidden.intersection(Self.notes), "\(line)")
+                }
             }
         }
         try await check([], "none")
@@ -86,7 +89,7 @@ import Testing
         #expect(try await !b.reader.ai("herons").contains("Files/open.md"))
     }
 
-    /// Hidden ones are the best hits, and take no place of an open one.
+    /// For an AI, hidden ones take no place of an open one. The person's own view lists them.
     @Test func limitsCountOnlyWhatIsShown() async throws {
         let b = try await Bench()
         for number in 0..<30 {
@@ -97,7 +100,10 @@ import Testing
         _ = try await b.vault.built()
         try b.hide("#client\nClients/")
         #expect(try await b.reader.search(query: "egret", includePrivate: false, limit: 5).count == 5)
-        #expect(try await b.reader.find("egret", aiKinds: [.prompt]).hits.count == 5)
+        // The person's view lists hidden notes too, with the lock, up to its own limit.
+        let own = try await b.reader.find("egret", aiKinds: [.prompt]).hits
+        #expect(own.count == 50)
+        #expect(own.contains { $0.item.isHiddenFromAI })
         let list = b.list, vault = BaseVault(root: b.vault.root, hiddenList: list)
         let search = ToolSearch(vaultRoot: b.vault.root, databaseURL: b.vault.index, registry: .standard, hidden: try vault.hiddenFromAIs()) { path, _ in
             guard let hidden = try? vault.hiddenFromAIs(), let data = try? Data(contentsOf: b.vault.url(path)), !hidden.hides(b.vault.url(path), data),
