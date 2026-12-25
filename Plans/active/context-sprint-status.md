@@ -31,10 +31,10 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | C22 SQLite index | review said no, being redone | Opus 5.6 Low takes over | `feat/sqlite-index` | | Opening it a second time deleted the index, and changes were lost |
 | C22a Privacy check and SQLite wrapper | building | Opus 5.6 Low | `feat/privacy-and-sqlite` | | Lands before the index. M2, C3 and A2 wait on it |
 | W1 Whiteboard file format | in review | Opus 5.6 Low | `feat/ink-core` `48dfe5a` | 409 tests, 23 drawings round-trip | Not in the app. Not run on cortex02 |
-| N2 Settings panel | reviewed, fixes under way | Ember 1.1 High, reviewed by the pilot | `feat/settings-panel` `f0c960a` | 486 tests | Review found that changes would not take effect in the running app |
+| N2 Settings panel | landed | Ember 1.1 High, reviewed by the pilot | see git log | 583 tests on Matt's Mac, pictures compared with the screens | Shows General, Models and Knowledge only (D36). An unreadable settings file is not yet mentioned in the panel |
 | C2 A link that opens one note | landed | Ember 1.1 High, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac | Opening a real link with the app running and quit still needs a check |
 | C3 Tools to create, read and show notes | building | Ember 1.1 High | `feat/note-tools` | | |
-| A2 AI edits: the engine, no editor or tool | in review | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `caec51f` | 496 tests | No editor, no tool |
+| A2 AI edits: the engine, no editor or tool | reviewed, fixes under way | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `caec51f` | 496 tests, 560 random steps by the reviewer | No editor, no tool |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
 | C18 Images and PDFs | building | Ember 1.1 High | `feat/pdf-image-readers` | | |
 | C19 Word files | building | Ember 1.1 High | `feat/word-reader` | | |
@@ -49,7 +49,7 @@ Next: C4 after C3 and C22. M2 after M1 and C22's SQLite wrapper. C17 after C15 i
 | `Apps/Context/ContextAppMain.swift` | nobody (also `ContextWindowController.swift` and `Library.swift`) |
 | `Sources/ContextAutomation/*` | C3 |
 | `Sources/ContextDomain/ContextSettings.swift` | nobody |
-| `Apps/Context/SettingsWindow.swift`, `AISettings.swift`, `LinkedVaultsSettings.swift` | N2 |
+| `Apps/Context/SettingsWindow.swift`, `AISettings.swift`, `LinkedVaultsSettings.swift`, `Settings/*` | nobody |
 | `Sources/ContextStore/Workspace.swift` | A2 (its own cases in `apply` only) |
 | `Sources/ContextStore/NoteStore.swift` | nobody |
 | `Package.swift` | C16, C22 and W1 each add targets. The pilot settles clashes |
