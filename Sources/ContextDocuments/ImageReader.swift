@@ -56,7 +56,7 @@ struct VisionTextRecognizer: TextRecognizing {
         request.usesLanguageCorrection = true
         request.automaticallyDetectsLanguage = true
         do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([request]) } catch {
-            throw VisualDocumentError.helperFailed
+            throw VisualDocumentError.visionFailed
         }
         let blocks = (request.results ?? []).compactMap { observation -> RecognizedBlock? in
             guard let text = observation.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty

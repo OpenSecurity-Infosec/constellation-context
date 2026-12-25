@@ -2,6 +2,7 @@ import ContextDocuments
 import ContextDomain
 import ContextIndex
 import ContextStore
+import ContextVault
 import Foundation
 
 /// Opens a `context://show` link. The production opener runs
@@ -44,6 +45,16 @@ public struct ToolContext: Sendable {
         self.now = now ?? { Date() }
         self.indexURL = indexURL
         self.registry = registry
+    }
+}
+
+extension ToolContext {
+    /// Which notes beside `file` could be companions, from the index as far as
+    /// it knows. For one answer.
+    func companionNames(beside file: URL) async -> @Sendable (URL) -> [String]? {
+        let names = await CompanionNames.indexed(
+            folder: file.deletingLastPathComponent(), vaultRoot: workspace.vault.root, databaseURL: indexURL, registry: registry)
+        return { names.names(in: $0) }
     }
 }
 

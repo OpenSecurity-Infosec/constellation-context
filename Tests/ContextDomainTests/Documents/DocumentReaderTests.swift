@@ -207,6 +207,7 @@ private struct FakeReader: DocumentReader {
             ])]).open(url)
         }
         let before = try await open("Fees 4,000")
+        try #require(before.passagesForPerson.count == 2)
         let mark = before.passagesForPerson[0].mark
         #expect(mark.hasPrefix("p1#1.") && Passage.isValid(id: mark))
         let marks = LeaveOut(ids: [mark], sourceHash: before.file.hash)
@@ -225,7 +226,8 @@ private struct FakeReader: DocumentReader {
             #expect(throws: DocumentError.markedPassageMissing) {
                 try read.textForAI(leaving: LeaveOut(ids: [id], sourceHash: read.file.hash))
             }
-            #expect(try read.textForAI(leaving: LeaveOut(ids: [read.passagesForPerson[0].mark], sourceHash: read.file.hash)) == "Terms")
+            let mark = try #require(read.passagesForPerson.first).mark
+            #expect(try read.textForAI(leaving: LeaveOut(ids: [mark], sourceHash: read.file.hash)) == "Terms")
         }
     }
 

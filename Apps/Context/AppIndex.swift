@@ -143,10 +143,10 @@ final class AppIndex {
     // MARK: - Using it
 
     /// For the finder only. `notice` says why only notes were searched.
-    func find(_ text: String, inProject project: String?) async throws -> (answer: PersonAnswer, notice: String?) {
+    func find(_ text: String, inProject project: String?, forMyAIs: Bool = false) async throws -> (answer: PersonAnswer, notice: String?) {
         guard let open else { throw IndexError.notBuilt }
         do {
-            return (try await open.reader.find(text, inProject: project), nil)
+            return (try await open.reader.find(text, inProject: project, aiKinds: forMyAIs ? AIFileKind.all : nil), nil)
         } catch let error as CancellationError {
             throw error
         } catch {
@@ -155,7 +155,7 @@ final class AppIndex {
             hasUsedFiles = true
             // "Not finished yet" is not the whole truth if it can't finish.
             let reason = [.noIndex, .notBuilt].contains(error) ? failure ?? error : error
-            return (try await open.files.find(text, inProject: project), reason.message + " Only notes are searched.")
+            return (try await open.files.find(text, inProject: project, aiKinds: forMyAIs ? AIFileKind.all : nil), reason.message + " Only notes are searched.")
         }
     }
 

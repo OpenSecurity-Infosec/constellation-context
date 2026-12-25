@@ -13,6 +13,7 @@ extension ContextWindowController {
         index.onFilesChanged = { [weak self] in
             self?.notices.hear($0)
             self?.openNotes.held.hear($0)
+            self?.library.model?.filesChanged($0)
         }
         index.start(vaultRoot: workspace.vault.root)
         // A note may have been made private while Context wasn't running.
@@ -101,11 +102,13 @@ extension ContextWindowController {
         reveal(workspace.vault.root.appendingPathComponent(item.path))
     }
 
-    /// Notes open in the window the finder is over, other Markdown in the
-    /// Library. What Context can't show yet is shown in the Mac's Finder.
+    /// Notes open in the window the finder is over, everything else in the
+    /// Library.
     private func open(_ item: FinderItem) {
         flushNow()
-        guard item.kind == .note, (item.path as NSString).pathExtension.lowercased() == "md" else { return revealInFinder(item) }
+        guard item.kind == .note, (item.path as NSString).pathExtension.lowercased() == "md" else {
+            return library.show(selecting: .file(item.path))
+        }
         switch workspace.locate(relativePath: item.path) {
         case .note(let pad, let id) where finderPage != nil && finderPage === library.window:
             library.show(selecting: .note(pad, id))

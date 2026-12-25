@@ -73,8 +73,9 @@ public struct EditTool: ContextTool {
         )
 
         // The notes read_note reads, less those with parts left out for AIs.
-        let gate = FileGate(vault: context.workspace.vault)
+        let vault = context.workspace.vault
         guard context.workspace.locate(relativePath: path) != nil else { throw Self.notFound(path) }
+        let gate = FileGate(vault: vault, companionNames: await context.companionNames(beside: vault.url(forRelativePath: path)))
         do {
             guard try gate.open(path).marks == .nothing else { throw Self.notFound(path) }
         } catch FileGate.Refusal.failed(.changedWhileReading) {

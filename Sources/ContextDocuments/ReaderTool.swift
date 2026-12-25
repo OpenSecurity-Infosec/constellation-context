@@ -19,6 +19,7 @@ import Foundation
 public enum ReaderTool {
     public static func main() -> Never {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        PreparedRecognizer.moveIn()
         let isPreparing = arguments.first == "prepare"
         // Preparing goes on without its caller, or a tool that ends too soon
         // would never get it done. It opens no file, and it can't stay.
@@ -30,8 +31,6 @@ public enum ReaderTool {
         do {
             do {
                 if isPreparing {
-                    try? FileManager.default.createDirectory(at: PreparedRecognizer.folder, withIntermediateDirectories: true)
-                    guard ReaderJail.close(canWrite: true) else { exit(1) }
                     try PreparedRecognizer.prepare(waits: arguments.contains("wait"))
                     try send(.done)
                 } else {

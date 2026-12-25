@@ -57,10 +57,15 @@ public struct ReaderHelper: Sendable {
 
     func passages(of file: DocumentFile, options: [String] = []) async throws -> [Passage] {
         let arguments = ["passages", file.format.rawValue] + options
+        let start = ContinuousClock.now
         do { return try Self.passages(in: await run(arguments, on: file)) } catch VisualDocumentError.visionNotReady {
-            // The first picture on this Mac, or since an update.
-            let isReady = try await waitForVision()
-            return try Self.passages(in: await run(arguments + [isReady ? "prepared" : "blind"], on: file))
+            // The first picture on this Mac or since an update, or macOS
+            // threw the models away.
+            if try await waitForVision(since: start) {
+                do { return try Self.passages(in: await run(arguments + ["prepared"], on: file)) } catch VisualDocumentError.visionNotReady {}
+            }
+            // Once is enough. A PDF still has its own text.
+            return try Self.passages(in: await run(arguments + ["blind"], on: file))
         }
     }
 
@@ -174,16 +179,18 @@ public struct ReaderHelper: Sendable {
     /// person the wait. Throws `visionNotReady` if it takes longer than
     /// anybody would wait. Ask again later.
     public func prepare() async throws {
-        guard try await waitForVision() else { throw VisualDocumentError.visionNotReady }
+        guard try await waitForVision(since: .now) else { throw VisualDocumentError.visionNotReady }
     }
 
     /// False if it can't be done on this Mac. Then a PDF is read without it.
-    private func waitForVision() async throws -> Bool {
+    /// - Parameter start: when the caller began on its file. What was
+    ///   prepared since then will do.
+    private func waitForVision(since start: ContinuousClock.Instant) async throws -> Bool {
         guard let executable else { throw VisualDocumentError.helperMissing }
         let arguments = Self.waitsForVision ? ["prepare", "wait"] : ["prepare"]
         let key = [executable.path] + arguments
         let job = Self.preparing.withLock { current in
-            if let job = current[key], !job.isWorthAnotherTry { return job }
+            if let job = current[key], !job.isWorthAnotherTry(since: start) { return job }
             let job = Preparation()
             current[key] = job
             var limits = limits
@@ -194,10 +201,7 @@ public struct ReaderHelper: Sendable {
         let end = ContinuousClock.now + .seconds(limits.visionSeconds)
         while true {
             switch job.state {
-            case .ready:
-                // The next time it is asked for, something changed. Look again.
-                Self.preparing.withLock { if $0[key] === job { $0[key] = nil } }
-                return true
+            case .ready: return true
             case .failed: return false
             case .elsewhere: throw VisualDocumentError.visionNotReady
             case .running:
@@ -217,23 +221,26 @@ public struct ReaderHelper: Sendable {
         /// Long, because others may be in line at macOS. Waiting costs nothing
         /// and ending it early would only bring it back later.
         static let seconds = 1_800.0
-        enum State: Equatable { case running, ready, failed(ContinuousClock.Instant), elsewhere }
+        enum State: Equatable { case running, ready(ContinuousClock.Instant), failed(ContinuousClock.Instant), elsewhere }
         private let current = Mutex(State.running)
         var state: State { current.withLock { $0 } }
 
         /// Something may have changed after an hour. Until then every file
         /// would wait for nothing.
-        var isWorthAnotherTry: Bool {
+        func isWorthAnotherTry(since start: ContinuousClock.Instant) -> Bool {
             switch state {
+            // Whoever doesn't wait comes back later instead. If it still
+            // doesn't work then, another round won't help.
+            case .ready(let when): when < (waitsForVision ? start : start - .seconds(600))
             case .elsewhere: true
             case .failed(let when): ContinuousClock.now - when > .seconds(3_600)
-            case .running, .ready: false
+            case .running: false
             }
         }
 
         func finish(_ answer: Result<Data, any Error>) {
             let reply = (try? answer.get()).flatMap { try? JSONDecoder().decode(ReaderReply.self, from: $0) }
-            current.withLock { $0 = reply == .done ? .ready : reply == .problem(.visionNotReady) ? .elsewhere : .failed(.now) }
+            current.withLock { $0 = reply == .done ? .ready(.now) : reply == .problem(.visionNotReady) ? .elsewhere : .failed(.now) }
         }
     }
 }

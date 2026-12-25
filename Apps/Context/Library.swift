@@ -1,4 +1,5 @@
 import AppKit
+import ContextDocuments
 import ContextDomain
 import ContextStore
 import ContextVault
@@ -63,13 +64,106 @@ final class LibraryModel {
     var selection: LibraryItemID? {
         didSet {
             guard oldValue != selection else { return }
+            // The open board itself has another path, or stays after all.
+            if isStaying { return }
             // The open note itself got another id.
             if selection == editor.note, oldValue?.filePath == nil { return loadItems() }
-            file.close()
             editor.commitComposition()
             notes.save()
-            open(selection)
             if selection != nil { reveal.openedNote() } else { reveal.showAll() }
+            guard file.mustSettle else { return openSelection() }
+            leaveBoard(oldValue)
+        }
+    }
+
+    // MARK: - Leaving a board
+
+    /// What to do with a board that can't be saved. Tests answer themselves.
+    @ObservationIgnored lazy var askAboutBoard: (_ name: String) async -> BoardAnswer = { [weak self] name in
+        await self?.askInSheet(name) ?? .keepOpen
+    }
+    /// A save that takes too long: true to go without it.
+    @ObservationIgnored lazy var askAboutWaiting: (_ name: String) async -> Bool = { [weak self] name in
+        await self?.askToWait(name) ?? false
+    }
+    @ObservationIgnored private var isQuitting = false
+    @ObservationIgnored private var isStaying = false
+    @ObservationIgnored private var leaving: Task<Void, Never>?
+    @ObservationIgnored private var settling: Task<Bool, Never>?
+    /// The file on the canvas, by the id it was selected with.
+    @ObservationIgnored private var shownFile: LibraryItemID?
+
+    /// The open board is in its file, or the person said that it may go. Wait
+    /// for this before the window closes, the vault changes or Context quits.
+    /// Whoever comes second waits for the same save and the same question.
+    func settleBoard(toQuit: Bool = false) async -> Bool {
+        if toQuit { isQuitting = true }
+        defer { if toQuit { isQuitting = false } }
+        if let settling { return await settling.value }
+        guard file.mustSettle else { return true }
+        let task = Task { await file.settle(BoardQuestions(notSaved: askAboutBoard, stillSaving: askAboutWaiting)) }
+        settling = task
+        defer { settling = nil }
+        return await task.value
+    }
+
+    /// The board stays on the canvas until it is saved, which takes a moment.
+    /// Then what is selected by that time opens.
+    private func leaveBoard(_ id: LibraryItemID?) {
+        guard leaving == nil else { return }
+        editor.show(nil)
+        status = nil
+        shownFile = shownFile ?? id
+        leaving = Task {
+            let isSaved = await settleBoard()
+            leaving = nil
+            if isSaved { return openSelection() }
+            stay(on: shownFile)
+            reveal.openedNote()
+        }
+    }
+
+    private func openSelection() {
+        file.close()
+        open(selection)
+    }
+
+    private func stay(on id: LibraryItemID?) {
+        isStaying = true
+        selection = id
+        shownFile = id
+        isStaying = false
+    }
+
+    private func askToWait(_ name: String) async -> Bool {
+        guard let window = editor.window, !Task.isCancelled else { return false }
+        window.makeKeyAndOrderFront(nil)
+        let alert = NSAlert()
+        alert.messageText = "Context is still saving “\(TableNames.shown(name))”."
+        alert.addButton(withTitle: "Keep Waiting")
+        alert.addButton(withTitle: isQuitting ? "Quit Without Saving" : "Leave Without Saving").hasDestructiveAction = true
+        return await withTaskCancellationHandler {
+            await alert.beginSheetModal(for: window) == .alertSecondButtonReturn
+        } onCancel: {
+            Task { @MainActor in
+                if alert.window.sheetParent === window { window.endSheet(alert.window, returnCode: .cancel) }
+            }
+        }
+    }
+
+    private func askInSheet(_ name: String) async -> BoardAnswer {
+        guard let window = editor.window else { return .keepOpen }
+        window.makeKeyAndOrderFront(nil)
+        let alert = NSAlert()
+        alert.messageText = "“\(TableNames.shown(name))” is not saved"
+        alert.informativeText = "Context can’t save this board in its file. You can save a copy beside it, or keep it open and try again."
+        alert.addButton(withTitle: "Save a Copy")
+        alert.addButton(withTitle: "Keep It Open").keyEquivalent = "\u{1B}"
+        alert.addButton(withTitle: "Don’t Save").hasDestructiveAction = true
+        switch await alert.beginSheetModal(for: window) {
+        case .alertFirstButtonReturn: return .saveCopy
+        case .alertThirdButtonReturn: return .discard
+        default: return .keepOpen
         }
     }
     /// The open note's text, for reading. `editor` keeps it current.
@@ -129,7 +223,8 @@ final class LibraryModel {
         notes.vaultName = { [weak self] id in self?.linked.first { $0.id == id }?.name }
         notes.saveLinked = { [weak self] in self?.saveLinked($0) }
         notes.readLinked = { [weak self] in self?.readLinked($0) }
-        file.onChanged = { [weak self] in self?.listFiles() }
+        file.onChanged = { [weak self] in self?.listSoon() }
+        file.onFollowed = { [weak self] in self?.boardFollowed(.file($0)) }
         file.onMoved = { [weak self] path in
             guard let self else { return }
             // Given a note's name, it is a note from now on.
@@ -144,18 +239,52 @@ final class LibraryModel {
     /// For a file watcher. Paths are relative to the base vault; none at all
     /// means anything may have changed.
     func filesChanged(_ paths: [String]) {
-        file.check()
-        listFiles()
+        guard isShown else { return } // Everything is looked at when it is.
+        let seen = paths.filter { !$0.split(separator: "/").contains { $0.hasPrefix(".") } }
+        guard paths.isEmpty || !seen.isEmpty else { return }
+        if let open = shownFile?.filePath, !seen.isEmpty {
+            // The file itself, or a folder it is in.
+            if seen.contains(where: { open == $0 || open.hasPrefix($0 + "/") }) { file.check() }
+        } else {
+            file.check()
+        }
+        listSoon()
     }
 
     /// The window has the keyboard again.
     func cameForward() { filesChanged([]) }
 
+    @ObservationIgnored private var isShown = true
+
     /// Nothing stays open behind a closed window.
-    func windowClosed() { file.close() }
+    func windowClosed() {
+        isShown = false
+        file.close()
+    }
 
     func windowShown() {
-        if let path = selection?.filePath, !file.isOpen { file.open(path, in: workspace().vault) }
+        isShown = true
+        if let selection, !file.isOpen, selection == shownFile { open(selection) }
+    }
+
+    private func boardFollowed(_ id: LibraryItemID) {
+        // On the way to something else already.
+        if leaving != nil { shownFile = id } else { stay(on: id) }
+    }
+
+    @ObservationIgnored private var isListingSoon = false
+
+    /// One change is reported more than once: by the file's own watch, by the
+    /// vault's, and for every step of a save.
+    private func listSoon() {
+        guard !isListingSoon else { return }
+        isListingSoon = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard let self else { return }
+            isListingSoon = false
+            if isShown { listFiles() }
+        }
     }
 
     /// Lists them again, off the main thread. The list on screen stays until
@@ -266,6 +395,9 @@ final class LibraryModel {
 
     /// The open note belongs to the vault Context just left.
     func vaultSwitched() {
+        // What isn't saved goes on being saved in the vault it is from.
+        file.close()
+        file.forget()
         selection = nil
         (listing, listingTask) = (VaultListing(), nil)
         listingNumber += 1
@@ -529,10 +661,12 @@ final class LibraryModel {
 
     private func open(_ id: LibraryItemID?) {
         status = nil
+        shownFile = nil
         guard let id else { return editor.show(nil) }
         if let path = id.filePath {
             editor.show(nil)
-            return file.open(path, in: workspace().vault)
+            shownFile = id
+            return file.open(path, in: workspace())
         }
         editor.show(id)
         guard case .linked(let ref) = id, ref.vaultID != Workspace.baseSourceID else {
@@ -574,9 +708,23 @@ final class LibraryModel {
         linked(id) { [self] ref, connector in
             let note = try await connector.read(ref)
             guard selection == id || notes.unsavedText(of: id) != nil else { return }
+            if selection == id, notes.unsavedText(of: id) == nil, let url = Self.boardURL(note, connector) {
+                editor.show(nil)
+                shownFile = id
+                return file.openLinked(url)
+            }
             loadedLinked[ref] = note
             notes.linkedRead(note.document.text, for: id)
         }
+    }
+
+    /// A board in a linked Obsidian vault, by the recognizer's rule. As text
+    /// it would be Obsidian's own JSON, which nobody should type in.
+    private static func boardURL(_ note: VaultNote, _ connector: any VaultConnector) -> URL? {
+        guard let vault = connector as? ObsidianConnector else { return nil }
+        let keys = note.document.keys
+        let isNamed = note.ref.noteID.lowercased().hasSuffix(".excalidraw.md") && !keys.contains("source_hash")
+        return keys.contains("excalidraw-plugin") || isNamed ? try? vault.fileURL(for: note.ref.noteID) : nil
     }
 
     /// What isn't saved stays with `notes` and is tried again. When another
@@ -621,6 +769,8 @@ final class LibraryModel {
                 try ws.apply(.addDocument(project: project, file: ws.project(from).docs.appendingPathComponent(file)))
             }
             status = "Added to \(project)."
+        } catch WorkspaceError.leftOutForAI {
+            status = "Not added to \(project): parts of it, or all of it, are kept from AIs."
         } catch {
             status = "Couldn't add it to \(project)."
         }
@@ -768,7 +918,7 @@ struct CanvasReader: View {
 }
 
 @MainActor
-final class LibraryWindowController {
+final class LibraryWindowController: NSObject, NSWindowDelegate {
     private(set) var window: NSWindow?
     private(set) var model: LibraryModel?
     private let workspace: () -> Workspace
@@ -779,6 +929,7 @@ final class LibraryWindowController {
         self.workspace = workspace
         self.registry = registry
         self.notes = notes
+        super.init()
     }
 
     func show() {
@@ -814,6 +965,7 @@ final class LibraryWindowController {
         window.backgroundColor = ContextTheme.editorBackground
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("ContextLibrary")
+        window.delegate = self
         // Open on a note, so the Library starts as the note alone.
         if let target {
             select(target, in: model)
@@ -849,6 +1001,13 @@ final class LibraryWindowController {
     private func select(_ id: LibraryItemID, in model: LibraryModel) {
         if case .doc(let project, _) = id { model.source = .pad(.project(project)) }
         model.selection = model.fileID(for: id) ?? id
+    }
+
+    /// A board is saved first; then the window closes by itself.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let model, model.file.mustSettle else { return true }
+        Task { if await model.settleBoard() { sender.close() } }
+        return false
     }
 
     @objc private func cameForward() { model?.cameForward() }
