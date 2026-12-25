@@ -1,23 +1,12 @@
 import Foundation
 
-/// One key press delivered to ``VimEngine``. The caller translates a
-/// platform event into this value; the engine never sees raw strings.
+/// One key press. The editor translates its own event into this.
 public struct VimKeyEvent: Equatable, Sendable {
     public enum Key: Equatable, Sendable {
         case character(Character)
-        case escape
-        case enter
-        case backspace
-        case deleteForward
-        case tab
-        case leftArrow
-        case rightArrow
-        case upArrow
-        case downArrow
-        case home
-        case end
-        case pageUp
-        case pageDown
+        case escape, enter, tab, backspace, deleteForward
+        case leftArrow, rightArrow, upArrow, downArrow
+        case home, end, pageUp, pageDown
     }
 
     public var key: Key
@@ -38,22 +27,77 @@ public struct VimKeyEvent: Equatable, Sendable {
 
     public static let escape = VimKeyEvent(key: .escape)
     public static let enter = VimKeyEvent(key: .enter)
-    public static let backspace = VimKeyEvent(key: .backspace)
     public static let tab = VimKeyEvent(key: .tab)
+    public static let backspace = VimKeyEvent(key: .backspace)
+}
 
-    public var character: Character? {
-        if case .character(let c) = key { return c }
+/// A macro is text in a register, as in Vim: `qa` fills it, `"ap` shows it,
+/// and `@a` types it. Keys without a character of their own use the ones
+/// macOS gives them.
+extension VimKeyEvent {
+    private static let named: [(Character, Key)] = [
+        ("\u{1B}", .escape), ("\r", .enter), ("\t", .tab), ("\u{8}", .backspace), ("\u{F728}", .deleteForward),
+        ("\u{F700}", .upArrow), ("\u{F701}", .downArrow), ("\u{F702}", .leftArrow), ("\u{F703}", .rightArrow),
+        ("\u{F729}", .home), ("\u{F72B}", .end), ("\u{F72C}", .pageUp), ("\u{F72D}", .pageDown),
+    ]
+
+    /// Ctrl-[ is Esc, Ctrl-M is Return, and so on.
+    var normalized: VimKeyEvent {
+        guard control, case .character(let character) = key else { return self }
+        switch character {
+        case "[", "c": return .escape
+        case "m": return .enter
+        case "h": return .backspace
+        case "i": return .tab
+        default: return self
+        }
+    }
+
+    var isMovement: Bool {
+        switch key {
+        case .leftArrow, .rightArrow, .upArrow, .downArrow, .home, .end, .pageUp, .pageDown: return true
+        default: return false
+        }
+    }
+
+    var character: Character? {
+        if case .character(let character) = key { return character }
         return nil
     }
 
-    public var isEscapeKey: Bool {
-        key == .escape || (control && character == "[")
+    var macroText: String {
+        guard case .character(let character) = key else {
+            return Self.named.first { $0.1 == key }.map { String($0.0) } ?? ""
+        }
+        if control, let value = character.asciiValue, value & 0x1F != 0 {
+            return String(UnicodeScalar(value & 0x1F))
+        }
+        return String(character)
+    }
+
+    init(macroCharacter character: Character) {
+        if character == "\n" || character == "\r\n" {
+            self = .enter
+        } else if let match = Self.named.first(where: { $0.0 == character }) {
+            self.init(key: match.1)
+        } else if let value = character.asciiValue, value < 0x20 {
+            self.init(character: Character(UnicodeScalar(value | 0x60)), control: true)
+        } else {
+            self.init(character: character)
+        }
     }
 }
 
-/// One replacement the caller applies to the text. Ranges are UTF-16
-/// offsets (as NSTextView uses) referring to the text produced by the
-/// preceding edits in the same effect: edits apply in order.
+public enum VimMode: Equatable, Sendable {
+    case normal, insert, visual, visualLine
+    /// `R`: typing overwrites.
+    case replace
+
+    public var isVisual: Bool { self == .visual || self == .visualLine }
+    public var isTyping: Bool { self == .insert || self == .replace }
+}
+
+/// One replacement in the text, in UTF-16 offsets as NSTextView uses.
 public struct VimEdit: Equatable, Sendable {
     public var range: NSRange
     public var replacement: String
@@ -64,132 +108,7 @@ public struct VimEdit: Equatable, Sendable {
     }
 }
 
-public enum VimSearchDirection: Equatable, Sendable {
-    case forward
-    case backward
-}
-
-/// State while a `/` or `?` prompt collects its pattern. The caller
-/// shows this somewhere quiet; the pattern never enters the text.
-public struct VimSearchPrompt: Equatable, Sendable {
-    public var direction: VimSearchDirection
-    public var text: String
-
-    public init(direction: VimSearchDirection, text: String) {
-        self.direction = direction
-        self.text = text
-    }
-}
-
-public enum VimScrollRequest: Equatable, Sendable {
-    /// Reveal this UTF-16 range in the viewport (H, M, L, gg, G, search).
-    case reveal(NSRange)
-    /// Scroll by this many lines (Ctrl-d is positive, Ctrl-u negative).
-    case scrollLines(Int)
-}
-
-/// Clipboard access, injected by the caller as a plain value.
-///
-/// The engine never touches the system pasteboard (or any pasteboard).
-/// The editor connector passes closures backed by the real pasteboard
-/// in the app; tests pass a fake recorder, so no test reads or writes
-/// the user's clipboard or clipboard history.
-public struct VimClipboardIO: Sendable {
-    /// Current clipboard text, or `nil` when it holds none. Called by
-    /// the engine before a key so `\"+p` sees external copies.
-    public var read: @Sendable () -> String?
-    /// Stores `text` as the clipboard content. Called only for
-    /// `\"+`/`\"*` writes; plain yanks and deletes never reach it.
-    public var write: @Sendable (String) -> Void
-
-    public init(
-        read: @escaping @Sendable () -> String?,
-        write: @escaping @Sendable (String) -> Void
-    ) {
-        self.read = read
-        self.write = write
-    }
-}
-
-public enum VimUndoGroup: Equatable, Sendable {
-    /// All edits in this effect are a single undo step (one command).
-    case singleCommand
-    /// Part of one insert/replace session: the caller groups every edit
-    /// and pass-through keystroke of the session into one undo step.
-    case insertSession
-    /// No edits.
-    case none
-}
-
-/// What one key produced. One struct rather than the draft enum because
-/// a key can need several things at once, e.g. `"+dd` edits the text
-/// and writes the clipboard.
-public struct VimEffect: Equatable, Sendable {
-    public enum Disposition: Equatable, Sendable {
-        /// Not a Vim key here: the text view handles it as usual
-        /// (typing in insert mode, arrow keys, command shortcuts).
-        case passThrough
-        /// Vim handled the key and is waiting for more (after `d`, `ci`...).
-        case pending
-        /// Vim handled the key; nothing above applies.
-        case handled
-        /// Vim refused the key (failed motion, limit reached). A bell.
-        case rejected
-        /// The caller undoes one group.
-        case undo
-        /// The caller redoes one group.
-        case redo
-        /// Esc in normal mode with nothing pending. The caller may close
-        /// the overlay or reject an AI proposal.
-        case escapeInNormalMode
-    }
-
-    public var disposition: Disposition
-    /// Edits to apply in order, each range against the text left by the
-    /// previous edits. Empty for pure movement or prompts.
-    public var edits: [VimEdit]
-    /// New selection (UTF-16). `nil` leaves the selection unchanged.
-    public var selection: NSRange?
-    /// Text to put on the system clipboard (only `"+` writes reach it).
-    public var clipboardWrite: String?
-    /// Non-nil while a search prompt is collecting a pattern.
-    public var searchPrompt: VimSearchPrompt?
-    /// Viewport request for Ctrl-d/Ctrl-u/H/M/L/search jumps.
-    public var scroll: VimScrollRequest?
-    public var undoGroup: VimUndoGroup
-
-    public init(
-        disposition: Disposition,
-        edits: [VimEdit] = [],
-        selection: NSRange? = nil,
-        clipboardWrite: String? = nil,
-        searchPrompt: VimSearchPrompt? = nil,
-        scroll: VimScrollRequest? = nil,
-        undoGroup: VimUndoGroup = .none
-    ) {
-        self.disposition = disposition
-        self.edits = edits
-        self.selection = selection
-        self.clipboardWrite = clipboardWrite
-        self.searchPrompt = searchPrompt
-        self.scroll = scroll
-        self.undoGroup = undoGroup
-    }
-
-    public static var passThrough: VimEffect {
-        VimEffect(disposition: .passThrough, clipboardWrite: nil, undoGroup: .insertSession)
-    }
-
-    public static var none: VimEffect {
-        VimEffect(disposition: .handled, clipboardWrite: nil)
-    }
-
-    public static var rejected: VimEffect {
-        VimEffect(disposition: .rejected, clipboardWrite: nil)
-    }
-}
-
-/// A register's content. `linewise` changes how `p` pastes.
+/// What a register holds. Whole lines (`yy`, `dd`, `V`) paste as lines.
 public struct VimRegister: Equatable, Sendable {
     public var text: String
     public var linewise: Bool
@@ -200,11 +119,96 @@ public struct VimRegister: Equatable, Sendable {
     }
 }
 
-public enum VimMode: Equatable, Sendable {
-    case normal
-    case insert
-    case visual
-    case visualLine
-    /// `R`: typed characters replace instead of inserting.
-    case replace
+/// The bottom line while a pattern is being typed.
+public struct VimPrompt: Equatable, Sendable {
+    /// What it starts with: `/`, `?` or `:`.
+    public var mark: Character
+    public var text: String
+
+    public init(mark: Character, text: String = "") {
+        self.mark = mark
+        self.text = text
+    }
+}
+
+public enum VimScrollRequest: Equatable, Sendable {
+    /// Make the cursor visible after a jump.
+    case revealCursor
+    /// Scroll by this many lines; up is negative.
+    case lines(Int)
+}
+
+/// What the engine needs to know again after an undo: the cursor and marks
+/// from before the step.
+public struct VimMoment: Equatable, Sendable {
+    var cursor: VimMark
+    var marks: [Character: VimMark]
+    var selection: VimSelection?
+}
+
+/// Where this key sits in an undo step. The editor owns undo; the engine
+/// only says where one step begins and ends.
+public struct VimUndoStep: Equatable, Sendable {
+    /// Start a new step before applying the edit.
+    public var begins: Bool
+    /// Close the step after applying the edit. Until then, everything that
+    /// changes the text belongs to it. Drop a step that changed nothing:
+    /// Vim keeps it, and `u` then seems to do nothing.
+    public var ends: Bool
+    /// Keep this with a step that begins, and give it back to
+    /// ``VimEngine/didUndo(_:before:isRedo:in:)``.
+    public var before: VimMoment
+
+    init(begins: Bool, ends: Bool, before: VimMoment) {
+        self.begins = begins
+        self.ends = ends
+        self.before = before
+    }
+}
+
+/// What the editor does after one key.
+public struct VimEffect: Equatable, Sendable {
+    public enum Action: Equatable, Sendable {
+        /// Not the engine's: the text view handles the key as usual.
+        case passThrough
+        /// Taken, and more keys are needed, as after `d` or `ci`.
+        case pending
+        case handled
+        /// A bell: the command isn't possible here. A macro stops, but what
+        /// it had already changed still arrives as `edit`.
+        case rejected
+        /// Undo, or redo, this many steps, then call `didUndo`.
+        case undo(Int)
+        case redo(Int)
+        /// Esc in normal mode with nothing pending: the only key that may
+        /// close the overlay or reject a proposal.
+        case escapeInNormalMode
+    }
+
+    public var action: Action
+    public var edit: VimEdit?
+    /// The selection after the edit; nil leaves it alone. In normal mode the
+    /// length is 0 and the block covers the character after it. In visual
+    /// mode it is the selected text.
+    public var selection: NSRange?
+    /// The end that moves, in visual mode, else the selection's start. Keep
+    /// this in view.
+    public var cursor: Int
+    public var undo: VimUndoStep?
+    /// Only from `"+` and `"*`: put this on the Mac clipboard.
+    public var clipboard: VimRegister?
+    public var scroll: VimScrollRequest?
+
+    public init(
+        action: Action, edit: VimEdit? = nil, selection: NSRange? = nil, cursor: Int = 0,
+        undo: VimUndoStep? = nil, clipboard: VimRegister? = nil, scroll: VimScrollRequest? = nil
+    ) {
+        self.action = action
+        self.edit = edit
+        self.selection = selection
+        self.cursor = cursor
+        self.undo = undo
+        self.clipboard = clipboard
+        self.scroll = scroll
+    }
 }

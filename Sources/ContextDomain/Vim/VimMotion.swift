@@ -1,415 +1,653 @@
 import Foundation
 
-/// How a motion's endpoints become an operator range.
-enum VimMotionKind: Equatable {
-    case inclusive
-    case exclusive
-    case linewise
-    /// `w`/`W` keep their flavour for the dw-at-line-end quirk.
-    case wordForward(big: Bool)
-    case linewiseExclusive
+/// Where a motion or text object leads, for an operator. The other end is
+/// the machine's cursor.
+struct VimReach {
+    var start: Int
+    var linewise = false
+    /// The character under the far end is part of it.
+    var inclusive = false
+    /// A delete over this motion goes to register 1 even when it is small,
+    /// as Vim does for `%`, `(`, `)`, `` ` ``, `/`, `?`, `n`, `N`, `{` and `}`.
+    var numbered = false
+    /// `:help exclusive-linewise` doesn't apply (`d<BS>` over a line break).
+    var keepsEnd = false
 }
 
-struct VimMotionResult: Equatable {
-    var target: Int
-    var kind: VimMotionKind
-    /// False when the motion cannot move (beeps in Vim).
-    var moved: Bool
-}
+extension VimMachine {
+    /// Moves the cursor. Nil means the motion isn't possible; the cursor may
+    /// then be anywhere, and the caller puts it back.
+    mutating func move(_ command: VimCommand) -> VimReach? {
+        let count = command.count, times = command.times
+        let operation = command.operation == nil || state.mode.isVisual ? nil : command.operation
+        var reach = VimReach(start: cursor)
+        var keepsColumn = false
+        defer { if !keepsColumn { state.column = nil } }
 
-enum VimFindKind: Equatable, Sendable {
-    case forwardChar
-    case backwardChar
-    case forwardTill
-    case backwardTill
-}
-
-/// Pure motion arithmetic over a ``VimDocument``. Every function works
-/// from the cursor outward and stops where the motion stops.
-enum VimMotion {
-
-    private static func isSeparator(_ c: VimDocument.CharClass?) -> Bool {
-        c == .blank || c == .newline
-    }
-
-    // MARK: - Word motions
-
-    static func nextWordStart(doc: VimDocument, from cursor: Int, big: Bool, count: Int) -> Int {
-        var p = cursor
-        for _ in 0..<max(count, 1) {
-            guard p < doc.length else { break }
-            if let c = doc.classAt(p), !isSeparator(c) {
-                if big {
-                    while p < doc.length, let cc = doc.classAt(p), !isSeparator(cc) {
-                        p = doc.nextBoundary(after: p)
+        switch command.name {
+        case "h", "<bs>":
+            for step in 0..<times {
+                if cursor > text.lineStart(cursor) {
+                    cursor = text.previous(cursor)
+                } else if command.name == "<bs>", cursor > 0 {
+                    _ = text.backward(&cursor)
+                    // `d<BS>` at the start of a line takes the break; the
+                    // cursor stays at the end of the line before.
+                    if operation == .delete || operation == .change {
+                        reach.keepsEnd = cursor > text.lineStart(cursor)
+                    } else if !state.mode.isVisual {
+                        cursor = text.lastCharacter(cursor)
                     }
                 } else {
-                    let run = c
-                    while p < doc.length, doc.classAt(p) == run {
-                        p = doc.nextBoundary(after: p)
+                    if operation == nil, step == 0 { return nil }
+                    break
+                }
+            }
+
+        case "l", "<space>":
+            let mayRest = state.mode.isVisual
+            for step in 0..<times {
+                let blocked = text.isLineEnd(cursor) || (!mayRest && text.isLineEnd(text.next(cursor)))
+                if !blocked {
+                    cursor = text.next(cursor)
+                } else if command.name == "<space>", let next = text.nextLine(cursor) {
+                    if operation != nil, !reach.inclusive, !text.isLineEnd(cursor) {
+                        reach.inclusive = true
+                    } else {
+                        cursor = next
+                        reach.inclusive = false
+                    }
+                } else {
+                    if operation == nil {
+                        if step == 0 { return nil }
+                    } else if !text.isEmptyLine(cursor) {
+                        reach.inclusive = true
+                    }
+                    break
+                }
+            }
+
+        case "j", "k", "gj", "gk":
+            keepsColumn = true
+            reach.linewise = true
+            let column = wantedColumn()
+            let down = command.name.last == "j"
+            let target = down ? text.line(times, after: cursor) : text.line(times, before: cursor)
+            guard target.moved > 0 else { return nil }
+            state.column = column
+            cursor = place(column: column, inLine: target.start)
+
+        case "+", "<cr>", "-":
+            reach.linewise = true
+            let target = command.name == "-" ? text.line(times, before: cursor) : text.line(times, after: cursor)
+            guard target.moved > 0 else { return nil }
+            cursor = firstCharacter(target.start)
+
+        case "_" where operation == nil:
+            let target = text.line(times - 1, after: cursor)
+            guard times == 1 || target.moved > 0 else { return nil }
+            cursor = firstCharacter(target.start)
+
+        case "w", "W":
+            // `:help cw`: on a word, `cw` works like `ce`, except that it
+            // stays inside a one-letter word.
+            let big = command.name == "W"
+            if operation == .change, !text.isLineEnd(cursor), !text.isBlank(cursor) {
+                reach.inclusive = true
+                _ = wordEnd(times, big: big, stop: true)
+                avoidLineEnd(&reach, from: reach.start)
+                break
+            }
+            let reached = wordForward(times, big: big, operating: operation != nil)
+            avoidLineEnd(&reach, from: reach.start)
+            if !reached, operation == nil { return nil }
+
+        case "e", "E":
+            reach.inclusive = true
+            let reached = wordEnd(times, big: command.name == "E")
+            avoidLineEnd(&reach, from: reach.start)
+            if !reached, operation == nil { return nil }
+
+        case "b", "B":
+            guard wordBackward(times, big: command.name == "B") else { return nil }
+
+        case "ge", "gE":
+            reach.inclusive = true
+            guard wordEndBackward(times, big: command.name == "gE") else { return nil }
+
+        case "0": cursor = text.lineStart(cursor)
+        case "^": cursor = firstCharacter(cursor)
+
+        case "$":
+            reach.inclusive = true
+            let target = text.line(times - 1, after: cursor)
+            guard times == 1 || target.moved > 0 else { return nil }
+            cursor = place(column: .max, inLine: target.start)
+            keepsColumn = true
+            state.column = .max
+
+        case "g_":
+            reach.inclusive = true
+            let target = text.line(times - 1, after: cursor)
+            guard times == 1 || target.moved > 0 else {
+                keepsColumn = true
+                state.column = .max
+                return nil
+            }
+            var at = text.lineEnd(target.start)
+            while at > target.start, text.isBlank(at - 1) { at -= 1 }
+            cursor = at > target.start ? text.previous(at) : at
+
+        case "|":
+            cursor = place(column: times - 1, inLine: cursor)
+            keepsColumn = true
+            state.column = times - 1
+
+        case "gg", "G":
+            reach.linewise = true
+            markJump()
+            let line = count > 0 ? text.line(count - 1, after: 0).start : command.name == "G" ? text.lineStart(text.length) : 0
+            cursor = firstCharacter(line)
+            scroll = .revealCursor
+
+        case "H", "M", "L":
+            reach.linewise = true
+            markJump()
+            let top = text.lineStart(visible.lowerBound)
+            let shown = text.breaks(in: top..<visible.upperBound) + 1
+            // Only an operator may reach outside the window.
+            let staysInside = command.operation == nil
+            let line: Int
+            switch command.name {
+            case "H": line = (staysInside ? min(times, shown) : times) - 1
+            case "M": line = (shown + 1) / 2 - 1
+            default: line = staysInside ? max(shown - times, 0) : shown - times
+            }
+            cursor = firstCharacter((line < 0 ? text.line(-line, before: top) : text.line(line, after: top)).start)
+
+        case "f", "F", "t", "T":
+            guard let target = command.argument else { return nil }
+            let find = VimFind(target: Array(target.utf16), forward: command.name == "f" || command.name == "t",
+                               till: command.name == "t" || command.name == "T")
+            state.lastFind = find
+            reach.inclusive = find.forward
+            guard self.find(find, times: times) else { return nil }
+
+        case ";", ",":
+            guard var find = state.lastFind else { return nil }
+            if command.name == "," { find.forward.toggle() }
+            reach.inclusive = find.forward
+            // Repeating `t` right in front of its character must move on.
+            guard self.find(find, times: times, skipsAdjacent: find.till && times == 1) else { return nil }
+
+        case "%":
+            if count > 0 {
+                guard count <= 100 else { return nil }
+                reach.linewise = true
+                markJump()
+                let lines = text.breaks(in: 0..<text.length) + 1
+                cursor = firstCharacter(text.line((lines * count + 99) / 100 - 1, after: 0).start)
+            } else {
+                reach.inclusive = true
+                reach.numbered = true
+                guard let match = matchingBracket() else { return nil }
+                markJump()
+                cursor = match
+            }
+
+        case "(", ")":
+            reach.numbered = true
+            guard let target = sentence(from: cursor, forward: command.name == ")", times: times) else { return nil }
+            markJump()
+            cursor = target
+            avoidLineEnd(&reach)
+
+        case "{", "}":
+            reach.numbered = true
+            guard paragraph(forward: command.name == "}", times: times, reach: &reach) else { return nil }
+
+        case "/", "?", "n", "N", "*", "#":
+            reach.numbered = true
+            guard search(command, times: times) else { return nil }
+            scroll = .revealCursor
+
+        case "'", "`":
+            guard let name = command.argument?.first, let mark = position(ofMark: name) else { return nil }
+            markJump()
+            if command.name == "'" {
+                reach.linewise = true
+                cursor = firstCharacter(mark)
+            } else {
+                reach.numbered = true
+                cursor = mark
+            }
+            scroll = .revealCursor
+
+        default: return nil
+        }
+        return reach
+    }
+
+    // MARK: Columns
+
+    /// The column `j` and `k` aim for.
+    func wantedColumn() -> Int {
+        if let column = state.column { return column }
+        let column = text.column(cursor)
+        // On a tab the block sits at its end, except at the front of a selection.
+        let atEnd = text.unit(cursor) == 9 && !(state.mode.isVisual && cursor <= state.anchor)
+        return atEnd ? column.start + column.width - 1 : column.start
+    }
+
+    func place(column: Int, inLine offset: Int) -> Int {
+        let at = text.offset(column: column, inLine: offset)
+        return state.mode.isVisual || state.mode.isTyping ? at : settled(at)
+    }
+
+    /// `offset`, or the last character when it is the end of a line with text.
+    func settled(_ offset: Int) -> Int {
+        guard text.isLineEnd(offset) else { return offset }
+        return offset > text.lineStart(offset) ? text.previous(offset) : offset
+    }
+
+    /// First character of the line that isn't blank, or its last blank.
+    func firstCharacter(_ offset: Int) -> Int { settled(text.firstNonBlank(offset)) }
+
+    /// A motion that stopped on a line's end steps back onto its last
+    /// character, and then includes it.
+    private mutating func avoidLineEnd(_ reach: inout VimReach, from start: Int = -1) {
+        guard cursor > start, !state.mode.isVisual, text.isLineEnd(cursor), cursor > text.lineStart(cursor) else { return }
+        cursor = text.previous(cursor)
+        reach.inclusive = true
+    }
+
+    // MARK: Words
+
+    mutating func wordForward(_ times: Int, big: Bool, operating: Bool) -> Bool {
+        for remaining in stride(from: times - 1, through: 0, by: -1) {
+            let kind = text.kind(cursor, big: big)
+            let lastLine = text.isLastLine(cursor)
+            // An operator doesn't cross the line end for its last word.
+            let staysInLine = operating && remaining == 0
+            var step = text.forward(&cursor)
+            if step == .blocked || (step != .sameLine && lastLine) { return false }
+            if step != .sameLine, staysInLine { return true }
+            if kind != 0 {
+                while text.kind(cursor, big: big) == kind {
+                    step = text.forward(&cursor)
+                    if step == .blocked || (step != .sameLine && staysInLine) { return true }
+                }
+            }
+            while text.kind(cursor, big: big) == 0 {
+                if text.isLineEnd(cursor), cursor == text.lineStart(cursor) { break }
+                step = text.forward(&cursor)
+                if step == .blocked || (step != .sameLine && (lastLine || staysInLine)) { return true }
+            }
+        }
+        return true
+    }
+
+    mutating func wordEnd(_ times: Int, big: Bool, stop: Bool = false, stopsAtEmptyLine: Bool = false) -> Bool {
+        var stop = stop
+        for _ in 0..<times {
+            let kind = text.kind(cursor, big: big)
+            if text.forward(&cursor) == .blocked { return false }
+            if kind != 0, text.kind(cursor, big: big) == kind {
+                guard skip(kind, big: big, forward: true) else { return false }
+            } else if !stop || kind == 0 {
+                var foundEmptyLine = false
+                while text.kind(cursor, big: big) == 0 {
+                    if stopsAtEmptyLine, text.isLineEnd(cursor), cursor == text.lineStart(cursor) {
+                        foundEmptyLine = true
+                        break
+                    }
+                    if text.forward(&cursor) == .blocked { return false }
+                }
+                if foundEmptyLine {
+                    stop = false
+                    continue
+                }
+                guard skip(text.kind(cursor, big: big), big: big, forward: true) else { return false }
+            }
+            _ = text.backward(&cursor)
+            stop = false
+        }
+        return true
+    }
+
+    mutating func wordBackward(_ times: Int, big: Bool, stop: Bool = false) -> Bool {
+        var stop = stop
+        for _ in 0..<times {
+            let kind = text.kind(cursor, big: big)
+            if text.backward(&cursor) == .blocked { return false }
+            if !stop || kind == 0 || kind == text.kind(cursor, big: big) {
+                var foundEmptyLine = false
+                while text.kind(cursor, big: big) == 0 {
+                    if text.isLineEnd(cursor), cursor == text.lineStart(cursor) {
+                        foundEmptyLine = true
+                        break
+                    }
+                    if text.backward(&cursor) == .blocked { return true }
+                }
+                if foundEmptyLine {
+                    stop = false
+                    continue
+                }
+                guard skip(text.kind(cursor, big: big), big: big, forward: false) else { return true }
+            }
+            _ = text.forward(&cursor)
+            stop = false
+        }
+        return true
+    }
+
+    mutating func wordEndBackward(_ times: Int, big: Bool, staysInLine: Bool = false) -> Bool {
+        for _ in 0..<times {
+            let kind = text.kind(cursor, big: big)
+            var step = text.backward(&cursor)
+            if step == .blocked { return false }
+            if staysInLine, step == .newLine { return true }
+            if kind != 0 {
+                while text.kind(cursor, big: big) == kind {
+                    step = text.backward(&cursor)
+                    if step == .blocked || (staysInLine && step == .newLine) { return true }
+                }
+            }
+            while text.kind(cursor, big: big) == 0 {
+                if text.isLineEnd(cursor), cursor == text.lineStart(cursor) { break }
+                step = text.backward(&cursor)
+                if step == .blocked || (staysInLine && step == .newLine) { return true }
+            }
+        }
+        return true
+    }
+
+    /// Past every character of one kind. False when the text ran out.
+    private mutating func skip(_ kind: Int, big: Bool, forward: Bool) -> Bool {
+        while text.kind(cursor, big: big) == kind {
+            if (forward ? text.forward(&cursor) : text.backward(&cursor)) == .blocked { return false }
+        }
+        return true
+    }
+
+    // MARK: Finding a character
+
+    private mutating func find(_ find: VimFind, times: Int, skipsAdjacent: Bool = false) -> Bool {
+        var at = cursor
+        var mayStop = !skipsAdjacent
+        for _ in 0..<times {
+            while true {
+                if find.forward {
+                    if text.isLineEnd(at) { return false }
+                    at = text.next(at)
+                    if text.isLineEnd(at) { return false }
+                } else {
+                    if at == text.lineStart(at) { return false }
+                    at = text.previous(at)
+                }
+                if mayStop, character(at, is: find.target) { break }
+                mayStop = true
+            }
+        }
+        if find.till { at = find.forward ? text.previous(at) : text.next(at) }
+        cursor = at
+        return true
+    }
+
+    private func character(_ offset: Int, is target: [UInt16]) -> Bool {
+        // `fe` finds an e with an accent added to it, as in Vim.
+        target.indices.allSatisfy { text.unit(offset + $0) == target[$0] }
+    }
+
+    // MARK: Paragraphs and sentences
+
+    private mutating func paragraph(forward: Bool, times: Int, reach: inout VimReach) -> Bool {
+        var line = text.lineStart(cursor)
+        for remaining in stride(from: times - 1, through: 0, by: -1) {
+            var sawText = false, first = true
+            while true {
+                let empty = text.isLineEnd(line)
+                if !empty { sawText = true }
+                if !first, sawText, empty { break }
+                guard let next = forward ? text.nextLine(line) : text.previousLine(line) else {
+                    if remaining > 0 { return false }
+                    break
+                }
+                line = next
+                first = false
+            }
+        }
+        markJump()
+        cursor = line
+        if forward, text.isLastLine(line), !text.isLineEnd(line) {
+            cursor = text.lastCharacter(line)
+            reach.inclusive = true
+        }
+        return true
+    }
+
+    /// Start of the sentence `times` further on, by the rules in
+    /// `:help sentence`.
+    func sentence(from start: Int, forward: Bool, times: Int) -> Int? {
+        var at = start
+        func step(_ at: inout Int) -> VimText.Step {
+            forward ? text.forwardSkippingEnd(&at) : text.backwardSkippingEnd(&at)
+        }
+        func isEmptyLine(_ at: Int) -> Bool { text.isLineEnd(at) && at == text.lineStart(at) }
+
+        var remaining = times
+        while remaining > 0 {
+            remaining -= 1
+            let origin = at
+            var ranOut = false
+            search: do {
+                if text.isLineEnd(at) {
+                    repeat {
+                        if step(&at) == .blocked { break }
+                    } while text.isLineEnd(at)
+                    if forward { break search }
+                } else if !forward {
+                    _ = text.backwardSkippingEnd(&at)
+                }
+
+                // Back over the blanks and punctuation that end a sentence.
+                var sawStop = false
+                while !text.isLineEnd(at), text.isBlank(at) || Self.isSentenceMark(text.unit(at)) {
+                    var before = at
+                    if text.backwardSkippingEnd(&before) == .blocked || (forward && isEmptyLine(before)) { break }
+                    if sawStop { break }
+                    let unit = text.unit(at)
+                    if Self.isSentenceStop(unit) { sawStop = true }
+                    if Self.isClosing(unit), !Self.isSentenceMark(text.unit(before)) || text.isLineEnd(before) { break }
+                    _ = text.backwardSkippingEnd(&at)
+                }
+
+                let startLine = text.lineStart(at)
+                while true {
+                    if text.isLineEnd(at) {
+                        if !forward, text.lineStart(at) != startLine, let next = text.nextLine(at) { at = next }
+                        break
+                    }
+                    if Self.isSentenceStop(text.unit(at)) {
+                        var after = at
+                        var step = VimText.Step.sameLine
+                        repeat { step = text.forward(&after) } while step != .blocked && !text.isLineEnd(after) && Self.isClosing(text.unit(after))
+                        if step == .blocked || text.isLineEnd(after) || text.isBlank(after) {
+                            at = after
+                            if text.isLineEnd(at) { _ = text.forward(&at) }
+                            break
+                        }
+                    }
+                    if step(&at) == .blocked {
+                        if remaining > 0 { return nil }
+                        ranOut = true
+                        break
                     }
                 }
             }
-            while p < doc.length, let c = doc.classAt(p), isSeparator(c) {
-                p = doc.nextBoundary(after: p)
+            while !ranOut, text.isBlank(at) {
+                if text.forwardSkippingEnd(&at) == .blocked { break }
+            }
+            // Didn't get anywhere: one step on and again, or give up.
+            if at == origin {
+                if step(&at) == .blocked { return remaining > 0 ? nil : at }
+                remaining += 1
             }
         }
-        return p
+        return at
     }
 
-    static func wordEnd(doc: VimDocument, from cursor: Int, big: Bool, count: Int) -> Int {
-        var p = cursor
-        for _ in 0..<max(count, 1) {
-            guard p < doc.length else { break }
-            p = doc.nextBoundary(after: p)
-            while p < doc.length, let c = doc.classAt(p), isSeparator(c) {
-                p = doc.nextBoundary(after: p)
-            }
-            guard p < doc.length, let c = doc.classAt(p) else { break }
-            if big {
-                while p < doc.length, let cc = doc.classAt(p), !isSeparator(cc) {
-                    p = doc.nextBoundary(after: p)
-                }
-            } else {
-                let run = c
-                while p < doc.length, doc.classAt(p) == run {
-                    p = doc.nextBoundary(after: p)
-                }
-            }
-            p = doc.prevBoundary(before: p)
-        }
-        return p
+    static func isSentenceStop(_ unit: UInt16) -> Bool { unit == 0x2E || unit == 0x21 || unit == 0x3F }
+    static func isClosing(_ unit: UInt16) -> Bool { unit == 0x29 || unit == 0x5D || unit == 0x22 || unit == 0x27 }
+    static func isSentenceMark(_ unit: UInt16) -> Bool { isSentenceStop(unit) || isClosing(unit) }
+
+    // MARK: Brackets
+
+    private static let brackets: [UInt16: (partner: UInt16, opens: Bool)] = [
+        0x28: (0x29, true), 0x29: (0x28, false), 0x5B: (0x5D, true), 0x5D: (0x5B, false),
+        0x7B: (0x7D, true), 0x7D: (0x7B, false),
+    ]
+
+    /// `%`: the partner of the bracket under or after the cursor.
+    private func matchingBracket() -> Int? {
+        var at = settled(cursor)
+        while !text.isLineEnd(at), Self.brackets[text.unit(at)] == nil { at = text.next(at) }
+        guard !text.isLineEnd(at), let bracket = Self.brackets[text.unit(at)] else { return nil }
+        return partner(from: at, same: text.unit(at), other: bracket.partner, forward: bracket.opens,
+                       escaped: isEscaped(at), minding: true)
     }
 
-    static func prevWordStart(doc: VimDocument, from cursor: Int, big: Bool, count: Int) -> Int {
-        var p = cursor
-        for _ in 0..<max(count, 1) {
-            guard p > 0 else { break }
-            p = doc.prevBoundary(before: p)
-            while p > 0, let c = doc.classAt(p), isSeparator(c) {
-                p = doc.prevBoundary(before: p)
-            }
-            guard p > 0, let c = doc.classAt(p), !isSeparator(c) else { break }
-            if big {
-                while p > 0, let cc = doc.classAt(p), !isSeparator(cc) {
-                    p = doc.prevBoundary(before: p)
-                }
-            } else {
-                let run = c
-                while p > 0, doc.classAt(p) == run {
-                    p = doc.prevBoundary(before: p)
-                }
-            }
-            // If we walked onto a separator boundary the loop above
-            // stops at the grapheme before the run; step forward.
-            if p > 0, let c = doc.classAt(p), isSeparator(c) {
-                p = doc.nextBoundary(after: p)
-            }
-        }
-        return p
+    private func isEscaped(_ offset: Int) -> Bool {
+        var at = offset
+        while at > 0, text.unit(at - 1) == 0x5C { at -= 1 }
+        return (offset - at) % 2 == 1
     }
 
-    /// `ge`/`gE`: end of the previous word. From inside a word this is
-    /// the end of the word before it (probed against real Vim); from
-    /// on whitespace it is the end of the word before the gap.
-    static func prevWordEnd(doc: VimDocument, from cursor: Int, big: Bool, count: Int) -> Int {
-        var p = cursor
-        for _ in 0..<max(count, 1) {
-            guard p > 0 else { break }
-            let onSeparator = isSeparator(doc.classAt(p))
-            var q = doc.prevBoundary(before: p)
-            while q > 0, let c = doc.classAt(q), isSeparator(c) {
-                q = doc.prevBoundary(before: q)
-            }
-            if onSeparator {
-                if q == p { break }
-                p = q
-                continue
-            }
-            // Walk back over the run we landed in to its start, then
-            // over the gap before it: land on the previous run's end.
-            guard let runClass = doc.classAt(q), !isSeparator(runClass) else { p = q; continue }
-            var runStart = q
-            while runStart > 0 {
-                let prev = doc.prevBoundary(before: runStart)
-                let matches = big
-                    ? (doc.classAt(prev).map { !isSeparator($0) } ?? false)
-                    : doc.classAt(prev) == runClass
-                guard matches else { break }
-                runStart = prev
-            }
-            if runStart == 0 {
-                if q == p { break }
-                p = runStart
-                continue
-            }
-            var before = doc.prevBoundary(before: runStart)
-            while before > 0, let c = doc.classAt(before), isSeparator(c) {
-                before = doc.prevBoundary(before: before)
-            }
-            if before == p { break }
-            p = before
-        }
-        return p
-    }
+    /// The next `other` that isn't paired off by a `same` on the way.
+    ///
+    /// With `minding`, brackets inside double quotes don't count, provided
+    /// the line has an even number of quotes, nor does one between single
+    /// quotes. `%` works that way; the text objects don't.
+    func partner(from start: Int, same: UInt16, other: UInt16, forward: Bool, escaped: Bool = false, minding: Bool = false) -> Int? {
+        var at = start, depth = 0
+        // Whether quotes on this line pair up; nil until looked at.
+        var pairs: Bool?
+        var inQuotes = false
+        var startedInQuotes: Bool?
 
-    // MARK: - Simple motions
-
-    static func motion(
-        _ key: Character,
-        doc: VimDocument,
-        cursor: Int,
-        count: Int,
-        goalColumn: Int?
-    ) -> VimMotionResult? {
-        let n = max(count, 1)
-        switch key {
-        case "h":
-            var p = cursor
-            let lineStart = doc.lineStart(at: cursor)
-            for _ in 0..<n where p > lineStart { p = doc.prevBoundary(before: p) }
-            return VimMotionResult(target: p, kind: .exclusive, moved: p != cursor)
-        case "l":
-            var p = cursor
-            let lineEnd = doc.line(at: cursor).endExcludingNewline
-            for _ in 0..<n where p < lineEnd { p = doc.nextBoundary(after: p) }
-            let target = min(p, doc.length)
-            // `l` at end of line lands on the newline (virtual EOL);
-            // clampNormalCursor keeps it there as end-of-line.
-            let clamped = target >= lineEnd ? lineEnd : target
-            return VimMotionResult(target: clamped, kind: .exclusive, moved: clamped != cursor)
-        case "j", "k":
-            let down = key == "j"
-            let startLine = doc.lineStart(at: cursor)
-            let goal = goalColumn ?? doc.graphemeColumn(of: cursor, lineStart: startLine)
-            var targetLineStart: Int? = down
-                ? doc.followingLineStart(after: cursor)
-                : doc.previousLineStart(before: cursor)
-            var moved = false
-            var lineStart = startLine
-            for _ in 0..<n {
-                guard let next = targetLineStart else { break }
-                moved = true
-                lineStart = next
-                targetLineStart = down
-                    ? doc.followingLineStart(after: next)
-                    : doc.previousLineStart(before: next)
-            }
-            guard moved else {
-                return VimMotionResult(target: cursor, kind: .linewise, moved: false)
-            }
-            let info = doc.lineInfo(at: lineStart)
-            let dest = doc.offsetInLine(
-                lineStart: info.start,
-                lineEnd: info.endExcludingNewline,
-                graphemeColumn: goal
-            )
-            return VimMotionResult(target: dest, kind: .linewise, moved: true)
-        case "w":
-            let t = nextWordStart(doc: doc, from: cursor, big: false, count: n)
-            return VimMotionResult(target: t, kind: .wordForward(big: false), moved: t != cursor)
-        case "W":
-            let t = nextWordStart(doc: doc, from: cursor, big: true, count: n)
-            return VimMotionResult(target: t, kind: .wordForward(big: true), moved: t != cursor)
-        case "b":
-            let t = prevWordStart(doc: doc, from: cursor, big: false, count: n)
-            return VimMotionResult(target: t, kind: .exclusive, moved: t != cursor)
-        case "B":
-            let t = prevWordStart(doc: doc, from: cursor, big: true, count: n)
-            return VimMotionResult(target: t, kind: .exclusive, moved: t != cursor)
-        case "e":
-            let t = wordEnd(doc: doc, from: cursor, big: false, count: n)
-            return VimMotionResult(target: t, kind: .inclusive, moved: t != cursor)
-        case "E":
-            let t = wordEnd(doc: doc, from: cursor, big: true, count: n)
-            return VimMotionResult(target: t, kind: .inclusive, moved: t != cursor)
-        case "0":
-            let t = doc.lineStart(at: cursor)
-            return VimMotionResult(target: t, kind: .exclusive, moved: t != cursor)
-        case "^":
-            let t = doc.firstNonBlankOfLine(at: cursor)
-            return VimMotionResult(target: t, kind: .exclusive, moved: t != cursor)
-        case "$":
-            var lineCursor = cursor
-            if n > 1 {
-                for _ in 1..<n {
-                    if let next = doc.followingLineStart(after: lineCursor) {
-                        lineCursor = next
-                    } else { break }
-                }
-            }
-            let t = doc.lastGraphemeStartOfLine(at: lineCursor)
-            return VimMotionResult(target: t, kind: .inclusive, moved: true)
-        case "G":
-            let total = doc.totalLineCount()
-            let lineIndex = count == 0 ? total - 1 : min(max(count - 1, 0), total - 1)
-            guard let start = doc.lineStart(atLineIndex: lineIndex) else {
-                return VimMotionResult(target: cursor, kind: .linewise, moved: false)
-            }
-            return VimMotionResult(target: doc.firstNonBlankOfLine(at: start), kind: .linewise, moved: true)
-        case "{":
-            let t = prevParagraphLine(doc: doc, from: cursor)
-            return VimMotionResult(target: t, kind: .linewiseExclusive, moved: t != cursor)
-        case "}":
-            let t = nextParagraphLine(doc: doc, from: cursor)
-            return VimMotionResult(target: t, kind: .linewiseExclusive, moved: t != cursor)
-        case "%":
-            if let t = matchBracket(doc: doc, from: cursor) {
-                return VimMotionResult(target: t, kind: .inclusive, moved: t != cursor)
-            }
-            return VimMotionResult(target: cursor, kind: .inclusive, moved: false)
-        default:
-            return nil
-        }
-    }
-
-    static func ggTarget(doc: VimDocument, count: Int?) -> Int {
-        let lineIndex = ((count ?? 1) - 1)
-        let start = doc.lineStart(atLineIndex: max(lineIndex, 0)) ?? 0
-        return doc.firstNonBlankOfLine(at: start)
-    }
-
-    /// Paragraph motion `{`: previous blank line (or document start).
-    static func prevParagraphLine(doc: VimDocument, from cursor: Int) -> Int {
-        guard var p = doc.previousLineStart(before: doc.lineStart(at: cursor)) else { return 0 }
         while true {
-            if doc.lineInfo(at: p).isEmpty { return p }
-            guard let prev = doc.previousLineStart(before: p) else { return 0 }
-            p = prev
-        }
-    }
-
-    /// Paragraph motion `}`: next blank line (or document end line).
-    static func nextParagraphLine(doc: VimDocument, from cursor: Int) -> Int {
-        guard var p = doc.followingLineStart(after: cursor) else {
-            // Last line: go to its start (Vim lands at the paragraph end).
-            return doc.lineStart(at: doc.length)
-        }
-        while p < doc.length {
-            if doc.lineInfo(at: p).isEmpty { return p }
-            guard let next = doc.followingLineStart(after: p) else {
-                return doc.lineStart(at: p)
-            }
-            p = next
-        }
-        return p
-    }
-
-    // MARK: - Brackets
-
-    static func bracketPair(for char: String) -> (open: String, close: String)? {
-        switch char {
-        case "(": return ("(", ")")
-        case ")": return ("(", ")")
-        case "[": return ("[", "]")
-        case "]": return ("[", "]")
-        case "{": return ("{", "}")
-        case "}": return ("{", "}")
-        default: return nil
-        }
-    }
-
-    static func matchBracket(doc: VimDocument, from cursor: Int) -> Int? {
-        guard let under = doc.grapheme(at: cursor) else { return nil }
-        var searchFrom = cursor
-        if bracketPair(for: under) == nil {
-            // Vim: search forward on the line for a bracket.
-            let lineEnd = doc.line(at: cursor).endExcludingNewline
-            var found: Int?
-            var p = cursor
-            while p < lineEnd {
-                if let g = doc.grapheme(at: p), bracketPair(for: g) != nil { found = p; break }
-                p = doc.nextBoundary(after: p)
-            }
-            guard let f = found else { return nil }
-            searchFrom = f
-        }
-        guard let g = doc.grapheme(at: searchFrom), let pair = bracketPair(for: g) else { return nil }
-        if g == pair.open {
-            return scanForwardForMatch(doc: doc, from: searchFrom, pair: pair)
-        } else {
-            return scanBackwardForMatch(doc: doc, from: searchFrom, pair: pair)
-        }
-    }
-
-    static func scanForwardForMatch(doc: VimDocument, from start: Int, pair: (open: String, close: String)) -> Int? {
-        var depth = 0
-        var p = start
-        while p < doc.length {
-            guard let g = doc.grapheme(at: p) else { break }
-            if g == pair.open { depth += 1 }
-            if g == pair.close {
-                depth -= 1
-                if depth == 0 { return p }
-            }
-            p = doc.nextBoundary(after: p)
-        }
-        return nil
-    }
-
-    static func scanBackwardForMatch(doc: VimDocument, from start: Int, pair: (open: String, close: String)) -> Int? {
-        var depth = 0
-        var p = start
-        while p >= 0 {
-            guard let g = doc.grapheme(at: p) else { break }
-            if g == pair.close { depth += 1 }
-            if g == pair.open {
-                depth -= 1
-                if depth == 0 { return p }
-            }
-            if p == 0 { break }
-            p = doc.prevBoundary(before: p)
-        }
-        return nil
-    }
-
-    // MARK: - f F t T ; ,
-
-    static func findChar(
-        doc: VimDocument,
-        from cursor: Int,
-        char: Character,
-        kind: VimFindKind,
-        count: Int
-    ) -> VimMotionResult? {
-        let line = doc.line(at: cursor)
-        let forward = kind == .forwardChar || kind == .forwardTill
-        var p = cursor
-        var found: Int?
-        for _ in 0..<max(count, 1) {
-            found = nil
             if forward {
-                p = doc.nextBoundary(after: p)
-                while p < line.endExcludingNewline {
-                    if doc.grapheme(at: p) == String(char) { found = p; break }
-                    p = doc.nextBoundary(after: p)
+                if text.isLineEnd(at) {
+                    guard at < text.length else { return nil }
+                    at += text.breakLength(at)
+                    pairs = nil
+                } else {
+                    at = minding ? text.next(at) : at + 1
                 }
             } else {
-                guard p > line.start else { break }
-                p = doc.prevBoundary(before: p)
-                while p >= line.start {
-                    if doc.grapheme(at: p) == String(char) { found = p; break }
-                    if p == line.start { break }
-                    p = doc.prevBoundary(before: p)
+                guard at > 0 else { return nil }
+                if text.unit(at - 1) == 10 {
+                    _ = text.backward(&at)
+                    pairs = nil
+                } else {
+                    at = minding ? text.previous(at) : at - 1
                 }
             }
-            guard found != nil else { break }
-        }
-        guard let hit = found else {
-            return VimMotionResult(target: cursor, kind: .exclusive, moved: false)
-        }
-        switch kind {
-        case .forwardChar:
-            return VimMotionResult(target: hit, kind: .inclusive, moved: true)
-        case .backwardChar:
-            return VimMotionResult(target: hit, kind: .inclusive, moved: true)
-        case .forwardTill:
-            let t = doc.prevBoundary(before: hit)
-            return VimMotionResult(target: t, kind: .inclusive, moved: t != cursor)
-        case .backwardTill:
-            let t = doc.nextBoundary(after: hit)
-            let clamped = doc.clampNormalCursor(t)
-            return VimMotionResult(target: clamped, kind: .inclusive, moved: clamped != cursor)
+            let ended = text.isLineEnd(at)
+
+            if minding, pairs == nil {
+                let quotes = countQuotes(at, forward: forward)
+                pairs = quotes.even
+                if !quotes.even {
+                    inQuotes = false
+                    if quotes.continues {
+                        pairs = true
+                        if startedInQuotes == nil {
+                            inQuotes = true
+                            startedInQuotes = true
+                        } else if !forward {
+                            inQuotes = true
+                        }
+                    }
+                    if quotes.continued {
+                        pairs = true
+                        if startedInQuotes == nil {
+                            inQuotes = quotes.oddBefore
+                            if inQuotes { startedInQuotes = true }
+                        } else if forward {
+                            inQuotes = true
+                        }
+                    }
+                }
+            }
+            if startedInQuotes == nil { startedInQuotes = false }
+
+            if ended {
+                if minding, at == text.lineStart(at) || text.unit(at - 1) != 0x5C {
+                    inQuotes = false
+                    startedInQuotes = false
+                }
+                continue
+            }
+            let unit = text.unit(at)
+            if minding, unit == 0x22 {
+                if pairs == true, !isEscaped(at) {
+                    inQuotes.toggle()
+                    startedInQuotes = false
+                }
+                continue
+            }
+            if minding, unit == 0x27, let jump = skipSingleQuoted(at, forward: forward) {
+                at = jump
+                continue
+            }
+            guard unit == same || unit == other, !inQuotes || startedInQuotes == true, isEscaped(at) == escaped else { continue }
+            if unit == same {
+                depth += 1
+            } else if depth == 0 {
+                return at
+            } else {
+                depth -= 1
+            }
         }
     }
+
+    /// Over a character in single quotes, as in `'('`.
+    private func skipSingleQuoted(_ at: Int, forward: Bool) -> Int? {
+        let start = text.lineStart(at)
+        if forward {
+            guard !text.isLineEnd(at + 1) else { return nil }
+            if text.unit(at + 1) == 0x5C, !text.isLineEnd(at + 2), text.unit(at + 3) == 0x27 { return at + 3 }
+            return text.unit(at + 2) == 0x27 && !text.isLineEnd(at + 1) ? at + 2 : nil
+        }
+        guard at - start > 1 else { return nil }
+        if text.unit(at - 2) == 0x27 { return at - 2 }
+        return at - start > 2 && text.unit(at - 2) == 0x5C && text.unit(at - 3) == 0x27 ? at - 3 : nil
+    }
+
+    private func countQuotes(_ at: Int, forward: Bool) -> (even: Bool, oddBefore: Bool, continues: Bool, continued: Bool) {
+        let start = text.lineStart(at), end = text.lineEnd(at)
+        var count = 0, before = 0
+        var i = start
+        while i < end {
+            if i == at + (forward ? 0 : 1) { before = count }
+            let unit = text.unit(i)
+            if unit == 0x22, !(i > start && text.unit(i - 1) == 0x27 && text.unit(i + 1) == 0x27) { count += 1 }
+            if unit == 0x5C, i + 1 < end { i += 1 }
+            i += 1
+        }
+        var continued = false
+        if start > 0 {
+            let previousEnd = text.lineEnd(text.lineStart(start - 1))
+            continued = previousEnd > text.lineStart(start - 1) && text.unit(previousEnd - 1) == 0x5C
+        }
+        return (count % 2 == 0, before % 2 == 1, end > start && text.unit(end - 1) == 0x5C, continued)
+    }
+}
+
+/// What `f`, `F`, `t` and `T` looked for, for `;` and `,`.
+struct VimFind: Equatable, Sendable {
+    var target: [UInt16]
+    var forward: Bool
+    var till: Bool
 }
