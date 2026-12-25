@@ -128,7 +128,7 @@ import Testing
             controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 480)
             try snap(window, "41-scratch-hover-\(look)")
             controller.switchPad(.project("Larkspur"))
-            controller.appendToCurrent("Larkspur\nship the zen canvas\nkeep files plain Markdown")
+            if !dark { controller.appendToCurrent("Rules of engagement\nweb app and VPN portal, not payroll\ntests after 8pm only") }
             controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 480)
             try snap(window, "42-project-hover-\(look)")
             controller.chrome.pointer(nil, height: 480)

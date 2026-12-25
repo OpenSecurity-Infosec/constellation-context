@@ -130,7 +130,7 @@ import Testing
         #expect(gets.tokens == 0)
     }
 
-    @Test func menuItemOpensThePopoverWithTheTypedText() throws {
+    @Test func menuItemOpensThePopoverWithTheTypedText() async throws {
         let controller = makeController()
         defer { controller.window.orderOut(nil) }
         controller.appendToCurrent("Typed just now")
@@ -138,7 +138,28 @@ import Testing
         let item = try #require(controller.noteMenuItems(for: .menuBar).first { $0.accessibilityIdentifier() == "note.aiGets" })
         #expect(item.keyEquivalent == "a" && item.keyEquivalentModifierMask == [.command, .shift])
         _ = item.target?.perform(item.action, with: item)
+        for _ in 0..<500 where controller.chrome.aiGets == nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(controller.chrome.aiGets?.text == "Typed just now")
+        controller.chrome.aiGets = nil
+    }
+
+    /// Another program marked the file private, or its companion does: the
+    /// typed text alone wouldn't say so.
+    @Test(arguments: [true, false]) func aMarkOnDiskGivesNoText(companion: Bool) async throws {
+        let controller = makeController()
+        defer { controller.window.orderOut(nil) }
+        controller.appendToCurrent("Harbour plans")
+        controller.flushNow()
+        let file = try #require(controller.store.fileURL(id: controller.noteID))
+        if companion {
+            try "---\nsource: \(file.lastPathComponent)\nprivate: true\n---\n".write(to: file.appendingPathExtension("md"), atomically: true, encoding: .utf8)
+        } else {
+            try "---\nprivate: true\n---\nHarbour plans\n".write(to: file, atomically: true, encoding: .utf8)
+        }
+        await controller.showAIGets().value
+        let gets = try #require(controller.chrome.aiGets)
+        #expect(gets.content == .heldBack || gets.content == .isPrivate)
+        #expect(gets.text == nil)
         controller.chrome.aiGets = nil
     }
 

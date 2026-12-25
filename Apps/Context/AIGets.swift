@@ -11,15 +11,20 @@ struct AIGets: Equatable {
     enum Content: Equatable {
         /// No AI gets this note.
         case isPrivate
+        /// The file or its companion holds something back, so the app's AI
+        /// actions, which send whole notes, refuse it.
+        case heldBack
         case empty
         case text(String)
     }
 
     var content: Content
 
-    init(text: String, textGuard: TextGuard) {
+    init(text: String, textGuard: TextGuard, heldBack: Bool = false) {
         if textGuard.isPrivate(text) {
             content = .isPrivate
+        } else if heldBack {
+            content = .heldBack
         } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             content = .empty
         } else {
@@ -66,6 +71,10 @@ struct AIGetsView: View {
                 Text("This note is private. No AI gets it.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
+            case .heldBack:
+                Text("This note is marked private, or parts of it are left out. Context’s AI won’t get it.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
             case .empty:
                 Text("The note is empty. Nothing is sent.")
                     .font(.system(size: 12))
@@ -89,10 +98,17 @@ struct AIGetsView: View {
 }
 
 extension ContextWindowController {
-    /// Opens the "What the AI gets" popover for the note as typed.
-    func showAIGets() {
+    /// Opens the "What the AI gets" popover for the note as typed, after
+    /// asking the file as well, as an AI action does before it sends.
+    @discardableResult
+    func showAIGets() -> Task<Void, Never> {
         commitMarkedText()
-        chrome.aiGets = AIGets(text: note.text, textGuard: Self.textGuard)
+        let (pad, id, workspace) = (pad, noteID, workspace)
+        return Task { @MainActor [weak self] in
+            let heldBack = await Self.isPrivateNow(pad, id, in: workspace)
+            guard let self, self.pad == pad, noteID == id else { return }
+            chrome.aiGets = AIGets(text: note.text, textGuard: Self.textGuard, heldBack: heldBack)
+        }
     }
 
     /// Opens the share picker with the note's text as plain Markdown.
