@@ -567,9 +567,24 @@ final class FinderCell: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        // Nothing of a row is ever drawn outside it, however narrow.
+        if let context = NSGraphicsContext.current?.cgContext {
+            context.saveGState()
+            context.clip(to: bounds)
+            defer { context.restoreGState() }
+            drawRow()
+            return
+        }
+        drawRow()
+    }
+
+    private func drawRow() {
         switch row {
         case .day(let name):
-            Self.text(name, 13, .secondaryLabelColor).draw(with: NSRect(x: 22, y: bounds.height - 22, width: bounds.width - 44, height: 18), options: Self.oneLine)
+            let dayWidth = bounds.width - 44
+            if dayWidth > 0 {
+                Self.text(name, 13, .secondaryLabelColor).draw(with: NSRect(x: 22, y: bounds.height - 22, width: dayWidth, height: 18), options: Self.oneLine)
+            }
         case .item(let item):
             draw(item)
         }
@@ -579,27 +594,39 @@ final class FinderCell: NSView {
         Self.sign(of: item.kind).map { Self.draw($0, centeredIn: NSRect(x: 22, y: 9, width: 20, height: 20)) }
         let day = Self.text(item.day, 13, .secondaryLabelColor)
         let dayWidth = ceil(day.size().width)
-        let right = bounds.width - 26 - dayWidth
-        day.draw(with: NSRect(x: right, y: 11, width: dayWidth + 1, height: 18), options: Self.oneLine)
+        // The day, then the kind word, give way before they would
+        // reach the title: a narrow list keeps the name readable.
+        var limit = bounds.width - 26
+        if limit - dayWidth >= 54 + 24 {
+            let right = limit - dayWidth
+            day.draw(with: NSRect(x: right, y: 11, width: dayWidth + 1, height: 18), options: Self.oneLine)
+            limit = right
+        }
 
         // A file for the person's AIs says which kind, in one word.
-        var limit = right
         if item.aiKind != nil {
             let kindText = Self.text(item.kindName, 13, .secondaryLabelColor)
             let kindWidth = ceil(kindText.size().width)
-            kindText.draw(with: NSRect(x: right - 8 - kindWidth, y: 11, width: kindWidth + 1, height: 18), options: Self.oneLine)
-            limit = right - 8 - kindWidth
+            if limit - 8 - kindWidth >= 54 + 24 {
+                kindText.draw(with: NSRect(x: limit - 8 - kindWidth, y: 11, width: kindWidth + 1, height: 18), options: Self.oneLine)
+                limit -= 8 + kindWidth
+            }
         }
 
         let title = Self.text(item.name, 16, ContextTheme.ink)
         let width = max(0, min(ceil(title.size().width) + 1, limit - 54 - 10 - (item.isPrivate ? 18 : 0)))
-        title.draw(with: NSRect(x: 54, y: 8, width: width, height: 21), options: Self.oneLine)
-        if item.isPrivate { Self.lock.map { Self.draw($0, centeredIn: NSRect(x: 54 + width + 4, y: 12, width: 12, height: 13)) } }
+        // A width of 0 still draws the whole string: draw nothing.
+        if width > 0 {
+            title.draw(with: NSRect(x: 54, y: 8, width: width, height: 21), options: Self.oneLine)
+            if item.isPrivate { Self.lock.map { Self.draw($0, centeredIn: NSRect(x: 54 + width + 4, y: 12, width: 12, height: 13)) } }
+        }
 
         guard !item.snippet.isEmpty else { return }
+        let snippetWidth = bounds.width - 54 - 26
+        guard snippetWidth > 0 else { return }
         let snippet = Self.text(item.snippet, 14, .secondaryLabelColor)
         for range in item.found { snippet.addAttributes(FinderType.mark, range: range) }
-        snippet.draw(with: NSRect(x: 54, y: 31, width: bounds.width - 54 - 26, height: 19), options: Self.oneLine)
+        snippet.draw(with: NSRect(x: 54, y: 31, width: snippetWidth, height: 19), options: Self.oneLine)
     }
 
     private static let oneLine: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]

@@ -289,14 +289,16 @@ private final class SlowAISearch {
 
     /// A long private AI name, and a right-to-left one, in a narrow row:
     /// the kind word and the lock have their room, nothing is drawn
-    /// outside the row, and VoiceOver still says the kind once.
+    /// outside the row (the 400-wide snapshot pins this in the table,
+    /// where a spill would reach the preview), and VoiceOver still
+    /// says the kind once.
     @Test func longPrivateAndRightToLeftNamesDrawInANarrowRow() throws {
         func item(_ name: String) -> FinderRow {
-            .item(FinderItem(path: "Notes/\(name).md", kind: .note, name: name, day: "9:40 AM", spokenDay: "Today 9:40 AM",
-                             snippet: "", found: [], isPrivate: true, modified: Date(), size: 1, aiKind: .prompt))
+            .item(FinderItem(path: "Notes/\(name).md", kind: .note, name: name, day: "Yesterday", spokenDay: "Yesterday 9:40 AM",
+                             snippet: "quokka words", found: [], isPrivate: true, modified: Date(), size: 1, aiKind: .prompt))
         }
         for name in ["a-very-long-client-name-for-the-quarterly-evidence-report", "تقرير طويل جدا عن العمل الشهري"] {
-            for width in [220 as CGFloat, 140, 90] {
+            for width in [220 as CGFloat, 180, 140, 90] {
                 let cell = FinderCell()
                 cell.show(item(name))
                 cell.frame = NSRect(x: 0, y: 0, width: width, height: 38)
