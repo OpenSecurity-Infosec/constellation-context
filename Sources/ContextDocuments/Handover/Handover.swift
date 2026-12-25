@@ -146,6 +146,8 @@ public enum HandoverError: Error, Equatable, Sendable {
     case noSuchPassage
     case noRegions
     case unreadable
+    /// Too much earlier work is still running.
+    case busy
 
     public var message: String {
         switch self {
@@ -164,6 +166,7 @@ public enum HandoverError: Error, Equatable, Sendable {
         case .noSuchPassage: "There is no such passage in this file."
         case .noRegions: "A region works only on a picture or a PDF page. Leave `region` out for this file."
         case .unreadable: "Context can't read this file."
+        case .busy: "Context is still busy with earlier files. Try again in a minute."
         }
     }
 }

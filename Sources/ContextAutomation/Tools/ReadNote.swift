@@ -114,7 +114,7 @@ public struct ReadNoteTool: ContextTool {
         guard wantsPictures else { return reply }
         let start = (page - 1) * Self.pageCharacters
         let embeds = NotePictures.embeds(in: text, characters: start..<(start + Self.pageCharacters))
-        let pictures = NotePictures(gate: FileGate(vault: workspace.vault), maker: maker, app: context.app)
+        let pictures = NotePictures(gate: FileGate(vault: workspace.vault, largestFile: maker.limits.fileBytes), maker: maker, app: context.app)
         reply.content += try await pictures.blocks(for: embeds, notePath: canonical)
         // An app may show the model `structuredContent` in place of the
         // blocks, and the pictures would be lost. Say the rest in text.

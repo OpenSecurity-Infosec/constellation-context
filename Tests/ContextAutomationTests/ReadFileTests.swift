@@ -257,7 +257,43 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         try gate.confirm(allowed)
         try made.put("#private\n", "Files/a.png.md")
         #expect(throws: FileGate.Refusal.self) { try gate.confirm(allowed) }
-        #expect(throws: FileGate.Refusal.self) { try FileGate(vault: gate.vault, largestHashed: 10).open("Files/a.png") }
+        #expect(throws: FileGate.Refusal.self) { try FileGate(vault: gate.vault, largestFile: 10).open("Files/a.png") }
+    }
+
+    /// Files that claim 600 MB and take no room on disk.
+    @Test func aHugeFileIsJudgedBeforeItIsMeasured() async throws {
+        func big(_ made: Made, _ head: Data, _ path: String) throws {
+            try made.put(head, path)
+            let handle = try FileHandle(forWritingTo: made.root.appendingPathComponent(path))
+            try handle.truncate(atOffset: 600 * 1_048_576)
+            try handle.close()
+        }
+        let picture = png(20, 20), other = png(30, 30)
+        let path = "Files/a.png", place = "Files/a.png.md"
+        let missing = try await Made().ask(["path": .string(path)])
+        let hidden: [(String, String)] = [
+            (place, companion("a.png", other, extra: "private: true\n")), (place, "#private\n"),
+            (place, "---\nsource_hash: 12\n---\n"), ("Files/old.png.md", companion("old.png", other)),
+        ]
+        for (name, text) in hidden {
+            let made = try Made()
+            try big(made, picture, path)
+            try made.put(text, name)
+            #expect(try await made.ask(["path": .string(path)]) == missing, "\(text)")
+        }
+        // Known to be public, with a companion, a note of that name or neither.
+        for text in [companion("a.png", other, leave: ["i1#1"]), "My own words\n", nil] {
+            let made = try Made()
+            try big(made, picture, path)
+            if let text { try made.put(text, place) }
+            #expect(try Reply(try await made.ask(["path": .string(path)])).text.contains("too large"))
+        }
+        // Text can say "private" anywhere, so a huge one is never judged public.
+        for (head, name) in [("# Note\n", "Files/a.md"), ("log\n", "Files/a.txt"), ("%PDF-1.7\n", "Files/b.md")] {
+            let made = try Made()
+            try big(made, Data(head.utf8) + Data(repeating: 32, count: 5000), name)
+            #expect(try await made.ask(["path": .string(name)]) == (try await Made().ask(["path": .string(name)])), "\(name)")
+        }
     }
 
     @Test func badArgumentsSayWhatToFix() async throws {
@@ -291,9 +327,14 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         await made.hello("servitor")
         let words = try Reply(try await made.ask(ask))
         #expect(words.pictures.isEmpty && words.text.contains("takes text only"))
+        // Only the exact name counts.
+        for name in ["claude-code-lookalike", "Claude-Code", "servitor2", ""] {
+            await made.hello(name)
+            #expect(try size(Reply(try await made.ask(ask)).pictures[0])[0] == 1568, "\(name)")
+        }
         await made.hello("something new")
         #expect(try size(Reply(try await made.ask(ask)).pictures[0])[0] == 1568)
-        #expect(ClientApp.table.filter { $0.pictures != .unknown }.map(\.title) == ["Claude Code", "Servitor"])
+        #expect(ClientApp.table.allSatisfy { !$0.clientName.isEmpty && $0.pictures != .unknown })
     }
 
     @Test func factsAloneAreStructured() async throws {

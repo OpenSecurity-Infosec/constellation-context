@@ -10,8 +10,7 @@ public struct ClientApp: Sendable, Equatable {
     public enum Pictures: Sendable, Equatable { case yes, no, unknown }
 
     public let title: String
-    /// How `clientInfo.name` in `initialize` starts, in small letters. Empty
-    /// when we haven't seen what the app calls itself.
+    /// `clientInfo.name` in `initialize`, exactly.
     let clientName: String
     public let pictures: Pictures
     public let size: PictureSize
@@ -20,28 +19,21 @@ public struct ClientApp: Sendable, Equatable {
 
     public static let unknown = ClientApp(title: "Unknown", clientName: "", pictures: .unknown, size: .standard)
 
+    /// ChatGPT, OS Chat and the Claude API connector have no row: nobody has
+    /// shown what they accept or what they call themselves.
     public static let table: [ClientApp] = [
         // "When an MCP tool returns a PNG, JPEG, GIF, or WebP image, Claude
         // sees the image inline", and it scales it down for older models:
         // https://code.claude.com/docs/en/mcp
         // The name was read from the `initialize` of version 2.1.352.
         ClientApp(title: "Claude Code", clientName: "claude-code", pictures: .yes, size: .large),
-        // Pictures only with the beta header mcp-client-2026-11-21, which a
-        // server can't see. Without it Claude gets a line of text instead:
-        // https://platform.claude.com/docs/en/agents-and-tools/mcp-connector
-        ClientApp(title: "Claude API connector", clientName: "", pictures: .unknown, size: .standard),
-        // OpenAI's pages don't say, and people report both.
-        ClientApp(title: "ChatGPT", clientName: "", pictures: .unknown, size: .standard),
         // Reads text only today (sprint card A1). The name is a guess until
         // it connects. If it is wrong, the app gets the safe answer.
         ClientApp(title: "Servitor", clientName: "servitor", pictures: .no, size: .standard),
-        // Not tested.
-        ClientApp(title: "OS Chat", clientName: "", pictures: .unknown, size: .standard),
     ]
 
     static func named(_ name: String?) -> ClientApp {
-        guard let name = name?.lowercased() else { return unknown }
-        return table.first { !$0.clientName.isEmpty && name.hasPrefix($0.clientName) } ?? unknown
+        table.first { $0.clientName == name } ?? unknown
     }
 }
 

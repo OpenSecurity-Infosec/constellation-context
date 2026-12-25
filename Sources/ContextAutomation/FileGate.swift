@@ -8,7 +8,7 @@ import Foundation
 /// exists as far as the AI is concerned, and what was left out of it.
 struct FileGate {
     let vault: BaseVault
-    var largestHashed = 2_048 * 1_048_576
+    var largestFile = HandoverLimits().fileBytes
 
     /// A file that may be shared.
     struct Allowed {
@@ -44,6 +44,8 @@ struct FileGate {
         let inside = String(real.dropFirst(prefix.count))
         let folders = inside.split(separator: "/")
         guard !folders.contains(where: { $0.hasPrefix(".") }), folders.first?.lowercased() != "clipboard" else { return nil }
+        // A hard link is an ordinary file here. Whoever put one in the vault
+        // has put the file in the vault.
         var info = stat()
         guard lstat(real, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
         return (URL(fileURLWithPath: real), inside)
@@ -61,11 +63,15 @@ struct FileGate {
 
     func open(_ path: String) throws -> Allowed {
         guard let (url, path) = locate(path) else { throw Refusal.notFound }
-        // The marks are found by the file's hash, which takes reading all of
-        // it. Past this size that is too slow, and without them we can't tell
-        // whether the file is private, so it counts as if it were.
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= largestHashed else {
-            throw Refusal.notFound
+        // Private first, then size, and only then the hash, which reads all
+        // of it. An answer that takes longer would tell the file is there.
+        guard try companionPlaces(url).allSatisfy(mayBeShared) else { throw Refusal.notFound }
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw Refusal.notFound }
+        guard let format = try? DocumentRecognizer.recognize(url).format,
+              size <= Self.largestText || !Self.isText(format, name: url.lastPathComponent) else { throw Refusal.notFound }
+        guard size <= largestFile else {
+            guard format != .unknown, isKnownPublic(url) else { throw Refusal.notFound }
+            throw Refusal.failed(.tooLarge(megabytes: largestFile / 1_048_576))
         }
         let file: DocumentFile
         do { file = try DocumentFile(reading: url) } catch DocumentError.changedWhileReading {
@@ -107,17 +113,57 @@ struct FileGate {
         return LeaveOut(ids: marked.flatMap(\.leaveOut), sourceHash: first.sourceHash)
     }
 
+    /// For a file too large to read, that isn't text. Whatever can't be judged
+    /// from a few small reads counts as private.
+    private func isKnownPublic(_ file: URL) -> Bool {
+        guard let places = try? companionPlaces(file) else { return false }
+        // Its own companion must be sound. No file has this hash.
+        for store in stores(for: file) {
+            switch try? store.find(for: file, fileHash: String(repeating: "0", count: 64)) {
+            case .none?, .nameTaken?, .found?: break
+            case .movedFrom?, .notFullyChecked?, nil: return false
+            }
+        }
+        // Without a hash, a companion left over from another name could be
+        // this file's.
+        return Set(places.map { $0.deletingLastPathComponent() }).allSatisfy { folder in
+            holdsNoStrayCompanion(folder, home: file.deletingLastPathComponent())
+        }
+    }
+
+    private func holdsNoStrayCompanion(_ folder: URL, home: URL) -> Bool {
+        let names: [String]
+        do { names = try FileManager.default.contentsOfDirectory(atPath: folder.path) } catch CocoaError.fileReadNoSuchFile {
+            return true
+        } catch { return false }
+        let strays = names.filter {
+            $0.lowercased().hasSuffix(".md") && !FileManager.default.fileExists(atPath: home.appendingPathComponent(String($0.dropLast(3))).path)
+        }
+        guard strays.count <= 2_000 else { return false }
+        return strays.allSatisfy { name in
+            guard let handle = try? FileHandle(forReadingFrom: folder.appendingPathComponent(name)) else { return false }
+            defer { try? handle.close() }
+            guard let head = try? handle.read(upToCount: 65_536) ?? Data() else { return false }
+            return !Companion.isCompanion(String(decoding: head, as: UTF8.self))
+        }
+    }
+
+    /// Anything named as a note counts, whatever its bytes look like.
+    private static func isText(_ format: DocumentFormat, name: String) -> Bool {
+        if ["md", "markdown"].contains((name as NSString).pathExtension.lowercased()) { return true }
+        return switch format {
+        case .markdown, .plainText, .sourceCode, .csv, .tsv, .excalidraw, .excalidrawMarkdown: true
+        case .png, .jpeg, .gif, .webp, .heic, .tiff, .pdf, .docx, .sqlite, .unknown: false
+        }
+    }
+
     /// A note, and any other file that is text, can call itself private. A
     /// companion is never handed over: its marks tell where the gaps are.
     private func checkOwnText(_ file: DocumentFile) throws {
-        switch file.format {
-        case .markdown, .plainText, .sourceCode, .csv, .tsv, .excalidraw, .excalidrawMarkdown:
-            guard file.size <= Self.largestText else { throw Refusal.notFound }
-            guard let data = try? file.data(limit: Self.largestText), !NotePrivacy.isPrivate(data: data),
-                  let text = NoteFileText.decode(data), !Companion.isCompanion(text)
-            else { throw Refusal.notFound }
-        default: break
-        }
+        guard Self.isText(file.format, name: file.name) else { return }
+        guard let data = try? file.data(limit: Self.largestText), !NotePrivacy.isPrivate(data: data),
+              let text = NoteFileText.decode(data), !Companion.isCompanion(text)
+        else { throw Refusal.notFound }
     }
 
     /// A companion sits beside its file, or under `Companions` when the

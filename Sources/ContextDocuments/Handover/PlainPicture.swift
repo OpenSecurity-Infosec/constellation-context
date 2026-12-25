@@ -1,9 +1,10 @@
 import Foundation
 
-/// Takes everything but the picture out of a PNG, JPEG, GIF or WebP without
+/// Takes everything but the picture out of a PNG or JPEG without
 /// touching a pixel: place, camera, owner, comments, thumbnails, and anything
 /// stuck on after the end. It keeps what it knows and drops the rest, so a
-/// kind of metadata nobody thought of can't slip through.
+/// kind of metadata nobody thought of can't slip through. Every other kind of
+/// picture is drawn again.
 enum PlainPicture: Equatable {
     /// Safe to send as it is.
     case clean(Data)
@@ -70,70 +71,5 @@ enum PlainPicture: Equatable {
             at = end
         }
         return .damaged
-    }
-
-    /// GIFs are small and rarely carry anything, so one that does is redrawn.
-    static func gif(_ data: Data) -> PlainPicture {
-        let bytes = [UInt8](data)
-        guard bytes.count > 13 else { return .damaged }
-        func table(_ flags: UInt8) -> Int { flags & 0x80 == 0 ? 0 : 3 << (Int(flags & 7) + 1) }
-        /// The end of a run of blocks, each led by its length, or nil.
-        func skip(_ start: Int) -> Int? {
-            var at = start
-            while at < bytes.count {
-                if bytes[at] == 0 { return at + 1 }
-                at += 1 + Int(bytes[at])
-            }
-            return nil
-        }
-        var at = 13 + table(bytes[10])
-        while at < bytes.count {
-            switch bytes[at] {
-            case 0x3B: return at + 1 == bytes.count ? .clean(data) : .clean(Data(bytes[...at]))
-            case 0x2C:
-                guard at + 9 < bytes.count, let end = skip(at + 11 + table(bytes[at + 9])) else { return .damaged }
-                at = end
-            case 0x21:
-                guard at + 2 < bytes.count, let end = skip(at + 2) else { return .damaged }
-                let isTiming = bytes[at + 1] == 0xF9 && end - at == 8
-                let isLoop = bytes[at + 1] == 0xFF && end - at == 19 && bytes[(at + 3)...].starts(with: Array("NETSCAPE2.0".utf8))
-                guard isTiming || isLoop else { return .redraw }
-                at = end
-            default: return .redraw
-            }
-        }
-        return .damaged
-    }
-
-    /// Only the simple form has no room for metadata.
-    static func webp(_ data: Data) -> PlainPicture {
-        let bytes = [UInt8](data)
-        func number(_ at: Int) -> Int { (0..<4).reduce(0) { $0 | Int(bytes[at + $1]) << (8 * $1) } }
-        guard bytes.count >= 20, number(4) + 8 <= bytes.count else { return .damaged }
-        let name = String(decoding: bytes[12..<16], as: UTF8.self)
-        let end = 20 + number(16) + number(16) % 2
-        guard name == "VP8 " || name == "VP8L", number(4) + 8 == end else { return .redraw }
-        return end == bytes.count ? .clean(data) : .clean(Data(bytes[..<end]))
-    }
-
-    /// HEIC is always redrawn. ImageIO draws half a file without a word, so
-    /// check that its boxes are all there.
-    static func heic(_ data: Data) -> PlainPicture {
-        var at = 0
-        while at < data.count {
-            guard at + 8 <= data.count else { return .damaged }
-            func number(_ from: Int, _ count: Int) -> UInt64 {
-                (0..<count).reduce(0) { $0 << 8 | UInt64(data[data.startIndex + from + $1]) }
-            }
-            var length = number(at, 4)
-            if length == 0 { return .redraw }
-            if length == 1 {
-                guard at + 16 <= data.count else { return .damaged }
-                length = number(at + 8, 8)
-            }
-            guard length >= 8, length <= UInt64(data.count - at) else { return .damaged }
-            at += Int(length)
-        }
-        return .redraw
     }
 }

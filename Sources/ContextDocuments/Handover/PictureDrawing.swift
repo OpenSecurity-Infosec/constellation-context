@@ -24,7 +24,8 @@ enum PictureDrawing {
     }
 
     enum Outcome: Sendable {
-        case picture(data: Data, mimeType: String, width: Int, height: Int)
+        /// `frames` is how many pictures the file holds. Only the first is sent.
+        case picture(data: Data, mimeType: String, width: Int, height: Int, frames: Int)
         /// It doesn't fit in the tokens that are left.
         case overBudget
     }
@@ -46,13 +47,11 @@ enum PictureDrawing {
         let plain: PlainPicture = switch format {
         case .png: .png(data)
         case .jpeg: .jpeg(data)
-        case .gif: .gif(data)
-        case .webp: .webp(data)
-        case .heic: .heic(data)
         default: .redraw
         }
         if plain == .damaged { throw HandoverError.damaged }
 
+        let frames = CGImageSourceGetCount(source)
         let turn = properties[kCGImagePropertyOrientation] as? Int ?? 1
         let shown = (5...8).contains(turn) ? (width: height, height: width) : (width: width, height: height)
         let region = order.region ?? PassageArea(page: 1, x: 0, y: 0, width: 1, height: 1)
@@ -63,7 +62,7 @@ enum PictureDrawing {
            target == (width, height), HandoverPicture.base64Count(of: bytes.count) <= order.maxBase64,
            // Its own reader must accept it, not only ours.
            let copy = CGImageSourceCreateWithData(bytes as CFData, nil), thumbnail(copy, longSide: 64) != nil {
-            return .picture(data: bytes, mimeType: mimeType(format), width: width, height: height)
+            return .picture(data: bytes, mimeType: format == .jpeg ? "image/jpeg" : "image/png", width: width, height: height, frames: frames)
         }
 
         // Decode no larger than needed, with the photo's rotation applied. A
@@ -76,7 +75,7 @@ enum PictureDrawing {
             context.draw(image, in: page)
         }
         let isDrawing = hasAlpha || format == .png || format == .gif
-        return try encode(drawn, asPNG: isDrawing, maxBase64: order.maxBase64)
+        return try encode(drawn, asPNG: isDrawing, maxBase64: order.maxBase64, frames: frames)
     }
 
     private static func check(_ size: (width: Int, height: Int), _ limits: HandoverLimits) throws {
@@ -102,15 +101,6 @@ enum PictureDrawing {
             kCGImageSourceThumbnailMaxPixelSize: longSide,
             kCGImageSourceShouldCache: false,
         ] as CFDictionary)
-    }
-
-    private static func mimeType(_ format: DocumentFormat) -> String {
-        switch format {
-        case .jpeg: "image/jpeg"
-        case .gif: "image/gif"
-        case .webp: "image/webp"
-        default: "image/png"
-        }
     }
 
     // MARK: - PDF pages
@@ -186,11 +176,11 @@ enum PictureDrawing {
 
     /// PNG keeps letters sharp. A photo, or a PNG that is too heavy, becomes
     /// a JPEG, and after that a smaller one.
-    private static func encode(_ image: CGImage, asPNG: Bool, maxBase64: Int) throws -> Outcome {
+    private static func encode(_ image: CGImage, asPNG: Bool, maxBase64: Int, frames: Int = 1) throws -> Outcome {
         var image = image
         func result(_ data: Data, _ type: String) -> Outcome? {
             HandoverPicture.base64Count(of: data.count) <= maxBase64
-                ? .picture(data: data, mimeType: type, width: image.width, height: image.height) : nil
+                ? .picture(data: data, mimeType: type, width: image.width, height: image.height, frames: frames) : nil
         }
         if asPNG, let found = result(try data(image, .png), "image/png") { return found }
         while true {

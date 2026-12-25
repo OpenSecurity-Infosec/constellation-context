@@ -87,13 +87,28 @@ import Testing
         for (x, y) in [(0.1, 0.1), (0.9, 0.9), (0.5, 0.5)] { #expect(Made.color(Made.open(crop.data), x, y) == "green") }
     }
 
-    @Test func gifAndWebPPassThrough() async throws {
-        let gif = Made.encode(Made.image(40, 30) { Made.quarters($0, CGRect(x: 0, y: 0, width: 40, height: 30)) }, "com.compuserve.gif")
-        let sent = try #require(try await handOver(try Made.file(gif, "a.gif")).pictures.first)
-        #expect(sent.mimeType == "image/gif" && sent.data == gif)
+    @Test func onlyTheFirstPictureOfAGIFIsSent() async throws {
+        func gif(_ colors: [CGColor]) -> Data {
+            let data = NSMutableData()
+            let destination = CGImageDestinationCreateWithData(data, "com.compuserve.gif" as CFString, colors.count, nil)!
+            for color in colors {
+                let frame = Made.image(40, 30) { Made.fill($0, color, CGRect(x: 0, y: 0, width: 40, height: 30)) }
+                CGImageDestinationAddImage(destination, frame, nil)
+            }
+            precondition(CGImageDestinationFinalize(destination))
+            return data as Data
+        }
+        let sent = try #require(try await handOver(try Made.file(gif([Made.red, Made.green, Made.blue]), "a.gif")).pictures.first)
+        #expect(sent.mimeType == "image/png")
+        #expect(CGImageSourceGetCount(CGImageSourceCreateWithData(sent.data as CFData, nil)!) == 1)
+        #expect(Made.color(Made.open(sent.data), 0.5, 0.5) == "red")
+        #expect(sent.label.contains("the first of 3 pictures"))
+        let one = try #require(try await handOver(try Made.file(gif([Made.red]), "b.gif")).pictures.first)
+        #expect(!one.label.contains("first of"))
+
         let webp = Data(base64Encoded: "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")!
         let other = try #require(try await handOver(try Made.file(webp, "a.webp")).pictures.first)
-        #expect(other.mimeType == "image/webp" && other.data == webp)
+        #expect(["image/png", "image/jpeg"].contains(other.mimeType) && other.width == 1)
     }
 
     @Test func heavyPictureIsMadeLighter() async throws {
@@ -116,7 +131,7 @@ import Testing
         let bombFile = try Made.file(Data(bomb), "bomb.png")
         await #expect(throws: HandoverError.tooManyPixels) { try await handOver(bombFile) }
 
-        for type in ["public.png", "public.jpeg", "public.heic", "public.tiff", "com.compuserve.gif"] {
+        for type in ["public.png", "public.jpeg", "public.tiff", "com.compuserve.gif"] {
             let data = Made.encode(Self.signIn(), type)
             let url = try Made.file(data.prefix(data.count / 2), "half")
             await #expect(throws: HandoverError.damaged, "\(type)") { try await handOver(url) }
@@ -369,7 +384,7 @@ import Testing
         let stuck = FixedReader(found: passages) { await withCheckedContinuation { done in
             DispatchQueue.global().asyncAfter(deadline: .now() + 60) { done.resume() }
         } }
-        let maker = HandoverMaker(registry: .standard.adding(stuck), limits: limits)
+        let maker = HandoverMaker(registry: .standard.adding(stuck), limits: limits, abandoned: AbandonedWork())
         let start = ContinuousClock.now
         let pieces = try await maker.make(HandoverRequest(), file: file, name: "a", marks: .nothing)
         #expect(pieces.pictures.count == 1 && pieces.words.contains("The words couldn't be read."))
@@ -377,11 +392,38 @@ import Testing
         await #expect(throws: HandoverError.tookTooLong) {
             try await maker.make(HandoverRequest(), file: file, name: "a", marks: LeaveOut(ids: ["p1#2"], sourceHash: file.hash))
         }
-        let task = Task { try await HandoverMaker(registry: .standard.adding(stuck)).make(HandoverRequest(), file: file, name: "a", marks: .nothing) }
+        let task = Task { try await HandoverMaker(registry: .standard.adding(stuck), abandoned: AbandonedWork()).make(HandoverRequest(), file: file, name: "a", marks: .nothing) }
         try await Task.sleep(for: .milliseconds(100))
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(ContinuousClock.now - start < .seconds(30))
+    }
+}
+
+@Suite struct AbandonedWorkTests {
+    @Test func atMostTwoPiecesAreLeftBehind() async throws {
+        let abandoned = AbandonedWork(), gate = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<4 { gate.signal() } }
+        for _ in 0..<2 {
+            await #expect(throws: HandoverError.tookTooLong) {
+                try await Deadline(seconds: 0.05, abandoned: abandoned).run { gate.wait() }
+            }
+        }
+        await #expect(throws: HandoverError.busy) { try await Deadline(seconds: 30, abandoned: abandoned).run {} }
+        await #expect(throws: HandoverError.busy) { try await Deadline(seconds: 30, abandoned: abandoned).runAsync {} }
+        // The whole way through, as an app would see it.
+        let url = try Made.file(Made.encode(Made.image(20, 20) { _ in }, "public.png"), "a.png")
+        let maker = HandoverMaker(registry: .standard, abandoned: abandoned), file = try DocumentFile(reading: url)
+        await #expect(throws: HandoverError.busy) { try await maker.make(HandoverRequest(), file: file, name: "a", marks: .nothing) }
+
+        // One ends, and work goes on.
+        gate.signal()
+        var pieces: [Handover]?
+        for _ in 0..<500 where pieces == nil {
+            pieces = try? await maker.make(HandoverRequest(), file: file, name: "a", marks: .nothing)
+            if pieces == nil { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        #expect(pieces?.pictures.count == 1)
     }
 }
 

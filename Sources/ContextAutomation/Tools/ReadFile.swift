@@ -83,7 +83,7 @@ public struct ReadFileTool: ContextTool {
         // Everything about the call is checked before the file is looked for,
         // so a mistake reads the same whether or not the file is there.
         let request = try Self.request(arguments, app: context.app)
-        let gate = FileGate(vault: context.workspace.vault)
+        let gate = FileGate(vault: context.workspace.vault, largestFile: maker.limits.fileBytes)
         do {
             let allowed = try gate.open(path)
             let pieces = try await maker.make(request, file: allowed.file, name: flattened(allowed.path), marks: allowed.marks)
