@@ -57,7 +57,8 @@ public enum VaultFile {
 
     // MARK: - Drafts
 
-    private static let ending = ".context-save"
+    /// What a draft's name ends in.
+    public static let ending = ".context-save"
 
     /// Writes `data` to a hidden file in `folder`. With `original` it gets
     /// that file's permissions, access list, creation date, tags and other

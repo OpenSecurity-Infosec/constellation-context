@@ -29,7 +29,8 @@ public final class NoteStore: @unchecked Sendable {
     public let options: Options
     private let lock = NSLock()
     private var entries = NoteTable()
-    private var index = Index()
+    private var index = Index() { didSet { indexIsSaved = false } }
+    private var indexIsSaved = true
     private var outsideChanges: [UUID: OutsideChange] = [:]
     /// The files of notes that are no longer in the folder.
     private var departed: [UUID: (url: URL, identity: FileIdentity?)] = [:]
@@ -41,6 +42,10 @@ public final class NoteStore: @unchecked Sendable {
     var whileJoining: (@Sendable () -> Void)?
     /// Called between a scan's listing and what is done about it. For tests.
     var whileScanning: (@Sendable () -> Void)?
+    private var isFilling = false
+    private let filling = DispatchGroup()
+    /// Garbage was to be collected while the pad was being read.
+    private var garbageWaits: Date?
     private var prepared: [UUID: Prepared] = [:]
     /// For a note whose file can't be written to: its copy, the note's text in
     /// it, and what the copy says.
@@ -148,14 +153,67 @@ public final class NoteStore: @unchecked Sendable {
         for dir in [folder, trash] {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
-        lock.withLock {
-            loadIndex()
-            takeUpDrafts()
+        lock.withLock { loadIndex() }
+        var listing = FolderListing([folder, trashFolder])
+        if listing.hasDrafts {
+            lock.withLock { takeUpDrafts() }
+            listing = FolderListing([folder, trashFolder])
         }
-        scan(isFirst: true)
+        guard listing.stamps.count > Self.many else {
+            scan(listing, isFirst: true)
+            return
+        }
+        // The last notes are there at once, and the rest a moment later.
+        let last = listing.stamps.compactMap { path, stamp in stamp.map { (path: path, date: $0.date) } }
+            .filter { !$0.path.hasPrefix(trash.path + "/") }.sorted { $0.date > $1.date }.prefix(20)
+        for file in last {
+            guard let found = Found(URL(fileURLWithPath: file.path), false) else { continue }
+            lock.withLock { _ = add(found, isFirst: true) }
+        }
+        isFilling = true
+        filling.enter()
+        DispatchQueue.global(qos: .userInitiated).async { [self, listing] in
+            scan(listing, isFirst: true)
+            let garbage = lock.withLock {
+                isFilling = false
+                return garbageWaits
+            }
+            filling.leave()
+            if let garbage { collectGarbage(now: garbage) }
+        }
+    }
+
+    // MARK: - Filling
+
+    /// With more files than this the store opens with the last notes, and
+    /// reads the others in the background. Whoever asks for all of them, or
+    /// for one that isn't there yet, waits for it and never sees a part.
+    static let many = 500
+
+    private func waitForAll() { filling.wait() }
+
+    private func waitFor(_ id: UUID) {
+        if lock.withLock({ isFilling && entries[id] == nil }) { filling.wait() }
+    }
+
+    /// The note changed last, without waiting for the others.
+    public var newestNote: ContextNote? {
+        let known = lock.withLock { isFilling ? entries.liveNotes(at: Date()).first : nil }
+        return known ?? liveNotes.first
+    }
+
+    /// Where a note is among the pad's notes, newest first, and how many there
+    /// are. Nil for one that isn't there, and while the pad is being read.
+    public func place(of id: UUID) -> (index: Int, count: Int)? {
+        lock.withLock {
+            guard !isFilling else { return nil }
+            let notes = entries.liveNotes(at: Date())
+            return notes.firstIndex { $0.id == id }.map { ($0, notes.count) }
+        }
     }
 
     public func rename(id: UUID, name: String) throws {
+        waitFor(id)
         try lock.withLock {
             guard var entry = entries[id], let old = entry.url,
                   !entry.note.isTrashed, options.singleNoteStem == nil else {
@@ -183,11 +241,13 @@ public final class NoteStore: @unchecked Sendable {
     // MARK: - Reads
 
     public var liveNotes: [ContextNote] {
-        lock.withLock { entries.liveNotes(at: Date()) }
+        waitForAll()
+        return lock.withLock { entries.liveNotes(at: Date()) }
     }
 
     public var voidNotes: [ContextNote] {
-        lock.withLock {
+        waitForAll()
+        return lock.withLock {
             entries.values.map(\.note)
                 .filter(\.isTrashed)
                 .sorted { ($0.trashedAt ?? .distantPast) > ($1.trashedAt ?? .distantPast) }
@@ -195,21 +255,25 @@ public final class NoteStore: @unchecked Sendable {
     }
 
     public func note(id: UUID) -> ContextNote? {
-        lock.withLock { entries[id]?.note }
+        waitFor(id)
+        return lock.withLock { entries[id]?.note }
     }
 
     public var allNotes: [ContextNote] {
-        lock.withLock { entries.values.map(\.note) }
+        waitForAll()
+        return lock.withLock { entries.values.map(\.note) }
     }
 
     /// File backing a note, once it has been written.
     public func fileURL(id: UUID) -> URL? {
-        lock.withLock { entries[id]?.url }
+        waitFor(id)
+        return lock.withLock { entries[id]?.url }
     }
 
     /// The note's file as last seen, also after it left the folder.
     public func file(id: UUID) -> (url: URL, identity: FileIdentity?)? {
-        lock.withLock { entries[id].flatMap { entry in entry.url.map { ($0, entry.identity) } } ?? departed[id] }
+        waitFor(id)
+        return lock.withLock { entries[id].flatMap { entry in entry.url.map { ($0, entry.identity) } } ?? departed[id] }
     }
 
     /// Whether the note has text that isn't in its file.
@@ -243,7 +307,8 @@ public final class NoteStore: @unchecked Sendable {
 
     @discardableResult
     public func create(text: String = "") -> ContextNote {
-        lock.withLock {
+        if options.singleNoteStem != nil { waitForAll() }
+        return lock.withLock {
             if options.singleNoteStem != nil, let existing = entries.values.first(where: { !$0.note.isTrashed }) {
                 return existing.note
             }
@@ -253,6 +318,7 @@ public final class NoteStore: @unchecked Sendable {
             entries[note.id] = Entry(note: note)
             if !text.isEmpty { write(note.id) }
             if note.expiresAt != nil { record(note.id) { $0.expiresAt = note.expiresAt } }
+            saveIndex()
             return note
         }
     }
@@ -262,6 +328,7 @@ public final class NoteStore: @unchecked Sendable {
     /// `base` is joined in. Where both changed the same words nothing happens
     /// and this throws `WorkspaceError.changedSince`: read the note again.
     public func update(id: UUID, text: String, from base: String? = nil) throws {
+        waitFor(id)
         prepare(id, text: text)
         try lock.withLock {
             guard let entry = entries[id] else { return }
@@ -280,6 +347,7 @@ public final class NoteStore: @unchecked Sendable {
     /// Memory-only text update for the keystroke path. The caller coalesces
     /// disk writes via flush() so typing never blocks on file I/O.
     public func stage(id: UUID, text: String) {
+        waitFor(id)
         lock.withLock {
             guard entries[id] != nil else { return }
             edit(id, text: text)
@@ -299,6 +367,7 @@ public final class NoteStore: @unchecked Sendable {
         if options.expireAfter != nil, entries[id]?.note.expiresAt != nil {
             entries[id]?.note.expiresAt = nil
             record(id) { $0.expiresAt = nil }
+            saveIndex()
         }
     }
 
@@ -313,6 +382,7 @@ public final class NoteStore: @unchecked Sendable {
     }
 
     public func trash(id: UUID) {
+        waitFor(id)
         prepare(id)
         lock.withLock {
             guard entries[id] != nil else { return }
@@ -326,11 +396,16 @@ public final class NoteStore: @unchecked Sendable {
             }
             move(id, from: url, to: trashFolder)
             record(id) { $0.trashedAt = now }
+            saveIndex()
         }
     }
 
     public func restore(id: UUID) {
-        lock.withLock { restoreLocked(id: id, now: Date()) }
+        waitFor(id)
+        lock.withLock {
+            restoreLocked(id: id, now: Date())
+            saveIndex()
+        }
     }
 
     public struct BulkRestoreResult: Equatable, Sendable {
@@ -346,7 +421,8 @@ public final class NoteStore: @unchecked Sendable {
     /// Restores several trashed notes in one action. Notes past `expiresAt`
     /// are skipped (left for garbage collection) and counted.
     public func restoreMany(ids: [UUID], now: Date = Date()) -> BulkRestoreResult {
-        lock.withLock {
+        waitForAll()
+        return lock.withLock {
             var restored = 0, skipped = 0
             for id in ids {
                 guard let note = entries[id]?.note, note.isTrashed else { continue }
@@ -357,32 +433,41 @@ public final class NoteStore: @unchecked Sendable {
                 restoreLocked(id: id, now: now)
                 restored += 1
             }
+            saveIndex()
             return BulkRestoreResult(restored: restored, skippedExpired: skipped)
         }
     }
 
     /// Sets or clears a hard expiry on a note.
     public func setExpiry(id: UUID, at date: Date?) {
+        waitFor(id)
         lock.withLock {
             guard entries[id] != nil else { return }
             entries[id]?.note.expiresAt = date
             record(id) { $0.expiresAt = date }
+            saveIndex()
         }
     }
 
     public func destroy(id: UUID) {
-        lock.withLock { destroyLocked(id: id) }
+        waitFor(id)
+        lock.withLock {
+            destroyLocked(id: id)
+            saveIndex()
+        }
     }
 
     /// Deletes trashed notes older than 30 days and notes past `expiresAt`.
     public func collectGarbage(now: Date = Date()) {
         lock.withLock {
+            if isFilling { return garbageWaits = now }
             let doomed = entries.values.map(\.note).filter { note in
                 if let exp = note.expiresAt, exp <= now { return true }
                 if let t = note.trashedAt, now.timeIntervalSince(t) > 30 * 24 * 3600 { return true }
                 return false
             }
             for note in doomed { destroyLocked(id: note.id) }
+            saveIndex()
         }
     }
 
@@ -394,6 +479,7 @@ public final class NoteStore: @unchecked Sendable {
     /// while for thousands of them. For a note that is open there is `reload`.
     @discardableResult
     public func reloadFromDisk() -> Bool {
+        waitForAll()
         prepare()
         return scan()
     }
@@ -405,7 +491,11 @@ public final class NoteStore: @unchecked Sendable {
     @discardableResult
     public func reloadInBackground() async -> Bool {
         await withCheckedContinuation { done in
-            DispatchQueue.global(qos: .utility).async { done.resume(returning: self.scan(savesTyping: false)) }
+            DispatchQueue.global(qos: .utility).async {
+                let wasFilling = self.lock.withLock { self.isFilling }
+                self.waitForAll()
+                done.resume(returning: self.scan(savesTyping: false) || wasFilling)
+            }
         }
     }
 
@@ -413,6 +503,7 @@ public final class NoteStore: @unchecked Sendable {
     /// it. A file with another name now is followed, in this pad's folders.
     @discardableResult
     public func reload(id: UUID) -> Bool {
+        waitFor(id)
         prepare(id)
         return lock.withLock {
             guard let url = entries[id]?.url else { return false }
@@ -481,7 +572,6 @@ public final class NoteStore: @unchecked Sendable {
         if let url = entries[id]?.url {
             try? FileManager.default.removeItem(at: url)
             if let rel = vault.relativePath(of: url) { index.notes[rel] = nil }
-            saveIndex()
         }
         entries[id] = nil
     }
@@ -726,7 +816,6 @@ public final class NoteStore: @unchecked Sendable {
             index.notes[new] = index.notes.removeValue(forKey: old)
         }
         entries[id]?.url = dest
-        saveIndex()
     }
 
     private func record(_ id: UUID, _ change: (inout Index.Record) -> Void) {
@@ -734,7 +823,6 @@ public final class NoteStore: @unchecked Sendable {
         var rec = index.notes[rel] ?? Index.Record(id: id)
         change(&rec)
         index.notes[rel] = rec
-        saveIndex()
     }
 
     private func isExpired(_ note: ContextNote) -> Bool {
@@ -759,36 +847,6 @@ public final class NoteStore: @unchecked Sendable {
         }
     }
 
-    private struct Listing {
-        var stamps: [String: FileStamp?] = [:]
-        var lowercased: Set<String> = []
-        /// A folder that can't be read says nothing about its files.
-        var unread: Set<String> = []
-
-        init(_ folders: [URL]) {
-            for folder in folders {
-                let path = folder.path
-                guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else {
-                    unread.insert(path)
-                    continue
-                }
-                for name in names where !name.hasPrefix(".") && name.lowercased().hasSuffix(".md") {
-                    let full = path + "/" + name
-                    var isHidden = false
-                    let stamp = FileStamp(path: full, isHidden: &isHidden)
-                    guard !isHidden else { continue }
-                    stamps[full] = .some(stamp)
-                    lowercased.insert(full.lowercased())
-                }
-            }
-        }
-
-        /// Whether the file isn't there under this very name. True for one that
-        /// has its name in other capitals now; a listing can miss one that is
-        /// being replaced, so the rest is to be looked at.
-        func misses(_ path: String) -> Bool { stamps[path] == nil && !unread.contains((path as NSString).deletingLastPathComponent) }
-    }
-
     /// Brings memory in step with the folder and its trash. True when anything
     /// changed.
     ///
@@ -798,9 +856,10 @@ public final class NoteStore: @unchecked Sendable {
     /// at again and counts as it is then. A note made since the listing isn't
     /// in it and is left alone; one that was saved, renamed or thrown away
     /// since is found as Context left it.
-    private func scan(isFirst: Bool = false, savesTyping: Bool = true) -> Bool {
+    @discardableResult
+    private func scan(_ listing: FolderListing? = nil, isFirst: Bool = false, savesTyping: Bool = true) -> Bool {
         let known = lock.withLock { entries.byPath.map { (path: $0.key, id: $0.value, stamp: entries[$0.value]?.stamp) } }
-        let listing = Listing([folder, trashFolder])
+        let listing = listing ?? FolderListing([folder, trashFolder])
         whileScanning?()
         var other: [UUID] = [], missing: [UUID] = [], paths = Set<String>(minimumCapacity: known.count)
         for note in known {
@@ -834,6 +893,7 @@ public final class NoteStore: @unchecked Sendable {
             if savesTyping || entries[id]?.dirty != true, take(id, savesTyping: savesTyping) { changed = true }
         }
         let trash = trashFolder.path + "/"
+        let small = missing.isEmpty ? [] : Set(listing.stamps.keys.map { $0.lowercased() })
         for start in stride(from: 0, to: new.count, by: 2000) {
             let part = Array(new[start..<min(start + 2000, new.count)])
             let read = Self.together(part.count) { Found(URL(fileURLWithPath: part[$0].path), part[$0].path.hasPrefix(trash)) }
@@ -845,20 +905,18 @@ public final class NoteStore: @unchecked Sendable {
         // for them: then the note is written back.
         inTurns(missing) { id in
             guard let path = entries[id]?.path, listing.misses(path) else { return }
-            let isRenamed = listing.lowercased.contains(path.lowercased())
+            let isRenamed = small.contains(path.lowercased())
             guard isRenamed || !exists(URL(fileURLWithPath: path)) else { return }
             if leave(id, savesTyping: savesTyping) { changed = true }
         }
         lock.withLock {
-            var isStale = false
             if isFirst {
                 let root = vault.root.path + "/"
                 for key in index.notes.keys where entries.byPath[root + key] == nil && listing.misses(root + key) && !exists(URL(fileURLWithPath: root + key)) {
                     index.notes[key] = nil
-                    isStale = true
                 }
             }
-            if changed || isStale { saveIndex() }
+            saveIndex()
         }
         return changed
     }
@@ -1036,10 +1094,12 @@ public final class NoteStore: @unchecked Sendable {
     private func loadIndex() {
         guard let data = try? Data(contentsOf: indexURL), let decoded = NoteIndexFile.index(data) else { return }
         index = decoded
+        indexIsSaved = true
     }
 
     private func saveIndex() {
-        try? NoteIndexFile.data(index).write(to: indexURL, options: .atomic)
+        guard !indexIsSaved else { return }
+        indexIsSaved = (try? NoteIndexFile.data(index).write(to: indexURL, options: .atomic)) != nil
     }
 
     static func markdownFiles(in folder: URL) -> [URL] { list(folder) ?? [] }

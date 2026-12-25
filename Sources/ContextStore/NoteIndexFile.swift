@@ -46,6 +46,7 @@ enum NoteIndexFile {
     }
 
     static func index(_ data: Data) -> NoteStore.Index? {
+        if let index = quickIndex(data) { return index }
         guard let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let notes = top["notes"] as? [String: [String: String]] else {
             return try? JSONDecoder.iso.decode(NoteStore.Index.self, from: data)
         }
@@ -60,6 +61,52 @@ enum NoteIndexFile {
             )
         }
         return index
+    }
+
+    /// Reads what `data` writes, a few times faster. Nil for anything else.
+    private static func quickIndex(_ data: Data) -> NoteStore.Index? {
+        data.withUnsafeBytes { bytes -> NoteStore.Index? in
+            var at = 0, index = NoteStore.Index()
+            func take(_ unit: UInt8) -> Bool {
+                while at < bytes.count, bytes[at] == 0x20 || bytes[at] == 0x0A { at += 1 }
+                guard at < bytes.count, bytes[at] == unit else { return false }
+                at += 1
+                return true
+            }
+            func string() -> UnsafeRawBufferPointer? {
+                guard take(0x22) else { return nil }
+                let start = at
+                while at < bytes.count, bytes[at] != 0x22 {
+                    if bytes[at] == 0x5C { return nil }
+                    at += 1
+                }
+                guard at < bytes.count else { return nil }
+                at += 1
+                return UnsafeRawBufferPointer(rebasing: bytes[start..<at - 1])
+            }
+            func text(_ raw: UnsafeRawBufferPointer) -> String { String(decoding: raw, as: UTF8.self) }
+            guard take(0x7B), let first = string(), text(first) == "notes", take(0x3A), take(0x7B) else { return nil }
+            if !take(0x7D) {
+                repeat {
+                    guard let path = string(), take(0x3A), take(0x7B) else { return nil }
+                    var id: UUID?, dates: [Date?] = [nil, nil, nil]
+                    repeat {
+                        guard let name = string(), let first = name.first, take(0x3A), let value = string() else { return nil }
+                        switch first {
+                        case 0x69: id = UUID(uuidString: text(value))
+                        case 0x63: dates[0] = date(text(value))
+                        case 0x74: dates[1] = date(text(value))
+                        case 0x65: dates[2] = date(text(value))
+                        default: return nil
+                        }
+                    } while take(0x2C)
+                    guard take(0x7D), let id else { return nil }
+                    index.notes[text(path)] = .init(id: id, createdAt: dates[0], trashedAt: dates[1], expiresAt: dates[2])
+                } while take(0x2C)
+                guard take(0x7D) else { return nil }
+            }
+            return index
+        }
     }
 
     // MARK: - Dates, as `2026-12-25T10:00:00Z`

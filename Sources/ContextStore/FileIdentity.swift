@@ -59,6 +59,12 @@ struct FileStamp: Equatable {
         changed = [info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
     }
 
+    init(_ identity: FileIdentity, size: off_t, written: timespec, changed: timespec) {
+        (self.identity, self.size) = (identity, size)
+        self.written = [written.tv_sec, written.tv_nsec]
+        self.changed = [changed.tv_sec, changed.tv_nsec]
+    }
+
     var date: Date { Date(timeIntervalSince1970: Double(written[0]) + Double(written[1]) / 1e9) }
 
     /// The same file with the same text in it, though its name or its
