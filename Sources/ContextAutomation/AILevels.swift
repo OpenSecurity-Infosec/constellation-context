@@ -24,16 +24,3 @@ public struct AILevels: Sendable {
 
     func grant(for agent: String?) -> AIGrant { settings().grant(for: agent) }
 }
-
-/// `clientInfo.name` as the name an AI's level and turns are kept under.
-enum AgentName {
-    /// One line of at most 64 characters without anything hidden. Nil when
-    /// nothing is left.
-    static func clean(_ name: String?) -> String? {
-        guard let name else { return nil }
-        // An empty Braille cell looks like a space and isn't one.
-        let start = String(String.UnicodeScalarView(name.unicodeScalars.prefix(1_000).map { $0 == "\u{2800}" ? " " : $0 }))
-        let line = CleanText.line(start, limit: 64)
-        return line.isEmpty ? nil : line
-    }
-}

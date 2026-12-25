@@ -16,6 +16,8 @@ enum SettingsShown {
         "usage.askOver",
         "usage.atLimit",
         "usage.paused",
+        "ais.known",
+        "ais.trustedEditsSaveRightAway",
     ]
 
     /// Linked vaults live outside `ContextSettings`, so they are a custom
