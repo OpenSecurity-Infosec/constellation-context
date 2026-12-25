@@ -18,7 +18,7 @@ let package = Package(
         .executable(name: "Context", targets: ["ContextApp"]),
     ],
     targets: [
-        .target(name: "ContextAutomation", dependencies: ["ContextStore", "ContextVault", "ContextHarness"]),
+        .target(name: "ContextAutomation", dependencies: ["ContextStore", "ContextVault", "ContextHarness", "ContextDomain"]),
         .executableTarget(name: "contextctl", dependencies: ["ContextAutomation", "ContextVault"]),
         .testTarget(name: "ContextAutomationTests", dependencies: ["ContextAutomation", "ContextStore", "ContextVault"]),
         .executableTarget(name: "ContextBench", dependencies: ["ContextVault"]),

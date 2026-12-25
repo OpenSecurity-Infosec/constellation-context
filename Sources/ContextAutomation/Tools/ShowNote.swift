@@ -1,0 +1,69 @@
+import ContextDomain
+import ContextStore
+import Foundation
+
+/// The one not-found answer the note tools give. A private note, the
+/// Clipboard, the trash and a missing note are indistinguishable: the
+/// message names only what was asked for, with no suggestions, so it
+/// cannot leak that such a note exists or what it is near.
+enum NoteNotFound {
+    static func message(path: String) -> String {
+        "No note called \(truncatedForMessage(path)). Check the path and try again."
+    }
+}
+
+/// `show_note`: opens one note in Context through the injected opener.
+public struct ShowNoteTool: ContextTool {
+    public init() {}
+
+    public let name = "show_note"
+    public let title = "Show note"
+    public let description = """
+        Open one note in Context, named by the vault-relative path that \
+        create_note or search returned. Changes nothing in the vault.
+        """
+    public let readOnlyHint = false
+
+    public var inputSchema: JSONValue {
+        .object([
+            "type": .string("object"),
+            "properties": .object([
+                "path": .object([
+                    "type": .string("string"),
+                    "description": .string("The vault-relative path of the note, as returned by create_note or search."),
+                ])
+            ]),
+            "required": .array([.string("path")]),
+            "additionalProperties": .bool(false),
+        ])
+    }
+
+    public func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply {
+        try arguments.rejectedUnknownArguments(["path"])
+        let path = try arguments.requiredString("path")
+        let workspace = context.workspace
+        guard let location = workspace.locate(relativePath: path) else {
+            throw ToolError.message(NoteNotFound.message(path: path))
+        }
+        let canonical: String
+        switch location {
+        case .note(let pad, let id):
+            canonical = workspace.store(for: pad).fileURL(id: id)
+                .flatMap { workspace.vault.relativePath(of: $0) } ?? path
+        case .document:
+            canonical = workspace.vault.relativePath(of: workspace.vault.url(forRelativePath: path)) ?? path
+        }
+        guard let link = NotePath.showURL(canonical) else {
+            throw ToolError.message(NoteNotFound.message(path: path))
+        }
+        do {
+            try context.openLink(link)
+        } catch {
+            throw ToolError.message(
+                "The note could not be opened in Context. Open Context and try show_note again.")
+        }
+        return ToolReply(
+            content: [.text("Note opened in Context.")],
+            structuredContent: .object(["shown": .bool(true)]))
+    }
+}
