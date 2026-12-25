@@ -84,19 +84,27 @@ public struct SearchContextTool: ContextTool {
         let name = try arguments.optionalString("project")
 
         let vault = context.workspace.vault
+        // Asked again for every hit before the reply is sent: a file found
+        // early may have been made private, or changed, while a slow one was
+        // being read, and a handed-over answer is not asked again by itself.
+        let validators = Mutex<[String: @Sendable () -> Bool]>([:])
         let search = ToolSearch(vaultRoot: vault.root, databaseURL: context.indexURL, registry: context.registry) { path, companionNames in
             let gate = FileGate(vault: vault, companionNames: companionNames)
             guard let allowed = try? gate.open(path) else { return nil }
-            return ToolSearch.Allowed(file: allowed.file, path: allowed.path, marks: allowed.marks) { (try? gate.confirm(allowed)) != nil }
+            let still: @Sendable () -> Bool = { (try? gate.confirm(allowed)) != nil }
+            validators.withLock { $0[allowed.path] = still }
+            return ToolSearch.Allowed(file: allowed.file, path: allowed.path, marks: allowed.marks, isStillAllowed: still)
         }
         let seconds = limits.seconds
         let found = Found()
-        let (project, answer) = try await FileThread.run(seconds: seconds, late: { (name, found.answer.withLock { $0 }) }) {
+        let (project, handedOver) = try await FileThread.run(seconds: seconds, late: { (name, found.answer.withLock { $0 }) }) {
             let project = try name.map { try existingProjectName($0, workspace: context.workspace) }
             return (project, try await search.search(query, project: project, limit: limit, seconds: seconds * 0.9) { soFar in
                 found.answer.withLock { $0 = soFar }
             })
         }
+        var answer = handedOver
+        answer.hits = answer.hits.filter { hit in validators.withLock { $0[hit.path] }?() ?? false }
         return reply(answer, project: project)
     }
 

@@ -528,6 +528,25 @@ private func isCutShort(_ r: CheckedReply) -> Bool { r.structuredContent?.object
         #expect(answer.hits.map(\.path) == ["N/n3.md", "N/n2.md", "N/n1.md"] && answer.isCutShort, "\(answer.hits.map(\.path))")
         slow.go.signal() // Let the abandoned reader thread go.
     }
+
+    /// A note made private while a slow file is being read must not be handed
+    /// over with the hits found before it.
+    @Test func madePrivateWhileASlowFileIsReadIsNotHandedOver() async throws {
+        let made = try vault()
+        try made.picture("N/slow.png", "zebra", at: 1_800_000_000)
+        let slow = SlowReader([.png])
+        defer { slow.go.signal() }
+        let api = Automation(vault: BaseVault(root: made.v.root), tools: ToolRegistry([SearchContextTool(limits: .init(seconds: 6))]),
+                             indexURL: made.v.absent, registry: .standard.adding(slow))
+        let task = Task { try await api.call("search_context", arguments: ["query": .string("zebra")]) }
+        var tries = 0
+        while slow.thread.withLock({ $0 }).isEmpty, tries < 5_000 { tries += 1; try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!slow.thread.withLock { $0 }.isEmpty, "the slow reader was never started")
+        // The notes have been found and handed to `ready` by now.
+        try made.v.put("N/n3.md", "# Note\n\nzebra 3 #private\n")
+        let r = try await task.value
+        #expect(paths(r) == ["N/n2.md", "N/n1.md"] && isCutShort(r), "\(r.plainText)")
+    }
 }
 
 private final class SlowReader: DocumentReader, @unchecked Sendable {
