@@ -101,13 +101,15 @@ extension ContextWindowController {
     /// Opens the "What the AI gets" popover for the note as typed, after
     /// asking the file as well, as an AI action does before it sends.
     @discardableResult
-    func showAIGets() -> Task<Void, Never> {
+    func showAIGets() -> Task<AIGets?, Never> {
         commitMarkedText()
         let (pad, id, workspace) = (pad, noteID, workspace)
         return Task { @MainActor [weak self] in
             let heldBack = await Self.isPrivateNow(pad, id, in: workspace)
-            guard let self, self.pad == pad, noteID == id else { return }
-            chrome.aiGets = AIGets(text: note.text, textGuard: Self.textGuard, heldBack: heldBack)
+            guard let self, self.pad == pad, noteID == id else { return nil }
+            let gets = AIGets(text: note.text, textGuard: Self.textGuard, heldBack: heldBack)
+            chrome.aiGets = gets
+            return gets
         }
     }
 
