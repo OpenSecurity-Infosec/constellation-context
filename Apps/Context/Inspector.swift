@@ -45,7 +45,7 @@ struct NoteInspector: View {
         .frame(width: Self.width)
         .background(Color.ctxPanelBackground)
         .overlay(alignment: .leading) {
-            Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 0.5)
+            Rectangle().fill(Color.ctx(.lineSoft)).frame(width: 0.5)
         }
         .accessibilityIdentifier("overlay.inspector")
     }
@@ -61,7 +61,7 @@ struct NoteInspector: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.ctx(.secondary))
         .help("Close (esc)")
         .accessibilityIdentifier("overlay.inspector.close")
         if escCloses {
@@ -76,11 +76,11 @@ struct NoteInspector: View {
     private func projectSection(_ info: ProjectInfo) -> some View {
         section("Project") {
             row("Documents") {
-                Text("\(info.documents.count)").foregroundStyle(.secondary)
+                Text("\(info.documents.count)").foregroundStyle(Color.ctx(.secondary))
                 Button("Add…") { controller?.addProjectDocument() }
             }
             row("Linked notes") {
-                Text("\(info.references.count)").foregroundStyle(.secondary)
+                Text("\(info.references.count)").foregroundStyle(Color.ctx(.secondary))
             }
             HStack(spacing: 8) {
                 Button("Copy as Context") { controller?.copyProjectContext() }
@@ -111,8 +111,8 @@ struct NoteInspector: View {
 
     private var aiSection: some View {
         section("AI") {
-            row("Model") { Text(AIConfig.model.model).foregroundStyle(.secondary) }
-            row("Endpoint") { Text(AIConfig.model.baseURL.host() ?? "").foregroundStyle(.secondary) }
+            row("Model") { Text(AIConfig.model.model).foregroundStyle(Color.ctx(.secondary)) }
+            row("Endpoint") { Text(AIConfig.model.baseURL.host() ?? "").foregroundStyle(Color.ctx(.secondary)) }
             Button("AI Settings…") { controller?.openSettings() }
                 .padding(.top, 4)
         }
@@ -121,7 +121,7 @@ struct NoteInspector: View {
     private var lookSection: some View {
         section("Look") {
             row("Text size") {
-                Text("\(Int(fontSize))").foregroundStyle(.secondary).monospacedDigit()
+                Text("\(Int(fontSize))").foregroundStyle(Color.ctx(.secondary)).monospacedDigit()
                 Stepper("", value: $fontSize, in: 11...22, step: 1).labelsHidden()
             }
             .onChange(of: fontSize) {
@@ -139,7 +139,7 @@ struct NoteInspector: View {
             Text(title.uppercased())
                 .font(.system(size: 10, weight: .semibold))
                 .tracking(0.8)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.ctx(.secondary))
             content()
         }
         .font(.system(size: 12))
@@ -158,7 +158,7 @@ struct NoteInspector: View {
     /// A delivery target that isn't built yet: the switch records intent.
     private func switchRow(_ title: String, isOn: Binding<Bool>) -> some View {
         row(title) {
-            Text("not built yet").foregroundStyle(.secondary).lineLimit(1)
+            Text("not built yet").foregroundStyle(Color.ctx(.secondary)).lineLimit(1)
             Toggle("", isOn: isOn).labelsHidden()
         }
         .help("\(title) delivery isn't built yet. The context file is kept current.")

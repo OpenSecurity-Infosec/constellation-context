@@ -8,7 +8,7 @@ import Foundation
 ///
 /// Loading is tolerant and saving is lossless; see `SettingsGroup`.
 public struct ContextSettings: SettingsGroup {
-    public var fontSize: CGFloat = 14
+    public var fontSize: CGFloat = 18
     public var showMenuBarExtra: Bool = true
     public var pinOnTop: Bool = false
     public var hotKeyCode: UInt32 = 0 // ANSI A
@@ -24,7 +24,12 @@ public struct ContextSettings: SettingsGroup {
     public var aiModel: String? = nil
     public var extensionsAllowNetwork: Bool { get { false } set {} }
     public var showInDock: Bool = true
-    public var colorTheme: ColorTheme { get { .paper } set {} }
+    /// The look. Saved as `general.theme`; the old top-level "colorTheme" key
+    /// is not read and stays in the file as it was.
+    public var colorTheme: ColorTheme {
+        get { general.theme }
+        set { general.theme = newValue }
+    }
     public var translucentWindow: Bool { get { false } set {} }
     public var lastExportDirectory: String? = nil
 
@@ -41,7 +46,7 @@ public struct ContextSettings: SettingsGroup {
     public init() {}
 
     public init(
-        fontSize: CGFloat = 14,
+        fontSize: CGFloat = 18,
         showMenuBarExtra: Bool = true,
         pinOnTop: Bool = false,
         hotKeyCode: UInt32 = 0,
@@ -51,7 +56,7 @@ public struct ContextSettings: SettingsGroup {
         baseVaultPath: String? = nil,
         extensionsAllowNetwork: Bool = false,
         showInDock: Bool = true,
-        colorTheme: ColorTheme = .paper,
+        colorTheme: ColorTheme = .navy,
         translucentWindow: Bool = false,
         lastExportDirectory: String? = nil
     ) {

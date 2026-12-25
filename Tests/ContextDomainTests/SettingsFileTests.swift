@@ -98,7 +98,7 @@ import Testing
          "models":{"jobs":{"ask":5,"read":{"model":"m","thinking":12}}}}
         """#
         let (settings, saved) = try pass(text)
-        #expect(settings.fontSize == 14)
+        #expect(settings.fontSize == 18)
         #expect(settings.pinOnTop)
         #expect(settings.writing.waitMS == 700)
         #expect(settings.writing.quietAfterPasses == 9)

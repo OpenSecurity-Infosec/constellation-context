@@ -45,11 +45,11 @@ enum MarkdownStyling {
         paint(heading, [.font: NSFont.systemFont(ofSize: ContextTheme.bodyFont.pointSize * 1.25, weight: .semibold)])
         paint(bold, [.font: NSFont.boldSystemFont(ofSize: ContextTheme.bodyFont.pointSize)])
         paint(italic, [.obliqueness: 0.18])
-        paint(listMarker, [.foregroundColor: NSColor.secondaryLabelColor])
-        paint(quote, [.foregroundColor: NSColor.secondaryLabelColor])
-        paint(link, [.foregroundColor: NSColor.linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue])
+        paint(listMarker, [.foregroundColor: ContextTheme.color(.secondary)])
+        paint(quote, [.foregroundColor: ContextTheme.color(.secondary)])
+        paint(link, [.foregroundColor: ContextTheme.color(.accent), .underlineStyle: NSUnderlineStyle.single.rawValue])
         for range in code {
-            storage.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: ContextTheme.bodyFont.pointSize, weight: .regular), .foregroundColor: NSColor.secondaryLabelColor], range: range)
+            storage.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: ContextTheme.bodyFont.pointSize, weight: .regular), .foregroundColor: ContextTheme.color(.secondary)], range: range)
         }
     }
 

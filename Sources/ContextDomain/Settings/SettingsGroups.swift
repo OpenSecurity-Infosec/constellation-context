@@ -17,6 +17,8 @@ public struct GeneralSettings: SettingsGroup {
     /// Fades the app's own controls. The three window buttons always stay.
     public var hideControls = true
     public var vimMode = false
+    /// The color theme. An unknown name in the file reads as navy and is kept.
+    public var theme = ColorTheme.navy
     /// Name of the pad a new note lands in.
     public var newNotesOpenIn = "Scratch"
     public var notesTaken = NotesTaken.fillInUnder
@@ -32,6 +34,7 @@ public struct GeneralSettings: SettingsGroup {
     public static let fields: [SettingsField<Self>] = [
         .value("hideControls", \.hideControls),
         .value("vimMode", \.vimMode),
+        .value("theme", \.theme),
         .value("newNotesOpenIn", \.newNotesOpenIn, valid: { !$0.isEmpty }),
         .value("notesTaken", \.notesTaken),
         .value("keys", \.keys),

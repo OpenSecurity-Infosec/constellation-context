@@ -826,11 +826,11 @@ struct CanvasReader: View {
 
     var body: some View {
         let doc = MarkdownDocument(parsing: text)
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing) {
             if !doc.keys.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(doc.keys, id: \.self) { key in
-                        Text("\(key): \(doc.value(for: key) ?? "")").font(.caption).foregroundStyle(.secondary)
+                        Text("\(key): \(doc.value(for: key) ?? "")").font(.caption).foregroundStyle(Color.ctx(.secondary))
                     }
                 }
             }
@@ -838,7 +838,7 @@ struct CanvasReader: View {
             ForEach(Array(MarkdownBlocks.parse(doc.body).enumerated()), id: \.offset) { blockIndex, block in
                 switch block {
                 case .text(let s):
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing) {
                         ForEach(Array(s.components(separatedBy: "\n").enumerated()), id: \.offset) { lineIndex, line in
                             if title, blockIndex == 0, lineIndex == 0, !line.hasPrefix("#") {
                                 Self.title(line)
@@ -871,10 +871,10 @@ struct CanvasReader: View {
                 AsyncImage(url: url) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
                     .frame(maxHeight: 420)
             } else {
-                Text("Image not found: \(target)").font(.caption).foregroundStyle(.secondary)
+                Text("Image not found: \(target)").font(.caption).foregroundStyle(Color.ctx(.secondary))
             }
         } else {
-            Text("Image not found: \(target)").font(.caption).foregroundStyle(.secondary)
+            Text("Image not found: \(target)").font(.caption).foregroundStyle(Color.ctx(.secondary))
         }
     }
 
@@ -882,7 +882,8 @@ struct CanvasReader: View {
     static func title(_ line: String) -> some View {
         Text(line)
             .font(.system(size: (ContextSettings.shared.fontSize * CanvasTypography.titleScale).rounded(), design: .serif))
-            .padding(.bottom, ContextSettings.shared.fontSize * CanvasTypography.titleSpacing)
+            .foregroundStyle(Color.ctx(.text))
+            .padding(.bottom, ContextSettings.shared.fontSize * CanvasTypography.titleSpacing - ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing)
     }
 
     static func wikiTargets(_ line: String) -> [String] {
@@ -922,7 +923,13 @@ struct CanvasReader: View {
         case 4, 5, 6: .headline
         default: .body
         }
-        return Text(attributed).font(font)
+        let size = ContextSettings.shared.fontSize
+        let lineHeight = size * CanvasTypography.bodyLineHeight
+        return Text(attributed)
+            .font(isHeading ? font : .system(size: size))
+            .foregroundStyle(Color.ctx(.text))
+            // A line is `lineHeight` tall; the font's own height is part of it.
+            .lineSpacing(max(0, lineHeight - ContextTheme.naturalLine(ContextTheme.bodyFont)))
     }
 }
 
@@ -962,7 +969,7 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         }
         let model = LibraryModel(workspace: workspace, registry: registry, notes: notes)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 660),
+            contentRect: NSRect(origin: .zero, size: WindowPlacement.fittedSize(in: WindowPlacement.primaryVisible)),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
@@ -973,7 +980,7 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         window.titlebarSeparatorStyle = .none
         window.backgroundColor = ContextTheme.editorBackground
         window.isReleasedWhenClosed = false
-        window.setFrameAutosaveName("ContextLibrary")
+        WindowPlacement.place(window, autosaveName: "ContextLibrary2")
         window.delegate = self
         // Open on a note, so the Library starts as the note alone.
         if let target {
@@ -984,7 +991,7 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         }
         let hosting = NSHostingView(rootView: LibraryView(model: model))
         hosting.translatesAutoresizingMaskIntoConstraints = false
-        let container = ZenContainerView(frame: NSRect(x: 0, y: 0, width: 1040, height: 660))
+        let container = ZenContainerView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
         container.addSubview(hosting)
         NSLayoutConstraint.activate([
             hosting.leadingAnchor.constraint(equalTo: container.leadingAnchor),
