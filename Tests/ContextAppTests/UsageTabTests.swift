@@ -422,16 +422,16 @@ final class UsageConfirmBox: @unchecked Sendable {
 
     @Test func dragScaleIsFrozenWithHeadroomAndRoundTrips() {
         // The brief's numbers: 250k limit, tallest day 86k, chart
-        // 150 points tall. The frozen scale carries a quarter of
+        // 150 points tall. The frozen scale carries a fifth of
         // headroom above the line, so the line can go up as well
         // as down.
         let scale = UsageFormatting.dragScale(dayTokens: [86_000], dailyLimit: 250_000)
-        #expect(scale == 310_000)
+        #expect(scale == 300_000)
         let lineY = UsageFormatting.limitY(forLimit: 250_000, chartHeight: 150, scale: scale)
         #expect(UsageFormatting.dailyLimit(atY: lineY + 20, chartHeight: 150, scale: scale) == 210_000)
         // Up raises it (headroom), and there-and-back returns.
         #expect(UsageFormatting.dailyLimit(atY: lineY - 5, chartHeight: 150, scale: scale) == 260_000)
-        #expect(UsageFormatting.dailyLimit(atY: -40, chartHeight: 150, scale: scale) == 310_000)
+        #expect(UsageFormatting.dailyLimit(atY: -40, chartHeight: 150, scale: scale) == 300_000)
         // The floor is a small limit, never "no limit".
         #expect(UsageFormatting.dailyLimit(atY: 200, chartHeight: 150, scale: scale) == 10_000)
         let downY = UsageFormatting.limitY(forLimit: 220_000, chartHeight: 150, scale: scale)

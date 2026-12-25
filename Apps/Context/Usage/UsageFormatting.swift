@@ -42,6 +42,29 @@ enum UsageFormatting {
         micros.map { "about \(dollars(micros: $0))" } ?? "some prices unknown"
     }
 
+    /// One job's price in a narrow column: `$4.10`, `<$0.01`, and `no price`
+    /// where none is known (never a guess, never $0).
+    static func jobCost(micros: Int?) -> String {
+        guard let micros else { return "no price" }
+        return micros > 0 && micros < 10_000 ? "<$0.01" : dollars(micros: micros)
+    }
+
+    /// One call's size: `4.0k`, `1.3k`, `86k`.
+    static func callSize(_ tokens: Int) -> String {
+        tokens >= 1_000 && tokens < 10_000 ? String(format: "%.1fk", Double(tokens) / 1_000) : compact(tokens)
+    }
+
+    /// What a person types for a size: `100000`, `100,000`, `100k`,
+    /// `1.5M`. Nil for anything else (the field then keeps the saved value).
+    static func tokens(from text: String) -> Int? {
+        var t = text.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: ",", with: "")
+        var factor = 1.0
+        if t.hasSuffix("k") { factor = 1_000; t.removeLast() } else if t.hasSuffix("m") { factor = 1_000_000; t.removeLast() }
+        guard let number = Double(t), number >= 0, number.isFinite else { return nil }
+        let value = number * factor
+        return value > Double(Int.max / 2) ? nil : Int(value.rounded())
+    }
+
     static func percent(_ share: Double) -> Int {
         Int((share * 100).rounded())
     }
@@ -108,14 +131,14 @@ enum UsageFormatting {
     }
 
     /// The scale a limit drag runs on, frozen when the drag starts:
-    /// the chart scale plus a quarter of headroom above the line
+    /// the chart scale plus a fifth of headroom above the line
     /// (whole 10,000 steps), so the line can also be dragged up. Freezing matters —
     /// a scale recomputed from the limit being dragged would move
     /// under the pointer and run away.
     @MainActor
     static func dragScale(dayTokens: [Int], dailyLimit: Int) -> Int {
         let top = chartMax(dayTokens: dayTokens, dailyLimit: dailyLimit), step = SettingsPanelModel.dailyLimitStep
-        return top + max(1, top / 4 / step) * step
+        return top + max(1, top / 5 / step) * step
     }
 
     /// The daily limit at a drag height `y` points from the chart's
