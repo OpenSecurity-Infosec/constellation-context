@@ -91,7 +91,7 @@ struct DrawnShapes {
                 }
             }
             let (wide, high) = (right - left + 1, bottom - top + 1)
-            guard (7...height / 5).contains(high), (4...width / 3).contains(wide), wide < 15 * high else { continue }
+            guard high >= 7, high * 5 <= height, wide >= 4, wide * 3 <= width, wide < 15 * high else { continue }
             // A box or a bar has nothing between its sides.
             let inside = piece.reduce(0) { sum, at in
                 let (y, x) = at.quotientAndRemainder(dividingBy: width)

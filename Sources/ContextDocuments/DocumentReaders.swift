@@ -9,4 +9,6 @@ extension DocumentRegistry {
         .adding(ImageReader())
         .adding(PDFReader())
         .adding(WordReader())
+        .adding(SQLiteReader())
+        .adding(CSVReader())
 }

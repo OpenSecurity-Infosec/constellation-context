@@ -3,6 +3,7 @@ import AppKit
 import ContextDomain
 import CoreText
 import Foundation
+import PDFKit
 import Testing
 
 /// Words drawn as shapes must not get lost, and pages without any must not
@@ -193,6 +194,16 @@ import Testing
     }
 
     // MARK: - Without Vision
+
+    /// A page may be a strip a few pixels high or wide.
+    @Test(arguments: ["0 0 2000 10", "0 0 10 2000", "0 0 3000 1"])
+    func aVeryThinPageIsRead(_ box: String) throws {
+        let page = Fixtures.RawPage("0 g 1 0.2 2 0.6 re 5 0.2 1 0.3 re f 3 0 m 9 1 l S", more: "/MediaBox [\(box)]")
+        let data = Fixtures.rawPDF([page])
+        let size = try #require(PDFDocument(data: data)?.page(at: 0)).bounds(for: .cropBox).size
+        try #require(min(size.width, size.height) <= 10, "the page isn't thin")
+        _ = try Fixtures.read(data)
+    }
 
     @Test func aPageThatNobodyCouldCheckSaysSo() throws {
         let data = try Self.pdf { c in
