@@ -14,37 +14,66 @@ struct ProjectInfo: Equatable {
     var outputPath: String
 }
 
+/// Runs tasks on a thread of their own, one after another.
+private final class ProjectQueue: TaskExecutor {
+    private let queue = DispatchQueue(label: "context.projects", qos: .utility)
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+}
+
 /// Assembles project context and keeps each project's context file
 /// current. Connectors come from the linked-vault registry.
 @MainActor
 final class ProjectContextService {
-    private var pending: [String: Task<Void, Never>] = [:]
+    /// The linked vaults. The app's own list; tests have theirs.
+    var registry: () -> LinkedVaultRegistry? = { nil }
+    /// Context files whose notes changed since they were last read.
+    private var stale: Set<URL> = []
+    private var refreshing: Set<URL> = []
+    /// Reads and writes for the context files, one after another, away from
+    /// the main thread and from the threads Swift shares.
+    private let queue = ProjectQueue()
 
     func delivery(for workspace: Workspace) -> ContextDelivery {
         ContextDelivery(log: DeliveryLog(fileURL: workspace.vault.state.appendingPathComponent("deliveries.jsonl")))
     }
 
-    func connectors() -> [String: any VaultConnector] {
+    private nonisolated static func connectors(_ registry: LinkedVaultRegistry?) -> [String: any VaultConnector] {
         let secrets = KeychainSecretStore()
         var out: [String: any VaultConnector] = [:]
-        for vault in LinkedVaultRegistry.standard?.load() ?? [] {
+        for vault in registry?.load() ?? [] {
             if let c = Connectors.make(vault, secrets: secrets) { out[vault.id] = c }
         }
         return out
     }
 
     func assemble(_ project: ProjectFiles) async -> AssembledContext {
-        await ContextAssembler().assemble(project, connectors: connectors())
+        await ContextAssembler().assemble(project, connectors: Self.connectors(registry()))
     }
 
-    /// Rewrites the context file shortly after changes settle.
+    /// Rewrites the context file in a moment. What changes while it is being
+    /// made is in the next one, so the last file never holds older notes.
     func refreshSoon(_ project: ProjectFiles, workspace: Workspace) {
-        pending[project.name]?.cancel()
-        pending[project.name] = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 400_000_000)
-            guard !Task.isCancelled, let self else { return }
-            let context = await self.assemble(project)
-            _ = try? self.delivery(for: workspace).writeFile(context, for: project)
+        let file = project.output
+        stale.insert(file)
+        guard refreshing.insert(file).inserted else { return }
+        let delivery = delivery(for: workspace)
+        Task {
+            while stale.contains(file) {
+                try? await Task.sleep(for: .milliseconds(400))
+                stale.remove(file)
+                let registry = registry()
+                await Task(executorPreference: queue, priority: .utility) {
+                    // A project that is gone gets no file again.
+                    guard FileManager.default.fileExists(atPath: project.folder.path) else { return }
+                    let context = await ContextAssembler().assemble(project, connectors: Self.connectors(registry))
+                    _ = try? delivery.writeFile(context, for: project)
+                }.value
+            }
+            refreshing.remove(file)
         }
     }
 }

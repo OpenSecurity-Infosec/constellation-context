@@ -952,7 +952,7 @@ final class CollectedDeltas: @unchecked Sendable {
             let fake = FakeModel()
             fake.reply = "changed text"
             let use = RecordedUse()
-            let ai = AIActions(client: ModelClient(apiKey: "k", transport: fake, usageSink: use.sink))
+            let ai = AIActions(client: ModelClient(apiKey: "k", transport: fake, usageSink: use.sink), textGuard: TextGuard(isPrivate: { _ in false }, cover: { $0 }, holdsMark: { _ in false }))
             _ = try await ai.propose(action, note: "note", projectContext: "ctx")
             #expect(use.records.count == 1)
             #expect(use.records.first?.job == job)

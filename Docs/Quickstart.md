@@ -68,7 +68,7 @@ cortex02 is the default computer-use and testing machine. It is a dedicated MacB
 | `Sources/ContextMath` | `math`/`sum`/`avg` evaluation, units, currency rates |
 | `Sources/ContextExport` | Export (txt/md/pdf) and handoff to Notes/Obsidian/Bear |
 | `Sources/InkCore`, `Sources/RoughSwift` | Whiteboards in Excalidraw's format. Always open and save through `BoardFile` (ADR-0004) |
-| `Apps/Context` | App composition root: `ContextWindowController` (overlay, pads, menu bar), `ContextEditorView`, `ProjectActions`, `AIFlow`, `Library`, `ClipboardWatcher`, Settings (`LinkedVaultsSettings`, `AISettings`), and the other windows |
+| `Apps/Context` | App composition root: `ContextWindowController` (overlay, pads, menu bar), `ContextEditorView`, `ProjectActions`, `AIFlow`, `AppIndex` and `Finder/` (⌘K), `AIHistory/`, `FinderWiring` (connects both to the overlay and starts the index), `Library`, `ClipboardWatcher`, Settings (`LinkedVaultsSettings`, `AISettings`), and the other windows |
 | `Tests/*` | Swift Testing suites, including the connector conformance suite (`Tests/ContextVaultTests/ConnectorConformance.swift`) |
 | `Scripts/` | `package-app.sh` and `run-app.sh` |
 | `Docs/` | Vision, design guide, ADRs, and this file |
@@ -84,10 +84,10 @@ See [automation usage and limits](../Plans/active/context-automation.md).
   - `Projects/<name>/` with `context.md`, `docs/`, and `project.json`;
   - `.trash/`, Obsidian's own trash name, with per-pad subfolders;
   - `.context/`, which is derived and safe to delete: the indexes, `projects/<name>.md` (the assembled context), and `deliveries.jsonl`.
-- **App data:** `~/Library/Application Support/ConstellationContext/` holds `settings.json`, `vaults.json` (linked vaults), `Extensions/`, the currency cache, `usage.sqlite` (tokens used), and `notes.json.migrated-*` (the pre-vault backup).
+- **App data:** `~/Library/Application Support/ConstellationContext/` holds `settings.json`, `vaults.json` (linked vaults), `Extensions/`, the currency cache, `usage.sqlite` (tokens used), `index.sqlite` (the search index, safe to delete), and `notes.json.migrated-*` (the pre-vault backup).
 - **Secrets:** the Keychain, service `app.constellation.Context`, with accounts `anytype.apiKey` and `ai.apiKey`.
 - **Bundle and scheme:** bundle id `app.constellation.Context`; URL scheme `context://` (`open`, `new`, `search`, `append`).
-- **Global hotkey:** ⌥A. Region OCR: ⌥⇧S.
+- **Global hotkey:** ⌥A. Region OCR: ⌥⇧S. In the app: ⌘K finds (⌘F too), ⇧⌘L opens the Library, Window → What the AIs changed…
 - **Model config reference:** `~/.config/opencode/opencode.json`, the `cxn-router` provider. Settings → AI can import its key into the Keychain. Never copy the key into the repo, logs, or plain-text settings.
 - **Live AI test:** `CONTEXT_LIVE_AI_KEY=… swift test --filter LiveModelTests`. It is skipped without the variable.
 

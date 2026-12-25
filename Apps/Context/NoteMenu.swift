@@ -20,7 +20,7 @@ extension ContextWindowController {
     func noteMenuItems(for place: NoteMenuPlace) -> [NSMenuItem] {
         var items: [NSMenuItem] = [
             ActionMenuItem("New Note", key: "n", identifier: "note.new") { [weak self] in self?.newNote() },
-            ActionMenuItem("Search…", key: "f", identifier: "note.search") { [weak self] in self?.openSearch() },
+            ActionMenuItem("Find…", key: "k", identifier: "note.search") { [weak self] in self?.toggleFinder() },
             .separator(),
         ]
         items.append(ActionMenuItem.submenu("AI", aiActions.map { action in

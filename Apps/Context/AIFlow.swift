@@ -2,6 +2,7 @@ import AppKit
 import ContextAI
 import ContextDomain
 import ContextStore
+import ContextVault
 
 /// Where an accepted proposal lands.
 struct AITarget: Equatable {
@@ -24,8 +25,18 @@ extension ContextWindowController {
         return [.summarize, .tidy] + workspace.projects.map { AIAction.extract(project: $0) }
     }
 
+    /// What an AI may never see, as everywhere else in Context.
+    private static var textGuard: TextGuard {
+        TextGuard(
+            isPrivate: { NotePrivacy.isPrivate(text: $0) },
+            cover: { BlackOut.cover($0).text },
+            holdsMark: { BlackOut.holdsMark($0) })
+    }
+
     func runAI(_ action: AIAction) {
-        flushNow()
+        // Another program may have made the note private a moment ago.
+        commitMarkedText()
+        openNotes.beforeChange()
         aiTask?.cancel()
         let text = note.text
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -37,13 +48,14 @@ extension ContextWindowController {
         var projectContext: String?
         if case .extract(let project) = action {
             let store = workspace.store(for: .project(project))
+            store.reloadFromDisk()
             let contextNote = store.liveNotes.first ?? store.create()
             target = AITarget(pad: .project(project), noteID: contextNote.id, label: "\(project)'s context")
             projectContext = contextNote.text
         }
         aiState = .thinking("\(action.title) with \(AIConfig.model.model)…")
         render(preservingFocus: true)
-        let actions = AIActions(client: AIConfig.client)
+        let actions = AIActions(client: aiClient(), textGuard: Self.textGuard)
         // A job over the ask-before limit is asked at this action's
         // own window, carried by this task only.
         let askWindow = LargeJobWindowBox(window)
@@ -59,6 +71,8 @@ extension ContextWindowController {
                 } catch is CancellationError {
                     return
                 } catch let error as ModelError {
+                    self?.aiState = .failed(error.message)
+                } catch let error as AIActionError {
                     self?.aiState = .failed(error.message)
                 } catch {
                     self?.aiState = .failed("The AI request failed.")

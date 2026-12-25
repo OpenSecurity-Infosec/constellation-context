@@ -49,7 +49,7 @@ final class Desk {
     private var turns = 0
     let time = FakeTime()
 
-    init(_ text: String, named name: String = "Sample") throws {
+    init(_ text: String, named name: String = "Sample", index: AppIndex? = nil) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-open-\(UUID().uuidString)", isDirectory: true)
         vault = BaseVault(root: root)
         workspace = Workspace(vault: vault)
@@ -57,7 +57,7 @@ final class Desk {
         try workspace.apply(.renameNote(.scratch, id: id, name: name))
         note = id
         url = vault.scratch.appendingPathComponent(name + ".md")
-        controller = ContextWindowController(workspace: workspace, live: false)
+        controller = ContextWindowController(workspace: workspace, live: false, index: index)
         controller.libraryRegistry = LinkedVaultRegistry(fileURL: vault.state.appendingPathComponent("vaults.json"))
         controller.openNotes.timing = time.timing
         useTime(in: .scratch)
