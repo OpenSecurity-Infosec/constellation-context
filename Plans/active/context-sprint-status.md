@@ -34,6 +34,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | N2 Settings panel | landed | Ember 1.1 High, reviewed by the pilot | see git log | 583 tests on Matt's Mac, pictures compared with the screens | Shows General, Models and Knowledge only (D36). An unreadable settings file is not yet mentioned in the panel |
 | C2 A link that opens one note | landed | Ember 1.1 High, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac | Opening a real link with the app running and quit still needs a check |
 | C3 Tools to create, read and show notes | building | Ember 1.1 High | `feat/note-tools` | | |
+| C13 Hidden controls, new-note button | building | Ember 1.1 High | `feat/near-mouse-controls` | | |
 | A2 AI edits: the engine, no editor or tool | reviewed, fixes under way | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `caec51f` | 496 tests, 560 random steps by the reviewer | No editor, no tool |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
 | C18 Images and PDFs | building | Ember 1.1 High | `feat/pdf-image-readers` | | |
@@ -45,8 +46,8 @@ Next: C4 after C3 and C22. M2 after M1 and C22's SQLite wrapper. C17 after C15 i
 
 | File | Owner now |
 | --- | --- |
-| `Apps/Context/ContextEditorView.swift` | nobody. C15 takes it next, then Z1 |
-| `Apps/Context/ContextAppMain.swift` | nobody (also `ContextWindowController.swift` and `Library.swift`) |
+| `Apps/Context/ContextEditorView.swift` | C13 (header and footer only). C15 takes the text view next, then Z1 |
+| `Apps/Context/ContextAppMain.swift` | nobody (`Library.swift` too). `ContextWindowController.swift`: C13 |
 | `Sources/ContextAutomation/*` | C3 |
 | `Sources/ContextDomain/ContextSettings.swift` | nobody |
 | `Apps/Context/SettingsWindow.swift`, `AISettings.swift`, `LinkedVaultsSettings.swift`, `Settings/*` | nobody |
