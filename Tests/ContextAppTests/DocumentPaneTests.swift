@@ -143,6 +143,23 @@ import Testing
         }
     }
 
+    @Test func theEndOfALongFileIsOneKeyAway() async throws {
+        let host = Host()
+        let blank = try picture()
+        let window = window(PDFPane(
+            title: "Long.pdf", pageSizes: Array(repeating: CGSize(width: 612, height: 792), count: PDFReader.maxPages),
+            passages: (1...PDFReader.maxPages).map { Self.passage($0, 1, y: 0.1, "Words of page \($0)") }, leftOutIDs: [],
+            loadPage: { number, _ in await MainActor.run { _ = host.loaded.insert(number) }; return blank },
+            onOpenLink: { _ in }, onToggleLeaveOut: { _ in }))
+        defer { window.orderOut(nil) }
+        try await until("page 1 is drawn") { host.loaded.contains(1) }
+        try await until("the last page is drawn") {
+            try? press(window, NSEndFunctionKey, 119)
+            return host.loaded.contains(PDFReader.maxPages)
+        }
+        #expect(host.loaded.count < 10, "only what is near the beginning and the end")
+    }
+
     @Test func marksCanBeReachedAndChangedWithTheKeyboard() async throws {
         let host = Host()
         let blank = try picture()
