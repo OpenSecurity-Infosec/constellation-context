@@ -14,6 +14,7 @@ let package = Package(
         .library(name: "ContextHarness", targets: ["ContextHarness"]),
         .library(name: "ContextAI", targets: ["ContextAI"]),
         .library(name: "ContextExport", targets: ["ContextExport"]),
+        .library(name: "InkCore", targets: ["InkCore"]),
         .executable(name: "context-bench", targets: ["ContextBench"]),
         .executable(name: "Context", targets: ["ContextApp"]),
     ],
@@ -29,6 +30,9 @@ let package = Package(
         .target(name: "ContextHarness", dependencies: ["ContextStore", "ContextVault"]),
         .target(name: "ContextAI"),
         .target(name: "ContextExport", dependencies: ["ContextDomain"]),
+        // Copied in from InkDraw (MIT). See Docs/ADR/0004 and THIRD-PARTY-NOTICES.md.
+        .target(name: "RoughSwift", exclude: ["LICENSE"]),
+        .target(name: "InkCore", dependencies: ["RoughSwift"], exclude: ["Upstream/LICENSE"]),
         .executableTarget(
             name: "ContextApp",
             dependencies: ["ContextDomain", "ContextMath", "ContextVault", "ContextStore", "ContextHarness", "ContextAI", "ContextExport"],
