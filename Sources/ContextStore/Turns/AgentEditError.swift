@@ -13,9 +13,14 @@ public enum AgentEditError: Error, Equatable, Sendable {
     case badVersion
     case noSuchTurn
     case noSuchChange(Int)
-    /// The turn id is in use by another AI.
+    /// An empty set of changes to keep, drop or settle.
+    case nothingChosen
+    /// The turn id is in use, by another AI or by a record that is damaged.
     case turnTaken
     case turnUnreadable
+    case readOnly
+    /// Another command has held the turns for too long.
+    case busy
     case couldNotSave
     case noChanges
     case tooManyChanges(Int)
@@ -45,10 +50,16 @@ public enum AgentEditError: Error, Equatable, Sendable {
             "There is no turn with that id."
         case .noSuchChange(let id):
             "Change \(id) is not waiting in this turn."
+        case .nothingChosen:
+            "Choose at least one change."
         case .turnTaken:
             "That turn id is already in use. Pick a new one."
         case .turnUnreadable:
             "The saved record of this turn can't be read. Use a new turn id."
+        case .readOnly:
+            "The note is read-only, so it was not changed."
+        case .busy:
+            "Context is busy with another change. Nothing was changed. Try again in a moment."
         case .couldNotSave:
             "The change could not be saved. Nothing was changed. Try again."
         case .noChanges:

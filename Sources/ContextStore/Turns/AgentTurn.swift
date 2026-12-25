@@ -137,5 +137,12 @@ struct TurnSave: Codable, Equatable, Sendable {
 
     var path: String
     var changes: [Int]
+    /// Full hash and size of the file this save replaced, to prove that
+    /// `inverse` leads back to it and to notice a save that never happened.
+    var before: String
+    var beforeSize: Int
+    /// All in the same text, which is what was written.
     var inverse: [Inverse]
+
+    var after: String? { inverse.first?.spot.text }
 }

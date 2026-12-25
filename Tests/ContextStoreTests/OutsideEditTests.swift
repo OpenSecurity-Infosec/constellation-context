@@ -166,6 +166,31 @@ import Testing
         #expect(try b.files().count == 2)
     }
 
+    @Test func aLockedFileIsLeftAloneAndTheTypingKept() throws {
+        let b = try Bench("one\n")
+        defer { b.done() }
+        func lock(_ mode: Int) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: b.url.path) }
+        try lock(0o444)
+        b.type("one typed\n")
+        b.store.flush()
+        b.store.flush()
+        #expect(try b.bytes() == Data("one\n".utf8))
+        #expect(b.store.takeOutsideChange(id: b.id) == .readOnly)
+        #expect(b.store.note(id: b.id)?.text == "one typed\n")
+        // Also when it changed first: no copies pile up while it is locked.
+        try lock(0o644)
+        try b.outside("one outside\n")
+        try lock(0o444)
+        b.store.flush()
+        b.store.flush()
+        #expect(try b.files().count == 1)
+        try lock(0o644)
+        b.store.flush()
+        #expect(try b.bytes() == Data("one typed\n".utf8))
+        #expect(try b.files().count == 2)
+        guard case .keptBoth? = b.store.takeOutsideChange(id: b.id) else { Issue.record("Expected a copy"); return }
+    }
+
     @Test func untouchedFileIsWrittenAsBefore() throws {
         let b = try Bench("one\n")
         defer { b.done() }

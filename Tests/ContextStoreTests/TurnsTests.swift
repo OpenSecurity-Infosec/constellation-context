@@ -41,18 +41,32 @@ final class TurnBench {
     func edit(
         _ changes: [(String, String)], at path: String = "Scratch/Note.md", base: String? = nil,
         turn: String = "t-1", agent: String = "sample-ai", saving: AgentEditSaving = .hold
-    ) throws -> AgentTurnReport {
+    ) throws -> AgentReply {
         let version = base ?? (try? bytes(path)).map { NoteVersion.of($0) } ?? String(repeating: "0", count: 16)
-        return try run(.edit(AgentEditRequest(
+        return try ask(.edit(AgentEditRequest(
             path: path, base: version, changes: changes.map { AgentReplacement(find: $0.0, replace: $0.1, why: "because") },
             turn: turn, agent: agent
         ), saving: saving))
     }
 
     @discardableResult
-    func run(_ command: AgentTurnCommand) throws -> AgentTurnReport {
-        guard case .turn(let report) = try ws.apply(.agentTurn(command)) else { throw AgentEditError.noSuchTurn }
+    func ask(_ command: AgentCommand) throws -> AgentReply {
+        guard case .agent(let reply) = try ws.apply(.agent(command)) else { throw AgentEditError.noSuchTurn }
+        return reply
+    }
+
+    @discardableResult
+    func run(_ command: TurnCommand) throws -> TurnReport {
+        guard case .turn(let report) = try ws.apply(.turn(command)) else { throw AgentEditError.noSuchTurn }
         return report
+    }
+
+    var record: URL { vault.state.appendingPathComponent("turns/t-1.json") }
+
+    func lock(_ path: String = "Scratch/Note.md", _ locked: Bool = true) throws {
+        try FileManager.default.setAttributes(
+            [.posixPermissions: locked ? 0o444 : 0o644], ofItemAtPath: vault.url(forRelativePath: path).path
+        )
     }
 
     func refusal(_ body: () throws -> some Any) -> AgentEditError? {
@@ -150,7 +164,7 @@ The last paragraph has no newline
         #expect(b.refusal { try b.run(.keep(turn: id)) } == .badTurnID)
         #expect(b.refusal { try b.run(.undo(turn: id)) } == .badTurnID)
         #expect(b.refusal { try b.ws.agentTurn(id) } == .badTurnID)
-        #expect(b.ws.agentTurns().isEmpty)
+        #expect(b.ws.agentTurns() == AgentTurnList())
     }
 
     @Test func hostilePathsReadAsMissing() throws {
@@ -230,7 +244,7 @@ The last paragraph has no newline
 
         b.ws = Workspace(vault: b.vault)
         #expect(try b.ws.agentTurn("t-1") == turn)
-        #expect(b.ws.agentTurns().map(\.id) == ["t-1"])
+        #expect(b.ws.agentTurns().turns.map(\.id) == ["t-1"])
         #expect(turn.waiting.map(\.why) == ["because", "because"])
         try b.run(.keep(turn: "t-1"))
         #expect(try b.text().contains("lasts for days"))
@@ -464,12 +478,12 @@ The last paragraph has no newline
             #expect(bad != good)
             try bad.write(to: file, atomically: true, encoding: .utf8)
             #expect(b.refusal { try b.run(.keep(turn: "t-1")) } == .turnUnreadable)
-            #expect(b.refusal { try b.edit([("never", "x")]) } == .turnUnreadable)
+            #expect(b.refusal { try b.edit([("never", "x")]) } == .turnTaken)
             #expect(try String(contentsOf: file, encoding: .utf8) == bad)
         }
         // A record that points outside the vault finds no note.
         try good.replacingOccurrences(of: "Scratch\\/Note.md", with: "..\\/Note.md").write(to: file, atomically: true, encoding: .utf8)
-        #expect(try b.run(.keep(turn: "t-1")).notes == [.init(path: "../Note.md", outcome: .missing)])
+        #expect(try b.run(.keep(turn: "t-1")).notes == [.init(path: "../Note.md", outcome: .missing, stillWaiting: [0])])
         #expect(try b.text() == page)
     }
 
@@ -491,7 +505,7 @@ The last paragraph has no newline
         let b = TurnBench()
         try b.put("👍 one two three")
         try b.edit([("one", "1"), ("three", "3")])
-        let turns = b.ws.agentTurns()
+        let turns = b.ws.agentTurns().turns
         let typed = "Hi 👍👍 one two threes"
         let marks = Workspace.agentMarks(for: "Scratch/Note.md", in: typed, turns: turns)
         #expect(marks.map(\.isConflicted) == [false, true])
@@ -514,7 +528,7 @@ The last paragraph has no newline
                         turn: "t-1", agent: "sample-ai"
                     )
                     #expect(throws: Never.self) {
-                        try Workspace(vault: vault).apply(.agentTurn(.edit(request, saving: i % 2 == 0 ? .hold : .rightAway)))
+                        try Workspace(vault: vault).apply(.agent(.edit(request, saving: i % 2 == 0 ? .hold : .rightAway)))
                     }
                 }
             }
@@ -574,5 +588,195 @@ The last paragraph has no newline
         let new = Array((0..<20_000).map { "other \($0 * 7)\n" }.joined().utf8)
         let clock = ContinuousClock()
         #expect(clock.measure { _ = ByteDiff.hunks(from: old, to: new) } < .seconds(20)) // debug build
+    }
+}
+
+@Suite struct TurnsReviewTests {
+    @Test(arguments: [Data("PWNED".utf8), Data([0xFF, 0xFE, 0x41]), Data("cookie".utf8)])
+    func anAlteredInverseIsNeverWritten(original: Data) throws {
+        let b = TurnBench()
+        try b.put(page)
+        try b.edit([("cookies", "tokens")], saving: .rightAway)
+        let saved = try b.bytes()
+        let good = try String(contentsOf: b.record, encoding: .utf8)
+        let bad = good.replacingOccurrences(of: Data("cookies".utf8).base64EncodedString(), with: original.base64EncodedString())
+        #expect(bad != good)
+        try bad.write(to: b.record, atomically: true, encoding: .utf8)
+        #expect(b.refusal { try b.run(.undo(turn: "t-1")) } == .turnUnreadable)
+        #expect(try b.bytes() == saved)
+    }
+
+    @Test func nothingChosenIsRefusedBeforeAnythingIsWritten() throws {
+        let b = TurnBench()
+        try b.put(page)
+        try b.put("three four", at: "Scratch/B.md")
+        try b.edit([("three", "3")], at: "Scratch/B.md", saving: .rightAway)
+        try b.edit([("cookies", "tokens")])
+        try b.hand("cookies", "sessions")
+        var conflict = try #require(try b.run(.keep(turn: "t-1")).conflicts.first)
+        let record = try Data(contentsOf: b.record)
+        #expect(b.refusal { try b.run(.keep(turn: "t-1", changes: [])) } == .nothingChosen)
+        #expect(b.refusal { try b.run(.drop(turn: "t-1", changes: [])) } == .nothingChosen)
+        conflict.action = .keep([])
+        for choice in [TurnChoice.current, .other] {
+            #expect(b.refusal { try b.run(.settle(conflict, choice)) } == .nothingChosen)
+        }
+        // A real change, but of another note.
+        conflict.action = .keep([1])
+        conflict.path = "Scratch/B.md"
+        conflict.current = "3 four"
+        conflict.other = "3 four"
+        conflict.version = NoteVersion.of(try b.bytes("Scratch/B.md"))
+        #expect(b.refusal { try b.run(.settle(conflict, .other)) } == .noSuchChange(1))
+        #expect(try Data(contentsOf: b.record) == record)
+        try b.run(.undo(turn: "t-1"))
+        #expect(try b.text("Scratch/B.md") == "three four")
+    }
+
+    @Test func undoDropsWaitingChangesOnlyWhereTheNoteIsSettled() throws {
+        let b = TurnBench()
+        for name in ["A", "B", "C"] {
+            try b.put("one two three", at: "Scratch/\(name).md")
+            if name != "B" { try b.edit([("one", "1")], at: "Scratch/\(name).md", saving: .rightAway) }
+            try b.edit([("three", "3")], at: "Scratch/\(name).md")
+        }
+        // A: 0 kept, 1 waits. B: 2 waits. C: 3 kept, 4 waits.
+        try b.hand("1", "11", at: "Scratch/A.md")
+        let report = try b.run(.undo(turn: "t-1"))
+        let conflict = try #require(report.conflicts.first)
+        #expect(report.notes.map(\.path) == ["Scratch/A.md", "Scratch/B.md", "Scratch/C.md"])
+        #expect(report.notes.map(\.dropped) == [[], [2], [4]])
+        #expect(report.notes.map(\.stillWaiting) == [[1], [], []])
+        #expect(try b.ws.agentTurn("t-1")?.changes.map(\.state) == [.kept, .waiting, .dropped, .undone, .dropped])
+
+        let settled = try b.run(.settle(conflict, .other))
+        #expect(settled.notes.map(\.dropped) == [[1]])
+        #expect(try b.text("Scratch/A.md") == "one two three")
+        #expect(try b.ws.agentTurn("t-1")?.waiting.isEmpty == true)
+    }
+
+    @Test func aMissingNoteKeepsItsWaitingChanges() throws {
+        let b = TurnBench()
+        try b.put(page)
+        try b.edit([("cookies", "tokens")])
+        let away = b.vault.root.appendingPathComponent("away.md")
+        try FileManager.default.moveItem(at: b.vault.url(forRelativePath: "Scratch/Note.md"), to: away)
+        #expect(try b.run(.undo(turn: "t-1")).notes == [.init(path: "Scratch/Note.md", outcome: .missing, stillWaiting: [0])])
+    }
+
+    @Test func anAICanOnlyUndoItsOwnTurn() throws {
+        let b = TurnBench()
+        try b.put(page)
+        try b.edit([("cookies", "tokens")], saving: .rightAway)
+        let saved = try b.bytes()
+        for (turn, agent) in [("t-1", "another-ai"), ("t-9", "sample-ai"), ("T-1", "sample-ai")] {
+            #expect(b.refusal { try b.ask(.undo(turn: turn, agent: agent)) } == .noSuchTurn)
+        }
+        #expect(try b.bytes() == saved)
+        try b.hand("tokens", "my own words")
+        #expect(try b.ask(.undo(turn: "t-1", agent: "sample-ai")).notes == [.init(path: "Scratch/Note.md", outcome: .needsPerson)])
+        try b.hand("my own words", "tokens")
+        let version = NoteVersion.of(Data(page.utf8))
+        #expect(try b.ask(.undo(turn: "t-1", agent: "sample-ai")).notes == [.init(path: "Scratch/Note.md", outcome: .saved(version: version))])
+        #expect(try b.text() == page)
+        try Data("{".utf8).write(to: b.record)
+        #expect(b.refusal { try b.ask(.undo(turn: "t-1", agent: "sample-ai")) } == .noSuchTurn)
+    }
+
+    @Test func aNoteMadePrivateLaterIsMissingForTheAIOnly() throws {
+        let b = TurnBench()
+        try b.put("one two three four", at: "Scratch/Secret.md")
+        try b.put("one two three four", at: "Scratch/Gone.md")
+        for path in ["Scratch/Secret.md", "Scratch/Gone.md"] {
+            try b.edit([("one", "1")], at: path, saving: .rightAway)
+            try b.edit([("two", "2"), ("three", "3")], at: path)
+        }
+        try b.hand("four", "four #private", at: "Scratch/Secret.md")
+        try FileManager.default.removeItem(at: b.vault.url(forRelativePath: "Scratch/Gone.md"))
+
+        let undone = try b.ask(.undo(turn: "t-1", agent: "sample-ai"))
+        #expect(undone.notes.map(\.outcome) == [.missing, .missing])
+        for path in ["Scratch/Secret.md", "Scratch/Gone.md"] {
+            #expect(b.refusal { try b.edit([("two", "x")], at: path) } == .noSuchNote)
+        }
+        #expect(try b.text("Scratch/Secret.md") == "1 two three four #private")
+
+        try b.run(.keep(turn: "t-1", changes: [1]))
+        #expect(try b.text("Scratch/Secret.md") == "1 2 three four #private")
+        try b.run(.drop(turn: "t-1", changes: [2]))
+        try b.run(.undo(turn: "t-1"))
+        #expect(try b.text("Scratch/Secret.md") == "one two three four #private")
+    }
+
+    @Test func aSaveThatNeverReachedTheNoteWaitsAgain() throws {
+        let b = TurnBench()
+        try b.put(page)
+        try b.edit([("never expires", "lasts for days"), ("cookies", "tokens")])
+        try b.run(.keep(turn: "t-1", changes: [0]))
+        let first = try b.bytes()
+        try b.run(.keep(turn: "t-1", changes: [1]))
+        let both = try b.bytes()
+        // The record landed and the note didn't.
+        try first.write(to: b.vault.url(forRelativePath: "Scratch/Note.md"))
+        b.ws = Workspace(vault: b.vault)
+        #expect(try b.ws.agentTurn("t-1")?.changes.map(\.state) == [.kept, .waiting])
+        #expect(b.ws.agentTurns().turns.first?.changes.map(\.state) == [.kept, .waiting])
+        try b.run(.keep(turn: "t-1"))
+        #expect(try b.bytes() == both)
+        try b.run(.undo(turn: "t-1"))
+        #expect(try b.text() == page)
+    }
+
+    @Test func damagedRecordsAreListedByID() throws {
+        let b = TurnBench()
+        try b.put(page)
+        try b.edit([("cookies", "tokens")])
+        try b.edit([("never", "x")], turn: "t-2")
+        try Data("{\"truncated".utf8).write(to: b.record)
+        #expect(b.ws.agentTurns().turns.map(\.id) == ["t-2"])
+        #expect(b.ws.agentTurns().damaged == ["t-1"])
+    }
+
+    @Test func listingDoesNotProveButActingDoes() throws {
+        let b = TurnBench()
+        try b.put(page)
+        try b.edit([("cookies", "tokens")])
+        // A text that no longer matches its hash, with every offset still right.
+        let good = try String(contentsOf: b.record, encoding: .utf8)
+        let old = Data(page.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "\\/")
+        let new = Data(page.replacingOccurrences(of: "sample", with: "simple").utf8).base64EncodedString().replacingOccurrences(of: "/", with: "\\/")
+        #expect(good.contains(old))
+        try good.replacingOccurrences(of: old, with: new).write(to: b.record, atomically: true, encoding: .utf8)
+        #expect(b.ws.agentTurns().turns.count == 1)
+        #expect(b.refusal { try b.run(.keep(turn: "t-1")) } == .turnUnreadable)
+        #expect(try b.text() == page)
+    }
+
+    @Test func aReadOnlyNoteIsLeftAlone() throws {
+        let b = TurnBench()
+        try b.put(page)
+        try b.lock()
+        #expect(b.refusal { try b.edit([("cookies", "tokens")], saving: .rightAway) } == .readOnly)
+        try b.edit([("cookies", "tokens")])
+        #expect(try b.run(.keep(turn: "t-1")).notes == [.init(path: "Scratch/Note.md", outcome: .readOnly, stillWaiting: [0])])
+        #expect(try b.text() == page)
+        try b.lock("Scratch/Note.md", false)
+        try b.run(.keep(turn: "t-1"))
+        let saved = try b.bytes()
+        try b.lock()
+        #expect(try b.run(.undo(turn: "t-1")).notes.map(\.outcome) == [.readOnly])
+        #expect(try b.bytes() == saved)
+        #expect(try b.ws.agentTurn("t-1")?.canUndo == true)
+    }
+
+    @Test func aHeldLockEndsInBusy() throws {
+        let b = TurnBench()
+        var files = TurnFiles(vault: b.vault)
+        #expect(files.patience == .seconds(5))
+        files.patience = .milliseconds(30)
+        try files.locked {
+            #expect(b.refusal { try files.locked {} } == .busy)
+        }
+        try files.locked {}
     }
 }

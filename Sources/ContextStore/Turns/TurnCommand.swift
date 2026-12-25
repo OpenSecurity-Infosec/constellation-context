@@ -1,31 +1,71 @@
 import Foundation
 
-/// Everything that can happen to an AI's edit. Applied only through
-/// `Workspace.apply(.agentTurn(…))`.
-public enum AgentTurnCommand: Equatable, Sendable {
-    /// Check an edit, then hold it or save it. The only one an AI may send;
-    /// the rest are the person's.
+/// All an AI may do: ask for an edit, and take back its own turn. Tools that
+/// answer an AI use only this, through `Workspace.apply(.agent(…))`.
+public enum AgentCommand: Equatable, Sendable {
+    /// Check an edit, then hold it or save it.
     case edit(AgentEditRequest, saving: AgentEditSaving)
+    /// Undo everything `agent` saved in its turn. Another AI's turn, a damaged
+    /// one and one that never was all get `noSuchTurn`.
+    case undo(turn: String, agent: String)
+}
+
+/// The answer to an AI. It has no field that could hold note text.
+public struct AgentReply: Equatable, Sendable {
+    public struct Note: Equatable, Sendable {
+        public var path: String
+        public var outcome: Outcome
+    }
+
+    public enum Outcome: Equatable, Sendable {
+        case waiting(version: String)
+        case saved(version: String)
+        case unchanged
+        /// The person has edited the same words. Only they can decide.
+        case needsPerson
+        /// Moved, removed or, since the edit, private.
+        case missing
+        case readOnly
+        case notSaved
+    }
+
+    public var turn: String
+    /// Ids of the changes a new edit added.
+    public var added: [Int] = []
+    public var notes: [Note] = []
+}
+
+/// What the person decides about a turn, through `Workspace.apply(.turn(…))`.
+/// Never send one, or show its report, on behalf of an AI: conflicts hold
+/// whole notes, private ones included.
+public enum TurnCommand: Equatable, Sendable {
     /// Save waiting changes: the given ones, or with nil all of them. Each
     /// note is all or nothing.
     case keep(turn: String, changes: Set<Int>? = nil)
     /// Discard waiting changes. No note is touched.
     case drop(turn: String, changes: Set<Int>? = nil)
-    /// Take back everything the turn saved and drop what still waits.
+    /// Take back everything the turn saved. In each note where that is done,
+    /// what still waits is dropped; where it isn't, it goes on waiting.
+    ///
+    /// When turns that replaced the same words are undone in another order
+    /// than they were kept, the text can end up different from where it
+    /// started. Each such step is a conflict the person answers first.
     case undo(turn: String)
     /// The person's answer to a conflict.
     case settle(TurnConflict, TurnChoice)
 }
 
-public struct AgentTurnReport: Equatable, Sendable {
+public struct TurnReport: Equatable, Sendable {
     public struct Note: Equatable, Sendable {
         public var path: String
         public var outcome: TurnOutcome
+        /// Waiting changes to this note that the command discarded.
+        public var dropped: [Int] = []
+        /// Changes to this note that wait after the command.
+        public var stillWaiting: [Int] = []
     }
 
     public var turn: String
-    /// Ids of the changes a new edit added. Empty for other commands.
-    public var added: [Int] = []
     public var notes: [Note] = []
 
     public var conflicts: [TurnConflict] {
@@ -34,8 +74,6 @@ public struct AgentTurnReport: Equatable, Sendable {
 }
 
 public enum TurnOutcome: Equatable, Sendable {
-    /// Accepted and held. The file is as it was.
-    case waiting(version: String)
     /// The note was written; this is its new version.
     case saved(version: String)
     /// Nothing was written and nothing had to be.
@@ -44,6 +82,8 @@ public enum TurnOutcome: Equatable, Sendable {
     case conflict(TurnConflict)
     /// The note was moved, renamed or removed. Nothing was written.
     case missing
+    /// The note's file is locked against changes. Nothing was written.
+    case readOnly
     /// The disk refused the write, or typing arrived during it. The turn
     /// still says what it said before.
     case notSaved
@@ -93,6 +133,14 @@ public struct TurnConflict: Equatable, Sendable {
             )
         }
     }
+}
+
+/// The turns on record.
+public struct AgentTurnList: Equatable, Sendable {
+    /// Newest first.
+    public var turns: [AgentTurn] = []
+    /// Ids whose record can't be read, so what they changed can't be undone.
+    public var damaged: [String] = []
 }
 
 /// A waiting change placed in the text the editor is showing.
