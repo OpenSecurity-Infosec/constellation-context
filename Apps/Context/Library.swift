@@ -339,10 +339,9 @@ final class LibraryModel {
     private func open(_ id: LibraryItemID?) {
         status = nil
         guard let id else { return editor.show(nil) }
-        let isRead = notes.open(id)
         editor.show(id)
         guard case .linked(let ref) = id, ref.vaultID != Workspace.baseSourceID else {
-            if !isRead { status = "Couldn't open this note." }
+            if notes.text(of: id) == nil { status = "Couldn't open this note." }
             return
         }
         guard connectors[ref.vaultID] != nil else { status = "This vault isn't linked anymore."; return }

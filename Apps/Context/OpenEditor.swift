@@ -57,6 +57,7 @@ final class OpenEditor {
         if next != note { commitComposition() }
         guard next != note else { return follow() }
         note = next
+        next.map(notes.open)
         text = next.flatMap(notes.text(of:)) ?? ""
         waitingIsStep = false
         view?.load(text)

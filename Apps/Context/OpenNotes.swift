@@ -90,8 +90,11 @@ final class OpenNotes: NSObject {
     /// at all means anything may have changed.
     func noteFilesChanged(paths: [String]) {
         let vault = workspace().vault
-        let changed = paths.compactMap { path in
-            path.hasPrefix("/") ? vault.relativePath(of: URL(fileURLWithPath: path)) : path
+        let real = BaseVault(root: vault.root.resolvingSymlinksInPath())
+        let changed = paths.compactMap { path -> String? in
+            guard path.hasPrefix("/") else { return path }
+            let url = URL(fileURLWithPath: path)
+            return vault.relativePath(of: url) ?? real.relativePath(of: url.resolvingSymlinksInPath())
         }.map { ($0 as NSString).deletingLastPathComponent }
         // By folder, because a renamed note arrives under a name not known here.
         let folders = Set(openIDs.compactMap(url(of:)).compactMap(vault.relativePath(of:)).map { ($0 as NSString).deletingLastPathComponent })
@@ -199,19 +202,11 @@ final class OpenNotes: NSObject {
         Set(openIDs.compactMap { if case .note(let pad, _) = $0 { pad } else { nil } })
     }
 
-    /// Reads a note before an editor shows it. False when it can't be read.
-    /// Does nothing for a pad's note, which the store holds.
-    @discardableResult
-    func open(_ id: LibraryItemID) -> Bool {
-        defer { remember(id) }
-        if case .note = id { return true }
-        guard Self.isLocal(id) else { return pages[id] != nil }
-        if pages[id] == nil, let text = read(id) { pages[id] = Page(text: text, saved: text) }
+    /// Reads a note before an editor shows it. A pad's note is in the store
+    /// already, and a linked one comes from its connector.
+    func open(_ id: LibraryItemID) {
+        if case .note = id {} else if pages[id] == nil, let text = read(id) { pages[id] = Page(text: text, saved: text) }
         readFile(id)
-        return pages[id] != nil
-    }
-
-    private func remember(_ id: LibraryItemID) {
         stems[id] = url(of: id)?.deletingPathExtension().lastPathComponent
         switch id {
         case .note(let pad, _): known[pad] = Set(workspace().store(for: pad).allNotes.map { .note(pad, $0.id) })
@@ -246,12 +241,11 @@ final class OpenNotes: NSObject {
         for editor in editors {
             guard case .note(let pad, let id)? = editor.note else { continue }
             let store = workspace().store(for: pad)
-            switch store.takeOutsideChange(id: id) {
-            // The file has another app's lines as well now.
-            case .merged: store.reloadFromDisk()
-            case .keptBoth: editor.onKeptOther?()
-            case .readOnly, nil: break
-            }
+            let change = store.takeOutsideChange(id: id)
+            if case .keptBoth = change { editor.onKeptOther?() }
+            // The file may have another app's lines as well now, also after a
+            // `keptBoth`, which hides a later `merged`.
+            if change != nil, change != .readOnly { store.reloadFromDisk() }
         }
         for id in Array(pages.keys) {
             if Self.isLocal(id) { saveFile(id) } else if pages[id]?.isDirty == true { saveLinked?(id) }
@@ -349,9 +343,9 @@ final class OpenNotes: NSObject {
     // MARK: - Nothing typed is lost
 
     /// Both changes to `base`. On the same words `mine` wins and `clash` is set.
-    static func merge(base: String, mine: String, theirs: String) -> (text: String, clash: Bool) {
+    nonisolated static func merge(base: String, mine: String, theirs: String) -> (text: String, clash: Bool) {
         let outside = TextEdit.between(base, theirs, wholeWords: true)
-        let fitted = TextEdit.fit(weak: outside, strong: TextEdit.between(base, mine, wholeWords: false))
+        let fitted = TextEdit.fit(weak: outside, strong: TextEdit.between(base, mine, wholeWords: true))
         return (fitted.weak.applied(to: mine), fitted.clash)
     }
 

@@ -422,7 +422,10 @@ final class ContextTextView: NSTextView {
         make(edit)
         setSelectedRange(moved)
         refreshStyling()
-        if let place { scroll(edit.place(of: place.index, lineStart: false), to: place.top) }
+        // Only lines coming or going above move what is on screen.
+        if let place, edit.changes.contains(where: { $0.at < place.index && ($0.old + $0.new).contains(0x0A) }) {
+            scroll(edit.place(of: place.index, lineStart: false), to: place.top)
+        }
         // The `::` list holds a position in the text.
         if hasTokenUnderCaret { checkSlashTrigger() }
     }
@@ -448,19 +451,28 @@ final class ContextTextView: NSTextView {
     }
 
     private func top(of index: Int) -> CGFloat? {
-        guard let window else { return nil }
-        let onScreen = firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)
-        guard onScreen.height > 0 else { return nil }
-        return convert(window.convertFromScreen(onScreen), from: nil).minY
+        guard let layout = textLayoutManager, let place = layout.location(layout.documentRange.location, offsetBy: index) else { return nil }
+        var top: CGFloat?
+        layout.enumerateTextSegments(in: NSTextRange(location: place), type: .standard, options: [.rangeNotRequired]) { _, frame, _, _ in
+            top = frame.minY
+            return false
+        }
+        return top.map { $0 + textContainerOrigin.y }
     }
 
     private func scroll(_ index: Int, to top: CGFloat) {
+        // Places are guesses until everything above is laid out.
+        if let layout = textLayoutManager, let end = layout.location(layout.documentRange.location, offsetBy: index),
+           let above = NSTextRange(location: layout.documentRange.location, end: end) { layout.ensureLayout(for: above) }
         guard let scroll = enclosingScrollView, let now = self.top(of: index) else { return }
         let clip = scroll.contentView
         let off = now - clip.bounds.minY - top
         guard abs(off) > 0.5 else { return }
         var bounds = clip.bounds
         bounds.origin.y += off
+        // The view gets its new height at its next layout; until then the
+        // place may be past its end.
+        if off > 0, bounds.maxY > frame.height { setFrameSize(NSSize(width: frame.width, height: bounds.maxY)) }
         clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
         scroll.reflectScrolledClipView(clip)
     }
@@ -551,6 +563,8 @@ final class ContextTextView: NSTextView {
 
     private func record(_ step: EditStep) {
         steps.append(step)
+        // Each outside change moves every step, so there is an end to them.
+        if steps.count > 500 { steps.removeFirst() }
         undone = []
         undoManager?.registerUndo(withTarget: self) { $0.stepThroughHistory() }
     }
