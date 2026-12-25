@@ -87,8 +87,11 @@ private let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0,
         // First the control: if this never calls, the rest proves nothing.
         let page = try folder.add("control.html", Data("<img src=\"\(link)control.png\">".utf8))
         #expect(QuickLookRepresentable(file: page) == nil)
-        try await show(page.url, until: { server.count > 0 }, seconds: 40)
+        let began = ContinuousClock.now
+        try await show(page.url, until: { server.count > 0 }, seconds: 600)
         try #require(server.count > 0, "Quick Look did not load a web page, so this test can't tell")
+        // A Mac that took longer for the page gets as much longer for the rest.
+        let time = min(60, max(4, 2 * ((ContinuousClock.now - began) / .seconds(1))))
 
         var files = [
             try folder.add("a.docx", Self.word(link)),
@@ -101,7 +104,7 @@ private let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0,
         for file in files {
             let preview = try #require(QuickLookRepresentable(file: file), "\(file.name)")
             let before = server.count
-            try await show(preview.url, until: { server.count > before }, seconds: 4)
+            try await show(preview.url, until: { server.count > before }, seconds: time)
             #expect(server.count == before, "\(file.name) called out")
         }
     }
@@ -214,7 +217,7 @@ private final class CountingServer: @unchecked Sendable {
     var count: Int { queue.sync { connections } }
 
     func port() async throws -> UInt16 {
-        for _ in 0..<100 {
+        for _ in 0..<6_000 {
             if let port = listener.port?.rawValue, port != 0 { return port }
             try await Task.sleep(for: .milliseconds(50))
         }

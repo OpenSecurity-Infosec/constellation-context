@@ -9,10 +9,10 @@ import Testing
         let vault = URL(fileURLWithPath: arguments[1]), index = URL(fileURLWithPath: arguments[2])
         setvbuf(stdout, nil, _IOLBF, 0)
         print("probe: started")
-        // Never outlives the tests for long.
-        let end = Date().addingTimeInterval(300)
+        // Ends when the tests do, however long they take.
+        let parent = getppid()
         if arguments[0] == "rebuild" {
-            while Date() < end {
+            while getppid() == parent {
                 // A new version number makes every file be read and stored again.
                 let store = IndexStore(databaseURL: index, vaultRoot: vault, registry: .standard, readersVersion: .random(in: 2...1_000_000))
                 try await store.rebuild()
