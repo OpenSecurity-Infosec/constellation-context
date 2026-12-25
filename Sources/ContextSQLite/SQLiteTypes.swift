@@ -61,12 +61,12 @@ public enum SQLiteError: Error, Equatable, Sendable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .openFailed: return "SQLite open failed"
-        case .prepareFailed: return "SQLite prepare failed"
-        case .bindFailed: return "SQLite bind failed"
-        case .stepFailed: return "SQLite step failed"
-        case .busy: return "SQLite database busy"
-        case .constraintFailed: return "SQLite constraint failed"
+        case .openFailed: return "SQLite open failed (code \(code))"
+        case .prepareFailed: return "SQLite prepare failed (code \(code))"
+        case .bindFailed: return "SQLite bind failed (code \(code))"
+        case .stepFailed: return "SQLite step failed (code \(code))"
+        case .busy: return "SQLite database busy (code \(code))"
+        case .constraintFailed: return "SQLite constraint failed (code \(code))"
         case .interrupted: return "SQLite operation interrupted"
         case .timedOut: return "SQLite operation timed out"
         case .closed: return "SQLite database is closed"

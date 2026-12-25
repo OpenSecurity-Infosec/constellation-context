@@ -17,6 +17,10 @@ public actor ContextIndexStore {
     private let databaseURL: URL
     private let extractor: any TextExtractor
     private var db: SQLiteDatabase?
+    /// True once this connection has passed the version + quick_check
+    /// validation. Checking on every call would run `PRAGMA quick_check`
+    /// (a full scan) before every search.
+    private var validated = false
     /// `opened` times rescued from a replaced database file, applied
     /// by path on the next rebuild (then cleared).
     private var preservedOpened: [String: Double] = [:]
@@ -92,14 +96,18 @@ public actor ContextIndexStore {
     /// (for example a read-only parent folder).
     func ensureOpen() throws -> SQLiteDatabase {
         if let db {
+            if validated { return db }
             if (try? db.userVersion()) == Self.schemaVersion, db.quickCheckOK() {
+                validated = true
                 return db
             }
+            db.close()
             self.db = nil
         }
         let preservedOpened = captureOpenedTimes()
         let fresh = try openFreshDatabase(preservingOpened: preservedOpened)
         db = fresh
+        validated = true
         return fresh
     }
 
@@ -131,6 +139,9 @@ public actor ContextIndexStore {
         let fresh = try SQLiteDatabase(path: path)
         _ = try fresh.pragma("journal_mode", value: "WAL")
         _ = try fresh.pragma("foreign_keys", value: "ON")
+        _ = try fresh.pragma("synchronous", value: "NORMAL")
+        _ = try fresh.pragma("cache_size", value: "-65536")
+        _ = try fresh.pragma("temp_store", value: "MEMORY")
         try fresh.executeScript(Self.schemaSQL)
         try fresh.setUserVersion(Self.schemaVersion)
         self.preservedOpened = preservingOpened
@@ -188,9 +199,18 @@ public actor ContextIndexStore {
         return out
     }
 
+    func resolvedPath(_ url: URL) -> String {
+        var path = url.standardizedFileURL.resolvingSymlinksInPath().path(percentEncoded: false)
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        return path
+    }
+
     func fileFacts(url: URL, root: URL) -> FileFacts? {
-        let rootPath = root.standardizedFileURL.path(percentEncoded: false)
-        let filePath = url.standardizedFileURL.path(percentEncoded: false)
+        // Resolve symlinks on both sides: FSEvents reports the
+        // resolved path (/private/var/…) while callers often pass
+        // the unresolved one (/var/…).
+        let rootPath = resolvedPath(root)
+        let filePath = resolvedPath(url)
         guard filePath.hasPrefix(rootPath + "/") else { return nil }
         let rel = String(filePath.dropFirst(rootPath.count + 1))
         if IndexPathRules.isExcluded(relativePath: rel, databaseURL: databaseURL) { return nil }
@@ -207,16 +227,25 @@ public actor ContextIndexStore {
         while let chunk = try? handle.read(upToCount: 256 * 1024), !chunk.isEmpty {
             hasher.update(data: chunk)
         }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        // Table-driven hex: String(format:) per byte dominated the
+        // 10,000-note build in a debug build.
+        let digits: [UInt8] = Array("0123456789abcdef".utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(64)
+        for byte in hasher.finalize() {
+            out.append(digits[Int(byte >> 4)])
+            out.append(digits[Int(byte & 0xF)])
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
-    func extract(_ facts: FileFacts) async -> PendingRecord {
+    func extract(_ facts: FileFacts, precomputedHash: String? = nil) async -> PendingRecord {
         let kind = IndexFileKind.kindString(forPath: facts.path)
         let baseName = (facts.path as NSString).lastPathComponent
         let nameWithoutExtension = (baseName as NSString).deletingPathExtension
         var record = PendingRecord(
             path: facts.path, kind: kind, title: nameWithoutExtension, body: "",
-            modified: facts.modified.timeIntervalSince1970, hash: hash(of: facts.url),
+            modified: facts.modified.timeIntervalSince1970, hash: precomputedHash ?? hash(of: facts.url),
             isPrivate: false, size: facts.size
         )
         switch kind {
@@ -231,10 +260,13 @@ public actor ContextIndexStore {
                     record.props.append((key, value, Double(value)))
                 }
             }
-            for tag in doc.tags {
+            // Same value as MarkdownDocument.tags, but computed with a
+            // cached regex: doc.tags recompiles its pattern per note.
+            let allTags = Self.allTags(of: doc)
+            for tag in allTags {
                 record.props.append(("tag", tag, nil))
             }
-            for tag in doc.list(for: "tag") where !doc.tags.contains(tag) {
+            for tag in doc.list(for: "tag") where !allTags.contains(tag) {
                 record.props.append(("tag", tag, nil))
             }
             record.links = Self.wikiLinkTargets(in: doc.body)
@@ -248,8 +280,23 @@ public actor ContextIndexStore {
         return record
     }
 
+    private static let wikiLinkRegex = try? NSRegularExpression(pattern: #"!?\[\[([^\]]+)\]\]"#)
+    private static let inlineTagRegex = try? NSRegularExpression(pattern: #"(?:^|\s)#([A-Za-z][\w/-]*)"#)
+
+    static func allTags(of doc: MarkdownDocument) -> [String] {
+        var out = doc.list(for: "tags").map { $0.hasPrefix("#") ? String($0.dropFirst()) : $0 }
+        if let regex = inlineTagRegex {
+            let ns = doc.body as NSString
+            for match in regex.matches(in: doc.body, range: NSRange(location: 0, length: ns.length)) {
+                out.append(ns.substring(with: match.range(at: 1)))
+            }
+        }
+        var seen = Set<String>()
+        return out.filter { seen.insert($0).inserted }
+    }
+
     static func wikiLinkTargets(in body: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: #"!?\[\[([^\]]+)\]\]"#) else { return [] }
+        guard let regex = wikiLinkRegex else { return [] }
         let ns = body as NSString
         var out: [String] = []
         var seen = Set<String>()
@@ -294,7 +341,7 @@ public actor ContextIndexStore {
             }
             for record in upserts {
                 let preserved = preservedOpened[record.path]
-                _ = try db.execute(
+                guard let id = try db.query(
                     """
                     INSERT INTO item(path, kind, title, body, modified, opened, hash, private, size)
                     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -303,6 +350,7 @@ public actor ContextIndexStore {
                       modified = excluded.modified, hash = excluded.hash,
                       private = excluded.private, size = excluded.size,
                       opened = coalesce(item.opened, excluded.opened)
+                    RETURNING id
                     """,
                     bindings: [
                         .text(record.path), .text(record.kind), .text(record.title),
@@ -310,8 +358,7 @@ public actor ContextIndexStore {
                         preserved.map(SQLiteValue.double) ?? .null,
                         .text(record.hash), .int(record.isPrivate ? 1 : 0), .int(record.size),
                     ]
-                )
-                guard let id = try db.query("SELECT id FROM item WHERE path = ?", bindings: [.text(record.path)]).first?.int(at: 0) else { continue }
+                ).first?.int(at: 0) else { continue }
                 _ = try db.execute("DELETE FROM prop WHERE item = ?", bindings: [.int(id)])
                 _ = try db.execute("DELETE FROM link WHERE source = ?", bindings: [.int(id)])
                 for prop in record.props {
@@ -345,20 +392,18 @@ public actor ContextIndexStore {
         let seenPaths = Set(files.map(\.path))
         var upserts: [PendingRecord] = []
         var touches: [(path: String, size: Int64, modified: Double)] = []
-        var hashes: [String: String] = [:]
         for facts in files {
             if let row = stored[facts.path], row.size == facts.size, row.modified == facts.modified.timeIntervalSince1970 {
                 stats.skippedUnchanged += 1
                 continue
             }
             let h = hash(of: facts.url)
-            hashes[facts.path] = h
             if let row = stored[facts.path], !row.hash.isEmpty, row.hash == h {
                 touches.append((facts.path, facts.size, facts.modified.timeIntervalSince1970))
                 stats.skippedUnchanged += 1
                 continue
             }
-            upserts.append(await extract(facts))
+            upserts.append(await extract(facts, precomputedHash: h))
         }
         let deletions = stored.keys.filter { !seenPaths.contains($0) }
         stats.removed = deletions.count
@@ -375,8 +420,8 @@ public actor ContextIndexStore {
         guard let facts = fileFacts(url: url, root: vaultRoot) else {
             // Gone, a symlink, outside the vault, or excluded:
             // make sure no stale row survives for its relative path.
-            let rootPath = vaultRoot.standardizedFileURL.path(percentEncoded: false)
-            let filePath = url.standardizedFileURL.path(percentEncoded: false)
+            let rootPath = resolvedPath(vaultRoot)
+            let filePath = resolvedPath(url)
             if filePath.hasPrefix(rootPath + "/") {
                 let rel = String(filePath.dropFirst(rootPath.count + 1))
                 let n = try db.execute("DELETE FROM item WHERE path = ?", bindings: [.text(rel)])
@@ -385,9 +430,9 @@ public actor ContextIndexStore {
             return false
         }
         let stored = try storedRows(db)[facts.path]
-        if let stored, stored.size == facts.size, stored.modified == facts.modified.timeIntervalSince1970 {
-            return false
-        }
+        // No size+mtime early-out here: FSEvents calls this precisely
+        // because the file changed, and a same-size rewrite within one
+        // timestamp tick must still be picked up. The hash decides.
         let record = await extract(facts)
         if let stored, stored.hash == record.hash, !record.hash.isEmpty {
             try applyChanges(db, upserts: [], touches: [(facts.path, facts.size, facts.modified.timeIntervalSince1970)], deletions: [])
@@ -412,7 +457,7 @@ public actor ContextIndexStore {
     }
 
     /// Closes the underlying connection.
-    public func close() { db?.close(); db = nil }
+    public func close() { db?.close(); db = nil; validated = false }
 
     // MARK: - Queries (every one takes includePrivate, no default)
 
@@ -492,7 +537,7 @@ public actor ContextIndexStore {
          WHERE item_fts MATCH ? AND (? <> 0 OR i.private = 0)\(filterFrag)
          ORDER BY
            CASE WHEN lower(i.title) = lower(?) THEN 0
-                WHEN lower(i.title) LIKE lower(?) ESCAPE '\' THEN 1
+                WHEN lower(i.title) LIKE lower(?) ESCAPE '\\' THEN 1
                 ELSE 2 END,
            bm25(item_fts, 8.0, 1.0),
            coalesce(i.opened, i.modified) DESC, i.id

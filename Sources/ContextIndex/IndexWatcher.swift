@@ -18,6 +18,9 @@ public final class IndexWatcher: @unchecked Sendable {
     private let vaultRoot: URL
     private let debounce: TimeInterval
     private let lock = NSLock()
+    /// Retained for the stream's lifetime; a temporary queue passed
+    /// to FSEventStreamSetDispatchQueue would not stay alive.
+    private let queue = DispatchQueue(label: "ContextIndexWatcher")
     private var stream: FSEventStreamRef?
     private var pendingTask: Task<Void, Never>?
     private var stopped = false
@@ -66,15 +69,18 @@ public final class IndexWatcher: @unchecked Sendable {
             }
             watcher.handle(paths: paths, mustScan: mustScan)
         }
-        let rootPath = vaultRoot.standardizedFileURL.path(percentEncoded: false)
+        let rootPath = vaultRoot.standardizedFileURL.resolvingSymlinksInPath().path(percentEncoded: false)
         guard let newStream = FSEventStreamCreate(
             kCFAllocatorDefault, callback, &context, [rootPath] as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.2,
-            UInt32(kFSEventStreamCreateFlagFileEvents)
+            // UseCFTypes makes eventPaths a CFArray of CFString; without
+            // it the callback receives char* paths and must not be
+            // interpreted as a CFArray.
+            UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes)
         ) else { return }
         // A dispatch queue (not the main run loop) so events arrive
         // even when no run loop is spinning, e.g. in hosted tests.
-        FSEventStreamSetDispatchQueue(newStream, DispatchQueue(label: "ContextIndexWatcher"))
+        FSEventStreamSetDispatchQueue(newStream, queue)
         FSEventStreamStart(newStream)
         lock.lock()
         if stopped {

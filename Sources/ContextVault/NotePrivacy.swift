@@ -145,8 +145,20 @@ public enum NotePrivacy {
         return t
     }
 
+    // Compiled once: these run per note during an index build.
+    private static let privateColonRegex = try? NSRegularExpression(
+        pattern: #"(?i)\bprivate\b\s*:\s*["']?(true|yes)\b"#)
+    private static let privateTagRegex = try? NSRegularExpression(
+        pattern: #"(?:^|[\s(\[{])#private\b"#)
+
     private static func matches(_ text: String, _ pattern: String) -> Bool {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
+        let regex: NSRegularExpression?
+        switch pattern {
+        case #"(?i)\bprivate\b\s*:\s*["']?(true|yes)\b"#: regex = privateColonRegex
+        case #"(?:^|[\s(\[{])#private\b"#: regex = privateTagRegex
+        default: regex = try? NSRegularExpression(pattern: pattern)
+        }
+        guard let regex else { return false }
         let ns = text as NSString
         return regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil
     }
