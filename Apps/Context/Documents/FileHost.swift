@@ -664,6 +664,10 @@ final class FileHost {
                 follow(path)
                 onChanged()
             case .moved(let path):
+                // Done looking before the move is passed on: the selection
+                // may stay as it is, and nothing else would reset this.
+                isLooking = false
+                hasMissed = false
                 onChanged()
                 return onMoved(path)
             case .gone where !certain:

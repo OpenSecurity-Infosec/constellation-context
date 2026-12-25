@@ -71,6 +71,8 @@ struct LibraryHeader: View {
             CtxHeaderTile(icon: .share, label: "Share", help: "Share…", visible: visible) {
                 if let view = shareAnchor.view {
                     model.share(from: view, in: view.bounds)
+                } else {
+                    NSSound.beep()
                 }
             }
             .background(ViewAnchor(box: shareAnchor))

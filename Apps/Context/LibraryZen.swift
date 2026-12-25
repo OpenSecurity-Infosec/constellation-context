@@ -122,32 +122,32 @@ struct LibraryView: View {
     }
 
     private var sources: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
-                heading("Context")
-                row("Base Vault", "books.vertical", .linked(Workspace.baseSourceID))
-                folderRows(Workspace.baseSourceID)
-                row("Scratch", "note.text", .pad(.scratch))
-                row("Clipboard", "doc.on.clipboard", .pad(.clipboard))
-                if !model.projects.isEmpty {
-                    heading("Projects")
-                    ForEach(model.projects, id: \.self) { name in row(name, "folder", .pad(.project(name))) }
-                }
-                if !model.linked.isEmpty {
-                    heading("Linked")
-                    ForEach(model.linked) { vault in
-                        row(vault.name, vault.kind == .anytype ? "square.stack" : "books.vertical", .linked(vault.id))
-                        folderRows(vault.id)
-                    }
+        List(selection: $model.source) {
+            heading("Context")
+            row("Base Vault", "books.vertical", .linked(Workspace.baseSourceID))
+            folderRows(Workspace.baseSourceID)
+            row("Scratch", "note.text", .pad(.scratch))
+            row("Clipboard", "doc.on.clipboard", .pad(.clipboard))
+            if !model.projects.isEmpty {
+                heading("Projects")
+                ForEach(model.projects, id: \.self) { name in row(name, "folder", .pad(.project(name))) }
+            }
+            if !model.linked.isEmpty {
+                heading("Linked")
+                ForEach(model.linked) { vault in
+                    row(vault.name, vault.kind == .anytype ? "square.stack" : "books.vertical", .linked(vault.id))
+                    folderRows(vault.id)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 70)
-            .padding(.bottom, 12)
         }
+        // A list, not a scroll view of buttons: the arrow keys move the
+        // choice and VoiceOver reads it as a list with a selection.
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, CtxMetrics.rowHeight)
+        .padding(.top, 62)
         .background(Color.ctxPanelBackground)
         .overlay(alignment: .trailing) { Rectangle().fill(Color.ctx(.line)).frame(width: 1) }
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.sources")
     }
 
@@ -155,29 +155,32 @@ struct LibraryView: View {
         Text(title)
             .font(.system(size: 13))
             .foregroundStyle(Color.ctx(.secondary))
-            .padding(.horizontal, 12)
             .padding(.top, 8)
+            .selectionDisabled()
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
             .accessibilityAddTraits(.isHeader)
     }
 
     /// A source: 38 high, 8 round, the chosen one in the selection color.
     private func row(_ title: String, _ image: String, _ source: LibrarySource, indent: CGFloat = 0, identifier: String? = nil) -> some View {
         let isChosen = model.source == source
-        return Button { model.source = source } label: {
-            HStack(spacing: 10) {
-                Image(systemName: image).foregroundStyle(Color.ctx(.secondary)).frame(width: 20)
-                Text(title).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-            }
-            .font(.system(size: 15))
-            .foregroundStyle(Color.ctx(.text))
-            .padding(.horizontal, 12)
-            .padding(.leading, indent)
-            .frame(height: CtxMetrics.rowHeight)
-            .background(RoundedRectangle(cornerRadius: CtxMetrics.tileRadius, style: .continuous).fill(isChosen ? Color.ctx(.selected) : .clear))
-            .contentShape(RoundedRectangle(cornerRadius: CtxMetrics.tileRadius, style: .continuous))
+        return HStack(spacing: 10) {
+            Image(systemName: image).foregroundStyle(Color.ctx(.secondary)).frame(width: 20)
+            Text(title).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
+        .font(.system(size: 15))
+        .foregroundStyle(Color.ctx(.text))
+        .padding(.leading, indent)
+        .frame(height: CtxMetrics.rowHeight)
+        .tag(source)
+        .listRowSeparator(.hidden)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: CtxMetrics.tileRadius, style: .continuous)
+                .fill(isChosen ? Color.ctx(.selected) : .clear)
+                .padding(.horizontal, 4)
+        )
         .accessibilityAddTraits(isChosen ? .isSelected : [])
         .accessibilityIdentifier(identifier ?? "library.source.\(title)")
     }

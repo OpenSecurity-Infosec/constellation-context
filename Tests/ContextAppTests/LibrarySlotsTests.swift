@@ -161,6 +161,45 @@ import Testing
         try await desk.until("followed") { desk.model.selection == .file("Moved/a.csv") }
     }
 
+    @Test func aNoticeThatNamesNothingFollowsTwoMovesInARow() async throws {
+        // A dropped or merged notice reaches the Library as no paths at all.
+        // Moved, the open file is looked for again at the next notice even
+        // when the person's choice stays where it is.
+        let desk = try desk()
+        defer { desk.end() }
+        try await desk.showAll()
+        try await desk.open("Work/a.csv")
+        var moves: [String] = []
+        desk.model.file.onMoved = { moves.append($0) }
+        try FileManager.default.createDirectory(at: desk.url("Moved"), withIntermediateDirectories: true)
+        // No wait for the watch: no notice will come for a move before it.
+        try FileManager.default.moveItem(at: desk.url("Work/a.csv"), to: desk.url("Moved/a.csv"))
+        desk.model.filesChanged([])
+        try await desk.until("the first move") { moves == ["Moved/a.csv"] }
+        try FileManager.default.moveItem(at: desk.url("Moved/a.csv"), to: desk.url("Moved/b.csv"))
+        desk.model.filesChanged([])
+        try await desk.until("the second move") { moves == ["Moved/a.csv", "Moved/b.csv"] }
+    }
+
+    // MARK: - The sources
+
+    @Test func theSourcesAreAListTheArrowKeysAndVoiceOverCanUse() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        try await desk.showAll()
+        try await desk.until("the list") { !desk.views(NSTableView.self).isEmpty }
+        let tables = desk.views(NSTableView.self)
+        let sources = try #require(tables.first { $0.accessibilityIdentifier() == "library.sources" || $0.enclosingScrollView?.superview?.accessibilityIdentifier() == "library.sources" } ?? tables.first)
+        #expect(sources.numberOfRows >= 4)
+        var chosen: Set<LibrarySource> = []
+        for row in 0..<sources.numberOfRows {
+            sources.selectRowIndexes([row], byExtendingSelection: false)
+            try await Task.sleep(for: .milliseconds(500))
+            if let source = desk.model.source { chosen.insert(source) }
+        }
+        #expect(chosen.contains(.pad(.scratch)) && chosen.contains(.pad(.clipboard)))
+    }
+
     // MARK: - Board 10, SQLite
 
     /// The Library showing a database, as board 10 draws it: the name in the
