@@ -517,12 +517,13 @@ enum SampleFiles {
                 context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
             desk.window.sendEvent(event)
         }
+        try #require(desk.model.items.count > 2)
         try press(125, NSDownArrowFunctionKey)
-        try await desk.until("the next file") { desk.model.selection == desk.model.items[1].id }
+        try await desk.until("the next file") { desk.model.selection == desk.model.items.dropFirst().first?.id }
         // The list keeps the keyboard, so another press goes on.
         #expect(desk.window.firstResponder === list)
         try press(125, NSDownArrowFunctionKey)
-        try await desk.until("the one after") { desk.model.selection == desk.model.items[2].id }
+        try await desk.until("the one after") { desk.model.selection == desk.model.items.dropFirst(2).first?.id }
         try await desk.until("its rows") { desk.grid?.numberOfRows == 5 }
         let grid = try #require(desk.grid)
         #expect(grid.acceptsFirstResponder && desk.window.makeFirstResponder(grid))

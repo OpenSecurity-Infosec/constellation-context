@@ -10,7 +10,7 @@ import Testing
         try db.execute("INSERT INTO t VALUES(1, ?, ?, ?, NULL)",
                        bindings: [.text("Ada"), .double(3.5), .blob(Data([1, 2, 3]))])
         let rows = try db.query("SELECT id, name, score, data, note FROM t WHERE name = ?", bindings: [.text("Ada")])
-        #expect(rows.count == 1)
+        try #require(rows.count == 1)
         #expect(rows[0].int(at: 0) == 1)
         #expect(rows[0].text(at: 1) == "Ada")
         #expect(rows[0].double(at: 2) == 3.5)

@@ -172,7 +172,7 @@ private func leaks(_ text: String) -> [String] {
             #expect(!text.isEmpty && leaks(text).isEmpty, "\(arguments): \(text)")
         }
         // The names are still JSON.
-        let names = try await vault.pipe(["list-projects"]).output.split(separator: 10)[0]
+        let names = try #require(try await vault.pipe(["list-projects"]).output.split(separator: 10).first)
         #expect(try JSONDecoder().decode([String].self, from: names).sorted() == ["Mill \(BlackOut.mark)", "Plain"])
     }
 

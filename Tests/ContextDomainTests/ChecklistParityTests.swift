@@ -3,18 +3,18 @@ import Foundation
 import Testing
 
 @Suite struct ChecklistParityTests {
-    @Test func parseMarkerRows() {
+    @Test func parseMarkerRows() throws {
         let items = ChecklistItem.parse("list\n[ ] milk\n- eggs\n1. bread")
-        #expect(items.count == 3)
+        try #require(items.count == 3)
         #expect(items[0].marker == .checkbox)
         #expect(items[1].marker == .bullet)
         #expect(items[1].text == "eggs")
         #expect(items[2].text == "bread")
     }
 
-    @Test func parseMarkerRowsWithoutTrigger() {
+    @Test func parseMarkerRowsWithoutTrigger() throws {
         let items = ChecklistItem.parse("[ ] milk\n- eggs")
-        #expect(items.count == 2)
+        try #require(items.count == 2)
         #expect(items[0].marker == .checkbox)
         #expect(items[1].marker == .bullet)
     }
