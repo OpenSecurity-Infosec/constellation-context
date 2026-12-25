@@ -1,9 +1,10 @@
 import Foundation
 
 /// Caller-supplied text echoed back in an error message, cut down and
-/// flattened so a hostile or huge value cannot flood the reply.
+/// flattened so a hostile or huge value cannot flood the reply. Secrets go
+/// before the cut, which would leave half a key that looks like nothing.
 public func truncatedForMessage(_ text: String, limit: Int = 60) -> String {
-    let flattened = text
+    let flattened = blackedOut(text)
         .replacingOccurrences(of: "\n", with: " ")
         .replacingOccurrences(of: "\r", with: " ")
         .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1,11 +1,18 @@
+import ContextDomain
 import ContextStore
 import ContextVault
 import Foundation
 
 /// A project's context, ready to hand to a harness.
+///
+/// Passwords, keys and tokens are blacked out when it is made, so no copy,
+/// file, harness or router can be given a text that was not checked.
 public struct AssembledContext: Equatable, Sendable {
     public var project: String
-    public var text: String
+    /// What an AI gets. It says so itself when something was blacked out.
+    public private(set) var text: String
+    /// How many different passwords, keys and tokens were blacked out.
+    public private(set) var blackedOut: Int
     /// Titles of what went in, in order.
     public var sources: [String]
     /// Things that could not be included, in words a person can act on.
@@ -19,7 +26,9 @@ public struct AssembledContext: Equatable, Sendable {
 
     public init(project: String, text: String, sources: [String], warnings: [String], truncated: Bool, privateNotesLeftOut: Int = 0) {
         self.project = project
-        self.text = text
+        let covered = BlackOut.cover(text)
+        blackedOut = covered.count
+        self.text = covered.text + (BlackOut.line(covered.count).map { "\n---\n\n\($0)\n" } ?? "")
         self.sources = sources
         self.warnings = warnings
         self.truncated = truncated
@@ -45,6 +54,9 @@ public struct AssembledContext: Equatable, Sendable {
 /// private or unreadable text source never enters the output; only a
 /// count in `warnings` says something was left out. Non-text documents
 /// contribute only their file name as an attachment placeholder.
+///
+/// What is left is checked for passwords and keys last, as one text, when
+/// the `AssembledContext` is made.
 public struct ContextAssembler: Sendable {
     /// Upper bound on assembled characters. The live context always fits
     /// first; documents fill what is left in order.

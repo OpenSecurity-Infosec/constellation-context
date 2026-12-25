@@ -22,7 +22,7 @@ private func makeVault() -> (api: Automation, root: URL) {
     return (Automation(vault: BaseVault(root: root)), root)
 }
 
-private func structured(_ reply: ToolReply) throws -> [String: JSONValue] {
+private func structured(_ reply: CheckedReply) throws -> [String: JSONValue] {
     try #require(reply.structuredContent?.objectValue)
 }
 

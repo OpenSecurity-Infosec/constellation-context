@@ -387,8 +387,9 @@ import Testing
         } }
         let maker = HandoverMaker(registry: .standard.adding(stuck), limits: limits, abandoned: AbandonedWork())
         let start = ContinuousClock.now
+        // Nobody knows whether a password is on the page, so it isn't shown.
         let pieces = try await maker.make(HandoverRequest(), file: file, name: "a", marks: .nothing)
-        #expect(pieces.pictures.count == 1 && pieces.words.contains("The words couldn't be read."))
+        #expect(pieces.pictures.isEmpty && pieces.words.contains("Context couldn't read the words in this picture"))
         // With something left out, no words means nothing at all.
         await #expect(throws: HandoverError.tookTooLong) {
             try await maker.make(HandoverRequest(), file: file, name: "a", marks: LeaveOut(ids: ["p1#2"], sourceHash: file.hash))
@@ -432,7 +433,7 @@ import Testing
     @Test func textComesInPagesAndSaysWhatIsMissing() async throws {
         let text = (0..<2500).map { "line \($0)\n" }.joined()
         let url = try Made.file(Data(text.utf8), "log.txt")
-        let pages = HandoverMaker.textPages(text)
+        let pages = BlackOut.cover(text).pages(characters: HandoverMaker.pageCharacters).map(\.text)
         #expect(pages.joined() == text && pages.count > 2)
         let pieces = try await handOver(url, HandoverRequest(maxTokens: 4_000))
         #expect(pieces.words.contains("Not sent: pages 2-\(pages.count) of \(pages.count)."))
@@ -462,5 +463,112 @@ import Testing
 
     @Test func rangesReadWell() {
         #expect(HandoverMaker.ranges([4, 5, 6, 9, 11, 12]) == "4-6, 9, 11-12")
+    }
+}
+
+/// Passwords and keys nobody marked, in words and in pictures.
+@Suite struct HandoverBlackOutTests {
+    static let password = "Zebra-41x-Lamp"
+    static let lines = ["The door opens on Monday", "Password:", password]
+
+    static func passages(page: Int = 1, areas: Bool = true) -> [Passage] {
+        lines.enumerated().map { index, text in
+            Passage(id: "p\(page)#\(index + 1)", text: text, place: "", areas: areas ? [HandoverPDFTests.area(page, baseline: 640 - Double(index) * 120)] : [])
+        }
+    }
+
+    static func draw(_ context: CGContext) {
+        for (index, line) in lines.enumerated() { Made.write(line, context, x: 72, y: 640 - Double(index) * 120, size: 24) }
+    }
+
+    static func file(_ kind: String) throws -> URL {
+        kind == "pdf" ? try Made.file(Made.pdf { context, _ in draw(context) }, "a.pdf")
+            : try Made.file(Made.encode(Made.image(612, 792) { draw($0) }, "public.png"), "a.png")
+    }
+
+    static func tallied(_ work: () async throws -> [Handover]) async throws -> (pieces: [Handover], count: Int) {
+        let tally = BlackOutTally()
+        return (try await BlackOutTally.$current.withValue(tally) { try await work() }, tally.count)
+    }
+
+    @Test(arguments: ["pdf", "png"], [nil, [HandoverRequest.Form.words, .picture]] as [Set<HandoverRequest.Form>?])
+    func aPasswordIsPaintedOver(kind: String, forms: Set<HandoverRequest.Form>?) async throws {
+        let url = try Self.file(kind)
+        let (pieces, count) = try await Self.tallied { try await handOver(url, HandoverRequest(forms: forms), passages: Self.passages()) }
+        let picture = try #require(pieces.pictures.first)
+        #expect(count == 1 && !pieces.words.contains("Zebra"))
+        if kind == "pdf" || forms != nil { #expect(pieces.words.contains("Password:\n\(BlackOut.mark)")) }
+        let image = Made.open(picture.data), area = HandoverPDFTests.area(1, baseline: 400)
+        for x in stride(from: 0.0, through: 1, by: 0.05) {
+            for y in stride(from: 0.0, through: 1, by: 0.1) { #expect(Made.pixel(image, area.x + area.width * x, area.y + area.height * y) == [0, 0, 0]) }
+        }
+        let read = try await Made.recognized(picture.data)
+        #expect(read.contains("Monday") && !read.contains("Zebra") && !read.contains("Lamp"))
+    }
+
+    @Test func marksOfThePersonStayWhereTheyWere() async throws {
+        let url = try Self.file("pdf")
+        for leave in [["p1#1"], ["p1#3"], ["p1#1", "p1#3"]] {
+            let (pieces, count) = try await Self.tallied { try await handOver(url, passages: Self.passages(), leaving: leave) }
+            let image = Made.open(try #require(pieces.pictures.first).data)
+            for index in 0..<3 {
+                let area = HandoverPDFTests.area(1, baseline: 640 - Double(index) * 120)
+                let isBlack = Made.pixel(image, area.x + 0.001, area.y + 0.002) == [0, 0, 0]
+                #expect(isBlack == (leave.contains("p1#\(index + 1)") || index == 2), "\(leave) \(index)")
+            }
+            #expect(pieces.words.contains("Monday") == !leave.contains("p1#1") && !pieces.words.contains("Zebra"))
+            // What the person left out is not counted: that would tell of it.
+            #expect(count == (leave.contains("p1#3") ? 0 : 1))
+        }
+    }
+
+    @Test func withoutAPlaceNoPictureIsSent() async throws {
+        let far = Self.passages().map { Passage(id: $0.id, text: $0.text, place: "", areas: $0.areas.map { PassageArea(page: 9, x: $0.x, y: $0.y, width: $0.width, height: $0.height) }) }
+        for (passages, message) in [(Self.passages(areas: false), "has no known place"), (far, "can't be painted over")] {
+            let pieces = try await handOver(try Self.file("pdf"), HandoverRequest(forms: [.picture]), passages: passages)
+            #expect(pieces.pictures.isEmpty && pieces.words.contains(message) && !pieces.words.contains("Zebra"))
+        }
+        // A line without a place that holds no secret does no harm.
+        #expect(try await handOver(try Self.file("pdf"), passages: [Passage(id: "p1#1", text: "Hello", place: "")]).pictures.count == 1)
+    }
+
+    @Test func aPictureNobodyCanReadSaysSo() async throws {
+        let pieces = try await handOver(try Self.file("png"))
+        #expect(pieces.pictures.count == 1 && pieces.words.contains(BlackOut.uncheckedPictures))
+        #expect(try await !handOver(try Self.file("png"), passages: Self.passages()).words.contains(BlackOut.uncheckedPictures))
+    }
+
+    @Test func aPictureInANote() async throws {
+        let file = try DocumentFile(reading: try Self.file("png"))
+        func picture(_ reader: FixedReader?) async throws -> (picture: HandoverPicture?, isChecked: Bool) {
+            var limits = HandoverLimits()
+            (limits.seconds, limits.readerSeconds) = (900, 900)
+            let maker = HandoverMaker(registry: reader.map { DocumentRegistry.standard.adding($0) } ?? .standard, limits: limits, abandoned: AbandonedWork())
+            return try await maker.picture(of: file, label: "a", marks: .nothing, size: .standard, budget: 8_000, maxBase64: 5_000_000, mayShrink: false)
+        }
+        let covered = try await picture(FixedReader(found: Self.passages()))
+        let area = HandoverPDFTests.area(1, baseline: 400)
+        #expect(covered.isChecked)
+        #expect(Made.pixel(Made.open(try #require(covered.picture).data), area.x + area.width / 2, area.y + area.height / 2) == [0, 0, 0])
+        let open = try await picture(nil)
+        #expect(!open.isChecked && open.picture != nil)
+        await #expect(throws: HandoverError.secretNotPlaced) { try await picture(FixedReader(found: Self.passages(areas: false))) }
+        await #expect(throws: HandoverError.wordsNotChecked) { try await picture(FixedReader(found: [], wait: { throw DocumentError.unreadable })) }
+        await #expect(throws: HandoverError.changedWhileReading) { try await picture(FixedReader(found: [], wait: { throw DocumentError.changedWhileReading })) }
+    }
+
+    @Test func aKeyAcrossTwoPagesOrACut() async throws {
+        let key = "gh" + "p_" + "a8Kd03Lx92Mq5Vt71Zb64Nc08Rj35Hw29PfQ"
+        for lead in stride(from: 9_960, through: 10_004, by: 4) {
+            let text = String(repeating: "x ", count: lead / 2) + key + "\n" + String(repeating: "y ", count: 3_000)
+            let url = try Made.file(Data(text.utf8), "a.txt")
+            let (pieces, count) = try await Self.tallied { try await handOver(url, HandoverRequest(maxTokens: 25_000)) }
+            #expect(!pieces.words.contains("a8Kd") && !pieces.words.contains("9PfQ") && pieces.words.contains(BlackOut.mark) && count == 1)
+        }
+        for lead in stride(from: 1_200, through: 1_500, by: 5) {
+            let text = String(repeating: "x", count: lead) + " " + key + " " + String(repeating: "y ", count: 3_000)
+            let words = try await handOver(try Made.file(Data(text.utf8), "a.txt"), HandoverRequest(maxTokens: 500)).words
+            #expect(!words.contains("a8Kd") && !words.replacingOccurrences(of: BlackOut.mark, with: "").contains("[bl"))
+        }
     }
 }
