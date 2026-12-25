@@ -11,11 +11,15 @@ import Foundation
 /// that have to be denied by name, such as reading how another program was
 /// started, or asking whether a file exists.
 ///
-/// Three services stay reachable, because Vision and HEIC pictures don't work
+/// Four services stay reachable, because Vision and HEIC pictures don't work
 /// without them. None of them opens a file by its name for us:
 /// - `appleneuralengine`: runs Vision's models, and prepares them;
 /// - `videodecoder`: decodes HEIC;
-/// - the graphics processor, through its driver.
+/// - the graphics processor, through its driver;
+/// - `bsd.dirhelper`: says where the person's cache folder is, and nothing
+///   more. Vision asks when it meets Chinese, Japanese, Korean or Thai, and
+///   gives up on the whole picture without an answer. The folder itself stays
+///   closed. macOS gives this service to every sandboxed program (`system.sb`).
 enum ReaderJail {
     /// This program, without links in its path.
     static let program = Bundle.main.executableURL.flatMap { real($0.path) }
@@ -53,7 +57,8 @@ enum ReaderJail {
             (allow file-test-existence (subpath "/Library/GPUBundles"))
             (allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name "kern.osversion"))
             (allow mach-lookup
-                (global-name "com.apple.appleneuralengine") (global-name "com.apple.coremedia.videodecoder"))
+                (global-name "com.apple.appleneuralengine") (global-name "com.apple.coremedia.videodecoder")
+                (global-name "com.apple.bsd.dirhelper"))
             (allow iokit-open
                 (iokit-connection "IOAccelerator")
                 (iokit-user-client-class-regex #"^(IOSurfaceRootUserClient|H1[0-9x]ANE.*)$"))

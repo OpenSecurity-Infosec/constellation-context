@@ -373,14 +373,24 @@ import UniformTypeIdentifiers
             shmctl(memory, IPC_RMID, nil)
         }
 
-        let tries = [
+        // One service that stays allowed tells the helper where these are.
+        let ownFolders = [_CS_DARWIN_USER_CACHE_DIR, _CS_DARWIN_USER_TEMP_DIR].map { (which: Int32) -> String in
+            var path = [CChar](repeating: 0, count: 1_024)
+            confstr(which, &path, path.count)
+            let bytes = path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+            return "/private" + String(decoding: bytes, as: UTF8.self)
+        }
+        var tries: [[String]] = [
             ["read", mine], ["look", mine], ["list", home.path], ["write", home.path + "/new"],
             ["read", other], ["look", other], ["list", folder.path], ["write", folder.path + "/new"],
             ["read", "/private/etc/hosts"], ["list", "/Volumes"], ["list", "/Applications"], ["list", "/Users"],
             ["pasteboard", name], ["connect", String(port)], ["run", "/usr/bin/true"], ["fork"], ["memory", String(memory)],
             // Another program's arguments can hold a password.
             ["arguments", String(getpid())],
-        ] + [
+            ["may", "appleevent-send"],
+        ]
+        for path in ownFolders { tries += [["look", path], ["list", path], ["write", path + name]] }
+        tries += [
             "com.apple.pasteboard.1", "com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.coreservices.appleevents",
             "com.apple.coreservices.launchservicesd", "com.apple.distributed_notifications@Uv3", "com.apple.windowserver.active",
             "com.apple.cfprefsd.agent", "com.apple.tccd", "com.apple.system.opendirectoryd.api", "com.apple.dnssd.service",
@@ -392,6 +402,7 @@ import UniformTypeIdentifiers
             String(decoding: try await ReaderHelper().run(["probe"] + what, on: pdf), as: UTF8.self)
         }
         #expect(try await inside(["read", "/System/Library/CoreServices/SystemVersion.plist"]) == "got it", "the probe itself works")
+        #expect(try await inside(["service", "com.apple.bsd.dirhelper"]) == "got it")
         for what in tries {
             #expect(ReaderProbe.run(["probe"] + what) == "got it", "outside: \(what)")
             if what[0] == "write" { try FileManager.default.removeItem(atPath: what[1]) }
