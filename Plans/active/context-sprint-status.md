@@ -16,30 +16,44 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 
 | Card | State | Owner | Branch or commit | Tested | Not tested |
 | --- | --- | --- | --- | --- | --- |
-| P1 Read OS Chat | building | Opus 5.6 High | report only | | |
-| P2 Read Servitor | building | Opus 5.6 High | report only | | |
+| P1 Read OS Chat | landed | Opus 5.6 High | report only | Code read, nothing run | |
+| P2 Read Servitor | landed | Opus 5.6 High | report only | Code read, nothing run | |
+| P5 Read the router's existing work | landed | Sonnet 5.6 | report only | Code read, nothing run | |
 | P3 Newest Context code | landed | Pilot | `sephiroth-latest` | Full suite on the base | |
-| P4 Contracts | waiting on P1, P2 | Pilot | | | |
-| C1 Copy, paste, undo | building | Ember 1.1 High | `fix/edit-menu` | | |
-| A0 MCP server repair | building | Ember 1.1 High | `fix/mcp-server` | | |
-| M1 Usage on every model call | building | Ember 1.1 High | `feat/model-usage` | | |
-| N1 Settings registry | building | Opus 5.6 Low | `feat/settings-registry` | | |
-| C15 Vim engine (no editor yet) | building | Ember 1.1 High | `feat/vim-mode` | | |
-| C16 Open any file: contract | building | Opus 5.6 Low | `feat/document-reader` | | |
-| C22 SQLite index | building | Ember 1.1 High | `feat/sqlite-index` | | |
-| W1 Whiteboard file format | building | Opus 5.6 Low | `feat/ink-core` | | |
+| P4 Contracts | landed | Pilot | D26 to D35 | | |
+| O1 Storage interface (another repo) | ready, needs a thread in that project | Opus 5.6 Low | | | |
+| C1 Copy, paste, undo | landed | Ember 1.1 High | `cf169fb` | 471 tests on Matt's Mac. The Edit menu was read in the running app | Pressing ⌘C, ⌘X and ⌘V needs a check by hand, because tests may not use the real clipboard |
+| A0 MCP server repair | landed | Ember 1.1 High | `20e0489` | 15 automation tests, one session by hand over a pipe | No real MCP client yet |
+| M1 Usage on every model call | landed | Ember 1.1 High | `20e0489` | 59 AI tests with fakes | Never run against the live router. Nothing is stored or limited until M2 |
+| N1 Settings registry | landed | Opus 5.6 Low | `b30d750` | 465 tests on Matt's Mac, old files load and nothing is lost | No screen shows it until N2. Nothing enforces "an AI may change this" yet. The token limits are samples Matt has not confirmed |
+| C15 Vim engine (no editor yet) | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/vim-mode` `b4f99fb` | 397 tests, 130 cases from real Vim | Not connected to the editor |
+| C16 Open any file: contract | landed | Opus 5.6 Low, reviewed by Ember 1.1 | `2da1d6a` | 531 tests on Matt's Mac | Nothing in the app uses it yet. A marked file moved to another folder, renamed and edited, or copied is not recognised, so its marks are not applied |
+| C22 SQLite index | review said no, being redone | Opus 5.6 Low takes over | `feat/sqlite-index` | | Opening it a second time deleted the index, and changes were lost |
+| C22a Privacy check and SQLite wrapper | building | Opus 5.6 Low | `feat/privacy-and-sqlite` | | Lands before the index. M2, C3 and A2 wait on it |
+| W1 Whiteboard file format | in review | Opus 5.6 Low | `feat/ink-core` `48dfe5a` | 409 tests, 23 drawings round-trip | Not in the app. Not run on cortex02 |
+| N2 Settings panel | landed | Ember 1.1 High, reviewed by the pilot | see git log | 583 tests on Matt's Mac, pictures compared with the screens | Shows General, Models and Knowledge only (D36). An unreadable settings file is not yet mentioned in the panel |
+| C2 A link that opens one note | landed | Ember 1.1 High, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac | Opening a real link with the app running and quit still needs a check |
+| C3 Tools to create, read and show notes | reviewed, fixes under way | Ember 1.1 High, reviewed by the pilot | `feat/note-tools` `6753bcb` | 585 tests, a full session by hand over a pipe | No real MCP client, and no real link opened yet |
+| C13 Hidden controls, new-note button | building | Ember 1.1 High | `feat/near-mouse-controls` | | |
+| A2 AI edits: the engine, no editor or tool | reviewed, fixes under way | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `caec51f` | 496 tests, 560 random steps by the reviewer | No editor, no tool |
+| Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
+| C18 Images and PDFs | building | Ember 1.1 High | `feat/pdf-image-readers` | | |
+| C19 Word files | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/word-reader` `99a213f` | 548 tests | No file saved by Microsoft Word tried |
 
-Next: C2 after C1. C3 after A0 and C2. M2 after M1 and C22's SQLite wrapper. C17 to C20 after C16. C23 after C22. N2 after N1.
+Next: C4 after C3 and C22. M2 after M1 and C22's SQLite wrapper. C17 after C15 is in the editor. C20 after C22. Connecting the file panes to the Library after C2, C18 and C19. C23 after C22. A2 in the editor after C15.
 
 ## Who owns shared files
 
 | File | Owner now |
 | --- | --- |
-| `Apps/Context/ContextEditorView.swift` | nobody. C15 takes it next, then Z1 |
-| `Apps/Context/ContextAppMain.swift` | C1, then C2 |
-| `Sources/ContextAutomation/*` | A0, then C3 |
-| `Sources/ContextDomain/ContextSettings.swift` | N1 |
-| `Package.swift` | C22 and W1 each add targets. The pilot settles clashes |
+| `Apps/Context/ContextEditorView.swift` | C13 (header and footer only). C15 takes the text view next, then Z1 |
+| `Apps/Context/ContextAppMain.swift` | nobody (`Library.swift` too). `ContextWindowController.swift`: C13 |
+| `Sources/ContextAutomation/*`, `Sources/ContextHarness/*` | C3 |
+| `Sources/ContextDomain/ContextSettings.swift` | nobody |
+| `Apps/Context/SettingsWindow.swift`, `AISettings.swift`, `LinkedVaultsSettings.swift`, `Settings/*` | nobody |
+| `Sources/ContextStore/Workspace.swift` | A2 (its own cases in `apply` only) |
+| `Sources/ContextStore/NoteStore.swift` | nobody |
+| `Package.swift` | C16, C22 and W1 each add targets. The pilot settles clashes |
 
 ## Decisions made by the pilot
 
@@ -50,3 +64,22 @@ These are defaults Matt can change.
 | D26 | Dec 24, 2026 | The search index lives in the app's existing Application Support folder, `ConstellationContext`, beside `usage.sqlite`. The plan named a second folder for it. |
 | D27 | Dec 24, 2026 | A note is private when its front matter has `private: true` or the tag `private`, or its text has `#private`. Private notes are left out of every AI answer and every model request. |
 | D28 | Dec 24, 2026 | SQLite is reached through one small module over the system library, `ContextSQLite`. No package is added. |
+| D29 | Dec 24, 2026 | One search tool, `search_context`, from the start. It replaces the planned `search_notes`. |
+| D30 | Dec 24, 2026 | `create_note` takes an optional key, so a retry returns the first note instead of making a second. |
+| D31 | Dec 24, 2026 | `contextctl` ships inside Context.app and uses the vault chosen in the app's settings. |
+| D32 to D35 | Dec 24, 2026 | About other repositories. Recorded in the private plan. |
+| D36 | Dec 24, 2026 | The settings panel shows a setting only when something in the app uses it. Each card adds its own settings to the shown list, so there is never a switch that does nothing. |
+| D37 | Dec 24, 2026 | Private notes are left out of everything assembled for an AI: `print_context`, copy as context, and the project file that Claude Code reads. |
+
+## Problems
+
+- Dec 24, 2026: C1's first tests copied made-up text to the real clipboard. Matt's running Context recorded it, so his Clipboard history has at least 13 extra entries made of test text. Nothing has been deleted; that is Matt's call. No test may use the general pasteboard now.
+- Dec 24, 2026: closing Search, The Void or Settings could crash the app, and typing in Search or pressing Restore did nothing because their controllers were already gone. Fixed in `bc6cbca`, with tests that failed before the fix. This is the likely cause of a crash on Matt's Mac at 2:27 PM that day, not a proven one.
+
+- Dec 24, 2026: showing a note with an empty front matter key, such as Obsidian's bare `aliases:`, crashed the app. Fixed on master with a test that crashed before the fix.
+- Dec 24, 2026: a save could overwrite a change another program made to the same note. Fixed in `c3571e2`. Another program can still be overwritten if it saves in the instant between the last check and the write.
+- cortex02's screen is locked, so the test that presses menu keys is skipped there. It runs on an unlocked Mac.
+
+## Installed on Matt's Mac
+
+`bc6cbca`, Dec 24, 2026. The Aa and code buttons are gone with it (see Base).

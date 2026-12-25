@@ -150,7 +150,7 @@ public struct MarkdownDocument: Equatable, Sendable {
             guard let colon = first.firstIndex(of: ":") else { return nil }
             let rest = first[first.index(after: colon)...].trimmingCharacters(in: .whitespaces)
             if rest.isEmpty {
-                let items = lines[(span.start + 1)...span.end].compactMap { line -> String? in
+                let items = lines[span.start...span.end].dropFirst().compactMap { line -> String? in
                     let t = line.trimmingCharacters(in: .whitespaces)
                     guard t.hasPrefix("- ") || t == "-" else { return nil }
                     return Self.unquote(String(t.dropFirst()).trimmingCharacters(in: .whitespaces))
@@ -215,10 +215,17 @@ public struct MarkdownDocument: Equatable, Sendable {
     }
 
     static func unquote(_ s: String) -> String {
-        if s.count >= 2, (s.hasPrefix("\"") && s.hasSuffix("\"")) || (s.hasPrefix("'") && s.hasSuffix("'")) {
-            return String(s.dropFirst().dropLast())
+        guard s.count >= 2, let quote = s.first, quote == s.last else { return s }
+        let inner = String(s.dropFirst().dropLast())
+        if quote == "'" { return inner }
+        guard quote == "\"" else { return s }
+        // Undoes `quoteIfNeeded`. Other escapes stay as they are.
+        var out = ""
+        var rest = inner[...]
+        while let ch = rest.popFirst() {
+            if ch == "\\", let next = rest.first, next == "\\" || next == "\"" { out.append(rest.removeFirst()) } else { out.append(ch) }
         }
-        return s
+        return out
     }
 
     static func quoteIfNeeded(_ s: String) -> String {

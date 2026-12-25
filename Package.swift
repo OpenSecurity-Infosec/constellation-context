@@ -46,5 +46,8 @@ let package = Package(
         .testTarget(name: "ContextAITests", dependencies: ["ContextAI"], path: "Tests/ContextAITests"),
         .testTarget(name: "InkCoreTests", dependencies: ["InkCore"], exclude: ["Fixtures"]),
         .testTarget(name: "ContextVaultTests", dependencies: ["ContextVault"], path: "Tests/ContextVaultTests"),
+        // Readers that need PDFKit, Vision, ImageIO, AppKit or SQLite (ADR-0003).
+        .target(name: "ContextDocuments", dependencies: ["ContextDomain"]),
+        .testTarget(name: "ContextDocumentsTests", dependencies: ["ContextDocuments", "ContextDomain"]),
     ]
 )

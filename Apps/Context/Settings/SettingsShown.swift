@@ -1,0 +1,25 @@
+import ContextDomain
+
+/// The settings the app really acts on today (D36: never show a switch that
+/// does nothing). Later cards add one id here when their feature lands.
+enum SettingsShown {
+    static let ids: Set<String> = [
+        "fontSize",
+        "pinOnTop",
+        "showMenuBarExtra",
+        "showInDock",
+        "baseVaultPath",
+        "clipboardHistory",
+        "aiModel",
+        "aiBaseURL",
+    ]
+
+    /// Linked vaults live outside `ContextSettings`, so they are a custom
+    /// section on Knowledge rather than a registry row. `SettingInfo`'s
+    /// initializer is internal to ContextDomain, so this section carries
+    /// its own title and find words instead of a registry entry.
+    static let linkedVaultsID = "linkedVaults"
+    static let linkedVaultsTitle = "Linked vaults"
+    static let linkedVaultsWords = ["vault", "obsidian", "anytype", "linked", "sources"]
+    static let customIDs: Set<String> = [linkedVaultsID]
+}

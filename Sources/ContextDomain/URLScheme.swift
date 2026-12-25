@@ -11,6 +11,8 @@ public enum URLScheme: Sendable {
         case newNote(text: String?)
         case search(query: String)
         case append(text: String)
+        /// Show one existing note, named by its path inside the vault.
+        case show(path: String)
     }
 
     /// Parses `context://host?params` URLs into intents.
@@ -19,6 +21,7 @@ public enum URLScheme: Sendable {
     /// - `context://new?text=...` — create a note, optionally prefilled
     /// - `context://search?query=...` — open search with a query
     /// - `context://append?text=...` — append to the current note
+    /// - `context://show?path=...` — show one existing note by vault-relative path
     public static func parse(_ url: URL) -> Intent? {
         guard url.scheme?.lowercased() == scheme else { return nil }
         let host = (url.host ?? "").lowercased()
@@ -32,10 +35,13 @@ public enum URLScheme: Sendable {
         let items = components.queryItems ?? []
         let names = items.map { $0.name.lowercased() }
         guard Set(names).count == names.count,
-              names.allSatisfy({ ["text", "query", "q"].contains($0) }),
+              names.allSatisfy({ ["text", "query", "q", "path"].contains($0) }),
               items.allSatisfy({ $0.value != nil }),
               (components.percentEncodedQuery?.removingPercentEncoding != nil || items.isEmpty) else { return nil }
         let params = queryItems(url)
+        // `path` belongs to `show` alone; the older links keep their exact
+        // shapes and never carry it.
+        guard action == "show" || params["path"] == nil else { return nil }
         switch action {
         case "", "open":
             return .open
@@ -47,6 +53,9 @@ public enum URLScheme: Sendable {
         case "append":
             guard let t = params["text"], !t.isEmpty else { return nil }
             return .append(text: t)
+        case "show":
+            guard items.count == 1, let path = params["path"], NotePath.isSafe(path) else { return nil }
+            return .show(path: path)
         default:
             return nil
         }
@@ -61,5 +70,32 @@ public enum URLScheme: Sendable {
             if let value = item.value { out[item.name.lowercased()] = value }
         }
         return out
+    }
+}
+
+/// A note's address across apps: its path inside the base vault, such as
+/// `Scratch/2026-12-24 142500.md`. Relative, `.md`, and no empty, `.`/`..`
+/// or dot-led part, so it cannot name anything outside the vault or in a
+/// hidden folder. Whether it names a live note (and not the Clipboard or
+/// the trash) is `Workspace.locate`'s call.
+public enum NotePath: Sendable {
+    public static func isSafe(_ path: String) -> Bool {
+        guard path.hasSuffix(".md"), !path.contains("\0") else { return false }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count >= 2 && parts.allSatisfy {
+            !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasPrefix(".")
+        }
+    }
+
+    /// `context://show?path=...` for a safe path, else nil. Everything but
+    /// the path separators is percent-encoded, so spaces, `+`, `&`, `#`,
+    /// `%`, emoji and non-Latin names round-trip through `URLScheme.parse`
+    /// (URLComponents leaves `+` bare, which form-style decoders read as a
+    /// space, so the encoding is done explicitly here).
+    public static func showURL(_ path: String) -> URL? {
+        guard isSafe(path) else { return nil }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~/"))
+        guard let encoded = path.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+        return URL(string: "\(URLScheme.scheme)://show?path=\(encoded)")
     }
 }

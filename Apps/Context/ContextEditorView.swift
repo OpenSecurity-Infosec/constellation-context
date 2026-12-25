@@ -448,8 +448,13 @@ final class ContextTextView: NSTextView {
     static weak var active: ContextTextView?
 
     override func paste(_ sender: Any?) {
+        paste(from: .general, sender: sender)
+    }
+
+    /// Paste from `board`. Split out so tests can drive the Markdown
+    /// clean-up with a private pasteboard instead of the general one.
+    func paste(from board: NSPasteboard, sender: Any? = nil) {
         // Text only, Markdown kept: styling is dropped, structure stays.
-        let board = NSPasteboard.general
         if let s = board.string(forType: .string) {
             let clean = PlainText.normalizePaste(s)
             insertText(clean, replacementRange: selectedRange())
