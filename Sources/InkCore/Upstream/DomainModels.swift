@@ -139,6 +139,14 @@ extension JSONValue: ExpressibleByDictionaryLiteral {
     }
 }
 
+extension Int {
+    /// `Int(_: Double)` stops the app for a number outside its range, and a
+    /// drawing file can hold any number. This keeps the nearest value instead.
+    init(clamped value: Double) {
+        self = Int(exactly: value.rounded(.towardZero)) ?? (value > 0 ? .max : value < 0 ? .min : 0)
+    }
+}
+
 // MARK: - Geometry primitives
 
 public struct Point2D: Codable, Hashable, Sendable {
@@ -738,12 +746,12 @@ public struct UnknownElement: Codable, Equatable, Hashable, Sendable, Identifiab
     }
 
     public var roughness: Int {
-        get { Int(number("roughness", default: 1)) }
+        get { Int(clamped: number("roughness", default: 1)) }
         set { setNumber("roughness", Double(newValue)) }
     }
 
     public var seed: UInt32 {
-        get { UInt32(max(0, number("seed", default: 1))) }
+        get { UInt32(clamping: Int(clamped: number("seed", default: 1))) }
         set { setNumber("seed", Double(newValue)) }
     }
 
@@ -2067,7 +2075,7 @@ public enum CanvasElement: Codable, Equatable, Hashable, Sendable, Identifiable 
             case .text(let e): return e.version
             case .frame(let e): return e.version
             case .image(let e): return e.version
-            case .unknown(let e): return Int(e.raw["version"]?.numberValue ?? 1)
+            case .unknown(let e): return Int(clamped: e.raw["version"]?.numberValue ?? 1)
             }
         }
         set {
@@ -2092,7 +2100,7 @@ public enum CanvasElement: Codable, Equatable, Hashable, Sendable, Identifiable 
             case .text(let e): return e.versionNonce
             case .frame(let e): return e.versionNonce
             case .image(let e): return e.versionNonce
-            case .unknown(let e): return Int(e.raw["versionNonce"]?.numberValue ?? 0)
+            case .unknown(let e): return Int(clamped: e.raw["versionNonce"]?.numberValue ?? 0)
             }
         }
         set {
@@ -2117,7 +2125,7 @@ public enum CanvasElement: Codable, Equatable, Hashable, Sendable, Identifiable 
             case .text(let e): return e.updated
             case .frame(let e): return e.updated
             case .image(let e): return e.updated
-            case .unknown(let e): return Int(e.raw["updated"]?.numberValue ?? 0)
+            case .unknown(let e): return Int(clamped: e.raw["updated"]?.numberValue ?? 0)
             }
         }
         set {

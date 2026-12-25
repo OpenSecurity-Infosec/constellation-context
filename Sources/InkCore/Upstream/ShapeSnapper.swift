@@ -412,7 +412,7 @@ public enum ShapeSnapper {
                 gap: 0,
                 distance: anchor.distance
             )
-            if best == nil || candidate.distance < best!.distance {
+            if candidate.distance < (best?.distance ?? .infinity) {
                 best = candidate
             }
         }
@@ -514,7 +514,7 @@ public enum ShapeSnapper {
         among elements: [CanvasElement]
     ) -> ArrowElement {
         var arrow = input
-        let map = Dictionary(uniqueKeysWithValues: elements.map { ($0.id, $0) })
+        let map = Dictionary(elements.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let current = worldEndpoints(of: arrow)
 
         var startPoint = current.start

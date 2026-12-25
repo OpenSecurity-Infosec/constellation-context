@@ -36,6 +36,10 @@ public enum ExcalidrawCodec {
         guard let root = value.objectValue else {
             throw ExcalidrawCodecError.invalidDocument("Root must be a JSON object")
         }
+        return try decode(root: root)
+    }
+
+    public static func decode(root: [String: JSONValue]) throws -> BoardDocument {
         if let type = root["type"]?.stringValue, type != "excalidraw" {
             throw ExcalidrawCodecError.invalidDocument("Unexpected type \(type)")
         }
@@ -178,7 +182,7 @@ public enum ExcalidrawCodec {
         dict["backgroundColor"] = .string(backgroundColor)
         dict["strokeWidth"] = .number(strokeWidth)
         dict["roughness"] = .number(Double(roughness))
-        dict["opacity"] = .number(opacity * 100)
+        dict["opacity"] = .number((opacity * 100 * 1e9).rounded() / 1e9)
         dict["groupIds"] = .array(groupIds.map { .string($0) })
         dict["seed"] = .number(Double(seed))
         dict["version"] = .number(Double(version))
@@ -604,7 +608,7 @@ public enum ExcalidrawCodec {
 
     private static func int(_ values: [String: JSONValue], _ key: String, default fallback: Int = 0) -> Int {
         guard let number = values[key]?.numberValue else { return fallback }
-        return Int(number)
+        return Int(clamped: number)
     }
 
     private static func str(_ values: [String: JSONValue], _ key: String, default fallback: String = "") -> String {
@@ -656,7 +660,7 @@ public enum ExcalidrawCodec {
         guard let object = value?.objectValue, let type = object["type"]?.numberValue else {
             return nil
         }
-        return Roundness(type: Int(type), value: object["value"]?.numberValue)
+        return Roundness(type: Int(clamped: type), value: object["value"]?.numberValue)
     }
 
     private static func decodeBinding(_ value: JSONValue?) -> ArrowBinding? {
@@ -692,8 +696,8 @@ public enum ExcalidrawCodec {
             let id = decodeOptionalString(remaining.removeValue(forKey: "id")) ?? key
             let mimeType = decodeOptionalString(remaining.removeValue(forKey: "mimeType")) ?? "image/png"
             let dataURL = decodeOptionalString(remaining.removeValue(forKey: "dataURL")) ?? ""
-            let created = Int(remaining.removeValue(forKey: "created")?.numberValue ?? 0)
-            let lastRetrieved = Int(remaining.removeValue(forKey: "lastRetrieved")?.numberValue ?? 0)
+            let created = Int(clamped: remaining.removeValue(forKey: "created")?.numberValue ?? 0)
+            let lastRetrieved = Int(clamped: remaining.removeValue(forKey: "lastRetrieved")?.numberValue ?? 0)
             result[key] = ExcalidrawEmbeddedFile(
                 id: id,
                 mimeType: mimeType,
@@ -906,7 +910,7 @@ public enum ExcalidrawCodec {
             extra.removeValue(forKey: key)
         }
 
-        let rawFont = object["fontFamily"]?.numberValue.map { Int($0) }
+        let rawFont = object["fontFamily"]?.numberValue.map { Int(clamped: $0) }
         var family: FontFamily = .handDrawn
         var storedRawFont: Int?
         if let rawFont {

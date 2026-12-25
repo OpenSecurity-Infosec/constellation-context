@@ -215,9 +215,7 @@ public enum PerfectFreehand {
             raw.append(RawPoint(x: first.x + 1, y: first.y + 1, pressure: first.pressure))
         }
 
-        let firstPressure = isValidPressure(raw[0].pressure)
-            ? raw[0].pressure!
-            : defaultFirstPressure
+        let firstPressure = validPressure(raw[0].pressure) ?? defaultFirstPressure
 
         var strokePoints: [FreehandStrokePoint] = [
             FreehandStrokePoint(
@@ -259,7 +257,7 @@ public enum PerfectFreehand {
             }
 
             let vector = (previous.point - point).normalized
-            let pressure = isValidPressure(current.pressure) ? current.pressure! : defaultPressure
+            let pressure = validPressure(current.pressure) ?? defaultPressure
             previous = FreehandStrokePoint(
                 point: point,
                 pressure: pressure,
@@ -595,9 +593,9 @@ public enum PerfectFreehand {
         )
     }
 
-    private static func isValidPressure(_ pressure: Double?) -> Bool {
-        guard let pressure else { return false }
-        return pressure >= 0
+    private static func validPressure(_ pressure: Double?) -> Double? {
+        guard let pressure, pressure >= 0 else { return nil }
+        return pressure
     }
 
     private static func computeTaperDistance(

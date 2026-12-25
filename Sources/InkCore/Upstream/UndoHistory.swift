@@ -178,7 +178,7 @@ public struct UndoHistory: Equatable, Sendable {
         var changes: [ElementChange] = []
 
         for id in beforeOrder {
-            let oldElement = beforeByID[id]!
+            guard let oldElement = beforeByID[id] else { continue }
             let newElement = afterByID[id]
             if oldElement != newElement {
                 changes.append(
