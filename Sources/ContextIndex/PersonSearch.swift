@@ -103,12 +103,16 @@ extension IndexReader {
     /// last touched first. Otherwise an exact title, titles that start with
     /// the words, then text. The recent win ties, and matches in the text that
     /// are about as good count as a tie.
-    public func find(_ text: String, inProject project: String? = nil) async throws -> PersonAnswer {
+    /// - Parameter aiKinds: only files that are for the person's AIs in one
+    ///   of these kinds. Nil is no limit; an empty set matches nothing. With
+    ///   an empty `text` it lists everything of those kinds, newest first.
+    public func find(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil) async throws -> PersonAnswer {
         try await call { call in try read(call) { db in
             func isKnown(_ sql: String, _ values: [SQLiteValue]) throws -> Bool { try !db.query(sql + " LIMIT 1", bindings: values).isEmpty }
             let query = try IndexQuery.forPerson(text) { try isKnown("SELECT 1 FROM prop WHERE key = ?", [.text($0)]) }
             let matcher = TextMatcher(forPerson: query.terms)
             var answer = PersonAnswer(terms: query.terms)
+            if let aiKinds, aiKinds.isEmpty { return answer }
             guard query.terms.isEmpty || !matcher.isEmpty else { return answer }
 
             func condition(_ filter: IndexQuery.Filter) -> (sql: String, values: [SQLiteValue]) {
@@ -124,8 +128,9 @@ extension IndexReader {
             }
             let filters = query.filters + (project.map { [IndexQuery.Filter(key: "project", value: $0)] } ?? [])
             let conditions = filters.map(condition)
-            let sql = conditions.map { " AND " + $0.sql }.joined()
-            let values = conditions.flatMap(\.values)
+            let (aiSQL, aiValues) = Self.aiKindSQL(aiKinds)
+            let sql = conditions.map { " AND " + $0.sql }.joined() + aiSQL
+            let values = conditions.flatMap(\.values) + aiValues
             let touched = "max(coalesce(i.opened, 0), i.modified) DESC, i.id"
 
             var rows: [SQLiteRow]
@@ -200,7 +205,7 @@ public actor NoteFiles {
     /// For tests.
     var held: Set<String> { Set(notes.keys) }
 
-    public func find(_ text: String, inProject project: String? = nil) async throws -> PersonAnswer {
+    public func find(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil) async throws -> PersonAnswer {
         let root = try folder.root()
         let files = try VaultFolder.list("", in: root).files.filter { ["md", "markdown"].contains(($0.path as NSString).pathExtension.lowercased()) }
         // Nothing of a note that is gone stays in memory.
@@ -221,6 +226,7 @@ public actor NoteFiles {
         let query = IndexQuery.forPerson(text) { key in found.contains { $0.props.contains { $0.key == key } } }
         let matcher = TextMatcher(forPerson: query.terms)
         var answer = PersonAnswer(terms: query.terms)
+        if let aiKinds, aiKinds.isEmpty { return answer }
         guard query.terms.isEmpty || !matcher.isEmpty else { return answer }
 
         let everything = TextMatcher(terms: [])
@@ -230,7 +236,11 @@ public actor NoteFiles {
         let filters = query.filters + (project.map { [IndexQuery.Filter(key: "project", value: $0)] } ?? [])
         let title = matcher.foldedText
         var ranked: [(place: Int, note: IndexRecord)] = []
-        for note in found where filters.allSatisfy({ fits(note, $0) }) {
+        func kindFits(_ note: IndexRecord) -> Bool {
+            guard let aiKinds else { return true }
+            return note.aiKind.map { aiKinds.contains($0) } ?? false
+        }
+        for note in found where filters.allSatisfy({ fits(note, $0) }) && kindFits(note) {
             try Task.checkCancellation()
             guard !matcher.isEmpty else { ranked.append((0, note)); continue }
             guard note.answers(matcher, []) else { continue }
@@ -246,7 +256,7 @@ public actor NoteFiles {
             let snippet = matcher.isEmpty ? ("", []) : matcher.snippet(of: note.body)
             return SearchHit(item: IndexedItem(
                 path: note.path, kind: note.kind, title: note.title, modified: Date(timeIntervalSince1970: note.stamp.modified),
-                isHiddenFromAI: note.isHiddenFromAI, size: note.stamp.size), snippet: snippet.0, matches: snippet.1)
+                isHiddenFromAI: note.isHiddenFromAI, size: note.stamp.size, aiKind: note.aiKind), snippet: snippet.0, matches: snippet.1)
         }
         if answer.hits.isEmpty {
             answer.unknownFilter = query.filters.first { filter in !found.contains { fits($0, filter) } }?.forPerson

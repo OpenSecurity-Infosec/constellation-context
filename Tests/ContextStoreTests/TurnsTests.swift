@@ -1013,3 +1013,56 @@ The last paragraph has no newline
         #expect(CleanText.cut("abcd", limit: 4) == ("abcd", false))
     }
 }
+
+/// Words next to a password, and a turn taken back by an AI that may only
+/// suggest.
+@Suite struct TurnsForAnAITests {
+    private let secret = "Zebra-41x-Lamp"
+
+    @Test func aPasswordIsNeverFoundOrUncovered() throws {
+        let b = TurnBench(), page = "Shop\nPassword: \(secret)\nZebra\n"
+        try b.put(page)
+        guard case .notFound(change: 0, nearest: let nearest) = b.refusal({ try b.edit([("Password: Z", "x")]) }) else { Issue.record("Expected notFound"); return }
+        #expect(nearest?.contains("41x") != true)
+        #expect(b.refusal { try b.edit([("Password", "Animal")]) } == .wouldShowSecret)
+        #expect(b.refusal { try b.edit([("Shop", "#"), ("Password: ", "Animals ")], saving: .rightAway) } == .wouldShowSecret)
+        #expect(try b.text() == page)
+        try b.edit([("Zebra", "Horse"), ("Shop", "A much longer shop")], saving: .rightAway)
+        #expect(try b.text() == "A much longer shop\nPassword: \(secret)\nHorse\n")
+        try b.ask(.undo(turn: "t-1", agent: "sample-ai"))
+        #expect(try b.text() == page)
+    }
+
+    /// What an AI wrote itself it can take back, password and all.
+    @Test func itsOwnPasswordGoesWithTheTurn() throws {
+        let b = TurnBench()
+        try b.put("Shop\nLogin\n")
+        try b.edit([("Login", "Login\nPassword: \(secret)")], saving: .rightAway)
+        #expect(try b.ask(.undo(turn: "t-1", agent: "sample-ai")).notes.map(\.outcome) == [.saved(version: NoteVersion.of(Data("Shop\nLogin\n".utf8)))])
+        #expect(try b.text() == "Shop\nLogin\n")
+    }
+
+    @Test func withdrawTouchesNoNote() throws {
+        let b = TurnBench(), both = "Scratch/Both.md"
+        for path in ["Scratch/Note.md", both, "Scratch/Saved.md"] { try b.put("one two", at: path) }
+        try b.edit([("one", "1")])
+        try b.edit([("one", "1")], at: both, saving: .rightAway)
+        try b.edit([("two", "2")], at: both)
+        try b.edit([("one", "1")], at: "Scratch/Saved.md", saving: .rightAway)
+        #expect(b.refusal { try b.ask(.withdraw(turn: "t-1", agent: "other")) } == .noSuchTurn)
+        #expect(b.refusal { try b.ask(.withdraw(turn: "../t", agent: "sample-ai")) } == .badTurnID)
+        let reply = try b.ask(.withdraw(turn: "t-1", agent: "sample-ai"))
+        #expect(reply.notes == [.init(path: "Scratch/Note.md", outcome: .unchanged), .init(path: both, outcome: .staysSaved), .init(path: "Scratch/Saved.md", outcome: .staysSaved)])
+        #expect(try b.text() == "one two" && b.text(both) == "1 two")
+        #expect(try b.ws.agentTurn("t-1")?.waiting.isEmpty == true)
+        try b.run(.undo(turn: "t-1"))
+        #expect(try b.text(both) == "one two")
+    }
+
+    @Test func aCompanionIsMissingForAnAI() throws {
+        let b = TurnBench(), text = "---\nleave_out: [p1]\n---\none two\n"
+        try b.put(text)
+        #expect(b.refusal { try b.edit([("one", "1")]) } == .noSuchNote)
+        #expect(try b.text() == text)
+    }
+}

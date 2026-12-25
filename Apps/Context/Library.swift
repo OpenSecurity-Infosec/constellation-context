@@ -82,6 +82,11 @@ final class LibraryModel {
     @ObservationIgnored lazy var askAboutBoard: (_ name: String) async -> BoardAnswer = { [weak self] name in
         await self?.askInSheet(name) ?? .keepOpen
     }
+    /// A save that takes too long: true to go without it.
+    @ObservationIgnored lazy var askAboutWaiting: (_ name: String) async -> Bool = { [weak self] name in
+        await self?.askToWait(name) ?? false
+    }
+    @ObservationIgnored private var isQuitting = false
     @ObservationIgnored private var isStaying = false
     @ObservationIgnored private var leaving: Task<Void, Never>?
     @ObservationIgnored private var settling: Task<Bool, Never>?
@@ -90,10 +95,13 @@ final class LibraryModel {
 
     /// The open board is in its file, or the person said that it may go. Wait
     /// for this before the window closes, the vault changes or Context quits.
-    func settleBoard() async -> Bool {
+    /// Whoever comes second waits for the same save and the same question.
+    func settleBoard(toQuit: Bool = false) async -> Bool {
+        if toQuit { isQuitting = true }
+        defer { if toQuit { isQuitting = false } }
         if let settling { return await settling.value }
         guard file.mustSettle else { return true }
-        let task = Task { await file.settle(askAboutBoard) }
+        let task = Task { await file.settle(BoardQuestions(notSaved: askAboutBoard, stillSaving: askAboutWaiting)) }
         settling = task
         defer { settling = nil }
         return await task.value
@@ -125,6 +133,22 @@ final class LibraryModel {
         selection = id
         shownFile = id
         isStaying = false
+    }
+
+    private func askToWait(_ name: String) async -> Bool {
+        guard let window = editor.window, !Task.isCancelled else { return false }
+        window.makeKeyAndOrderFront(nil)
+        let alert = NSAlert()
+        alert.messageText = "Context is still saving “\(TableNames.shown(name))”."
+        alert.addButton(withTitle: "Keep Waiting")
+        alert.addButton(withTitle: isQuitting ? "Quit Without Saving" : "Leave Without Saving").hasDestructiveAction = true
+        return await withTaskCancellationHandler {
+            await alert.beginSheetModal(for: window) == .alertSecondButtonReturn
+        } onCancel: {
+            Task { @MainActor in
+                if alert.window.sheetParent === window { window.endSheet(alert.window, returnCode: .cancel) }
+            }
+        }
     }
 
     private func askInSheet(_ name: String) async -> BoardAnswer {

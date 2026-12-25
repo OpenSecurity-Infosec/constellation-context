@@ -309,7 +309,9 @@ final class FileHost {
         var onlyToLook: String?
     }
 
-    @ObservationIgnored private let disk = BoardDisk()
+    /// How long a save may take before the person is asked, and how long after
+    /// "Keep Waiting" they are asked again.
+    @ObservationIgnored var patience = (first: Duration.seconds(5), again: Duration.seconds(30))
     /// The last boards, to go on with where the person left them.
     @ObservationIgnored private var kept: [(url: URL, version: String, editor: BoardEditor)] = []
     @ObservationIgnored private var isRenewing = false
@@ -444,9 +446,16 @@ final class FileHost {
         let old = kept.first { $0.url == url && $0.version == found.version }?.editor
         kept.removeAll { $0.url == url }
         let workspace = place?.workspace
+        // Writes already refuse hidden places (BoardCommand.boardURL); the
+        // board must not offer editing there either, trash included.
+        let relative = url.flatMap { workspace?.vault.relativePath(of: $0) }
+        let inHidden = relative?.split(separator: "/").contains { $0.hasPrefix(".") } == true
+        let found = inHidden
+            ? FoundBoard(file: found.file, version: found.version, size: found.size, onlyToLook: BoardDisk.inHiddenFolder)
+            : found
         let board = OpenBoard(
             found, editor: old,
-            at: workspace.map { BoardPlace(path: url.flatMap($0.vault.relativePath) ?? "", version: found.version, workspace: $0, disk: disk) },
+            at: inHidden ? nil : workspace.map { BoardPlace(path: url.flatMap($0.vault.relativePath) ?? "", version: found.version, workspace: $0, disk: BoardDisk()) },
             pasteboard: pasteboard())
         if let camera { (board.camera, board.isNew) = (camera, false) }
         board.place?.onSaved = { [weak self, weak board] in
@@ -466,18 +475,55 @@ final class FileHost {
     /// before it goes.
     var mustSettle: Bool { pane?.board?.isTouched == true }
 
-    /// Saves the board. When that can't be, the person says what to do. True
-    /// when it may go.
-    func settle(_ ask: (_ name: String) async -> BoardAnswer) async -> Bool {
+    /// Saves the board. When that can't be, or takes too long, the person says
+    /// what to do. True when it may go.
+    func settle(_ ask: BoardQuestions) async -> Bool {
         guard let board = pane?.board, board.isTouched else { return true }
-        if await board.settle() { return true }
-        switch await ask(name) {
-        case .saveCopy: return await board.saveCopy()
+        if await finishes(board, ask, board.settle) { return true }
+        switch await ask.notSaved(name) {
+        case .saveCopy: return await finishes(board, ask, board.saveCopy)
         case .keepOpen: return false
         case .discard:
-            await board.discard()
+            board.discard()
             return true
         }
+    }
+
+    /// Waits for a save, but not for ever. True when it worked, or when the
+    /// person goes without it.
+    private func finishes(_ board: OpenBoard, _ ask: BoardQuestions, _ save: @escaping @MainActor () async -> Bool) async -> Bool {
+        let saving = Task { await save() }
+        var wait = patience.first
+        while true {
+            if let isSaved = await Self.first(of: saving, or: { try? await Task.sleep(for: wait) }) { return isSaved }
+            let question = Task { await ask.stillSaving(name) }
+            if let isSaved = await Self.first(of: saving, or: { _ = await question.value }) {
+                question.cancel()
+                _ = await question.value
+                return isSaved
+            }
+            if await question.value {
+                board.discard()
+                return true
+            }
+            wait = patience.again
+        }
+    }
+
+    /// The save's answer, or nil when `other` ends first. The save goes on.
+    private static func first(of saving: Task<Bool, Never>, or other: @escaping @MainActor () async -> Void) async -> Bool? {
+        let (answers, end) = AsyncStream.makeStream(of: Bool?.self)
+        let watch = Task { end.yield(await saving.value) }
+        let timer = Task {
+            await other()
+            end.yield(nil)
+        }
+        defer {
+            watch.cancel()
+            timer.cancel()
+        }
+        for await answer in answers { return answer }
+        return nil
     }
 
     /// Another vault.
@@ -597,8 +643,7 @@ final class FileHost {
                     _ = keepsBoard()
                     break
                 }
-                await pane?.board?.discard()
-                guard current == number else { return }
+                pane?.board?.discard()
                 say("This file was deleted or moved out of your vault.")
                 onChanged()
             }

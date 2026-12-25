@@ -164,6 +164,22 @@ final class ContextWindowController {
     var boardMustSettle: Bool { library.model?.file.mustSettle == true }
     func settleBoard() async -> Bool { await library.model?.settleBoard() ?? true }
 
+    private var isAskedToQuit = false
+
+    /// Answers `.terminateLater` while a board is being saved, and `reply` says
+    /// whether to quit then. A second ⌘Q meanwhile changes nothing.
+    func shouldQuit(_ reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
+        guard !isAskedToQuit else { return .terminateCancel }
+        guard boardMustSettle, let library = library.model else { return .terminateNow }
+        isAskedToQuit = true
+        Task {
+            let mayQuit = await library.settleBoard(toQuit: true)
+            isAskedToQuit = false
+            reply(mayQuit)
+        }
+        return .terminateLater
+    }
+
     /// The last save, and then the index is closed.
     func quit() {
         hideFinder()

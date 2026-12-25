@@ -1,4 +1,6 @@
 import ContextDomain
+import ContextStore
+import ContextVault
 import SwiftUI
 
 /// Settings: one panel driven by `SettingsRegistry`, filtered to the
@@ -6,7 +8,18 @@ import SwiftUI
 @MainActor
 final class SettingsWindowController {
     static let shared = SettingsWindowController(
-        model: SettingsPanelModel(store: SharedSettingsStore())
+        // The AIs tab lists every AI that has made a turn in this vault,
+        // by the name it calls itself. Asked fresh on each showing, so a
+        // vault switch is followed.
+        model: SettingsPanelModel(
+            store: SharedSettingsStore(),
+            turnAgentNamesProvider: {
+                let vault = BaseVault(root: ContextSettings.shared.baseVaultPath.map {
+                    URL(fileURLWithPath: $0, isDirectory: true)
+                } ?? BaseVault.defaultRoot)
+                return Workspace(vault: vault).agentTurns().turns.map(\.agent)
+            }
+        )
     )
     let window: NSWindow
     let model: SettingsPanelModel

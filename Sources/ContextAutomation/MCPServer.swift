@@ -117,7 +117,9 @@ extension MCP {
 
         switch method {
         case "initialize":
-            automation.session.app = ClientApp.named(params?["clientInfo"]?.objectValue?["name"]?.stringValue)
+            let name = params?["clientInfo"]?.objectValue?["name"]?.stringValue
+            automation.session.app = ClientApp.named(name)
+            automation.session.agent = AgentName.clean(name)
             return resultObject(id: id, value: initializeResult(params: params))
         case "ping":
             return resultObject(id: id, value: .object([:]))

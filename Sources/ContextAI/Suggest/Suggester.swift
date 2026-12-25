@@ -83,10 +83,17 @@ public struct SuggestShown: Equatable, Sendable {
     private var settledPlaces: [Place] = []
     private var round: Round?
     private var tasks: [Task<Void, Never>] = []
+    /// The request each model is working on, by its place in `clients`. A
+    /// cancelled one stays until it has really ended, and the next one
+    /// waits for that: never two at once, and what is outdated by then
+    /// isn't sent at all.
+    private var running: [Int: (id: UUID, task: Task<Void, Never>)] = [:]
+    private var waiting: [Int: (id: UUID, round: Round, byHand: Bool)] = [:]
     private var passedInARow = 0
     private var quietParagraph: Int?
     /// Tasks that haven't ended yet, cancelled ones too. For tests.
-    private(set) var unfinishedTasks = 0
+    private(set) var unfinishedTasks = 0 { didSet { unfinishedTasksChanged?() } }
+    var unfinishedTasksChanged: (() -> Void)?
 
     /// - Parameters:
     ///   - mayRead: false for a private note. Asked on the main thread
@@ -199,7 +206,7 @@ public struct SuggestShown: Equatable, Sendable {
         if round.askedAll || clients.count == 1 { return move(by: 1) }
         self.round?.askedAll = true
         self.round?.showsNewest = true
-        ask(clients.dropFirst(), byHand: round.byHand)
+        ask(clients.indices.dropFirst(), byHand: round.byHand)
         return true
     }
 
@@ -267,27 +274,38 @@ public struct SuggestShown: Equatable, Sendable {
             page: place.location > settings.pageLimit ? SuggestPage.cleanStart(window) : window,
             byHand: byHand, askedAll: settings.asksEveryModel
         )
-        ask(settings.asksEveryModel ? clients[...] : clients.prefix(1), byHand: byHand)
+        ask(settings.asksEveryModel ? clients.indices : 0..<1, byHand: byHand)
     }
 
-    private func ask(_ clients: ArraySlice<ModelClient>, byHand: Bool) {
+    private func ask(_ models: Range<Int>, byHand: Bool) {
         guard let round, mayRead() else { return stop() }
-        let requests = clients.map { client in
-            start { [weak self, cap = settings.outputCap] in
-                do {
-                    // No timeout here: the one below is on our clock.
-                    let reply = try await client.complete(
-                        job: .suggest, system: round.system, user: round.page, maxOutputTokens: cap, timeout: 0)
-                    self?.arrived(reply)
-                } catch let error as ModelError {
-                    if byHand, !Task.isCancelled, self?.mayRead() == true { self?.notice = error.message }
-                } catch {} // Cancelled.
+        for model in models {
+            let id = UUID()
+            waiting[model] = (id, round, byHand)
+            sendWaiting(to: model)
+            start { [weak self, clock, limit = settings.answerWithinMilliseconds] in
+                guard (try? await clock.sleep(milliseconds: limit)) != nil, let self else { return }
+                if self.waiting[model]?.id == id { self.waiting[model] = nil }
+                if self.running[model]?.id == id { self.running[model]?.task.cancel() }
             }
         }
-        start { [clock, limit = settings.answerWithinMilliseconds] in
-            try? await clock.sleep(milliseconds: limit)
-            for request in requests { request.cancel() }
+    }
+
+    private func sendWaiting(to model: Int) {
+        guard running[model] == nil, let next = waiting.removeValue(forKey: model) else { return }
+        let task = start { [weak self, client = clients[model], cap = settings.outputCap] in
+            do {
+                // No timeout here: `ask` has one, on our clock.
+                let reply = try await client.complete(
+                    job: .suggest, system: next.round.system, user: next.round.page, maxOutputTokens: cap, timeout: 0)
+                self?.arrived(reply)
+            } catch let error as ModelError {
+                if next.byHand, !Task.isCancelled, self?.mayRead() == true { self?.notice = error.message }
+            } catch {} // Cancelled.
+            self?.running[model] = nil
+            self?.sendWaiting(to: model)
         }
+        running[model] = (next.id, task)
     }
 
     private func arrived(_ reply: ModelReply) {
@@ -306,6 +324,7 @@ public struct SuggestShown: Equatable, Sendable {
     private func stop() {
         for task in tasks { task.cancel() }
         tasks = []
+        waiting = [:]
         round = nil
         shown = nil
     }

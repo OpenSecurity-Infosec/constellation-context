@@ -143,6 +143,8 @@ struct SettingsPanelView: View {
             ModelsTabView(model: model, aiLoadKey: aiLoadKey, aiStoreKey: aiStoreKey)
         case .usage:
             UsageTabView(panel: model, makeModel: makeUsageModel)
+        case .ais:
+            AIsTabView(model: model)
         case .knowledge:
             VStack(alignment: .leading, spacing: 12) {
                 sectionCaption("Outside sources")
@@ -165,6 +167,13 @@ struct SettingsPanelView: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 sectionCaption("The page")
+                switchRow(
+                    id: "general.vimMode", identifier: "settings.vimMode",
+                    isOn: Binding(
+                        get: { model.settings.general.vimMode },
+                        set: { model.setBool("general.vimMode", $0) }
+                    )
+                )
                 highlighted("fontSize") {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {

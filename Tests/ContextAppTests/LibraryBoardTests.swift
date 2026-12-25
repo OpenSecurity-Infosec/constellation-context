@@ -145,6 +145,23 @@ extension FileDesk {
         #expect(try Data(contentsOf: desk.url(path)) == SampleBoards.plain)
     }
 
+    @Test func aBoardInAHiddenFolderCanOnlyBeLookedAt() async throws {
+        let desk = try desk { root in
+            try SampleFiles.write(SampleBoards.plain, ".trash/Net.excalidraw", in: root)
+        }
+        defer { desk.end() }
+        let view = try await desk.openBoard(".trash/Net.excalidraw")
+        #expect(desk.board?.onlyToLook == BoardDisk.inHiddenFolder)
+        #expect(desk.board?.container.statusLabel.stringValue == BoardDisk.inHiddenFolder
+            && desk.board?.container.statusLabel.isHidden == false)
+        let revision = view.editor.revision
+        desk.drawBox()
+        view.send(.key(.selectAll))
+        view.delete(nil)
+        #expect(view.editor.revision == revision && !desk.model.file.mustSettle)
+        #expect(try Data(contentsOf: desk.url(".trash/Net.excalidraw")) == SampleBoards.plain)
+    }
+
     // MARK: - Leaving
 
     /// Drawn, still being drawn, and typed: at once another file, another
@@ -283,6 +300,140 @@ extension FileDesk {
         try lock(path, 0o644)
         try await Task.sleep(for: .seconds(3))
         #expect(desk.shapes(path).count == 2)
+    }
+
+    // MARK: - A save that never returns
+
+    /// Holds the command itself, at the step where the disk is asked.
+    private final class Stuck: Sendable {
+        private let gate = DispatchSemaphore(value: 0)
+        init(_ workspace: Workspace) {
+            workspace.swap = { [gate] draft, file in
+                gate.wait()
+                gate.signal()
+                return VaultFile.swap(draft, file)
+            }
+        }
+        func letGo() { gate.signal() }
+    }
+
+    @MainActor private final class QuitDesk {
+        let desk: Desk, model: LibraryModel, window: NSWindow, stuck: Stuck
+        var replies: [Bool] = []
+        init(_ path: String) async throws {
+            desk = try Desk("One")
+            try SampleFiles.write(SampleBoards.plain, path, in: desk.vault.root)
+            try SampleFiles.write(SampleFiles.csv(5), "Work/a.csv", in: desk.vault.root)
+            let library = desk.controller.library
+            library.show(selecting: .note(.scratch, desk.note))
+            model = try #require(library.model)
+            window = try #require(library.window)
+            let pasteboard = NSPasteboard(name: NSPasteboard.Name("library-quit-\(UUID().uuidString)"))
+            model.file.pasteboard = { pasteboard }
+            model.file.patience = (.milliseconds(300), .milliseconds(300))
+            stuck = Stuck(desk.workspace)
+            model.selection = .file(path)
+            try await until { model.file.pane?.board != nil }
+            let view = try #require(model.file.pane?.board?.container.boardView)
+            view.send(.key(.tool(.rectangle)))
+            for (phase, at) in [(EditorPointer.Phase.down, 300.0), (.moved, 380), (.up, 380)] {
+                view.send(.pointer(EditorPointer(phase: phase, point: Point2D(x: at, y: at))))
+            }
+        }
+        func quit() -> NSApplication.TerminateReply { desk.controller.shouldQuit { self.replies.append($0) } }
+        func until(_ condition: () -> Bool) async throws {
+            let end = ContinuousClock.now + .seconds(120)
+            while !condition() {
+                try #require(ContinuousClock.now < end)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        /// The real question on the Library's window.
+        func press(_ title: String) throws {
+            func buttons(_ view: NSView) -> [NSButton] { ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap(buttons) }
+            let button = try #require(window.attachedSheet?.contentView.map(buttons)?.first { $0.title == title })
+            button.sendAction(button.action, to: button.target)
+        }
+        var words: [String] {
+            func texts(_ view: NSView) -> [String] { ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(texts) }
+            return window.attachedSheet?.contentView.map(texts) ?? []
+        }
+        func shapes(_ path: String) throws -> Int { try BoardFile(Data(contentsOf: desk.vault.url(forRelativePath: path))).board.elements.count }
+        func end() {
+            stuck.letGo()
+            window.close()
+            desk.close()
+        }
+    }
+
+    @Test func quittingAsksOnceWhenASaveNeverReturns() async throws {
+        let quit = try await QuitDesk(path)
+        defer { quit.end() }
+        #expect(quit.quit() == .terminateLater)
+        #expect(quit.quit() == .terminateCancel, "the second ⌘Q")
+        try await quit.until { quit.window.attachedSheet != nil }
+        #expect(quit.words.contains("Context is still saving “Net.excalidraw”."))
+        #expect(quit.quit() == .terminateCancel && quit.window.sheets.count == 1)
+        // Return is "Keep Waiting", and after that it asks again.
+        #expect((quit.window.attachedSheet?.defaultButtonCell?.controlView as? NSButton)?.title == "Keep Waiting")
+        let first = quit.window.attachedSheet
+        try quit.press("Keep Waiting")
+        try await quit.until { quit.window.attachedSheet != nil && quit.window.attachedSheet !== first }
+        #expect(quit.replies.isEmpty)
+        try quit.press("Quit Without Saving")
+        try await quit.until { !quit.replies.isEmpty }
+        #expect(quit.replies == [true])
+        #expect(try quit.shapes(path) == 1, "the save still hangs")
+        #expect(quit.quit() == .terminateNow)
+    }
+
+    @Test func aSaveThatFinishesClosesTheQuestionAndQuits() async throws {
+        let quit = try await QuitDesk(path)
+        defer { quit.end() }
+        #expect(quit.quit() == .terminateLater)
+        try await quit.until { quit.window.attachedSheet != nil }
+        quit.stuck.letGo()
+        try await quit.until { !quit.replies.isEmpty }
+        #expect(quit.replies == [true] && quit.window.attachedSheet == nil)
+        #expect(try quit.shapes(path) == 2)
+    }
+
+    @Test func aQuickSaveNeverAsks() async throws {
+        let quit = try await QuitDesk(path)
+        defer { quit.end() }
+        quit.model.file.patience = (.seconds(5), .seconds(30))
+        var asked = 0
+        quit.model.askAboutWaiting = { _ in asked += 1; return false }
+        quit.stuck.letGo()
+        #expect(quit.quit() == .terminateLater)
+        try await quit.until { !quit.replies.isEmpty }
+        #expect(quit.replies == [true] && asked == 0)
+        #expect(try quit.shapes(path) == 2)
+    }
+
+    /// Without a question the Library would show nothing but this board.
+    @Test func closingAndSwitchingAskToo() async throws {
+        let quit = try await QuitDesk(path)
+        defer { quit.end() }
+        quit.model.selection = .file("Work/a.csv")
+        try await quit.until { quit.window.attachedSheet != nil }
+        try quit.press("Leave Without Saving")
+        try await quit.until { quit.model.file.name == "a.csv" && quit.model.file.pane != nil }
+
+        // The next board has a save of its own, which hangs as well.
+        try SampleFiles.write(SampleBoards.plain, "Work/b.excalidraw", in: quit.desk.vault.root)
+        quit.model.selection = .file("Work/b.excalidraw")
+        try await quit.until { quit.model.file.pane?.board != nil }
+        let view = try #require(quit.model.file.pane?.board?.container.boardView)
+        view.send(.key(.selectAll))
+        view.send(.key(.nudge(x: 10, y: 0)))
+        #expect(!quit.desk.controller.library.windowShouldClose(quit.window))
+        try await quit.until { quit.window.attachedSheet != nil }
+        // ⌘Q now waits for the answer that is already asked for.
+        #expect(quit.quit() == .terminateLater && quit.window.sheets.count == 1)
+        try quit.press("Leave Without Saving")
+        try await quit.until { !quit.window.isVisible && !quit.replies.isEmpty }
+        #expect(quit.replies == [true])
     }
 
     // MARK: - Undo
