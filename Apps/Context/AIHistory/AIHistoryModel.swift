@@ -345,6 +345,23 @@ final class AIHistoryModel {
         return last.hasSuffix(".md") ? String(last.dropLast(3)) : last
     }
 
+    /// The line(s) around a differing passage, so a conflict shows the
+    /// passage in its words, not just the changed fragment. `range` is in
+    /// `whole` when known (the current version); otherwise the needle is
+    /// found in `whole`. Empty needle (a deletion) stays empty.
+    nonisolated static func contextualPassage(whole: String, needle: String, range: NSRange?) -> String {
+        guard !needle.isEmpty else { return "" }
+        let found: Range<String.Index>?
+        if let range, let converted = Range(range, in: whole), whole[converted] == needle {
+            found = converted
+        } else {
+            found = whole.range(of: needle)
+        }
+        guard let found else { return needle }
+        let lines = whole.lineRange(for: found)
+        return String(whole[lines]).trimmingCharacters(in: .newlines)
+    }
+
     /// Long passages are cut, with a way to see all (the view's button).
     static func preview(_ text: String, expanded: Bool, limit: Int = 240) -> (text: String, truncated: Bool) {
         guard !expanded, text.count > limit else { return (text, false) }

@@ -13,14 +13,7 @@ struct AIHistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("What the AIs changed")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.vertical, 10)
-                .accessibilityIdentifier("ai-history.title")
-                .accessibilityAddTraits(.isHeader)
-            Divider()
+            // The window's title bar already says "What the AIs changed".
             if model.isEmpty {
                 Text("No AI changes yet.")
                     .font(.system(size: 16))
@@ -230,10 +223,12 @@ struct AIHistoryView: View {
                         .foregroundStyle(.secondary)
                     ForEach(Array(conflict.differences.enumerated()), id: \.offset) { dIndex, diff in
                         HStack(alignment: .top, spacing: 16) {
-                            passage(label: "Yours now", text: diff.current,
+                            passage(label: "Yours now",
+                                    text: AIHistoryModel.contextualPassage(whole: conflict.current, needle: diff.current, range: diff.range),
                                     key: "conflict-\(index)-\(dIndex)-current")
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            passage(label: "The other version", text: diff.other,
+                            passage(label: "The other version",
+                                    text: AIHistoryModel.contextualPassage(whole: conflict.other, needle: diff.other, range: nil),
                                     key: "conflict-\(index)-\(dIndex)-other")
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }

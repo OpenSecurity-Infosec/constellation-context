@@ -391,5 +391,11 @@ enum AIHistoryBenchError: Error { case unexpected }
         #expect(!all.truncated)
         #expect(all.text == long)
         #expect(AIHistoryModel.noteName("Scratch/Some Note.md") == "Some Note")
+
+        // A conflict's differing fragment widened to its line.
+        let whole = "first line\nThe reset link works for days. It also works on phones.\nlast line\n"
+        let current = AIHistoryModel.contextualPassage(whole: whole, needle: "works", range: nil)
+        #expect(current == "The reset link works for days. It also works on phones.")
+        #expect(AIHistoryModel.contextualPassage(whole: whole, needle: "", range: nil).isEmpty)
     }
 }
