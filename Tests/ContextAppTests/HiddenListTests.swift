@@ -44,6 +44,15 @@ import Testing
                 try? $0.save(to: settingsURL)
             }
             panel.refreshFromStore()
+            panel.undoManager.groupsByEvent = false
+        }
+
+        /// One thing the person does, and one step of undo.
+        @discardableResult
+        func step<T>(_ body: (SettingsPanelModel) -> T) -> T {
+            panel.undoManager.beginUndoGrouping()
+            defer { panel.undoManager.endUndoGrouping() }
+            return body(panel)
         }
 
         deinit { try? FileManager.default.removeItem(at: folder) }
@@ -58,16 +67,19 @@ import Testing
     @Test func addingRemovingAndUndoCountAtOnce() throws {
         let b = try Bench()
         #expect(b.titles == ["#private"] && b.panel.hiddenRows[0].isFixed)
-        #expect(b.panel.addHiddenTag(" client ") && b.panel.addHiddenFolder(b.url("Clients/Acme")))
+        #expect(b.step { $0.addHiddenTag(" client ") } && b.step { $0.addHiddenFolder(b.url("Clients/Acme")) })
         #expect(b.titles == ["#private", "#client", "Acme/"])
         #expect(b.saved == ["#private", "#client", "Clients/Acme/"] && b.told == 2)
         #expect(try b.vault.hiddenFromAIs().hides(text: "#client/x") && b.vault.hiddenFromAIs().hides(at: b.url("Clients/Acme")))
         // Two folders of one name say where they are, never with a full path.
-        #expect(b.panel.addHiddenFolder(b.url("Old/Acme")))
+        #expect(b.step { $0.addHiddenFolder(b.url("Old/Acme")) })
         #expect(b.titles == ["#private", "#client", "Acme/ in Clients", "Acme/ in Old"])
         #expect(!b.panel.hiddenRows.contains { $0.spoken.contains("/") || $0.title.contains(b.folder.lastPathComponent) })
 
-        b.panel.removeHidden(try b.row("#client"))
+        do {
+            let row = try b.row("#client")
+            b.step { $0.removeHidden(row) }
+        }
         #expect(b.saved == ["#private", "Clients/Acme/", "Old/Acme/"])
         b.panel.undoManager.undo()
         #expect(b.saved == ["#private", "#client", "Clients/Acme/", "Old/Acme/"], "back in its place")
@@ -75,7 +87,10 @@ import Testing
         #expect(b.saved == ["#private", "Clients/Acme/", "Old/Acme/"])
 
         // `#private` is fixed, listed or not.
-        b.panel.removeHidden(b.panel.hiddenRows[0])
+        do {
+            let row = b.panel.hiddenRows[0]
+            b.step { $0.removeHidden(row) }
+        }
         #expect(b.titles.first == "#private" && b.saved?.first == "#private")
         #expect(try b.vault.hiddenFromAIs().hides(text: "#private"))
         let empty = try Bench(json: #"{"ais":{"noAIEverSees":[]}}"#)
@@ -85,7 +100,7 @@ import Testing
     /// Undo takes back one change, and shows AIs nothing that was hidden since.
     @Test func undoLeavesWhatWasAddedInTheFileMeanwhile() throws {
         let b = try Bench()
-        #expect(b.panel.addHiddenTag("client"))
+        #expect(b.step { $0.addHiddenTag("client") })
         b.panel.store.update { $0.ais.noAIEverSees.append("#other") }
         b.panel.undoManager.undo()
         #expect(b.saved == ["#private", "#other"])
@@ -94,13 +109,13 @@ import Testing
     @Test func whatIsNoTagOrFolderIsRefused() throws {
         let b = try Bench()
         for tag in ["", "#", "two words", "#a#b"] {
-            #expect(!b.panel.addHiddenTag(tag) && b.panel.hiddenError == "A tag is one word, like #client.", "\(tag)")
+            #expect(!b.step { $0.addHiddenTag(tag) } && b.panel.hiddenError == "A tag is one word, like #client.", "\(tag)")
         }
-        #expect(b.panel.addHiddenTag("Client"))
+        #expect(b.step { $0.addHiddenTag("Client") })
         #expect(b.panel.hiddenError == nil)
-        for tag in ["#client", "CLIENT/", "private"] { #expect(!b.panel.addHiddenTag(tag) && b.panel.hiddenError == "That is already listed.") }
+        for tag in ["#client", "CLIENT/", "private"] { #expect(!b.step { $0.addHiddenTag(tag) } && b.panel.hiddenError == "That is already listed.") }
         for folder in [b.vault.root, b.folder, b.url(".trash"), b.url("None"), URL(fileURLWithPath: "/")] {
-            #expect(!b.panel.addHiddenFolder(folder) && b.panel.hiddenError == "Choose a folder inside your vault.")
+            #expect(!b.step { $0.addHiddenFolder(folder) } && b.panel.hiddenError == "Choose a folder inside your vault.")
         }
         #expect(b.saved == ["#private", "#Client"])
         let limits = VaultFoldersOnly(vault: b.vault)
@@ -113,14 +128,20 @@ import Testing
         let b = try Bench(json: ##"{"ais":{"noAIEverSees":["#private","Clients/","word"]}}"##)
         #expect(b.panel.hiddenProblem?.contains("“word”") == true)
         #expect(throws: HiddenListError.unreadable) { try b.vault.hiddenFromAIs() }
-        b.panel.removeHidden(try b.row("word"))
+        do {
+            let row = try b.row("word")
+            b.step { $0.removeHidden(row) }
+        }
         #expect(b.panel.hiddenProblem == nil)
         try FileManager.default.moveItem(at: b.url("Clients"), to: b.url("Customers"))
         b.panel.refreshHiddenList()
         #expect(try b.row("Clients/").isMissing && b.panel.hiddenProblem?.contains("“Clients/” isn't in your vault any more") == true)
         #expect(throws: HiddenListError.folderMissing("Clients")) { try b.vault.hiddenFromAIs() }
-        #expect(b.panel.addHiddenFolder(b.url("Customers")))
-        b.panel.removeHidden(try b.row("Clients/"))
+        #expect(b.step { $0.addHiddenFolder(b.url("Customers")) })
+        do {
+            let row = try b.row("Clients/")
+            b.step { $0.removeHidden(row) }
+        }
         #expect(b.panel.hiddenProblem == nil)
         #expect(try b.vault.hiddenFromAIs().hides(at: b.url("Customers/Acme")))
     }
@@ -130,9 +151,9 @@ import Testing
     func aLostListWaitsForThePerson(json: String) throws {
         let b = try Bench(json: json)
         #expect(!b.panel.knowsHiddenList && b.panel.hiddenProblem != nil && b.saved == nil)
-        #expect(b.panel.addHiddenTag("other"))
+        #expect(b.step { $0.addHiddenTag("other") })
         #expect(b.titles.contains("#other") && b.saved == nil && b.told == 0)
-        b.panel.useHiddenList()
+        b.step { $0.useHiddenList() }
         #expect(b.panel.knowsHiddenList && b.panel.hiddenProblem == nil && b.told == 1)
         #expect(b.saved?.contains("#other") == true && b.saved?.contains("#client") == json.contains("#client"))
         b.panel.undoManager.undo()
@@ -144,7 +165,7 @@ import Testing
     @Test func aSaveThatFailsSaysSo() throws {
         let b = try Bench()
         b.canSave = false
-        #expect(b.panel.addHiddenTag("client"))
+        #expect(b.step { $0.addHiddenTag("client") })
         #expect(b.panel.hiddenError == "This couldn't be saved, so it doesn't count yet.")
     }
 
@@ -162,25 +183,26 @@ import Testing
         #expect(HiddenListWatcher.adopt(from: b.settingsURL, into: &settings) && !settings.ais.knowsWhatNoAISees)
     }
 
-    @Test func theWatcherHearsBothKindsOfSave() throws {
+    @Test func theWatcherHearsBothKindsOfSave() async throws {
         let b = try Bench()
         var heard = 0
         let watcher = HiddenListWatcher(url: b.settingsURL) { heard += 1 }
         defer { withExtendedLifetime(watcher) {} }
-        func wait(for count: Int) {
+        // Not a run loop: the main queue stands still inside one of its own blocks.
+        func wait(for count: Int) async throws {
             let end = ContinuousClock.now + .seconds(300)
-            while heard < count, ContinuousClock.now < end { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+            while heard < count, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(20)) }
         }
         let new = Data(##"{"ais":{"noAIEverSees":["#client"]}}"##.utf8)
         try new.write(to: b.settingsURL, options: .atomic)
-        wait(for: 1)
+        try await wait(for: 1)
         #expect(heard == 1)
         // Written into the file itself.
         let file = try FileHandle(forWritingTo: b.settingsURL)
         try file.truncate(atOffset: 0)
         try file.write(contentsOf: Data(##"{"ais":{"noAIEverSees":["#client","#more"]}}"##.utf8))
         try file.close()
-        wait(for: 2)
+        try await wait(for: 2)
         #expect(heard >= 2)
     }
 
@@ -209,12 +231,12 @@ import Testing
         let cases: [(String, String, @MainActor (Bench) throws -> Void)] = [
             ("hidden-list", json(##"["#private","#client","Clients/"]"##), { _ in }),
             ("hidden-many", json(##"["#private","#client","#a-rather-long-tag/with-more-in-it","Clients/Acme/","Old/Acme/","Files/"]"##), { _ in }),
-            ("hidden-adding", json(##"["#private"]"##), { $0.panel.isAddingHiddenTag = true; $0.panel.hiddenTagDraft = "two words"; $0.panel.addHiddenTag("two words") }),
+            ("hidden-adding", json(##"["#private"]"##), { $0.panel.isAddingHiddenTag = true; $0.panel.hiddenTagDraft = "two words"; $0.step { $0.addHiddenTag("two words") } }),
             ("hidden-missing", json(##"["#private","Clients/","#client"]"##), {
                 try FileManager.default.removeItem(at: $0.url("Clients"))
                 $0.panel.refreshHiddenList()
             }),
-            ("hidden-lost", json("5"), { $0.panel.addHiddenTag("client") }),
+            ("hidden-lost", json("5"), { _ = $0.step { $0.addHiddenTag("client") } }),
         ]
         for (name, json, prepare) in cases {
             let bench = try Bench(json: json)
