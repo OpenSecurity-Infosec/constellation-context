@@ -361,7 +361,10 @@ final class SettingsPanelModel {
             guard let name = AgentName.clean(raw), byName[name] == nil else { continue }
             byName[name] = AIRow(name: name, level: .forNewAI, isKnown: false)
         }
-        return byName.values.sorted { $0.name < $1.name }
+        return byName.values.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order != .orderedSame ? order == .orderedAscending : $0.name < $1.name
+        }
     }
 
     static func aiLevelTitle(_ level: AILevel) -> String {

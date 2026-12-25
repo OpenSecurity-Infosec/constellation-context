@@ -64,8 +64,8 @@ struct AIsTabView: View {
                 Text(SettingsPanelModel.title(for: "ais.trustedEditsSaveRightAway"))
                     .font(.system(size: 16))
                 Text(model.settings.ais.trustedEditsSaveRightAway
-                    ? "Saves right away, with one undo"
-                    : "Hold it until you press Keep")
+                    ? "With one undo"
+                    : "Each change waits for your OK")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

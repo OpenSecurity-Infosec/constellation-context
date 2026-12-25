@@ -87,6 +87,60 @@ import Testing
         #expect(harness.panel.aiRows.map(\.name) == harness.panel.aiRows.map(\.name).sorted())
     }
 
+    @Test func rowOrderCountsNumbersAsPeopleReadThem() throws {
+        let harness = try Harness(json: Self.sampleJSON, turnNames: ["ai-10", "ai-2", "ai-1"])
+        #expect(harness.panel.aiRows.map(\.name) == ["ai-1", "ai-2", "ai-10", "claude-code", "servitor"])
+    }
+
+    @Test func trustedSwitchTitleSaysWhatItDoes() {
+        #expect(SettingsRegistry.info("ais.trustedEditsSaveRightAway")?.title
+            == "Save a writing AI's changes right away")
+        #expect(SettingsPanelModel.title(for: "ais.trustedEditsSaveRightAway")
+            == "Save a writing AI's changes right away")
+    }
+
+    @Test func unknownDamagedAndMissingSettingsGiveReads() throws {
+        for json in [
+            "{", "[]",
+            #"{"ais": {"known": {"helper": {"may": "rules"}}}}"#,
+            #"{"ais": {"known": {"helper": {"may": true}}}}"#,
+            // A different spelling is a different AI until decided about.
+            #"{"ais": {"known": {"Helper": {"may": "writes"}}}}"#,
+        ] {
+            let harness = try Harness(json: json)
+            #expect(harness.grant("helper").level == .reads, "\(json)")
+            #expect(harness.grant("nobody").level == .reads, "\(json)")
+            #expect(harness.grant(nil).level == .reads, "\(json)")
+        }
+        let missing = try Harness(json: "{}")
+        try FileManager.default.removeItem(at: missing.settingsURL)
+        #expect(missing.grant("helper").level == .reads)
+    }
+
+    @Test func aTrustedSwitchThatCannotBeReadHoldsEdits() throws {
+        let harness = try Harness(json: #"{"ais": {"trustedEditsSaveRightAway": "sometimes", "known": {"helper": {"may": "writes"}}}}"#)
+        let grant = harness.grant("helper")
+        #expect(grant.level == .writes)
+        #expect(!grant.savesRightAway)
+    }
+
+    @Test func longAndSpacedNamesMeanTheSameOnBothSides() throws {
+        // No unknown keys beside the levels here: one holds every grant
+        // at Reads, by design in `AIsSettings`.
+        let harness = try Harness(json: #"{"ais": {"known": {}}}"#)
+        let long = String(repeating: "x", count: 5_000)
+        #expect(harness.panel.addAI("  \(long)\n"))
+        let stored = try #require(harness.panel.settings.ais.known.names.first { $0.hasPrefix("xxx") })
+        #expect(stored == AgentName.clean(long))
+        #expect(stored.unicodeScalars.count <= 64)
+        harness.panel.setAILevel(stored, .writes)
+        // The server cleans the name it hears the same way, then asks.
+        #expect(harness.grant(AgentName.clean("  \(long)\n")).level == .writes)
+        #expect(harness.panel.addAI("  Helper-9 "))
+        #expect(harness.grant(AgentName.clean(" Helper-9\n")).level == .reads)
+        #expect(harness.grant("helper-9").level == .reads)
+    }
+
     // MARK: - Level changes change exactly their key
 
     @Test func levelChangeSavesExactlyItsKeyAndKeepsUnknowns() throws {
