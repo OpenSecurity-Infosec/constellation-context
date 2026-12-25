@@ -35,12 +35,13 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | C2 A link that opens one note | landed | Ember 1.1 High, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac | Opening a real link with the app running and quit still needs a check |
 | C3 Tools to create, read and show notes | reviewed, fixes under way | Ember 1.1 High, reviewed by the pilot | `feat/note-tools` `6753bcb` | 585 tests, a full session by hand over a pipe | No real MCP client, and no real link opened yet |
 | C13 Hidden controls, new-note button | building | Ember 1.1 High | `feat/near-mouse-controls` | | |
-| A2 AI edits: the engine, no editor or tool | reviewed, fixes under way | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `caec51f` | 496 tests, 560 random steps by the reviewer | No editor, no tool |
+| A2 AI edits: the engine, no editor or tool | fixes done, joining the shared privacy check | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `7db42c2` | 609 tests | No editor, no tool, not tried in the app |
+| M2 Usage table, meter and limits | building | Ember 1.1 High | `feat/usage-meter` | | Owns `Sources/ContextAI`, `AISettings.swift` |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
 | C18 Images and PDFs | building | Ember 1.1 High | `feat/pdf-image-readers` | | |
 | C19 Word files | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/word-reader` `99a213f` | 548 tests | No file saved by Microsoft Word tried |
 
-Next: C4 after C3 and C22. M2 after M1 and C22's SQLite wrapper. C17 after C15 is in the editor. C20 after C22. Connecting the file panes to the Library after C2, C18 and C19. C23 after C22. A2 in the editor after C15.
+Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 after C22. Connecting the file panes to the Library after C2, C18 and C19. C23 after C22. A2 in the editor after C15.
 
 ## Who owns shared files
 
