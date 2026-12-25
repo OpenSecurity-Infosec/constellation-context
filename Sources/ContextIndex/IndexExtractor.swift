@@ -23,6 +23,8 @@ struct IndexRecord: Sendable {
     var companionOf = ""
     var props: [(key: String, text: String)] = []
     var links: [String] = []
+    /// What the file is for the person's AIs, if anything.
+    var aiKind: AIFileKind?
 
     /// The file's name without its extension.
     static func plainName(_ path: String) -> String {
@@ -31,7 +33,10 @@ struct IndexRecord: Sendable {
 
     /// Does this file still answer `query`? For a file that changed after it
     /// was indexed, or of which an AI may only see a part.
-    func answers(_ matcher: TextMatcher, _ filters: [IndexQuery.Filter]) -> Bool {
+    func answers(_ matcher: TextMatcher, _ filters: [IndexQuery.Filter], aiKinds: Set<AIFileKind>? = nil) -> Bool {
+        if let aiKinds {
+            guard let aiKind, aiKinds.contains(aiKind) else { return false }
+        }
         guard matcher.allMatch(names: [title, Self.plainName(path)], text: body) else { return false }
         return filters.allSatisfy { filter in
             let value = IndexExtractor.filterValue(filter)
@@ -45,7 +50,7 @@ struct IndexRecord: Sendable {
 struct IndexExtractor: Sendable {
     /// Goes up when the same bytes would now give another record. Every file
     /// is then read again.
-    static let version = 2
+    static let version = 3
 
     /// Larger files are listed by name only, and never shown to an AI.
     static let largestFile = 100 * 1_048_576
@@ -66,6 +71,10 @@ struct IndexExtractor: Sendable {
     func read(_ path: String, at url: URL) async throws -> Result {
         guard let stamp = FileStamp.of(url) else { return .gone }
         var record = IndexRecord(path: path, kind: Self.kind(of: .unknown, at: url).rawValue, title: IndexRecord.plainName(path), stamp: stamp)
+        // The path alone already says skill and rules, even for a file that
+        // turns out not to be readable. The rest needs its front matter.
+        record.aiKind = Self.aiKind(path: path, document: nil)
+        if record.aiKind == .skill, let folder = Self.skillFolder(path) { record.title = folder }
         do {
             let format = try DocumentRecognizer.recognize(url).format
             record.kind = Self.kind(of: format, at: url).rawValue
@@ -113,11 +122,18 @@ struct IndexExtractor: Sendable {
         guard format == .markdown || format == .excalidrawMarkdown else { return }
 
         let document = MarkdownDocument(parsing: text)
+        record.aiKind = Self.aiKind(path: record.path, document: document)
         if format == .markdown {
             let title = document.title
             if !title.isEmpty { record.title = String(title.prefix(300)) }
             record.isCompanion = Companion.isCompanion(text)
             if record.isCompanion { record.companionOf = document.value(for: "source_hash") ?? "" }
+        }
+        // A skill goes by its folder's name, after the heading title above.
+        // That is also the name the front matter must give for the skill to
+        // be well-formed, so a missing or mismatched name still shows it.
+        if format == .markdown, record.aiKind == .skill, let folder = Self.skillFolder(record.path) {
+            record.title = folder
         }
         record.props = Self.properties(of: document)
         record.links = Self.links(in: document.body)
@@ -150,6 +166,47 @@ struct IndexExtractor: Sendable {
         case "txt": .text
         default: .other
         }
+    }
+
+    // MARK: - What it is for the person's AIs
+
+    /// The `<name>` in `Skills/<name>/SKILL.md`, spelled exactly so, or nil.
+    static func skillFolder(_ path: String) -> String? {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "Skills", !parts[1].isEmpty, parts[2] == "SKILL.md" else { return nil }
+        return String(parts[1])
+    }
+
+    /// Decided from the path and front matter alone. First match wins, in
+    /// the order skill, prompt, voice, pack, rules. With no document only
+    /// the path-based kinds can be decided.
+    static func aiKind(path: String, document: MarkdownDocument?) -> AIFileKind? {
+        if skillFolder(path) != nil { return .skill }
+        if let document, let type = frontMatterValue(document, "type") {
+            switch type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "prompt": return .prompt
+            case "voice": return .voice
+            case "pack": return .pack
+            default: break
+            }
+        }
+        let name = (path as NSString).lastPathComponent
+        if name == "AGENTS.md" || name == "CLAUDE.md" { return .rules }
+        return nil
+    }
+
+    /// The same for a file of which an AI may only see `kept`. The kind is a
+    /// word of the front matter, so it goes when that is left out. A note's
+    /// front matter is in its first passage.
+    static func aiKind(path: String, of passages: [Passage], kept: [Passage]) -> AIFileKind? {
+        guard let first = passages.first, kept.first?.id == first.id else { return aiKind(path: path, document: nil) }
+        return aiKind(path: path, document: MarkdownDocument(parsing: first.text))
+    }
+
+    /// A top-level front matter value, finding its key whatever its case.
+    static func frontMatterValue(_ document: MarkdownDocument, _ key: String) -> String? {
+        guard let actual = document.keys.first(where: { $0.lowercased() == key }) else { return nil }
+        return document.value(for: actual)
     }
 
     // MARK: - Properties and links
