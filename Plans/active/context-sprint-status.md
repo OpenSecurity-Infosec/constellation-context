@@ -49,6 +49,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | C19 Word files | landed | Opus 5.6 Low, reviewed by Ember 1.1, last changes by the pilot | `feat/word-reader-2` `758ad4b` | 160 of 177 public Word files read, no crash, words compared with Apple's converter | Registered, so AIs get a Word file's words through `read_file`. No window shows Word files yet. White or tiny text counts as visible |
 | C20 SQLite and CSV as a table | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/table-files` `190fc81` | Its own suites, 3,000 damaged files, 1M rows | SQLite's own defensive mode is not on; an allow-list of reads is used instead. Not connected to the Library. Owns the SQLite and CSV readers and `TablePane` |
 | A10a Black out passwords and keys (first half of A10) | fixing after review | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/black-out-secrets` `aa53ae3` | 203 tests in the suites it touches; the reviewer's own 164 secrets (10 missed) and 126 harmless texts (0 false alarms) | Slow on notes of several MB, and a few plainly labelled passwords in other languages got through. Catches common shapes, not all. The app's own AI actions (`AIActions.propose`) are not covered yet; do that once E1 and M3 free `AIFlow`: cover the note and project text, and refuse a reply that holds the mark. Known limit: a note's `version` could help guess a short secret in a tiny note. Owns `Sources/ContextAutomation/*` and `Handover/*`. Levels per AI come with the edit tool |
+| T1 Tests that can be trusted on cortex02 (new) | building | Opus 5.6 Low | `fix/tests-on-cortex02` | | cortex02 has installed nothing since `20e0489`, because its tests fail. Its run of `8d76206` finished nothing for 42 minutes, and 20 `create_note` calls with one key made 2 notes: a real fault until shown otherwise |
 
 Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 after C22. Connecting the file panes to the Library after C2, C18 and C19. C23 after C22. A2 in the editor after C15.
 
@@ -58,9 +59,9 @@ Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 afte
 | --- | --- |
 | `Apps/Context/ContextEditorView.swift` | E1, then A2 in the editor, then C15, then Z1 |
 | `Apps/Context/ContextAppMain.swift` | nobody. `ContextWindowController.swift`, `Library.swift`, `LibraryZen.swift`: E1 |
-| `Sources/ContextAutomation/*` | A1, then C4. `Sources/ContextHarness/*`: nobody |
+| `Sources/ContextAutomation/*` | A10a, then C4 (T1 may fix `create_note` keys). `Sources/ContextHarness/*`: A10a |
 | `Sources/ContextDomain/ContextSettings.swift` | nobody |
-| `Apps/Context/SettingsWindow.swift`, `LinkedVaultsSettings.swift`, `Settings/*` | nobody. `AISettings.swift` and `Sources/ContextAI/*`: M2 |
+| `Apps/Context/SettingsWindow.swift`, `LinkedVaultsSettings.swift` | nobody. `Settings/*`, `Usage/*`, `UsageMeterWiring.swift` and `Sources/ContextMeter/*`: M3 |
 | `Sources/ContextStore/Workspace.swift` | nobody |
 | `Sources/ContextStore/NoteStore.swift` | nobody |
 | `Package.swift` | C16, C22 and W1 each add targets. The pilot settles clashes |
