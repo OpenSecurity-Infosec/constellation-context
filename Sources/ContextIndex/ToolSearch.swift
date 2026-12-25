@@ -26,6 +26,10 @@ public struct ToolSearch: Sendable {
         public var place: String?
         /// One number for each password or key covered in it.
         public var secrets: Set<Int>
+        /// What the file is for the person's AIs, if anything. When it is
+        /// set, `kind` says the same thing in the existing `kind` field, so
+        /// answers for vaults without these kinds are unchanged.
+        public var aiKind: AIFileKind? = nil
     }
 
     public struct Answer: Sendable, Equatable {
@@ -162,17 +166,34 @@ public struct ToolSearch: Sendable {
 
         let name = BlackOut.cover(IndexRecord.plainName(allowed.path)).text
         var title = name
-        // With parts left out, the title may be one of them.
-        if allowed.file.format == .markdown, allowed.marks.ids.isEmpty {
-            let own = MarkdownDocument(parsing: text.text).title
-            if !own.isEmpty { title = String(own.prefix(300)) }
+        // From this read and not from the index, which may be behind.
+        let aiKind: AIFileKind?
+        if allowed.marks.ids.isEmpty {
+            let own = Self.markdown(allowed.file, text)
+            aiKind = IndexExtractor.aiKind(path: allowed.path, document: own)
+            if allowed.file.format == .markdown, let own, !own.title.isEmpty { title = String(own.title.prefix(300)) }
+        } else {
+            // The title may be one of the parts left out, and so may the kind.
+            aiKind = IndexExtractor.aiKind(path: allowed.path, of: allowed.file.format == .markdown ? opened.passagesForPerson : [], kept: kept)
         }
+        if aiKind == .skill, let folder = IndexExtractor.skillFolder(allowed.path) { title = BlackOut.cover(folder).text }
         guard matcher.allMatch(names: [title, name], text: text.text), allowed.isStillAllowed() else { return nil }
         let (passages, place, secrets) = text.passages(matcher, hasHeadings: allowed.file.kind == .note)
         let hit = Hit(
-            path: allowed.path, title: title, kind: allowed.file.kind.rawValue, modified: Date(timeIntervalSince1970: candidate.modified),
-            passages: passages, place: place == title ? nil : place, secrets: secrets)
+            path: allowed.path, title: title, kind: aiKind?.rawValue ?? allowed.file.kind.rawValue, modified: Date(timeIntervalSince1970: candidate.modified),
+            passages: passages, place: place == title ? nil : place, secrets: secrets, aiKind: aiKind)
         return (hit, matcher.allMatch(names: [title, name], text: ""))
+    }
+
+    /// Nil for a file that has no front matter. Nothing reads a whiteboard's
+    /// text yet, so that comes from its bytes.
+    private static func markdown(_ file: DocumentFile, _ text: CoveredText) -> MarkdownDocument? {
+        switch file.format {
+        case .markdown: MarkdownDocument(parsing: text.text)
+        case .excalidrawMarkdown:
+            (try? file.data(limit: IndexExtractor.largestText)).flatMap { String(data: $0, encoding: .utf8) }.map(MarkdownDocument.init(parsing:))
+        default: nil
+        }
     }
 }
 

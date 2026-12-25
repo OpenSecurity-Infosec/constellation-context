@@ -18,13 +18,15 @@ public struct Automation: Sendable {
     let clock: (@Sendable () -> Date)?
     let indexURL: URL
     let docRegistry: DocumentRegistry
+    let levels: AILevels
 
     public init(
         vault: BaseVault,
         openLink: LinkOpener? = nil,
         now: (@Sendable () -> Date)? = nil,
         indexURL: URL = IndexStore.defaultDatabaseURL(),
-        registry: DocumentRegistry = .context
+        registry: DocumentRegistry = .context,
+        levels: AILevels = .readsOnly
     ) {
         workspace = Workspace(vault: vault)
         self.registry = .standard
@@ -32,6 +34,7 @@ public struct Automation: Sendable {
         clock = now
         self.indexURL = indexURL
         docRegistry = registry
+        self.levels = levels
     }
 
     /// With an explicit registry (tests register a test-only tool here).
@@ -41,7 +44,8 @@ public struct Automation: Sendable {
         openLink: LinkOpener? = nil,
         now: (@Sendable () -> Date)? = nil,
         indexURL: URL = IndexStore.defaultDatabaseURL(),
-        registry: DocumentRegistry = .context
+        registry: DocumentRegistry = .context,
+        levels: AILevels = .readsOnly
     ) {
         workspace = Workspace(vault: vault)
         self.registry = tools
@@ -49,6 +53,7 @@ public struct Automation: Sendable {
         clock = now
         self.indexURL = indexURL
         docRegistry = registry
+        self.levels = levels
     }
 
     public init(
@@ -57,7 +62,8 @@ public struct Automation: Sendable {
         openLink: LinkOpener? = nil,
         now: (@Sendable () -> Date)? = nil,
         indexURL: URL = IndexStore.defaultDatabaseURL(),
-        registry: DocumentRegistry = .context
+        registry: DocumentRegistry = .context,
+        levels: AILevels = .readsOnly
     ) {
         self.workspace = workspace
         self.registry = tools
@@ -65,11 +71,12 @@ public struct Automation: Sendable {
         clock = now
         self.indexURL = indexURL
         docRegistry = registry
+        self.levels = levels
     }
 
     public var toolContext: ToolContext {
         ToolContext(workspace: workspace, openLink: linkOpener, now: clock, app: session.app,
-                    indexURL: indexURL, registry: docRegistry)
+                    indexURL: indexURL, registry: docRegistry, agent: session.agent, levels: levels)
     }
 
     /// Opens a link with `/usr/bin/open`, giving up after the timeout so a

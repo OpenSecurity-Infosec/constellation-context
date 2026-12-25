@@ -23,13 +23,19 @@ private final class Vault {
     var workspace: Workspace { api.workspace }
 
     init(tools: ToolRegistry = .standard) throws {
+        // Where `contextctl` looks when `.context` is its home.
+        let settings = root.appendingPathComponent(".context/Library/Application Support/ConstellationContext/settings.json")
         api = Automation(vault: BaseVault(root: root), tools: tools, openLink: { _ in },
-                         indexURL: root.appendingPathComponent(".context/absent-index.sqlite"))
+                         indexURL: root.appendingPathComponent(".context/absent-index.sqlite"),
+                         levels: AILevels(settingsURL: settings))
         try workspace.apply(.createProject(name: project))
         try workspace.apply(.createProject(name: "Plain"))
         let body = "# Shop \(Secret.key)\n\nPassword: \(Secret.password)\nPIN: \(Secret.pin)\n![[\(Secret.token).png]]\n"
         for folder in ["Scratch", "Files"] { try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true) }
         try put(body, "Scratch/shop.md")
+        try put(body, "Scratch/edited.md")
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"ais": {"known": {"claude-code": {"may": "writes"}}}}"#.utf8).write(to: settings)
         try put(body, "Scratch/\(Secret.token).md")
         try put(body, "Files/shop.txt")
         try put("site,password\nshop,\(Secret.password)\n", "Files/shop.csv")
@@ -94,7 +100,16 @@ private func leaks(_ text: String) -> [String] {
     private static func calls(_ vault: Vault) -> [String: [[String: JSONValue]]] {
         let project = JSONValue.string(vault.project), missing = JSONValue.string("Scratch/none.md")
         let named = JSONValue.string("Scratch/\(Secret.token).md"), file = JSONValue.string("Files/\(Secret.token).txt")
+        let version = JSONValue.string((try? Data(contentsOf: vault.root.appendingPathComponent("Scratch/edited.md"))).map { NoteVersion.of($0) } ?? "")
+        func edit(_ path: String, _ find: String, _ replace: String, turn: String = "t-1") -> [String: JSONValue] {
+            ["path": .string(path), "base": version, "turn": .string(turn), "changes": .array([.object(["find": .string(find), "replace": .string(replace)])])]
+        }
         return [
+            "edit": [edit("Scratch/edited.md", "# Shop", "# Store"), edit("Scratch/\(Secret.token).md", "# Shop", "# Store"), edit("Scratch/none \(Secret.token).md", "a", "b"),
+                     edit("Scratch/edited.md", "Password: Zebra", "x"), edit("Scratch/edited.md", "Pasword: Zebr", "x"), edit("Scratch/edited.md", "Password", "Animal"),
+                     edit("Scratch/edited.md", "PIN: \(Secret.pin)", "x"), edit("Scratch/edited.md", "# Store", BlackOut.mark),
+                     edit("Scratch/edited.md", "# Store", "# \(Secret.token)", turn: Secret.key), [Secret.token: .bool(true)]],
+            "undo": [["turn": .string(Secret.key)], ["turn": .string("t-1")], ["turn": .string(Secret.token)], [Secret.token: .bool(true)]],
             "list_projects": [[:], [Secret.token: .bool(true)]],
             "print_context": [["project": .string("Plain")], ["project": project], ["project": .string("Mill")], ["project": .string("\(vault.project) x")]],
             "add_document": [["project": .string("Mill"), "file": .string("/none")], ["project": project, "file": .string("/none/\(Secret.token).txt")],
@@ -141,6 +156,12 @@ private func leaks(_ text: String) -> [String] {
             }
             #expect(text.contains("blacked out."), "\(name)")
         }
+        // Both tools really worked, and the note is as it was.
+        for name in ["edit", "undo"] {
+            let index = try #require(lines.firstIndex { $0.0 == name })
+            #expect(try result(answers[index + 1])["isError"] == nil, "\(name)")
+        }
+        #expect(try Data(contentsOf: vault.root.appendingPathComponent("Scratch/edited.md")) == Data(contentsOf: vault.root.appendingPathComponent("Scratch/shop.md")))
     }
 
     @Test func theCommandLine() async throws {
