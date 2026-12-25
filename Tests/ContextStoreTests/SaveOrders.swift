@@ -74,7 +74,7 @@ struct SaveOrders {
 
     /// `prefix` says who goes on at the first steps; after that nobody is
     /// interrupted.
-    private static func play(_ run: Run, _ prefix: [Int]) -> [(ready: [Int], who: Int, name: String)] {
+    static func play(_ run: Run, _ prefix: [Int]) -> [(ready: [Int], who: Int, name: String)] {
         let stage = Stage(run.programs.count)
         for (who, program) in run.programs.enumerated() {
             Thread.detachNewThread {
@@ -94,9 +94,9 @@ struct SaveOrders {
         }
     }
 
-    /// Tries all orders with up to `interruptions`, or `limit` of them, spread
-    /// evenly over those with the most.
-    static func all(interruptions: Int, limit: Int = .max, stopAtFirst: Bool = true, _ make: () throws -> Run) rethrows -> Result {
+    /// Tries all orders with up to `interruptions`, or `limit` of them, until
+    /// one fails.
+    static func all(interruptions: Int, limit: Int = .max, _ make: () throws -> Run) rethrows -> Result {
         var result = Result(), level: [[Int]] = [[]]
         for cost in 0...interruptions {
             var next: [[Int]] = []
@@ -109,7 +109,7 @@ struct SaveOrders {
                 result.runs += 1
                 if let what = run.verdict() {
                     result.failures.append(Failure(what: what, order: trace.map { "\($0.who): \($0.name)" }, interruptions: cost))
-                    if stopAtFirst { return result }
+                    return result
                 }
                 for at in prefix.count..<trace.count {
                     let before = at == 0 ? nil : trace[at - 1].who
@@ -129,7 +129,7 @@ struct SaveOrders {
         var result = Result(isComplete: false), state = seed | 1
         for _ in 0..<runs {
             let run = try make()
-            let prefix = (0..<200).map { _ -> Int in
+            let prefix = (0..<400).map { _ -> Int in
                 state ^= state << 13; state ^= state >> 7; state ^= state << 17
                 return Int((state >> 20) % UInt64(run.programs.count))
             }
@@ -138,6 +138,7 @@ struct SaveOrders {
             if let what = run.verdict() {
                 let turns = zip(trace, trace.dropFirst()).filter { $0.who != $1.who }.count
                 result.failures.append(Failure(what: what, order: trace.map { "\($0.who): \($0.name)" }, interruptions: turns))
+                return result
             }
         }
         return result
