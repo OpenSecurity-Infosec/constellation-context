@@ -34,7 +34,7 @@ struct FilePane {
 
     static func board(_ board: OpenBoard, in host: FileHost) -> FilePane {
         FilePane(view: AnyView(BoardPane(board: board, host: host)), close: {
-            if board.isTouched { _ = await board.settle() } else { await board.discard() }
+            if board.isTouched { _ = await board.settle() } else { board.discard() }
         }, board: board)
     }
 

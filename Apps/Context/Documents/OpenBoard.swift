@@ -17,6 +17,17 @@ struct FoundBoard: Sendable {
 
 enum BoardAnswer: Sendable { case saveCopy, keepOpen, discard }
 
+/// What the person is asked about a board on its way out.
+@MainActor
+struct BoardQuestions {
+    /// It can't be saved.
+    var notSaved: (_ name: String) async -> BoardAnswer
+    /// It is still being saved after a long time, as on a network drive that
+    /// is gone. True to go without it. When the task is cancelled the save is
+    /// done, and the question goes away by itself.
+    var stillSaving: (_ name: String) async -> Bool
+}
+
 /// Reads and saves boards on a thread of its own.
 actor BoardDisk {
     private let queue = DispatchSerialQueue(label: "context.library.board", qos: .userInitiated)
@@ -141,7 +152,7 @@ final class OpenBoard {
     /// It has something that isn't in the file.
     var isAhead: Bool { isTouched && (isUnsaved || isBusy) }
     var isUnsaved: Bool { document?.isDirty == true && !isDiscarded }
-    private var isDiscarded = false
+    private(set) var isDiscarded = false
 
     /// Another program changed the file. Only for a board that is edited: one
     /// that is only looked at is read again, and never written.
@@ -164,10 +175,11 @@ final class OpenBoard {
         return await document?.saveCopy() ?? false
     }
 
-    /// Stops saving. What isn't in the file is lost.
-    func discard() async {
+    /// Stops saving. What isn't in the file is lost. Doesn't wait for a save
+    /// that is under way, because that may never end.
+    func discard() {
         isDiscarded = true
-        await document?.closeWithoutSaving()
+        Task { [document] in await document?.closeWithoutSaving() }
     }
 
     /// To go on with, undo and all, when the person comes back and the file is
