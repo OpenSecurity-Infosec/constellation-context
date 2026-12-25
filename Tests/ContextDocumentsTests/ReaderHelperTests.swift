@@ -203,6 +203,144 @@ import UniformTypeIdentifiers
         }
     }
 
+    /// The models are gone although they were prepared. It is tried once more,
+    /// not again and again, and then a PDF still has its own text.
+    @Test func afterOneNewTryAPDFIsReadWithoutVision() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = folder.appendingPathComponent("log").path
+        let script = """
+            echo "$*" >> '\(log)'
+            case "$*" in
+              prepare*) echo '{"done":{}}' ;;
+              "passages pdf blind") echo '{"page":{"_0":[{"id":"p1#1","text":"Hi","place":"Page 1","areas":[]}]}}'; echo '{"done":{}}' ;;
+              *) echo '{"problem":{"_0":"visionNotReady"}}' ;;
+            esac
+            """
+        #expect(try await read(with: script).map(\.text) == ["Hi"])
+        #expect(try String(contentsOfFile: log, encoding: .utf8) == "passages pdf\nprepare wait\npassages pdf prepared\npassages pdf blind\n")
+
+        // A picture has nothing else, and isn't at fault.
+        let picture = Fixtures.tempURL("gone").appendingPathExtension("png")
+        try Fixtures.write(Fixtures.textImage(size: CGSize(width: 60, height: 40), lines: []).image, to: picture, utType: .png)
+        defer { try? FileManager.default.removeItem(at: picture) }
+        await #expect(throws: VisualDocumentError.visionNotReady) { _ = try await read(with: script, file: picture) }
+    }
+
+    /// Many files that fail together share one new preparation.
+    @Test func filesThatFailTogetherShareOnePreparation() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let program = folder.appendingPathComponent("helper"), log = folder.appendingPathComponent("log")
+        // Each first try ends only after all have begun.
+        try Data("""
+            #!/bin/sh
+            case "$*" in
+              prepare*) echo x >> '\(log.path)'; echo '{"done":{}}' ;;
+              *prepared) echo '{"done":{}}' ;;
+              *) mkdir '\(folder.path)'/$$; while [ $(ls -d '\(folder.path)'/[0-9]* | wc -l) -lt 3 ]; do sleep 0.05; done; echo '{"problem":{"_0":"visionNotReady"}}' ;;
+            esac
+            """.utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        let url = try Fixtures.temp(Data("%PDF-1.7 made up".utf8), "pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = try DocumentFile(reading: url)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<3 { group.addTask { _ = try await ReaderHelper(executable: program).passages(of: file) } }
+            try await group.waitForAll()
+        }
+        #expect(try String(contentsOf: log, encoding: .utf8) == "x\n")
+    }
+
+    // MARK: - Several builds on one Mac
+
+    /// Vision keeps one set of models for each folder, and a build that
+    /// prepares there takes it from the one before. This failed for every
+    /// picture as soon as a second build had been started. Both builds here
+    /// may be new or not: each is prepared first.
+    @Test func anotherBuildPreparingDoesNotBreakThisOne() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let picture = Fixtures.tempURL("two").appendingPathExtension("png")
+        try Fixtures.write(Fixtures.textImage(size: CGSize(width: 900, height: 400), lines: [
+            (text: "Harbour lantern opens at nine", at: CGPoint(x: 40, y: 180), fontSize: 48),
+        ]).image, to: picture, utType: .png)
+        defer { try? FileManager.default.removeItem(at: picture) }
+        let file = try DocumentFile(reading: picture)
+        /// The first try, as the helper answers it, without a second chance.
+        func firstTry(_ helper: ReaderHelper) async throws -> String {
+            String(decoding: try await helper.run(["passages", "png"], on: file), as: UTF8.self)
+        }
+
+        try await Fixtures.waitForVision()
+        #expect(try await firstTry(ReaderHelper()).contains("opens at nine"))
+
+        let copy = folder.appendingPathComponent("context-reader")
+        try FileManager.default.copyItem(at: try #require(ReaderHelper.installed), to: copy)
+        let sign = try Process.run(URL(fileURLWithPath: "/usr/bin/codesign"), arguments: ["--force", "--sign", "-", "--identifier", "ctx.other-build", copy.path])
+        sign.waitUntilExit()
+        try #require(sign.terminationStatus == 0)
+        let other = ReaderHelper(executable: copy)
+        try await Fixtures.waitForVision(other)
+
+        #expect(try await firstTry(other).contains("opens at nine"))
+        #expect(try await firstTry(ReaderHelper()).contains("opens at nine"))
+    }
+
+    /// Tools that ended long ago must not fill the line.
+    @Test func aHelperWaitingInLineLeavesWithItsCaller() async throws {
+        let program = try #require(ReaderHelper.installed)
+        let waiting = Task.detached {
+            var id: pid_t = 0
+            try FileManager.default.createDirectory(at: PreparedRecognizer.shared, withIntermediateDirectories: true)
+            try PreparedRecognizer.alone(in: PreparedRecognizer.shared, waits: true) {
+                let caller = Process(), output = Pipe()
+                caller.executableURL = URL(fileURLWithPath: "/bin/sh")
+                caller.arguments = ["-c", "'\(program.path)' prepare wait </dev/null >/dev/null 2>&1 & echo $!"]
+                caller.standardOutput = output
+                try caller.run()
+                caller.waitUntilExit()
+                id = pid_t(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+                let end = ContinuousClock.now + .seconds(120)
+                while kill(id, 0) == 0, .now < end { usleep(50_000) }
+            }
+            return id
+        }
+        let id = try await waiting.value
+        #expect(id > 0 && kill(id, 0) != 0)
+    }
+
+    @Test func onlyOurOwnLeftoversAreTidiedAway() throws {
+        let shared = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: shared) }
+        let files = FileManager.default
+        func make(_ path: String, _ text: String = "") throws {
+            let url = shared.appendingPathComponent(path)
+            try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        let shell = try #require(PreparedRecognizer.name(ofFolderFor: "/bin/sh"))
+        try make("\(shell)/programs", shared.path + "/no such program\n/bin/sh")
+        try make("\(shell)/Library/a/B.bundle/model")
+        try make("\(shell)/Library/a/B.tmp.1_2.bundle/model")
+        try make("gone/programs", shared.path + "/no such program")
+        try make("gone/Library/a/B.bundle/model")
+        try make("replaced/programs", "/bin/sh")
+        try make("replaced/Library/a/B.bundle/model")
+        try make("unknown/B.tmp.1_2.bundle/model")
+        try make("com.apple.e5rt.e5bundlecache/a/B.bundle/model")
+        try make("ready")
+        PreparedRecognizer.tidy(shared)
+        func left() throws -> [String] { try files.subpathsOfDirectory(atPath: shared.path).filter { $0.hasSuffix("model") }.sorted() }
+        let kept = ["\(shell)/Library/a/B.bundle/model", "unknown/B.tmp.1_2.bundle/model"]
+        #expect(try left() == (kept + ["com.apple.e5rt.e5bundlecache/a/B.bundle/model"]).sorted())
+
+        // Versions that shared one folder may still be in use for a while.
+        try files.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -8 * 86_400)], ofItemAtPath: shared.appendingPathComponent("ready").path)
+        PreparedRecognizer.tidy(shared)
+        #expect(try left() == kept)
+    }
+
     @Test func aFileThatChangesMeanwhileIsRefused() async throws {
         let pdf = try Fixtures.temp(Data("%PDF-1.7 made up".utf8), "pdf")
         await #expect(throws: DocumentError.changedWhileReading) {
@@ -261,7 +399,10 @@ import UniformTypeIdentifiers
         }
         // Its own models: to read, not to change, or one file could leave
         // something for the next.
-        #expect(try await inside(["write", PreparedRecognizer.folder.path + "/\(name)"]) == "refused")
+        let program = try #require(ReaderHelper.installed).path
+        let models = PreparedRecognizer.shared.appendingPathComponent(try #require(PreparedRecognizer.name(ofFolderFor: program)))
+        #expect(try await inside(["write", models.path + "/\(name)"]) == "refused")
+        #expect(try await inside(["list", PreparedRecognizer.shared.path]) == "refused", "nor what other builds have")
     }
 
     private static func listen() throws -> (handle: Int32, port: UInt16) {
@@ -403,7 +544,8 @@ import UniformTypeIdentifiers
         do {
             _ = try await PDFReader(helper: ReaderHelper(executable: own.url, limits: limits)).passages(of: file)
         } catch let error as VisualDocumentError {
-            #expect([.tookTooLong, .tooMuchMemory, .damaged, .helperFailed].contains(error))
+            // A scan waits for Vision, and macOS may not have it ready in time.
+            #expect([.tookTooLong, .tooMuchMemory, .damaged, .helperFailed, .visionNotReady].contains(error))
         }
         try await own.allGone()
         // Generous: other suites draw in this process at the same time.
