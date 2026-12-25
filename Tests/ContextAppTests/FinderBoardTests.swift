@@ -3,6 +3,7 @@ import AppKit
 import ContextDomain
 import ContextIndex
 import Foundation
+import PDFKit
 import Testing
 
 /// Pictures of the finder for boards 5 (recent), 6 (find) and 41 (kinds of
@@ -107,10 +108,10 @@ import Testing
 
     @Test(.enabled(if: boardPicturesEnabled)) func board06() async throws {
         try await onTheBoard {
-            let vault = try FinderVault()
+            let vault = try FinderVault(registry: .context)
             defer { vault.finish() }
             try vault.write("Projects/Larkspur/Larkspur kickoff.md", "# Larkspur kickoff\n\nwho owns the jump box? ask Tom\n", daysAgo: 1)
-            try vault.write("Projects/Larkspur/Statement of work.pdf", "%PDF-1.4\n\u{0C}Statement of work\u{0C}2. Scope\nThe web app and the portal.\u{0C}3. Access\nLarkspur will provide one jump box in the DMZ and two standard user accounts by January 8.\nTesting takes place between 8 PM and 6 AM Pacific. Payroll systems are out of scope.\nTom Reyes is the contact for access.\u{0C} \u{0C} \u{0C} \u{0C} \u{0C} \u{0C} ", daysAgo: 1)
+            try vault.write("Projects/Larkspur/Statement of work.pdf", pdf: Self.pages(["Statement of work", "2. Scope\nThe web app and the portal.", "3. Access\nLarkspur will provide one jump box in the DMZ and two standard user accounts by January 8.\nTesting takes place between 8 PM and 6 AM Pacific. Payroll systems are out of scope.\nTom Reyes is the contact for access."] + (4...9).map { "Appendix \($0)" }), daysAgo: 1)
             try vault.write("Projects/Larkspur/Larkspur network.md", "# Larkspur network\n\nVPN portal -> Jump box\n", daysAgo: 1)
             try vault.write("Projects/Larkspur/hosts.sqlite", "hosts: lk-jump-01\n", daysAgo: Double(back(to: 2)))
             try vault.write("Projects/Larkspur/VPN portal.png", "Connect through the jump host\n", daysAgo: Double(back(to: 3)))
@@ -144,6 +145,64 @@ import Testing
             try await show(finder, over: window, text: "report", forMyAIs: true, mark: "client-report")
             try boardPicture(window, 41)
         }
+    }
+
+
+    /// A real PDF, one page for each text (an empty text is a blank page).
+    static func pages(_ texts: [String]) -> Data {
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return Data() }
+        for text in texts {
+            context.beginPDFPage(nil)
+            if !text.isEmpty {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+                NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.black])
+                    .draw(in: NSRect(x: 72, y: 72, width: 468, height: 648))
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return data as Data
+    }
+
+    @Test func thePageCountIsTheFilesNotThePagesWithText() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-pages-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Five pages; the second and the fourth have nothing on them.
+        let file = folder.appendingPathComponent("scan.pdf")
+        try Self.pages(["Statement of work", "", "Larkspur will provide one jump box.", "", "Signed"]).write(to: file)
+        #expect(PDFDocument(url: file)?.pageCount == 5)
+        let row = await FinderModel.rows(for: PersonAnswer(hits: [finderHit("scan.pdf", title: nil, kind: .pdf)], terms: ["x"])).compactMap(\.item)
+        let preview = await FinderPreview.load(try #require(row.first), vaultRoot: folder, registry: .context, terms: ["jump box"])
+        #expect(preview.detail.hasPrefix("Page 3 of 5  ·"), "\(preview.detail)")
+        // A reader that cannot say how many pages there are claims no total.
+        try Data("%PDF-1.4\n\u{0C}One\u{0C}Two\u{0C}A jump box here".utf8).write(to: folder.appendingPathComponent("fake.pdf"))
+        let fake = await FinderModel.rows(for: PersonAnswer(hits: [finderHit("fake.pdf", title: nil, kind: .pdf)], terms: ["x"])).compactMap(\.item)
+        let unsure = await FinderPreview.load(try #require(fake.first), vaultRoot: folder, registry: .standard.adding(PagesReader()), terms: ["jump box"])
+        #expect(unsure.detail.hasPrefix("Page 3  ·") || unsure.detail == "Page 3", "\(unsure.detail)")
+    }
+
+    @Test func theListRestsTwelvePointsBelowTheSearchLine() async throws {
+        let vault = try FinderVault()
+        defer { vault.finish() }
+        for name in ["a", "b", "c"] { try vault.write("Scratch/\(name).md", "# Larch \(name)\n") }
+        await vault.start()
+        let window = page()
+        defer { window.orderOut(nil) }
+        let finder = FinderController(index: vault.index, actions: FinderActions(open: { _, _ in }))
+        finder.staysOpen()
+        defer { finder.close() }
+        try await show(finder, over: window, text: "", mark: nil)
+        let clip = try #require(finder.view.table.enclosingScrollView?.contentView)
+        #expect(clip.bounds.origin.y == -12, "the first day sits 12 below the line, not flush: \(clip.bounds.origin.y)")
+        // The same after the mark moves to the first item and after a new search.
+        finder.model.mark(1)
+        finder.view.layoutSubtreeIfNeeded()
+        #expect(clip.bounds.origin.y == -12)
     }
 
     // MARK: Behavior

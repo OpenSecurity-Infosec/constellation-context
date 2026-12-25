@@ -212,6 +212,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             if model.rows != drawn {
                 drawn = model.rows
                 table.reloadData()
+                restTop()
             }
             message.stringValue = model.message ?? ""
             message.isHidden = model.message == nil
@@ -261,6 +262,16 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         table.selectRowIndexes([row], byExtendingSelection: false)
         // The day above the first item belongs in sight too.
         table.scrollRowToVisible(row == 1 ? 0 : row)
+        if row <= 1 { restTop() }
+    }
+
+    /// The list at its top rests below its inset (the board's 12 px above
+    /// the first day). `scrollRowToVisible` and a reload put it flush.
+    private func restTop() {
+        let clip = list.contentView
+        guard clip.bounds.origin.y > -list.contentInsets.top, clip.bounds.origin.y <= 0 else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: -list.contentInsets.top))
+        list.reflectScrolledClipView(clip)
     }
 
     private func showKeys() {

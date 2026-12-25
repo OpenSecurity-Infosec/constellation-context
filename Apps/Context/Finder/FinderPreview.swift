@@ -3,6 +3,7 @@ import ContextIndex
 import ContextVault
 import Darwin
 import Foundation
+import PDFKit
 
 /// The right half of the finder, already cut into pieces the main thread can
 /// draw one at a time.
@@ -61,8 +62,9 @@ struct FinderPreview: Equatable, Sendable {
             preview.body = .passage(around)
             if let hit {
                 preview.place = Place(id: hit.id, name: hit.place)
-                let pages = Set(opened.passagesForPerson.map(\.place)).count
-                let place = pages > 1 && hit.place.hasPrefix("Page ") ? "\(hit.place) of \(pages)" : hit.place
+                // Only a real page count: pages without text have no passages.
+                let pages = format == .pdf ? PDFDocument(url: url)?.pageCount : nil
+                let place = pages.map { $0 > 1 && hit.place.hasPrefix("Page ") ? "\(hit.place) of \($0)" : hit.place } ?? hit.place
                 preview.detail = [place, day].filter { !$0.isEmpty }.joined(separator: "  ·  ")
             }
         case .plainText, .sourceCode, .csv, .tsv:

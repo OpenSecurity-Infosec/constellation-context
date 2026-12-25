@@ -12,14 +12,20 @@ final class FinderVault {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-finder-\(UUID().uuidString)", isDirectory: true)
     var root: URL { folder.appendingPathComponent("vault", isDirectory: true) }
     var database: URL { folder.appendingPathComponent("support/index.sqlite") }
-    private(set) lazy var index = AppIndex(databaseURL: database, registry: DocumentRegistry.standard.adding(PagesReader()))
+    private(set) lazy var index = AppIndex(databaseURL: database, registry: registry ?? DocumentRegistry.standard.adding(PagesReader()))
+    private let registry: DocumentRegistry?
 
-    init() throws { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) }
+    /// `registry` is for tests that need the app's own readers (real PDFs).
+    init(registry: DocumentRegistry? = nil) throws {
+        self.registry = registry
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) }
 
-    func write(_ path: String, _ text: String, daysAgo: Double = 0) throws {
+    func write(_ path: String, _ text: String, daysAgo: Double = 0) throws { try write(path, pdf: Data(text.utf8), daysAgo: daysAgo) }
+
+    func write(_ path: String, pdf data: Data, daysAgo: Double = 0) throws {
         let url = root.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(text.utf8).write(to: url, options: .atomic)
+        try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-daysAgo * 86_400)], ofItemAtPath: url.path)
     }
 
