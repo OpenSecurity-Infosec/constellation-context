@@ -262,7 +262,7 @@ public final class NoteStore: @unchecked Sendable {
             let typed = entry.note.text, base = base ?? entry.base
             var text = text
             if entry.dirty, !base.isSame(as: typed), !text.isSame(as: typed) {
-                let joined = NoteMerge.join(base: base, mine: typed, theirs: text, body: LineMerge.join)
+                let joined = NoteMerge.join(base: base, mine: typed, theirs: text, hidden: vault.hiddenList.tags(), body: LineMerge.join)
                 guard joined.lost.isEmpty else { throw WorkspaceError.changedSince }
                 text = joined.text
             }
@@ -407,7 +407,7 @@ public final class NoteStore: @unchecked Sendable {
         for one in work {
             guard let data = try? Data(contentsOf: one.url), let theirs = Self.decode(data), !theirs.isEmpty else { continue }
             whileJoining?()
-            let joined = NoteMerge.join(base: one.base, mine: one.mine, theirs: theirs, body: LineMerge.join)
+            let joined = NoteMerge.join(base: one.base, mine: one.mine, theirs: theirs, hidden: vault.hiddenList.tags(), body: LineMerge.join)
             lock.withLock { prepared[one.id] = Prepared(base: one.base, mine: one.mine, data: data, joined: joined) }
         }
     }
@@ -524,7 +524,7 @@ public final class NoteStore: @unchecked Sendable {
             let joined = theirs.map { theirs in
                 if let ready = prepared[entry.note.id], ready.data == data, ready.base.isSame(as: entry.base),
                    ready.mine.isSame(as: mine) { return ready.joined }
-                return NoteMerge.join(base: entry.base, mine: mine, theirs: theirs, body: LineMerge.join)
+                return NoteMerge.join(base: entry.base, mine: mine, theirs: theirs, hidden: vault.hiddenList.tags(), body: LineMerge.join)
             }
             if joined?.lost.isEmpty != true {
                 guard keep(data, joined?.lost, of: entry.note, beside: url, &kept) else { break }
@@ -561,7 +561,7 @@ public final class NoteStore: @unchecked Sendable {
         if let last = keptBeside[note.id], let copy = entries[last.copy], !copy.dirty, !copy.note.isTrashed,
            copy.note.text.isSame(as: last.text) {
             guard !note.text.isSame(as: last.of) else { return last.copy }
-            let text = NoteMerge.copy(of: note.text, beside: last.text)
+            let text = NoteMerge.copy(of: note.text, beside: last.text, hidden: vault.hiddenList.tags())
             entries[last.copy]?.note.text = text
             entries[last.copy]?.note.updatedAt = Date()
             write(last.copy, certain: true)
@@ -613,7 +613,7 @@ public final class NoteStore: @unchecked Sendable {
     private func put(_ text: String, over old: Data, at file: URL, _ entry: inout Entry, _ kept: inout Kept?) -> Void? {
         let note = entry.note, url = entry.url ?? file
         var made: Kept?
-        let rewrite = Rewrite(url: file, old: old, base: Self.decode(old) ?? "", swap: swap) { [unowned self] other, lost in
+        let rewrite = Rewrite(url: file, old: old, base: Self.decode(old) ?? "", hidden: vault.hiddenList.tags(), swap: swap) { [unowned self] other, lost in
             keep(other, lost, of: note, beside: url, &made)
         }
         let outcome = rewrite.put(text)
@@ -800,7 +800,7 @@ public final class NoteStore: @unchecked Sendable {
     /// already. Without `lost` only the same bytes will do. A copy of a
     /// private note has to be private too.
     private func hasCopy(of outside: Data, _ lost: [String]?, _ note: ContextNote, beside url: URL) -> Bool {
-        let isPrivate = NotePrivacy.isPrivate(text: note.text) || NotePrivacy.isPrivate(data: outside)
+        let hidden = vault.hiddenList.tags(), isPrivate = hidden.hides(text: note.text) || hidden.hides(data: outside)
         let name = url.deletingPathExtension().lastPathComponent + " (conflict)"
         let hash = SHA256.hash(data: outside), lost = lost?.map(\.hashValue), made = copiesMade[note.id] ?? []
         let folder = url.deletingLastPathComponent()
@@ -817,7 +817,7 @@ public final class NoteStore: @unchecked Sendable {
         guard let data = try? Data(contentsOf: file) else { return nil }
         let text = Self.decode(data)
         let copy = Copy(
-            stamp: stamp, hash: SHA256.hash(data: data), isPrivate: NotePrivacy.isPrivate(data: data),
+            stamp: stamp, hash: SHA256.hash(data: data), isPrivate: vault.hiddenList.tags().hides(data: data),
             lines: Set(text.map { NoteMerge.split(LineEndings.plain($0)).map(\.hashValue) } ?? [])
         )
         copies[file.path] = copy
@@ -831,7 +831,7 @@ public final class NoteStore: @unchecked Sendable {
         of outside: Data, text outsideText: String?, against mine: String, beside url: URL, trashedAt: Date?
     ) -> (id: UUID?, url: URL)? {
         var data = outside, text = outsideText
-        if let plain = outsideText, !NotePrivacy.isPrivate(data: outside), NotePrivacy.isPrivate(text: mine) {
+        if let plain = outsideText, case let hidden = vault.hiddenList.tags(), !hidden.hides(data: outside), hidden.hides(text: mine) {
             let marked = NotePrivacy.marking(plain)
             text = marked
             data = Data((outside.starts(with: Self.byteOrderMark) ? Self.byteOrderMark : []) + Array(marked.utf8))

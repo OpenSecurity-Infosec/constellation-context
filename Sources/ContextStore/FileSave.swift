@@ -16,6 +16,7 @@ struct FileSave {
     /// is known about what the file has now, so words of it that aren't in
     /// `text` are kept.
     func save(_ text: String, base: String?) throws {
+        let hidden = vault.hiddenList.tags()
         guard let target = Self.target(of: url, in: vault) else { throw Failure.locked }
         takeUpDrafts(of: target, beside: text)
         for _ in 0..<4 {
@@ -27,7 +28,7 @@ struct FileSave {
             if let theirs, !theirs.isSame(as: mine) {
                 let joined: NoteMerge
                 if let base = base?.withoutMark {
-                    joined = NoteMerge.join(base: base, mine: mine, theirs: theirs, body: LineMerge.join)
+                    joined = NoteMerge.join(base: base, mine: mine, theirs: theirs, hidden: hidden, body: LineMerge.join)
                 } else {
                     let lines = Set(NoteMerge.split(LineEndings.plain(mine)))
                     joined = NoteMerge(text: mine, lost: NoteMerge.split(LineEndings.plain(theirs)).filter { !lines.contains($0) })
@@ -38,7 +39,7 @@ struct FileSave {
                 throw Failure.notSaved
             }
             if theirs?.isSame(as: put) == true { return }
-            let rewrite = Rewrite(url: target, old: data, base: theirs ?? "", swap: swap) { keep($0, $1, beside: mine) }
+            let rewrite = Rewrite(url: target, old: data, base: theirs ?? "", hidden: hidden, swap: swap) { keep($0, $1, beside: mine) }
             switch rewrite.put(put) {
             case .done: return
             case .missing: continue
@@ -123,13 +124,14 @@ struct FileSave {
     /// Keeps a version beside the file, unless a copy has the words already.
     private func keep(_ other: Data, _ lost: [String]?, beside mine: String) -> Bool {
         let stem = url.deletingPathExtension().lastPathComponent + " (conflict)", folder = url.deletingLastPathComponent()
-        let text = NoteStore.decode(other).map { NoteMerge.copy(of: $0, beside: mine) }
-        let data = text.map { Data($0.utf8) } ?? other, isPrivate = text.map(NotePrivacy.isPrivate(text:)) ?? false
+        let hidden = vault.hiddenList.tags()
+        let text = NoteStore.decode(other).map { NoteMerge.copy(of: $0, beside: mine, hidden: hidden) }
+        let data = text.map { Data($0.utf8) } ?? other, isPrivate = text.map(hidden.hides(text:)) ?? false
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         let isKept = files.contains { file in
             guard file.lastPathComponent.hasPrefix(stem), let copy = try? Data(contentsOf: file) else { return false }
             guard let lost, let text = NoteStore.decode(copy) else { return copy == data }
-            return NoteMerge.holds(text, lost) && (!isPrivate || NotePrivacy.isPrivate(text: text))
+            return NoteMerge.holds(text, lost) && (!isPrivate || hidden.hides(text: text))
         }
         return isKept || (try? VaultFile.create(data, stem: stem, ext: url.pathExtension, in: folder)) != nil
     }
