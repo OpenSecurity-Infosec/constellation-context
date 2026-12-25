@@ -90,14 +90,20 @@ extension ContextWindowController {
 
     /// Asks the file too: another program may have made the note private, and
     /// Context reads that only later.
-    private static func isPrivateNow(_ pad: Pad, _ id: UUID, in workspace: Workspace) async -> Bool {
+    ///
+    /// A companion can make it private too. One that leaves only parts out
+    /// counts as well, because an action sends the whole note.
+    static func isPrivateNow(_ pad: Pad, _ id: UUID, in workspace: Workspace) async -> Bool {
         let store = workspace.store(for: pad), vault = workspace.vault
         if let file = store.file(id: id) {
             let isPrivate = await withCheckedContinuation { done in
                 DispatchQueue.global(qos: .userInitiated).async {
                     // It may go by another name now. One that is gone says nothing.
                     let there = FileManager.default.fileExists(atPath: file.url.path) ? file.url : file.identity?.location(in: vault)
-                    done.resume(returning: there.map(NotePrivacy.isPrivate(contentsOf:)) ?? false)
+                    done.resume(returning: there.map { file in
+                        guard let data = try? Data(contentsOf: file), !NotePrivacy.isPrivate(data: data) else { return true }
+                        return CompanionRule(vault: vault).verdict(for: file, bytes: data) != .whole
+                    } ?? false)
                 }
             }
             if isPrivate { return true }

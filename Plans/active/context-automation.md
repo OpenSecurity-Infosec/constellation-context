@@ -79,7 +79,14 @@ read or add, and change nothing that is there.
 - **Where the level comes from.** `ais.known.<name>.may` in the app's
   `settings.json`, read again at every call (`AILevels.swift`). A missing or
   damaged file, a level or a key under `ais` that this version doesn't know:
-  the AI only reads. No tool writes that file, and no AI may change the setting.
+  the AI only reads. So does a file with the same key twice in one object,
+  anywhere in it: Foundation would silently keep one of them. No tool writes that file, and no AI may change the setting.
+- **Companions.** Every tool that hands over a file, or its name, asks
+  `CompanionRule`. `add_document` answers for a file kept from AIs as for one
+  that isn't there, and `show_note` for one whose companion is private or
+  unclear. To find companions that lost their file without opening every note,
+  `read_note`, `read_file`, `edit` and `show_note` take the plain notes from the
+  search index as far as it is up to date (`IndexedCompanions.swift`).
 - **This is a guard against mistakes and not a wall.** The name is what the AI
   calls itself in `initialize` (`clientInfo.name`, cleaned to one line of at
   most 64 characters). Any program the person runs could use another AI's name,
