@@ -22,6 +22,9 @@ public struct ToolContext: Sendable {
     public let indexURL: URL
     /// The document readers search reads files with.
     public let registry: DocumentRegistry
+    /// What the AI calls itself, cleaned. Nil when it gave no name.
+    public let agent: String?
+    public let levels: AILevels
 
     public init(
         workspace: Workspace,
@@ -29,8 +32,12 @@ public struct ToolContext: Sendable {
         now: (@Sendable () -> Date)? = nil,
         app: ClientApp = .unknown,
         indexURL: URL = IndexStore.defaultDatabaseURL(),
-        registry: DocumentRegistry = .context
+        registry: DocumentRegistry = .context,
+        agent: String? = nil,
+        levels: AILevels = .readsOnly
     ) {
+        self.agent = agent
+        self.levels = levels
         self.app = app
         self.workspace = workspace
         self.openLink = openLink ?? Automation.openWithSystem
@@ -54,12 +61,17 @@ public protocol ContextTool: Sendable {
     var inputSchema: JSONValue { get }
     /// True when the tool changes nothing. Sent as `readOnlyHint`.
     var readOnlyHint: Bool { get }
+    /// True when the tool changes or removes what was there, and doesn't only
+    /// add. Sent as `destructiveHint`.
+    var destructiveHint: Bool { get }
     /// Runs the tool. Throw `ToolError` for failures the model can fix.
     /// Never call this directly: `ToolRegistry.call` checks the answer.
     func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply
 }
 
 extension ContextTool {
+    public var destructiveHint: Bool { false }
+
     /// The opposite of `readOnlyHint`, spelled the way the card asks.
     public var mutates: Bool { !readOnlyHint }
 
@@ -72,7 +84,7 @@ extension ContextTool {
             "inputSchema": inputSchema,
             "annotations": .object([
                 "readOnlyHint": .bool(readOnlyHint),
-                "destructiveHint": .bool(false),
+                "destructiveHint": .bool(destructiveHint),
                 "openWorldHint": .bool(false),
             ]),
         ])
@@ -97,6 +109,8 @@ public struct ToolRegistry: Sendable {
         ReadNoteTool(),
         ReadFileTool(),
         SearchContextTool(),
+        EditTool(),
+        UndoTool(),
     ])
 
     /// A copy with one more tool (used by tests to register a test tool).

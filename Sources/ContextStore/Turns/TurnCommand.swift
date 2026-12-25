@@ -8,6 +8,9 @@ public enum AgentCommand: Equatable, Sendable {
     /// Undo everything `agent` saved in its turn. Another AI's turn, a damaged
     /// one and one that never was all get `noSuchTurn`.
     case undo(turn: String, agent: String)
+    /// Discard what still waits in `agent`'s turn. Touches no note, so it is
+    /// for an AI that may suggest and not write. Refused as `undo` is.
+    case withdraw(turn: String, agent: String)
 }
 
 /// The answer to an AI. It has no field that could hold note text.
@@ -21,12 +24,15 @@ public struct AgentReply: Equatable, Sendable {
         case waiting(version: String)
         case saved(version: String)
         case unchanged
-        /// The person has edited the same words. Only they can decide.
+        /// The person has edited the same words, or a password would come into
+        /// view. Only they can decide.
         case needsPerson
         /// Moved, removed or, since the edit, private.
         case missing
         case readOnly
         case notSaved
+        /// After `withdraw`: this note holds saved changes of the turn.
+        case staysSaved
     }
 
     public var turn: String
