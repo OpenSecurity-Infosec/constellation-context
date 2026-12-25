@@ -73,11 +73,11 @@ The plugin also lists every text shape's words in the Markdown, and may prefer t
 For the second, `BoardFile` repairs the board in memory when it opens, as Excalidraw does in `restoreElements` (`packages/excalidraw/data/restore.ts`) and `syncInvalidIndices` (`packages/element/src/fractionalIndex.ts`), both read at commit `c2afe49b0c37eef1983e65fc6a4a15d873a1fd0c`:
 
 - **Indexes follow the order of the array.** One that is missing, malformed or out of order is replaced. As many as possible are kept.
-- **No shape is dropped for having the id of another.** The first shape keeps the id. The second `a` becomes `a-2`, and a shape with no id becomes `shape-2`. `renamedShapes` lists the new ids. Excalidraw picks random ids; these are the same for everyone who opens the file.
+- **No shape is dropped for having the id of another.** The first shape keeps the id. The second `a` becomes `a-2`, and a shape with no id becomes `shape-2`. `renamedShapes` lists the new ids. Frames, labels and arrows that name a repeated id keep meaning the first shape; we do not guess, and `shapesWithUnclearReferences` lists them. Excalidraw picks random ids; these are the same for everyone who opens the file.
 
 Opening and saving without an edit still gives the same bytes. The first save after an edit also writes the repairs, so an old file without indexes gets them, as it would in Excalidraw. If they were not written, reopening the file could give shapes other indexes than the people on the same board already have.
 
-A received shape that is broken is left out, and `merge` returns its id. The rest of the message is taken.
+A received shape that is broken, or has a field of the wrong type, is left out, and `merge` returns its id. The rest of the message is taken. In a file, a shape with a field of the wrong type is kept as written, not drawn, and listed in `unreadableShapes`.
 
 ### Limits
 

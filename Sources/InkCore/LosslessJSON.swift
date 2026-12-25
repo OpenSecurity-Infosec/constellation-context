@@ -291,13 +291,19 @@ extension LosslessJSON {
     /// Stops a small file of empty lists from filling memory.
     static let maximumValues = 5_000_000
 
-    /// Counts the values in here, and stops at the limits `init(parsing:)` has.
-    func checkSize(depth: Int = 0, values: inout Int) throws {
+    /// Throws unless `init(parsing:)` would read this back as it is: the same
+    /// limits, numbers that are JSON, and no key twice in one object.
+    func checkReadable(depth: Int = 0, values: inout Int) throws {
         values += 1
         guard depth <= Self.maximumDepth, values <= Self.maximumValues else { throw BoardFileError.tooComplex }
         switch self {
-        case .array(let items): for item in items { try item.checkSize(depth: depth + 1, values: &values) }
-        case .object(let members): for member in members { try member.value.checkSize(depth: depth + 1, values: &values) }
+        case .number(let literal):
+            var parser = Parser(bytes: Array(literal.utf8))
+            guard (try? parser.number()) != nil, parser.current == nil else { throw BoardFileError.unwritableNumber }
+        case .array(let items): for item in items { try item.checkReadable(depth: depth + 1, values: &values) }
+        case .object(let members):
+            guard Set(members.map { ExactText($0.key) }).count == members.count else { throw BoardFileError.repeatedKey }
+            for member in members { try member.value.checkReadable(depth: depth + 1, values: &values) }
         default: break
         }
     }

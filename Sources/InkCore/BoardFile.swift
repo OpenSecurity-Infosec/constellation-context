@@ -16,8 +16,28 @@ public enum BoardFileError: Error, Equatable {
     case notADrawing(String)
     /// A shape that is too far away or too big to draw.
     case shapeOutOfRange(element: Int)
-    /// An edit left a number that JSON cannot hold, such as infinity.
+    /// An edit or a message has a number that JSON cannot hold, such as infinity.
     case unwritableNumber
+    /// A shape to send has the same key twice.
+    case repeatedKey
+}
+
+/// For people. No part of the board, and no file name, is in here.
+extension BoardFileError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .tooLarge: "This whiteboard is too large. The limit is \(BoardFile.maximumBytes / 1_000_000) MB."
+        case .tooComplex: "This whiteboard is too complex to open or save."
+        case .tooManyShapes: "This whiteboard has too many shapes. The limit is \(BoardFile.maximumShapes)."
+        case .malformedJSON: "This whiteboard is damaged and cannot be read."
+        case .noDrawingBlock: "This note has no Excalidraw drawing in it."
+        case .damagedCompressedDrawing: "The drawing in this note is damaged and cannot be unpacked."
+        case .notADrawing: "This is not an Excalidraw drawing."
+        case .shapeOutOfRange: "A shape on this whiteboard is too large or too far away."
+        case .unwritableNumber: "A shape on this whiteboard has a number that cannot be saved."
+        case .repeatedKey: "A shape on this whiteboard has the same property twice."
+        }
+    }
 }
 
 /// One whiteboard file: `Name.excalidraw`, or Obsidian's `Name.excalidraw.md`.
@@ -59,8 +79,18 @@ public struct BoardFile: Sendable {
     public var kind: Kind { container == nil ? .excalidraw : .obsidianMarkdown }
     public var board: BoardDocument
     /// The new ids of shapes that had the id of an earlier shape, or none, when
-    /// the file was opened. Arrows and texts still point at the earlier shape.
+    /// the file was opened. Everything that names a shape by id still means the
+    /// earlier one; see `shapesWithUnclearReferences`.
     public let renamedShapes: [String]
+    /// Shapes that name an id which more than one shape had when the file was
+    /// opened: in `frameId`, `containerId`, `boundElements`, or an arrow's
+    /// bindings. They now mean the first shape with that id, and may have been
+    /// meant for another. (`groupIds` name groups, not shapes.)
+    public let shapesWithUnclearReferences: [String]
+    /// Shapes in the file with a field of the wrong type, such as a word for a
+    /// position. They are `.unknown` in `board`, so they are not drawn, and are
+    /// saved as they were, apart from a repaired `id` or `index`.
+    public let unreadableShapes: [String]
 
     private let container: ObsidianDrawing?
     private let layout: Layout
@@ -84,6 +114,13 @@ public struct BoardFile: Sendable {
         let ids = (root["elements"]?.arrayValue ?? []).map { $0["id"]?.stringValue ?? "" }
         renamedShapes = zip(ids, written["elements"]?.arrayValue ?? [])
             .filter { id, shape in shape["id"]?.stringValue.map(ExactText.init) != ExactText(id) }.map(\.0)
+        let shapes = root["elements"]?.arrayValue ?? []
+        var seen: Set<ExactText> = []
+        let repeated = Set((written["elements"]?.arrayValue ?? []).compactMap { $0["id"]?.stringValue }
+            .filter { !$0.isEmpty }.map(ExactText.init).filter { !seen.insert($0).inserted })
+        shapesWithUnclearReferences = zip(ids, shapes)
+            .filter { !repeated.isDisjoint(with: BoardOrder.references(in: $1)) }.map(\.0)
+        unreadableShapes = zip(ids, shapes).filter { !ShapeFields.areReadable($1.jsonValue) }.map(\.0)
         if root != written { opened = try Self.board(from: root) }
         source = data
         board = opened
@@ -134,7 +171,7 @@ public struct BoardFile: Sendable {
         guard shapes.count <= maximumShapes else { throw BoardFileError.tooManyShapes }
         let list = LosslessJSON.array(shapes)
         var values = 0
-        try list.checkSize(values: &values)
+        try list.checkReadable(values: &values)
         let bytes = list.encoded()
         guard bytes.count <= maximumBytes else { throw BoardFileError.tooLarge }
         return Data(bytes)
@@ -152,8 +189,8 @@ public struct BoardFile: Sendable {
 
     /// Takes in shapes from someone else. See `BoardMerge` for the rule.
     ///
-    /// Returns the ids of the shapes it left out: ones with no type, no usable
-    /// index, or something `encoded()` would refuse. A shape without an id is
+    /// Returns the ids of the shapes it left out: ones with no type, a field of
+    /// the wrong type, no usable index, or something `encoded()` would refuse. A shape without an id is
     /// left out as an empty string. When it throws, the board is as it was.
     @discardableResult
     public mutating func merge(_ incoming: [LosslessJSON]) throws -> [String] {
@@ -183,11 +220,12 @@ public struct BoardFile: Sendable {
     private static func canBeMerged(_ shape: LosslessJSON) -> Bool {
         guard let id = shape["id"]?.stringValue, !id.isEmpty,
               let index = shape["index"]?.stringValue, FractionalIndex.isValid(index),
-              case .object(let fields) = shape.jsonValue, let element = try? ExcalidrawCodec.decodeElement(fields)
+              case .object(let fields) = shape.jsonValue, ShapeFields.areReadable(.object(fields)),
+              let element = try? ExcalidrawCodec.decodeElement(fields)
         else { return false }
         var values = 0
         // Two levels down, as in a file.
-        return isInRange(element) && (try? shape.checkSize(depth: 2, values: &values)) != nil
+        return isInRange(element) && (try? shape.checkReadable(depth: 2, values: &values)) != nil
     }
 
     // MARK: - Private
@@ -224,7 +262,7 @@ public struct BoardFile: Sendable {
 
     private func bytes(for root: LosslessJSON) throws -> Data {
         var values = 0
-        try root.checkSize(values: &values)
+        try root.checkReadable(values: &values)
         let json = layout.write(root)
         // For a packed drawing this is the size once it is unpacked.
         guard json.count <= Self.maximumBytes else { throw BoardFileError.tooLarge }
@@ -241,11 +279,17 @@ public struct BoardFile: Sendable {
             throw BoardFileError.notADrawing("The type is not excalidraw.")
         }
         guard fields["elements"]?.arrayValue?.count ?? 0 <= maximumShapes else { throw BoardFileError.tooManyShapes }
-        let document: BoardDocument
+        var document: BoardDocument
         do {
             document = try ExcalidrawCodec.decode(root: fields)
         } catch let error as ExcalidrawCodecError {
             throw BoardFileError.notADrawing(error.errorDescription ?? "")
+        }
+        // The codec makes up a value for a field it cannot read.
+        for (position, shape) in (fields["elements"]?.arrayValue ?? []).enumerated() {
+            if case .object(let raw) = shape, !ShapeFields.areReadable(shape) {
+                document.elements[position] = .unknown(UnknownElement(raw: raw))
+            }
         }
         if let index = document.elements.firstIndex(where: { !isInRange($0) }) {
             throw BoardFileError.shapeOutOfRange(element: index)

@@ -11,8 +11,8 @@ import Foundation
 /// `BoardFile.merge` makes sure every shape has an id of its own and an index
 /// before it gets here. Without that, shapes with one id are taken for versions
 /// of the same shape.
-public enum BoardMerge {
-    public static func merge(_ local: [LosslessJSON], _ incoming: [LosslessJSON]) -> [LosslessJSON] {
+enum BoardMerge {
+    static func merge(_ local: [LosslessJSON], _ incoming: [LosslessJSON]) -> [LosslessJSON] {
         var winners: [ExactText: Candidate] = [:]
         for element in local + incoming {
             let candidate = Candidate(element)

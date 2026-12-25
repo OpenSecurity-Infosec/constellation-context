@@ -159,6 +159,12 @@ struct RoundTripTests {
         #expect(file.textMissingFromMarkdown.count == 1)
     }
 
+    @Test(arguments: Fixture.all) func everyShapeInARealFileIsReadable(_ fixture: Fixture) throws {
+        let file = try BoardFile(fixture.data)
+        #expect(file.unreadableShapes.isEmpty)
+        #expect(file.shapesWithUnclearReferences.isEmpty)
+    }
+
     @Test(arguments: Fixture.all) func everyFileCanBeDrawn(_ fixture: Fixture) throws {
         #expect(SVGExporter.export(board: try BoardFile(fixture.data).board).hasSuffix("</svg>"))
     }

@@ -97,6 +97,15 @@ enum BoardOrder {
         return result
     }
 
+    /// Every id of another shape that a shape holds. `boundElementIds` is the
+    /// name old files have for `boundElements`.
+    static func references(in shape: LosslessJSON) -> Set<ExactText> {
+        let single = [shape["frameId"], shape["containerId"], shape["startBinding"]?["elementId"], shape["endBinding"]?["elementId"]]
+        let bound = (shape["boundElements"]?.arrayValue ?? []).map { $0["id"] }
+        let old = (shape["boundElementIds"]?.arrayValue ?? []).map(Optional.some)
+        return Set((single + bound + old).compactMap { $0?.stringValue.map(ExactText.init) })
+    }
+
     static func repaired(_ elements: [LosslessJSON]) -> [LosslessJSON] {
         let ids = ids(for: elements.map { $0["id"]?.stringValue })
         let indexes = indexes(for: zip(ids, elements).map { ($0, $1["index"]?.stringValue) })
