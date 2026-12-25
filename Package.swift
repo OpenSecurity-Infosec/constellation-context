@@ -14,6 +14,8 @@ let package = Package(
         .library(name: "ContextHarness", targets: ["ContextHarness"]),
         .library(name: "ContextAI", targets: ["ContextAI"]),
         .library(name: "ContextExport", targets: ["ContextExport"]),
+        .library(name: "ContextSQLite", targets: ["ContextSQLite"]),
+        .library(name: "ContextIndex", targets: ["ContextIndex"]),
         .executable(name: "context-bench", targets: ["ContextBench"]),
         .executable(name: "Context", targets: ["ContextApp"]),
     ],
@@ -29,6 +31,11 @@ let package = Package(
         .target(name: "ContextHarness", dependencies: ["ContextStore", "ContextVault"]),
         .target(name: "ContextAI"),
         .target(name: "ContextExport", dependencies: ["ContextDomain"]),
+        .target(
+            name: "ContextSQLite",
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
+        .target(name: "ContextIndex", dependencies: ["ContextSQLite", "ContextVault"]),
         .executableTarget(
             name: "ContextApp",
             dependencies: ["ContextDomain", "ContextMath", "ContextVault", "ContextStore", "ContextHarness", "ContextAI", "ContextExport"],
@@ -41,5 +48,7 @@ let package = Package(
         .testTarget(name: "ContextHarnessTests", dependencies: ["ContextHarness", "ContextStore", "ContextVault", "ContextDomain"], path: "Tests/ContextHarnessTests"),
         .testTarget(name: "ContextAITests", dependencies: ["ContextAI"], path: "Tests/ContextAITests"),
         .testTarget(name: "ContextVaultTests", dependencies: ["ContextVault"], path: "Tests/ContextVaultTests"),
+        .testTarget(name: "ContextSQLiteTests", dependencies: ["ContextSQLite"], path: "Tests/ContextSQLiteTests"),
+        .testTarget(name: "ContextIndexTests", dependencies: ["ContextIndex", "ContextSQLite", "ContextVault"], path: "Tests/ContextIndexTests"),
     ]
 )
