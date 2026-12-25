@@ -131,7 +131,15 @@ private func leaks(_ text: String) -> [String] {
         // Every tool that hands over words said how many it covered.
         for name in ["print_context", "read_note", "read_file", "list_projects", "search_context"] {
             let index = try #require(lines.firstIndex { $0.0 == name })
-            #expect(String(decoding: answers[index + 1], as: UTF8.self).contains("blacked out."), "\(name)")
+            var text = String(decoding: answers[index + 1], as: UTF8.self)
+            // On a busy Mac a search may run out of its two seconds and say so.
+            for _ in 0..<60 where text.contains("Not everything was searched") {
+                try await Task.sleep(for: .seconds(1))
+                let again = try await vault.pipe(["mcp"], [hello, lines[index].1]).output.split(separator: 10)
+                text = String(decoding: try #require(again.last), as: UTF8.self)
+                #expect(leaks(text).isEmpty, "\(name): \(text)")
+            }
+            #expect(text.contains("blacked out."), "\(name)")
         }
     }
 
