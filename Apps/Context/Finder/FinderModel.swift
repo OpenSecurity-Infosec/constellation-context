@@ -377,7 +377,7 @@ final class FinderModel {
     }
 }
 
-private struct DayNames {
+struct DayNames {
     private let calendar: Calendar
     private let today: Date
     private let formats: [String: DateFormatter]
@@ -392,6 +392,12 @@ private struct DayNames {
             format.setLocalizedDateFormatFromTemplate(template)
             return (template, format)
         })
+    }
+
+    /// "Today", "Yesterday", "Tuesday", "Mar 4": no time.
+    func word(of date: Date) -> String {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: today).day ?? 0
+        return days <= 0 ? "Today" : name(of: date, isUnderDay: false).shown
     }
 
     /// Under "Today" and "Yesterday" the time is enough to see, not to hear.

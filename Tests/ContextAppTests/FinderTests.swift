@@ -8,7 +8,7 @@ import Testing
 
 /// A vault and an index in a temporary folder, removed at the end.
 @MainActor
-private final class FinderVault {
+final class FinderVault {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-finder-\(UUID().uuidString)", isDirectory: true)
     var root: URL { folder.appendingPathComponent("vault", isDirectory: true) }
     var database: URL { folder.appendingPathComponent("support/index.sqlite") }
@@ -45,13 +45,13 @@ private final class FinderVault {
     }
 }
 
-private extension FinderController {
+extension FinderController {
     /// Another test's window may take the keyboard, and then it would close.
     func staysOpen() { panel.delegate = nil }
 }
 
 /// Stands in for the PDF reader: each form feed starts a page.
-private struct PagesReader: DocumentReader {
+struct PagesReader: DocumentReader {
     var formats: Set<DocumentFormat> { [.pdf] }
 
     func passages(of file: DocumentFile) async throws -> [Passage] {
@@ -491,9 +491,9 @@ The site office is the contact for access.
         let plain = FinderView(model: model(), actions: FinderActions(open: { _, _ in }))
         plain.model.begin(project: nil)
         #expect(await finderWait { plain.model.markedItem != nil })
-        #expect(plain.keys.stringValue.contains("↵ open") && plain.keys.stringValue.contains("⌥⌘A For my AIs"))
+        #expect(plain.keys.stringValue.contains("↵ open") && !plain.keys.stringValue.contains("⌥⌘A"))
         #expect(try titles(plain) == ["Open"])
-        #expect(plain.field.placeholderString == "Find")
+        #expect(plain.field.placeholderAttributedString?.string == "Find")
 
         var did: [String] = []
         var all = FinderActions(open: { _, _ in })
