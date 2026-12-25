@@ -28,8 +28,9 @@ struct ByteDiff {
         split: ([UInt8], Range<Int>) -> [Range<Int>], limit: Int, inPieces: Bool = false
     ) -> [Hunk] {
         let a = split(old, hunk.old), b = split(new, hunk.new)
-        var ids: [ArraySlice<UInt8>: Int] = [:]
-        func number(_ piece: ArraySlice<UInt8>) -> Int {
+        var ids: [Piece: Int] = [:]
+        func number(_ bytes: ArraySlice<UInt8>) -> Int {
+            let piece = Piece(bytes: bytes)
             if let id = ids[piece] { return id }
             ids[piece] = ids.count
             return ids.count - 1
@@ -96,7 +97,7 @@ struct ByteDiff {
     private static func differencesInPieces(_ a: [Int], _ b: [Int], limit: Int) -> [Hunk] {
         let whole = differences(a, b, limit: limit)
         guard whole.count == 1, let all = whole.first, !all.old.isEmpty, !all.new.isEmpty else { return whole }
-        let piece = 200
+        let piece = 100
         var steps: [Hunk] = [], x = all.old.lowerBound, y = all.new.lowerBound
         for anchor in anchors(a, all.old, b, all.new) + [(all.old.upperBound, all.new.upperBound)] {
             while x < anchor.0 || y < anchor.1 {
@@ -228,5 +229,23 @@ struct ByteDiff {
             }
         }
         return out
+    }
+}
+
+/// A run of bytes as a key. An array's own hash takes them one at a time.
+struct Piece: Hashable {
+    let bytes: ArraySlice<UInt8>
+
+    func hash(into hasher: inout Hasher) {
+        bytes.withUnsafeBytes { hasher.combine(bytes: $0) }
+    }
+
+    static func == (a: Piece, b: Piece) -> Bool {
+        a.bytes.count == b.bytes.count && a.bytes.withUnsafeBytes { x in
+            b.bytes.withUnsafeBytes { y in 
+                guard let x0 = x.baseAddress, let y0 = y.baseAddress else { return true }
+                return memcmp(x0, y0, x.count) == 0
+             }
+        }
     }
 }

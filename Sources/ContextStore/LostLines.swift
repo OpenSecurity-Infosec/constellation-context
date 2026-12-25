@@ -6,8 +6,6 @@ import Foundation
 /// The base's words are indexed once, so the time grows with the texts and not
 /// with one times the other.
 enum LostLines {
-    private typealias Bytes = ArraySlice<UInt8>
-
     /// How many lines of the base are tried for one line. Past that it counts
     /// as lost: a copy too many is better than one too few.
     private static let tries = 32
@@ -21,7 +19,7 @@ enum LostLines {
 
         // Every word of the base in order: where it stands, by word, and
         // which line each place is in.
-        var numbers: [Bytes: Int] = [:], places: [[Int32]] = [], lineOf: [Int32] = [], ends: [Int32] = []
+        var numbers: [Piece: Int] = [:], places: [[Int32]] = [], lineOf: [Int32] = [], ends: [Int32] = []
         for (n, line) in oldLines.enumerated() {
             for word in words(line) {
                 let number = numbers[word] ?? places.count
@@ -67,10 +65,10 @@ enum LostLines {
                 numbered.append(number)
             }
             return !isPartOfALine(numbered)
-        }.map { String(decoding: $0, as: UTF8.self) }
+        }.map { String(decoding: $0.bytes, as: UTF8.self) }
     }
 
-    private static func lines(_ text: [UInt8]) -> [Bytes] { text.split(separator: 0x0A) }
+    private static func lines(_ text: [UInt8]) -> [Piece] { text.split(separator: 0x0A).map(Piece.init) }
 
-    private static func words(_ line: Bytes) -> [Bytes] { line.split { $0 == 0x20 || (9...13).contains($0) } }
+    private static func words(_ line: Piece) -> [Piece] { line.bytes.split { $0 == 0x20 || (9...13).contains($0) }.map(Piece.init) }
 }
