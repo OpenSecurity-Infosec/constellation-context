@@ -1132,6 +1132,13 @@ public final class NoteStore: @unchecked Sendable {
 
     private func saveIndex() {
         guard !indexIsSaved else { return }
+        // Another program (contextctl) may have saved records since this
+        // store loaded its index. Keep theirs; ours win per key. Without
+        // this, whichever store saves last erases the other's new notes'
+        // records, and those notes come back under new ids.
+        if let data = try? Data(contentsOf: indexURL), let disk = NoteIndexFile.index(data) {
+            for (key, record) in disk.notes where index.notes[key] == nil { index.notes[key] = record }
+        }
         indexIsSaved = (try? NoteIndexFile.data(index).write(to: indexURL, options: .atomic)) != nil
     }
 
