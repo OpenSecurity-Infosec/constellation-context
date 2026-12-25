@@ -38,6 +38,7 @@ CONTEXT_REBUILD=1 ./Scripts/run-app.sh
 | **AI actions** via `gpt-6.1-terra` (CXN router): Summarize, Tidy, Extract to Project, Compact as diff proposals with Accept/Reject and one-step undo | Partial (the client is verified live against the real endpoint; the overlay flow has not been run by hand) |
 | **Library**: sources, search across all of them, Read view with images inline, Edit view (⌘E), Add to Project | Partial |
 | Paste keeps Markdown (lists, quotes, tables, code) | Partial |
+| **Vim mode** in the editor, off by default (Settings → General) | Partial (tests on a real text view; keyboard focus, input methods and the pasteboard registers not tried by hand) |
 
 Not in the MVP: the `contextctl` CLI and MCP server, real harness connectors, router-level injection, MCP-backed vaults, widgets, and rich objects beyond images. See [Vision.md](Docs/Vision.md#mvp).
 

@@ -864,12 +864,19 @@ final class ContextTextView: NSTextView {
     /// Nil for all lines: a code fence may have come or gone.
     private func linesToStyle(after edit: TextEdit) -> NSRange? {
         guard isStyled, let text = textStorage?.mutableString, text.length > 0, let whole = edit.whole(in: text) else { return nil }
-        let fence: Set<UInt16> = [0x60, 0x7E]
-        guard !edit.changes.contains(where: { !fence.isDisjoint(with: $0.old) || !fence.isDisjoint(with: $0.new) }) else { return nil }
+        // Two marks side by side can be part of a fence, or what is left of one.
+        // The letters beside a change are the same before and after it.
+        var shift = 0
+        for change in edit.changes {
+            let start = change.at + shift, end = start + change.new.count
+            shift += change.growth
+            let before = start > 0 ? [text.character(at: start - 1)] : [], after = end < text.length ? [text.character(at: end)] : []
+            let old = before + change.old + after
+            guard !zip(old, old.dropFirst()).contains(where: { $0 == $1 && ($0 == 0x60 || $0 == 0x7E) }) else { return nil }
+        }
         // The next line too: a line that comes in above changes what it is.
         let end = min(whole.range.location + (whole.replacement as NSString).length + 1, text.length)
         let lines = text.lineRange(for: NSRange(location: whole.range.location, length: end - whole.range.location))
-        // Two marks can be what is left of three.
         return MarkdownStyling.hasMarks("``", "~~", in: text, lines) ? nil : lines
     }
 
