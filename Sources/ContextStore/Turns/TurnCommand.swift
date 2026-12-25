@@ -1,0 +1,165 @@
+import Foundation
+
+/// All an AI may do: ask for an edit, and take back its own turn. Tools that
+/// answer an AI use only this, through `Workspace.apply(.agent(…))`.
+public enum AgentCommand: Equatable, Sendable {
+    /// Check an edit, then hold it or save it.
+    case edit(AgentEditRequest, saving: AgentEditSaving)
+    /// Undo everything `agent` saved in its turn. Another AI's turn, a damaged
+    /// one and one that never was all get `noSuchTurn`.
+    case undo(turn: String, agent: String)
+}
+
+/// The answer to an AI. It has no field that could hold note text.
+public struct AgentReply: Equatable, Sendable {
+    public struct Note: Equatable, Sendable {
+        public var path: String
+        public var outcome: Outcome
+    }
+
+    public enum Outcome: Equatable, Sendable {
+        case waiting(version: String)
+        case saved(version: String)
+        case unchanged
+        /// The person has edited the same words. Only they can decide.
+        case needsPerson
+        /// Moved, removed or, since the edit, private.
+        case missing
+        case readOnly
+        case notSaved
+    }
+
+    public var turn: String
+    /// Ids of the changes a new edit added.
+    public var added: [Int] = []
+    public var notes: [Note] = []
+}
+
+/// What the person decides about a turn, through `Workspace.apply(.turn(…))`.
+/// Never send one, or show its report, on behalf of an AI: conflicts hold
+/// whole notes, private ones included.
+public enum TurnCommand: Equatable, Sendable {
+    /// Save waiting changes: the given ones, or with nil all of them. Each
+    /// note is all or nothing.
+    case keep(turn: String, changes: Set<Int>? = nil)
+    /// Discard waiting changes. No note is touched.
+    case drop(turn: String, changes: Set<Int>? = nil)
+    /// Take back everything the turn saved. In each note where that is done,
+    /// what still waits is dropped; where it isn't, it goes on waiting.
+    ///
+    /// When turns that replaced the same words are undone in another order
+    /// than they were kept, the text can end up different from where it
+    /// started. Each such step is a conflict the person answers first.
+    case undo(turn: String)
+    /// The person's answer to a conflict.
+    case settle(TurnConflict, TurnChoice)
+}
+
+public struct TurnReport: Equatable, Sendable {
+    public struct Note: Equatable, Sendable {
+        public var path: String
+        public var outcome: TurnOutcome
+        /// Waiting changes to this note that the command discarded.
+        public var dropped: [Int] = []
+        /// Changes to this note that wait after the command.
+        public var stillWaiting: [Int] = []
+    }
+
+    public var turn: String
+    public var notes: [Note] = []
+
+    public var conflicts: [TurnConflict] {
+        notes.compactMap { if case .conflict(let conflict) = $0.outcome { conflict } else { nil } }
+    }
+}
+
+public enum TurnOutcome: Equatable, Sendable {
+    /// The note was written; this is its new version.
+    case saved(version: String)
+    /// Nothing was written and nothing had to be.
+    case unchanged
+    /// The person changed the same words. Nothing was written.
+    case conflict(TurnConflict)
+    /// The note was moved, renamed or removed. Nothing was written.
+    case missing
+    /// The note's file is locked against changes. Nothing was written.
+    case readOnly
+    /// The disk refused the write, or typing arrived during it. The turn
+    /// still says what it said before.
+    case notSaved
+}
+
+public enum TurnChoice: Equatable, Sendable {
+    /// Leave the note as the person has it.
+    case current
+    /// Take the other version.
+    case other
+}
+
+/// Two versions of a note where a keep or an undo met the person's own
+/// edit. Both hold the person's edits elsewhere in the note.
+public struct TurnConflict: Equatable, Sendable {
+    public enum Action: Equatable, Sendable {
+        case keep(Set<Int>)
+        case undo
+    }
+
+    public struct Difference: Equatable, Sendable {
+        /// UTF-16 range in `current`, as NSTextView counts.
+        public var range: NSRange
+        public var current: String
+        public var other: String
+    }
+
+    public var turn: String
+    public var path: String
+    public var action: Action
+    /// Version of `current`. Settling is refused with a fresh conflict when
+    /// the note has moved on.
+    public var version: String
+    /// The note as it is.
+    public var current: String
+    /// The note as it would be with the change kept or taken back.
+    public var other: String
+
+    /// Each place where the two versions differ, top to bottom.
+    public var differences: [Difference] {
+        let old = Array(current.utf8), new = Array(other.utf8)
+        return ByteDiff.hunks(from: old, to: new).map { hunk in
+            Difference(
+                range: utf16Range(hunk.old, in: current),
+                current: String(decoding: old[hunk.old], as: UTF8.self),
+                other: String(decoding: new[hunk.new], as: UTF8.self)
+            )
+        }
+    }
+}
+
+/// The turns on record.
+public struct AgentTurnList: Equatable, Sendable {
+    /// Newest first.
+    public var turns: [AgentTurn] = []
+    /// Ids whose record can't be read, so what they changed can't be undone.
+    public var damaged: [String] = []
+}
+
+/// A waiting change placed in the text the editor is showing.
+public struct AgentMark: Equatable, Sendable {
+    public var turn: String
+    public var agent: String
+    public var change: Int
+    public var why: String
+    /// UTF-16 range the change would replace, as NSTextView counts.
+    public var range: NSRange
+    public var replacement: String
+    /// The person has edited these words since, so keeping will ask. Then
+    /// `range` covers what they have there now.
+    public var isConflicted: Bool
+}
+
+func utf16Range(_ bytes: Range<Int>, in text: String) -> NSRange {
+    let utf8 = text.utf8
+    let start = utf8.index(utf8.startIndex, offsetBy: bytes.lowerBound)
+    let end = utf8.index(start, offsetBy: bytes.count)
+    return NSRange(start..<end, in: text)
+}
