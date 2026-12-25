@@ -70,8 +70,48 @@ import Testing
 
     @Test func theMarkIsKnownWhenItComesBack() {
         for text in ["[blacked out]", "a [Blacked Out] b", "\\[blacked out\\]", "[blacked\u{200B}out]", "[bla\u{AD}cked  out]", "[blacked\nout]", "[blacked\r\n  out ]",
-                     "[blacked\u{A0}out]", "［ｂｌａｃｋｅｄ　ｏｕｔ］", "é [ＢLACKED\tout]", "[blacked \u{3BF}ut]", "[bl\u{430}\u{441}ked out]"] { #expect(BlackOut.holdsMark(text), "\(text.debugDescription)") }
-        for text in ["", "it was blacked out", "[blacked]", "[blacked it out]", "blacked out]"] { #expect(!BlackOut.holdsMark(text)) }
+                     "[blacked\u{A0}out]", "［ｂｌａｃｋｅｄ　ｏｕｔ］", "é [ＢLACKED\tout]", "[blacked \u{3BF}ut]", "[bl\u{430}\u{441}ked out]",
+                     "[blacked-out]", "[BLACKED_OUT]", "[blacked_out]", "[blacked\u{2010}out]", "[blacked\u{2013}out]", "[blacked\u{2014}out]",
+                     "[blacked\u{2212}out]", "[ blacked - out ]", "[blacked\u{A0}-\u{A0}out]", "［ｂｌａｃｋｅｄ－ｏｕｔ］", "x [BlAcKeD-oUt] y"] { #expect(BlackOut.holdsMark(text), "\(text.debugDescription)") }
+        for text in ["", "it was blacked out", "[blacked]", "[blacked it out]", "blacked out]", "the windows were blacked out",
+                     "blacked-out", "[blacked-out", "blacked out]", "the password was blacked-out yesterday"] { #expect(!BlackOut.holdsMark(text), "\(text.debugDescription)") }
+    }
+
+    /// Tabs between a label and plain words stay whole, in every language's
+    /// words for a secret: separators are tabs, tab runs, and tab with space.
+    @Test func harmlessTabbedTextStaysInNineLanguages() {
+        var texts: [String] = []
+        for language in BlackOutLabelTable.languages {
+            for words in language.words {
+                for word in words {
+                    texts.append("\(word)\tchanged monthly")
+                    texts.append("\(word)\t\tsee the drawer")
+                    texts.append("\(word) \t belong in the drawer")
+                    texts.append("\(word)\t \tstill the same words")
+                }
+            }
+            // The language's own "is", with tabs around it and plain words after.
+            let link = language.links[0].0.replacingOccurrences(of: " ", with: "\t")
+            if language.links[0].0.contains(" ") {
+                for words in language.words { for word in words { texts.append("\(word)\(link)changed monthly") } }
+            }
+        }
+        #expect(texts.count >= 200, "only \(texts.count) texts")
+        for text in texts { #expect(BlackOut.cover(text).text == text, "\(text.debugDescription)") }
+    }
+
+    @Test func tabsCoverLikeSpaces() {
+        for text in ["password\thunter22", "password\t\tZq8vLm2xRt5wKp9n", "password \t hunter22", "password\tis hunter22",
+                     "The password\tis\thunter22.", "--password\thunter22", "PIN\t4821"] {
+            let covered = BlackOut.cover(text)
+            #expect(!covered.text.contains("hunter22") && !covered.text.contains("Zq8vLm2xRt5wKp9n") && !covered.text.contains("4821"), "\(text.debugDescription) -> \(covered.text.debugDescription)")
+            #expect(covered.spots.count == 1, "\(text.debugDescription) -> \(covered.text.debugDescription)")
+        }
+        let tsv = "host\tuser\tpassword\nmail1\tbob\thunter22\nshop\tada\tswordfish\n"
+        #expect(BlackOut.cover(tsv).text == "host\tuser\tpassword\nmail1\tbob\t\(BlackOut.mark)\nshop\tada\t\(BlackOut.mark)\n")
+        // A dash at the very end, after a space: must not read past the text.
+        #expect(BlackOut.cover("PGPASSWORD=⟦mangotree⟧ psql -").spots.count == 1)
+        #expect(BlackOut.cover("a trailing dash -").text == "a trailing dash -")
     }
 
     @Test func pagesNeverCutAMarkAndKnowWhereTheyWere() {
@@ -192,7 +232,7 @@ import Testing
     /// Twice the text takes about twice the time. Only this thread's own time
     /// counts, so a busy Mac makes no difference. Reading everything over
     /// again would make it four times.
-    @Test(arguments: ["the quick brown fox ", "password: ", "password:\n", "password is ", "the password is the thing and "]) func timeGrowsWithLength(piece: String) {
+    @Test(arguments: ["the quick brown fox ", "password: ", "password:\n", "password is ", "the password is the thing and ", "password\t", "password\t\t", "host\tuser\tpassword\tmail\tbob\thunter22\t", "\t"]) func timeGrowsWithLength(piece: String) {
         func time(_ megabytes: Int) -> Double {
             let text = String(repeating: piece, count: megabytes * 1_000_000 / piece.utf8.count)
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
@@ -209,7 +249,8 @@ import Testing
     @Test func hostileTextStaysLinear() {
         let start = ContinuousClock.now
         for piece in ["-----BEGIN PRI" + "VATE KEY-----", "sk-", "://", "https://a:", "password: ", "password=\"", "password='\"", "a:b@", "|password", "a,b,password\n",
-                      "password is ", "token: a.b.", "Password\n", "eyJ", "`", "password: `", "cookie: a=", "-p a"] {
+                      "password is ", "token: a.b.", "Password\n", "eyJ", "`", "password: `", "cookie: a=", "-p a",
+                      "password\t", "password\t\t\t", "\t", "password\tis\t", "host\tpassword\n"] {
             _ = BlackOut.cover(String(repeating: piece, count: 50_000 / piece.utf8.count))
         }
         #expect(ContinuousClock.now - start < .seconds(600))
