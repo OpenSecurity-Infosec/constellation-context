@@ -249,7 +249,10 @@ final class SearchDesk {
         for paths in [["Scratch/Sample.md", ".context/index.json", "Scratch/.draft"], ["Scratch/Other.md"], []] as [Set<String>] { await notices.takeUp(paths) }
         #expect(checks == 0)
         #expect(tv.string == "First\ntyped on" && !tv.hasMarkedText() && tv.window != nil, "typed as it should be")
-        try search.desk.saveOutside("First!\ntyped")
+        // Context may have saved " on" by now, or not. The other program changes
+        // the file as it is, or it would be the one that took " on" away.
+        let there = try String(contentsOf: search.desk.url, encoding: .utf8)
+        try search.desk.saveOutside(there.replacingOccurrences(of: "First", with: "First!"))
         await notices.takeUp(["Scratch/Sample.md"])
         #expect(checks == 1)
         #expect(tv.string == "First!\ntyped on")
