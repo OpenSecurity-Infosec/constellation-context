@@ -98,6 +98,11 @@ static void hideWindows(void) {
     replace(NSApplication.class, @selector(keyWindow), ^NSWindow *(id _) { return keptKey; });
     replace(NSApplication.class, @selector(activateIgnoringOtherApps:), ^(id _, BOOL __) {});
     replace(NSApplication.class, @selector(activate), ^(id _) {});
+    // A panel that does not activate its app takes the keyboard another way:
+    // becomeKeyWindow asks the window server for it, and the app in use stays in
+    // front but gets no keys. A private name, so `replace` stops the run if a
+    // later macOS drops it, rather than let the tests take the keyboard again.
+    replace(NSApplication.class, NSSelectorFromString(@"_stealKeyFocusWithOptions:"), ^int(id _, unsigned int __) { return 0; });
 }
 
 __attribute__((constructor)) static void quietWindows(void) {
