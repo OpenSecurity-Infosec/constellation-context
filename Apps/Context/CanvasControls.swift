@@ -1,66 +1,66 @@
 import ContextDomain
 import SwiftUI
 
-/// The zen canvas header: pad name, new note, search and More, in a
-/// hover band at the top edge. Every control also lives in the menu bar
-/// (see `noteMenuItems`), carries a label and a tooltip with its key,
-/// and stays reachable by keyboard while it is not drawn: focus pins
-/// the header open through `onKeyboardFocus`.
+/// The zen canvas header: five small tiles at the right (new note, find,
+/// what the AI gets, share, more) and, on Clipboard and projects, the pad
+/// name centred. Scratch shows no name. It sits in a hover band at the top
+/// edge. Every control also lives in the menu bar (see `noteMenuItems`),
+/// carries a label and a tooltip with its key, and stays reachable by
+/// keyboard while it is not drawn: focus pins the header open through
+/// `onKeyboardFocus`.
 ///
-/// Hidden is drawn with clear colours, never `opacity(0)`: opacity 0
-/// removes the controls from the accessibility tree, so VoiceOver could
-/// not reach them. Clear stays in the tree; the caller disables hit
-/// testing while hidden, so the mouse cannot click them either.
+/// Hidden draws nothing: clear colours, and the pad name as an empty
+/// label with the real name only as its accessibility label. Never
+/// `opacity(0)`: that removes the controls from the accessibility tree, so
+/// VoiceOver could not reach them. The caller disables hit testing while
+/// hidden, so the mouse cannot click them either.
 struct CanvasHeader: View {
     weak var controller: ContextWindowController?
     var pad: Pad = .scratch
     var pads: [Pad] = []
     var visible = true
+    var aiGets: Binding<AIGets?> = .constant(nil)
+    var shareAnchor = ViewBox()
     var onKeyboardFocus: (Bool) -> Void = { _ in }
 
-    private enum Field: Hashable { case pad, newNote, search, more }
+    private enum Field: Hashable { case pad, newNote, search, aiReads, share, more }
     @FocusState private var focused: Field?
 
+    /// Width of the five tiles and their gaps, so the centred name keeps clear of them.
+    private static let tilesWidth = 5 * HeaderTileLook.size.width + 4 * HeaderTileLook.spacing
+
+    /// Scratch has no name to show.
+    private var showsName: Bool { visible && pad != .scratch }
+
     var body: some View {
-        HStack(spacing: 14) {
-            // Room for the traffic lights, which always show.
-            Color.clear.frame(width: 64, height: 1)
-            Menu {
-                ForEach(Array(pads.enumerated()), id: \.element) { index, p in
-                    Button(index < 9 ? "\(p.title)  ⌘\(index + 1)" : p.title) { controller?.switchPad(p) }
-                }
-                Divider()
-                Button("New Project…") { controller?.promptNewProject() }
-            } label: {
-                // A long pad name truncates in the middle instead of
-                // pushing the page sideways, even at minimum width.
-                Text(pad.title)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .frame(maxWidth: 220)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(visible ? Color.secondary : Color.clear)
-            .help("Switch pad (⌘1–⌘9)")
-            .accessibilityIdentifier("overlay.padMenu")
-            .focused($focused, equals: .pad)
-            Spacer(minLength: 0)
-            headerIcon("plus", label: "New Note", help: "New Note (⌘N)", id: "overlay.newNote", field: .newNote) { controller?.newNote() }
-            headerIcon("magnifyingglass", label: "Find", help: "Find (⌘K)", id: "overlay.search", field: .search) { controller?.toggleFinder() }
-            headerText("More", help: "Note actions", id: "overlay.more", field: .more) { controller?.showMoreMenu() }
-                .overlay(alignment: .topTrailing) {
-                    // Today's token limit is reached; Usage says more.
-                    if UsageAttention.shared.isAtLimit {
-                        Circle()
-                            .fill(visible ? Color.ctxWarning : Color.clear)
-                            .frame(width: 5, height: 5)
-                            .offset(x: 4, y: 3)
-                            .allowsHitTesting(false)
+        ZStack {
+            HStack(spacing: HeaderTileLook.spacing) {
+                Spacer(minLength: 0)
+                headerIcon("plus", label: "New Note", help: "New Note (⌘N)", id: "overlay.newNote", field: .newNote) { controller?.newNote() }
+                headerIcon("magnifyingglass", label: "Find", help: "Find (⌘K)", id: "overlay.search", field: .search) { controller?.toggleFinder() }
+                headerIcon("eye", label: "What the AI Gets", help: "What the AI Gets (⇧⌘A)", id: "overlay.aiReads", field: .aiReads) { controller?.showAIGets() }
+                    .popover(isPresented: Binding(get: { aiGets.wrappedValue != nil }, set: { if !$0 { aiGets.wrappedValue = nil } }), arrowEdge: .bottom) {
+                        if let gets = aiGets.wrappedValue { AIGetsView(gets: gets) }
                     }
-                }
-                .accessibilityValue(UsageAttention.shared.isAtLimit ? "Today's token limit is reached" : "")
+                headerIcon("square.and.arrow.up", label: "Share", help: "Share…", id: "overlay.share", field: .share) { controller?.shareNote() }
+                    .background(ViewAnchor(box: shareAnchor))
+                headerIcon("ellipsis", label: "More", help: "Note actions", id: "overlay.more", field: .more) { controller?.showMoreMenu() }
+                    .overlay(alignment: .topTrailing) {
+                        // Today's token limit is reached; Usage says more.
+                        if UsageAttention.shared.isAtLimit {
+                            Circle()
+                                .fill(visible ? Color.ctxWarning : Color.clear)
+                                .frame(width: 5, height: 5)
+                                .offset(x: 1, y: -1)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .accessibilityValue(UsageAttention.shared.isAtLimit ? "Today's token limit is reached" : "")
+            }
+            padMenu
+                // Equal room on both sides keeps the name centred in the
+                // window and clear of the lights and the tiles.
+                .padding(.horizontal, Self.tilesWidth + 12)
         }
         .onChange(of: focused) { _, value in onKeyboardFocus(value != nil) }
         .padding(.horizontal, 12)
@@ -73,32 +73,39 @@ struct CanvasHeader: View {
         }
     }
 
+    /// The pad switch. Its list stays on Scratch too (through ⋯ › Pads,
+    /// and ⌘1–⌘9); only the name is left out.
+    private var padMenu: some View {
+        Button { controller?.showPadMenu() } label: {
+            // A long pad name truncates in the middle instead of pushing
+            // the page sideways, even at minimum width. An empty label
+            // draws nothing.
+            Text(showsName ? pad.title : "")
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(minHeight: HeaderTileLook.size.height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: 220)
+        .foregroundStyle(showsName ? Color.secondary : Color.clear)
+        .help(showsName ? "Switch pad (⌘1–⌘9)" : "")
+        .accessibilityLabel(pad.title)
+        .accessibilityIdentifier("overlay.padMenu")
+        .focused($focused, equals: .pad)
+    }
+
     private func headerIcon(_ symbol: String, label: String, help: String, id: String, field: Field, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .regular))
-                .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
+                .font(.system(size: 11, weight: .regular))
+                .headerTile(visible: visible)
         }
         .buttonStyle(.plain)
         .foregroundStyle(visible ? Color.secondary : Color.clear)
-        .help(help)
+        .help(visible ? help : "")
         .accessibilityLabel(label)
-        .accessibilityIdentifier(id)
-        .focused($focused, equals: field)
-    }
-
-    private func headerText(_ title: String, help: String, id: String, field: Field, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .regular))
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(minWidth: 22, minHeight: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(visible ? Color.secondary : Color.clear)
-        .help(help)
         .accessibilityIdentifier(id)
         .focused($focused, equals: field)
     }

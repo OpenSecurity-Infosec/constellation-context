@@ -30,10 +30,12 @@ struct WhiteboardJoinReviewTests {
     }
 
     func redCount(_ rep: NSBitmapImageRep, xRange: ClosedRange<Int>) -> Int {
+        // In points: with a Retina display attached there are two pixels to one.
+        let scale = max(1, rep.pixelsWide / max(1, Int(rep.size.width)))
         var count = 0
         for y in stride(from: 0, to: 620, by: 2) {
             for x in xRange {
-                guard let color = rep.colorAt(x: x, y: y) else { continue }
+                guard let color = rep.colorAt(x: x * scale, y: y * scale) else { continue }
                 if color.redComponent > 0.7, color.redComponent > color.greenComponent + 0.25,
                    color.redComponent > color.blueComponent + 0.25 { count += 1 }
             }

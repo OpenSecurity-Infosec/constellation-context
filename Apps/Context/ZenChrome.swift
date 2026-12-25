@@ -45,6 +45,10 @@ final class ZenChrome: ObservableObject {
     private var flashTask: Task<Void, Never>?
     private var pointerHeader = false
     private var keyboardPinned = false
+    /// What "What the AI gets" shows; non-nil while its popover is open.
+    @Published var aiGets: AIGets?
+    /// The Share tile's view, so the share picker can anchor to it.
+    let shareAnchor = ViewBox()
 
     /// `point` is measured from the top-left of the canvas; nil means the
     /// pointer left the window.

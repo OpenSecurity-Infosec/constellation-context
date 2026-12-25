@@ -35,6 +35,10 @@ final class ContextWindowController {
     /// Shows a file in the Mac's Finder. Tests have their own.
     var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
     var hasAIHistory = false
+    /// Opens the Mac's share picker. Tests have their own.
+    var sharePresenter: (String, NSView, NSRect) -> Void = { text, view, rect in
+        NSSharingServicePicker(items: [text]).show(relativeTo: rect, of: view, preferredEdge: .minY)
+    }
     private(set) lazy var notices = makeNotices()
     private(set) var noteID: UUID
     private var commandTimers: [UUID: Date] = [:]

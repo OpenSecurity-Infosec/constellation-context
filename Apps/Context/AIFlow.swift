@@ -26,7 +26,7 @@ extension ContextWindowController {
     }
 
     /// What an AI may never see, as everywhere else in Context.
-    private static var textGuard: TextGuard {
+    static var textGuard: TextGuard {
         TextGuard(
             isPrivate: { NotePrivacy.isPrivate(text: $0) },
             cover: { BlackOut.cover($0).text },
