@@ -324,7 +324,9 @@ struct VimMachine {
         defer { replay = nil }
         if let extent = change.extent {
             startSelection(linewise: extent.linewise)
-            let start = text.column(cursor).start, offset = cursor - text.lineStart(cursor)
+            // On a tab, Vim measures from where the block sits: its end.
+            let place = text.column(cursor), start = place.start + (text.unit(cursor) == 9 ? place.width - 1 : 0)
+            let offset = cursor - text.lineStart(cursor)
             cursor = text.line(extent.lines - 1, after: cursor).start
             if extent.column == .max {
                 cursor = extent.linewise ? text.lastCharacter(cursor) : text.lineEnd(cursor)

@@ -4,6 +4,11 @@ import ContextDomain
 import Foundation
 
 extension VimKeyEvent {
+    var letter: Character? {
+        if case .character(let character) = key { return character }
+        return nil
+    }
+
     var isArrow: Bool { [.leftArrow, .rightArrow, .upArrow, .downArrow].contains(key) }
 }
 
@@ -65,6 +70,18 @@ struct VimEditor {
         engine = VimEngine(startingMode: mode, indentWidth: indentWidth)
     }
 
+    /// As the comparison with Vim starts each case: one `x` was done before.
+    static func fresh(_ text: String, cursor: Int) -> VimEditor {
+        var editor = VimEditor(text: "zz", cursor: 0)
+        editor.press("x")
+        editor.engine.reset(keepingMarks: false)
+        var next = VimEditor(text: text, cursor: cursor)
+        next.engine = editor.engine
+        next.keepsEffects = false
+        next.keepsEmptySteps = true
+        return next
+    }
+
     /// The text with `|` where the cursor is.
     var marked: String {
         let copy = NSMutableString(string: text)
@@ -85,7 +102,7 @@ struct VimEditor {
 
     mutating func press(_ key: VimKeyEvent, isComposing: Bool = false) {
         let wasReplacing = engine.mode == .replace
-        let changes = engine.pendingKeys.contains(where: \.isLetter) || !["i", "a", "I", "A", "R"].contains(key.character)
+        let changes = engine.pendingKeys.contains(where: \.isLetter) || !["i", "a", "I", "A", "R"].contains(key.letter)
         effect = engine.handle(key, in: text, selection: selection, visible: visible, isComposing: isComposing)
         if keepsEffects { effects.append(effect) }
         if let undo = effect.undo, undo.begins {
@@ -98,7 +115,7 @@ struct VimEditor {
             open?.add(selection.location..<selection.location, count: 0)
         }
         // `R` can put the same character back.
-        if keepsEmptySteps, wasReplacing, effect.edit == nil, key.character != nil {
+        if keepsEmptySteps, wasReplacing, effect.edit == nil, key.letter != nil {
             open?.add(selection.location..<selection.location, count: 0)
         }
         if effect.undo?.ends == true { closeStep() }

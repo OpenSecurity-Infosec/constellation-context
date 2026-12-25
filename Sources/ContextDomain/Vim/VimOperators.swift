@@ -442,6 +442,8 @@ extension VimMachine {
         let start = linewise ? text.lineStart(first) : first
         let isAll = linewise && start == 0 && text.lineEnd(max(state.anchor, cursor)) == text.length
         operate(removal)
+        // `gv` selects what is put; of nothing, the place.
+        reselect(from: min(start, text.length), to: min(start, text.length))
         guard let value else {
             failed = true
             return
@@ -455,7 +457,7 @@ extension VimMachine {
             replace(0..<0, with: Array([[UInt16]](repeating: units, count: command.times).joined(separator: [10])))
             cursor = command.name.count == 2 ? text.length : firstCharacter(0)
             state.hasNoLines = false
-            reselect(0..<text.length)
+            reselect(from: 0, to: text.length)
             return
         }
         let wasEmptied = state.hasNoLines
@@ -468,14 +470,16 @@ extension VimMachine {
             replace(end..<text.length, with: [])
             cursor = min(cursor, text.length)
         }
-        if let range { reselect(range.lowerBound..<min(range.upperBound, text.length)) }
+        if let range {
+            var last = min(range.upperBound, text.length)
+            if last > range.lowerBound { _ = text.backward(&last) }
+            reselect(from: range.lowerBound, to: last)
+        }
     }
 
     /// After a put over a selection, `gv` selects what was put.
-    private mutating func reselect(_ range: Range<Int>) {
-        var last = range.upperBound
-        if last > range.lowerBound { _ = text.backward(&last) }
-        let ends = (mark(range.lowerBound), mark(settled(last)))
+    private mutating func reselect(from first: Int, to last: Int) {
+        let ends = (mark(first), mark(settled(last)))
         state.lastSelection = VimSelection(
             linewise: state.lastSelection?.linewise ?? true, anchor: ends.0, cursor: ends.1, column: state.lastSelection?.column)
     }

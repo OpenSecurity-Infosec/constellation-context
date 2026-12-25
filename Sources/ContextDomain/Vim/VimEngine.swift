@@ -81,7 +81,14 @@ import Foundation
 ///   what that macro did; when it did nothing yet, the macro ends there.
 /// - `>` uses spaces, `indentWidth` per level. `%` doesn't know `/* */` or
 ///   `#if`.
-/// - There is no `:`, no `Ctrl-v` block, no `=`, `!`, `gq`, `z` or `Ctrl-o`.
+/// - `.` repeats what typing did to the text, not its keys. That shows only
+///   when Backspace, Del, Ctrl-w or Ctrl-u met something else the first time.
+/// - `gu`, `gU` and `g~` over nothing (`gu0` in the first column) do nothing.
+///   In Vim they change a character. `r` and Return over a selection puts
+///   line breaks, not carriage returns.
+/// - `H`, `M` and `L` in a macro mean the lines on screen before it began.
+/// - There is no `:`, `!`, `=`, `gq`, `z`, `U`, `Ctrl-v` or `Ctrl-o`. They
+///   are read as whole commands and do nothing.
 public struct VimEngine: Sendable {
     /// Most text one command may add, in UTF-16 units.
     public static let sizeLimit = VimMachine.sizeLimit

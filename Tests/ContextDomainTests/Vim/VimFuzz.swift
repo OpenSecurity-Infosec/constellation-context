@@ -229,18 +229,6 @@ enum RealVim {
 // MARK: - The engine
 
 extension VimEditor {
-    /// As Vim starts each case: one `x` was done somewhere else.
-    static func fresh(_ one: FuzzCase) -> VimEditor {
-        var editor = VimEditor(text: "zz", cursor: 0)
-        editor.press("x")
-        editor.engine.reset(keepingMarks: false)
-        var next = VimEditor(text: one.text, cursor: one.cursor)
-        next.engine = editor.engine
-        next.keepsEffects = false
-        next.keepsEmptySteps = true
-        return next
-    }
-
     var state: FuzzState {
         let mode: String
         switch engine.mode {
@@ -434,6 +422,7 @@ enum VimFuzz {
         case "compare": compare(seed: number(1, 1), singles: number(2, 20000), sequences: number(3, 10000), shown: number(4, 40))
         case "engine": engine(seed: number(1, 1), keys: number(2, 200_000))
         case "speed": speed()
+        case "cases": cases()
         case "try": attempt(arguments[1], Array(arguments[2...]))
         default: print("compare | engine | speed | cases | try")
         }
@@ -455,7 +444,7 @@ enum VimFuzz {
     /// The first command after which the two differ.
     @discardableResult
     static func report(_ one: FuzzCase, _ vim: [FuzzState], full: Bool = false) -> Difference? {
-        var editor = VimEditor.fresh(one)
+        var editor = VimEditor.fresh(one.text, cursor: one.cursor)
         for (index, command) in one.commands.enumerated() {
             guard index + 1 < vim.count else {
                 return Difference(kind: "no answer", detail: "\(one.marked.debugDescription) \(one.commands.joined(separator: " ⏎ "))")
@@ -492,6 +481,8 @@ enum VimFuzz {
         let undoes = commands[...index].contains { $0.last == "u" || $0.hasSuffix("<C-r>") }
         // `r<Enter>` over a selection puts a carriage return in the text.
         if vim.text.contains("\r") { return "carriage return" }
+        // A macro can fill the memory in Vim.
+        if vim.text.utf16.count > VimEngine.sizeLimit / 4 { return "size limit" }
         // Behind the last character, where the cursor can't be.
         let text = vim.text as NSString
         if vim.mode == "n", vim.cursor > 0, vim.cursor == text.length || text.character(at: vim.cursor) == 10,
@@ -586,6 +577,95 @@ enum VimFuzz {
         print("clipboard change count \(clipboard) before, \(NSPasteboard.general.changeCount) after")
     }
 
+    // MARK: Cases for swift test
+
+    /// Every row of the card's key table, at least once per key.
+    private static let rows: [(String, String)] = [
+        ("move", "h j k l w b e ge gE W B E 0 ^ $ g_ | + - _ gg G 3G 2w 3e 2b 4l 2j 2k 2$ fa Fa ta Ta 2fo 2to {find}; {find}, {find}2; } { 2} ) ( % 50% H M L"),
+        ("delete", "dd 2dd dw d2w 3dw db de dge dW dB dE d0 d^ d$ dgg dG dj dk d} d{ d) d( d% dfa dFa dta dTa d/o<CR> d?o<CR> dvj dVw D 2D x 3x X 2X"),
+        ("change", "cwx<Esc> c2wx<Esc> 3cwx<Esc> cWx<Esc> cbx<Esc> cex<Esc> ccx<Esc> 2ccx<Esc> Cx<Esc> Sx<Esc> 2Sx<Esc> sx<Esc> 3sx<Esc> c$x<Esc> cjx<Esc> c}x<Esc> cfax<Esc> c0x<Esc>"),
+        ("yank", "yy 2yy Y yw yb y$ y0 yj yk y} yG yiw yip y`a"),
+        ("indent", ">> <lt><lt> 2>> 3<lt><lt> >j >} >G <lt>G >ip"),
+        ("case", "gUw guw g~w gUU guu g~~ gUiw gu$ g~e gUj ~ 4~"),
+        ("object", ["w", "W", "s", "p", "\"", "'", "`", "(", ")", "b", "[", "]", "{", "}", "B", "<lt>", ">", "t"].flatMap { object in
+            ["di", "da", "yi", "ya"].map { $0 + object } + ["ci\(object)x<Esc>", "ca\(object)x<Esc>"]
+        }.joined(separator: " ") + " d2iw d2aw c2awx<Esc> d2ap d2i( 2da("),
+        ("edit", "ix<Esc> 3ix<Esc> ax<Esc> 2ax<Esc> Ix<Esc> 2Ix<Esc> Ax<Esc> 3Ax<Esc> ox<Esc> 2ox<Esc> Ox<Esc> 2Ox<Esc> gIx<Esc> rz 3rz r<CR> Rxy<Esc> 2Rxy<Esc> Rxyz<BS><Esc> ione<CR>two<Esc> ix<BS><BS>y<Esc> J 3J gJ i日本<Esc>"),
+        ("put", "yyp yyP yy3p ywP yw2p ddp ddP dwP xp yyjgp yyjgP \"ayw\"aP \"add\"ap \"Ayyj\"Ayy\"ap dwdd\"-P dddd\"2p"),
+        ("select", "vld vlld vwd ved vbd v$d vjd vkd v0d Vd Vjd VGd vlc-<Esc> Vjcx<Esc> vwy vjy Vy viwd vawd vawawd viwiwd vipd vi(d va(a(d vi\"d vitd vititd vlrx vjrx vlJ VjJ vl~ vwU vwu V> Vj> Vj<lt> vlp yiwvep yywviwp yiwVp vlohd vjod vlS-<Esc> vlC-<Esc> vlD vlX vjY vwA-<Esc> vwI-<Esc> vlR-<Esc> vV<Esc> vl<Esc>gvd Vj<Esc>jgvd v3ld 2vd"),
+        ("repeat", "dw. dw.. dd. x3. 2x. 2x3. cwx<Esc>w. ix<Esc>. 3ix<Esc>. ox<Esc>. Ax<Esc>j. ciwx<Esc>w. A日本<Esc>j. >>. ~. J. rzl. p. vld. vlU. Vd. diw. dap. xu xuu ddu dwdw2u dw.u xu<C-r> xxuu2<C-r> dwu<C-r> cwab<Esc>u ix<Esc>.iy<Esc>u oa<CR>b<Esc>u ggdGu"),
+        ("macro", "qqxq@q qqdwq2@q qqA-<Esc>jq2@q qqI-<Esc>jq@q@@ qqf dlq9@q qqdwq@q. qqxjq9@qu qqciwx<Esc>wq2@q"),
+        ("search", "/a<CR> ?a<CR> 2/a<CR> /o<CR>n /o<CR>N ?o<CR>n ?o<CR>N /o<CR>2n * # *n #N d/a<CR> d?a<CR> dn y/o<CR> c/o<CR>x<Esc> /zq<CR> d/zq<CR>"),
+        ("mark", "majd'a makd'a mawd`a mawwd`a mawy`a majjd'a Gdgg'' Gd'' ggG`` G`` maddjd'a maix<Esc>w`a"),
+        ("insert keys", "iab cd<C-w><Esc> iab cd<C-u>x<Esc> yiwA<C-r>0<Esc> ix<Del><Esc> ix<Left>y<Esc> A<BS><BS><Esc>"),
+        ("fails", "99999999>> 9999dd d99999999w 99999999999x fZx dfZ diZ 99k 99jx d99j d99k"),
+    ]
+
+    /// The card's own table, with straight quotes, and the places it names.
+    private static let table: [(String, String)] = [
+        ("say \"he|llo\" now", "ci\"bye<Esc>"), ("|say \"hello\" now", "ci\"bye<Esc>"), ("one t|wo three", "daw"), ("f(a, |b)", "di("),
+        ("|one two three four", "d3w"), ("|one two three", "dw¦."), ("no qu|otes here", "ci\"x<Esc>"),
+    ]
+
+    private static func cases() {
+        var maker = CaseMaker(random: SeededGenerator(state: 15))
+        func one(_ marked: String, _ commands: String) -> FuzzCase {
+            let parts = marked.components(separatedBy: "|")
+            return FuzzCase(text: parts.joined(), cursor: parts[0].utf16.count, commands: commands.components(separatedBy: "¦"))
+        }
+        var groups: [(String, [FuzzCase])] = []
+        groups.append(("table", table.flatMap { before, keys in
+            ["\(before)", "Text\n\n```\ncode\n\(before)\n```\nmore\n", "|", "|\n", "Text\n\(before)", "Text\n\(before)\n",
+             "😀" + before, before.replacingOccurrences(of: "|", with: "|😀"), before + "👍"].map { one($0, keys) }
+        }))
+        for (name, keys) in rows {
+            var found: [FuzzCase] = []
+            // Commands with a space in them are told apart by what follows.
+            let commands = keys.replacingOccurrences(of: "f dl", with: "f\u{E0FF}dl").replacingOccurrences(of: "ab cd", with: "ab\u{E0FF}cd")
+                .components(separatedBy: " ").map { $0.replacingOccurrences(of: "\u{E0FF}", with: " ") }
+            for command in commands {
+                let keys = command.replacingOccurrences(of: "{find}", with: "fo¦")
+                let candidates = (0..<24).map { _ -> FuzzCase in
+                    let (text, cursor) = maker.text(lines: 1...5)
+                    return FuzzCase(text: text, cursor: cursor, commands: keys.components(separatedBy: "¦"))
+                }
+                // Two texts where it does something; else one where it doesn't.
+                let answers = RealVim.run(candidates)
+                let works = zip(candidates, answers).filter { one, states in
+                    states.last.map { $0.text != one.text || $0.cursor != one.cursor } ?? false
+                }.map(\.0)
+                found += works.isEmpty ? candidates.prefix(1) : works.prefix(name == "object" ? 1 : 2)
+            }
+            groups.append((name, found))
+        }
+        groups.append(("sequence", (0..<200).map { _ in maker.sequence() }))
+
+        print("""
+        // Written by `VimFuzz.swift cases`. The results are what Vim 9.1 did; don't
+        // edit them. Fields: text, keys, result, mode, register. `|` is the cursor,
+        // `¦` separates commands, `⏎` is a line break, `⇥` a tab. The cases where the
+        // engine differs from Vim on purpose are left out; see `VimEngine`.
+        let vimGeneratedCases = #\"""
+        """)
+        var left = [String: Int]()
+        for (name, cases) in groups {
+            print("## \(name)")
+            for (one, together) in zip(cases, RealVim.run(cases)) {
+                // Vim carries things over from case to case.
+                guard let states = report(one, together) == nil ? together : RealVim.run([one]).first, let last = states.last, !one.text.contains("¦") else { continue }
+                if let difference = report(one, states), let reason = difference.reason ?? knownReason(one) {
+                    left[reason, default: 0] += 1
+                    continue
+                }
+                let fields = [one.marked, one.commands.joined(separator: "¦"), last.marked, last.mode, last.register]
+                print(fields.map { $0.replacingOccurrences(of: "\n", with: "⏎").replacingOccurrences(of: "\t", with: "⇥").replacingOccurrences(of: "\u{1}", with: "¦") }
+                    .joined(separator: "\t"))
+            }
+        }
+        print("\"\"\"#")
+        FileHandle.standardError.write(Data("left out: \(left)\n".utf8))
+    }
+
     // MARK: The engine alone
 
     static func engine(seed: Int, keys: Int) {
@@ -645,6 +725,17 @@ enum VimFuzz {
         let lines = "Zoë met José 👍 at the café (near “Quai 9”), said: \"naïve?\" and left.\n- one thing\n\n"
         let note = String(repeating: lines, count: 1_000_000 / lines.utf16.count)
         let line = note.replacingOccurrences(of: "\n", with: " ")
+        print("macros without an end")
+        for (text, keys) in [("word word word\nb", "qaA more<Esc>q99999999@a"), ("x\ny", "qqyyP@qq@q"), ("x y z", "qqyyp@qq@q"), (note, "qqxj@qq@q"),
+                             (note, "qqGx@qq@q"), (note, "qqwdwu@qq@q"), (note, "qq/left<CR>x@qq@q"), (line, "qqwx@qq@q"), (line, "qq$xggjA-<Esc>@qq@q")] {
+            var editor = VimEditor(text: text, cursor: 0)
+            editor.keepsEffects = false
+            let presses = VimEditor.keys(keys)
+            for press in presses.dropLast() { editor.press(press) }
+            let began = Date()
+            _ = editor.engine.handle(presses[presses.count - 1], in: editor.text, selection: editor.selection)
+            print(String(format: "  %@ %.0f ms", keys.padding(toLength: 26, withPad: " ", startingAt: 0), Date().timeIntervalSince(began) * 1000))
+        }
         for (name, text) in [("1 MB note", note + "last"), ("1 MB line", "first\n" + line + "\nlast")] {
             print("\(name), \(text.utf16.count) UTF-16 units, \(text.utf8.count) bytes")
             var worst = 0.0
