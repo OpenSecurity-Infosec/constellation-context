@@ -57,6 +57,47 @@ public struct NoteMerge: Equatable, Sendable {
         Set(lost).isSubset(of: split(LineEndings.plain(copy)))
     }
 
+    /// The lines of `text`, below its front matter and in it, that `other`
+    /// doesn't have in that place, not even with words added. They were taken
+    /// out there, or `other` was made by somebody who never saw them.
+    static func missing(of text: String, in other: String) -> [String] {
+        parts(of: text, in: other).flatMap(\.missing)
+    }
+
+    /// What `base` and `other` surely have in common: `base` without what is
+    /// `missing` in `other`. For a join with a version that came from nobody
+    /// knows where. Words of the base that aren't in it may be new to its
+    /// writer; with this as the base they count as added, and stay.
+    static func common(_ base: String, with other: String) -> String {
+        let parts = parts(of: base, in: other)
+        return parts[0].common.isEmpty ? parts[1].common : "---\n" + parts[0].common + "---\n" + parts[1].common
+    }
+
+    /// The front matter without its fences, and the text below it.
+    private static func parts(of text: String, in other: String) -> [(common: String, missing: [String])] {
+        func split(_ text: String) -> [[UInt8]] {
+            let (header, body) = HeaderMerge.split(LineEndings.plain(text.withoutMark))
+            return [Array((header?.dropFirst().dropLast().joined() ?? "").utf8), Array(body.utf8)]
+        }
+        return zip(split(text), split(other)).map { old, new in
+            var common: [UInt8] = [], missing: [String] = [], position = 0
+            for hunk in ByteDiff.hunks(from: old, to: new, by: .lines) {
+                common += old[position..<hunk.old.lowerBound]
+                position = hunk.old.upperBound
+                let gone = LostLines.of(String(decoding: old[hunk.old], as: UTF8.self), notIn: "", base: String(decoding: new[hunk.new], as: UTF8.self))
+                missing += gone
+                let known = Set(gone.map { Array($0.utf8) })
+                for line in old[hunk.old].split(separator: 0x0A, omittingEmptySubsequences: false).dropLast(old[hunk.old].last == 0x0A ? 1 : 0)
+                where !known.contains(Array(line)) {
+                    common += line
+                    if line.endIndex < old.count { common.append(0x0A) }
+                }
+            }
+            common += old[position...]
+            return (String(decoding: common, as: UTF8.self), missing)
+        }
+    }
+
     static func split(_ text: String) -> [String] {
         text.utf8.split(separator: 0x0A).map { String(decoding: $0, as: UTF8.self) }
     }

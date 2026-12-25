@@ -60,7 +60,10 @@ struct Rewrite {
             // It was made from the latest of those that it has all of.
             let start = Set(NoteMerge.split(base))
             let from = history.last { NoteMerge.holds(theirs, NoteMerge.split($0).filter { !start.contains($0) }) } ?? base
-            let joined = NoteMerge.join(base: from, mine: text, theirs: theirs, body: LineMerge.join)
+            // Or it is from before all of those: another program had read the
+            // file earlier and put its text over a newer one, whose words it
+            // is only about to join in. So what it lacks was not taken out.
+            let joined = NoteMerge.join(base: NoteMerge.common(from, with: theirs), mine: text, theirs: theirs, body: LineMerge.join)
             if !joined.lost.isEmpty, !keep(data, joined.lost) { return false }
             text = joined.text
             return true
@@ -90,8 +93,8 @@ struct Rewrite {
                 } else {
                     guard let theirs = NoteStore.decode(found), !theirs.isEmpty else {
                         // Being written this moment: it goes back to where its writer
-                        // has it. If that takes out yet another version, that is kept.
-                        if swap(draft, url) != 0 || (try? Data(contentsOf: draft)) == full || keep(found, nil) { unlink(draft.path) }
+                        // has it.
+                        Self.putBack(draft, found, over: full, at: url, swap: swap, keep: keep)
                         return giveUp(.failed)
                     }
                     out.append((draft, found))
@@ -116,5 +119,39 @@ struct Rewrite {
             expected = data
         }
         return giveUp(.failed)
+    }
+
+    /// Undoes a swap that took out a version nobody expected: `found`, which is
+    /// in `draft` now, goes back to the place where `ours` is.
+    ///
+    /// In between another program may have read ours and saved on top of it.
+    /// That is the latest then and has to be there in the end, but it knows
+    /// nothing of `found`, whose own writer is long done. So what it lacks is
+    /// kept in a copy.
+    static func putBack(
+        _ draft: URL, _ found: Data, over ours: Data, at url: URL,
+        swap: (URL, URL) -> Int32, keep: (_ other: Data, _ lost: [String]?) -> Bool
+    ) {
+        /// Whether the words of `data` are in `other` or in a copy.
+        func isSafe(_ data: Data, in other: Data?) -> Bool {
+            if data.isEmpty || data == other { return true }
+            guard let text = NoteStore.decode(data) else { return keep(data, nil) }
+            let lost = NoteMerge.missing(of: text, in: other.flatMap(NoteStore.decode) ?? "")
+            return lost.isEmpty || keep(data, lost)
+        }
+        var before = ours, back = found
+        for _ in 0..<50 {
+            guard swap(draft, url) == 0 else { break }
+            // Unreadable: it stays where it is, for the next start.
+            guard let out = try? Data(contentsOf: draft) else { return }
+            if out == before {
+                unlink(draft.path)
+                return
+            }
+            guard isSafe(back, in: out) else { return }
+            (before, back) = (back, out)
+        }
+        // The file is gone, or never rests.
+        if isSafe(back, in: try? Data(contentsOf: url)) { unlink(draft.path) }
     }
 }
