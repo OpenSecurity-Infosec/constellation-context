@@ -41,9 +41,17 @@ public struct ClientApp: Sendable, Equatable {
 final class ClientSession: @unchecked Sendable {
     private let lock = NSLock()
     private var current = ClientApp.unknown
+    private var name: String?
 
     var app: ClientApp {
         get { lock.withLock { current } }
         set { lock.withLock { current = newValue } }
+    }
+
+    /// Set once: a second `initialize` with another name would otherwise
+    /// bring another AI's level with it.
+    var agent: String? {
+        get { lock.withLock { name } }
+        set { lock.withLock { name = name ?? newValue } }
     }
 }

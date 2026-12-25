@@ -419,6 +419,14 @@ public struct AIAccess: SettingsGroup {
     public static let fields: [SettingsField<Self>] = [.value("may", \.may)]
 }
 
+/// The answer to "what may this AI do?". Levels per folder and per pack
+/// belong here once they exist.
+public struct AIGrant: Equatable, Sendable {
+    public var level: AILevel
+    /// False: an edit waits until the person keeps it.
+    public var savesRightAway = false
+}
+
 public struct AIsSettings: SettingsGroup {
     /// AIs the user has decided about, by id.
     public var known = SettingsMap<AIAccess>()
@@ -433,6 +441,19 @@ public struct AIsSettings: SettingsGroup {
     public init() {}
 
     public func level(of ai: String) -> AILevel { known[ai]?.may ?? .forNewAI }
+
+    /// What an AI may do right now, for code that acts on its behalf. Nil is
+    /// an AI that didn't say its name.
+    ///
+    /// A key this version doesn't know may narrow the level, to some folders
+    /// for example, so an AI it stands beside only reads.
+    public func grant(for ai: String?) -> AIGrant {
+        guard let ai, let access = known[ai], leftovers.unknown.isEmpty, access.leftovers == SettingsLeftovers()
+        else { return AIGrant(level: .forNewAI) }
+        // Read as "hold it" when it can't be read.
+        let trusted = trustedEditsSaveRightAway && leftovers.unread["trustedEditsSaveRightAway"] == nil
+        return AIGrant(level: access.may, savesRightAway: access.may == .writes && trusted)
+    }
 
     public static let fields: [SettingsField<Self>] = [
         .value("known", \.known),

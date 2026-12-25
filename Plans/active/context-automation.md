@@ -58,6 +58,50 @@ the others are read themselves, and so are all of them when there is no usable
 index or it stays locked for 250 ms. Both ways give the same answer, except that a
 few very rare letters typed in capitals are found only without the index.
 
+### `edit`, `undo`, and what each AI may do
+
+| | |
+| --- | --- |
+| `edit` | `path`, `base` (the `version` from `read_note`), `changes` (`find`, `replace`, and `why` if given), and if wanted `turn` and `did`. All changes are made, or none. Answers `path`, `state` (`saved` or `waiting`), `version` and `turn`. |
+| `undo` | `turn`. Answers each note's `path` and `state`: `undone`, `nothing_saved`, `stays_saved`, `needs_person`, `missing`, `read_only` or `not_saved`. |
+| Which notes | Those `read_note` reads: Scratch, a project's `context.md` and its `docs`. Every other place, a private note, a companion, a note with parts left out for AIs and a missing note all answer "No note called …". |
+| The only way in | `Workspace.apply(.agent(…))`. |
+
+| Level | `edit` | `undo` |
+| --- | --- | --- |
+| `reads`, where every AI starts | Refused | Refused |
+| `suggests` | Waits until the person keeps it | Withdraws what waits. What was saved stays, and the person can undo it |
+| `writes` | Saved at once, or waits when the setting "When a writing AI changes something" says so | Takes back all of the turn |
+
+Reading, searching, `create_note` and `add_document` work at every level: they
+read or add, and change nothing that is there.
+
+- **Where the level comes from.** `ais.known.<name>.may` in the app's
+  `settings.json`, read again at every call (`AILevels.swift`). A missing or
+  damaged file, a level or a key under `ais` that this version doesn't know:
+  the AI only reads. No tool writes that file, and no AI may change the setting.
+- **This is a guard against mistakes and not a wall.** The name is what the AI
+  calls itself in `initialize` (`clientInfo.name`, cleaned to one line of at
+  most 64 characters). Any program the person runs could use another AI's name,
+  or write the files itself. An AI without a name only reads. The first name of
+  a connection counts until it ends.
+- **Passwords.** `read_note` shows `[blacked out]`, and an edit holding that
+  mark is refused. Words that reach into a password are "not in the note",
+  so it can't be guessed letter by letter, and it can't be changed. An edit that
+  would make Context stop recognizing one, by changing "Password:" beside it,
+  is refused, and an undo that would do it is left to the person. This is
+  checked when the AI asks. It isn't checked again when the person keeps a waiting edit.
+- **Unsaved words.** `contextctl` can't see what is typed in the app and not
+  saved yet (about 0.6 seconds). It edits the file, and the app joins both when it
+  saves. Where both changed the same words, the person's stay, although the AI
+  was told "saved".
+- **An old `base`** is fine as long as the words to replace are still there once.
+- **Stopped in the middle** of an edit, the note is as before or as after. If it is as
+  before, the change waits in the turn, and `undo` withdraws it.
+- No answer quotes the note. `find` is matched byte for byte, so in a note with
+  Windows line ends it must have those.
+- Levels for each folder and pack are not built. They belong in `AIGrant`.
+
 - Errors say what was wrong (`ToolError.swift`): unknown project/tool names
   get the closest known names (edit distance, then shared prefix), and a
   missing or wrongly typed argument names the argument and expected type.
