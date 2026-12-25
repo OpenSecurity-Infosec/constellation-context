@@ -2,6 +2,7 @@ import Foundation
 
 /// The namespaces that matter in an Office file. An element counts by its
 /// namespace, never by its prefix, or words Word ignores would pass for text.
+/// The names are exact: a made-up one that looks like Microsoft's is `other`.
 package enum XMLSpace: Equatable, Sendable {
     /// No namespace.
     case none
@@ -10,37 +11,45 @@ package enum XMLSpace: Equatable, Sendable {
     case drawing
     /// Charts and diagrams, whose words are in parts that aren't read.
     case embedded
-    /// Microsoft's later additions.
-    case microsoft
+    /// Word's later additions. None adds text of its own.
+    case extra
     case other
 
-    init(_ name: String) {
-        let old = "http://schemas.openxmlformats.org/", strict = "http://purl.oclc.org/ooxml/"
+    init(_ name: String) { self = Self.known[name] ?? (name.isEmpty ? .none : .other) }
+
+    private static let known: [String: XMLSpace] = {
+        let open = "http://schemas.openxmlformats.org/", strict = "http://purl.oclc.org/ooxml/"
         let microsoft = "http://schemas.microsoft.com/office/"
-        switch name {
-        case "": self = .none
-        case old + "wordprocessingml/2006/main", strict + "wordprocessingml/main": self = .word
-        case old + "officeDocument/2006/math", strict + "officeDocument/math": self = .math
-        case old + "officeDocument/2006/relationships", strict + "officeDocument/relationships": self = .relationships
-        case old + "package/2006/relationships": self = .package
-        case old + "markup-compatibility/2006": self = .compatibility
-        case old + "drawingml/2006/main", strict + "drawingml/main",
-             old + "drawingml/2006/picture", strict + "drawingml/picture",
-             old + "drawingml/2006/wordprocessingDrawing", strict + "drawingml/wordprocessingDrawing",
-             microsoft + "word/2010/wordprocessingShape", microsoft + "word/2010/wordprocessingGroup",
-             microsoft + "word/2010/wordprocessingCanvas", microsoft + "word/2010/wordprocessingInk",
-             microsoft + "word/2010/wordprocessingDrawing", microsoft + "drawing/2010/main",
-             "urn:schemas-microsoft-com:vml", "urn:schemas-microsoft-com:office:office",
-             "urn:schemas-microsoft-com:office:word":
-            self = .drawing
-        default:
-            if name.hasPrefix(old + "drawingml/") || name.hasPrefix(strict + "drawingml/") || name.contains("chartex") {
-                self = .embedded
-            } else {
-                self = name.hasPrefix(microsoft) ? .microsoft : .other
-            }
+        var known: [String: XMLSpace] = [
+            open + "wordprocessingml/2006/main": .word, strict + "wordprocessingml/main": .word,
+            open + "officeDocument/2006/math": .math, strict + "officeDocument/math": .math,
+            open + "officeDocument/2006/relationships": .relationships,
+            strict + "officeDocument/relationships": .relationships,
+            open + "package/2006/relationships": .package, open + "markup-compatibility/2006": .compatibility,
+        ]
+        for name in ["main", "picture", "wordprocessingDrawing", "lockedCanvas"] {
+            known[open + "drawingml/2006/" + name] = .drawing
+            known[strict + "drawingml/" + name] = .drawing
         }
-    }
+        for name in ["chart", "diagram", "chartDrawing"] {
+            known[open + "drawingml/2006/" + name] = .embedded
+            known[strict + "drawingml/" + name] = .embedded
+        }
+        for name in ["Shape", "Group", "Canvas", "Ink", "Drawing"] {
+            known[microsoft + "word/2010/wordprocessing" + name] = .drawing
+        }
+        for name in ["drawing/2010/main", "drawing/2010/picture", "drawing/2014/main"] { known[microsoft + name] = .drawing }
+        for name in ["vml", "office:office", "office:word"] { known["urn:schemas-microsoft-com:" + name] = .drawing }
+        for name in ["2014/chartex", "2015/9/8/chartex", "2015/10/21/chartex", "2016/5/9/chartex", "2016/5/10/chartex",
+                     "2016/5/11/chartex", "2016/5/12/chartex", "2016/5/13/chartex", "2016/5/14/chartex"] {
+            known[microsoft + "drawing/" + name] = .embedded
+        }
+        for name in ["2006/wordml", "2010/wordml", "2012/wordml", "2015/wordml/symex", "2016/wordml/cid", "2018/wordml",
+                     "2018/wordml/cex", "2020/wordml/sdtdatahash", "2023/wordml/word16du", "2024/wordml/sdtformatlock"] {
+            known[microsoft + "word/" + name] = .extra
+        }
+        return known
+    }()
 }
 
 /// Reads XML from a stranger one tag at a time. Apple's `XMLParser` is not
@@ -51,7 +60,6 @@ package enum XMLSpace: Equatable, Sendable {
 /// no entities to expand), deep nesting, undeclared prefixes, other encodings.
 package struct XMLScanner {
     package struct Attribute {
-        let prefix: String
         let space: XMLSpace
         let name: String
         let value: Range<Int>
@@ -77,18 +85,25 @@ package struct XMLScanner {
         let isLiteral: Bool
     }
 
-    package static let largestDepth = 100
+    package static let largestDepth = 256
     static let largestName = 256
     static let maximumAttributes = 200
     static let largestPiece = 65_536
-    /// How many events pass between two checks for cancelling.
-    package static let checkEvery = 512
+    /// How many bytes are read between two checks for cancelling. A tag also
+    /// counts for each attribute, which costs more than its bytes.
+    package static let checkEvery = 16_384
+    private static let attributeWork = 32
+    /// Up to this many, comparing each with each is quicker than a set.
+    private static let fewAttributes = 8
 
     private let bytes: [UInt8]
     private var at = 0
-    private var events = 0
-    private var open: [(name: Range<Int>, declared: [String])] = []
-    private var spaces: [String: [XMLSpace]] = ["": [.none]]
+    private var work = 0
+    private var checkAt = XMLScanner.checkEvery
+    private var open: [(name: Range<Int>, declared: Set<String>)] = []
+    private var spaces: [String: [(space: XMLSpace, name: String)]] = [
+        "": [(.none, "")], "xml": [(.other, "http://www.w3.org/XML/1998/namespace")],
+    ]
     private var mustClose = false
     private var sawRoot = false
 
@@ -100,13 +115,14 @@ package struct XMLScanner {
     /// writing the same thing in another encoding.
     private static func utf8(_ input: [UInt8]) throws -> [UInt8] {
         var bytes = input
-        let isWide = [[0xFF, 0xFE], [0xFE, 0xFF], [0x3C, 0], [0, 0x3C]].contains(Array(input.prefix(2)))
+        // UTF-16 must carry its mark. Without one it fails below, as zeros.
+        let isWide = [[0xFF, 0xFE], [0xFE, 0xFF]].contains(Array(input.prefix(2)))
         if isWide {
             guard input.count % 2 == 0 else { throw DocumentError.unreadable }
-            let isLittle = input[0] == 0xFF || input[0] == 0x3C
+            let isLittle = input[0] == 0xFF
             var units: [UInt16] = []
             units.reserveCapacity(input.count / 2)
-            for i in stride(from: input[0] >= 0xFE ? 2 : 0, to: input.count, by: 2) {
+            for i in stride(from: 2, to: input.count, by: 2) {
                 let first = UInt16(input[i]), second = UInt16(input[i + 1])
                 units.append(isLittle ? second << 8 | first : first << 8 | second)
             }
@@ -133,8 +149,10 @@ package struct XMLScanner {
 
     /// Nil at the end of a well-formed part.
     package mutating func next() throws -> Event? {
-        events += 1
-        if events % Self.checkEvery == 0 { try Task.checkCancellation() }
+        if at + work >= checkAt {
+            try Task.checkCancellation()
+            checkAt = at + work + Self.checkEvery
+        }
         if mustClose {
             mustClose = false
             close()
@@ -197,7 +215,7 @@ package struct XMLScanner {
     }
 
     /// What a prefix stands for here, as `mc:Choice` needs.
-    package func space(ofPrefix prefix: String) -> XMLSpace? { spaces[prefix]?.last }
+    package func space(ofPrefix prefix: String) -> XMLSpace? { spaces[prefix]?.last?.space }
 
     // MARK: - Pieces
 
@@ -273,30 +291,37 @@ package struct XMLScanner {
             at += 1
         }
 
-        var declared: [String] = []
+        var declared: Set<String> = []
         for item in raw where item.prefix == "xmlns" || (item.prefix.isEmpty && item.name == "xmlns") {
             let prefix = item.prefix.isEmpty ? "" : item.name
-            guard !declared.contains(prefix) else { throw DocumentError.unreadable }
-            declared.append(prefix)
-            spaces[prefix, default: []].append(XMLSpace(try string(item.value)))
+            guard declared.insert(prefix).inserted else { throw DocumentError.unreadable }
+            let name = try string(item.value)
+            guard prefix != "xml", !(name.isEmpty && !prefix.isEmpty) else { throw DocumentError.unreadable }
+            spaces[prefix, default: []].append((XMLSpace(name), name))
         }
         open.append((whole, declared))
 
         var attributes: [Attribute] = []
+        var names: [String] = []
         for item in raw where item.prefix != "xmlns" && !(item.prefix.isEmpty && item.name == "xmlns") {
-            let space: XMLSpace
-            if item.prefix.isEmpty { space = .none } else if item.prefix == "xml" { space = .other } else {
+            var space = XMLSpace.none, spaceName = ""
+            if !item.prefix.isEmpty {
                 guard let known = spaces[item.prefix]?.last else { throw DocumentError.unreadable }
-                space = known
+                (space, spaceName) = known
+                // Both spellings of Word's own namespaces are read as one.
+                if [.word, .math, .relationships].contains(space) { spaceName = "\(space)" }
             }
-            // The same attribute twice, or once under each of two prefixes.
-            guard !attributes.contains(where: {
-                $0.name == item.name && ($0.prefix == item.prefix || ($0.space == space && space != .other && space != .microsoft))
-            }) else { throw DocumentError.unreadable }
-            attributes.append(Attribute(prefix: item.prefix, space: space, name: item.name, value: item.value))
+            names.append("\(spaceName) \(item.name)")
+            attributes.append(Attribute(space: space, name: item.name, value: item.value))
         }
+        // The same attribute twice, also under two prefixes that mean the same.
+        let isRepeated = names.count > Self.fewAttributes
+            ? Set(names).count < names.count
+            : names.indices.contains { names[..<$0].contains(names[$0]) }
+        guard !isRepeated else { throw DocumentError.unreadable }
+        work += raw.count * Self.attributeWork
         let (prefix, name) = try split(whole)
-        guard let space = spaces[prefix]?.last else { throw DocumentError.unreadable }
+        guard let space = spaces[prefix]?.last?.space else { throw DocumentError.unreadable }
         return Tag(space: space, name: name, attributes: attributes)
     }
 

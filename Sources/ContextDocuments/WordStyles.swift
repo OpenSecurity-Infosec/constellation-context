@@ -52,8 +52,8 @@ struct WordStyles {
         var basedOn: String?
         var hides: Bool?
         var isHeading: Bool?
-        /// Two styles with one id. Which one Word takes would be a guess.
-        var isRepeated = false
+        /// Two styles with one id, or one that contradicts itself.
+        var isDoubtful = false
     }
 
     private var styles: [String: Style] = [:]
@@ -68,21 +68,25 @@ struct WordStyles {
     init(reading part: XMLScanner) throws {
         var part = part
         var current: String?
+        var toggles: Set<String> = []
         try part.eachTag(root: "styles") { scanner, tag, path in
             switch tag.name {
             case "style":
                 current = nil
                 guard let id = try scanner.value(.word, "styleId", of: tag) else { return }
                 let kind = try scanner.value(.word, "type", of: tag).flatMap(Kind.init) ?? .paragraph
-                if styles[id] == nil { styles[id] = Style(kind: kind) } else { styles[id]?.isRepeated = true }
+                if styles[id] == nil { styles[id] = Style(kind: kind) } else { styles[id]?.isDoubtful = true }
                 folded[id.lowercased()] = id
                 if let mark = try scanner.value(.word, "default", of: tag), !["0", "false", "off"].contains(mark) {
                     defaults[kind] = id
                 }
                 if Self.isHeading(id) { styles[id]?.isHeading = true }
                 current = id
-            case "vanish", "specVanish", "webHidden":
+            case "rPr": toggles = []
+            case "vanish", "specVanish":
                 let hides = try scanner.isOn(tag)
+                // Twice in one place isn't valid, and could mean either.
+                if !toggles.insert(tag.name).inserted, let current { styles[current]?.isDoubtful = true }
                 if path.contains("docDefaults") {
                     hidesEverything = hidesEverything || hides
                 } else if let current {
@@ -130,7 +134,7 @@ struct WordStyles {
         for step in chain.reversed() {
             guard let style = styles[step] else { continue }
             if let hides = style.hides { visibility = hides ? .hidden : .shown }
-            if style.isRepeated { visibility = .unsure }
+            if style.isDoubtful { visibility = .unsure }
             isHeading = style.isHeading ?? isHeading
             known[step] = (visibility, isHeading)
         }
@@ -192,12 +196,18 @@ enum WordNumbering {
 }
 
 enum WordSettings {
-    /// Headers for even pages are kept in the file but not shown without this.
-    static func hasEvenPages(_ part: XMLScanner) throws -> Bool {
+    /// Headers for even pages are kept in the file but not shown without
+    /// this. Nil when the value makes no sense.
+    static func hasEvenPages(_ part: XMLScanner) throws -> Bool? {
         var part = part
-        var result = false
+        var result: Bool? = false
         try part.eachTag(root: "settings") { scanner, tag, path in
-            if tag.name == "evenAndOddHeaders", path.count == 1 { result = try scanner.isOn(tag) }
+            guard tag.name == "evenAndOddHeaders", path.count == 1 else { return }
+            switch try scanner.value(.word, "val", of: tag, limit: .max) {
+            case nil, "1", "true", "on": result = true
+            case "0", "false", "off": result = false
+            default: result = nil
+            }
         }
         return result
     }

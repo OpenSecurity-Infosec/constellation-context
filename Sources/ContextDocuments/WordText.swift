@@ -37,6 +37,8 @@ struct WordText {
         var isDeleted: Bool
         /// Directly in a run, or in a branch directly in a run.
         var isInRun = false
+        /// A paragraph of text drawn in a locked canvas.
+        var isDrawnParagraph = false
         /// Its content has begun, so its properties can't change any more.
         var isSettled = false
         /// For `mc:AlternateContent`: a branch was taken.
@@ -49,6 +51,8 @@ struct WordText {
 
     private struct Run {
         var hidesItself: Bool?
+        var toggles: Set<String> = []
+        var isDoubtful = false
         var style: String?
     }
 
@@ -142,7 +146,7 @@ struct WordText {
 
     private static let settings: Set<String> = ["pPr", "rPr", "tblPr", "trPr", "tcPr", "numPr", "sectPr"]
     private static let hiding: Set<String> = [
-        "vanish", "specVanish", "webHidden", "rStyle", "pStyle", "tblStyle", "rPr", "del", "moveFrom", "hidden",
+        "vanish", "specVanish", "rStyle", "pStyle", "tblStyle", "rPr", "del", "moveFrom", "hidden",
         "cellDel", "cellMerge", "vMerge", "hMerge",
     ]
     private static let properties = ["p": "pPr", "r": "rPr", "tbl": "tblPr", "tr": "trPr", "tc": "tcPr"]
@@ -188,13 +192,25 @@ struct WordText {
             }
         case .drawing:
             if tag.name == "OLEObject" { output.notices.insert(.notRead) }
+            // A locked canvas has its words in place. Word shows none of the
+            // drawing text elsewhere, or keeps it in a part of its own.
+            let isCanvas = ["t", "p", "br"].contains(tag.name) && frames.contains { $0.space == .drawing && $0.name == "lockedCanvas" }
+            if tag.name == "t" {
+                guard isCanvas else { return try skip(.unsure, isText: true) }
+                return try add(try words())
+            }
+            if isCanvas, tag.name == "p" {
+                frame.isDrawnParagraph = true
+                paragraphs.append(Paragraph(styleVisibility: .shown, isInCell: !cells.isEmpty))
+            } else if isCanvas, tag.name == "br" { try add("\n") }
             try hideShape(tag, &frame)
         case .compatibility:
-            guard try takesBranch(tag) else { return try skip(.shown) }
+            guard let passed = try takesBranch(tag) else { break }
+            return try skip(passed)
         case .embedded:
             output.notices.insert(.notRead)
             return try skip(.hidden)
-        case .none, .relationships, .package, .microsoft, .other:
+        case .none, .relationships, .package, .extra, .other:
             return try skip(.unsure)
         }
         frames.append(frame)
@@ -303,10 +319,13 @@ struct WordText {
             // Properties. Those of an old version never get here.
             let owner = frames.dropLast().last
             switch (parent.name, tag.name) {
-            case ("rPr", "vanish"), ("rPr", "specVanish"), ("rPr", "webHidden"):
+            // `webHidden` is hidden in Word's web view only.
+            case ("rPr", "vanish"), ("rPr", "specVanish"):
                 if owner?.isInRun == true, !runs.isEmpty {
                     let hides = try scanner.isOn(tag)
                     runs[runs.count - 1].hidesItself = hides || runs[runs.count - 1].hidesItself == true
+                    // Twice isn't valid, and could mean either.
+                    if !runs[runs.count - 1].toggles.insert(tag.name).inserted { runs[runs.count - 1].isDoubtful = true }
                 }
             case ("rPr", "rStyle"):
                 if owner?.isInRun == true, !runs.isEmpty { runs[runs.count - 1].style = try value() }
@@ -365,6 +384,7 @@ struct WordText {
             if fields.dropFirst(floor).contains(where: \.isHiding) { output.notices.insert(.unsure) }
             while fields.count > floor { endField() }
         }
+        if frame.isDrawnParagraph { try endParagraph() }
         guard frame.space == .word else { return }
         switch frame.name {
         case "p": try endParagraph()
@@ -447,7 +467,7 @@ struct WordText {
 
         if isRun, let run = runs.last {
             if let hides = run.hidesItself {
-                if hides { hideLast(.hidden) }
+                if hides { hideLast(run.isDoubtful ? .unsure : .hidden) }
             } else {
                 hideLast(output.styles.visibility(
                     run: run.style, inside: [paragraphs.last?.styleVisibility ?? .shown] + tables.map(\.styleVisibility)))
@@ -466,6 +486,8 @@ struct WordText {
         if tag.name == "docPr" || tag.name == "cNvPr" {
             if let hidden = try scanner.value(.none, "hidden", of: tag), !["0", "false", "off"].contains(hidden) {
                 hideLast(.hidden)
+                // In a canvas the name sits one level further in.
+                if frames.count > 1, frames[frames.count - 1].name.hasPrefix("nv") { hide(&frames[frames.count - 2], .hidden) }
             }
         } else if let style = try scanner.value(.none, "style", of: tag, limit: .max) {
             let plain = style.lowercased().filter { !$0.isWhitespace }
@@ -479,30 +501,24 @@ struct WordText {
         frames[at].visibility = frames[at - 1].visibility
     }
 
-    /// One branch of `mc:AlternateContent`. They say the same thing twice.
-    private mutating func takesBranch(_ tag: Tag) throws -> Bool {
+    /// One branch of `mc:AlternateContent`, since they say the same thing
+    /// twice. Nil when it is taken, or how to pass over it: a choice that
+    /// isn't understood may be what Word shows, so any text in it is a doubt.
+    private mutating func takesBranch(_ tag: Tag) throws -> WordVisibility? {
         let last = frames.count - 1
-        switch tag.name {
-        case "AlternateContent": return true
-        case "Choice", "Fallback":
-            guard frames[last].space == .compatibility, frames[last].name == "AlternateContent",
-                  !frames[last].hasBranch else { return false }
-            if tag.name == "Choice" {
-                let needs = try (scanner.value(.none, "Requires", of: tag) ?? "").split(separator: " ")
-                let isKnown = !needs.isEmpty && needs.allSatisfy {
-                    let space = scanner.space(ofPrefix: String($0))
-                    return space != nil && space != .other && space != XMLSpace.none
-                }
-                guard isKnown else {
-                    // Word may know it, and then shows this and not the rest.
-                    output.notices.insert(.unsure)
-                    return false
-                }
-            }
-            frames[last].hasBranch = true
-            return true
-        default: return false
+        if tag.name == "AlternateContent" { return nil }
+        guard ["Choice", "Fallback"].contains(tag.name), frames[last].space == .compatibility,
+              frames[last].name == "AlternateContent" else { return .unsure }
+        guard !frames[last].hasBranch else { return .hidden }
+        if tag.name == "Choice" {
+            let needs = try (scanner.value(.none, "Requires", of: tag) ?? "").split(separator: " ")
+                .map { scanner.space(ofPrefix: String($0)) }
+            if needs.contains(.embedded) { output.notices.insert(.notRead) }
+            let readable: [XMLSpace?] = [.word, .math, .relationships, .drawing, .extra]
+            guard !needs.isEmpty, needs.allSatisfy(readable.contains) else { return .unsure }
         }
+        frames[last].hasBranch = true
+        return nil
     }
 
     // MARK: - Fields

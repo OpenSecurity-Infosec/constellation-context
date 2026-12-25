@@ -111,6 +111,51 @@ import Testing
         #expect(events <= 5000 + XMLScanner.checkEvery)
     }
 
+    /// Work counts, not events: a tag full of attributes is a lot of it.
+    @Test func cancellingStopsBetweenHeavyTags() async throws {
+        let tag = "<b" + (0..<190).map { " a\($0)=\"\"" }.joined() + "/>"
+        let xml = Array("<a>\(String(repeating: tag, count: 400))</a>".utf8)
+        let after = await Task { () -> Int in
+            var events = 0
+            #expect(throws: CancellationError.self) {
+                var scanner = try XMLScanner(xml)
+                while try scanner.next() != nil {
+                    events += 1
+                    if events == 10 { withUnsafeCurrentTask { $0?.cancel() } }
+                }
+            }
+            return events - 10
+        }.value
+        #expect(after <= 8)
+    }
+
+    /// Nothing calls itself, so depth costs no stack. A thread's usual
+    /// 512 KB is much less than the main thread has.
+    @Test func deepNestingFitsASmallStack() async throws {
+        let folder = try WordFolder()
+        // 60 tables in tables, 4 elements each, and what is around them.
+        let open = "<w:tbl><w:tr><w:tc><w:sdt>", close = "</w:sdt></w:tc></w:tr></w:tbl>"
+        let body = String(repeating: open, count: 60) + Docx.p(Docx.r("deep")) + String(repeating: close, count: 60)
+        let deep = try file(Docx.file(body), in: folder)
+        let texts = await withCheckedContinuation { continuation in
+            let thread = Thread {
+                let read = try? WordReader.read(deep, meter: UnpackMeter(limit: WordReader.largestUnpacked))
+                continuation.resume(returning: read?.map(\.text))
+            }
+            thread.stackSize = 512 * 1024
+            thread.start()
+        }
+        #expect(texts == ["deep"])
+        func nested(_ count: Int) throws -> Int {
+            var scanner = try XMLScanner(Array((String(repeating: "<a>", count: count) + String(repeating: "</a>", count: count)).utf8))
+            var events = 0
+            while try scanner.next() != nil { events += 1 }
+            return events
+        }
+        #expect(try nested(256) == 512)
+        #expect(throws: DocumentError.unreadable) { try nested(257) }
+    }
+
     @Test func longTextComesInPiecesThatLoseNothing() throws {
         let words = String(repeating: "a&amp;é\u{1F600}&#x20AC;\n", count: 20_000)
         var scanner = try XMLScanner(Array("<a>\(words)</a>".utf8))

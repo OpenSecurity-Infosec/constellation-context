@@ -38,10 +38,17 @@ public struct WordReader: DocumentReader {
     static func read(_ file: DocumentFile, meter: UnpackMeter) throws -> [Passage] {
         guard file.size <= largestFile else { throw DocumentError.tooLarge(limit: largestFile) }
         let parts = try WordParts(ZipDirectory(of: file), meter: meter)
+        // Settings say nothing about hidden text, so a broken one is not worth
+        // losing the document over. Even-page headers then stay out.
+        var hasEvenPages: Bool? = false
+        do {
+            if let settings = try parts.auxiliary("settings") { hasEvenPages = try WordSettings.hasEvenPages(settings) }
+        } catch DocumentError.unreadable { hasEvenPages = nil }
         let output = WordOutput(
             styles: try parts.auxiliary("styles").map { try WordStyles(reading: $0) } ?? WordStyles(),
             numbering: try parts.auxiliary("numbering").map { try WordNumbering.read($0) } ?? [:],
-            hasEvenPages: try parts.auxiliary("settings").map { try WordSettings.hasEvenPages($0) } ?? false)
+            hasEvenPages: hasEvenPages ?? false)
+        if hasEvenPages == nil { output.notices.insert(.unsure) }
 
         guard let document = try parts.scanner(parts.main) else { throw DocumentError.unreadable }
         try WordText.read(document, as: .body, into: output)
