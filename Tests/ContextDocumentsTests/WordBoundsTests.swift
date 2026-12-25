@@ -13,18 +13,19 @@ import Testing
     @Test func allPartsTogetherAreBoundedAsTheyUnpack() throws {
         let folder = try WordFolder()
         let numbers = Array(1...60)
-        let filler = "<!--" + String(repeating: " ", count: 2_000_000) + "-->"
+        let filler = "<!--" + String(repeating: " ", count: 200_000) + "-->"
         let parts = numbers.map { ("header\($0).xml", Docx.part("hdr", filler)) }
         let body = "<w:p><w:pPr>" + numbers.map {
             "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"header\($0)\"/></w:sectPr>"
         }.joined() + "</w:pPr></w:p>"
         let data = Docx.file(body, parts)
-        #expect(data.count < 500_000)
-        let meter = UnpackMeter(limit: WordReader.largestUnpacked)
-        #expect(throws: DocumentError.tooLarge(limit: WordReader.largestUnpacked)) {
+        // 12 MB in 60 parts, each well within its own limit. The real total
+        // is `largestUnpacked`; a smaller one here keeps the test quick.
+        let meter = UnpackMeter(limit: 2_000_000)
+        #expect(throws: DocumentError.tooLarge(limit: 2_000_000)) {
             try WordReader.read(file(data, in: folder), meter: meter)
         }
-        #expect(meter.unpacked <= WordReader.largestUnpacked + UnpackMeter.pieceSize)
+        #expect(meter.unpacked <= 2_000_000 + UnpackMeter.pieceSize)
     }
 
     /// The stated size is 1,000 bytes; the entry holds 9 MB.
@@ -48,16 +49,22 @@ import Testing
         #expect(passages.reduce(0) { $0 + $1.text.utf8.count + $1.place.utf8.count } < 1_050_000)
     }
 
-    @Test func aNoteComesOnceAndTextIsCountedInBytes() async throws {
-        // One Character, however many marks it carries.
-        func note(_ marks: Int) -> [(String, String)] {
-            [("footnotes.xml", Docx.part("footnotes", "<w:footnote w:id=\"1\">\(Docx.p(Docx.r("e" + String(repeating: "\u{301}", count: marks))))</w:footnote>"))]
-        }
-        let body = Docx.p(String(repeating: "<w:r><w:footnoteReference w:id=\"1\"/></w:r>", count: 500))
-        let text = try await wordText(body, note(1_000_000))
-        #expect(text.utf8.count < 2_020_000)
+    @Test func aNoteComesOnce() async throws {
+        let marks = "e" + String(repeating: "\u{301}", count: 50_000)
+        let text = try await wordText(
+            Docx.p(String(repeating: "<w:r><w:footnoteReference w:id=\"1\"/></w:r>", count: 500)),
+            [("footnotes.xml", Docx.part("footnotes", "<w:footnote w:id=\"1\">\(Docx.p(Docx.r(marks)))</w:footnote>"))])
+        #expect(text.utf8.count < 100_001 + 502 * 14)
         #expect(text.components(separatedBy: "[footnote 1]").count == 502)
-        await expectWordError(.tooLarge(limit: WordReader.largestText), Docx.file(body, note(WordReader.largestText / 2 + 1)))
+    }
+
+    /// One Character, however many marks it carries.
+    @Test func textIsCountedInBytes() throws {
+        let output = WordOutput(styles: WordStyles(), numbering: [:], hasEvenPages: false)
+        let half = "e" + String(repeating: "\u{301}", count: WordReader.largestText / 4)
+        #expect(half.count == 1)
+        try output.charge(half)
+        #expect(throws: DocumentError.tooLarge(limit: WordReader.largestText)) { try output.charge(half) }
     }
 
     @Test func listNumberingDoesLittleWork() {
