@@ -7,8 +7,8 @@ import Foundation
 /// The one usage meter for the app, shared by every `ModelClient`
 /// `AIConfig` makes so reservations and day totals are never split
 /// across instances. The composition root lives here, not in a view:
-/// views never touch the disk. No screen reads the meter yet (card
-/// M3); this only counts and holds calls to the limits.
+/// views never touch the disk. The Usage tab (card M3) reads the
+/// meter through `UsageTabModel`; this file only composes them.
 ///
 /// The usage file is `~/Library/Application Support/ConstellationContext/usage.sqlite`.
 /// Creating the recorder and meter touches no disk: the recorder's
@@ -49,9 +49,14 @@ enum UsageMetering {
         // touched (in practice the main thread, from `AIFlow`);
         // `refreshRules` keeps it current afterwards.
         rules: ContextSettings.shared.usage,
-        // No confirmation screen exists yet (card M3), so a call over
-        // the ask-before limit is refused with a plain sentence.
-        confirm: { _ in false }
+        // A foreground call over the ask-before limit asks the
+        // person at the window where it was started (card M3);
+        // with no such window the answer is no. Background jobs
+        // never reach this closure.
+        confirm: { tokens in
+            let confirmer = await MainActor.run { LargeJobConfirmation.shared }
+            return await confirmer.ask(tokens: tokens)
+        }
     )
 
     /// Copies the current usage rules from the shared settings into
@@ -61,6 +66,7 @@ enum UsageMetering {
     static func refreshRules() {
         guard Thread.isMainThread else { return }
         meter.updateRules(ContextSettings.shared.usage)
+        meter.setPaused(ContextSettings.shared.usage.paused)
     }
 
     private nonisolated(unsafe) static var terminateObserver: NSObjectProtocol?

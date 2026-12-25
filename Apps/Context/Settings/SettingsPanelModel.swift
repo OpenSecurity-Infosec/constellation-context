@@ -202,6 +202,37 @@ final class SettingsPanelModel {
 
     func setText(_ id: String, _ value: String?) { commit(id, .text(value)) }
 
+    // MARK: - Usage limits
+
+    /// One step of the daily-limit line: 10,000 tokens. 0 is "No limit".
+    static let dailyLimitStep = 10_000
+
+    func setDailyLimit(_ tokens: Int) {
+        commit("usage.dailyLimit", .number(Double(Self.snappedDailyLimit(tokens))))
+    }
+
+    func adjustDailyLimit(bySteps steps: Int) {
+        setDailyLimit(settings.usage.dailyLimit + steps * Self.dailyLimitStep)
+    }
+
+    static func snappedDailyLimit(_ tokens: Int) -> Int {
+        let clamped = max(0, tokens)
+        return Int((Double(clamped) / Double(dailyLimitStep)).rounded()) * dailyLimitStep
+    }
+
+    /// 0 is "Never ask".
+    func setAskOver(_ tokens: Int) {
+        commit("usage.askOver", .number(Double(max(0, tokens))))
+    }
+
+    func setAtLimit(_ choice: AtLimit) {
+        commit("usage.atLimit", .text(choice.rawValue))
+    }
+
+    func setPaused(_ paused: Bool) {
+        commit("usage.paused", .bool(paused))
+    }
+
     func setAIModel(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         commit("aiModel", .text(trimmed == ModelConfig.defaultModel || trimmed.isEmpty ? nil : trimmed))
@@ -283,6 +314,10 @@ final class SettingsPanelModel {
             case ("baseVaultPath", .text(let v)): current.baseVaultPath = v
             case ("aiModel", .text(let v)): current.aiModel = v
             case ("aiBaseURL", .text(let v)): current.aiBaseURL = v
+            case ("usage.dailyLimit", .number(let v)): current.usage.dailyLimit = max(0, Int(v.rounded()))
+            case ("usage.askOver", .number(let v)): current.usage.askOver = max(0, Int(v.rounded()))
+            case ("usage.atLimit", .text(let v)): current.usage.atLimit = v.flatMap(AtLimit.init(rawValue:)) ?? .pauseBackground
+            case ("usage.paused", .bool(let v)): current.usage.paused = v
             default: break
             }
         }
@@ -318,6 +353,10 @@ final class SettingsPanelModel {
         case "baseVaultPath": .text(settings.baseVaultPath)
         case "aiModel": .text(settings.aiModel)
         case "aiBaseURL": .text(settings.aiBaseURL)
+        case "usage.dailyLimit": .number(Double(settings.usage.dailyLimit))
+        case "usage.askOver": .number(Double(settings.usage.askOver))
+        case "usage.atLimit": .text(settings.usage.atLimit.rawValue)
+        case "usage.paused": .bool(settings.usage.paused)
         default: .bool(false)
         }
     }

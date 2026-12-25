@@ -44,9 +44,13 @@ extension ContextWindowController {
         aiState = .thinking("\(action.title) with \(AIConfig.model.model)…")
         render(preservingFocus: true)
         let actions = AIActions(client: AIConfig.client)
+        // A job over the ask-before limit is asked here, at this window.
+        LargeJobConfirmation.shared.window = window
+        let sourceNoteID = noteID
         aiTask = Task { @MainActor [weak self] in
+            defer { LargeJobConfirmation.shared.window = nil }
             do {
-                let proposal = try await actions.propose(action, note: text, projectContext: projectContext)
+                let proposal = try await actions.propose(action, note: text, projectContext: projectContext, noteID: sourceNoteID)
                 guard !Task.isCancelled, let self else { return }
                 self.aiState = proposal.isNoChange
                     ? .failed("\(action.title): nothing to change.")
