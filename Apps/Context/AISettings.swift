@@ -16,7 +16,12 @@ enum AIConfig {
     }
 
     static var client: ModelClient {
-        ModelClient(config: model, apiKey: KeychainSecretStore().secret(for: keyAccount))
+        ModelClient(
+            config: model,
+            apiKey: KeychainSecretStore().secret(for: keyAccount),
+            usageSink: UsageMetering.sink,
+            gate: UsageMetering.gate
+        )
     }
 }
 
