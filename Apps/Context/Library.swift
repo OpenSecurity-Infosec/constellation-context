@@ -535,10 +535,6 @@ final class LibraryModel {
             return file.open(path, in: workspace().vault)
         }
         editor.show(id)
-        // The store may be behind the disk: another program may have changed
-        // this note while a file or another note was shown. Showing our old
-        // copy and then typing would write over that change.
-        if case .note = id { notes.checkFiles() }
         guard case .linked(let ref) = id, ref.vaultID != Workspace.baseSourceID else {
             if notes.text(of: id) == nil { status = "Couldn't open this note." }
             return

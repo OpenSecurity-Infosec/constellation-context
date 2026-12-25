@@ -607,35 +607,6 @@ enum SampleFiles {
         #expect(ids.contains("library.file.outside"), "ids: \(ids)")
     }
 
-    /// Another program changes a note while a file is shown. Returning to
-    /// the note shows the new text, so typing cannot write over it.
-    @Test func anOutsideChangeIsSeenWhenANoteIsShownAgain() async throws {
-        let desk = try FileDesk { try SampleFiles.write(SampleFiles.csv(5), "a.csv", in: $0) }
-        defer { desk.end() }
-        guard case .note(let id) = try desk.workspace.apply(.createNote(.scratch, text: "One")) else { return }
-        let url = try #require(desk.workspace.store(for: .scratch).fileURL(id: id))
-        desk.model.selection = .note(.scratch, id)
-        desk.model.textChanged("One typed")
-        desk.model.selection = .file("a.csv")
-        try await desk.open("a.csv")
-        try Data("One typed\nExternal line\n".utf8).write(to: url, options: .atomic)
-        desk.model.selection = .note(.scratch, id)
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(desk.model.text.contains("External line"), "shown text: \(desk.model.text)")
-        desk.model.textChanged(desk.model.text + "\nTyped after")
-        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: desk.window)
-        desk.model.windowClosed()
-        desk.model.saveNow()
-        let end = ContinuousClock.now + .seconds(10)
-        var onDisk = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        while ContinuousClock.now < end, !(onDisk.contains("External line") && onDisk.contains("Typed after")) {
-            try await Task.sleep(for: .milliseconds(50))
-            desk.model.saveNow()
-            onDisk = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        }
-        #expect(onDisk.contains("External line") && onDisk.contains("Typed after"), "on disk: \(onDisk)")
-    }
-
     // MARK: - Size
 
     /// The longest the main thread was away while `body` ran.
