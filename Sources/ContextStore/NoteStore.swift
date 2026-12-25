@@ -260,7 +260,7 @@ public final class NoteStore: @unchecked Sendable {
             guard let entry = entries[id] else { return }
             let typed = entry.note.text, base = base ?? entry.base
             var text = text
-            if entry.dirty, !base.utf8.elementsEqual(typed.utf8), !text.utf8.elementsEqual(typed.utf8) {
+            if entry.dirty, !base.isSame(as: typed), !text.isSame(as: typed) {
                 let joined = NoteMerge.join(base: base, mine: typed, theirs: text, body: LineMerge.join)
                 guard joined.lost.isEmpty else { throw WorkspaceError.changedSince }
                 text = joined.text
@@ -509,7 +509,7 @@ public final class NoteStore: @unchecked Sendable {
             let theirs = Self.decode(data)
             if !isNew, !entry.behind {
                 // The same bytes under another name or date need no write.
-                if theirs.map({ $0.utf8.elementsEqual(mine.utf8) }) == true {
+                if theirs.map({ $0.isSame(as: mine) }) == true {
                     entry.settle(mine, file: data, says: mine, stamp: stamp)
                 } else if put(mine, over: data, at: file, &entry, &kept) == nil {
                     continue
@@ -518,15 +518,15 @@ public final class NoteStore: @unchecked Sendable {
             }
             if isInDoubt(&entry, data, theirs, stamp), !certain { break }
             let joined = theirs.map { theirs in
-                if let ready = prepared[entry.note.id], ready.data == data, ready.base.utf8.elementsEqual(entry.base.utf8),
-                   ready.mine.utf8.elementsEqual(mine.utf8) { return ready.joined }
+                if let ready = prepared[entry.note.id], ready.data == data, ready.base.isSame(as: entry.base),
+                   ready.mine.isSame(as: mine) { return ready.joined }
                 return NoteMerge.join(base: entry.base, mine: mine, theirs: theirs, body: LineMerge.join)
             }
             if joined?.lost.isEmpty != true {
                 guard keep(data, joined?.lost, of: entry.note, beside: url, &kept) else { break }
             }
             guard (try? Data(contentsOf: file)) == data else { continue }
-            if let joined, let theirs, joined.text.utf8.elementsEqual(theirs.utf8) {
+            if let joined, let theirs, joined.text.isSame(as: theirs) {
                 entry.settle(mine, file: data, says: theirs, stamp: stamp)
             } else if put(joined?.text ?? mine, over: data, at: file, &entry, &kept) == nil {
                 continue
@@ -555,8 +555,8 @@ public final class NoteStore: @unchecked Sendable {
     /// nobody else changes that copy, it follows the note.
     private func keepBeside(_ note: ContextNote, _ url: URL) -> UUID? {
         if let last = keptBeside[note.id], let copy = entries[last.copy], !copy.dirty, !copy.note.isTrashed,
-           copy.note.text.utf8.elementsEqual(last.text.utf8) {
-            guard !note.text.utf8.elementsEqual(last.of.utf8) else { return last.copy }
+           copy.note.text.isSame(as: last.text) {
+            guard !note.text.isSame(as: last.of) else { return last.copy }
             let text = NoteMerge.copy(of: note.text, beside: last.text)
             entries[last.copy]?.note.text = text
             entries[last.copy]?.note.updatedAt = Date()
@@ -744,7 +744,7 @@ public final class NoteStore: @unchecked Sendable {
                     entries[id]?.doubt = latest.doubt
                     guard let text = read, !isDoubtful else { continue }
                     // Bytes, because Swift calls both spellings of é equal.
-                    if !text.utf8.elementsEqual(entry.note.text.utf8) {
+                    if !text.isSame(as: entry.note.text) {
                         entries[id]?.note.text = text
                         entries[id]?.note.updatedAt = now?.date ?? Date()
                     }
@@ -880,7 +880,7 @@ private extension NoteStore.Entry {
     mutating func settle(_ text: String, file data: Data, says fileText: String, stamp: FileStamp?) {
         base = text
         diskHash = SHA256.hash(data: data)
-        behind = !fileText.utf8.elementsEqual(text.utf8)
+        behind = !fileText.isSame(as: text)
         self.stamp = behind ? nil : stamp
         dirty = false
         doubt = nil

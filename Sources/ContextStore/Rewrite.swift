@@ -100,7 +100,7 @@ struct Rewrite {
             }
             history.append(put)
             expected = full
-            guard text.utf8.elementsEqual(put.utf8) else { continue }
+            guard text.isSame(as: put) else { continue }
             func done(_ data: Data, _ stamp: FileStamp?) -> Outcome {
                 out.forEach { unlink($0.draft.path) }
                 return .done(text, data, stamp)
@@ -112,7 +112,7 @@ struct Rewrite {
             do { data = try Data(contentsOf: url) } catch CocoaError.fileReadNoSuchFile { return giveUp(.missing) } catch { return giveUp(.failed) }
             if data == full { return done(full, now) }
             guard let theirs = NoteStore.decode(data), !theirs.isEmpty, join(theirs, data) else { return giveUp(.failed) }
-            if text.utf8.elementsEqual(theirs.utf8) { return done(data, now) }
+            if text.isSame(as: theirs) { return done(data, now) }
             expected = data
         }
         return giveUp(.failed)

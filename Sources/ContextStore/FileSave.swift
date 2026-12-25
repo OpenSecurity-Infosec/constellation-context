@@ -24,7 +24,7 @@ struct FileSave {
             do { data = try Data(contentsOf: target) } catch CocoaError.fileReadNoSuchFile { throw Failure.missing }
             let mine = Self.unmarked(text), theirs = NoteStore.decode(data)
             var put = mine
-            if let theirs, !theirs.utf8.elementsEqual(mine.utf8) {
+            if let theirs, !theirs.isSame(as: mine) {
                 let joined: NoteMerge
                 if let base = base.map(Self.unmarked) {
                     joined = NoteMerge.join(base: base, mine: mine, theirs: theirs, body: LineMerge.join)
@@ -37,7 +37,7 @@ struct FileSave {
             } else if theirs == nil, !keep(data, nil, beside: mine) {
                 throw Failure.notSaved
             }
-            if theirs?.utf8.elementsEqual(put.utf8) == true { return }
+            if theirs?.isSame(as: put) == true { return }
             let rewrite = Rewrite(url: target, old: data, base: theirs ?? "", swap: swap) { keep($0, $1, beside: mine) }
             switch rewrite.put(put) {
             case .done: return
