@@ -273,8 +273,14 @@ import Testing
         let foreign = base.appendingPathComponent("not-ours-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: foreign, withIntermediateDirectories: false)
         try Data().write(to: foreign.appendingPathComponent("lock"))
-        CopyFolder.cleanUpStale()
         func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+        // Another test or program tidying up right now may hold the leftover, and
+        // then this one rightly leaves it to that one, which a busy Mac can delay.
+        CopyFolder.cleanUpStale()
+        for _ in 0..<3_000 where exists(abandoned) {
+            usleep(20_000)
+            CopyFolder.cleanUpStale()
+        }
         withExtendedLifetime(used) { #expect(exists(used.url)) }
         #expect(!exists(abandoned))
         #expect(exists(starting))
