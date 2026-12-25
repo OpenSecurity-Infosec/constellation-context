@@ -40,7 +40,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | A1 Pictures, pages and crops for an AI | building | Opus 5.6 Low | `feat/handover` | | Which apps really take pictures needs a test with each app |
 | M2 Usage table, meter and limits | reviewed, fixes under way | Ember 1.1 High, reviewed by Opus 5.6 | `feat/usage-meter` `24d4dff` | 646 tests | The review found that trouble with the usage file could lift the limit, lose counts or hold up quitting |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
-| C18 Images and PDFs | building | Ember 1.1 High | `feat/pdf-image-readers` | | |
+| C18 Images and PDFs | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/pdf-image-readers` `4299ab5` | 720 tests, real Vision runs on made-up pages | No window shows the panes yet |
 | C19 Word files | review said no, being repaired | Opus 5.6 Low takes over | `feat/word-reader-2` | | Hidden and deleted text could reach an AI, and small files could use up memory. No file saved by Microsoft Word tried |
 
 Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 after C22. Connecting the file panes to the Library after C2, C18 and C19. C23 after C22. A2 in the editor after C15.
