@@ -186,7 +186,9 @@ public final class TablePaneModel: ObservableObject {
     }
 
     private func select(_ name: String, sort: TableSort?, filter: TableFilter?) async {
-        guard let info = tables.first(where: { $0.name == name }), let file else { return }
+        guard let info = tables.first(where: { $0.name == name }), !isClosed else { return }
+        // Given up on, because it kept changing.
+        guard let file else { return await reopen(selecting: name) }
         selectedTable = name
         self.sort = nil
         self.filter = nil
@@ -209,6 +211,7 @@ public final class TablePaneModel: ObservableObject {
 
     public func applyFilter(_ filter: TableFilter?) async {
         self.filter = filter
+        guard file != nil else { return await reopenGivenUp() }
         startOver()
         await firstPage()
     }
@@ -216,9 +219,15 @@ public final class TablePaneModel: ObservableObject {
     public func applySort(_ sort: TableSort?) async {
         let count = matching
         self.sort = sort
+        guard file != nil else { return await reopenGivenUp() }
         startOver()
         matching = count // sorting doesn't change it
         await firstPage()
+    }
+
+    private func reopenGivenUp() async {
+        guard !isClosed, let selectedTable else { return }
+        await reopen(selecting: selectedTable, sort: sort, filter: filter)
     }
 
     public func toggleSort(column: String) async {

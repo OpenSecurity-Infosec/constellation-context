@@ -121,7 +121,8 @@ public enum TableCell: Sendable, Equatable {
 /// `02134`, `+1`, `0x10` and `NaN` are text, so they are never changed.
 struct PlainNumber: Equatable {
     let value: Double
-    /// Written with an exponent, or too long for whole-number arithmetic.
+    /// False when written with an exponent or with too many digits for a
+    /// Double to hold them all.
     let isExact: Bool
 
     init?(_ text: some StringProtocol) {
