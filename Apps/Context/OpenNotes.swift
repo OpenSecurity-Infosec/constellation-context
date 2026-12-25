@@ -77,6 +77,8 @@ final class OpenNotes: NSObject {
     private var cancelSave: (() -> Void)?
     private var cancelFollow: (() -> Void)?
     private var cancelLook: (() -> Void)?
+    /// The pads being looked through, and whether to do it once more.
+    private var scans: [Pad: Bool] = [:]
     /// The write that ran out of time and is still going.
     private var lateWrite: UUID?
     /// The last conversion of a record with CRLF, asked for on each key.
@@ -92,6 +94,9 @@ final class OpenNotes: NSObject {
 
     /// After typing was written.
     var onSaved: (() -> Void)?
+    /// Other programs changed, added or removed notes of a pad: what lists
+    /// them is to be made again.
+    var onPadChanged: ((Pad) -> Void)?
     /// Starts saving a linked note through its connector.
     var saveLinked: ((LibraryItemID) -> Void)?
     /// Starts reading a linked note again through its connector.
@@ -156,7 +161,7 @@ final class OpenNotes: NSObject {
         }.map { ($0 as NSString).deletingLastPathComponent }
         // By folder, because a renamed note arrives under a name not known here.
         let folders = Set(openIDs.compactMap(url(of:)).compactMap(vault.relativePath(of:)).map { ($0 as NSString).deletingLastPathComponent })
-        if paths.isEmpty || !folders.isDisjoint(with: changed) { checkFiles() }
+        if paths.isEmpty || !folders.isDisjoint(with: changed) { checkOpenFiles() }
     }
 
     private func concerns(_ notification: Notification) -> Bool {
@@ -187,16 +192,43 @@ final class OpenNotes: NSObject {
         }
     }
 
-    /// Reads what other apps did to the open notes.
+    /// Reads what other apps did to the open notes, and soon after to the rest
+    /// of their pads.
     func checkFiles() {
+        checkOpenFiles()
+        openPads.forEach(scan)
+    }
+
+    /// Reads the open notes' files and no others, so it costs the same in a
+    /// pad with ten notes and with ten thousand.
+    private func checkOpenFiles() {
         if !locked.isEmpty { save() }
         followMoves()
-        for pad in openPads { workspace().store(for: pad).reloadFromDisk() }
         for id in Set(openIDs) {
+            if case .note(let pad, let note) = id { workspace().store(for: pad).reload(id: note) }
             if Self.isLocal(id) { readFile(id) } else { readLinked?(id) }
         }
         followAll(asStep: false)
         lookAgainIfInDoubt()
+    }
+
+    /// Looks through a pad's whole folder away from the main thread. Asked
+    /// again meanwhile, it does so once more after.
+    private func scan(_ pad: Pad) {
+        guard scans[pad] == nil else { return scans[pad] = true }
+        scans[pad] = false
+        let workspace = workspace(), store = workspace.store(for: pad)
+        Task { [weak self] in
+            let changed = await store.reloadInBackground()
+            guard let self, self.workspace() === workspace else { return }
+            let again = scans.removeValue(forKey: pad) == true
+            if changed {
+                followAll(asStep: false)
+                lookAgainIfInDoubt()
+                onPadChanged?(pad)
+            }
+            if again { scan(pad) }
+        }
     }
 
     private func lookAgainIfInDoubt() {
@@ -239,8 +271,7 @@ final class OpenNotes: NSObject {
         }
         if let pad {
             let store = workspace.store(for: pad)
-            store.reloadFromDisk()
-            return store.allNotes.first { store.fileURL(id: $0.id).flatMap(workspace.vault.relativePath(of:)) == path }.map { .note(pad, $0.id) }
+            return store.reload(at: workspace.vault.url(forRelativePath: path)).map { .note(pad, $0) }
         }
         if parts.count == 4, parts[0] == "Projects", parts[2] == "docs" { return .doc(project: parts[1], fileName: parts[3]) }
         return .linked(VaultNoteRef(vaultID: Workspace.baseSourceID, noteID: path))
@@ -317,10 +348,14 @@ final class OpenNotes: NSObject {
         Set(openIDs.compactMap { if case .note(let pad, _) = $0 { pad } else { nil } })
     }
 
-    /// Reads a note before an editor shows it. A pad's note is in the store
-    /// already, and a linked one comes from its connector.
+    /// Reads a note's file before an editor shows it: another program may have
+    /// changed it since its pad was last looked through. A linked one comes
+    /// from its connector.
     func open(_ id: LibraryItemID) {
-        if case .note = id { return }
+        if case .note(let pad, let note) = id {
+            workspace().store(for: pad).reload(id: note)
+            return lookAgainIfInDoubt()
+        }
         if pages[id] == nil, Self.isLocal(id), let url = url(of: id), let data = try? Data(contentsOf: url),
            let text = String(validating: data, as: UTF8.self) {
             pages[id] = Page(file: text)
@@ -337,6 +372,7 @@ final class OpenNotes: NSObject {
         typedInto = []
         locked = []
         asides = [:]
+        scans = [:]
         lateWrite = nil
     }
 
@@ -367,7 +403,7 @@ final class OpenNotes: NSObject {
             let store = workspace().store(for: pad)
             let change = store.takeOutsideChange(id: note)
             if case .keptBoth = change { keptOther(of: id) }
-            if change == .readOnly { locked.insert(id) } else if change != nil { store.reloadFromDisk() }
+            if change == .readOnly { locked.insert(id) } else if change != nil { store.reload(id: note) }
         }
         for id in Array(pages.keys) {
             if Self.isLocal(id) {

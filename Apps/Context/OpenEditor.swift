@@ -71,8 +71,10 @@ final class OpenEditor {
         view?.releaseMouse()
         notes.saveWhatWaits()
         note = next
+        // One whose file turns out to be gone shows what it last said.
+        let last = next.flatMap(notes.text(of:))
         next.map(notes.open)
-        text = next.flatMap(notes.text(of:)) ?? ""
+        text = next.flatMap(notes.text(of:)) ?? last ?? ""
         waitingIsStep = false
         view?.load(text)
         onText?(text)
