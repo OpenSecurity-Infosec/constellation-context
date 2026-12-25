@@ -13,7 +13,7 @@ Requirements: macOS 15+, Xcode 26 (Swift 6.1+). On this Mac, Command Line Tools 
 ```bash
 git clone <repo-url> context
 cd context
-swift test
+./Scripts/test.sh          # runs on cortex02; CONTEXT_TEST_HERE=1 runs on this Mac
 CONTEXT_REBUILD=1 ./Scripts/run-app.sh
 ```
 

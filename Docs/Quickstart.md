@@ -29,11 +29,13 @@ Use the selected Xcode toolchain (`xcode-select -p`, currently Xcode 26.6). On t
 
 ```bash
 swift build
-swift test                                   # all suites; uses temp stores, never touches real notes
+./Scripts/test.sh                            # all suites, on cortex02; uses temp stores, never touches real notes
 CONTEXT_REBUILD=1 ./Scripts/run-app.sh       # package, codesign, install /Applications/Context.app, launch
 ```
 
 `run-app.sh` stamps `Contents/Resources/ContextRevision` with `git rev-parse --short HEAD`. If the stamp does not match HEAD, the installed app is stale.
+
+**Tests run on cortex02, not on the Mac you are working on.** `./Scripts/test.sh` copies this checkout there, runs the tests and gives you the result; at most two runs go at once, so yours may wait. Do not run bare `swift test` on a Mac someone is using. `CONTEXT_TEST_HERE=1 ./Scripts/test.sh` runs on this Mac: only for a test that needs Apple silicon, or a live key (keys are never sent to cortex02).
 
 ## Test machine: cortex02
 
@@ -89,7 +91,7 @@ See [automation usage and limits](../Plans/active/context-automation.md).
 - **Bundle and scheme:** bundle id `app.constellation.Context`; URL scheme `context://` (`open`, `new`, `search`, `append`).
 - **Global hotkey:** ⌥A. Region OCR: ⌥⇧S. In the app: ⌘K finds (⌘F too), ⇧⌘L opens the Library, Window → What the AIs changed…
 - **Model config reference:** `~/.config/opencode/opencode.json`, the `cxn-router` provider. Settings → AI can import its key into the Keychain. Never copy the key into the repo, logs, or plain-text settings.
-- **Live AI test:** `CONTEXT_LIVE_AI_KEY=… swift test --filter LiveModelTests`. It is skipped without the variable.
+- **Live AI test:** `CONTEXT_TEST_HERE=1 CONTEXT_LIVE_AI_KEY=… ./Scripts/test.sh --filter LiveModelTests`. It is skipped without the variable.
 
 ## The Constellation family
 
