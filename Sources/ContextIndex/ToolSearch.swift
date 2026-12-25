@@ -1,6 +1,7 @@
 import ContextDomain
 import ContextSQLite
 import ContextVault
+import Dispatch
 import Foundation
 import Synchronization
 
@@ -159,31 +160,44 @@ public struct ToolSearch: Sendable {
     }
 
     private struct TimeIsUp: Error {}
-    private final class Box<T: Sendable>: Sendable { let result = Mutex<Result<T, any Error>?>(nil) }
+    private final class Race<T: Sendable>: Sendable {
+        let box = Mutex<CheckedContinuation<T, any Error>?>(nil)
+        let timer = Mutex<Task<Void, Never>?>(nil)
+        init(_ continuation: CheckedContinuation<T, any Error>) { box.withLock { $0 = continuation } }
+        func take() -> CheckedContinuation<T, any Error>? { box.withLock { let taken = $0; $0 = nil; return taken } }
+    }
 
-    /// Throws `TimeIsUp` at `end`, when the work has been told to stop and has
-    /// ended. A helper is dead by then.
+    /// Throws `TimeIsUp` at `end`, even when the work cannot stop: it is told
+    /// to stop (which kills a helper) and given up. A reader that ignores
+    /// cancellation keeps running on its own thread after this returns.
     private static func limited<T: Sendable>(until end: ContinuousClock.Instant, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
-        let box = Box<T>()
-        // In this kind of group an error cancels the others at once, even
-        // while a reader keeps the search's own thread busy.
-        try? await withThrowingDiscardingTaskGroup { group in
-            group.addTask(executorPreference: globalConcurrentExecutor) {
-                try await Task.sleep(until: end, clock: .continuous)
-                throw TimeIsUp()
+        do {
+            let value = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, any Error>) in
+                let race = Race<T>(continuation)
+                // Its own threads: a reader that blocks one must not block the
+                // search, which resumes on the caller's executor instead.
+                let worker = Task(executorPreference: ReadThread()) {
+                    let result: Result<T, any Error>
+                    do { result = .success(try await work()) } catch { result = .failure(error) }
+                    if let taken = race.take() {
+                        race.timer.withLock { $0 }?.cancel()
+                        taken.resume(with: result)
+                    }
+                }
+                let timer = Task {
+                    try? await Task.sleep(until: end, clock: .continuous)
+                    worker.cancel()
+                    if let taken = race.take() { taken.resume(throwing: TimeIsUp()) }
+                }
+                race.timer.withLock { $0 = timer }
             }
-            group.addTask {
-                let result: Result<T, any Error>
-                do { result = .success(try await work()) } catch { result = .failure(error) }
-                box.result.withLock { $0 = result }
-                throw CancellationError()
-            }
-        }
-        try Task.checkCancellation()
-        switch box.result.withLock({ $0 }) {
-        case .success(let value): return value
-        case .failure(let error) where ContinuousClock.now < end: throw error
-        default: throw TimeIsUp()
+            try Task.checkCancellation()
+            return value
+        } catch is TimeIsUp {
+            throw TimeIsUp()
+        } catch {
+            if ContinuousClock.now >= end { throw TimeIsUp() }
+            throw error
         }
     }
 
@@ -254,6 +268,17 @@ extension ToolSearch {
         var size = 0
         let body = opened.isNameOnly ? "" : texts.prefix { size += $0.utf8.count; return size <= IndexExtractor.mostText }.joined(separator: "\n")
         return matcher.allMatch(names: [IndexRecord.plainName(opened.file.name)], text: body)
+    }
+}
+
+/// Threads for one timed read, so a reader that blocks a thread blocks
+/// nothing the search still needs.
+private final class ReadThread: TaskExecutor {
+    private let queue = DispatchQueue(label: "context.search.read", qos: .userInitiated, attributes: .concurrent)
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
     }
 }
 

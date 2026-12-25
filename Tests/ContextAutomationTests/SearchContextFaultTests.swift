@@ -506,6 +506,28 @@ private func isCutShort(_ r: CheckedReply) -> Bool { r.structuredContent?.object
         let r = try await api.call("search_context", arguments: ["query": .string("zebra")])
         #expect(paths(r) == ["N/n3.md", "N/n2.md", "N/n1.md"] && isCutShort(r), "\(r.plainText)")
     }
+
+    /// The search itself, with no outer timer to save it, gives up a reader
+    /// that cannot stop at the deadline and keeps what it had.
+    @Test func anUnstoppableReaderIsGivenUpAtTheDeadline() async throws {
+        let made = try vault()
+        try made.picture("N/slow.png", "zebra", at: 1_800_000_000)
+        let slow = SlowReader([.png])
+        defer { slow.go.signal() }
+        let root = made.v.root
+        let search = ToolSearch(vaultRoot: root, databaseURL: made.v.absent, registry: .standard.adding(slow)) { path, companionNames in
+            let gate = FileGate(vault: BaseVault(root: root), companionNames: companionNames)
+            guard let allowed = try? gate.open(path) else { return nil }
+            return ToolSearch.Allowed(file: allowed.file, path: allowed.path, marks: allowed.marks) { (try? gate.confirm(allowed)) != nil }
+        }
+        let result = Mutex<ToolSearch.Answer?>(nil)
+        _ = Task { if let answer = try? await search.search("zebra", limit: 8, seconds: 3) { result.withLock { $0 = answer } } }
+        var tries = 0
+        while result.withLock({ $0 }) == nil, tries < 5_000 { tries += 1; try await Task.sleep(for: .milliseconds(5)) }
+        let answer = try #require(result.withLock { $0 })
+        #expect(answer.hits.map(\.path) == ["N/n3.md", "N/n2.md", "N/n1.md"] && answer.isCutShort, "\(answer.hits.map(\.path))")
+        slow.go.signal() // Let the abandoned reader thread go.
+    }
 }
 
 private final class SlowReader: DocumentReader, @unchecked Sendable {
