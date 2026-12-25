@@ -154,10 +154,6 @@ actor FileFinder {
             }
         } catch let error as BoardFileError {
             return .problem(error.errorDescription ?? "Context can’t open this file.")
-        } catch VisualDocumentError.helperFailed where format.kind == .image {
-            // Nearly always macOS, which hasn't got text recognition ready for
-            // the helper. A damaged picture has an error of its own.
-            return .problem(VisualDocumentError.visionNotReady.message)
         } catch let error as VisualDocumentError { return .problem(error.message) }
     }
 
@@ -280,6 +276,8 @@ final class FileHost {
     private(set) var message: String?
     /// Reading takes long enough to say so. A long scan can take minutes.
     private(set) var isSlow = false
+    /// It is slow because macOS is still getting text recognition ready.
+    private(set) var isGettingReady = false
 
     private(set) var isOpen = false
     /// What AIs get of the open file, and the marks on its pages.
@@ -344,10 +342,15 @@ final class FileHost {
     @ObservationIgnored private var hasMissed = false
     @ObservationIgnored private var lastRead = Duration.zero
 
-    init(own: OwnDatabases = .standard) { finder = FileFinder(own: own) }
+    init(own: OwnDatabases = .standard, helper: ReaderHelper = ReaderHelper()) { finder = FileFinder(own: own, helper: helper) }
 
     func open(_ path: String, in workspace: Workspace) {
         open(Place(url: workspace.vault.url(forRelativePath: path), workspace: workspace))
+    }
+
+    var slowSentence: String {
+        isGettingReady ? "Context is getting ready to read pictures on this Mac. This can take a few minutes."
+            : "Context is reading this file. A long scan can take a few minutes."
     }
 
     /// A board of a linked vault.
@@ -390,9 +393,13 @@ final class FileHost {
         opening?.cancel()
         let current = number
         opening = Task { [finder, weak self] in
+            let type = UTType(filenameExtension: place.url.pathExtension)
+            let needsVision = type?.conforms(to: .image) == true || type?.conforms(to: .pdf) == true
             let slow = Task {
-                guard (try? await Task.sleep(for: .seconds(1))) != nil, let self, current == self.number else { return }
-                self.isSlow = true
+                while (try? await Task.sleep(for: .seconds(1))) != nil, !Task.isCancelled, let self, current == self.number {
+                    self.isSlow = true
+                    self.isGettingReady = needsVision && ReaderHelper.isGettingReady
+                }
             }
             defer {
                 slow.cancel()

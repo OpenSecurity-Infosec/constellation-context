@@ -18,6 +18,8 @@ extension ContextWindowController {
     }
 
     func noteMenuItems(for place: NoteMenuPlace) -> [NSMenuItem] {
+        // Scratch shows no pad name, so the header's ⋯ menu is where the mouse switches pads.
+        let padSwitch: [NSMenuItem] = place == .more ? [padsSubmenu()] : []
         var items: [NSMenuItem] = [
             ActionMenuItem("New Note", key: "n", identifier: "note.new") { [weak self] in self?.newNote() },
             ActionMenuItem("Find…", key: "k", identifier: "note.search") { [weak self] in self?.toggleFinder() },
@@ -37,6 +39,8 @@ extension ContextWindowController {
             }
         }
         items.append(ActionMenuItem.submenu("Export", exportMenuItems()))
+        items.append(ActionMenuItem("What the AI Gets", key: "a", modifiers: [.command, .shift], identifier: "note.aiGets") { [weak self] in self?.showAIGets() })
+        items.append(ActionMenuItem("Share…", identifier: "note.share") { [weak self] in self?.shareNote() })
         items.append(ActionMenuItem(
             inspectorOpen ? "Hide Inspector" : "Show Inspector",
             key: "i", modifiers: [.command, .option], identifier: "note.inspector"
@@ -44,6 +48,7 @@ extension ContextWindowController {
         items.append(.separator())
         items.append(ActionMenuItem("Move to Trash", key: "\u{8}", modifiers: [.command], identifier: "note.trash") { [weak self] in self?.trashCurrent() })
         if place == .more {
+            items.insert(contentsOf: padSwitch, at: 2)
             items.append(.separator())
             items.append(ActionMenuItem("The Void", key: "v", modifiers: [.command, .option]) { [weak self] in self?.openVoid() })
             items.append(ActionMenuItem("Library") { [weak self] in self?.openLibrary() })
@@ -60,6 +65,32 @@ extension ContextWindowController {
         let y = view.isFlipped ? ZenMetrics.headerHeight : view.bounds.height - ZenMetrics.headerHeight
         let right = view.bounds.width - (inspectorOpen ? NoteInspector.width : 0)
         menu.popUp(positioning: nil, at: NSPoint(x: right - 44, y: y), in: view)
+    }
+
+    /// Every pad, with its ⌘1–⌘9 key in the name, and New Project….
+    func padsSubmenu() -> NSMenuItem {
+        let item = ActionMenuItem.submenu("Pads", padMenuItems())
+        item.identifier = NSUserInterfaceItemIdentifier("note.pads")
+        return item
+    }
+
+    func padMenuItems() -> [NSMenuItem] {
+        var items: [NSMenuItem] = pads.enumerated().map { index, p in
+            ActionMenuItem(index < 9 ? "\(p.title)  ⌘\(index + 1)" : p.title, isOn: p == pad) { [weak self] in self?.switchPad(p) }
+        }
+        items.append(.separator())
+        items.append(ActionMenuItem("New Project…") { [weak self] in self?.promptNewProject() })
+        return items
+    }
+
+    /// Pops the pad list under the centred pad name.
+    func showPadMenu() {
+        guard let view = window.contentView else { return }
+        let menu = NSMenu()
+        padMenuItems().forEach(menu.addItem)
+        let y = view.isFlipped ? ZenMetrics.headerHeight : view.bounds.height - ZenMetrics.headerHeight
+        let width = view.bounds.width - (inspectorOpen ? NoteInspector.width : 0)
+        menu.popUp(positioning: nil, at: NSPoint(x: width / 2 - 60, y: y), in: view)
     }
 
     private func projectMenuItems(_ info: ProjectInfo) -> [NSMenuItem] {

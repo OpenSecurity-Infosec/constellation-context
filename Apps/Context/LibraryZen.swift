@@ -270,6 +270,7 @@ struct LibraryCanvas: View {
             VStack(spacing: 0) {
                 PlainTextEditor(editor: model.editor, vim: vim)
                     .accessibilityIdentifier("library.editor")
+                    .belowHeader()
                 VimLine(status: vim)
             }
         } else {
@@ -282,6 +283,7 @@ struct LibraryCanvas: View {
                     .frame(maxWidth: .infinity)
             }
             .accessibilityIdentifier("library.reader")
+            .belowHeader()
         }
     }
 

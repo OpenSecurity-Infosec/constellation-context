@@ -557,6 +557,44 @@ enum SampleFiles {
         }
     }
 
+    /// However late the pane takes the keyboard, and only when it wasn't the person.
+    @Test func theListGetsTheKeysBackWhateverTime() async throws {
+        // An empty table refuses the keyboard.
+        final class List: NSTableView { override var acceptsFirstResponder: Bool { true } }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let list = List(frame: NSRect(x: 0, y: 0, width: 100, height: 200)), field = NSTextView(frame: NSRect(x: 100, y: 0, width: 100, height: 200))
+        let scroll = NSScrollView(frame: list.frame)
+        scroll.documentView = list
+        for view in [scroll, field] { window.contentView?.addSubview(view) }
+        window.makeFirstResponder(field)
+        #expect(KeyKeeper(window: window) == nil)
+        window.makeFirstResponder(list)
+        let keeper = try #require(KeyKeeper(window: window))
+        try await Task.sleep(for: .milliseconds(1_500))
+        window.makeFirstResponder(field)
+        for _ in 0..<3_000 where window.firstResponder !== list { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(window.firstResponder === list)
+        // Once only.
+        window.makeFirstResponder(field)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(window.firstResponder === field)
+
+        let now = ProcessInfo.processInfo.systemUptime
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], at time: TimeInterval = now) -> NSEvent? {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: time, windowNumber: window.windowNumber,
+                             context: nil, characters: "x", charactersIgnoringModifiers: "x", isARepeat: false, keyCode: code)
+        }
+        func click(_ x: Double) -> NSEvent? {
+            NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: x, y: 50), modifierFlags: [], timestamp: now, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        #expect(keeper.isByHand(key(48), list) && keeper.isByHand(key(3, .command), list))
+        #expect(!keeper.isByHand(key(125), list) && !keeper.isByHand(key(48, at: 0), list) && !keeper.isByHand(nil, list))
+        #expect(keeper.isByHand(click(150), list) && !keeper.isByHand(click(50), list))
+        window.close()
+    }
+
     @Test func aDamagedPDFSaysWhy() async throws {
         let desk = try FileDesk { try SampleFiles.write(Data("%PDF-1.7\nnothing more".utf8), "bad.pdf", in: $0) }
         defer { desk.end() }
@@ -566,7 +604,8 @@ enum SampleFiles {
         #expect(without.problem == VisualDocumentError.helperMissing.message)
     }
 
-    @Test func aPictureThatCannotBeReadYetIsNotBlamed() async throws {
+    /// "Not ready" has an error of its own, so this one is about the file.
+    @Test func aPictureThatStopsTheReaderSaysSo() async throws {
         let desk = try FileDesk { try SampleFiles.write(SampleFiles.png, "a.png", in: $0) }
         defer { desk.end() }
         let script = FileManager.default.temporaryDirectory.appendingPathComponent("reader-\(UUID().uuidString)")
@@ -574,7 +613,53 @@ enum SampleFiles {
         try Data("#!/bin/sh\necho '{\"problem\":{\"_0\":\"helperFailed\"}}'\n".utf8).write(to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         let found = try await FileFinder(own: OwnDatabases(files: []), helper: ReaderHelper(executable: script)).find(desk.url("a.png")) {}
-        #expect(found.problem == VisualDocumentError.visionNotReady.message)
+        #expect(found.problem == VisualDocumentError.helperFailed.message)
+    }
+
+    /// The first picture after an update can wait for minutes, and that isn't
+    /// because of the file.
+    @Test func whileItGetsReadyThePersonIsTold() async throws {
+        let desk = try FileDesk { try SampleFiles.write(SampleFiles.png, "a.png", in: $0) }
+        defer { desk.end() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("reader-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("helper")
+        try Data("""
+            #!/bin/sh
+            case "$1" in
+              prepare) while [ -e "$0" ] && [ ! -e '\(folder.path)/go' ]; do sleep 0.1; done ;;
+            esac
+            echo '{"problem":{"_0":"visionNotReady"}}'
+            """.utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let host = FileHost(own: OwnDatabases(files: []), helper: ReaderHelper(executable: script))
+        defer { host.close() }
+        host.open("a.png", in: desk.workspace)
+        try await desk.until("it says so") { host.isSlow && host.isGettingReady }
+        #expect(host.slowSentence == "Context is getting ready to read pictures on this Mac. This can take a few minutes.")
+
+        try Data().write(to: folder.appendingPathComponent("go"))
+        try await desk.until("an answer") { host.pane != nil }
+        #expect(!host.isSlow)
+        #expect(VisualDocumentError.visionNotReady.message == "Context is still getting ready to read pictures on this Mac. Try again in a few minutes.")
+    }
+
+    @Test func theWarmUpRunsOnceOffTheMainThreadAndCanBeCancelled() async {
+        let (calls, call) = AsyncStream.makeStream(of: (isMain: Bool, priority: TaskPriority).self)
+        let task = ReaderWarmUp.start(after: .milliseconds(1)) {
+            call.yield((pthread_main_np() != 0, Task.currentPriority))
+            call.finish()
+            throw VisualDocumentError.visionNotReady
+        }
+        var seen: [(isMain: Bool, priority: TaskPriority)] = []
+        for await one in calls { seen.append(one) }
+        #expect(seen.count == 1 && seen[0].isMain == false && seen[0].priority <= .utility)
+        await task.value
+
+        let stopped = ReaderWarmUp.start(after: .seconds(3_600)) { Issue.record("it was cancelled") }
+        stopped.cancel()
+        await stopped.value
     }
 
     /// A file that cannot be read offers a way to try again, in the

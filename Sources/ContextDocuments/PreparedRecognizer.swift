@@ -33,10 +33,6 @@ struct PreparedRecognizer: TextRecognizing {
 
     /// One for each writing Vision knows. Several have models of their own,
     /// which macOS only prepares once it meets such words.
-    ///
-    /// Inside the jail, Chinese, Japanese, Korean and Thai don't work today:
-    /// Vision then has to ask macOS where its cache folder is. Such a picture
-    /// ends as `visionFailed`.
     static let samples = [
         "Harbour lantern", "港口的灯笼指引渡轮", "港のランタンが船を導く", "항구의 등불이 배를 이끈다",
         "Маяк светит в гавани", "فوانيس الميناء", "โคมไฟที่ท่าเรือ", "बंदरगाह की लालटेन",

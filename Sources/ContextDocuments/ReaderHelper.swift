@@ -182,6 +182,9 @@ public struct ReaderHelper: Sendable {
         guard try await waitForVision(since: .now) else { throw VisualDocumentError.visionNotReady }
     }
 
+    /// macOS is at it for this process right now.
+    public static var isGettingReady: Bool { preparing.withLock { $0.values.contains { $0.state == .running } } }
+
     /// False if it can't be done on this Mac. Then a PDF is read without it.
     /// - Parameter start: when the caller began on its file. What was
     ///   prepared since then will do.

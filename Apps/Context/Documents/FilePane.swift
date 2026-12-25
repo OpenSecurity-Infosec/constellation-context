@@ -183,7 +183,7 @@ struct FileHostView: View {
             VStack(spacing: 0) {
                 FileTitle(name: host.name)
                 Spacer()
-                if host.isSlow { Text("Context is reading this file. A long scan can take a few minutes.").foregroundStyle(.secondary) }
+                if host.isSlow { Text(host.slowSentence).foregroundStyle(.secondary) }
                 Spacer()
             }
         }
@@ -193,18 +193,48 @@ struct FileHostView: View {
 /// Gives the keyboard back to a list that had it, once the pane has taken it.
 private struct ArrivesQuietly: ViewModifier {
     let window: NSWindow?
-    @State private var list: NSTableView?
+    @State private var keeper: KeyKeeper?
 
     func body(content: Content) -> some View {
         content
-            .onAppear { list = window?.firstResponder as? NSTableView }
-            .task {
-                guard let list, let window else { return }
-                // It takes the keyboard a turn or two after it appears.
-                for _ in 0..<100 where window.firstResponder === list {
-                    guard (try? await Task.sleep(for: .milliseconds(10))) != nil else { return }
+            .onAppear { keeper = window.flatMap(KeyKeeper.init) }
+            .onDisappear { keeper = nil }
+    }
+}
+
+/// Watches for the one time that the keyboard leaves the list. On a busy Mac
+/// that can be long after the pane has appeared. When the person moved it, with
+/// a click, Tab or a shortcut, it stays where they put it.
+@MainActor
+final class KeyKeeper {
+    private var watch: NSKeyValueObservation?
+    private let began = ProcessInfo.processInfo.systemUptime
+
+    /// Nil when no list has the keyboard.
+    init?(window: NSWindow) {
+        guard let list = window.firstResponder as? NSTableView else { return nil }
+        watch = window.observe(\.firstResponder) { [weak self, weak list] window, _ in
+            MainActor.assumeIsolated {
+                // While it changes hands, the window itself has it for a moment.
+                guard let self, let list, window.firstResponder !== list, window.firstResponder !== window else { return }
+                self.watch = nil
+                guard !self.isByHand(NSApp?.currentEvent, list) else { return }
+                Task { @MainActor in
+                    if list.window === window { window.makeFirstResponder(list) }
                 }
-                if window.firstResponder !== list, list.window === window { window.makeFirstResponder(list) }
             }
+        }
+    }
+
+    func isByHand(_ event: NSEvent?, _ list: NSTableView) -> Bool {
+        guard let event, event.timestamp >= began else { return false }
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            // A click in the list is what opens files.
+            return event.window !== list.window || !list.visibleRect.contains(list.convert(event.locationInWindow, from: nil))
+        case .keyDown:
+            return event.keyCode == 48 /* Tab */ || !event.modifierFlags.isDisjoint(with: [.command, .control])
+        default: return false
+        }
     }
 }

@@ -94,6 +94,22 @@ public final class BoardEditor {
         revision += 1
     }
 
+    /// Another board, already looked at. The old one is let go of elsewhere: to
+    /// free thousands of shapes takes a while too.
+    func replaceBoard(_ next: BoardFile, scene: BoardScene) {
+        let old = Old(file: file, scene: cachedScene)
+        file = next
+        boardChanged()
+        cachedScene = scene
+        Task.detached(priority: .utility) { await old.letGo() }
+    }
+
+    private actor Old {
+        private var kept: (BoardFile, BoardScene?)?
+        init(file: BoardFile, scene: BoardScene?) { kept = (file, scene) }
+        func letGo() { kept = nil }
+    }
+
     /// A shape as it is on screen: in mid-drag, where the pointer has it.
     public func element(id: String) -> CanvasElement? {
         if let typing, typing.id == id { return .text(draft(of: typing)) }
@@ -154,24 +170,15 @@ public final class BoardEditor {
         pictures: [String: ExcalidrawEmbeddedFile] = [:],
         recorded: Bool = true
     ) -> EditOutcome {
-        gesture == nil ? apply(changes, adding: new, pictures: pictures, recorded: recorded) : EditOutcome()
-    }
-
-    /// `commit` without waiting for a gesture to end. Only for a join.
-    func apply(_ changes: [String: CanvasElement], adding new: [CanvasElement] = [],
-               pictures: [String: ExcalidrawEmbeddedFile] = [:], recorded: Bool) -> EditOutcome {
         var outcome = EditOutcome()
+        guard gesture == nil else { return outcome }
         guard file.board.elements.count + new.count <= BoardFile.maximumShapes else {
             outcome.refusal = Self.fullRefusal
             return outcome
         }
         let scene = scene
-        var next = changes.filter { id, _ in
-            scene[id].map { !$0.locked && $0.kind != .unknown && !unreadable.contains(id) } ?? false
-        }
-        for element in new { next[element.id] = element }
-        repairLinks(in: &next)
-        next = next.filter { id, element in scene[id].map { !Self.isSame($0, element, links: true) } ?? true }
+        var next = changes
+        Self.putRight(&next, adding: new, in: scene, unreadable: unreadable)
         guard next.values.allSatisfy(BoardFile.isInRange) else {
             outcome.refusal = Self.tooFarRefusal
             return outcome
@@ -220,10 +227,23 @@ public final class BoardEditor {
         return outcome
     }
 
+    /// Leaves in `next` what really changes and may, with its links agreeing.
+    /// False when that is nothing.
+    @discardableResult
+    nonisolated static func putRight(_ next: inout [String: CanvasElement], adding new: [CanvasElement] = [],
+                                     in scene: BoardScene, unreadable: Set<String>) -> Bool {
+        next = next.filter { id, _ in
+            scene[id].map { !$0.locked && $0.kind != .unknown && !unreadable.contains(id) } ?? false
+        }
+        for element in new { next[element.id] = element }
+        repairLinks(in: &next, scene, unreadable)
+        next = next.filter { id, element in scene[id].map { !isSame($0, element, links: true) } ?? true }
+        return !next.isEmpty
+    }
+
     /// Makes a shape list exactly the arrows and the label that hang on it, for
     /// every shape in `next` and every shape one of them hangs on or let go of.
-    private func repairLinks(in next: inout [String: CanvasElement]) {
-        let scene = scene
+    private nonisolated static func repairLinks(in next: inout [String: CanvasElement], _ scene: BoardScene, _ unreadable: Set<String>) {
         var hanging: [String: Set<String>] = [:]
         var targets = Set(next.keys)
         for (id, element) in next {
@@ -258,7 +278,7 @@ public final class BoardEditor {
     /// Whether two states of a shape are the same but for the fields a change
     /// always rewrites. The links back to arrows and labels follow from those,
     /// so they only count when asked.
-    static func isSame(_ first: CanvasElement, _ second: CanvasElement, links: Bool) -> Bool {
+    nonisolated static func isSame(_ first: CanvasElement, _ second: CanvasElement, links: Bool) -> Bool {
         var second = second
         second.version = first.version
         second.versionNonce = first.versionNonce
@@ -421,7 +441,9 @@ public final class BoardEditor {
                     begin(.rotate(around: frame.box.center))
                     return outcome
                 }
-                let near = frame.handles(zoom: camera.zoom).map { ($0.key, $0.value.distance(to: point)) }.min { $0.1 < $1.1 }
+                // Always the same one of two that are equally near.
+                let near = frame.handles(zoom: camera.zoom).map { ($0.key, $0.value.distance(to: point)) }
+                    .min { ($0.1, $0.0.rawValue) < ($1.1, $1.0.rawValue) }
                 if let near, near.1 <= 10 / camera.zoom {
                     begin(.resize(near.0, frame))
                     return outcome
