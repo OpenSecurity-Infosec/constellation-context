@@ -52,9 +52,11 @@ public enum BlackOut {
     public static func holdsMark(_ text: String) -> Bool {
         // Letters that only look alike, and spaces and lines, make no difference.
         let plain = SecretScanner.plain(text).filter { $0 != 92 && $0 != 32 && !(9...13).contains($0) }
-        return String(decoding: plain, as: UTF8.self).lowercased().contains(plainMark)
+        return String(String(decoding: plain, as: UTF8.self).lowercased().map { alike[$0] ?? $0 }).contains(plainMark)
     }
 
+    /// Greek and Cyrillic letters that look like those of the mark.
+    private static let alike = Dictionary(uniqueKeysWithValues: zip("аαсϲеεкκоοօԁтτυвβьӏι", "aacceekkooodttubbbll"))
     private static let plainMark = mark.replacingOccurrences(of: " ", with: "")
 
     /// Drops the start of a mark that was cut off at the end of `text`.
