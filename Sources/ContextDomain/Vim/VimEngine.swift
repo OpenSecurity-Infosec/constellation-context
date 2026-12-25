@@ -131,7 +131,8 @@ public struct VimEngine: Sendable {
         if !state.mode.isTyping, selection != state.selection { select(selection, in: text) }
         let shown = visible.map { Self.clamp($0, to: text.length) } ?? 0..<text.length
         let cursor = text.snap(state.mode.isVisual ? state.cursor : Self.clamp(selection, to: text.length).lowerBound)
-        finishJump(in: text)
+        // Left over from an undo that had nothing to undo.
+        if !state.mode.isTyping { finishJump(in: text) }
         var machine = VimMachine(text: text, state: state, cursor: cursor, visible: shown)
 
         if state.mode.isTyping {
@@ -183,6 +184,7 @@ public struct VimEngine: Sendable {
             if let start = edit?.range.location, before.cursor.line > start {
                 before.linesDown = text.originalBreaks(in: start..<before.cursor.line)
             }
+            before.leavesNoLines = state.hasNoLines
             effect.undo = VimUndoStep(begins: !state.stepIsOpen, ends: !typing, before: before)
         }
         state.stepIsOpen = typing
@@ -310,7 +312,7 @@ public struct VimEngine: Sendable {
         follow(old, count: count, typing: !isLines, in: text)
         state.typing = nil
         state.stepIsOpen = false
-        state.hasNoLines = false
+        state.hasNoLines = isRedo ? before.leavesNoLines : before.hadNoLines
         state.parser.reset()
         state.column = nil
         if state.mode.isVisual { state.mode = .normal }
@@ -326,7 +328,12 @@ public struct VimEngine: Sendable {
         let first = text.lineStart(old.lowerBound), last = text.lineEnd(old.lowerBound + count)
         let nearFirst = text.previousLine(first) ?? first, nearLast = text.nextLine(last).map(text.lineEnd) ?? last
         var cursor = before.cursor
-        if isRedo, before.linesDown > 0 { cursor.line = text.line(before.linesDown, after: old.lowerBound).start }
+        if isRedo, before.linesDown > 0 {
+            let below = text.line(before.linesDown, after: old.lowerBound)
+            cursor = VimMark(line: below.start, column: cursor.column)
+            // Its line is gone: the last one, from its start.
+            if below.moved < before.linesDown { cursor.column = text.firstNonBlank(below.start) - below.start }
+        }
         let line = min(cursor.line, text.length)
         let isNear = (nearFirst...nearLast).contains(line) && text.lineStart(line) == line
         state.cursor = isNear ? machine.position(of: cursor) : text.firstNonBlank(first)
@@ -352,6 +359,11 @@ public struct VimEngine: Sendable {
         }
         func moved(_ mark: VimMark) -> VimMark {
             if typing, mark.line <= range.lowerBound { return mark }
+            if range.upperBound <= mark.line {
+                // The column may lie behind the line's end, and stays there.
+                let start = min(max(moved(mark.line), 0), text.length), line = text.lineStart(start)
+                return VimMark(line: line, column: start - line + mark.column)
+            }
             let at = min(max(moved(mark.line + mark.column), 0), text.length)
             let line = text.lineStart(at)
             return VimMark(line: line, column: at - line)

@@ -163,7 +163,8 @@ extension VimMachine {
             state.typing?.awaitsRegister = false
             record(key.macroText)
             guard let name = key.character, !key.control, let value = register(name) else {
-                failed = true
+                // Not a reason for a macro to stop.
+                failed = !isPlaying
                 return
             }
             if state.mode == .replace {
@@ -187,7 +188,7 @@ extension VimMachine {
             case "u":
                 let start = eraseLimit
                 erase(to: start < cursor ? start : wordStart())
-            default: failed = true
+            default: failed = !isPlaying
             }
         case .character(let character): enter(String(character))
         case .enter: enter("\n")

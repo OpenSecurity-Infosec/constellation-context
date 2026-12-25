@@ -54,6 +54,8 @@ struct VimState: Sendable {
     var lastFind: VimFind?
     var lastSearch: VimSearch?
     var lastChange: VimChange?
+    /// How much the last visual command covered, for `3v`.
+    var lastExtent: VimExtent?
     /// Lines Ctrl-d and Ctrl-u move, once a count was given.
     var scrollLines: Int?
 
@@ -145,6 +147,8 @@ struct VimMachine {
             guard below > 0 else {
                 // Nothing to join, yet Vim counts it as a change.
                 touch()
+                state.hasNoLines = false
+                state.column = nil
                 cursor = text.lineStart(cursor)
                 return
             }
@@ -158,10 +162,10 @@ struct VimMachine {
             markJump()
             action = command.name == "u" ? .undo(command.times) : .redo(command.times)
         case "v", "V":
+            // On a tab, the column is where the block was before.
+            state.column = wantedColumn()
             startSelection(linewise: command.name == "V")
-            if command.count > 1 {
-                _ = move(VimCommand(count: command.count - 1, name: command.name == "V" ? "j" : "l"))
-            }
+            if command.count > 0 { selectAgain(command.count) }
         case "gv": reselect()
         default: runShared(command)
         }
@@ -225,6 +229,28 @@ struct VimMachine {
         state.mode = .normal
     }
 
+    /// `3v` selects three times as much as the last visual command did, or
+    /// three characters when there was none.
+    private mutating func selectAgain(_ times: Int) {
+        guard let extent = state.lastExtent else {
+            if times > 1 { _ = move(VimCommand(count: times - 1, name: state.mode == .visualLine ? "j" : "l")) }
+            return
+        }
+        let wide = extent.linewise || extent.lines > 1
+        let column = wantedColumn(), offset = cursor - text.lineStart(cursor)
+        state.mode = extent.linewise ? .visualLine : .visual
+        if wide {
+            cursor = text.line(min(extent.lines * times, VimParser.countLimit) - 1, after: cursor).start
+            cursor = text.snap(min(cursor + offset, text.lineEnd(cursor)))
+            state.column = nil
+        }
+        if !extent.linewise {
+            let wanted = extent.lines > 1 ? extent.column : column + min(extent.column, VimParser.countLimit) * times - 1
+            cursor = place(column: extent.column == .max ? .max : wanted, inLine: cursor)
+            state.column = extent.column == .max ? .max : extent.lines > 1 ? wanted : nil
+        }
+    }
+
     private mutating func reselect() {
         guard let last = state.lastSelection else {
             failed = true
@@ -268,8 +294,8 @@ struct VimMachine {
             let mode: VimMode = command.name == "v" ? .visual : .visualLine
             if state.mode == mode { endSelection() } else { state.mode = mode }
         case "o", "O":
+            if cursor != state.anchor { state.column = nil }
             swap(&cursor, &state.anchor)
-            state.column = nil
         case "gv": reselect()
         case "p", "P", "gp", "gP": putOverSelection(command)
         default:
@@ -403,8 +429,8 @@ struct VimMachine {
             if selects {
                 endSelection()
                 cursor = settled(cursor)
-            } else if idle {
-                if isPlaying { failed = true } else { action = .escapeInNormalMode }
+            } else if idle, !isPlaying {
+                action = .escapeInNormalMode
             }
             return nil
         }
@@ -456,17 +482,26 @@ struct VimMachine {
     /// mark as it was. For ``c` `` that is known when the typing is over.
     mutating func finishJump() {
         guard let old = state.marks.removeValue(forKey: "`") else { return }
-        if state.marks["'"].map({ position(of: $0) }) ?? cursor == cursor { state.marks["'"] = old }
+        if state.marks["'"] ?? mark(cursor) == mark(cursor) { state.marks["'"] = old }
     }
 
-    /// Marks on whole lines that go. A selection's end stays, on the line
-    /// above, for `gv`.
-    mutating func forgetMarks(from first: Int, through last: Int) {
+    /// Marks on whole lines that go. A selection's end moves on to `line`,
+    /// the one that comes in their place, for `gv`.
+    mutating func forgetMarks(from first: Int, through last: Int, line: Int, changing: Bool = false) {
         state.marks = state.marks.filter { $0.value.line < first || $0.value.line > last }
         guard var selection = state.lastSelection else { return }
-        let above = text.previousLine(first) ?? 0
-        if (first...last).contains(selection.anchor.line) { selection.anchor.line = above }
-        if (first...last).contains(selection.cursor.line) { selection.cursor.line = above }
+        let lines = first...last
+        if text.nextLine(last) != nil || first == 0 {
+            if lines.contains(selection.anchor.line) { selection.anchor.line = line }
+            if lines.contains(selection.cursor.line) { selection.cursor.line = line }
+        } else if lines.contains(selection.anchor.line) {
+            // Nothing comes after them.
+            state.lastSelection = nil
+            return
+        } else if lines.contains(selection.cursor.line) {
+            let above = text.previousLine(first) ?? 0
+            selection.cursor = VimMark(line: above, column: changing ? 0 : text.lineEnd(above) - above)
+        }
         state.lastSelection = selection
     }
 
@@ -480,8 +515,8 @@ struct VimMachine {
         case deletion
     }
 
-    /// Follows every mark over a change. Line -1 stands for a plain offset
-    /// in the new text.
+    /// Follows every mark over a change. Line -1 stands for the line that
+    /// what follows the change ends up in, and columns count from there.
     private func movedMarks(_ range: Range<Int>, _ units: [UInt16], _ rule: MarkRule) -> [(Character, VimMark?)] {
         let change = units.count - range.count
         let firstLine = text.lineStart(range.lowerBound)
@@ -494,7 +529,7 @@ struct VimMachine {
             if text.lineEnd(mark.line) < range.upperBound { return keeps ? VimMark(line: firstLine, column: mark.column) : nil }
             // The change ends in this mark's line.
             let rest = rule == .deletion ? mark.column : max(mark.line + mark.column - range.upperBound, 0)
-            return VimMark(line: -1, column: range.lowerBound + units.count + rest)
+            return VimMark(line: -1, column: rest)
         }
         var result: [(Character, VimMark?)] = state.marks.map { ($0.key, moved($0.value, keeps: false)) }
         if let last = state.lastSelection {
@@ -511,7 +546,7 @@ struct VimMachine {
         if before == nil { before = moment }
     }
 
-    var moment: VimMoment { VimMoment(cursor: mark(cursor), marks: state.marks, selection: state.lastSelection) }
+    var moment: VimMoment { VimMoment(cursor: mark(cursor), marks: state.marks, selection: state.lastSelection, hadNoLines: state.hasNoLines) }
 
     /// The one way the engine changes text.
     mutating func replace(_ range: Range<Int>, with units: [UInt16], marks rule: MarkRule = .usual) {
@@ -522,7 +557,10 @@ struct VimMachine {
         text.replace(range, with: units)
         for (name, moved) in marks {
             var moved = moved
-            if let found = moved, found.line < 0 { moved = mark(min(max(found.column, 0), text.length)) }
+            if let found = moved, found.line < 0 {
+                moved = mark(range.lowerBound + units.count)
+                moved?.column += found.column
+            }
             switch name {
             case "<": if let moved { state.lastSelection?.anchor = moved }
             case ">": if let moved { state.lastSelection?.cursor = moved }
@@ -579,6 +617,7 @@ struct VimMachine {
         var name = name ?? "\""
         if name == "\"" { name = state.unnamed }
         if name == "*" { name = "+" }
+        if name == "_" { return VimRegister(text: "") }
         return state.registers[Character(name.lowercased())]
     }
 
@@ -601,7 +640,8 @@ struct VimMachine {
     /// is then only the last piece, also after `"Ax`.
     mutating func saveDeleted(_ value: VimRegister, big: Bool, multiline: Bool, to name: Character?) {
         guard name != "_" else { return }
-        let name = name == "\"" ? nil : name
+        // `""` is "0 to Vim, as it is for `y`.
+        let name = name == "\"" ? "0" : name
         if let name { write(value, to: name) }
         if multiline || big || name != nil {
             for digit in stride(from: 9, to: 1, by: -1) {

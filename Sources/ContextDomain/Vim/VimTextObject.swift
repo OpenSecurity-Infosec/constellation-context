@@ -194,7 +194,10 @@ extension VimMachine {
         }
         if selecting {
             // A single blank before a sentence: as good as nothing.
-            if start == cursor { return VimReach(start: start, linewise: state.mode == .visualLine, inclusive: true) }
+            if start == cursor {
+                extendForward(around ? times * 2 : times, from: at, back: start)
+                return VimReach(start: state.anchor, linewise: state.mode == .visualLine, inclusive: true)
+            }
             return choose(start, inclusive: true)
         }
         // Include the line break after the sentence, if there is one.
@@ -232,21 +235,27 @@ extension VimMachine {
                 recent = [recent[1], cursor]
             }
         } else {
-            _ = text.forwardSkippingEnd(&at)
-            var atStart = true
-            if at != cursor {
-                atStart = false
-                while at < cursor {
-                    if !text.isBlank(at) {
-                        atStart = true
-                        break
-                    }
-                    _ = text.forwardSkippingEnd(&at)
-                }
-                if atStart { toSentence(forward: false) } else { cursor = origin }
-            }
-            overSentences(count, startsAtSentence: atStart)
+            extendForward(count, from: at, back: origin)
         }
+    }
+
+    /// The cursor is on the next sentence; `at` is where the selection ends.
+    private mutating func extendForward(_ count: Int, from at: Int, back origin: Int) {
+        var at = at
+        _ = text.forwardSkippingEnd(&at)
+        var atStart = true
+        if at != cursor {
+            atStart = false
+            while at < cursor {
+                if !text.isBlank(at) {
+                    atStart = true
+                    break
+                }
+                _ = text.forwardSkippingEnd(&at)
+            }
+            if atStart { toSentence(forward: false) } else { cursor = origin }
+        }
+        overSentences(count, startsAtSentence: atStart)
     }
 
     // MARK: Paragraphs
@@ -285,11 +294,15 @@ extension VimMachine {
         if around, !blankInFront, !text.isBlankLine(last) {
             while let previous = text.previousLine(line), text.isBlankLine(previous) { line = previous }
         }
-        if selecting, state.mode == .visualLine, line == last {
-            return extendParagraphs(times, around: around, from: last)
+        if selecting, state.mode == .visualLine, line == text.lineStart(cursor),
+           text.nextLine(line).map({ text.isBlankLine($0) != blankInFront }) ?? true {
+            // `V` has this one line already, so the object is what comes next.
+            return extendParagraphs(times, around: around, from: line)
         }
         cursor = last
-        return choose(line, linewise: true, inclusive: false)
+        // On its own line, the selection's start keeps its column.
+        let keeps = selecting && text.lineStart(state.anchor) == line
+        return choose(keeps ? state.anchor : line, linewise: true, inclusive: false)
     }
 
     private mutating func extendParagraphs(_ times: Int, around: Bool, from start: Int) -> VimReach? {
@@ -360,12 +373,15 @@ extension VimMachine {
             _ = text.forwardSkippingEnd(&start)
             ownLine = cursor == text.lineStart(cursor)
             _ = text.backwardSkippingEnd(&cursor)
-            if isBrace {
-                // A closing brace on a line of its own keeps its indentation.
-                while text.firstNonBlank(cursor) > cursor {
-                    ownLine = true
-                    if text.backwardSkippingEnd(&cursor) != .sameLine { break }
-                }
+            // A closing bracket on a line of its own keeps its indentation.
+            while text.firstNonBlank(cursor) > cursor {
+                ownLine = true
+                if text.backwardSkippingEnd(&cursor) != .sameLine { break }
+            }
+            if selecting, cursor < start {
+                // Nothing between the brackets.
+                cursor = origin
+                return nil
             }
             // Already selected: go one block further out.
             guard selecting, start >= oldStart, cursor <= oldEnd, start != cursor else { break }
@@ -409,12 +425,12 @@ extension VimMachine {
         return nil
     }
 
-    private func previousQuote(_ offset: Int, start: Int, quote: UInt16) -> Int? {
+    private func previousQuote(_ offset: Int, start: Int, quote: UInt16, escapes: Bool = true) -> Int? {
         var at = offset
         while at > start {
             at = text.previous(at)
             var slashes = at
-            while slashes > start, text.unit(slashes - 1) == 0x5C { slashes -= 1 }
+            while escapes, slashes > start, text.unit(slashes - 1) == 0x5C { slashes -= 1 }
             if (at - slashes) % 2 == 1 {
                 at = slashes
             } else if text.unit(at) == quote {
@@ -427,42 +443,45 @@ extension VimMachine {
     private mutating func quoteObject(_ times: Int, around: Bool, quote: UInt16) -> VimReach? {
         let lineStart = text.lineStart(cursor), lineEnd = text.lineEnd(cursor)
         let empty = !hasSelection
-        var swapped = false
-        if selecting {
-            guard text.lineStart(state.anchor) == lineStart else { return nil }
-            if state.anchor > cursor {
-                swap(&state.anchor, &cursor)
-                swapped = true
-            }
-        }
-        func giveUp(_ machine: inout VimMachine) -> VimReach? {
-            if swapped { swap(&machine.state.anchor, &machine.cursor) }
-            return nil
-        }
-
+        let backward = selecting && state.anchor > cursor
         var insideQuotes = false, holdsQuote = false
         if !empty {
-            insideQuotes = state.anchor > lineStart && text.unit(state.anchor - 1) == quote
-                && cursor < lineEnd && cursor + 1 < lineEnd && text.unit(cursor + 1) == quote
-            holdsQuote = (state.anchor...cursor).contains { $0 < lineEnd && text.unit($0) == quote }
+            guard text.lineStart(state.anchor) == lineStart else { return nil }
+            let first = min(state.anchor, cursor), last = max(state.anchor, cursor)
+            insideQuotes = first > lineStart && text.unit(first - 1) == quote && last + 1 < lineEnd && text.unit(last + 1) == quote
+            holdsQuote = (first...last).contains { $0 < lineEnd && text.unit($0) == quote }
         }
 
         var open: Int, close: Int
         if !empty, cursor < lineEnd, text.unit(cursor) == quote {
-            // On the closing quote of what is selected: on to the next string.
-            guard let next = nextQuote(cursor + 1, end: lineEnd, quote: quote, escapes: false) else { return giveUp(&self) }
-            if let end = nextQuote(next + 1, end: lineEnd, quote: quote, escapes: true) {
-                (open, close) = (next, end)
+            // On the last quote of what is selected: on to the next string.
+            if backward {
+                // From the first column on, Vim stays where it is.
+                let first = text.unit(lineStart) == quote ? lineStart : nil
+                guard let next = previousQuote(cursor, start: lineStart, quote: quote, escapes: false) ?? first else { return nil }
+                if let start = previousQuote(next, start: lineStart, quote: quote) ?? first {
+                    (open, close) = (start, next)
+                } else {
+                    (open, close) = (next, cursor)
+                }
             } else {
-                (open, close) = (cursor, next)
+                guard let next = nextQuote(cursor + 1, end: lineEnd, quote: quote, escapes: false) else { return nil }
+                if let end = nextQuote(next + 1, end: lineEnd, quote: quote, escapes: true) {
+                    (open, close) = (next, end)
+                } else {
+                    (open, close) = (cursor, next)
+                }
             }
         } else if !empty || (cursor < lineEnd && text.unit(cursor) == quote) {
             // Opening or closing? Only pairing from the line's start tells.
-            guard let first = empty ? cursor : nextQuote(cursor, end: lineEnd, quote: quote, escapes: false) else { return giveUp(&self) }
+            let near = empty ? cursor : backward
+                ? previousQuote(cursor, start: lineStart, quote: quote, escapes: false)
+                : nextQuote(cursor, end: lineEnd, quote: quote, escapes: false)
+            guard let first = near else { return nil }
             var from = lineStart
             while true {
                 guard let start = nextQuote(from, end: lineEnd, quote: quote, escapes: false), start <= first,
-                      let end = nextQuote(start + 1, end: lineEnd, quote: quote, escapes: true) else { return giveUp(&self) }
+                      let end = nextQuote(start + 1, end: lineEnd, quote: quote, escapes: true) else { return nil }
                 (open, close) = (start, end)
                 if first <= end { break }
                 from = end + 1
@@ -470,7 +489,7 @@ extension VimMachine {
         } else {
             guard let start = previousQuote(cursor, start: lineStart, quote: quote)
                 ?? nextQuote(lineStart, end: lineEnd, quote: quote, escapes: false),
-                let end = nextQuote(start + 1, end: lineEnd, quote: quote, escapes: true) else { return giveUp(&self) }
+                let end = nextQuote(start + 1, end: lineEnd, quote: quote, escapes: true) else { return nil }
             (open, close) = (start, end)
         }
 
@@ -484,6 +503,19 @@ extension VimMachine {
         if !around, times < 2, empty || !insideQuotes { open += 1 }
 
         var start = open
+        if backward {
+            // The cursor is the start here, and the anchor may move.
+            let anchor = state.anchor
+            let anchorOutside = text.unit(anchor) != quote && (anchor >= lineEnd || text.unit(anchor + 1) != quote)
+            if insideQuotes || (!holdsQuote && anchorOutside) {
+                state.anchor = close
+                if around || times > 1 || insideQuotes { _ = text.forward(&state.anchor) }
+                _ = text.backward(&state.anchor)
+            }
+            cursor = open
+            state.mode = .visual
+            return VimReach(start: state.anchor, inclusive: true)
+        }
         if selecting {
             let anchor = state.anchor
             let anchorOutside = text.unit(anchor) != quote && (anchor == lineStart || text.unit(anchor - 1) != quote)
@@ -692,7 +724,9 @@ extension VimMachine {
                 return choose(start, inclusive: selecting)
             }
             cursor = end
-            return choose(start, inclusive: inclusive)
+            var reach = choose(start, inclusive: inclusive)
+            reach.keepsEnd = true
+            return reach
         }
     }
 

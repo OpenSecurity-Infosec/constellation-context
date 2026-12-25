@@ -80,12 +80,18 @@ extension VimMachine {
         case "+", "<cr>", "-":
             reach.linewise = true
             let target = command.name == "-" ? text.line(times, before: cursor) : text.line(times, after: cursor)
-            guard target.moved > 0 else { return nil }
+            guard target.moved > 0 else {
+                keepsColumn = true
+                return nil
+            }
             cursor = firstCharacter(target.start)
 
         case "_" where operation == nil:
             let target = text.line(times - 1, after: cursor)
-            guard times == 1 || target.moved > 0 else { return nil }
+            guard times == 1 || target.moved > 0 else {
+                keepsColumn = true
+                return nil
+            }
             cursor = firstCharacter(target.start)
 
         case "w", "W":
@@ -121,10 +127,10 @@ extension VimMachine {
         case "$":
             reach.inclusive = true
             let target = text.line(times - 1, after: cursor)
-            guard times == 1 || target.moved > 0 else { return nil }
-            cursor = place(column: .max, inLine: target.start)
             keepsColumn = true
             state.column = .max
+            guard times == 1 || target.moved > 0 else { return nil }
+            cursor = place(column: .max, inLine: target.start)
 
         case "g_":
             reach.inclusive = true
@@ -166,19 +172,23 @@ extension VimMachine {
             cursor = firstCharacter((line < 0 ? text.line(-line, before: top) : text.line(line, after: top)).start)
 
         case "f", "F", "t", "T":
+            keepsColumn = true
             guard let target = command.argument else { return nil }
             let find = VimFind(target: Array(target.utf16), forward: command.name == "f" || command.name == "t",
                                till: command.name == "t" || command.name == "T")
             state.lastFind = find
             reach.inclusive = find.forward
             guard self.find(find, times: times) else { return nil }
+            keepsColumn = false
 
         case ";", ",":
+            keepsColumn = true
             guard var find = state.lastFind else { return nil }
             if command.name == "," { find.forward.toggle() }
             reach.inclusive = find.forward
             // Repeating `t` right in front of its character must move on.
             guard self.find(find, times: times, skipsAdjacent: find.till && times == 1) else { return nil }
+            keepsColumn = false
 
         case "%":
             if count > 0 {
@@ -219,7 +229,7 @@ extension VimMachine {
                 cursor = firstCharacter(mark)
             } else {
                 reach.numbered = true
-                cursor = mark
+                cursor = command.operation == nil ? mark : settled(mark)
             }
             scroll = .revealCursor
 

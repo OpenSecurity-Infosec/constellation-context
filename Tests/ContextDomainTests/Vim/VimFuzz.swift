@@ -52,6 +52,8 @@ struct FuzzState: Equatable {
         a.text == b.text && a.cursor == b.cursor && a.mode == b.mode && a.register == b.register
     }
 
+    var visibleLines: Int { (text as NSString).substring(with: visible).components(separatedBy: "\n").count }
+
     var marked: String {
         let copy = NSMutableString(string: text)
         copy.insert("|", at: min(cursor, copy.length))
@@ -347,7 +349,7 @@ struct CaseMaker {
     }
 
     mutating func visual() -> String {
-        var keys = pick(["v", "v", "V"])
+        var keys = count(4) + pick(["v", "v", "V"])
         for _ in 0..<Int.random(in: 0...3, using: &random) {
             // Vim on the Mac maps Backspace in visual mode; as a mapping it
             // behaves oddly in the middle, so it comes last.
@@ -401,6 +403,9 @@ struct CaseMaker {
             default: commands.append(pick(["gv", "gvd", "gv", "`a", "'a", ";", ",", "n", "N", "gix<Esc>"]))
             }
         }
+        // Should the mode still be visual, the second U of `gUU` is Vim's
+        // command to restore a line, which the engine doesn't have.
+        commands = commands.map { $0.replacingOccurrences(of: "gUU", with: "gUgU") }
         return FuzzCase(text: text, cursor: cursor, commands: commands)
     }
 
@@ -440,13 +445,20 @@ enum VimFuzz {
         report(one, RealVim.run([one])[0], full: true)
     }
 
-    /// Index of the first command after which the two differ.
+    struct Difference {
+        var kind: String
+        var detail: String
+        /// Why the two may differ here, if that can be seen.
+        var reason: String?
+    }
+
+    /// The first command after which the two differ.
     @discardableResult
-    static func report(_ one: FuzzCase, _ vim: [FuzzState], full: Bool = false) -> (index: Int, kind: String, detail: String)? {
+    static func report(_ one: FuzzCase, _ vim: [FuzzState], full: Bool = false) -> Difference? {
         var editor = VimEditor.fresh(one)
         for (index, command) in one.commands.enumerated() {
             guard index + 1 < vim.count else {
-                return (index, "no answer", "\(one.marked.debugDescription) \(one.commands.joined(separator: " ⏎ "))")
+                return Difference(kind: "no answer", detail: "\(one.marked.debugDescription) \(one.commands.joined(separator: " ⏎ "))")
             }
             let before = editor.marked
             editor.visible = vim[index].visible
@@ -462,15 +474,53 @@ enum VimFuzz {
                 print("\(command)\n  vim    \(theirs.marked.debugDescription) \(theirs.mode) \(theirs.register.debugDescription)")
                 print("  engine \(mine.marked.debugDescription) \(mine.mode) \(mine.register.debugDescription)")
             }
-            if let problem = editor.problem { return (index, "problem", "\(before.debugDescription) \(command): \(problem)") }
+            if let problem = editor.problem { return Difference(kind: "problem", detail: "\(before.debugDescription) \(command): \(problem)") }
             if mine == theirs { continue }
             let kind = mine.text != theirs.text ? "text" : mine.cursor != theirs.cursor ? "cursor" : mine.mode != theirs.mode ? "mode" : "register"
             let shown = kind == "register"
                 ? "vim \(theirs.register.debugDescription) engine \(mine.register.debugDescription)"
                 : "\n    vim    \(theirs.marked.debugDescription) \(theirs.mode)\n    engine \(mine.marked.debugDescription) \(mine.mode)"
             let story = one.commands[0..<index].joined(separator: " ⏎ ")
-            return (index, kind, "\(before.debugDescription) [\(story)] \(command) \(shown)")
+            return Difference(kind: kind, detail: "\(before.debugDescription) [\(story)] \(command) \(shown)",
+                              reason: one.window > vim[index].visibleLines && command.contains("<C-") ? "window not full" : reason(one.commands, index, vim[index], theirs, mine, undidNothing: editor.undidNothing))
         }
+        return nil
+    }
+
+    private static func reason(_ commands: [String], _ index: Int, _ before: FuzzState, _ vim: FuzzState, _ mine: FuzzState, undidNothing: Bool) -> String? {
+        let command = commands[index]
+        let undoes = commands[...index].contains { $0.last == "u" || $0.hasSuffix("<C-r>") }
+        // `r<Enter>` over a selection puts a carriage return in the text.
+        if vim.text.contains("\r") { return "carriage return" }
+        // Behind the last character, where the cursor can't be.
+        let text = vim.text as NSString
+        if vim.mode == "n", vim.cursor > 0, vim.cursor == text.length || text.character(at: vim.cursor) == 10,
+           text.character(at: vim.cursor - 1) != 10 { return "cursor past the end" }
+        // Which lines an undo touched decides whether the jump mark stays.
+        let usesMark = [command] + (command.hasSuffix(".") ? Array(commands[..<index]) : [])
+        if (index > 0 && before.mode.lowercased() == "v" && (command.contains("gi") || command.contains("gI"))) || (command.contains("gI") && command.first != "g" && command.first?.isNumber != true) {
+            return "gi in visual mode"
+        }
+        if undoes, usesMark.contains(where: { $0.contains("`") || $0.contains("'") || $0.hasPrefix("gi") }) { return "mark after undo" }
+        if command.last == "u" || command.hasSuffix("<C-r>"), commands[..<index].contains(where: { $0.contains("@") }),
+           vim.text == mine.text { return "cursor after undoing a macro" }
+        // The window's lines are only known as they were before the macro.
+        if command.contains("@") || command.hasPrefix("qq"),
+           commands[...index].contains(where: { $0.hasPrefix("qq") && $0.contains { "HML".contains($0) } }) {
+            return "window in a macro"
+        }
+        // 'expandtab' is on for `>`, and then counts for Ctrl-r too.
+        if commands.contains(where: { $0.contains("<C-r>\"") || $0.contains("<C-r>a") }), commands.contains(where: { $0.contains(">") || $0.contains("<lt>") }),
+           command.contains("R") || vim.text.filter({ !$0.isWhitespace }) == mine.text.filter({ !$0.isWhitespace }) { return "tabs from a register" }
+        // Repeating a `v$` from the third column on, Vim's column overflows
+        // and it selects backwards.
+        if commands[...index].contains(where: { $0.hasSuffix(".") }), commands[..<index].contains(where: { $0.contains("v") }),
+           commands[..<index].contains(where: { $0.contains("$") || $0.contains("D") || $0.contains("C") }) {
+            return "repeated v$"
+        }
+        // Vim takes a string to go on after a line that ends in a backslash.
+        if (mine.text + "\n").contains("\\\n"), mine.text.contains("\"") { return "backslash at a line's end" }
+        if undidNothing, command.last == "u" || command.hasSuffix("<C-r>") { return "undo of nothing" }
         return nil
     }
 
@@ -523,7 +573,7 @@ enum VimFuzz {
             commands = cases.reduce(0) { $0 + $1.commands.count }
             for one in suspects {
                 guard let difference = report(one, RealVim.run([one])[0]) else { continue }
-                let reason = knownReason(one)
+                let reason = difference.reason ?? knownReason(one)
                 kinds[reason ?? difference.kind, default: 0] += 1
                 if left > 0 {
                     left -= 1
@@ -556,13 +606,14 @@ enum VimFuzz {
             for _ in 0..<200 {
                 let key = maker.chance(12) ? maker.pick(named) : maker.chance(4) ? maker.pick(odd) : maker.pick(plain)
                 story += key
+                let before = editor.marked, mode = editor.engine.mode
                 let start = Date()
                 editor.press(key)
                 let spent = Date().timeIntervalSince(start)
                 if spent > slowest { (slowest, slowestKeys) = (spent, String(story.suffix(60))) }
                 pressed += 1
                 if let problem = editor.problem {
-                    print("PROBLEM \(problem)\n  \(text.debugDescription)\n  \(story)")
+                    print("PROBLEM \(problem)\n  \(text.debugDescription)\n  \(story)\n  \(mode) \(before.debugDescription) \(key)\n  \(editor.effect)")
                     exit(1)
                 }
                 if editor.text.length > 200_000 { break }

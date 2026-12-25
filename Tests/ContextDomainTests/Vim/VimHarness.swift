@@ -46,6 +46,8 @@ struct VimEditor {
     /// shouldn't; only the comparison with Vim does.
     var keepsEmptySteps = false
     private(set) var scrolledLines = false
+    /// The last undo or redo was of a step that changed nothing.
+    private(set) var undidNothing = false
 
     init(_ marked: String, mode: VimMode = .normal, indentWidth: Int = 2) {
         let parts = marked.components(separatedBy: "|")
@@ -77,6 +79,8 @@ struct VimEditor {
     }
 
     mutating func press(_ key: VimKeyEvent, isComposing: Bool = false) {
+        let wasReplacing = engine.mode == .replace
+        let changes = engine.pendingKeys.contains(where: \.isLetter) || !["i", "a", "I", "A", "R"].contains(key.character)
         effect = engine.handle(key, in: text, selection: selection, visible: visible, isComposing: isComposing)
         if keepsEffects { effects.append(effect) }
         if let undo = effect.undo, undo.begins {
@@ -85,7 +89,11 @@ struct VimEditor {
         }
         if let edit = effect.edit { apply(edit) }
         if case .lines = effect.scroll { scrolledLines = true }
-        if keepsEmptySteps, effect.edit == nil, effect.undo?.begins == true, effect.undo?.ends == true {
+        if keepsEmptySteps, effect.edit == nil, effect.undo?.begins == true, changes {
+            open?.add(selection.location..<selection.location, count: 0)
+        }
+        // `R` can put the same character back.
+        if keepsEmptySteps, wasReplacing, effect.edit == nil, key.character != nil {
             open?.add(selection.location..<selection.location, count: 0)
         }
         if effect.undo?.ends == true { closeStep() }
@@ -190,6 +198,7 @@ struct VimEditor {
         guard var step = done.popLast(), let old = step.old else { return }
         let current = text.copy() as? NSString ?? ""
         let new = step.new
+        undidNothing = old.isEmpty && new.isEmpty
         text.replaceCharacters(in: NSRange(new), with: step.original.substring(with: NSRange(old)))
         let edit = VimEdit(range: NSRange(new), replacement: step.original.substring(with: NSRange(old)))
         selection = engine.didUndo(edit, before: step.before, in: text)
@@ -203,6 +212,7 @@ struct VimEditor {
         guard var step = undone.popLast(), let old = step.old else { return }
         let current = text.copy() as? NSString ?? ""
         let new = step.new
+        undidNothing = old.isEmpty && new.isEmpty
         let edit = VimEdit(range: NSRange(new), replacement: step.original.substring(with: NSRange(old)))
         text.replaceCharacters(in: edit.range, with: edit.replacement)
         selection = engine.didUndo(edit, before: step.before, isRedo: true, in: text)

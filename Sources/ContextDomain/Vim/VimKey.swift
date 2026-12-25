@@ -147,6 +147,9 @@ public struct VimMoment: Equatable, Sendable {
     /// How many lines the cursor was below the start of the change. A redo
     /// puts it there, where offsets into the old text mean nothing.
     var linesDown = 0
+    /// Whether the note was, or is after the step, without any line.
+    var hadNoLines = false
+    var leavesNoLines = false
 }
 
 /// Where this key sits in an undo step. The editor owns undo; the engine

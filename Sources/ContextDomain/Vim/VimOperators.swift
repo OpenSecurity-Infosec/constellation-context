@@ -34,8 +34,12 @@ extension VimMachine {
                 return
             }
             reach = VimReach(start: cursor, linewise: true)
-            if last.moved > 0 { cursor = last.start }
-            if operation != .yank { cursor = text.firstNonBlank(cursor) }
+            if operation == .yank {
+                // Only `yv_` shows it: the column is kept here.
+                if last.moved > 0 { cursor = settled(text.offset(column: wantedColumn(), inLine: last.start)) }
+            } else {
+                cursor = text.firstNonBlank(last.start)
+            }
         } else {
             let isObject = command.name.count == 2 && "ia".contains(command.name.prefix(1))
             guard let found = isObject ? object(command) : move(command) else {
@@ -53,8 +57,12 @@ extension VimMachine {
             reach.linewise = true
         }
 
-        let extent = selected ? self.extent() : nil
-        if selected { endSelection() }
+        // A repeat near the end may cover less, and isn't the new measure.
+        let extent = !selected ? nil : replay == nil ? self.extent() : state.lastChange?.extent
+        if selected {
+            if replay == nil { state.lastExtent = extent }
+            endSelection()
+        }
         let first = min(reach.start, cursor), last = max(reach.start, cursor)
         cursor = first
         let target = target(from: first, to: last, reach: reach, operation: operation, selected: selected, forced: command.force != nil)
@@ -141,8 +149,9 @@ extension VimMachine {
     // MARK: Delete, change, yank
 
     private mutating func delete(_ target: VimTarget, to register: Character?) {
+        guard !state.hasNoLines else { return }
         if !target.inclusive || !target.range.isEmpty { touch() }
-        guard target.linewise || !target.range.isEmpty, !state.hasNoLines else { return }
+        guard target.linewise || !target.range.isEmpty else { return }
         saveDeleted(contents(target), big: target.numbered, multiline: target.multiline, to: register)
         if target.linewise {
             deleteLines(target.range)
@@ -161,9 +170,10 @@ extension VimMachine {
             // The last line takes the break in front of it along.
             _ = text.backward(&start)
         }
-        forgetMarks(from: range.lowerBound, through: text.lineStart(range.upperBound))
+        let isAll = range == 0..<text.length
+        forgetMarks(from: range.lowerBound, through: text.lineStart(range.upperBound), line: range.lowerBound)
         replace(start..<end, with: [])
-        state.hasNoLines = text.length == 0
+        state.hasNoLines = isAll
         cursor = firstCharacter(min(range.lowerBound, text.length))
     }
 
@@ -176,7 +186,8 @@ extension VimMachine {
                 before = moment
                 before?.cursor.line = second
             }
-            forgetMarks(from: second, through: text.lineStart(target.range.upperBound))
+            let last = text.lineStart(target.range.upperBound)
+            forgetMarks(from: second, through: last, line: text.nextLine(last) ?? last, changing: true)
         }
         if target.linewise || target.inclusive || !target.range.isEmpty, !state.hasNoLines {
             saveDeleted(contents(target), big: target.numbered, multiline: target.multiline, to: command.register)
@@ -300,6 +311,8 @@ extension VimMachine {
             let units = adapted("\n")
             replace(start..<end, with: units)
             cursor = start + units.count
+            // To Vim that was typing.
+            state.marks["^"] = mark(cursor)
         } else {
             let one = Array(argument.utf16)
             rewrite(start..<end, with: Array(repeatElement(one, count: command.times).joined()))
@@ -345,12 +358,15 @@ extension VimMachine {
         var one = adapted(value.text)
         let linewise = value.linewise || shape == .lines
         let lineBreak = adapted("\n")
-        if linewise, one.last != 10 { one += lineBreak }
+        if linewise, !value.linewise || one.last != 10 { one += lineBreak }
         guard one.count * times <= Self.sizeLimit else {
             failed = true
             return nil
         }
-        guard !one.isEmpty else { return nil }
+        guard !one.isEmpty else {
+            touch()
+            return nil
+        }
         var units = Array(repeatElement(one, count: times).joined())
 
         if linewise, shape == .splitting {
@@ -400,7 +416,8 @@ extension VimMachine {
     mutating func putOverSelection(_ command: VimCommand) {
         let value = register(command.register)
         var removal = VimCommand(operation: .delete, name: "selection")
-        if command.name.last == "P" { removal.register = "_" }
+        // `gP` does overwrite it.
+        if command.name == "P" { removal.register = "_" }
         let linewise = state.mode == .visualLine
         let first = min(state.anchor, cursor)
         let start = linewise ? text.lineStart(first) : first
@@ -417,13 +434,22 @@ extension VimMachine {
             let units = adapted(lines)
             guard units.count * command.times <= Self.sizeLimit else { return }
             replace(0..<0, with: Array([[UInt16]](repeating: units, count: command.times).joined(separator: [10])))
-            cursor = firstCharacter(0)
+            cursor = command.name.count == 2 ? text.length : firstCharacter(0)
+            state.hasNoLines = false
             reselect(0..<text.length)
             return
         }
+        let wasEmptied = state.hasNoLines
         let range = put(value, after: (linewise ? text.lineStart(cursor) : cursor) < start, times: command.times,
             cursorBehind: command.name.count == 2, shape: linewise ? .lines : .splitting)
-        if let range { reselect(range) }
+        if wasEmptied, text.length > 0, text.unit(text.length - 1) == 10 {
+            // The line that stood in for no line at all.
+            var end = text.length
+            _ = text.backward(&end)
+            replace(end..<text.length, with: [])
+            cursor = min(cursor, text.length)
+        }
+        if let range { reselect(range.lowerBound..<min(range.upperBound, text.length)) }
     }
 
     /// After a put over a selection, `gv` selects what was put.
@@ -431,8 +457,8 @@ extension VimMachine {
         var last = range.upperBound
         if last > range.lowerBound { _ = text.backward(&last) }
         let ends = (mark(range.lowerBound), mark(settled(last)))
-        state.lastSelection?.anchor = ends.0
-        state.lastSelection?.cursor = ends.1
+        state.lastSelection = VimSelection(
+            linewise: state.lastSelection?.linewise ?? true, anchor: ends.0, cursor: ends.1, column: state.lastSelection?.column)
     }
 
     /// Visual `I` and `A`. Vim treats the selection as whole lines, but `A`
