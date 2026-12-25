@@ -116,6 +116,7 @@ extension MCP {
 
         switch method {
         case "initialize":
+            automation.session.app = ClientApp.named(params?["clientInfo"]?.objectValue?["name"]?.stringValue)
             return resultObject(id: id, value: initializeResult(params: params))
         case "ping":
             return resultObject(id: id, value: .object([:]))
@@ -202,7 +203,7 @@ extension MCP {
 
     static func encode(_ value: JSONValue) -> Data? {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try? encoder.encode(value)
     }
 }
