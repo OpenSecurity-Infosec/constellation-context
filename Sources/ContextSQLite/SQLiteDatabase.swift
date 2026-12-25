@@ -24,6 +24,8 @@ public final class SQLiteDatabase: @unchecked Sendable {
     private var inTransaction = false
     private var deadline: ContinuousClock.Instant?
     private var timedOut = false
+    /// Keeps an authorizer callback's context alive for this connection.
+    var authorizerStorage: (any AnyObject)?
 
     /// Opens a database, or a private in-memory one when `path` is nil.
     /// `readOnly` never creates or changes the file.
@@ -57,6 +59,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
             handleGuard.withLock {
                 sqlite3_close_v2(db)
                 db = nil
+                authorizerStorage = nil
             }
         }
     }
@@ -110,7 +113,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
     }
 
     /// Takes a turn and hands over the open connection.
-    private func withHandle<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+    func withHandle<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
         try turn.withLock {
             guard let db else { throw SQLiteError.closed }
             timedOut = false
