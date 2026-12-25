@@ -1,3 +1,4 @@
+import ContextDomain
 import Foundation
 
 /// The stdio MCP server: one JSON-RPC message per line in, one per line out.
@@ -160,19 +161,12 @@ extension MCP {
             return errorObject(id: id, code: invalidParams,
                                message: "Invalid params: `arguments` must be an object.")
         }
-        guard let tool = automation.registry.tool(named: name) else {
-            let message = ToolError.unknownTool(name: name, available: automation.registry.names).message
-            return errorObject(id: id, code: invalidParams, message: message)
-        }
         do {
-            let reply = try await tool.run(arguments: arguments, context: automation.toolContext)
-            return resultObject(id: id, value: reply.jsonValue)
-        } catch let error as ToolError {
-            return resultObject(id: id, value: ToolReply.error(error.message).jsonValue)
+            return toolResult(id: id, try await automation.registry.call(name, arguments: arguments, context: automation.toolContext))
         } catch {
-            return resultObject(id: id, value: ToolReply.error(
-                "Tool \(truncatedForMessage(name)) could not complete. "
-                + "Check the arguments and try again.").jsonValue)
+            // Only an unknown name is thrown. The rest is in the reply.
+            let message = (error as? ToolError)?.message ?? "Unknown tool."
+            return errorObject(id: id, code: invalidParams, message: message)
         }
     }
 }
@@ -189,6 +183,9 @@ extension MCP {
         }
     }
 
+    /// The one way a tool's answer is sent, so it must be a checked one.
+    static func toolResult(id: JSONValue, _ reply: CheckedReply) -> JSONValue { resultObject(id: id, value: reply.jsonValue) }
+
     static func resultObject(id: JSONValue, value: JSONValue) -> JSONValue {
         .object(["jsonrpc": .string("2.0"), "id": id, "result": value])
     }
@@ -197,7 +194,7 @@ extension MCP {
         .object([
             "jsonrpc": .string("2.0"),
             "id": id,
-            "error": .object(["code": .integer(Int64(code)), "message": .string(message)]),
+            "error": .object(["code": .integer(Int64(code)), "message": .string(BlackOut.cover(message).text)]),
         ])
     }
 

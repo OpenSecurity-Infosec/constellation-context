@@ -43,6 +43,7 @@ public protocol ContextTool: Sendable {
     /// True when the tool changes nothing. Sent as `readOnlyHint`.
     var readOnlyHint: Bool { get }
     /// Runs the tool. Throw `ToolError` for failures the model can fix.
+    /// Never call this directly: `ToolRegistry.call` checks the answer.
     func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply
 }
 
@@ -96,12 +97,16 @@ public struct ToolRegistry: Sendable {
         tools.first { $0.name == name }
     }
 
-    /// Runs a named tool, throwing `ToolError.unknownTool` when absent.
+    /// Runs a named tool, throwing `ToolError.unknownTool` when absent. The
+    /// only place a tool is run, so that every answer is checked. A tool's own
+    /// failure is a reply with `isError`.
     public func call(_ name: String, arguments: [String: JSONValue],
-                     context: ToolContext) async throws -> ToolReply {
+                     context: ToolContext) async throws -> CheckedReply {
         guard let tool = tool(named: name) else {
             throw ToolError.unknownTool(name: name, available: names)
         }
-        return try await tool.run(arguments: arguments, context: context)
+        return await CheckedReply.make(failure: "Tool \(truncatedForMessage(name)) could not complete. Check the arguments and try again.") {
+            try await tool.run(arguments: arguments, context: context)
+        }
     }
 }

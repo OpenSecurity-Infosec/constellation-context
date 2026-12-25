@@ -18,6 +18,10 @@ import Foundation
 /// of writing a second one. What remains if it dies mid-write of the note
 /// file itself: the atomic write either landed whole or not at all, and
 /// the intent lets the retry tell which.
+///
+/// Text with `BlackOut.mark` is refused. An AI that copies what it read would
+/// otherwise make a note that looks whole but has lost the password, and the
+/// person might then delete the original.
 public struct CreateNoteTool: ContextTool {
     public init() {}
 
@@ -64,6 +68,7 @@ public struct CreateNoteTool: ContextTool {
                 "Argument `text` is \(text.count) characters; the limit is \(Self.maxTextCharacters). "
                 + "Shorten the note or split it into two create_note calls.")
         }
+        guard !BlackOut.holdsMark(text) else { throw ToolError.message(BlackOut.markRefusal) }
         let key = try arguments.optionalString("key")
         if let key {
             guard !key.isEmpty, key.count <= Self.maxKeyCharacters else {
@@ -80,17 +85,18 @@ public struct CreateNoteTool: ContextTool {
         } else {
             result = (try Self.createVerified(text: text, workspace: workspace), true)
         }
-        guard let link = NotePath.showURL(result.path) else {
+        let path = blackedOut(result.path)
+        guard let link = NotePath.showURL(path) else {
             throw ToolError.message("The note was saved but its link could not be built.")
         }
         let structured: JSONValue = .object([
-            "path": .string(result.path),
+            "path": .string(path),
             "open_url": .string(link.absoluteString),
             "created": .bool(result.created),
         ])
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let plain = (try? encoder.encode(structured)).map { String(decoding: $0, as: UTF8.self) } ?? result.path
+        let plain = (try? encoder.encode(structured)).map { String(decoding: $0, as: UTF8.self) } ?? path
         return ToolReply(content: [.text(plain)], structuredContent: structured)
     }
 

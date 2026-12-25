@@ -88,18 +88,19 @@ public struct Automation: Sendable {
         guard process.terminationStatus == 0 else { throw AutomationError.couldNotOpen }
     }
 
-    /// Runs a tool with typed arguments and returns its full reply.
-    public func call(_ name: String, arguments: [String: JSONValue]) async throws -> ToolReply {
-        try await registry.call(name, arguments: arguments, context: toolContext)
+    /// Runs a tool with typed arguments and returns its full reply. Throws a
+    /// `ToolError` when the tool fails.
+    public func call(_ name: String, arguments: [String: JSONValue]) async throws -> CheckedReply {
+        let reply = try await registry.call(name, arguments: arguments, context: toolContext)
+        guard !reply.isError else { throw ToolError.message(reply.plainText) }
+        return reply
     }
 
     /// Plain-string form used by `contextctl`: the reply's text, or a
     /// thrown `ToolError` when the tool fails or the name is unknown.
     public func execute(_ name: String, arguments: [String: String]) async throws -> String {
         let typed = arguments.mapValues(JSONValue.string)
-        let reply = try await call(name, arguments: typed)
-        guard !reply.isError else { throw ToolError.message(reply.plainText) }
-        return reply.plainText
+        return try await call(name, arguments: typed).plainText
     }
 }
 
