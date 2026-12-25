@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import ContextVault
@@ -269,6 +270,33 @@ import Testing
         #expect(throws: CompanionError.needsConfirmation) { try short.save(.leaveOut(["p1#1"], fileHash: hash), for: scope, basedOn: nil) }
         let answer = try #require(try short.save(.markAgain([], fileHash: hash), for: scope, basedOn: nil))
         #expect(try short.find(for: scope, fileHash: hash) == .found(answer))
+    }
+
+    /// A note that can't be read could be a stray companion — a file without
+    /// an extension has one with no second dot — so the folder is unsure.
+    @Test func anUnreadableNoteMakesItsFolderUnsure() throws {
+        let scope = try file()
+        let note = docs.appendingPathComponent("Ideas.md"), lost = docs.appendingPathComponent("Old.pdf.md")
+        try Data("x".utf8).write(to: note)
+        chmod(note.path, 0)
+        #expect(try store.find(for: scope, fileHash: hash) == .notFullyChecked)
+        try Data("x".utf8).write(to: lost)
+        chmod(lost.path, 0)
+        #expect(try store.find(for: scope, fileHash: hash) == .notFullyChecked)
+    }
+
+    /// With the names given, only those are read, by the same rules.
+    @Test func givenNamesAreEnough() throws {
+        let old = try file("Old.pdf"), new = docs.appendingPathComponent("New.pdf")
+        try store.save(.leaveOut(["p1#1"], fileHash: hash), for: old, basedOn: nil)
+        try FileManager.default.moveItem(at: old, to: new)
+        var narrow = store
+        narrow.companionNames = { _ in ["Old.pdf.md"] }
+        #expect(try narrow.find(for: new, fileHash: hash) == store.find(for: new, fileHash: hash))
+        narrow.companionNames = { _ in [] }
+        #expect(try narrow.find(for: new, fileHash: hash) == .none)
+        narrow.companionNames = { _ in nil }
+        #expect(try narrow.find(for: new, fileHash: hash) == store.find(for: new, fileHash: hash))
     }
 
     @Test func badMarksAreRefused() throws {

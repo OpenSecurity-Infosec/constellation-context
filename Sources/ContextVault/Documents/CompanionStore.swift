@@ -46,7 +46,11 @@ public struct CompanionStore: Sendable {
 
     /// Notes opened while looking for a file's old companion. Each costs one
     /// short read.
-    var scanLimit = 2000
+    var scanLimit = 20_000
+    /// For someone who asks about many files in a folder: the names of the
+    /// notes in it that are companions or can't be read. Nil looks at every
+    /// note, every time.
+    public var companionNames: (@Sendable (_ folder: URL) -> [String]?)?
     static let scanHead = 65_536
 
     public let base: BaseVault
@@ -155,7 +159,7 @@ public struct CompanionStore: Sendable {
     private func findMoved(to file: URL, fileHash: String, in folder: URL) throws -> Lookup? {
         let names: [String]
         do {
-            names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            names = try companionNames?(folder) ?? FileManager.default.contentsOfDirectory(atPath: folder.path)
         } catch CocoaError.fileReadNoSuchFile { return nil } catch { return .notFullyChecked }
         let home = file.deletingLastPathComponent()
         func exists(_ name: String) -> Bool {
@@ -178,6 +182,8 @@ public struct CompanionStore: Sendable {
             var info = stat()
             guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { continue }
             guard let handle = try? FileHandle(forReadingFrom: url) else {
+                // Any note we can't read could be a stray companion: a file
+                // without an extension has one with no second dot. Unsure.
                 isSure = false
                 continue
             }

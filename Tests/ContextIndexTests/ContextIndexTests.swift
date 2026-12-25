@@ -1,3 +1,4 @@
+import ContextSQLite
 import ContextDomain
 import Foundation
 import Synchronization
@@ -293,5 +294,66 @@ import Testing
         let query = IndexQuery.parse("zebrafish Project:Larkspur \"two words\" type:PDF http://x")
         #expect(query.terms == ["zebrafish", "two words", "http://x"])
         #expect(query.filters.map(\.key) == ["project", "type"])
+    }
+}
+
+@Suite struct WordFormTests {
+    /// What the direct match finds, the index finds too: every letter, digit
+    /// and mark there is, typed as it is, taken apart, and without accents.
+    @Test func theIndexMissesNoLetter() throws {
+        let db = try SQLiteDatabase(path: nil)
+        try db.executeScript("CREATE VIRTUAL TABLE t USING fts5(title, name, body, prefix='2 3', tokenize=\"\(IndexFile.tokenizer)\")")
+        var words: [String] = []
+        for value in UInt32(0x80)...0x3_FFFF {
+            // Thousands of characters of the same kind.
+            if (0x4E00...0x9FFF).contains(value) || (0xAC00...0xD7A3).contains(value) || value >= 0x1_7000, value % 101 != 0 { continue }
+            guard let scalar = Unicode.Scalar(value) else { continue }
+            switch scalar.properties.generalCategory {
+            case .unassigned, .control, .privateUse, .format, .spaceSeparator, .lineSeparator, .paragraphSeparator: continue
+            // No word starts with a mark.
+            case .nonspacingMark, .spacingMark, .enclosingMark: words.append("ab\(scalar)cd")
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber, .letterNumber, .otherNumber:
+                words += ["\(scalar)", "ab\(scalar)cd", "\(scalar)\u{301}x"]
+            default: words += ["\(scalar)", "ab\(scalar)cd"]
+            }
+        }
+        words += ["🤖robot", "₽500", "がくせい", "שָׁלוֹם", "مَرْحَبًا", "за́мок", "ёлка", "Việt", "हिन्दी", "한국어", "a\u{332}b"]
+        try db.transaction { db in
+            for (id, word) in words.enumerated() {
+                try db.execute("INSERT INTO t(rowid, title, name, body) VALUES(?, '', '', ?)", bindings: [.int(Int64(id)), .text(TextMatcher.composed("start \(word) end"))])
+            }
+        }
+        // Letters newer than SQLite's own list. Most of these are
+        // missed only when typed in capitals: phonetic signs, Georgian,
+        // Cherokee, a few rare Cyrillic and Latin letters, and dead scripts.
+        let tooNew: [ClosedRange<UInt32>] = [
+            0x19B...0x19B, 0x25C...0x29E, 0x3F3...0x3F3, 0x529...0x52F, 0x10D0...0x10FF, 0x13F8...0x13FD, 0x19B0...0x19C9, 0x1C8A...0x1C8A,
+            0x1CF2...0x1CF3, 0x1D8E...0x1D8E, 0x2C5F...0x2C5F, 0xA699...0xA7F6, 0xAB53...0xABBF, 0x104D8...0x16ED3, 0x1E900...0x1E943,
+        ]
+        var asked = 0
+        var missed: [String] = []
+        for (id, word) in words.enumerated() {
+            let apart = word.decomposedStringWithCanonicalMapping
+            let bare = String(String.UnicodeScalarView(apart.unicodeScalars.filter { $0.properties.generalCategory != .nonspacingMark }))
+            for query in Set([word, apart, bare, word.uppercased()].map { Data($0.utf8) }).map({ String(decoding: $0, as: UTF8.self) }) {
+                let matcher = TextMatcher(terms: [query])
+                guard !matcher.isEmpty, matcher.allMatch(names: [], text: "start \(word) end") else { continue }
+                asked += 1
+                if try db.query("SELECT 1 FROM t WHERE t MATCH ? AND rowid = ?", bindings: [.text(matcher.ftsExpression), .int(Int64(id))]).isEmpty,
+                   !word.unicodeScalars.contains(where: { letter in tooNew.contains { $0.contains(letter.value) } }) {
+                    missed.append("\(word) as \(query) " + query.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: " "))
+                }
+            }
+        }
+        #expect(asked > 50_000)
+        #expect(missed.isEmpty, "\(missed.count) of \(asked): \(missed.prefix(60))")
+    }
+
+    @Test func formsOfTheSameWord() {
+        func finds(_ query: String, _ text: String) -> Bool { TextMatcher(terms: [query]).allMatch(names: [], text: text) }
+        #expect(finds("がく", "か\u{3099}くせい") && finds("か\u{3099}く", "がくせい") && !finds("かく", "がくせい"))
+        #expect(finds("שלום", "שָׁלוֹם") && finds("שָׁלוֹם", "שלום") && finds("مرحبا", "مَرْحَبًا"))
+        #expect(finds("한국", "한국어".decomposedStringWithCanonicalMapping) && finds("замок", "за\u{301}мок") && finds("Viet", "Việt"))
+        #expect(TextMatcher.composed("plain") == "plain" && Array(TextMatcher.composed("e\u{301}").utf8) == Array("é".utf8))
     }
 }
