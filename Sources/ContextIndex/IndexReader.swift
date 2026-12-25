@@ -389,9 +389,12 @@ public actor IndexReader {
         var record = record
         if !marks.ids.isEmpty {
             guard let opened = try? await registry.open(url), opened.file.hash == record.hash,
+                  let kept = try? opened.passagesForAI(leaving: marks),
                   let text = try? opened.textForAI(leaving: marks) else { return nil }
-            // The title, tags and links may come from a part that is left out.
-            record.title = IndexRecord.plainName(record.path)
+            // The title, kind, tags and links may come from a part that is
+            // left out. A skill's name is its folder's, so it stays.
+            record.aiKind = IndexExtractor.aiKind(path: record.path, of: opened.file.format == .markdown ? opened.passagesForPerson : [], kept: kept)
+            record.title = IndexExtractor.skillFolder(record.path) ?? IndexRecord.plainName(record.path)
             record.body = text
             record.props = []
             record.links = IndexExtractor.links(in: text)

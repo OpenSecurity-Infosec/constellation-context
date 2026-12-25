@@ -73,7 +73,6 @@ public struct ToolSearch: Sendable {
         var isInTitle: Bool
         let modified: Double
         let path: String
-        let aiKind: AIFileKind?
 
         func comes(before other: Candidate) -> Bool {
             if isInTitle != other.isInTitle { return isInTitle }
@@ -104,7 +103,7 @@ public struct ToolSearch: Sendable {
         for file in try VaultFolder.list(project.map { "Projects/" + $0 } ?? "", in: root).files {
             guard let row = rows[file.path], row.stamp == file.stamp.text else { changed.append(file); continue }
             guard let isInTitle = row.isInTitle, !row.isHidden, !row.isCompanion else { continue }
-            candidates.append(Candidate(isInTitle: isInTitle, modified: file.stamp.modified, path: file.path, aiKind: row.aiKind))
+            candidates.append(Candidate(isInTitle: isInTitle, modified: file.stamp.modified, path: file.path))
         }
         let extractor = IndexExtractor(registry: registry)
         for file in changed.sorted(by: { $0.stamp.modified > $1.stamp.modified }) {
@@ -122,7 +121,7 @@ public struct ToolSearch: Sendable {
             guard let (hit, isInTitle) = try await show(next, root, matcher, companions) else { continue }
             guard isInTitle == next.isInTitle else {
                 // The title is left out or covered, so it comes later.
-                let late = Candidate(isInTitle: isInTitle, modified: next.modified, path: next.path, aiKind: next.aiKind)
+                let late = Candidate(isInTitle: isInTitle, modified: next.modified, path: next.path)
                 candidates.insert(late, at: candidates.firstIndex { !late.comes(before: $0) } ?? candidates.endIndex)
                 continue
             }
@@ -146,7 +145,7 @@ public struct ToolSearch: Sendable {
         guard case .record(let record)? = try? await extractor.read(file.path, at: url),
               !record.isHiddenFromAI, !record.isCompanion, record.answers(matcher, []) else { return nil }
         return Candidate(isInTitle: matcher.allMatch(names: [record.title, IndexRecord.plainName(file.path)], text: ""),
-                         modified: record.stamp.modified, path: file.path, aiKind: record.aiKind)
+                         modified: record.stamp.modified, path: file.path)
     }
 
     // MARK: - What may be shown
@@ -167,14 +166,16 @@ public struct ToolSearch: Sendable {
 
         let name = BlackOut.cover(IndexRecord.plainName(allowed.path)).text
         var title = name
-        // With parts left out, the title may be one of them.
-        if allowed.file.format == .markdown, allowed.marks.ids.isEmpty {
-            let own = MarkdownDocument(parsing: text.text).title
-            if !own.isEmpty { title = String(own.prefix(300)) }
+        // From this read and not from the index, which may be behind.
+        let aiKind: AIFileKind?
+        if allowed.marks.ids.isEmpty {
+            let own = Self.markdown(allowed.file, text)
+            aiKind = IndexExtractor.aiKind(path: allowed.path, document: own)
+            if allowed.file.format == .markdown, let own, !own.title.isEmpty { title = String(own.title.prefix(300)) }
+        } else {
+            // The title may be one of the parts left out, and so may the kind.
+            aiKind = IndexExtractor.aiKind(path: allowed.path, of: allowed.file.format == .markdown ? opened.passagesForPerson : [], kept: kept)
         }
-        // Decided again from the file the gate let through, so a change
-        // since ranking cannot give it the wrong kind.
-        let aiKind = freshAIKind(candidate, allowed)
         if aiKind == .skill, let folder = IndexExtractor.skillFolder(allowed.path) { title = folder }
         guard matcher.allMatch(names: [title, name], text: text.text), allowed.isStillAllowed() else { return nil }
         let (passages, place, secrets) = text.passages(matcher, hasHeadings: allowed.file.kind == .note)
@@ -184,13 +185,15 @@ public struct ToolSearch: Sendable {
         return (hit, matcher.allMatch(names: [title, name], text: ""))
     }
 
-    /// The file's AI kind from its own bytes, or the candidate's when they
-    /// can't be read that way.
-    private func freshAIKind(_ candidate: Candidate, _ allowed: Allowed) -> AIFileKind? {
-        guard allowed.file.format == .markdown || allowed.file.format == .excalidrawMarkdown else { return candidate.aiKind }
-        guard let data = try? allowed.file.data(limit: IndexExtractor.largestText),
-              let text = String(data: data, encoding: .utf8) else { return candidate.aiKind }
-        return IndexExtractor.aiKind(path: allowed.path, document: MarkdownDocument(parsing: text))
+    /// Nil for a file that has no front matter. Nothing reads a whiteboard's
+    /// text yet, so that comes from its bytes.
+    private static func markdown(_ file: DocumentFile, _ text: CoveredText) -> MarkdownDocument? {
+        switch file.format {
+        case .markdown: MarkdownDocument(parsing: text.text)
+        case .excalidrawMarkdown:
+            (try? file.data(limit: IndexExtractor.largestText)).flatMap { String(data: $0, encoding: .utf8) }.map(MarkdownDocument.init(parsing:))
+        default: nil
+        }
     }
 }
 
@@ -313,7 +316,6 @@ extension IndexReader {
         let wasRead: Bool
         /// Nil when it doesn't match, true when the title or name does alone.
         let isInTitle: Bool?
-        let aiKind: AIFileKind?
     }
 
     /// Every file, by path. All from one moment.
@@ -324,12 +326,11 @@ extension IndexReader {
             }
             let anywhere = try ids(matcher.ftsExpression), inTitle = try ids(matcher.ftsTitleExpression)
             var rows: [String: ToolRow] = [:]
-            for row in try db.query("SELECT path, id, stamp, hidden, companion, hash <> '', ai_kind FROM item") {
+            for row in try db.query("SELECT path, id, stamp, hidden, companion, hash <> '' FROM item") {
                 guard let path = row.text(at: 0), let id = row.int(at: 1) else { continue }
                 rows[path] = ToolRow(
                     stamp: row.text(at: 2) ?? "", isHidden: row.int(at: 3) != 0, isCompanion: row.int(at: 4) != 0, wasRead: row.int(at: 5) != 0,
-                    isInTitle: anywhere.contains(id) || inTitle.contains(id) ? inTitle.contains(id) : nil,
-                    aiKind: row.text(at: 6).flatMap { AIFileKind(rawValue: $0) })
+                    isInTitle: anywhere.contains(id) || inTitle.contains(id) ? inTitle.contains(id) : nil)
             }
             return rows
         } } }

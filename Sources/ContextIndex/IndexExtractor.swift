@@ -195,6 +195,14 @@ struct IndexExtractor: Sendable {
         return nil
     }
 
+    /// The same for a file of which an AI may only see `kept`. The kind is a
+    /// word of the front matter, so it goes when that is left out. A note's
+    /// front matter is in its first passage.
+    static func aiKind(path: String, of passages: [Passage], kept: [Passage]) -> AIFileKind? {
+        guard let first = passages.first, kept.first?.id == first.id else { return aiKind(path: path, document: nil) }
+        return aiKind(path: path, document: MarkdownDocument(parsing: first.text))
+    }
+
     /// A top-level front matter value, finding its key whatever its case.
     static func frontMatterValue(_ document: MarkdownDocument, _ key: String) -> String? {
         guard let actual = document.keys.first(where: { $0.lowercased() == key }) else { return nil }

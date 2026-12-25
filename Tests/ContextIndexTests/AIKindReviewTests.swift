@@ -93,6 +93,35 @@ import Testing
 
     // MARK: - Parts left out
 
+    /// The folder's name is in the path, so marks don't take it away.
+    @Test func aSkillWithPartsLeftOutKeepsItsName() async throws {
+        let vault = try TempVault()
+        try vault.write("Skills/quokka/SKILL.md", "---\nname: quokka\n---\n\n# Leftword\n\nkeptword\n")
+        try leaveOut(vault, "Skills/quokka/SKILL.md", ["t1#2"])
+        let (_, reader) = try await vault.built()
+        let hits = try await reader.search(query: "keptword", includePrivate: false, aiKinds: [.skill])
+        #expect(hits.map(\.title) == ["quokka"])
+        #expect(try await reader.search(query: "leftword", includePrivate: false, aiKinds: [.skill]).isEmpty)
+    }
+
+    /// The kind is a word of the front matter. Left out means left out.
+    @Test func aKindThatWasLeftOutIsNotTold() async throws {
+        let vault = try TempVault()
+        try vault.write("a.md", prompt())
+        try leaveOut(vault, "a.md", ["t1#1"])
+        let (_, reader) = try await vault.built()
+        #expect(try await reader.aiItems(includePrivate: false).isEmpty)
+        #expect(try await reader.search(query: "keptword", includePrivate: false).map(\.aiKind) == [nil])
+        let marks = LeaveOut(ids: ["t1#1"], sourceHash: try DocumentFile(reading: vault.url("a.md")).hash)
+        let answer = try await tool(vault, marks: ["a.md": marks]).search("keptword", limit: 5, seconds: 3_600)
+        #expect(answer.hits.map(\.kind) == ["note"])
+        // Another part left out: the kind may be told.
+        try vault.write("b.md", prompt("", "leftword\n\notherword"))
+        let others = LeaveOut(ids: ["t1#3"], sourceHash: try DocumentFile(reading: vault.url("b.md")).hash)
+        let other = try await tool(vault, marks: ["b.md": others]).search("otherword", limit: 5, seconds: 3_600)
+        #expect(other.hits.map(\.kind) == ["prompt"])
+    }
+
     // MARK: - The tool's answer
 
     @Test func aByteOrderMarkDoesNotHideTheKind() async throws {
