@@ -34,7 +34,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | N2 Settings panel | landed | Ember 1.1 High, reviewed by the pilot | see git log | 583 tests on Matt's Mac, pictures compared with the screens | Shows General, Models and Knowledge only (D36). An unreadable settings file is not yet mentioned in the panel |
 | C2 A link that opens one note | landed | Ember 1.1 High, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac | Opening a real link with the app running and quit still needs a check |
 | C3 Tools to create, read and show notes | landed | Ember 1.1 High, reviewed by the pilot | `4705836` | 653 tests. A Claude Code session used the installed tools on a made-up vault: list, print, create, safe repeat, read, and a private note answers like a missing one | `show_note` opening a real link. The project file goes stale when a note is made private in another app, until Context next refreshes it |
-| C13 Hidden controls, new-note button | reviewed, fixes under way | Ember 1.1 High, reviewed by Opus 5.6 | `feat/near-mouse-controls` `15acf3c` | 591 tests, pictures compared with the screen | Not tried in the installed app. Plus inside a project makes the note in Scratch, as ⌘N does: Matt to decide |
+| C13 Hidden controls, new-note button | landed | Ember 1.1 High, reviewed by Opus 5.6 and the pilot | `feat/near-mouse-controls` `52e9654` | Full suite on `master`, pictures compared with the screen | Real pointer, Full Keyboard Access, full screen and a second display. Plus inside a project makes the note in Scratch, as ⌘N does: Matt to decide |
 | A2 AI edits: the engine, no editor or tool | landed | Opus 5.6 Low, reviewed twice by Ember 1.1 | `feat/agent-turns` `98b150a` | 697 tests on `master`, 560 random steps and 40-step fuzz runs | No editor, no tool, not tried in the app. Known and small: an AI that guesses another AI's turn id learns that it is taken; a damaged undo record is listed as healthy until someone uses it; if another app marks a note private while the same lines are being typed in Context, only the copy stays private |
 | A8 What the AIs changed, with undo | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/ai-history` `e2625c1` | 716 tests, pictures of 4 states in light and dark | No menu line opens it yet. The edit tool for AIs waits for this, so no change can wait unseen |
 | A1 Pictures, pages and crops for an AI | building | Opus 5.6 Low | `feat/handover` | | Which apps really take pictures needs a test with each app |
@@ -49,8 +49,8 @@ Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 afte
 
 | File | Owner now |
 | --- | --- |
-| `Apps/Context/ContextEditorView.swift` | C13 (header and footer only). C15 takes the text view next, then Z1 |
-| `Apps/Context/ContextAppMain.swift` | nobody (`Library.swift` too). `ContextWindowController.swift`: C13 |
+| `Apps/Context/ContextEditorView.swift` | A2 in the editor, then C15, then Z1 |
+| `Apps/Context/ContextAppMain.swift` | nobody (`Library.swift` too). `ContextWindowController.swift`: A2 in the editor |
 | `Sources/ContextAutomation/*` | A1, then C4. `Sources/ContextHarness/*`: nobody |
 | `Sources/ContextDomain/ContextSettings.swift` | nobody |
 | `Apps/Context/SettingsWindow.swift`, `LinkedVaultsSettings.swift`, `Settings/*` | nobody. `AISettings.swift` and `Sources/ContextAI/*`: M2 |
