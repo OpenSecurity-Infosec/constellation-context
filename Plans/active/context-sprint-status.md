@@ -26,7 +26,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | A0 MCP server repair | landed | Ember 1.1 High | `20e0489` | 15 automation tests, one session by hand over a pipe | Claude Code is the only real client tried |
 | M1 Usage on every model call | landed | Ember 1.1 High | `20e0489` | 59 AI tests with fakes | Never run against the live router. Nothing is stored or limited until M2 |
 | N1 Settings registry | landed | Opus 5.6 Low | `b30d750` | 465 tests on Matt's Mac, old files load and nothing is lost | No screen shows it until N2. Nothing enforces "an AI may change this" yet. The token limits are samples Matt has not confirmed |
-| C15 Vim engine (no editor yet) | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/vim-mode` `b4f99fb` | 397 tests, 130 cases from real Vim | Not connected to the editor |
+| C15 Vim engine (no editor yet) | review said no, being redone | Opus 5.6 High takes over | `feat/vim-engine` | | Compared with real Vim, 1,845 of 7,000 single commands differed, some keys froze it, and some edits hit the wrong text |
 | C16 Open any file: contract | landed | Opus 5.6 Low, reviewed by Ember 1.1 | `2da1d6a` | 531 tests on Matt's Mac | Nothing in the app uses it yet. A marked file moved to another folder, renamed and edited, or copied is not recognised, so its marks are not applied |
 | C22 SQLite index | review said no, being redone | Opus 5.6 Low takes over | `feat/sqlite-index` | | Opening it a second time deleted the index, and changes were lost |
 | C22a Privacy check and SQLite wrapper | landed | Opus 5.6 Low, reviewed by the pilot | `feat/privacy-and-sqlite` `27b0fe6` | 621 tests on `master` | Nothing calls them yet: C3, A2, C22 and M2 do next. A reader in a separate process isn't tested |
@@ -34,7 +34,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | N2 Settings panel | landed | Ember 1.1 High, reviewed by the pilot | see git log | 583 tests on Matt's Mac, pictures compared with the screens | Shows General, Models and Knowledge only (D36). An unreadable settings file is not yet mentioned in the panel |
 | C2 A link that opens one note | landed | Ember 1.1 High, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac | Opening a real link with the app running and quit still needs a check |
 | C3 Tools to create, read and show notes | landed | Ember 1.1 High, reviewed by the pilot | `4705836` | 653 tests. A Claude Code session used the installed tools on a made-up vault: list, print, create, safe repeat, read, and a private note answers like a missing one | `show_note` opening a real link. The project file goes stale when a note is made private in another app, until Context next refreshes it |
-| C13 Hidden controls, new-note button | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/near-mouse-controls` `15acf3c` | 591 tests, pictures compared with the screen | Not tried in the installed app |
+| C13 Hidden controls, new-note button | reviewed, fixes under way | Ember 1.1 High, reviewed by Opus 5.6 | `feat/near-mouse-controls` `15acf3c` | 591 tests, pictures compared with the screen | Not tried in the installed app. Plus inside a project makes the note in Scratch, as ⌘N does: Matt to decide |
 | A2 AI edits: the engine, no editor or tool | landed | Opus 5.6 Low, reviewed twice by Ember 1.1 | `feat/agent-turns` `98b150a` | 697 tests on `master`, 560 random steps and 40-step fuzz runs | No editor, no tool, not tried in the app. Known and small: an AI that guesses another AI's turn id learns that it is taken; a damaged undo record is listed as healthy until someone uses it; if another app marks a note private while the same lines are being typed in Context, only the copy stays private |
 | A8 What the AIs changed, with undo | building | Ember 1.1 High | `feat/ai-history` | | The edit tool for AIs waits for this, so no change can wait unseen |
 | A1 Pictures, pages and crops for an AI | building | Opus 5.6 Low | `feat/handover` | | Which apps really take pictures needs a test with each app |
@@ -82,8 +82,10 @@ These are defaults Matt can change.
 
 - Dec 24, 2026: showing a note with an empty front matter key, such as Obsidian's bare `aliases:`, crashed the app. Fixed on master with a test that crashed before the fix.
 - Dec 24, 2026: a save could overwrite a change another program made to the same note. Fixed in `c3571e2`. Another program can still be overwritten if it saves in the instant between the last check and the write.
+- Dec 24, 2026: the Vim reviewer's comparison with the real Vim wrote sample words to the real clipboard at least 94 times, replacing what was on it. Up to 45 Clipboard entries made between 19:07 and 19:13 may come from it. Nothing has been deleted. The rule for workers now covers other programs too.
+- Dec 24, 2026: this Mac had 13 GB of disk left. Build folders of finished cards were deleted, which freed 7 GB. Workers now delete their own.
 - cortex02's screen is locked, so the test that presses menu keys is skipped there. It runs on an unlocked Mac.
 
 ## Installed on Matt's Mac
 
-`bc6cbca`, Dec 24, 2026. The Aa and code buttons are gone with it (see Base).
+`c662be2`, Dec 24, 2026. The Aa and code buttons are gone with it (see Base).
