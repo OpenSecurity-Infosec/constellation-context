@@ -259,6 +259,13 @@ private let readsOnly = "This AI (helper) may read notes but not change them. No
         try b.allow(["helper": "writes"])
         await ai.hello("helper")
         #expect(try await ai.edit([("one", "1")]).text.hasPrefix("This AI (reader) may read notes"))
+        // No name on the first `initialize` counts too: a later one does not
+        // bring another AI's level with it.
+        for first in [nil, ""] {
+            let unnamed = await b.ai(first)
+            await unnamed.hello("helper")
+            #expect(try await unnamed.edit([("one", "1")]).text == LevelRefusal.message(for: nil))
+        }
     }
 
     /// A companion file beside a Markdown note can mark it private or leave

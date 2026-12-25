@@ -42,16 +42,24 @@ final class ClientSession: @unchecked Sendable {
     private let lock = NSLock()
     private var current = ClientApp.unknown
     private var name: String?
+    private var named = false
 
     var app: ClientApp {
         get { lock.withLock { current } }
         set { lock.withLock { current = newValue } }
     }
 
-    /// Set once: a second `initialize` with another name would otherwise
-    /// bring another AI's level with it.
+    /// Set once, by the first `initialize`: a later one with another name
+    /// would otherwise bring another AI's level with it, and no name at all
+    /// counts as the first answer too.
     var agent: String? {
         get { lock.withLock { name } }
-        set { lock.withLock { name = name ?? newValue } }
+        set {
+            lock.withLock {
+                guard !named else { return }
+                named = true
+                name = newValue
+            }
+        }
     }
 }
