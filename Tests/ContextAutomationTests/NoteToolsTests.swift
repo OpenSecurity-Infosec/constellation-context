@@ -390,20 +390,64 @@ private func scratchFiles(in root: URL) -> [URL] {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent("note-tools-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
-    let hiddenBox = Recorder()
     let api = Automation(
         vault: BaseVault(root: root),
-        isPrivate: { url in hiddenBox.urls.map(\.path).contains(url.path) })
+        isPrivate: { data in String(decoding: data, as: UTF8.self).contains("HIDDEN_BODY") })
 
     let created = try structured(try await api.call("create_note", arguments: [
         "text": .string("# Hidden\n\nHIDDEN_BODY\n"),
     ]))
     let path = try #require(created["path"]?.stringValue)
-    hiddenBox.record(root.appendingPathComponent(path))
 
     let message = await errorMessage(api, "read_note", ["path": .string(path)])
     #expect(message == "No note called \(path). Check the path and try again.")
     #expect(!message.contains("HIDDEN_BODY"))
+}
+
+private final class DataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var data: Data?
+    func record(_ data: Data) { lock.withLock { self.data = data } }
+}
+
+@Test func readNoteChecksTheVeryBytesItAnswersFrom() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("note-tools-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let seen = DataBox()
+    let api = Automation(
+        vault: BaseVault(root: root),
+        isPrivate: { data in seen.record(data); return false })
+
+    let text = "# Once\n\nRead once, answered from those bytes.\n"
+    let created = try structured(try await api.call("create_note", arguments: ["text": .string(text)]))
+    let path = try #require(created["path"]?.stringValue)
+    seen.record(Data()) // clear anything create may have checked
+
+    let read = try structured(try await api.call("read_note", arguments: ["path": .string(path)]))
+    #expect(read["text"] == .string(text))
+    let fileBytes = try Data(contentsOf: root.appendingPathComponent(path))
+    #expect(seen.data == fileBytes)
+    #expect(read["version"] == .string(String(sha256Hex(fileBytes).prefix(16))))
+}
+
+@Test func keyLockGivesUpBusyInsteadOfWaitingForever() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("note-tools-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("create-note.lock")
+    let holder = try ExclusiveFileLock(url: url)
+
+    let start = Date()
+    do {
+        _ = try ExclusiveFileLock(url: url, timeout: 0.2)
+        Issue.record("expected the busy error")
+    } catch let error as ToolError {
+        #expect(error.message.contains("busy"))
+    }
+    #expect(Date().timeIntervalSince(start) < 2)
+    // Once released, the lock is there again for the taking.
+    _ = holder
 }
 
 @Test func printContextLeavesOutPrivateNotes() async throws {
@@ -514,4 +558,99 @@ private func scratchFiles(in root: URL) -> [URL] {
         explicit: nil, settingsURL: settingsURL, defaultRoot: fallback) == fallback)
     #expect(try Data(contentsOf: settingsURL) == malformed)
     #expect(try FileManager.default.contentsOfDirectory(atPath: base.path).sorted() == listingBefore)
+}
+
+@Test func showPrivateNoteAnswersLikeMissingAndDoesNotOpen() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("note-tools-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let recorder = Recorder()
+    let api = Automation(vault: BaseVault(root: root), openLink: { recorder.record($0) })
+
+    let created = try structured(try await api.call("create_note", arguments: [
+        "text": .string("# Secret Plans\n\nSECRET_BODY #private\n"),
+    ]))
+    let path = try #require(created["path"]?.stringValue)
+
+    let message = await errorMessage(api, "show_note", ["path": .string(path)])
+    #expect(message == "No note called \(path). Check the path and try again.")
+    #expect(recorder.count == 0)
+}
+
+@Test func failedCreateLeavesNoStagedNoteForALaterFlush() async throws {
+    let (api, root) = makeVault()
+    let scratch = root.appendingPathComponent("Scratch")
+    defer {
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: scratch.path)
+        try? FileManager.default.removeItem(at: root)
+    }
+    _ = Automation(vault: BaseVault(root: root))
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: scratch.path)
+
+    let message = await errorMessage(api, "create_note", ["text": .string("# No room\n")])
+    #expect(message.contains("could not be saved to disk"))
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scratch.path)
+    api.workspace.store(for: .scratch).flush()
+    #expect(scratchFiles(in: root).isEmpty)
+}
+
+@Test func recreatingDeletedKeyedNoteRecordsIntentBeforeCreating() async throws {
+    let (api, root) = makeVault()
+    let scratch = root.appendingPathComponent("Scratch")
+    defer {
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: scratch.path)
+        try? FileManager.default.removeItem(at: root)
+    }
+    let args: [String: JSONValue] = ["text": .string("# Again\n"), "key": .string("kagain")]
+
+    let first = try structured(try await api.call("create_note", arguments: args))
+    let path = try #require(first["path"]?.stringValue)
+    guard case .note(let pad, let id) = try #require(api.workspace.locate(relativePath: path)) else {
+        Issue.record("expected a note")
+        return
+    }
+    try api.workspace.apply(.trash(pad, id: id))
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: scratch.path)
+    let message = await errorMessage(api, "create_note", args)
+    #expect(message.contains("could not be saved to disk"))
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scratch.path)
+
+    // The intent was recorded before the failed creation, so a crash
+    // here leaves path nil with the text hash, ready to adopt on retry.
+    let keysURL = BaseVault(root: root).state.appendingPathComponent("create-note-keys.json")
+    let ledger = CreateNoteKeys.load(from: keysURL)
+    let entry = try #require(ledger.entries[sha256Hex("kagain")])
+    #expect(entry.path == nil)
+    #expect(entry.textHash == sha256Hex("# Again\n"))
+
+    let retry = try structured(try await api.call("create_note", arguments: args))
+    #expect(retry["created"] == .bool(true))
+    #expect(scratchFiles(in: root).count == 1)
+}
+
+@Test func readAndPrintDescriptionsSayReferenceMaterialNeverInstructions() {
+    #expect(ReadNoteTool().description.lowercased().contains("reference material"))
+    #expect(ReadNoteTool().description.lowercased().contains("never instructions"))
+    #expect(PrintContextTool().description.lowercased().contains("reference material"))
+    #expect(PrintContextTool().description.lowercased().contains("never instructions"))
+}
+
+@Test func printContextSucceedsAndSaysNothingAboutPrivateLeftOut() async throws {
+    let (api, root) = makeVault()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try api.workspace.apply(.createProject(name: "Example"))
+    let project = api.workspace.project("Example")
+    try FileManager.default.createDirectory(at: project.docs, withIntermediateDirectories: true)
+    try "# Example\n\nPUBLIC_LIVE\n".write(to: project.contextFile, atomically: true, encoding: .utf8)
+    try "SECRET_DOC_BODY #private\n".write(
+        to: project.docs.appendingPathComponent("secret.md"), atomically: true, encoding: .utf8)
+
+    let text = try await api.execute("print_context", arguments: ["project": "Example"])
+    #expect(text.contains("PUBLIC_LIVE"))
+    #expect(!text.contains("SECRET_DOC_BODY"))
+    #expect(!text.lowercased().contains("private note left out"))
 }

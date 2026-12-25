@@ -106,14 +106,17 @@ public struct CreateNoteTool: ContextTool {
         }
         let store = workspace.store(for: .scratch)
         store.flush()
-        guard let file = store.fileURL(id: id),
-              let data = try? Data(contentsOf: file),
-              NoteFileText.decode(data) == text || String(decoding: data, as: UTF8.self) == text,
-              let path = workspace.vault.relativePath(of: file) else {
-            throw ToolError.message(
-                "The note could not be saved to disk. Check the vault is writable and try again.")
+        if let file = store.fileURL(id: id),
+           let data = try? Data(contentsOf: file),
+           NoteFileText.decode(data) == text || String(decoding: data, as: UTF8.self) == text,
+           let path = workspace.vault.relativePath(of: file) {
+            return path
         }
-        return path
+        // Failure is reported, so nothing may remain staged: a later
+        // flush would write this note and a retry would make two.
+        store.destroy(id: id)
+        throw ToolError.message(
+            "The note could not be saved to disk. Check the vault is writable and try again.")
     }
 
     // MARK: - Keyed creation
@@ -140,15 +143,20 @@ public struct CreateNoteTool: ContextTool {
                 if file.entries != before { try file.save(to: keysURL) }
                 return (path, false)
             }
-            if entry.path == nil, let adopted = adopt(textHash: textHash, workspace: workspace) {
+            if let adopted = adopt(textHash: textHash, workspace: workspace) {
                 entry.path = adopted
+                entry.textHash = textHash
                 file.entries[keyHash] = entry
                 try file.save(to: keysURL)
                 return (adopted, false)
             }
             // The keyed note was since deleted (or a crashed intent left
             // nothing to adopt): a key makes retries safe, it is not a
-            // tombstone, so create fresh and replace the entry.
+            // tombstone, so create fresh. Record the intent first, here
+            // too, so a death during this recreation is adoptable on
+            // retry instead of duplicated by it.
+            file.entries[keyHash] = CreateNoteKeys.Entry(path: nil, textHash: textHash, createdAt: now)
+            try file.save(to: keysURL)
         } else {
             // Record intent before creating, so a death between the note
             // write and the completed record can be adopted on retry.
@@ -231,17 +239,26 @@ extension JSONDecoder {
 
 /// An exclusive advisory lock on a file, held until deinit. Separate open
 /// descriptions contend even within one process, so this serializes both
-/// threads and processes.
+/// threads and processes. Acquisition gives up after the timeout (5
+/// seconds in production) with the busy error, so a process that hangs
+/// while holding the lock can never hang every caller behind it.
 final class ExclusiveFileLock {
     private let fd: Int32
 
-    init(url: URL) throws {
+    init(url: URL, timeout: TimeInterval = 5) throws {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         fd = open(url.path, O_CREAT | O_RDWR, 0o644)
-        guard fd >= 0, flock(fd, LOCK_EX) == 0 else {
-            if fd >= 0 { close(fd) }
+        guard fd >= 0 else {
             throw ToolError.message("The note store is busy. Try again in a moment.")
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            if Date() >= deadline {
+                close(fd)
+                throw ToolError.message("The note store is busy. Try again in a moment.")
+            }
+            Thread.sleep(forTimeInterval: 0.05)
         }
     }
 

@@ -1,13 +1,15 @@
 import ContextStore
+import ContextVault
 import Foundation
 
 /// Opens a `context://show` link. The production opener runs
 /// `/usr/bin/open` under a timeout; tests inject a recorder.
 public typealias LinkOpener = @Sendable (URL) throws -> Void
 
-/// True when a note file must be treated as private (D27). Anything the
-/// check cannot read counts as private. Tests may inject a fake.
-public typealias NotePrivacyChecker = @Sendable (URL) -> Bool
+/// True when note bytes must be treated as private (D27). Anything the
+/// check cannot read counts as private. Callers check the very bytes
+/// they read, once. Tests may inject a fake.
+public typealias NotePrivacyChecker = @Sendable (Data) -> Bool
 
 /// What a tool may reach: the shared workspace. Tools go through
 /// `Workspace.apply` like every other mutation path.
@@ -25,7 +27,7 @@ public struct ToolContext: Sendable {
     ) {
         self.workspace = workspace
         self.openLink = openLink ?? Automation.openWithSystem
-        self.isPrivate = isPrivate ?? { NotePrivacyCheck.isPrivate(at: $0) }
+        self.isPrivate = isPrivate ?? NotePrivacy.isPrivate(data:)
         self.now = now ?? { Date() }
     }
 }

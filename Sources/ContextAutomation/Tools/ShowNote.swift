@@ -13,6 +13,8 @@ enum NoteNotFound {
 }
 
 /// `show_note`: opens one note in Context through the injected opener.
+/// A private note answers exactly like a missing one and is not
+/// opened: saying "shown" would tell the caller it exists.
 public struct ShowNoteTool: ContextTool {
     public init() {}
 
@@ -45,14 +47,22 @@ public struct ShowNoteTool: ContextTool {
         guard let location = workspace.locate(relativePath: path) else {
             throw ToolError.message(NoteNotFound.message(path: path))
         }
-        let canonical: String
+        let file: URL
         switch location {
         case .note(let pad, let id):
-            canonical = workspace.store(for: pad).fileURL(id: id)
-                .flatMap { workspace.vault.relativePath(of: $0) } ?? path
-        case .document:
-            canonical = workspace.vault.relativePath(of: workspace.vault.url(forRelativePath: path)) ?? path
+            guard let url = workspace.store(for: pad).fileURL(id: id) else {
+                throw ToolError.message(NoteNotFound.message(path: path))
+            }
+            file = url
+        case .document(let project, let fileName):
+            file = workspace.project(project).docs.appendingPathComponent(fileName)
         }
+        // Private (or unreadable) answers exactly like missing, and
+        // the opener is never called.
+        guard let data = try? Data(contentsOf: file), !context.isPrivate(data) else {
+            throw ToolError.message(NoteNotFound.message(path: path))
+        }
+        let canonical = workspace.vault.relativePath(of: file) ?? path
         guard let link = NotePath.showURL(canonical) else {
             throw ToolError.message(NoteNotFound.message(path: path))
         }
