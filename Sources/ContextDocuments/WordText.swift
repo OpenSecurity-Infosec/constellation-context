@@ -407,13 +407,13 @@ struct WordText {
             switch event {
             case .start: depth += 1
             case .end: depth -= 1
-            case .text(let text) where depth == 1: result += try scanner.text(text)
+            case .text(let text) where depth == 1:
+                // A line break inside `w:t` is only how the XML was written.
+                result += try String(decoding: scanner.text(text).utf8.map { $0 < 0x20 ? 0x20 : $0 }, as: UTF8.self)
             case .text: break
             }
         }
-        // A line break inside `w:t` is only how the XML was written.
-        guard result.utf8.contains(where: { $0 < 0x20 }) else { return result }
-        return String(result.map { $0.isNewline || $0 == "\t" ? " " : $0 })
+        return result
     }
 
     // MARK: - What is shown

@@ -67,7 +67,8 @@ package struct XMLScanner {
         case start(Tag)
         /// Comes for `<a/>` too.
         case end
-        /// Get the words with `text(_:)`, only when they are wanted.
+        /// Get the words with `text(_:)`, only when they are wanted. Long
+        /// text comes as several of these.
         case text(Text)
     }
 
@@ -79,6 +80,7 @@ package struct XMLScanner {
     package static let largestDepth = 100
     static let largestName = 256
     static let maximumAttributes = 200
+    static let largestPiece = 65_536
     /// How many events pass between two checks for cancelling.
     package static let checkEvery = 512
 
@@ -141,7 +143,16 @@ package struct XMLScanner {
         while at < bytes.count {
             guard bytes[at] == UInt8(ascii: "<") else {
                 let start = at
-                while at < bytes.count, bytes[at] != UInt8(ascii: "<") { at += 1 }
+                // Long text comes in pieces, never cut inside a character or
+                // an entity, so that cancelling is noticed between them.
+                var isInEntity = false
+                while at < bytes.count, bytes[at] != UInt8(ascii: "<") {
+                    if at - start >= Self.largestPiece, !isInEntity, bytes[at] & 0xC0 != 0x80 { break }
+                    if bytes[at] == UInt8(ascii: "&") { isInEntity = true }
+                    if bytes[at] == UInt8(ascii: ";") { isInEntity = false }
+                    at += 1
+                }
+                if at - start >= Self.largestPiece { try Task.checkCancellation() }
                 if !open.isEmpty { return .text(Text(range: start..<at, isLiteral: false)) }
                 guard bytes[start..<at].allSatisfy(Self.isSpace) else { throw DocumentError.unreadable }
                 continue

@@ -111,6 +111,19 @@ import Testing
         #expect(events <= 5000 + XMLScanner.checkEvery)
     }
 
+    @Test func longTextComesInPiecesThatLoseNothing() throws {
+        let words = String(repeating: "a&amp;é\u{1F600}&#x20AC;\n", count: 20_000)
+        var scanner = try XMLScanner(Array("<a>\(words)</a>".utf8))
+        var text = "", pieces = 0
+        while let event = try scanner.next() {
+            guard case .text(let piece) = event else { continue }
+            text += try scanner.text(piece)
+            pieces += 1
+        }
+        #expect(text == String(repeating: "a&é\u{1F600}€\n", count: 20_000))
+        #expect(pieces >= words.utf8.count / (XMLScanner.largestPiece + 16))
+    }
+
     @Test func theReaderHearsTheCallersCancel() async throws {
         let folder = try WordFolder()
         let file = try file(Docx.file(Docx.p(Docx.r("hello"))), in: folder)

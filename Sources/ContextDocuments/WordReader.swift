@@ -56,12 +56,13 @@ public struct WordReader: DocumentReader {
         }
         for kind in WordMarginKind.allCases {
             var targets: [String] = []
+            var seen: Set<String> = []
             for id in output.margins[kind] ?? [] {
                 guard let name = parts.target(of: kind.rawValue, id: id) else {
                     output.notices.insert(.notRead)
                     continue
                 }
-                if !targets.contains(name) { targets.append(name) }
+                if seen.insert(name).inserted { targets.append(name) }
             }
             for (index, name) in targets.enumerated() {
                 guard let part = try parts.scanner(name) else {
@@ -83,6 +84,7 @@ private struct WordParts {
     private let meter: UnpackMeter
     /// Nil when the document has no list of relationships.
     private let relationships: [PartRelationship]?
+    private let byID: [String: PartRelationship]
 
     init(_ zip: ZipDirectory, meter: UnpackMeter) throws {
         guard let main = try zip.mainPart(meter) else { throw DocumentError.unreadable }
@@ -90,6 +92,8 @@ private struct WordParts {
         self.main = main
         self.meter = meter
         relationships = try zip.relationships(of: main, limit: WordReader.largestAuxiliaryPart, meter: meter)
+        // The ids are all different, or reading them would have failed.
+        byID = Dictionary((relationships ?? []).map { ($0.id, $0) }) { first, _ in first }
         // Which of two style sheets counts would be a guess.
         for type in ["styles", "numbering", "settings", "footnotes", "endnotes"] {
             guard (relationships ?? []).filter({ $0.type == type }).count <= 1 else { throw DocumentError.unreadable }
@@ -103,7 +107,7 @@ private struct WordParts {
     }
 
     func target(of type: String, id: String) -> String? {
-        relationships?.first { $0.id == id && $0.type == type }?.target
+        byID[id].flatMap { $0.type == type ? $0.target : nil }
     }
 
     func scanner(_ name: String, limit: Int = WordReader.largestPart) throws -> XMLScanner? {
