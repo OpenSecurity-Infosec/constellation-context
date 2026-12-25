@@ -248,6 +248,7 @@ final class SearchDesk {
         try search.write("Scratch/Other.md", "other")
         for paths in [["Scratch/Sample.md", ".context/index.json", "Scratch/.draft"], ["Scratch/Other.md"], []] as [Set<String>] { await notices.takeUp(paths) }
         #expect(checks == 0)
+        #expect(tv.string == "First\ntyped on" && !tv.hasMarkedText() && tv.window != nil, "typed as it should be")
         try search.desk.saveOutside("First!\ntyped")
         await notices.takeUp(["Scratch/Sample.md"])
         #expect(checks == 1)
