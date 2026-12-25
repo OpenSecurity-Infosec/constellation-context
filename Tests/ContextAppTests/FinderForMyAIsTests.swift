@@ -349,6 +349,11 @@ private final class SlowAISearch {
         #expect(try press([.command, .option], "å", "a", 0, isRepeat: true))
         for _ in 0..<20 { await Task.yield() }
         #expect(finder.model.forMyAIs == true)
+        // Caps Lock: the characters come as "A", the key is still A.
+        #expect(try press([.command, .option, .capsLock], "Å", "A", 0))
+        #expect(await finderWait { finder.model.shown?.forMyAIs == false })
+        #expect(try press([.command, .option, .capsLock], "Å", "A", 0))
+        #expect(await finderWait { finder.model.shown?.forMyAIs == true })
 
         finder.view.field.stringValue = "quokka"
         finder.view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))

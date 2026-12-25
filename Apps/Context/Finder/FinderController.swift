@@ -172,7 +172,8 @@ private final class FinderPanel: NSPanel {
         // ⌥⌘A: only files that are for the person's AIs. The cursor stays
         // in the field, so nothing here takes the first responder.
         if event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .option],
-           event.charactersIgnoringModifiers == "a" {
+           // Caps Lock makes it "A"; the key is still A on every layout.
+           event.charactersIgnoringModifiers.lowercased() == "a" {
             // Holding the keys down must not flicker the filter on and off.
             if !event.isARepeat { onToggleForMyAIs() }
             return true
