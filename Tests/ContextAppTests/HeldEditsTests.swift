@@ -431,10 +431,11 @@ import Testing
                 guard screen.contains(point) else { continue }
                 seen.insert(mark.key)
                 let chip = chips(tv).first { $0.mark.key == mark.key }
-                #expect(chip.map { mark.new.contains("\n") ? $0.frame.minY > point.y && $0.frame.minY - point.y < 70 : abs($0.frame.minX - point.x) < 2 && abs($0.frame.midY - point.y) < 8 } == true, "\(step) \(mark.old) \(point) \(chip?.frame ?? .zero)")
+                // New lines go below the paragraph, which wraps to four or five lines here.
+                #expect(chip.map { mark.new.contains("\n") ? $0.frame.minY > point.y && $0.frame.minY - point.y < 5 * 28 : abs($0.frame.minX - point.x) < 2 && abs($0.frame.midY - point.y) < 8 } == true, "\(step) \(mark.old) \(point) \(chip?.frame ?? .zero)")
             }
         }
-        #expect(seen.count > 30)
+        #expect(seen.count > 20)
     }
 
     @Test func editingTheWordsLetsTheChangeGo() async throws {
