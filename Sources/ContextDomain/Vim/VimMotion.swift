@@ -39,7 +39,10 @@ extension VimMachine {
                         cursor = text.lastCharacter(cursor)
                     }
                 } else {
-                    if operation == nil, step == 0 { return nil }
+                    if operation == nil, step == 0 {
+                        keepsColumn = true
+                        return nil
+                    }
                     break
                 }
             }
@@ -59,7 +62,10 @@ extension VimMachine {
                     }
                 } else {
                     if operation == nil {
-                        if step == 0 { return nil }
+                        if step == 0 {
+                            keepsColumn = true
+                            return nil
+                        }
                     } else if !text.isEmptyLine(cursor) {
                         reach.inclusive = true
                     }
@@ -200,7 +206,10 @@ extension VimMachine {
             } else {
                 reach.inclusive = true
                 reach.numbered = true
-                guard let match = matchingBracket() else { return nil }
+                guard let match = matchingBracket() else {
+                    keepsColumn = true
+                    return nil
+                }
                 markJump()
                 cursor = match
             }
@@ -218,7 +227,10 @@ extension VimMachine {
 
         case "/", "?", "n", "N", "*", "#":
             reach.numbered = true
-            guard search(command, times: times) else { return nil }
+            guard search(command, times: times) else {
+                keepsColumn = "*#".contains(command.name) && wordUnderCursor() == nil
+                return nil
+            }
             scroll = .revealCursor
 
         case "'", "`":
@@ -245,7 +257,7 @@ extension VimMachine {
         if let column = state.column { return column }
         let column = text.column(cursor)
         // On a tab the block sits at its end, except at the front of a selection.
-        let atEnd = text.unit(cursor) == 9 && !(state.mode.isVisual && cursor <= state.anchor)
+        let atEnd = text.unit(cursor) == 9 && !(state.mode.isVisual && cursor < state.anchor)
         return atEnd ? column.start + column.width - 1 : column.start
     }
 

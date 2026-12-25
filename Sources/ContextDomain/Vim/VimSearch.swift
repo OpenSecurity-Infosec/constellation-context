@@ -39,7 +39,7 @@ extension VimMachine {
 
     /// The word under the cursor, or the next one on the line. Without any,
     /// the punctuation there.
-    private func wordUnderCursor() -> (range: Range<Int>, isWord: Bool)? {
+    func wordUnderCursor() -> (range: Range<Int>, isWord: Bool)? {
         let start = text.lineStart(cursor)
         for onlyWords in [true, false] {
             var at = cursor

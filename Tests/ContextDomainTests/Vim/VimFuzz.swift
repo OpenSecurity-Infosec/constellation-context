@@ -480,7 +480,9 @@ enum VimFuzz {
         let command = commands[index]
         let undoes = commands[...index].contains { $0.last == "u" || $0.hasSuffix("<C-r>") }
         // `r<Enter>` over a selection puts a carriage return in the text.
-        if vim.text.contains("\r") { return "carriage return" }
+        if vim.text.utf16.contains(13) { return "carriage return" }
+        // `A` over a selection in column one lands inside an accented letter.
+        if vim.text.contains("\u{FFFD}") { return "half a character" }
         // A macro can fill the memory in Vim.
         if vim.text.utf16.count > VimEngine.sizeLimit / 4 { return "size limit" }
         // Behind the last character, where the cursor can't be.

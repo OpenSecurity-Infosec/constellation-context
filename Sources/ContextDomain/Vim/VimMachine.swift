@@ -159,11 +159,10 @@ struct VimMachine {
         case ".": repeatChange(count: command.count)
         case "u", "<c-r>":
             // An undo is a jump too. `didUndo` knows where it goes.
+            state.column = nil
             markJump()
             action = command.name == "u" ? .undo(command.times) : .redo(command.times)
         case "v", "V":
-            // On a tab, the column is where the block was before.
-            state.column = wantedColumn()
             startSelection(linewise: command.name == "V")
             if command.count > 0 { selectAgain(command.count) }
         case "gv": reselect()

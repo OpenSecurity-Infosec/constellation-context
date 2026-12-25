@@ -20,7 +20,6 @@ extension VimMachine {
             return
         }
         let selected = state.mode.isVisual
-        let origin = cursor
         var reach: VimReach
         if selected {
             // Whole lines count from the start of the anchor's line, but
@@ -89,7 +88,7 @@ extension VimMachine {
         case .insertBefore, .insertAfter: insertAround(last, command, extent)
         case .format, .formatInPlace, .reindent, .rot13: break
         }
-        if operation != .yank || origin != cursor { state.column = nil }
+        state.column = nil
     }
 
     /// How big the selection is, for `.`.
@@ -295,11 +294,11 @@ extension VimMachine {
     }
 
     mutating func swapCase(_ command: VimCommand) {
-        state.column = nil
         guard !text.isLineEnd(cursor) else {
             failed = true
             return
         }
+        state.column = nil
         state.lastChange = VimChange(command: command)
         var end = cursor
         for _ in 0..<command.times {
@@ -313,7 +312,6 @@ extension VimMachine {
     }
 
     mutating func replaceCharacters(_ command: VimCommand) {
-        state.column = nil
         guard let argument = command.argument else { return }
         var end = cursor
         for _ in 0..<command.times {
@@ -324,6 +322,7 @@ extension VimMachine {
             end = text.next(end)
         }
         state.lastChange = VimChange(command: command)
+        state.column = nil
         let start = cursor
         if argument == "\n" {
             // Any number of characters become one line break.
