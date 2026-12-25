@@ -248,7 +248,7 @@ struct LibraryCanvas: View {
         if model.selection == nil {
             Color.clear
         } else if isFile {
-            FileHostView(host: model.file, leavesKeysToList: model.reveal.panels != .none)
+            FileHostView(host: model.file, window: model.editor.window)
         } else if model.editing {
             PlainTextEditor(editor: model.editor)
                 .accessibilityIdentifier("library.editor")

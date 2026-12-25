@@ -531,8 +531,9 @@ enum SampleFiles {
         for index in 0..<3 {
             desk.model.selection = desk.model.items[index].id
             try await desk.until("a page") { desk.model.file.pane != nil }
-            try await Task.sleep(for: .milliseconds(300))
-            #expect(desk.window.firstResponder === list)
+            // The pane takes them for a moment and the list gets them back.
+            try await Task.sleep(for: .seconds(1))
+            try await desk.until("the list has the keys") { desk.window.firstResponder === list }
         }
     }
 

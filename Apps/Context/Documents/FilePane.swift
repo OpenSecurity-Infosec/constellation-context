@@ -7,6 +7,9 @@ import SwiftUI
 @MainActor
 struct FilePane {
     let view: AnyView
+    /// It takes the keyboard when it appears, also from a list the person is
+    /// going through with the arrow keys.
+    var takesKeys = false
     /// Reads a changed file again and keeps the person's place. Without it
     /// the pane is made anew.
     var refresh: (() async -> Void)?
@@ -68,20 +71,20 @@ struct FilePane {
     private static func pdf(_ file: FoundFile, _ openOutside: @escaping () -> Void) -> FilePane {
         guard case .pdf(let document, let pageSizes) = file.content else { return facts(file, file.problem, openOutside) }
         return FilePane(view: AnyView(VStack(spacing: 0) {
-            FileTitle(name: file.name)
+            FileTitle(name: file.name).zIndex(1) // the pane's background reaches up behind the title
             PDFPane(
                 title: TableNames.shown(file.name), pageSizes: pageSizes, passages: [], leftOutIDs: [],
                 loadPage: { try await ReaderHelper().picture(ofPage: $0, in: document, longSide: $1) },
                 onOpenLink: { NSWorkspace.shared.open($0) }, onToggleLeaveOut: { _ in })
-        }))
+        }), takesKeys: true)
     }
 
     private static func picture(_ file: FoundFile, _ openOutside: @escaping () -> Void) -> FilePane {
         guard case .picture(let picture) = file.content else { return facts(file, file.problem, openOutside) }
         return FilePane(view: AnyView(VStack(spacing: 0) {
-            FileTitle(name: file.name)
+            FileTitle(name: file.name).zIndex(1) // the pane's background reaches up behind the title
             ImagePane(title: TableNames.shown(file.name), picture: picture, passages: [], leftOutIDs: [], onToggleLeaveOut: { _ in })
-        }))
+        }), takesKeys: true)
     }
 
     private static func facts(_ file: FoundFile, _ sentence: String?, _ openOutside: @escaping () -> Void) -> FilePane {
@@ -137,13 +140,11 @@ struct FileFacts: View {
 /// The Library's canvas while a file is open.
 struct FileHostView: View {
     let host: FileHost
-    /// The list is on screen and has the keyboard. The PDF and picture panes
-    /// take it when they appear, and the next arrow key would go to them.
-    let leavesKeysToList: Bool
+    let window: NSWindow?
 
     var body: some View {
         if let pane = host.pane {
-            pane.view.modifier(ArrivesQuietly(isQuiet: leavesKeysToList)).id(host.shown)
+            pane.view.modifier(ArrivesQuietly(window: pane.takesKeys ? window : nil)).id(host.shown)
         } else if let message = host.message {
             FileFacts(name: host.name, sentence: message)
         } else {
@@ -157,13 +158,21 @@ struct FileHostView: View {
     }
 }
 
-/// Nothing in a disabled view can take the keyboard, so it is one until it is
-/// on screen.
+/// Gives the keyboard back to a list that had it, once the pane has taken it.
 private struct ArrivesQuietly: ViewModifier {
-    let isQuiet: Bool
-    @State private var isThere = false
+    let window: NSWindow?
+    @State private var list: NSTableView?
 
     func body(content: Content) -> some View {
-        content.disabled(isQuiet && !isThere).task { isThere = true }
+        content
+            .onAppear { list = window?.firstResponder as? NSTableView }
+            .task {
+                guard let list, let window else { return }
+                // It takes the keyboard a turn or two after it appears.
+                for _ in 0..<100 where window.firstResponder === list {
+                    guard (try? await Task.sleep(for: .milliseconds(10))) != nil else { return }
+                }
+                if window.firstResponder !== list, list.window === window { window.makeFirstResponder(list) }
+            }
     }
 }
