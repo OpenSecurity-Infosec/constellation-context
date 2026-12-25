@@ -82,6 +82,7 @@ Ember 1.1 is offered by provider `muse` when that is enabled, and otherwise by `
 | `ContextAI` | OpenAI-compatible model client, AI actions as proposals, line diff | UI, other Context modules |
 | `ContextMath` | Math, unit, and currency evaluation | UI |
 | `ContextExport` | Export and handoff | UI |
+| `InkCore`, `RoughSwift` | Whiteboards in Excalidraw's format: open, save, join two copies (`BoardFile`), shapes and the hand-drawn line. Copied in, see ADR-0004 | Other Context modules, disk, network, UI |
 | `ContextApp` (`Apps/Context`) | Composition root: overlay, Library, Settings, hotkeys | Privileged logic (keep it in modules) |
 | *planned* `ContextAutomation` | `contextctl` CLI and MCP | Alternate mutation paths |
 

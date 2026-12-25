@@ -13,7 +13,6 @@ public struct IndexedItem: Equatable, Sendable {
     public var isHiddenFromAI = false
     public var size: Int64 = 0
 
-
     /// Recency key used for ordering: last opened, else modified.
     public var recency: Date { opened ?? modified }
 }

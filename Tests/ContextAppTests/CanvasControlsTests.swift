@@ -39,7 +39,11 @@ import Testing
                              styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         defer { panel.orderOut(nil) }
         panel.makeKeyAndOrderFront(nil)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        // Returns at once when it gets the keyboard; a busy Mac can take a while.
+        let deadline = Date().addingTimeInterval(3)
+        while NSApp.keyWindow !== panel, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
         return NSApp.keyWindow === panel
     }
 
