@@ -42,7 +42,8 @@ struct AIHistoryDetail: Equatable, Sendable {
     var changes: [AIHistoryChange] = []
 
     /// What was on screen at a press, for the engine to check against.
-    var seen: [Int: AgentChange.State] { Dictionary(uniqueKeysWithValues: changes.map { ($0.id, $0.state) }) }
+    /// A record that uses an id twice is damaged and never gets here.
+    var seen: [Int: AgentChange.State] { Dictionary(changes.map { ($0.id, $0.state) }) { first, _ in first } }
     var waiting: Set<Int> { Set(changes.filter { $0.state == .waiting }.map(\.id)) }
     var keptPaths: Set<String> { Set(changes.filter { $0.state == .kept }.map(\.path)) }
 
@@ -252,7 +253,7 @@ struct AIHistoryReader: Sendable {
             out.changes.append(row)
         }
         // Each note's changes together, in the order the notes were touched.
-        let order = Dictionary(uniqueKeysWithValues: turn.paths.enumerated().map { ($1, $0) })
+        let order = Dictionary(turn.paths.enumerated().map { ($1, $0) }) { first, _ in first }
         out.changes.sort { (order[$0.path] ?? 0, $0.id) < (order[$1.path] ?? 0, $1.id) }
         return out
     }
@@ -291,6 +292,7 @@ struct AIHistoryReader: Sendable {
 
     static func panel(_ conflict: TurnConflict, in turn: AgentTurn, sight: NoteSight) -> AIHistoryPanel {
         var out = AIHistoryPanel(conflict: conflict, sight: sight, note: noteName(conflict.path, sight))
+        if sight != .open { out.conflict.forgetWords() }
         guard sight != .gone else { return out }
         let waiting = turn.waiting.count { $0.path == conflict.path }
         func changes(_ n: Int) -> String { n == 1 ? "1 waiting change" : "\(n) waiting changes" }
@@ -302,9 +304,12 @@ struct AIHistoryReader: Sendable {
             out.explanation += "“Keep mine” leaves the note as it is"
                 + (waiting > 0 ? ". “Use the other” takes the AI's words back. Both drop \(changes(waiting))." : ". “Use the other” takes the AI's words back.")
         }
+        guard sight == .open, conflict.hasWords else {
+            out.explanation += " Your answer decides every place that differs."
+            return out
+        }
         let places = places(conflict)
         if places.count > 1 { out.explanation += " Your answer decides all \(places.count) places." }
-        guard sight == .open else { return out }
         out.passages = places.prefix(shownPassages).map { place in
             let pair = CleanText.visiblePair(passage(conflict.current, place.current), passage(conflict.other, place.other))
             return .init(current: pair.a, other: pair.b, hint: hint(pair))

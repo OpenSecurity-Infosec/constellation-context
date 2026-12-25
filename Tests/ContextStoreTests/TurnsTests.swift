@@ -656,11 +656,9 @@ The last paragraph has no newline
             #expect(b.refusal { try b.run(.settle(conflict, choice)) } == .nothingChosen)
         }
         // A real change, but of another note.
-        conflict.action = .keep([1])
-        conflict.path = "Scratch/B.md"
-        conflict.current = "3 four"
-        conflict.other = "3 four"
-        conflict.version = NoteVersion.of(try b.bytes("Scratch/B.md"))
+        conflict = TurnConflict(
+            turn: conflict.turn, path: "Scratch/B.md", action: .keep([1]),
+            version: NoteVersion.of(try b.bytes("Scratch/B.md")), current: "3 four", other: "3 four")
         #expect(b.refusal { try b.run(.settle(conflict, .other)) } == .noSuchChange(1))
         #expect(try Data(contentsOf: b.record) == record)
         try b.run(.undo(turn: "t-1"))

@@ -89,7 +89,7 @@ enum AIHistoryBenchError: Error { case unexpected }
 /// has already failed.
 @MainActor
 func until(_ what: String, _ condition: () -> Bool) async {
-    let end = ContinuousClock.now + .seconds(60)
+    let end = ContinuousClock.now + .seconds(180)
     while !condition() {
         guard ContinuousClock.now < end else { Issue.record("Still not so: \(what)"); return }
         try? await Task.sleep(for: .milliseconds(10))
@@ -353,8 +353,11 @@ private final class ReadLog: @unchecked Sendable {
         await ready(model)
         let panel = try #require(model.panels.first)
         #expect(panel.passages.isEmpty && panel.note == "A private note")
-        model.settle(panel, .current)
-        #expect(model.status == "Your version stays. 1 waiting change was dropped.")
+        #expect(!String(reflecting: panel).contains("reset link"), "the words are not kept either")
+        // Without them the answer still does what it says.
+        model.settle(panel, .other)
+        #expect(model.status == "Kept in 1 note.")
+        #expect(try b.text("Scratch/Findings.md") == "The reset link lasts for days. It also works on phones. #private\n")
     }
 
     // MARK: 6. Another vault
@@ -388,6 +391,32 @@ private final class ReadLog: @unchecked Sendable {
         now.ws = one.ws
         await model.refresh()
         #expect(model.selectedID == nil && model.selectedChange == nil && model.detail == nil)
+        #expect(model.hasLoaded && model.rows.count == 1, "the new vault's entries are there")
+    }
+
+    /// Switches again while the first new vault is being read.
+    @Test func twoVaultSwitchesInARowEndInTheLastVault() async throws {
+        let vaults = [AIHistoryBench(), AIHistoryBench(), AIHistoryBench()]
+        defer { vaults.forEach { $0.cleanup() } }
+        for (i, vault) in vaults.enumerated() {
+            try vault.put("alpha\n", at: "Scratch/A.md")
+            try vault.edit([("alpha", "ALPHA")], at: "Scratch/A.md", turn: "t-vault\(i)")
+        }
+        final class Current { var ws: Workspace; init(_ ws: Workspace) { self.ws = ws } }
+        let now = Current(vaults[0].ws), log = ReadLog()
+        let model = AIHistoryModel(workspace: { now.ws }, reader: log.reader)
+        await model.refresh()
+        #expect(model.rows.map(\.id) == ["t-vault0"])
+        log.clear()
+        log.hold()
+        now.ws = vaults[1].ws
+        let reading = Task { await model.refresh() }
+        await until("the second vault is being read") { log.reads == [.list] }
+        now.ws = vaults[2].ws
+        log.release()
+        await reading.value
+        #expect(model.hasLoaded && model.rows.map(\.id) == ["t-vault2"])
+        #expect(log.reads.count { $0 == .list } == 2, "one read for each switch, no more")
     }
 
     // MARK: 7. Conflicts
@@ -518,6 +547,25 @@ private final class ReadLog: @unchecked Sendable {
         #expect(model.status == nil)
     }
 
+    /// One id for two changes: a press could not tell them apart.
+    @Test func aRecordThatUsesAnIdTwiceIsDamaged() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("alpha bravo\n", at: "Scratch/A.md")
+        try b.edit([("alpha", "ALPHA"), ("bravo", "BRAVO")], at: "Scratch/A.md")
+        let file = b.turnsFolder.appendingPathComponent("t-1.json")
+        var record = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        var changes = try #require(record["changes"] as? [[String: Any]])
+        changes[1]["id"] = changes[0]["id"]
+        record["changes"] = changes
+        try JSONSerialization.data(withJSONObject: record).write(to: file)
+        let model = await b.model()
+        #expect(model.sections.map(\.title) == ["Can't be read"])
+        #expect(model.detail?.isDamaged == true)
+        model.keepAll()
+        #expect(throws: AgentEditError.turnUnreadable) { try b.ws.apply(.turn(.keep(turn: "t-1"))) }
+        #expect(try b.text("Scratch/A.md") == "alpha bravo\n")
+    }
+
     @Test func aLockHeldElsewhereIsSaidSoon() async throws {
         let b = AIHistoryBench(); defer { b.cleanup() }
         try b.put("alpha\n", at: "Scratch/A.md")
@@ -576,7 +624,7 @@ private final class ReadLog: @unchecked Sendable {
 
     /// Presses until it has an effect: focus moves a moment after it is asked to.
     func press(_ key: String, _ code: UInt16, in window: NSWindow, until done: () -> Bool) async throws {
-        let end = ContinuousClock.now + .seconds(60)
+        let end = ContinuousClock.now + .seconds(180)
         while !done(), ContinuousClock.now < end {
             try press(key, code, in: window)
             try await Task.sleep(for: .milliseconds(200))

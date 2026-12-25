@@ -356,7 +356,7 @@ struct AIHistoryView: View {
                 Text(panel.note).foregroundStyle(.secondary)
                 Text("You and the AI changed this passage.").font(.headline)
                 Text(panel.explanation).font(.callout).foregroundStyle(.secondary)
-                if panel.sight == .hidden { Text("Its words are not shown.").foregroundStyle(.secondary) }
+                if panel.passages.isEmpty { Text("Its words are not shown.").foregroundStyle(.secondary) }
                 ForEach(Array(panel.passages.enumerated()), id: \.offset) { index, passage in
                     HStack(alignment: .top, spacing: 16) {
                         side("Yours now", passage.current, id: "\(panel.id).yours.\(index)")

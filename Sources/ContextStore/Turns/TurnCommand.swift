@@ -102,6 +102,8 @@ public enum TurnChoice: Equatable, Sendable {
 
 /// Two versions of a note where a keep or an undo met the person's own
 /// edit. Both hold the person's edits elsewhere in the note.
+///
+/// Two are equal when their texts are, also after `forgetWords`.
 public struct TurnConflict: Equatable, Sendable {
     public enum Action: Equatable, Sendable {
         case keep(Set<Int>)
@@ -124,9 +126,34 @@ public struct TurnConflict: Equatable, Sendable {
     /// the note has moved on.
     public var version: String
     /// The note as it is.
-    public var current: String
+    public private(set) var current: String
     /// The note as it would be with the change kept or taken back.
-    public var other: String
+    public private(set) var other: String
+    public private(set) var hasWords = true
+    /// Full hashes of both texts, which is what an answer is checked by.
+    private let digest: [String]
+
+    init(turn: String, path: String, action: Action, version: String, current: String, other: String) {
+        self.turn = turn
+        self.path = path
+        self.action = action
+        self.version = version
+        self.current = current
+        self.other = other
+        digest = [NoteVersion.fullHash(current.utf8), NoteVersion.fullHash(other.utf8)]
+    }
+
+    public static func == (a: Self, b: Self) -> Bool {
+        a.turn == b.turn && a.path == b.path && a.action == b.action && a.version == b.version && a.digest == b.digest
+    }
+
+    /// Lets go of both texts, for a note whose words may not be shown. It can
+    /// still be answered.
+    public mutating func forgetWords() {
+        current = ""
+        other = ""
+        hasWords = false
+    }
 
     /// Each place where the two versions differ, top to bottom.
     public var differences: [Difference] {

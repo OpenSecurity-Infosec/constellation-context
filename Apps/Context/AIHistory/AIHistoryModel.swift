@@ -79,15 +79,19 @@ final class AIHistoryModel {
     }
 
     private func read() async {
-        generation += 1
-        let mine = generation, list = needsList, workspace = workspaceProvider()
+        let workspace = workspaceProvider()
+        // Before this read takes its number: forgetting ends every read so far.
         if let root, root != workspace.vault.root { forget() }
         root = workspace.vault.root
+        generation += 1
+        let mine = generation, list = needsList
         let reader = reader, chosen = selectedID, first = picksFirst, open = conflicts
         let result = await Task.detached(priority: .userInitiated) {
             reader.read(workspace, list: list, chosen: chosen, picksFirst: first, conflicts: open)
         }.value
         guard mine == generation else { return }
+        // Switched meanwhile: this is the old vault's. Reads once more per switch.
+        guard workspaceProvider().vault.root == workspace.vault.root else { return await read() }
         if let sections = result.sections {
             self.sections = sections
             needsList = false
