@@ -237,6 +237,19 @@ public final class UsageRecorder: @unchecked Sendable {
         }
     }
 
+    /// The whole usage table as CSV, after a drain attempt on the
+    /// worker. Nil when no store could be opened. Async for the
+    /// same reason as `storedRows`.
+    public func csvExport() async -> String? {
+        await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else { continuation.resume(returning: nil); return }
+                drainAttempt()
+                continuation.resume(returning: store.flatMap { try? $0.csvExport() })
+            }
+        }
+    }
+
     /// Marks a suggestion taken or passed, on disk when possible and
     /// in the retained rows otherwise. Async for the same reason as
     /// `storedRows`: the caller is usually the main thread at quit.
