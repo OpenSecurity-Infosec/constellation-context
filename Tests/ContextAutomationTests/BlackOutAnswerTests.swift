@@ -45,7 +45,7 @@ private final class Vault {
     func put(_ text: String, _ path: String) throws { try Data(text.utf8).write(to: root.appendingPathComponent(path)) }
 
     /// Lines in, lines out, through the real `contextctl`.
-    func pipe(_ arguments: [String], _ lines: [String] = []) throws -> (output: Data, error: Data) {
+    func pipe(_ arguments: [String], _ lines: [String] = []) async throws -> (output: Data, error: Data) {
         let process = Process(), input = Pipe()
         let output = root.appendingPathComponent(".out-\(UUID().uuidString)"), error = root.appendingPathComponent(".err-\(UUID().uuidString)")
         for file in [output, error] { FileManager.default.createFile(atPath: file.path, contents: nil) }
@@ -57,7 +57,7 @@ private final class Vault {
         try process.run()
         input.fileHandleForWriting.write(Data(lines.map { $0 + "\n" }.joined().utf8))
         try input.fileHandleForWriting.close()
-        process.waitUntilExit()
+        try await process.ended()
         return (try Data(contentsOf: output), try Data(contentsOf: error))
     }
 }
@@ -105,10 +105,10 @@ private func leaks(_ text: String) -> [String] {
         ]
     }
 
-    @Test func everyToolOverTheRealPipe() throws {
+    @Test func everyToolOverTheRealPipe() async throws {
         let vault = try Vault(), calls = Self.calls(vault)
         // Asks the program itself which tools it has.
-        let list = try vault.pipe(["mcp"], [#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#]).output
+        let list = try await vault.pipe(["mcp"], [#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#]).output
         let names = try #require(try result(list)["tools"]?.arrayValue).compactMap { $0.objectValue?["name"]?.stringValue }
         #expect(names.count == ToolRegistry.standard.tools.count)
         #expect(Set(names) == Set(calls.keys), "a new tool needs calls in this test")
@@ -116,7 +116,7 @@ private func leaks(_ text: String) -> [String] {
         let lines = try names.flatMap { name in try (calls[name] ?? []).map { (name, try call(name, $0)) } }
         let hello = #"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"claude-code","version":"1"}}}"#
         let bad = ["{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"\(Secret.token)\"}", try call("no \(Secret.token)", [:])]
-        let answers = try vault.pipe(["mcp"], [hello] + lines.map(\.1) + bad).output.split(separator: 10)
+        let answers = try await vault.pipe(["mcp"], [hello] + lines.map(\.1) + bad).output.split(separator: 10)
         #expect(answers.count == lines.count + 3)
         for (answer, line) in zip(answers.dropFirst(), lines.map(\.0) + ["method", "tool"]) {
             let text = String(decoding: answer, as: UTF8.self)
@@ -129,15 +129,15 @@ private func leaks(_ text: String) -> [String] {
         }
     }
 
-    @Test func theCommandLine() throws {
+    @Test func theCommandLine() async throws {
         let vault = try Vault()
         for arguments in [["list-projects"], ["print-context", "Plain"], ["print-context", vault.project], ["print-context", "Mill"], ["add-document", "Mill", "/none"]] {
-            let (output, error) = try vault.pipe(arguments)
+            let (output, error) = try await vault.pipe(arguments)
             let text = String(decoding: output + error, as: UTF8.self)
             #expect(!text.isEmpty && leaks(text).isEmpty, "\(arguments): \(text)")
         }
         // The names are still JSON.
-        let names = try vault.pipe(["list-projects"]).output.split(separator: 10)[0]
+        let names = try await vault.pipe(["list-projects"]).output.split(separator: 10)[0]
         #expect(try JSONDecoder().decode([String].self, from: names).sorted() == ["Mill \(BlackOut.mark)", "Plain"])
     }
 
@@ -256,7 +256,7 @@ private func leaks(_ text: String) -> [String] {
         #expect(data["blacked_out"] == .string("6 passwords or keys were blacked out."))
     }
 
-    @Test func aMissingVaultIsNamedWithoutItsPath() throws {
+    @Test func aMissingVaultIsNamedWithoutItsPath() async throws {
         let vault = try Vault()
         let process = Process(), error = Pipe()
         process.executableURL = Bundle(for: Vault.self).bundleURL.deletingLastPathComponent().appendingPathComponent("contextctl")
@@ -265,7 +265,7 @@ private func leaks(_ text: String) -> [String] {
         process.standardOutput = FileHandle.nullDevice
         try process.run()
         let text = String(decoding: error.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
+        try await process.ended()
         #expect(text.contains("Vault folder does not exist: Notes. ") && process.terminationStatus != 0)
         #expect(!text.contains("/") && !text.contains("away") && !text.contains(vault.root.lastPathComponent))
     }

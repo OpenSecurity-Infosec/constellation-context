@@ -80,7 +80,7 @@ import Testing
             #expect(try await reader.person("g7x").count == 100)
         }
         let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        searcher.waitUntilExit()
+        try await searcher.ended()
         #expect(said.contains("probe: ok"), "\(said)")
         #expect(writer.isRunning, "the writer met no error")
         writer.terminate()
@@ -101,7 +101,7 @@ import Testing
             // Not `Task.sleep`, which can return minutes late on a busy Mac.
             usleep(milliseconds * 1_000)
             kill(writer.processIdentifier, SIGKILL)
-            writer.waitUntilExit()
+            try await writer.ended()
             do { _ = try await vault.reader().person("processword") } catch let error as IndexError {
                 #expect([.noIndex, .notBuilt].contains(error), "never damaged: \(error)")
                 leftUnfinished += 1

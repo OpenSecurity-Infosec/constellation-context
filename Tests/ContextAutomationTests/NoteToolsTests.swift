@@ -132,7 +132,7 @@ private func scratchFiles(in root: URL) -> [URL] {
         for _ in 0..<20 {
             group.addTask {
                 let api = Automation(vault: vault)
-                var reply: ToolReply?
+                var reply: CheckedReply?
                 while reply == nil {
                     do {
                         reply = try await api.call("create_note", arguments: [

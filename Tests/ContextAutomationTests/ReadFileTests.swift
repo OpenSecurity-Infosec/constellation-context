@@ -445,7 +445,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         input.fileHandleForWriting.write(Data((lines.joined(separator: "\n") + "\n").utf8))
         try input.fileHandleForWriting.close()
         let answers = output.fileHandleForReading.readDataToEndOfFile().split(separator: 10)
-        process.waitUntilExit()
+        try await process.ended()
 
         #expect(process.terminationStatus == 0 && answers.count == 2)
         let reply = try Reply(Data(try #require(answers.last)))
@@ -456,5 +456,13 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         #expect(image.width == 1200 && image.height == 800)
         #expect(try await recognized(sent).contains("4.2.17"))
         #expect(reply.text.contains("Files/signin.png, as a picture (1200 x 800 pixels)"))
+    }
+}
+
+extension Process {
+    /// Instead of `waitUntilExit`, which needs a run loop and can wait for ever
+    /// on one of Swift's shared threads, even for a program that has ended.
+    func ended() async throws {
+        while isRunning { try await Task.sleep(for: .milliseconds(20)) }
     }
 }
