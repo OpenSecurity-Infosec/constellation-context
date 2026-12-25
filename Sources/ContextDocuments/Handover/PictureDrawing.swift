@@ -5,11 +5,11 @@ import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
 
-/// Draws a picture or a PDF page onto a new bitmap, paints over what was left
+/// Runs in the helper. Draws a picture or a PDF page onto a new bitmap, paints over what was left
 /// out, and encodes it. What leaves here is pixels and nothing else.
 enum PictureDrawing {
     /// How the caller wants it.
-    struct Order: Sendable {
+    struct Order: Codable, Sendable {
         /// Nil for the whole page.
         var region: PassageArea?
         /// Only the areas on this page.
@@ -21,6 +21,9 @@ enum PictureDrawing {
         /// A smaller picture is better than none. False for a second page:
         /// then it waits for the next request.
         var mayShrink: Bool
+        /// Checked from a picture's header, before anything is decoded.
+        var maxSide: Int
+        var maxPixels: Int
     }
 
     enum Outcome: Sendable {
@@ -28,28 +31,54 @@ enum PictureDrawing {
         case picture(data: Data, mimeType: String, width: Int, height: Int, frames: Int)
         /// It doesn't fit in the tokens that are left.
         case overBudget
+
+        /// A line of JSON, then the picture.
+        private struct Header: Codable {
+            var mimeType: String?
+            var width = 0, height = 0, frames = 0
+        }
+
+        func answer() throws -> Data {
+            guard case .picture(let data, let mimeType, let width, let height, let frames) = self else {
+                return try JSONEncoder().encode(Header()) + [UInt8(ascii: "\n")]
+            }
+            return try JSONEncoder().encode(Header(mimeType: mimeType, width: width, height: height, frames: frames)) + [UInt8(ascii: "\n")] + data
+        }
+
+        init?(answer: Data) {
+            guard let end = answer.firstIndex(of: UInt8(ascii: "\n")),
+                  let header = try? JSONDecoder().decode(Header.self, from: answer[..<end]) else { return nil }
+            let data = Data(answer[(end + 1)...])
+            guard let type = header.mimeType else {
+                guard data.isEmpty else { return nil }
+                self = .overBudget
+                return
+            }
+            guard ["image/png", "image/jpeg"].contains(type), header.width > 0, header.height > 0, !data.isEmpty else { return nil }
+            self = .picture(data: data, mimeType: type, width: header.width, height: header.height, frames: header.frames)
+        }
     }
 
     // MARK: - Pictures
 
-    static func image(_ data: Data, format: DocumentFormat, order: Order, limits: HandoverLimits) throws -> Outcome {
+    static func image(_ data: Data, format: DocumentFormat, order: Order) throws -> Outcome {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
-            throw HandoverError.damaged
+            throw VisualDocumentError.damaged
         }
         let declared = format == .png ? pngSize(data) : nil
-        if let declared { try check(declared, limits) }
+        if let declared { try check(declared, order) }
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int, width > 0, height > 0
-        else { throw HandoverError.damaged }
-        try check((width, height), limits)
+        else { throw VisualDocumentError.damaged }
+        try check((width, height), order)
 
         let plain: PlainPicture = switch format {
         case .png: .png(data)
         case .jpeg: .jpeg(data)
         default: .redraw
         }
-        if plain == .damaged { throw HandoverError.damaged }
+        if plain == .damaged { throw VisualDocumentError.damaged }
 
         let frames = CGImageSourceGetCount(source)
         let turn = properties[kCGImagePropertyOrientation] as? Int ?? 1
@@ -69,7 +98,7 @@ enum PictureDrawing {
         // crop needs the rest of the picture at the same scale.
         let scale = Double(target.width) / part.width
         let longSide = max(1, Int((Double(max(shown.width, shown.height)) * min(1, scale)).rounded(.up)))
-        guard let image = thumbnail(source, longSide: longSide) else { throw HandoverError.damaged }
+        guard let image = thumbnail(source, longSide: longSide) else { throw VisualDocumentError.damaged }
         let hasAlpha = ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
         let drawn = try draw(target, region: region, cover: order.cover, background: !hasAlpha) { context, page in
             context.draw(image, in: page)
@@ -78,9 +107,9 @@ enum PictureDrawing {
         return try encode(drawn, asPNG: isDrawing, maxBase64: order.maxBase64, frames: frames)
     }
 
-    private static func check(_ size: (width: Int, height: Int), _ limits: HandoverLimits) throws {
-        guard size.width <= limits.side, size.height <= limits.side, size.width * size.height <= limits.pixels else {
-            throw HandoverError.tooManyPixels
+    private static func check(_ size: (width: Int, height: Int), _ order: Order) throws {
+        guard size.width <= order.maxSide, size.height <= order.maxSide, size.width * size.height <= order.maxPixels else {
+            throw VisualDocumentError.imageTooLarge
         }
     }
 
@@ -110,7 +139,7 @@ enum PictureDrawing {
 
     static func page(_ page: PDFPage, order: Order) throws -> Outcome {
         let box = page.bounds(for: .cropBox)
-        guard box.width > 0, box.height > 0, box.width.isFinite, box.height.isFinite else { throw HandoverError.damaged }
+        guard box.width > 0, box.height > 0, box.width.isFinite, box.height.isFinite else { throw VisualDocumentError.damaged }
         let isTurned = page.rotation % 180 != 0
         let shown = isTurned ? CGSize(width: box.height, height: box.width) : box.size
         let region = order.region ?? PassageArea(page: 1, x: 0, y: 0, width: 1, height: 1)
@@ -146,7 +175,7 @@ enum PictureDrawing {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB), let context = CGContext(
             data: nil, width: size.width, height: size.height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
             bitmapInfo: (background ? CGImageAlphaInfo.noneSkipLast : .premultipliedLast).rawValue)
-        else { throw HandoverError.unreadable }
+        else { throw VisualDocumentError.helperFailed }
         if background {
             context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
             context.fill(CGRect(x: 0, y: 0, width: size.width, height: size.height))
@@ -170,7 +199,7 @@ enum PictureDrawing {
         context.setBlendMode(.copy)
         context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
         for area in cover { context.fill(frame(area).insetBy(dx: -margin, dy: -margin).integral) }
-        guard let image = context.makeImage() else { throw HandoverError.unreadable }
+        guard let image = context.makeImage() else { throw VisualDocumentError.helperFailed }
         return image
     }
 
@@ -184,7 +213,6 @@ enum PictureDrawing {
         }
         if asPNG, let found = result(try data(image, .png), "image/png") { return found }
         while true {
-            try Task.checkCancellation()
             // JPEG has no transparency, and ImageIO would turn it black.
             let opaque = try redraw(image, width: image.width, height: image.height)
             if let found = result(try data(opaque, .jpeg), "image/jpeg") { return found }
@@ -201,10 +229,10 @@ enum PictureDrawing {
     private static func data(_ image: CGImage, _ type: UTType) throws -> Data {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else {
-            throw HandoverError.unreadable
+            throw VisualDocumentError.helperFailed
         }
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { throw HandoverError.unreadable }
+        guard CGImageDestinationFinalize(destination) else { throw VisualDocumentError.helperFailed }
         // ImageIO adds an EXIF block of its own, holding only the size. Take
         // it out, so that "no metadata" is simple to check. sRGB is what a
         // picture without a profile is taken to be.
@@ -212,27 +240,5 @@ enum PictureDrawing {
             return data as Data
         }
         return clean
-    }
-}
-
-/// An open PDF. PDFKit is not safe to use from two threads at once, so the
-/// caller asks for one page at a time, and never again after giving up on one.
-final class PDFPages: @unchecked Sendable {
-    private let document: PDFDocument
-    let count: Int
-
-    init(_ data: Data) throws {
-        guard let document = PDFDocument(data: data) else { throw HandoverError.damaged }
-        guard !document.isLocked else { throw HandoverError.locked }
-        guard document.pageCount > 0 else { throw HandoverError.empty }
-        self.document = document
-        count = document.pageCount
-    }
-
-    func draw(_ number: Int, order: PictureDrawing.Order) throws -> PictureDrawing.Outcome {
-        try autoreleasepool {
-            guard let page = document.page(at: number - 1) else { throw HandoverError.damaged }
-            return try PictureDrawing.page(page, order: order)
-        }
     }
 }
