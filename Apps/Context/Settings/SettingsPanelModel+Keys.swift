@@ -33,6 +33,31 @@ extension SettingsPanelModel {
         return true
     }
 
+    /// Starts listening for a new key for `slot`, or stops when it is
+    /// already listening for it.
+    func toggleRecording(_ slot: KeySlot) {
+        if recordingSlot == slot {
+            cancelRecording()
+            return
+        }
+        keyError = nil
+        recordingSlot = slot
+        keyRecorder.start { [weak self] chord in
+            guard let self else { return }
+            self.recordingSlot = nil
+            if let chord { self.setKey(slot, chord) }
+        }
+    }
+
+    /// Stops listening and switches the global hotkey back on. Safe to
+    /// call when nothing is recording. The window calls it on close and
+    /// when it stops being the key window.
+    func cancelRecording() {
+        guard recordingSlot != nil || keyRecorder.isRecording else { return }
+        keyRecorder.stop()
+        recordingSlot = nil
+    }
+
     /// Every key back as shipped, as one undo step.
     func resetAllKeys() {
         keyError = nil

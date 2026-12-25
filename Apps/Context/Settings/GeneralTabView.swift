@@ -9,7 +9,6 @@ import SwiftUI
 /// taken" wait for their features.
 struct GeneralTabView: View {
     @Bindable var model: SettingsPanelModel
-    @State private var recorder = KeyRecorder()
 
     var body: some View {
         SettingsColumns {
@@ -23,16 +22,12 @@ struct GeneralTabView: View {
                 .padding(.bottom, 13)
         } rightFoot: {
             SettingsButton(title: "Reset all keys", width: 150) {
-                recorder.stop()
-                model.recordingSlot = nil
+                model.cancelRecording()
                 model.resetAllKeys()
             }
             .accessibilityIdentifier("settings.keys.resetAll")
         }
-        .onDisappear {
-            recorder.stop()
-            model.recordingSlot = nil
-        }
+        .onDisappear { model.cancelRecording() }
     }
 
     // MARK: Left
@@ -208,16 +203,6 @@ struct GeneralTabView: View {
     }
 
     private func toggleRecording(_ slot: KeySlot) {
-        if model.recordingSlot == slot {
-            recorder.stop()
-            model.recordingSlot = nil
-            return
-        }
-        model.keyError = nil
-        model.recordingSlot = slot
-        recorder.start { chord in
-            model.recordingSlot = nil
-            if let chord { model.setKey(slot, chord) }
-        }
+        model.toggleRecording(slot)
     }
 }

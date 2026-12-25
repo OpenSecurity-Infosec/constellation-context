@@ -131,7 +131,12 @@ final class SettingsWindowDelegate: NSObject, NSWindowDelegate {
         return model.undoManager
     }
 
+    func windowDidResignKey(_ notification: Notification) {
+        model.cancelRecording()
+    }
+
     func windowWillClose(_ notification: Notification) {
+        model.cancelRecording()
         model.commitAIFields()
     }
 }

@@ -310,6 +310,10 @@ enum KeyBindings {
         (KeyChord(command: true, key: "`"), "switching windows"),
     ]
 
+    /// Context's own fixed global hotkey (screen text), registered in
+    /// `ContextHotKeys.install`. A second registration would fail silently.
+    static let screenTextChord = KeyChord(option: true, shift: true, key: "s")
+
     /// One plain sentence when `chord` can't be used for `slot`, else nil.
     static func refusal(
         for chord: KeyChord, slot: KeySlot, state: KeyState, menu: [MenuKey]
@@ -322,6 +326,9 @@ enum KeyBindings {
         }
         for other in KeySlot.allCases where other != slot && state.chord(other) == chord {
             return "\(chord.display) is already “\(other.title)”. Pick another key."
+        }
+        if chord == screenTextChord {
+            return "\(chord.display) is already how Context reads text from the screen. Pick another key."
         }
         if let hit = reserved.first(where: { $0.chord == chord }) {
             return "\(chord.display) belongs to macOS for \(hit.what). Pick another key."

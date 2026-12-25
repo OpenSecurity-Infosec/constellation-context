@@ -87,6 +87,8 @@ final class SettingsPanelModel {
     var finding = false
     /// The key chip being changed, and the sentence when a key is refused.
     var recordingSlot: KeySlot?
+    /// The listener for a key being changed. Owned here so the window can stop it.
+    let keyRecorder = KeyRecorder()
     var keyError: String?
     /// The job chosen on the Models tab, and the AI chosen on the AIs tab.
     var selectedJob = "fillIn"

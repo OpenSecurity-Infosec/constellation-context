@@ -159,6 +159,7 @@ struct AIsTabView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(row.name)
         .accessibilityAddTraits(picked ? [.isSelected] : [])
+        .accessibilityAction(named: "Show \(row.name)") { model.selectedAI = row.name }
     }
 
     private func levelButton(_ row: SettingsPanelModel.AIRow, _ level: AILevel) -> some View {

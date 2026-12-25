@@ -335,6 +335,35 @@ import Testing
         #expect(KnowledgeTabView.countFiles(in: root.appendingPathComponent("nope")) == 0)
     }
 
+    // MARK: Review fixes
+
+    @Test func openContextCannotTakeTheScreenTextHotkey() {
+        let bench = Bench()
+        let ocr = KeyChord(option: true, shift: true, key: "s")
+        #expect(!bench.model.setKey(.openContext, ocr))
+        #expect(bench.model.keyError == "⌥⇧S is already how Context reads text from the screen. Pick another key.")
+        #expect(bench.saves.isEmpty)
+        #expect(!bench.model.setKey(.findOrDo, ocr), "it would be swallowed anywhere")
+    }
+
+    @Test func closingOrLeavingTheWindowStopsAKeyRecording() {
+        let bench = Bench()
+        let controller = SettingsWindowController(model: bench.model)
+        defer { controller.window.orderOut(nil) }
+        bench.model.toggleRecording(.openContext)
+        #expect(bench.model.keyRecorder.isRecording)
+        #expect(bench.model.recordingSlot == .openContext)
+        controller.window.delegate?.windowWillClose?(Notification(name: NSWindow.willCloseNotification))
+        #expect(!bench.model.keyRecorder.isRecording, "no key monitor stays up after close")
+        #expect(bench.model.recordingSlot == nil)
+
+        bench.model.toggleRecording(.findOrDo)
+        #expect(bench.model.keyRecorder.isRecording)
+        controller.window.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification))
+        #expect(!bench.model.keyRecorder.isRecording, "losing the key window ends it too")
+        #expect(bench.model.recordingSlot == nil)
+    }
+
     // MARK: The window
 
     @Test func theWindowIsTheDesignSizeWithTheTrafficLightsAndFindOnCommandF() throws {
