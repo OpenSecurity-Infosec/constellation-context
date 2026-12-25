@@ -416,14 +416,18 @@ enum TablePassages {
     static let cellLength = 200
     static let nameLength = 100
     static let bytes = 40_000
-    /// Counting and sampling stop after this; names and columns still come.
-    static let timeLimit = Duration.seconds(10)
+    struct Limits: Sendable {
+        /// Counting and sampling stop after this; names and columns still come.
+        var whole = Duration.seconds(10)
+        /// One question to the file.
+        var query = Duration.seconds(2)
+    }
 
-    static func read(largest: Int, _ open: () async throws -> any TableFile) async throws -> [Passage] {
+    static func read(largest: Int, limits: Limits, _ open: () async throws -> any TableFile) async throws -> [Passage] {
         do {
             let file = try await open()
             do {
-                let passages = try await passages(of: file)
+                let passages = try await passages(of: file, timeLimit: limits.whole)
                 await file.close()
                 return passages
             } catch {
@@ -440,7 +444,7 @@ enum TablePassages {
         }
     }
 
-    static func passages(of file: any TableFile, timeLimit: Duration = timeLimit) async throws -> [Passage] {
+    static func passages(of file: any TableFile, timeLimit: Duration = Limits().whole) async throws -> [Passage] {
         let all = try await file.tables()
         guard !all.isEmpty else {
             return [Passage(id: Passage.id("t", 1, 1), text: "This file has no tables.", place: "Tables")]

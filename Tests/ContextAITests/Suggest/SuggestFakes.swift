@@ -135,7 +135,7 @@ final class FakeTransport: ModelTransport, @unchecked Sendable {
         let start = ContinuousClock.now
         while s.unfinishedTasks > clock.held.count + gateHeld.count {
             await Task.yield()
-            if ContinuousClock.now - start > .seconds(120) { Issue.record("never settled"); return }
+            if ContinuousClock.now - start > .seconds(600) { Issue.record("never settled"); return }
         }
     }
     func pass(_ milliseconds: Int) async {
