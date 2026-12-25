@@ -1015,6 +1015,7 @@ struct CanvasReader: View {
 final class LibraryWindowController: NSObject, NSWindowDelegate {
     private(set) var window: NSWindow?
     private(set) var model: LibraryModel?
+    let prompt = PromptBox()
     private let workspace: () -> Workspace
     private let registry: LinkedVaultRegistry?
     private let notes: OpenNotes?
@@ -1079,6 +1080,7 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         ])
         container.onPointer = { [weak model] point, _ in model?.pointer(point) }
         window.contentView = container
+        prompt.install(in: container, environment: .library(model, workspace))
         model.editor.window = window
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(cameForward), name: NSWindow.didBecomeKeyNotification, object: window)

@@ -1,0 +1,41 @@
+import AppKit
+import ContextAI
+import ContextStore
+
+/// Where the prompt box is hooked into the overlay and the Library.
+extension ContextWindowController {
+    func installPrompt() {
+        guard let container = window.contentView else { return }
+        prompt.install(in: container, environment: PromptEnvironment(
+            editor: editor,
+            workspace: { [unowned self] in workspace },
+            note: { [unowned self] in (pad, noteID) },
+            client: { [unowned self] in aiClient() },
+            flush: { [unowned self] in flushNow() },
+            openSettings: { SettingsWindowController.shared.show(settingID: "aiModel") }))
+    }
+
+    /// ⌘J, "Ask…": the box of the window that has the keyboard.
+    func askAI() {
+        if library.window?.isKeyWindow == true, library.prompt.open() { return }
+        if !window.isKeyWindow { show() }
+        prompt.open()
+    }
+}
+
+extension PromptEnvironment {
+    /// The Library's editor. Only for notes of the pads; a linked note or a
+    /// file is left out for now.
+    @MainActor
+    static func library(_ model: LibraryModel, _ workspace: @escaping () -> Workspace) -> PromptEnvironment {
+        PromptEnvironment(
+            editor: model.editor,
+            workspace: workspace,
+            note: { [weak model] in
+                guard case .note(let pad, let id)? = model?.selection else { return nil }
+                return (pad, id)
+            },
+            client: { AIConfig.client },
+            flush: { [weak model] in model?.notes.save() })
+    }
+}

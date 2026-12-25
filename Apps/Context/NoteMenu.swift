@@ -25,6 +25,7 @@ extension ContextWindowController {
             ActionMenuItem("Find…", key: "k", identifier: "note.search") { [weak self] in self?.toggleFinder() },
             .separator(),
         ]
+        items.append(ActionMenuItem("Ask…", key: "j", identifier: "note.ask") { [weak self] in self?.askAI() })
         items.append(ActionMenuItem.submenu("AI", aiActions.map { action in
             ActionMenuItem(action.title) { [weak self] in self?.runAI(action) }
         }))
