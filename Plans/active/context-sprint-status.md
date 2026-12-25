@@ -43,6 +43,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | E1 An open note always follows its file (new) | landed | Opus 5.6 Low; reviewed by Ember 1.1 with its own stress test | `fix/open-notes-follow` `76d7a2f` | 1,348 tests on `master`; the reviewer's runs: 10,000 random steps, 300 kills, two and three programs, 20,000 joins, no word lost | A save swaps files, so another program's save in the last moment is kept. Saving costs 40% more (10 ms at 1 MB), 0.6 s after the last key. A real mouse drag, Obsidian by hand and network disks are untried. What is left is in E1b |
 | E1b Saves, the rest (new) | building | Opus 5.6 Low | `fix/saves-2` | | An outside save in the instant after ours can still lose typed words; `setText` from MCP or the command line and project documents still overwrite; linked notes become plain files. All older than E1. Owns `Sources/ContextStore/*` and `OpenNotes.swift` |
 | Connecting 1: finder on ⌘K, AI history in the menu, black-out in the app's own AI actions (new) | building | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/connect-1`, on top of E1 | | Owns `ContextWindowController.swift`, `ContextAppMain.swift`, AIFlow and `AIActions.swift` |
+| Connecting 2: files open in the Library (new) | building | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/connect-2` | | Tables, CSV and Word now, Quick Look for the rest; PDFs, pictures and boards plug in when C18 and W2 land. Owns `Library.swift`, `LibraryZen.swift` |
 | E2 Style only what changed on each key (new) | after E1 | | | | Today each key styles the whole page again: slow typing in very long notes |
 | A1 Pictures, pages and crops for an AI | landed | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/handover` `5a2bf55` | full suite on `master`; 14 protections switched off one at a time, each caught | Real Claude Code read a made-up picture and Word file through the installed app; a private file and a missing one gave the same answer. PDFs go out as pictures only until C18 lands. A HEIC cut short can be sent half drawn |
 | M2 Usage table, meter and limits | landed | Ember 1.1 High, reviewed three times by Opus 5.6 | `feat/usage-meter` `4c90215` | 955 tests on `master`, 8 keyboard tests skipped (locked screen) | Never run against the live router. A job over 100k tokens is refused until M3 can ask |
@@ -63,7 +64,7 @@ Next: C17 after C15 is in the editor. Connecting the file panes to the Library a
 | File | Owner now |
 | --- | --- |
 | `Apps/Context/ContextEditorView.swift` | C15 (connecting Vim), then E2 and A2 in the editor, then Z1 |
-| `Apps/Context/ContextAppMain.swift` | Connecting 1, with `ContextWindowController.swift`. `Library.swift`, `LibraryZen.swift`: E1 |
+| `Apps/Context/ContextAppMain.swift` | Connecting 1, with `ContextWindowController.swift`. `Library.swift`, `LibraryZen.swift`: Connecting 2 |
 | `Sources/ContextAutomation/*` | C4 (T1 may fix `create_note` keys). `Sources/ContextDomain/BlackOut/*`: nobody. `Sources/ContextAI/Suggest/*`: Z2. `Sources/ContextHarness/*`: nobody |
 | `Sources/ContextDomain/ContextSettings.swift` | nobody |
 | `Apps/Context/SettingsWindow.swift`, `LinkedVaultsSettings.swift` | nobody. `Settings/*`, `Usage/*` and `Sources/ContextMeter/*`: nobody |
