@@ -13,6 +13,8 @@ public enum AgentEditError: Error, Equatable, Sendable {
     case badVersion
     case noSuchTurn
     case noSuchChange(Int)
+    /// A note this turn never touched, asked for by path.
+    case noSuchPath
     /// An empty set of changes to keep, drop or settle.
     case nothingChosen
     /// The turn id is in use, by another AI or by a record that is damaged.
@@ -50,6 +52,8 @@ public enum AgentEditError: Error, Equatable, Sendable {
             "There is no turn with that id."
         case .noSuchChange(let id):
             "Change \(id) is not waiting in this turn."
+        case .noSuchPath:
+            "That note isn't part of this change, so nothing was undone there."
         case .nothingChosen:
             "Choose at least one change."
         case .turnTaken:

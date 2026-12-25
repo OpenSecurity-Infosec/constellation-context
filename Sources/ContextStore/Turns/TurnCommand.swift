@@ -44,13 +44,17 @@ public enum TurnCommand: Equatable, Sendable {
     case keep(turn: String, changes: Set<Int>? = nil)
     /// Discard waiting changes. No note is touched.
     case drop(turn: String, changes: Set<Int>? = nil)
-    /// Take back everything the turn saved. In each note where that is done,
-    /// what still waits is dropped; where it isn't, it goes on waiting.
+    /// Take back what the turn saved. With `paths` nil, everything it
+    /// saved; with a set, only those notes — the turn's other notes stay
+    /// exactly as they are. An empty set, or a path this turn never
+    /// touched, is refused (`nothingChosen`, `noSuchPath`). In each note
+    /// where that is done, what still waits is dropped; where it isn't,
+    /// it goes on waiting.
     ///
     /// When turns that replaced the same words are undone in another order
     /// than they were kept, the text can end up different from where it
     /// started. Each such step is a conflict the person answers first.
-    case undo(turn: String)
+    case undo(turn: String, paths: Set<String>? = nil)
     /// The person's answer to a conflict.
     case settle(TurnConflict, TurnChoice)
 }

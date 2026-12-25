@@ -31,8 +31,13 @@ extension Workspace {
                 return try keep(id, changes, files)
             case .drop(let id, let changes):
                 return try drop(id, changes, files)
-            case .undo(let id):
-                return undo(try existing(id, files), by: .person, files)
+            case .undo(let id, let paths):
+                let turn = try existing(id, files)
+                if let paths {
+                    guard !paths.isEmpty else { throw AgentEditError.nothingChosen }
+                    guard paths.isSubset(of: Set(turn.paths)) else { throw AgentEditError.noSuchPath }
+                }
+                return undo(turn, by: .person, files, only: paths)
             case .settle(let conflict, let choice):
                 return try settle(conflict, choice, files)
             }
@@ -123,10 +128,11 @@ extension Workspace {
         })
     }
 
-    private func undo(_ turn: AgentTurn, by asker: Asker, _ files: TurnFiles) -> TurnReport {
+    private func undo(_ turn: AgentTurn, by asker: Asker, _ files: TurnFiles, only paths: Set<String>? = nil) -> TurnReport {
         var turn = turn
         var report = TurnReport(turn: turn.id)
-        for path in turn.paths where turn.saves.contains(where: { $0.path == path }) || !turn.waiting(at: path).isEmpty {
+        for path in turn.paths where (paths?.contains(path) ?? true)
+            && (turn.saves.contains(where: { $0.path == path }) || !turn.waiting(at: path).isEmpty) {
             let before = turn
             let outcome = undo(at: path, of: &turn, by: asker, files)
             report.notes.append(note(path, outcome, from: before, to: turn))

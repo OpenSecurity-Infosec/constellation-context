@@ -278,6 +278,45 @@ The last paragraph has no newline
         #expect(try b.run(.undo(turn: "t-1")).notes.allSatisfy { $0.outcome == .unchanged })
     }
 
+    @Test func undoOneNoteLeavesTheOtherNotesExactlyAsTheyAre() throws {
+        let b = TurnBench()
+        for (name, word) in [("A", "alpha"), ("B", "bravo"), ("C", "charlie")] {
+            try b.put("\(word) body\n", at: "Scratch/\(name).md")
+            try b.edit([(word, word.uppercased())], at: "Scratch/\(name).md")
+        }
+        try b.run(.keep(turn: "t-1"))
+        try b.hand("body", "hand body", at: "Scratch/A.md")
+
+        let report = try b.run(.undo(turn: "t-1", paths: ["Scratch/A.md"]))
+        #expect(report.notes.map(\.path) == ["Scratch/A.md"])
+        #expect(try b.text("Scratch/A.md") == "alpha hand body\n")
+        #expect(try b.text("Scratch/B.md") == "BRAVO body\n")
+        #expect(try b.text("Scratch/C.md") == "CHARLIE body\n")
+        #expect(try b.ws.agentTurn("t-1")?.changes.map(\.state) == [.undone, .kept, .kept])
+
+        // Empty and unknown paths are refused and change nothing.
+        #expect(b.refusal { try b.run(.undo(turn: "t-1", paths: [])) } == .nothingChosen)
+        #expect(b.refusal { try b.run(.undo(turn: "t-1", paths: ["Scratch/Nope.md"])) } == .noSuchPath)
+        #expect(b.refusal { try b.run(.undo(turn: "t-1", paths: ["Scratch/B.md", "Scratch/Nope.md"])) } == .noSuchPath)
+        #expect(try b.text("Scratch/B.md") == "BRAVO body\n")
+
+        _ = try b.run(.undo(turn: "t-1", paths: ["Scratch/B.md", "Scratch/C.md"]))
+        #expect(try b.text("Scratch/B.md") == "bravo body\n")
+        #expect(try b.text("Scratch/C.md") == "charlie body\n")
+        #expect(try b.ws.agentTurn("t-1")?.canUndo == false)
+    }
+
+    @Test func undoOneNoteDropsOnlyThatNotesWaitingChanges() throws {
+        let b = TurnBench()
+        try b.put("alpha\n", at: "Scratch/A.md")
+        try b.put("bravo\n", at: "Scratch/B.md")
+        try b.edit([("alpha", "ALPHA")], at: "Scratch/A.md", saving: .rightAway)
+        try b.edit([("bravo", "BRAVO")], at: "Scratch/B.md")
+        _ = try b.run(.undo(turn: "t-1", paths: ["Scratch/B.md"]))
+        #expect(try b.text("Scratch/A.md") == "ALPHA\n")
+        #expect(try b.ws.agentTurn("t-1")?.changes.map(\.state) == [.kept, .dropped])
+    }
+
     @Test func rightAwaySavesAndUndoes() throws {
         let b = TurnBench()
         try b.put(page)
