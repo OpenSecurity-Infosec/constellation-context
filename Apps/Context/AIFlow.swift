@@ -71,8 +71,8 @@ extension ContextWindowController {
 
     /// Applies the proposal as one undoable edit. For the open note the
     /// edit goes through the text view, so ⌘Z undoes it natively; for
-    /// another pad it goes through the command path with a registered
-    /// undo. If the target changed while the model was thinking, nothing
+    /// another pad it goes through the command path, and ⌘Z takes back just
+    /// that change (`ProposalUndo.swift`). If the target changed while the model was thinking, nothing
     /// is applied.
     func acceptProposal() {
         guard case .ready(let proposal, let target) = aiState else { return }
@@ -83,7 +83,7 @@ extension ContextWindowController {
             render(preservingFocus: true)
             return
         }
-        if target.pad == pad, target.noteID == noteID, let tv = ContextTextView.active, tv.string == proposal.original {
+        if target.pad == pad, target.noteID == noteID, let tv = ContextTextView.active, tv.string == LineEndings.plain(proposal.original) {
             let all = NSRange(location: 0, length: (tv.string as NSString).length)
             tv.window?.makeFirstResponder(tv)
             if tv.shouldChangeText(in: all, replacementString: proposal.proposed) {
@@ -93,12 +93,7 @@ extension ContextWindowController {
             }
         } else {
             apply(.setText(target.pad, id: target.noteID, text: proposal.proposed))
-            let undo = window.undoManager
-            undo?.registerUndo(withTarget: self) { controller in
-                controller.apply(.setText(target.pad, id: target.noteID, text: proposal.original))
-                controller.projectChanged()
-            }
-            undo?.setActionName(proposal.action.title)
+            rememberForUndo(proposal, target)
             if target.pad.isProject { projects.refreshSoon(workspace.project(target.pad.title), workspace: workspace) }
         }
         aiState = .idle

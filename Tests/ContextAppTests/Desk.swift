@@ -1,10 +1,40 @@
 import AppKit
+import ContextDomain
 @testable import ContextApp
-import ContextStore
+@testable import ContextStore
 import ContextVault
 import Foundation
 import SwiftUI
 import Testing
+
+/// Time that passes only when a test says so.
+@MainActor
+final class FakeTime {
+    private final class Now: @unchecked Sendable { var date = Date() }
+    private let now = Now()
+    private var work: [(id: UUID, due: Date, body: @MainActor () -> Void)] = []
+
+    var clock: @Sendable () -> Date { { [now] in now.date } }
+
+    var timing: Timing {
+        Timing(now: clock) { [weak self] delay, body in
+            let id = UUID()
+            if let self { work.append((id, now.date.addingTimeInterval(delay), body)) }
+            return { self?.work.removeAll { $0.id == id } }
+        }
+    }
+
+    /// Runs what falls due on the way, in order.
+    func pass(_ seconds: TimeInterval) {
+        let end = now.date.addingTimeInterval(seconds)
+        while let next = work.filter({ $0.due <= end }).min(by: { $0.due < $1.due }) {
+            work.removeAll { $0.id == next.id }
+            now.date = max(now.date, next.due)
+            next.body()
+        }
+        now.date = end
+    }
+}
 
 /// The real overlay and the real Library editor on one note in a temp vault.
 @MainActor
@@ -13,10 +43,11 @@ final class Desk {
     let workspace: Workspace
     let controller: ContextWindowController
     let note: UUID
-    private(set) var url: URL
+    var url: URL
     private var libraryWindow: NSWindow?
     private(set) var model: LibraryModel!
     private var turns = 0
+    let time = FakeTime()
 
     init(_ text: String, named name: String = "Sample") throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-open-\(UUID().uuidString)", isDirectory: true)
@@ -28,7 +59,11 @@ final class Desk {
         url = vault.scratch.appendingPathComponent(name + ".md")
         controller = ContextWindowController(workspace: workspace, live: false)
         controller.libraryRegistry = LinkedVaultRegistry(fileURL: vault.state.appendingPathComponent("vaults.json"))
+        controller.openNotes.timing = time.timing
+        useTime(in: .scratch)
     }
+
+    func useTime(in pad: Pad) { workspace.store(for: pad).now = time.clock }
 
     func close() {
         libraryWindow?.orderOut(nil)
@@ -61,6 +96,7 @@ final class Desk {
         window.contentView = NSHostingView(rootView: LibraryView(model: model))
         window.orderFront(nil)
         libraryWindow = window
+        model.editor.window = window
         return try mounted(in: window)
     }
 

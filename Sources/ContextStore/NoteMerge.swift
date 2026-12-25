@@ -38,6 +38,12 @@ public struct NoteMerge: Equatable, Sendable {
         return NoteMerge(text: theirs.unicodeScalars.first == "\u{FEFF}" ? mark + text : text, lost: lost)
     }
 
+    /// `other` as it may be kept beside a note that says `mine`: a version from
+    /// before the note was marked private is as private.
+    public static func copy(of other: String, beside mine: String) -> String {
+        NotePrivacy.isPrivate(text: mine) && !NotePrivacy.isPrivate(text: other) ? NotePrivacy.marking(other) : other
+    }
+
     /// Whether a copy made before has all of `lost` already.
     public static func holds(_ copy: String, _ lost: [String]) -> Bool {
         Set(lost).isSubset(of: split(LineEndings.plain(copy)))

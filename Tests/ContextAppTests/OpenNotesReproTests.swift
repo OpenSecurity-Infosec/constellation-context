@@ -29,7 +29,7 @@ import Testing
         try desk.keepAIEdit(find: "alpha", replace: "OMEGA")
         desk.type("3", into: tv)
         desk.model.saveNow()
-        desk.pump(0.8)
+        desk.time.pass(0.6)
         #expect(try desk.file() == "OMEGA bravo123")
         #expect(tv.string == "OMEGA bravo123")
     }

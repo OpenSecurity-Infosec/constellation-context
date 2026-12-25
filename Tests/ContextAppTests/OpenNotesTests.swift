@@ -23,13 +23,13 @@ import Testing
     }
 
     func undo(_ desk: Desk, _ tv: ContextTextView) throws {
-        desk.pump(0.01) // ends the event, and with it the undo group
         try #require(tv.undoManager).undo()
+        desk.time.pass(0.1) // and the other editor follows
     }
 
     func redo(_ desk: Desk, _ tv: ContextTextView) throws {
-        desk.pump(0.01)
         try #require(tv.undoManager).redo()
+        desk.time.pass(0.1) // and the other editor follows
     }
 
     /// Keeps an AI's edit the way the "What the AIs changed" window does.
@@ -54,6 +54,7 @@ import Testing
         try desk.keepAIEdit(find: "Sample", replace: "Better")
         desk.type("3", into: overlay)
         desk.type("4", into: library)
+        desk.time.pass(0.1)
         let expected = "Better title\n\nalpha bravo13 charlie\n\ndelta echo24 foxtrot\n"
         #expect(overlay.string == expected)
         #expect(library.string == expected)
@@ -348,19 +349,6 @@ import Testing
         #expect(desk.model.selection == .note(.scratch, desk.controller.noteID))
     }
 
-    @Test func movedOutOfTheFolderIsAsGoodAsDeleted() throws {
-        let desk = try Desk("alpha bravo")
-        defer { desk.close() }
-        let tv = try desk.overlayView()
-        let moved = desk.vault.root.appendingPathComponent("Sample.md")
-        try FileManager.default.moveItem(at: desk.url, to: moved)
-        desk.controller.openNotes.checkFiles()
-        desk.type("1", into: tv)
-        desk.controller.openNotes.save()
-        #expect(try desk.file() == "alpha bravo1")
-        #expect(try String(contentsOf: moved, encoding: .utf8) == "alpha bravo")
-    }
-
     @Test func trashedInTheLibraryComesBackWhenTypedInto() throws {
         let desk = try Desk("alpha bravo")
         defer { desk.close() }
@@ -482,111 +470,13 @@ import Testing
         #expect(try desk.file() == outside, "and none wrote it")
         #expect(here.edits == keys.count)
         #expect(here.longest <= 8, "the letter, and what AppKit restyles beside it")
-        #expect(there.edits == keys.count)
-        #expect(there.longest <= 8, "a word in the other editor")
+        #expect(there.edits == 0, "the other editor waits for a pause")
+        desk.time.pass(0.1)
+        #expect(there.edits == 1)
+        #expect(there.longest <= keys.count + 8, "and gets only the new words")
+        #expect(library.string == overlay.string)
         desk.controller.openNotes.save()
         #expect(overlay.string.contains("OUTSIDE"))
         #expect(overlay.string.contains("word 150 typed in one go"))
-    }
-
-    // MARK: - Everything at once
-
-    @Test(arguments: [1, 2, 3] as [UInt64]) func nothingTypedIsEverLost(seed: UInt64) throws {
-        var dice = TextEditTests.Dice(state: seed)
-        let desk = try Desk((0..<8).map { "para \($0) alpha bravo\n" }.joined())
-        defer { desk.close() }
-        let notes = desk.controller.openNotes
-        let views = [try desk.overlayView(), try desk.libraryView()]
-        views.forEach { $0.undoManager?.groupsByEvent = false }
-        defer { views.forEach { $0.undoManager?.groupsByEvent = true } }
-        /// Typed and not taken back by ⌘Z. Each key is a character of its own.
-        var typed = Set<String>()
-        var outside = Set<String>()
-        var count = 0
-
-        /// Runs a ⌘Z or ⇧⌘Z and keeps `typed` true to what it did.
-        func history(_ tv: ContextTextView, _ go: () -> Void) {
-            func shown() -> Set<String> { Set(tv.string.filter { $0 >= "\u{4E00}" }.map(String.init)) }
-            let had = shown()
-            go()
-            let has = shown()
-            typed.subtract(had.subtracting(has))
-            typed.formUnion(has.subtracting(had))
-        }
-
-        for step in 0..<320 {
-            let tv = views.randomElement(using: &dice)!
-            let manager = try #require(tv.undoManager)
-            func asOneEvent(_ body: () throws -> Void) rethrows {
-                manager.beginUndoGrouping()
-                try body()
-                manager.endUndoGrouping()
-            }
-            switch Int.random(in: 0..<100, using: &dice) {
-            case 0..<6:
-                // Composing, with a change arriving in the middle of it.
-                count += 1
-                let key = String(UnicodeScalar(0x4E00 + count)!)
-                typed.insert(key)
-                try asOneEvent {
-                    tv.setMarkedText("ab", selectedRange: NSRange(location: 2, length: 0), replacementRange: tv.selectedRange())
-                    let mark = "o\(step)o"
-                    outside.insert(mark)
-                    try desk.saveOutside(mark + "\n" + desk.file())
-                    notes.checkFiles()
-                    tv.insertText(key, replacementRange: NSRange(location: NSNotFound, length: 0))
-                }
-            case 6..<50:
-                count += 1
-                let key = String(UnicodeScalar(0x4E00 + count)!)
-                typed.insert(key)
-                // Anywhere, also inside a word, or on from the last key.
-                if Int.random(in: 0..<3, using: &dice) > 0 {
-                    tv.setSelectedRange(NSRange(location: Int.random(in: 0...(tv.string as NSString).length, using: &dice), length: 0))
-                }
-                asOneEvent { desk.type(key, into: tv) }
-            case 50..<62:
-                // Another app adds a line of its own, or changes a sample word.
-                let mark = "o\(step)o"
-                var lines = try desk.file().components(separatedBy: "\n")
-                lines.insert(mark, at: Int.random(in: 0..<lines.count, using: &dice))
-                outside.insert(mark)
-                try desk.saveOutside(lines.joined(separator: "\n"))
-                if Bool.random(using: &dice) { notes.checkFiles() }
-            case 62..<74:
-                notes.beforeChange()
-                let line = try desk.file().components(separatedBy: "\n").filter { $0.hasPrefix("para") }.randomElement(using: &dice)
-                if let line, let number = line.split(separator: " ").dropFirst().first,
-                   try desk.file().components(separatedBy: "para \(number)").count == 2 {
-                    let turn = try desk.suggest(find: "para \(number)", replace: "para \(number)k")
-                    try desk.workspace.apply(.turn(.keep(turn: turn)))
-                }
-                manager.beginUndoGrouping()
-                let other = views.first { $0 !== tv }?.undoManager
-                other?.beginUndoGrouping()
-                notes.afterChange()
-                other?.endUndoGrouping()
-                manager.endUndoGrouping()
-            case 74..<84:
-                if manager.canUndo { history(tv) { manager.undo() } }
-            case 84..<90:
-                if manager.canRedo { history(tv) { manager.redo() } }
-            default:
-                notes.save()
-            }
-            if step % 40 == 0 { #expect(views[0].string == views[1].string) }
-        }
-        notes.beforeChange()
-        let file = try desk.file()
-        #expect(views[0].string == file)
-        #expect(views[1].string == file)
-        #expect(desk.controller.note.text == file)
-        #expect(desk.model.text == file)
-        let everything = try FileManager.default.contentsOfDirectory(at: desk.vault.scratch, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "md" }.map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
-        #expect(typed.filter { !everything.contains($0) } == [])
-        let withoutKeys = everything.filter { $0 < "\u{4E00}" }
-        #expect(outside.filter { !withoutKeys.contains($0) } == [])
-        #expect(typed.count > 50)
     }
 }

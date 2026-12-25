@@ -5,6 +5,11 @@ struct EditStep: Equatable {
     var edit: TextEdit
     var before: NSRange
     var after: NSRange
+    /// As the menu has it: "Undo Typing".
+    var name = "Typing"
+    /// Not an edit to this page: an AI's change to another note, accepted
+    /// here. It is taken back by its own undo manager, in its turn.
+    var isElsewhere = false
 
     /// One letter typed or deleted, however many code units it has.
     var isOneLetter: Bool {
@@ -16,7 +21,7 @@ struct EditStep: Equatable {
     /// Letters typed one after another are one step, and so are letters
     /// deleted one after another. Moving the caret away starts a new one.
     func joined(with next: EditStep) -> EditStep? {
-        guard next.isOneLetter, next.before == after,
+        guard name == next.name, next.isOneLetter, next.before == after,
               edit.changes.count == 1, var change = edit.changes.first, let more = next.edit.changes.first else { return nil }
         if change.old.isEmpty, more.old.isEmpty, more.at == change.at + change.new.count {
             change.new += more.new
@@ -26,7 +31,7 @@ struct EditStep: Equatable {
         } else {
             return nil
         }
-        return EditStep(edit: TextEdit(changes: [change]), before: before, after: next.after)
+        return EditStep(edit: TextEdit(changes: [change]), before: before, after: next.after, name: name)
     }
 
     /// The steps behind and ahead of a page after an outside change to it, as
@@ -54,6 +59,6 @@ struct EditStep: Equatable {
             undone[i].edit = fitted.weak
             change = fitted.strong
         }
-        return (steps.filter { !$0.edit.isEmpty }, undone.filter { !$0.edit.isEmpty })
+        return (steps.filter { !$0.edit.isEmpty || $0.isElsewhere }, undone.filter { !$0.edit.isEmpty })
     }
 }

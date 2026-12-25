@@ -32,7 +32,7 @@ public final class NoteStore: @unchecked Sendable {
     private var index = Index()
     private var outsideChanges: [UUID: OutsideChange] = [:]
     /// The files of notes that are no longer in the folder.
-    private var departed: [UUID: FileIdentity] = [:]
+    private var departed: [UUID: (url: URL, identity: FileIdentity?)] = [:]
     /// The clock for `Doubt`. Tests have their own.
     var now: @Sendable () -> Date = { Date() }
 
@@ -74,6 +74,8 @@ public final class NoteStore: @unchecked Sendable {
     /// It is a change only when a second look, `moment` later, finds the same.
     struct Doubt {
         var hash: SHA256Digest
+        /// The file's date: emptied again is another matter.
+        var written: Date?
         var since: Date
         var isSettled = false
     }
@@ -171,9 +173,9 @@ public final class NoteStore: @unchecked Sendable {
         lock.withLock { entries[id]?.url }
     }
 
-    /// The note's file whatever its name, also after it left the folder.
-    public func identity(id: UUID) -> FileIdentity? {
-        lock.withLock { entries[id]?.identity ?? departed[id] }
+    /// The note's file as last seen, also after it left the folder.
+    public func file(id: UUID) -> (url: URL, identity: FileIdentity?)? {
+        lock.withLock { entries[id].flatMap { entry in entry.url.map { ($0, entry.identity) } } ?? departed[id] }
     }
 
     /// Whether the note has text that isn't in its file.
@@ -411,6 +413,7 @@ public final class NoteStore: @unchecked Sendable {
         // next save.
         for _ in 0..<4 {
             guard let url = entry.url else { break }
+            entry.identity = FileIdentity(of: url) ?? entry.identity
             if FileManager.default.isReadOnlyFile(at: url) { return (.readOnly, nil) }
             let data: Data
             do {
@@ -434,7 +437,7 @@ public final class NoteStore: @unchecked Sendable {
                 break
             }
             let theirs = Self.decode(data)
-            if isInDoubt(&entry, data, theirs), !certain { break }
+            if isInDoubt(&entry, data, theirs, url), !certain { break }
             let joined = theirs.map { NoteMerge.join(base: entry.base, mine: mine, theirs: $0, body: LineMerge.join) }
             if joined?.lost.isEmpty != true, !hasCopy(of: data, joined?.lost, against: mine, beside: url) {
                 guard let copy = keepCopy(of: data, text: theirs, against: mine, beside: url, trashedAt: entry.note.trashedAt) else {
@@ -458,14 +461,14 @@ public final class NoteStore: @unchecked Sendable {
 
     /// Whether to wait for a second look at a file that is suddenly empty or
     /// not text; see `Doubt`.
-    private func isInDoubt(_ entry: inout Entry, _ data: Data, _ text: String?) -> Bool {
+    private func isInDoubt(_ entry: inout Entry, _ data: Data, _ text: String?, _ url: URL) -> Bool {
         guard text?.isEmpty != false, !entry.base.isEmpty else {
             entry.doubt = nil
             return false
         }
-        let hash = SHA256.hash(data: data), now = now()
-        guard let doubt = entry.doubt, doubt.hash == hash else {
-            entry.doubt = Doubt(hash: hash, since: now)
+        let hash = SHA256.hash(data: data), written = Self.freshDate(url), now = now()
+        guard let doubt = entry.doubt, doubt.hash == hash, doubt.written == written else {
+            entry.doubt = Doubt(hash: hash, written: written, since: now)
             return true
         }
         if now.timeIntervalSince(doubt.since) >= Self.moment { entry.doubt?.isSettled = true }
@@ -567,11 +570,12 @@ public final class NoteStore: @unchecked Sendable {
                     if entry.dirty {
                         if let copy = write(id) { seen.insert(copy) }
                         changed = true
-                        guard entries[id]?.behind == true else { continue }
+                        // What couldn't be saved stays; the file waits.
+                        guard entries[id]?.behind == true, entries[id]?.dirty == false else { continue }
                     }
                     guard let data = try? Data(contentsOf: url), var latest = entries[id] else { continue }
                     let read = Self.decode(data)
-                    let isDoubtful = isInDoubt(&latest, data, read)
+                    let isDoubtful = isInDoubt(&latest, data, read, url)
                     entries[id]?.doubt = latest.doubt
                     guard let text = read, !isDoubtful else { continue }
                     let date = entry.dirty ? Self.freshDate(url) : diskDate
@@ -611,7 +615,7 @@ public final class NoteStore: @unchecked Sendable {
             if entry.dirty {
                 write(id)
             } else {
-                departed[id] = entry.identity
+                departed[id] = entry.url.map { ($0, entry.identity) }
                 entries[id] = nil
             }
             changed = true

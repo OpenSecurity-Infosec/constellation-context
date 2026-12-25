@@ -145,7 +145,7 @@ import Testing
         store.flush()
         #expect(!FileManager.default.fileExists(atPath: old.path))
         #expect(store.isUnsaved(id: id))
-        #expect(store.identity(id: id)?.location(in: store.vault) == away)
+        #expect(store.file(id: id)?.identity?.location(in: store.vault) == away)
         #expect(try #require(store.release(id: id)) == ("typed on\n", "one typed\n"))
         #expect(store.note(id: id) == nil)
     }

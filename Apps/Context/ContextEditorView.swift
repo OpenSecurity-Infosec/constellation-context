@@ -62,7 +62,7 @@ struct ContextEditorRoot: View {
 
     private var page: some View {
         ZStack(alignment: .topLeading) {
-            PlainTextEditor(editor: editor, isOverlay: true, titlesFirstLine: pad != .clipboard, onSlash: { fragment, range in
+            PlainTextEditor(editor: editor, isOverlay: true, undoElsewhere: controller?.undoElsewhere, titlesFirstLine: pad != .clipboard, onSlash: { fragment, range in
                 slashFragment = fragment
                 slashRange = range
                 slashSelected = 0
@@ -259,6 +259,8 @@ struct PlainTextEditor: NSViewRepresentable {
     let editor: OpenEditor
     /// The overlay's commands and AI proposals act on `ContextTextView.active`.
     var isOverlay = false
+    /// See `ContextTextView.undoElsewhere`.
+    var undoElsewhere: UndoManager?
     /// Clipboard entries are snippets, not documents, so they get no title.
     var titlesFirstLine = true
     var onCaret: ((Int) -> Void)?
@@ -271,7 +273,10 @@ struct PlainTextEditor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let tv = ContextTextView()
-        if isOverlay { ContextTextView.active = tv }
+        if isOverlay {
+            ContextTextView.active = tv
+            tv.undoElsewhere = undoElsewhere
+        }
         tv.onCaret = { caret in onCaret?(caret) }
         tv.onIndent = { direction in onIndent?(direction) }
         tv.onSlash = { fragment, range in onSlash?(fragment, range) }
@@ -332,7 +337,8 @@ struct PlainTextEditor: NSViewRepresentable {
 /// is preserved for open/copy. Links render clickable.
 ///
 /// It keeps its own undo list, because AppKit's holds bare positions that are
-/// wrong once text from elsewhere is put in. The rule:
+/// wrong once text from elsewhere is put in. The list is this page's alone: a
+/// field in the same window has another, and it ends with the note. The rule:
 ///
 /// - ⌘Z takes back what the person did on this page, and a change made for
 ///   them between `beforeChange()` and `afterChange()` (an AI's edit they
@@ -357,6 +363,8 @@ final class ContextTextView: NSTextView {
     /// Whether the next letter may join the last step.
     private var isTypingRun = false
     private var selectionBeforeEdit: NSRange?
+    /// What the next edit is called in the menu.
+    private var nextName = "Typing"
     /// Inside one of AppKit's own edits, which must finish before the page is
     /// handed on, since handing it on can change it.
     private var editDepth = 0
@@ -394,8 +402,12 @@ final class ContextTextView: NSTextView {
         set {}
     }
 
-    /// With AppKit's undo off a text view claims to have no undo manager.
-    override var undoManager: UndoManager? { nextResponder?.undoManager ?? window?.undoManager }
+    private lazy var history = PageHistory(self)
+    override var undoManager: UndoManager? { history }
+
+    /// Undoes changes accepted here to other notes. ⌘Z goes there in its turn,
+    /// and when this page has no steps left.
+    weak var undoElsewhere: UndoManager?
 
     /// Another note: a fresh page with the caret at the end.
     func load(_ text: String) {
@@ -413,10 +425,9 @@ final class ContextTextView: NSTextView {
         let selection = selectedRange(), place = placeOnScreen()
         let moved = edit.place(of: selection, in: page)
         if asStep {
-            record(EditStep(edit: edit, before: selection, after: moved))
+            record(EditStep(edit: edit, before: selection, after: moved, name: "AI Edit"))
         } else {
             (steps, undone) = EditStep.moved(steps, undone, over: edit)
-            if steps.isEmpty, undone.isEmpty { undoManager?.removeAllActions(withTarget: self) }
         }
         isTypingRun = false
         make(edit)
@@ -489,13 +500,12 @@ final class ContextTextView: NSTextView {
         let edit = TextEdit.between(page, new, wholeWords: false, caret: before.location)
         if !edit.isEmpty {
             page = new
-            let step = EditStep(edit: edit, before: before, after: selectedRange())
-            if isTypingRun, undoManager?.canUndo == true, let last = steps.last, let joined = last.joined(with: step) {
+            let step = EditStep(edit: edit, before: before, after: selectedRange(), name: nextName)
+            if isTypingRun, let last = steps.last, let joined = last.joined(with: step) {
                 steps[steps.count - 1] = joined
                 undone = []
             } else {
                 record(step)
-                undoManager?.setActionName("Typing")
             }
             isTypingRun = step.isOneLetter
         }
@@ -551,12 +561,18 @@ final class ContextTextView: NSTextView {
 
     override func cut(_ sender: Any?) {
         bringUpToDate()
-        super.cut(sender)
+        named("Cut") { super.cut(sender) }
     }
 
     override func delete(_ sender: Any?) {
         bringUpToDate()
-        super.delete(sender)
+        named("Delete") { super.delete(sender) }
+    }
+
+    private func named(_ name: String, _ body: () -> Void) {
+        nextName = name
+        body()
+        nextName = "Typing"
     }
 
     // MARK: - Undo
@@ -566,29 +582,59 @@ final class ContextTextView: NSTextView {
         // Each outside change moves every step, so there is an end to them.
         if steps.count > 500 { steps.removeFirst() }
         undone = []
-        undoManager?.registerUndo(withTarget: self) { $0.stepThroughHistory() }
     }
+
+    /// An AI's change to another note, accepted while this page was open.
+    func recordElsewhere(_ name: String) {
+        let place = selectedRange()
+        record(EditStep(edit: TextEdit(), before: place, after: place, name: name, isElsewhere: true))
+        isTypingRun = false
+    }
+
+    /// The name of the step ⌘Z or ⇧⌘Z would take, nil without one.
+    func nextStep(undo: Bool) -> String? {
+        if let step = undo ? steps.last : undone.last { return step.name }
+        return undo && undoElsewhere?.canUndo == true ? undoElsewhere?.undoActionName : nil
+    }
+
+    func nameLastStep(_ name: String) {
+        if !steps.isEmpty { steps[steps.count - 1].name = name }
+    }
+
+    @objc func undo(_ sender: Any?) { history.undo() }
+    @objc func redo(_ sender: Any?) { history.redo() }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        guard item.action == #selector(undo(_:)) || item.action == #selector(redo(_:)) else {
+            return super.validateUserInterfaceItem(item)
+        }
+        let isUndo = item.action == #selector(undo(_:))
+        (item as? NSMenuItem)?.title = isUndo ? history.undoMenuItemTitle : history.redoMenuItemTitle
+        return isUndo ? history.canUndo : history.canRedo
+    }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool { validateUserInterfaceItem(item) }
 
     private func forgetSteps() {
         steps = []
         undone = []
         isTypingRun = false
         selectionBeforeEdit = nil
-        undoManager?.removeAllActions(withTarget: self)
+        nextName = "Typing"
     }
 
-    /// One ⌘Z or ⇧⌘Z. The undo manager only counts them; which step is next is
-    /// known here, because an outside change can remove some.
-    private func stepThroughHistory() {
-        guard let manager = undoManager else { return }
+    func stepThroughHistory(undo isUndo: Bool) {
         if hasMarkedText() { discardComposition() }
         willEdit?()
-        let isUndo = manager.isUndoing
-        guard let step = isUndo ? steps.popLast() : undone.popLast() else { return }
         isTypingRun = false
+        if isUndo, steps.last?.isElsewhere ?? true {
+            _ = steps.popLast()
+            if undoElsewhere?.canUndo == true { undoElsewhere?.undo() }
+            return
+        }
+        guard let step = isUndo ? steps.popLast() : undone.popLast() else { return }
         make(isUndo ? step.edit.inverse : step.edit)
         if isUndo { undone.append(step) } else { steps.append(step) }
-        manager.registerUndo(withTarget: self) { $0.stepThroughHistory() }
         let length = (string as NSString).length, wanted = isUndo ? step.before : step.after
         let start = min(wanted.location, length)
         setSelectedRange(NSRange(location: start, length: min(wanted.length, length - start)))
@@ -623,7 +669,7 @@ final class ContextTextView: NSTextView {
         // Text only, Markdown kept: styling is dropped, structure stays.
         if let s = board.string(forType: .string) {
             let clean = PlainText.normalizePaste(s)
-            insertText(clean, replacementRange: selectedRange())
+            named("Paste") { insertText(clean, replacementRange: selectedRange()) }
             shrinkURLsAroundSelection()
             return
         }

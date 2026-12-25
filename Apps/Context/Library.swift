@@ -85,6 +85,11 @@ final class LibraryModel {
         editor.onText = { [weak self] in self?.text = $0 }
         editor.onMoved = { [weak self] in self?.selection = $0 }
         editor.onKeptOther = { [weak self] in self?.status = "This note also changed elsewhere. That version is in a note marked “conflict”." }
+        editor.onLocked = { [weak self] locked in
+            guard let self else { return }
+            if locked { status = OpenNotes.lockedMessage } else if status == OpenNotes.lockedMessage { status = nil }
+        }
+        notes.vaultName = { [weak self] id in self?.linked.first { $0.id == id }?.name }
         notes.saveLinked = { [weak self] in self?.saveLinked($0) }
         notes.readLinked = { [weak self] in self?.readLinked($0) }
         reloadSources()

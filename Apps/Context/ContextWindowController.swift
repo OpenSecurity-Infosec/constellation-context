@@ -29,6 +29,21 @@ final class ContextWindowController {
     /// Every open editor, here and in the Library, kept in step with the files.
     private(set) lazy var openNotes = OpenNotes(workspace: { [weak self, workspace] in self?.workspace ?? workspace })
     private lazy var editor = OpenEditor(notes: openNotes)
+    /// The open note was moved out of the pads by another program. It stays
+    /// open here until the person goes to another one.
+    private var movedAway: (from: LibraryItemID, to: LibraryItemID)?
+    private var openID: LibraryItemID {
+        let id = LibraryItemID.note(pad, noteID)
+        return movedAway?.from == id ? movedAway?.to ?? id : id
+    }
+    /// The open note's text as the page has it, with LF.
+    var openText: String { editor.note == openID ? editor.text : LineEndings.plain(note.text) }
+    /// Takes back AI changes accepted here to notes that aren't on the page.
+    let undoElsewhere: UndoManager = {
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        return manager
+    }()
     /// Hover chrome for the zen canvas.
     let chrome = ZenChrome()
     /// Whether the settings panel is open on the right.
@@ -65,9 +80,20 @@ final class ContextWindowController {
             self?.render(preservingFocus: true)
         }
         editor.onMoved = { [weak self] id in
-            guard case .note(let pad, let note) = id else { return }
-            self?.pad = pad
-            self?.noteID = note
+            guard let self else { return }
+            guard case .note(let pad, let note) = id else {
+                movedAway = (.note(self.pad, noteID), id)
+                return
+            }
+            self.pad = pad
+            noteID = note
+        }
+        editor.onLocked = { [weak self] locked in
+            guard let self else { return }
+            let message = AIState.failed(OpenNotes.lockedMessage)
+            guard aiState == (locked ? .idle : message) else { return }
+            aiState = locked ? message : .idle
+            render(preservingFocus: true)
         }
         openNotes.onSaved = { [weak self] in self?.refreshProjectFile() }
         render()
@@ -95,6 +121,8 @@ final class ContextWindowController {
         ContextSettings.shared.save()
         workspace = Self.openWorkspace()
         openNotes.forgetAll()
+        undoElsewhere.removeAllActions()
+        movedAway = nil
         library.model?.vaultSwitched()
         commandTimers.removeAll()
         pad = .scratch
@@ -179,7 +207,7 @@ final class ContextWindowController {
         projectInfoCache = nil
         refreshProjectFile()
         openNotes.checkFiles()
-        if openNotes.text(of: .note(pad, noteID)) == nil {
+        if openNotes.text(of: openID) == nil {
             noteID = store.liveNotes.first?.id ?? store.create().id
         }
         render(preservingFocus: true)
@@ -206,6 +234,7 @@ final class ContextWindowController {
             show()
             return
         }
+        flushNow()
         window.orderOut(nil)
     }
 
@@ -377,7 +406,7 @@ final class ContextWindowController {
     /// Explicit text commands share the Workspace mutation path and native undo.
     func runSlashCommand(name: String, tokenRange: NSRange, now: Date = Date()) {
         if let tv = ContextTextView.active, tv.window === window, tv.hasMarkedText() { return }
-        let fullText = note.text
+        let fullText = openText
         // The text may have changed under an open `::` list.
         guard NSMaxRange(tokenRange) <= (fullText as NSString).length,
               (fullText as NSString).substring(with: tokenRange).hasPrefix("::") else { return }
@@ -411,7 +440,7 @@ final class ContextWindowController {
 
 
     private func applyCommandText(_ text: String, name: String) {
-        if let tv = ContextTextView.active, tv.window === window, tv.string == note.text, !tv.hasMarkedText() {
+        if let tv = ContextTextView.active, tv.window === window, tv.string == openText, !tv.hasMarkedText() {
             let all = NSRange(location: 0, length: (tv.string as NSString).length)
             if tv.shouldChangeText(in: all, replacementString: text) {
                 tv.replaceCharacters(in: all, with: text)
@@ -436,7 +465,7 @@ final class ContextWindowController {
     func appendRecognizedText(_ text: String) {
         let clean = PlainText.sanitize(text)
         guard !clean.isEmpty else { return }
-        let base = note.text
+        let base = openText
         let next = base.isEmpty ? clean : base + "\n" + clean
         setText(next)
         render(preservingFocus: true)
@@ -446,6 +475,7 @@ final class ContextWindowController {
     /// shot, runs the system crosshair picker, OCRs the capture into the
     /// current note, then reshows. Esc in the picker cancels cleanly.
     func captureScreenshotToText() {
+        flushNow()
         window.orderOut(nil)
         // Small delay so the panel is gone before the picker arms.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -679,7 +709,7 @@ final class ContextWindowController {
     }
 
     func appendToCurrent(_ text: String) {
-        let base = note.text
+        let base = openText
         let next = base.isEmpty ? text : base + "\n" + text
         setText(next)
         render(preservingFocus: true)
@@ -698,7 +728,7 @@ final class ContextWindowController {
     // MARK: - Render
 
     func render(preservingFocus: Bool = false) {
-        editor.show(.note(pad, noteID))
+        editor.show(openID)
         let live = store.liveNotes
         let view = ContextEditorRoot(
             controller: self,

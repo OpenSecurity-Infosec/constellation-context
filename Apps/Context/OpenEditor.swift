@@ -1,4 +1,5 @@
 import AppKit
+import ContextStore
 
 /// One window's open note: ties the text on its page to the note's record in
 /// `OpenNotes`. The overlay and the Library each have one.
@@ -22,6 +23,8 @@ final class OpenEditor {
     var onMoved: ((LibraryItemID) -> Void)?
     /// Another version was put in a note of its own.
     var onKeptOther: (() -> Void)?
+    /// The file is locked, so what is typed stays in memory; or no longer is.
+    var onLocked: ((Bool) -> Void)?
 
     /// A change is waiting for the input method, and is an undo step.
     private var waitingIsStep = false
@@ -54,8 +57,9 @@ final class OpenEditor {
 
     /// Opens a note, or with the one already open brings it up to date.
     func show(_ next: LibraryItemID?) {
-        if next != note { commitComposition() }
         guard next != note else { return follow() }
+        commitComposition()
+        notes.saveWhatWaits()
         note = next
         next.map(notes.open)
         text = next.flatMap(notes.text(of:)) ?? ""
@@ -87,16 +91,14 @@ final class OpenEditor {
     /// person's stay and the other version gets a note of its own.
     func typed(_ new: String) {
         guard let was = note else { return }
+        let new = LineEndings.plain(new)
         if notes.text(of: was) == nil { notes.bringBack(was, text: text, in: self) }
         guard let note, let record = notes.text(of: note) else { return }
         var result = new
         if !TextEdit.same(record, text) {
-            let merged = OpenNotes.merge(base: text, mine: new, theirs: record)
-            result = merged.text
-            if merged.clash {
-                notes.keepAside(record, from: note, mine: result)
-                onKeptOther?()
-            }
+            let joined = NoteMerge.join(base: text, mine: new, theirs: record, body: OpenNotes.merge)
+            result = joined.text
+            if notes.keepAside(record, lost: joined.lost, from: note, mine: result) { onKeptOther?() }
         }
         let isStep = waitingIsStep
         waitingIsStep = false
@@ -107,6 +109,6 @@ final class OpenEditor {
         guard changed else { return }
         onText?(result)
         onTyped?()
-        notes.follow(except: self)
+        notes.followSoon(except: self)
     }
 }
