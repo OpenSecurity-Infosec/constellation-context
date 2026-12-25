@@ -101,7 +101,7 @@ public enum ColorMath {
     /// Formats an RGBA color as lowercase `#rrggbb` (or `#rrggbbaa` when requested).
     public static func toHex(_ color: RGBA, includeAlpha: Bool = false) -> String {
         func channel(_ value: Double) -> Int {
-            Int((min(1, max(0, value)) * 255.0).rounded())
+            min(255, max(0, Int(clamped: (value * 255).rounded())))
         }
         let r = channel(color.r)
         let g = channel(color.g)

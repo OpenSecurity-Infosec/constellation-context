@@ -43,6 +43,11 @@ public struct RoughOptions: Codable, Equatable, Sendable {
     public var curveStepCount: Double
     public var curveFitting: Double
     public var disableMultiStroke: Bool
+    /// About how many fill lines, and how many dashes, one shape may get. Past
+    /// it they are spaced wider, so a huge shape cannot take for ever or fill
+    /// memory. When fewer than `RoughGenerator.fewestSegments` are allowed, a
+    /// shape that needs more gets a plain fill and a plain line.
+    public var maximumSegments: Int
 
     public init(
         seed: UInt32 = 1,
@@ -57,7 +62,8 @@ public struct RoughOptions: Codable, Equatable, Sendable {
         maxRandomnessOffset: Double = 2,
         curveStepCount: Double = 9,
         curveFitting: Double = 0.95,
-        disableMultiStroke: Bool = false
+        disableMultiStroke: Bool = false,
+        maximumSegments: Int = 20_000
     ) {
         self.seed = seed
         self.roughness = max(0, roughness)
@@ -72,6 +78,7 @@ public struct RoughOptions: Codable, Equatable, Sendable {
         self.curveStepCount = max(2, curveStepCount)
         self.curveFitting = curveFitting
         self.disableMultiStroke = disableMultiStroke
+        self.maximumSegments = maximumSegments
     }
 
     public var resolvedFillWeight: Double {

@@ -16,14 +16,15 @@ public enum RoughGenerator {
         let styledStrokes = StrokeStyler.apply(
             strokePaths,
             style: options.strokeStyle,
-            strokeWidth: options.strokeWidth
+            strokeWidth: options.strokeWidth,
+            maximumSegments: options.maximumSegments
         )
 
         return RoughOpSet(
             strokePaths: styledStrokes,
             fillPolygons: fill.polygons,
             fillStrokes: fill.strokes,
-            fillWeight: options.resolvedFillWeight
+            fillWeight: fill.weight
         )
     }
 
@@ -536,7 +537,8 @@ public enum RoughGenerator {
         let cy = rect.midY
 
         let perimeter = sqrt(.pi * 2 * sqrt((rxBase * rxBase + ryBase * ryBase) * 0.5))
-        let stepCount = Int(min(64, max(options.curveStepCount, options.curveStepCount / sqrt(200) * perimeter)))
+        let steps = min(64, max(options.curveStepCount, options.curveStepCount / sqrt(200) * perimeter))
+        let stepCount = steps.isFinite ? Int(steps) : 64
         let samples = max(stepCount, 12)
 
         let passCount = options.disableMultiStroke ? 1 : 2
@@ -623,25 +625,29 @@ public enum RoughGenerator {
     private static func generateFill(
         polygons: [[RoughPoint]],
         options: RoughOptions
-    ) -> (polygons: [[RoughPoint]], strokes: [RoughPath]) {
-        guard !polygons.isEmpty else { return ([], []) }
+    ) -> (polygons: [[RoughPoint]], strokes: [RoughPath], weight: Double) {
+        guard !polygons.isEmpty else { return ([], [], options.resolvedFillWeight) }
+        guard let gap = affordableGap(polygons: polygons, options: options) else {
+            return (polygons, [], options.resolvedFillWeight)
+        }
+        // Wider gaps get thicker lines, so the fill does not turn pale.
+        let weight = options.resolvedFillWeight * max(1, gap / options.resolvedHachureGap)
 
         switch options.fillStyle {
         case .solid:
-            return (polygons, [])
+            return (polygons, [], weight)
 
         case .hachure:
             let lines = hachureLines(
                 polygons: polygons,
-                gap: options.resolvedHachureGap,
+                gap: gap,
                 angleDegrees: options.hachureAngle,
                 phaseRandom: RoughRandom(seed: options.seed &+ 17)
             )
             let strokes = lines.map { RoughPath(points: $0, closed: false) }
-            return ([], strokes)
+            return ([], strokes, weight)
 
         case .crossHatch:
-            let gap = options.resolvedHachureGap
             let first = hachureLines(
                 polygons: polygons,
                 gap: gap,
@@ -655,17 +661,50 @@ public enum RoughGenerator {
                 phaseRandom: RoughRandom(seed: options.seed &+ 53)
             )
             let strokes = (first + second).map { RoughPath(points: $0, closed: false) }
-            return ([], strokes)
+            return ([], strokes, weight)
 
         case .zigzag:
             let lines = zigzagLines(
                 polygons: polygons,
-                gap: options.resolvedHachureGap,
+                gap: gap,
                 angleDegrees: options.hachureAngle,
                 phaseRandom: RoughRandom(seed: options.seed &+ 31)
             )
-            return ([], lines.map { RoughPath(points: $0, closed: false) })
+            return ([], lines.map { RoughPath(points: $0, closed: false) }, weight)
         }
+    }
+
+    /// Below this many lines a widened pattern no longer looks like one.
+    public static let fewestSegments = 100
+
+    /// The gap between fill lines, widened until the shape needs no more than
+    /// `maximumSegments`. Nil when a plain fill has to do.
+    private static func affordableGap(polygons: [[RoughPoint]], options: RoughOptions) -> Double? {
+        let points = polygons.flatMap { $0 }
+        guard options.fillStyle != .solid,
+              let minX = points.map(\.x).min(), let maxX = points.map(\.x).max(),
+              let minY = points.map(\.y).min(), let maxY = points.map(\.y).max()
+        else { return options.resolvedHachureGap }
+        // No line, at any angle, is longer than this, and no more than this over
+        // the gap fit next to each other.
+        let diagonal = hypot(maxX - minX, maxY - minY)
+        let area = (maxX - minX) * (maxY - minY)
+        guard diagonal.isFinite, area.isFinite else { return nil }
+
+        func segments(_ gap: Double) -> Double {
+            let lines = diagonal / gap + 1
+            switch options.fillStyle {
+            case .solid, .hachure: return lines
+            case .crossHatch: return lines * 2
+            // One wave every 0.72 of a gap, and up to three cut ends for each line.
+            case .zigzag: return lines * 3 + area / (gap * gap * 0.72)
+            }
+        }
+        var gap = max(options.resolvedHachureGap, 1)
+        guard segments(gap) > Double(options.maximumSegments) else { return gap }
+        guard options.maximumSegments >= fewestSegments else { return nil }
+        while segments(gap) > Double(options.maximumSegments) { gap *= 1.1 }
+        return gap
     }
 
     private static func rotate(_ point: RoughPoint, radians: Double) -> RoughPoint {
@@ -784,10 +823,8 @@ public enum RoughGenerator {
         var chords: [(RoughPoint, RoughPoint)] = []
         let spacing = max(gap, 0.5)
         var y = minY + spacing * phase
-        var lineCount = 0
-        let maxLines = 2_000
 
-        while y < maxY && lineCount < maxLines {
+        while y < maxY {
             var intersections: [Double] = []
             for polygon in polygons where polygon.count >= 3 {
                 let count = polygon.count
@@ -816,7 +853,6 @@ public enum RoughGenerator {
                 }
             }
             y += spacing
-            lineCount += 1
         }
         return chords
     }
@@ -894,11 +930,13 @@ public enum RoughGenerator {
 // MARK: - Stroke styles
 
 private enum StrokeStyler {
-    static func apply(_ paths: [RoughPath], style: RoughStrokeStyle, strokeWidth: Double) -> [RoughPath] {
+    static func apply(
+        _ paths: [RoughPath], style: RoughStrokeStyle, strokeWidth: Double, maximumSegments: Int
+    ) -> [RoughPath] {
         guard style != .solid else { return paths }
         let width = max(strokeWidth, 0.25)
-        let dash: Double
-        let gap: Double
+        var dash: Double
+        var gap: Double
         switch style {
         case .solid:
             return paths
@@ -908,6 +946,18 @@ private enum StrokeStyler {
         case .dotted:
             dash = max(width * 0.08, 0.01)
             gap = max(width * 2.4, 1.5)
+        }
+
+        let length = paths.reduce(0) { total, path in
+            let ends = path.closed ? path.points.prefix(1) : []
+            return total + zip(path.points, path.points.dropFirst() + ends).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+        }
+        let tooMany = length / (dash + gap) / Double(max(maximumSegments, 1))
+        if !(tooMany <= 1) {
+            guard maximumSegments >= RoughGenerator.fewestSegments, tooMany.isFinite else { return paths }
+            // Dots stay dots. Only the space between them grows.
+            if style == .dashed { dash *= tooMany }
+            gap = gap * tooMany + (style == .dotted ? dash * tooMany : 0)
         }
 
         var result: [RoughPath] = []

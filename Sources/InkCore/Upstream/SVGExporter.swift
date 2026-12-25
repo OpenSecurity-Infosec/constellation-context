@@ -25,6 +25,9 @@ public struct SVGExportOptions: Equatable, Sendable {
 /// Pure Swift standalone SVG exporter driven by `RoughSwift` for crisp shapes
 /// and `PerfectFreehand` for variable-width Strokes.
 public enum SVGExporter {
+    /// How many points one drawing may get beyond what its own points need.
+    /// Shapes after that are drawn plainly: no pattern, no dashes, no wobble.
+    static let maximumPoints = 400_000
 
     public static func export(
         board: BoardDocument,
@@ -76,8 +79,16 @@ public enum SVGExporter {
             )
         }
 
+        var budget = visible.reduce(maximumPoints) { total, element in
+            switch element {
+            case .stroke(let stroke): total + stroke.points.count * 4
+            case .shape(let shape): total + shape.points.count * 4
+            case .arrow(let arrow): total + arrow.points.count * 4
+            default: total
+            }
+        }
         for element in visible {
-            appendElement(element, files: files, options: options, into: &lines)
+            appendElement(element, files: files, options: options, budget: &budget, into: &lines)
         }
         lines.append("</svg>")
         return lines.joined(separator: "\n")
@@ -89,6 +100,7 @@ public enum SVGExporter {
         _ element: CanvasElement,
         files: [String: ExcalidrawEmbeddedFile],
         options: SVGExportOptions,
+        budget: inout Int,
         into lines: inout [String]
     ) {
         let rotation = rotationTransform(for: element)
@@ -98,11 +110,11 @@ public enum SVGExporter {
 
         switch element {
         case .stroke(let stroke):
-            appendStroke(stroke, options: options, indent: indent, into: &lines)
+            appendStroke(stroke, options: options, budget: &budget, indent: indent, into: &lines)
         case .shape(let shape):
-            appendShape(shape, options: options, indent: indent, into: &lines)
+            appendShape(shape, options: options, budget: &budget, indent: indent, into: &lines)
         case .arrow(let arrow):
-            appendArrow(arrow, options: options, indent: indent, into: &lines)
+            appendArrow(arrow, options: options, budget: &budget, indent: indent, into: &lines)
         case .text(let text):
             appendText(text, options: options, indent: indent, into: &lines)
         case .frame(let frame):
@@ -128,6 +140,7 @@ public enum SVGExporter {
     private static func appendStroke(
         _ stroke: StrokeElement,
         options: SVGExportOptions,
+        budget: inout Int,
         indent: String,
         into lines: inout [String]
     ) {
@@ -148,12 +161,21 @@ public enum SVGExporter {
             isComplete: true
         )
         guard outline.count >= 3 else { return }
-        let d = polygonPath(outline)
         let color = resolvedColor(
             stroke.strokeColor,
             opacity: stroke.opacity,
             applyDark: options.applyDarkModeFilter
         )
+        // Each sharp turn adds 28 points, so an outline can be far longer than
+        // the line it was made from.
+        guard outline.count <= budget else {
+            lines.append(
+                "\(indent)<path d=\"\(polylinePath(points: points.map(\.point)))\" fill=\"none\" stroke=\"\(color.hex)\" stroke-opacity=\"\(number(color.opacity))\" stroke-width=\"\(number(stroke.strokeWidth))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
+            )
+            return
+        }
+        budget -= outline.count
+        let d = polygonPath(outline)
         lines.append(
             "\(indent)<path d=\"\(d)\" fill=\"\(color.hex)\" fill-opacity=\"\(number(color.opacity))\"/>"
         )
@@ -170,6 +192,28 @@ public enum SVGExporter {
             hachureAngle: -41,
             hachureGap: nil
         )
+    }
+
+    /// Draws within what is left for the whole drawing, and plainly after that.
+    private static func generate(_ shape: RoughShape, options: RoughOptions, budget: inout Int) -> RoughOpSet {
+        var options = options
+        var shape = shape
+        // A line gets up to 16 points for each of its own, other shapes 256.
+        let own = switch shape {
+        case .linearPath(let points, _), .curve(let points): points.count * 16
+        default: 256
+        }
+        // Each fill line and each dash has two points or a few more.
+        options.maximumSegments = min(options.maximumSegments, (budget - own) / 6)
+        if options.maximumSegments < RoughGenerator.fewestSegments {
+            options.roughness = 0
+            options.strokeStyle = .solid
+            options.fillStyle = .solid
+            if case .curve(let points) = shape { shape = .linearPath(points, closed: false) }
+        }
+        let result = RoughGenerator.generate(shape, options: options)
+        budget -= (result.strokePaths + result.fillStrokes).reduce(0) { $0 + $1.points.count }
+        return result
     }
 
     private static func roughStrokeStyle(_ style: StrokeStyle) -> RoughStrokeStyle {
@@ -192,11 +236,12 @@ public enum SVGExporter {
     private static func appendShape(
         _ shape: ShapeElement,
         options: SVGExportOptions,
+        budget: inout Int,
         indent: String,
         into lines: inout [String]
     ) {
         let roughShape = roughShape(for: shape)
-        let opSet = RoughGenerator.generate(roughShape, options: roughOptions(for: shape))
+        let opSet = generate(roughShape, options: roughOptions(for: shape), budget: &budget)
         let hasFill = shape.backgroundColor.lowercased() != "transparent" && !shape.backgroundColor.isEmpty
         let stroke = resolvedColor(
             shape.strokeColor,
@@ -265,6 +310,7 @@ public enum SVGExporter {
     private static func appendArrow(
         _ arrow: ArrowElement,
         options: SVGExportOptions,
+        budget: inout Int,
         indent: String,
         into lines: inout [String]
     ) {
@@ -286,9 +332,9 @@ public enum SVGExporter {
         ))
         let opSet: RoughOpSet
         if arrow.routingStyle == .curved, roughPoints.count >= 2 {
-            opSet = RoughGenerator.generate(.curve(roughPoints), options: base)
+            opSet = generate(.curve(roughPoints), options: base, budget: &budget)
         } else {
-            opSet = RoughGenerator.generate(.linearPath(roughPoints, closed: false), options: base)
+            opSet = generate(.linearPath(roughPoints, closed: false), options: base, budget: &budget)
         }
         let stroke = resolvedColor(
             arrow.strokeColor,
@@ -508,6 +554,8 @@ public enum SVGExporter {
 
     private static func number(_ value: Double) -> String {
         guard value.isFinite else { return "0" }
+        // Far outside any drawing, and small enough to be an `Int` below.
+        let value = min(max(value, -1e15), 1e15)
         let rounded = (value * 100).rounded() / 100
         if abs(rounded - rounded.rounded()) < 1e-9 {
             return String(Int(rounded.rounded()))
