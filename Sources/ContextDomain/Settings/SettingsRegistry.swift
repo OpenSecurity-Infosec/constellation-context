@@ -184,7 +184,7 @@ public enum SettingsRegistry {
 
         // AIs
         setting("ais.known", .ais, "Which AIs, and what they may do",
-                ["access", "permission", "read", "suggest", "write", "agent", "trust"], ai: false,
+                ["access", "permission", "allow", "allowed", "claude", "claude-code", "codex", "read", "suggest", "write", "agent", "trust"], ai: false,
                 why: "Each AI gets only the access the person gave it."),
         setting("ais.trustedEditsSaveRightAway", .ais, "When a writing AI changes something",
                 ["save", "undo", "hold", "keep", "trusted", "edits"], ai: false,

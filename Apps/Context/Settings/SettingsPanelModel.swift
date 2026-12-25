@@ -83,11 +83,23 @@ final class SettingsPanelModel {
     var modelNameText: String
     /// One plain line when a typed endpoint is refused.
     var endpointError: String?
+    /// Text typed into the add-an-AI field on the AIs tab.
+    var aiNameDraft = ""
+    /// One plain line when a typed AI name is refused.
+    var aiNameError: String?
+    /// Names of AIs that have made a turn in this vault, as they call
+    /// themselves. Refreshed from `turnAgentNamesProvider` when the panel
+    /// comes to the front; tests inject made-up names.
+    var turnAgentNames: [String] = []
     /// N1 does not expose whether the saved file could be read; pass true
     /// here once it does, and General shows one quiet line about it.
     let settingsFileUnreadable: Bool
 
     @ObservationIgnored let store: any SettingsStore
+    /// Where the names of AIs that have made a turn in this vault come
+    /// from. Empty in tests unless injected; production passes a reader
+    /// over the live workspace.
+    @ObservationIgnored let turnAgentNamesProvider: @MainActor () -> [String]
     /// The panel's one undo manager, handed to the window by its delegate.
     /// Text fields being edited keep their own typing undo.
     @ObservationIgnored let undoManager: UndoManager
@@ -99,9 +111,11 @@ final class SettingsPanelModel {
         store: any SettingsStore,
         relayers: Relayers = Relayers(),
         undoManager: UndoManager = UndoManager(),
-        settingsFileUnreadable: Bool = false
+        settingsFileUnreadable: Bool = false,
+        turnAgentNamesProvider: @escaping @MainActor () -> [String] = { [] }
     ) {
         self.store = store
+        self.turnAgentNamesProvider = turnAgentNamesProvider
         self.relayers = relayers
         self.undoManager = undoManager
         self.settingsFileUnreadable = settingsFileUnreadable
@@ -116,12 +130,14 @@ final class SettingsPanelModel {
         settings: ContextSettings,
         save: @escaping @MainActor (ContextSettings) -> Void,
         relayers: Relayers = Relayers(),
-        settingsFileUnreadable: Bool = false
+        settingsFileUnreadable: Bool = false,
+        turnAgentNamesProvider: @escaping @MainActor () -> [String] = { [] }
     ) {
         self.init(
             store: BoxSettingsStore(value: settings, onWrite: save),
             relayers: relayers,
-            settingsFileUnreadable: settingsFileUnreadable
+            settingsFileUnreadable: settingsFileUnreadable,
+            turnAgentNamesProvider: turnAgentNamesProvider
         )
     }
 
@@ -147,6 +163,14 @@ final class SettingsPanelModel {
         endpointText = Self.effectiveEndpoint(settings)
         modelNameText = Self.effectiveModel(settings)
         endpointError = nil
+        refreshTurnAgentNames()
+    }
+
+    /// Re-reads which AIs have made a turn in this vault. Their names are
+    /// what they call themselves, already cleaned when the turn began;
+    /// they are cleaned again here and never taken from note text.
+    func refreshTurnAgentNames() {
+        turnAgentNames = turnAgentNamesProvider()
     }
 
     // MARK: - Tabs and find
@@ -315,6 +339,135 @@ final class SettingsPanelModel {
         relayers.vaultChanged(url)
     }
 
+    // MARK: - AIs: who may read, suggest or write
+
+    /// One row of the AIs tab: an AI the person has decided about, or one
+    /// that has made a turn in this vault and so is on Reads until decided.
+    struct AIRow: Identifiable, Equatable, Sendable {
+        var name: String
+        var level: AILevel
+        var isKnown: Bool
+        var id: String { name }
+    }
+
+    /// Every row, in name order, so the order stays still as rows come and
+    /// go. A turn-only AI sits at the new-AI level (Reads).
+    var aiRows: [AIRow] {
+        var byName: [String: AIRow] = [:]
+        for name in settings.ais.known.names {
+            byName[name] = AIRow(name: name, level: settings.ais.level(of: name), isKnown: true)
+        }
+        for raw in turnAgentNames {
+            guard let name = AgentName.clean(raw), byName[name] == nil else { continue }
+            byName[name] = AIRow(name: name, level: .forNewAI, isKnown: false)
+        }
+        return byName.values.sorted { $0.name < $1.name }
+    }
+
+    static func aiLevelTitle(_ level: AILevel) -> String {
+        switch level {
+        case .reads: "Reads"
+        case .suggests: "Suggests"
+        case .writes: "Writes"
+        }
+    }
+
+    /// What the choice means, in one short line. A writing AI follows the
+    /// `trustedEditsSaveRightAway` switch below its rows.
+    static func aiLevelMeaning(_ level: AILevel, trustedEditsSaveRightAway: Bool) -> String {
+        switch level {
+        case .reads: "Reads your notes"
+        case .suggests: "Its changes wait for your OK"
+        case .writes: trustedEditsSaveRightAway ? "Saves right away, with one undo" : "Its changes wait for your OK"
+        }
+    }
+
+    /// Sets one AI's level, keeping any fields of its entry this version
+    /// does not know. Saved at once; the AI's next call reads the file
+    /// again, so it counts from there.
+    func setAILevel(_ name: String, _ level: AILevel) {
+        let current = store.get().ais
+        let existing = current.known[name]?.may
+        // No change: the same level already decided, or a turn-only AI
+        // still on Reads, which needs no entry yet.
+        guard existing != level || (existing == nil && level != AILevel.forNewAI) else { return }
+        mutateAIs(actionName: "\(name): \(Self.aiLevelTitle(level))") { ais in
+            var access = ais.known[name] ?? AIAccess()
+            access.may = level
+            ais.known[name] = access
+        }
+    }
+
+    /// Adds an AI by the name it calls itself, before it has connected.
+    /// The name goes through the same cleaning as a name heard over MCP.
+    /// False, with one plain line, when nothing is left of it or when that
+    /// AI is already listed. A new AI is on Reads.
+    @discardableResult
+    func addAI(_ raw: String) -> Bool {
+        guard let name = AgentName.clean(raw) else {
+            aiNameError = "That name is empty once cleaned, so it wasn't added."
+            return false
+        }
+        guard !aiRows.contains(where: { $0.name == name }) else {
+            aiNameError = "That AI is already listed."
+            return false
+        }
+        aiNameError = nil
+        aiNameDraft = ""
+        mutateAIs(actionName: "Add \(name)") { ais in
+            ais.known[name] = AIAccess(may: .forNewAI)
+        }
+        return true
+    }
+
+    /// Removes the person's decision about an AI, which puts that AI back
+    /// on Reads. An AI known only from its turns has no decision to remove
+    /// and keeps its row.
+    func removeAI(_ name: String) {
+        guard store.get().ais.known[name] != nil else { return }
+        mutateAIs(actionName: "Remove \(name)") { ais in
+            ais.known[name] = nil
+        }
+    }
+
+    /// The one trusted-edits switch, saved like every other switch.
+    func setTrustedEditsSaveRightAway(_ value: Bool) {
+        commit("ais.trustedEditsSaveRightAway", .bool(value))
+    }
+
+    /// Changes only the AIs group in the store's current value, then
+    /// writes the file. Other settings saved meanwhile survive, exactly
+    /// as in `applyValue`, and unknown keys survive through both.
+    private func mutateAIs(actionName: String, _ mutate: (inout AIsSettings) -> Void) {
+        let before = store.get().ais
+        store.update { current in
+            var ais = current.ais
+            mutate(&ais)
+            current.ais = ais
+        }
+        settings = store.get()
+        let after = settings.ais
+        guard after != before else { return }
+        store.write()
+        registerAIsUndo(before: before, after: after, actionName: actionName)
+    }
+
+    private func applyAIs(_ ais: AIsSettings) {
+        store.update { $0.ais = ais }
+        settings = store.get()
+        store.write()
+    }
+
+    private func registerAIsUndo(before: AIsSettings, after: AIsSettings, actionName: String) {
+        undoManager.registerUndo(withTarget: self) { model in
+            MainActor.assumeIsolated {
+                model.applyAIs(before)
+                model.registerAIsUndo(before: after, after: before, actionName: actionName)
+            }
+        }
+        undoManager.setActionName(actionName)
+    }
+
     // MARK: - Applying values
 
     private func commit(_ id: String, _ value: Value) {
@@ -340,6 +493,7 @@ final class SettingsPanelModel {
             case ("usage.askOver", .number(let v)): current.usage.askOver = Self.clampedTokenLimit(double: v)
             case ("usage.atLimit", .text(let v)): current.usage.atLimit = v.flatMap(AtLimit.init(rawValue:)) ?? .pauseBackground
             case ("usage.paused", .bool(let v)): current.usage.paused = v
+            case ("ais.trustedEditsSaveRightAway", .bool(let v)): current.ais.trustedEditsSaveRightAway = v
             default: break
             }
         }
@@ -379,6 +533,7 @@ final class SettingsPanelModel {
         case "usage.askOver": .number(Double(settings.usage.askOver))
         case "usage.atLimit": .text(settings.usage.atLimit.rawValue)
         case "usage.paused": .bool(settings.usage.paused)
+        case "ais.trustedEditsSaveRightAway": .bool(settings.ais.trustedEditsSaveRightAway)
         default: .bool(false)
         }
     }
