@@ -326,11 +326,11 @@ private final class SlowAISearch {
         page.orderFront(nil)
         defer { page.orderOut(nil) }
 
-        func press(_ modifiers: NSEvent.ModifierFlags, _ characters: String, _ ignoring: String, _ keyCode: UInt16) throws -> Bool {
+        func press(_ modifiers: NSEvent.ModifierFlags, _ characters: String, _ ignoring: String, _ keyCode: UInt16, isRepeat: Bool = false) throws -> Bool {
             let key = try #require(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
                 windowNumber: finder.panel.windowNumber, context: nil,
-                characters: characters, charactersIgnoringModifiers: ignoring, isARepeat: false, keyCode: keyCode))
+                characters: characters, charactersIgnoringModifiers: ignoring, isARepeat: isRepeat, keyCode: keyCode))
             return finder.panel.performKeyEquivalent(with: key)
         }
 
@@ -344,6 +344,11 @@ private final class SlowAISearch {
         #expect(try press([.command, .option], "å", "a", 0))
         #expect(await finderWait { finder.model.shown?.forMyAIs == true })
         #expect(finder.model.rows.compactMap(\.item).allSatisfy { $0.aiKind != nil })
+        // Held down, the repeat must not flicker it back off.
+        #expect(try press([.command, .option], "å", "a", 0, isRepeat: true))
+        #expect(try press([.command, .option], "å", "a", 0, isRepeat: true))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(finder.model.forMyAIs == true)
 
         finder.view.field.stringValue = "quokka"
         finder.view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))

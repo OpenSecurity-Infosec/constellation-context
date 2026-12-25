@@ -173,7 +173,8 @@ private final class FinderPanel: NSPanel {
         // in the field, so nothing here takes the first responder.
         if event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .option],
            event.charactersIgnoringModifiers == "a" {
-            onToggleForMyAIs()
+            // Holding the keys down must not flicker the filter on and off.
+            if !event.isARepeat { onToggleForMyAIs() }
             return true
         }
         if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command {
