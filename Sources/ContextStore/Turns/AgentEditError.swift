@@ -1,3 +1,4 @@
+import ContextDomain
 import Foundation
 
 /// Why an AI's edit, or a command on a turn, was refused. Nothing changed.
@@ -39,6 +40,8 @@ public enum AgentEditError: Error, Equatable, Sendable {
     case changesOverlap(change: Int, with: Int)
     /// These words already have a waiting change in the same turn.
     case alreadyWaiting(change: Int, waiting: Int)
+    /// A password or key in the note would no longer be recognized as one.
+    case wouldShowSecret
 
     /// What was wrong and what to try, in words for the AI.
     public var message: String {
@@ -92,6 +95,8 @@ public enum AgentEditError: Error, Equatable, Sendable {
             "Changes \(other + 1) and \(change + 1) replace some of the same words. Join them into one."
         case .alreadyWaiting(let change, _):
             "Change \(change + 1): you already have a change waiting on those words."
+        case .wouldShowSecret:
+            "This edit changes the words that tell Context there is a password or key beside them, so it would no longer be hidden. Nothing was changed. Leave the words around \(BlackOut.mark) as they are."
         }
     }
 
