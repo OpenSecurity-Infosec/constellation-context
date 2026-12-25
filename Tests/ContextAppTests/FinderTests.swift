@@ -721,6 +721,8 @@ private final class FinderKeyPanel: NSPanel {
         try vault.write("Notes/larkspur-pack.md", "---\ntype: pack\n---\n# Larkspur\n\nquokka pack words\n", daysAgo: 3)
         try vault.write("AGENTS.md", "# Rules for this repo\n\nquokka rules words\n", daysAgo: 4)
         try vault.write("plain.md", "# Quokka plain\n\nquokka words here\n", daysAgo: 0)
+        try vault.write("Projects/HeronAtelier/brief.md", "---\ntype: prompt\n---\n# HeronAtelier brief\n\nquokka project prompt words\n", daysAgo: 0.5)
+        try vault.write("Projects/HeronAtelier/plain.md", "# HeronAtelier plain\n\nquokka project words\n", daysAgo: 0.4)
         await vault.start()
         var actions = FinderActions(open: { _, _ in })
         actions.openBeside = { _, _ in }
@@ -731,14 +733,18 @@ private final class FinderKeyPanel: NSPanel {
         page.orderFront(nil)
         defer { page.orderOut(nil) }
 
-        func snap(_ name: String, text: String) async throws {
+        func snap(_ name: String, text: String, project: String? = nil, on: Bool = true, narrow: Bool = false) async throws {
             for (mode, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 page.appearance = NSAppearance(named: look)
-                finder.show(over: page, text: text)
-                finder.model.setForMyAIs(true)
-                #expect(await finderWait { finder.model.shown?.forMyAIs == true && finder.model.shown?.text == text })
+                finder.show(over: page, project: project, text: text)
+                if on { finder.model.setForMyAIs(true) }
+                #expect(await finderWait { finder.model.shown?.forMyAIs == on && finder.model.shown?.text == text && finder.model.shown?.project == project })
                 if let row = finder.model.rows.firstIndex(where: { $0.item?.aiKind == .skill }) { finder.model.mark(row) }
                 #expect(await finderWait { finder.model.preview?.path == finder.model.markedItem?.path && finder.model.preview != nil })
+                if narrow {
+                    let frame = finder.panel.frame
+                    finder.panel.setFrame(NSRect(x: frame.minX, y: frame.minY, width: 400, height: frame.height), display: true)
+                }
                 finder.view.layoutSubtreeIfNeeded()
                 let rep = try #require(finder.view.bitmapImageRepForCachingDisplay(in: finder.view.bounds))
                 finder.view.cacheDisplay(in: finder.view.bounds, to: rep)
@@ -748,6 +754,9 @@ private final class FinderKeyPanel: NSPanel {
         }
         try await snap("6-ai-filter", text: "")
         try await snap("7-ai-filter-search", text: "quokka")
+        try await snap("8-ai-filter-off", text: "quokka", on: false)
+        try await snap("9-ai-filter-project", text: "quokka", project: "HeronAtelier")
+        try await snap("10-ai-filter-narrow", text: "quokka", project: "HeronAtelier", narrow: true)
     }
 
     /// Work on the main thread, by its own clock:
