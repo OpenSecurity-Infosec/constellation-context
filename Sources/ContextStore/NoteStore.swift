@@ -31,6 +31,10 @@ public final class NoteStore: @unchecked Sendable {
     private var entries = NoteTable()
     private var index = Index() { didSet { indexIsSaved = false } }
     private var indexIsSaved = true
+    /// Index keys as loaded or last saved here. `saveIndex` merges only
+    /// keys that appeared on disk since, so a record this store deleted
+    /// is not resurrected from the file it is about to overwrite.
+    private var indexBaseline: Set<String> = []
     private var outsideChanges: [UUID: OutsideChange] = [:]
     /// The files of notes that are no longer in the folder.
     private var departed: [UUID: (url: URL, identity: FileIdentity?)] = [:]
@@ -541,6 +545,7 @@ public final class NoteStore: @unchecked Sendable {
         let parent = url.deletingLastPathComponent().path, isTrashed = parent == trashFolder.path
         guard isTrashed || parent == folder.path, url.pathExtension.lowercased() == "md", let file = Found(url, isTrashed) else { return nil }
         return lock.withLock {
+            mergeDiskIndex()
             if let id = add(file, isFirst: false) {
                 saveIndex()
                 return id
@@ -964,6 +969,9 @@ public final class NoteStore: @unchecked Sendable {
         for start in stride(from: 0, to: new.count, by: 2000) {
             let part = Array(new[start..<min(start + 2000, new.count)])
             let read = Self.together(part.count) { Found(URL(fileURLWithPath: part[$0].path), part[$0].path.hasPrefix(trash)) }
+            // A peer's records for these files may be on disk but not yet in
+            // memory; adopt them so `add` keeps the peer's ids, not new ones.
+            lock.withLock { mergeDiskIndex() }
             inTurns(read) { file in
                 if let file, add(file, isFirst: isFirst) != nil { changed = true }
             }
@@ -1172,19 +1180,28 @@ public final class NoteStore: @unchecked Sendable {
     private func loadIndex() {
         guard let data = try? Data(contentsOf: indexURL), let decoded = NoteIndexFile.index(data) else { return }
         index = decoded
+        indexBaseline = Set(decoded.notes.keys)
         indexIsSaved = true
+    }
+
+    /// Records another program saved since this store loaded or last saved
+    /// its index, keyed by file. Ours win per key; a key this store deleted
+    /// (in the baseline) is not resurrected. Call under the lock.
+    private func mergeDiskIndex() {
+        if let data = try? Data(contentsOf: indexURL), let disk = NoteIndexFile.index(data) {
+            for (key, record) in disk.notes where index.notes[key] == nil && !indexBaseline.contains(key) {
+                index.notes[key] = record
+            }
+        }
     }
 
     private func saveIndex() {
         guard !indexIsSaved else { return }
-        // Another program (contextctl) may have saved records since this
-        // store loaded its index. Keep theirs; ours win per key. Without
-        // this, whichever store saves last erases the other's new notes'
-        // records, and those notes come back under new ids.
-        if let data = try? Data(contentsOf: indexURL), let disk = NoteIndexFile.index(data) {
-            for (key, record) in disk.notes where index.notes[key] == nil { index.notes[key] = record }
-        }
+        // Without the merge, whichever store saves last erases the other's
+        // new notes' records, and those notes come back under new ids.
+        mergeDiskIndex()
         indexIsSaved = (try? NoteIndexFile.data(index).write(to: indexURL, options: .atomic)) != nil
+        if indexIsSaved { indexBaseline = Set(index.notes.keys) }
     }
 
     static func markdownFiles(in folder: URL) -> [URL] { list(folder) ?? [] }
