@@ -42,6 +42,9 @@ public final class NoteStore: @unchecked Sendable {
         /// the other version is a note of its own in the same folder. Its id
         /// is nil when that version isn't readable as text.
         case keptBoth(copy: UUID?)
+        /// The file is locked. It was left alone, and the text stays unsaved
+        /// until a later save finds it unlocked.
+        case readOnly
     }
 
     struct Entry {
@@ -336,9 +339,11 @@ public final class NoteStore: @unchecked Sendable {
         if let url = entry.url {
             let outcome = save(&entry, to: url)
             copy = outcome.copy
+            if outsideChanges[id] == .readOnly { outsideChanges[id] = nil }
+            // Nothing that comes after a copy matters more than the copy.
             if let change = outcome.change {
-                // A copy matters more than a merge that came after it.
-                if change != .merged || outsideChanges[id] == nil { outsideChanges[id] = change }
+                if case .keptBoth = change { outsideChanges[id] = change }
+                if outsideChanges[id] == nil { outsideChanges[id] = change }
             }
         }
         entries[id] = entry
@@ -357,6 +362,7 @@ public final class NoteStore: @unchecked Sendable {
         var kept: (change: OutsideChange, copy: UUID?)?
         // Stays staged unless a write below succeeds.
         entry.dirty = true
+        if FileManager.default.isReadOnlyFile(at: url) { return (.readOnly, nil) }
         // Merging takes time, so the file is read again before the write and
         // the work redone if it moved. A file that never rests waits for the
         // next save.
@@ -381,7 +387,7 @@ public final class NoteStore: @unchecked Sendable {
             let theirs = Self.decode(data)
             let merged = theirs.flatMap { LineMerge.merge(base: entry.base, mine: mine, theirs: $0) }
             if merged == nil {
-                guard let copy = keepCopy(of: data, text: theirs, beside: url, trashedAt: entry.note.trashedAt) else {
+                guard let copy = keepCopy(of: data, text: theirs, against: mine, beside: url, trashedAt: entry.note.trashedAt) else {
                     return (kept?.change, kept?.copy)
                 }
                 kept = (.keptBoth(copy: copy.id), copy.id)
@@ -512,9 +518,18 @@ public final class NoteStore: @unchecked Sendable {
         return changed
     }
 
-    /// Saves an outside version, byte for byte, as a note beside `url`. Nil
-    /// when it could not be saved; then the original must be left alone.
-    private func keepCopy(of data: Data, text: String?, beside url: URL, trashedAt: Date?) -> (id: UUID?, url: URL)? {
+    /// Saves an outside version as a note beside `url`, byte for byte, except
+    /// that it is marked private when only `mine` was. Nil when it could not
+    /// be saved; then the original must be left alone.
+    private func keepCopy(
+        of outside: Data, text outsideText: String?, against mine: String, beside url: URL, trashedAt: Date?
+    ) -> (id: UUID?, url: URL)? {
+        var data = outside, text = outsideText
+        if let plain = outsideText, !NotePrivacy.isPrivate(data: outside), NotePrivacy.isPrivate(text: mine) {
+            let marked = NotePrivacy.marking(plain)
+            text = marked
+            data = Data((outside.starts(with: Self.byteOrderMark) ? Self.byteOrderMark : []) + Array(marked.utf8))
+        }
         let stem = url.deletingPathExtension().lastPathComponent + " (conflict)"
         let date = Self.freshDate(url) ?? Date()
         for _ in 0..<4 {
