@@ -578,7 +578,7 @@ struct CanvasReader: View {
 
 @MainActor
 final class LibraryWindowController {
-    private var window: NSWindow?
+    private(set) var window: NSWindow?
     private(set) var model: LibraryModel?
     private let workspace: () -> Workspace
     private let registry: LinkedVaultRegistry?

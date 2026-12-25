@@ -1,4 +1,5 @@
 import AppKit
+import ContextAI
 import ContextDomain
 import ContextExport
 import ContextMath
@@ -23,6 +24,18 @@ final class ContextWindowController {
     var projectInfoCache: (pad: Pad, info: ProjectInfo?)?
     var aiState: AIState = .idle
     var aiTask: Task<Void, Never>?
+    /// Where AI actions are sent. Tests have a fake.
+    var aiClient: () -> ModelClient = { AIConfig.client }
+    /// The search index. Only the app says where its file is; without one
+    /// there is no finder. See `FinderWiring.swift`.
+    let index: AppIndex?
+    var finder: FinderController?
+    /// The window the finder was opened over, which is where it opens things.
+    weak var finderPage: NSWindow?
+    /// Shows a file in the Mac's Finder. Tests have their own.
+    var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    var hasAIHistory = false
+    private(set) lazy var notices = makeNotices()
     private(set) var noteID: UUID
     private var commandTimers: [UUID: Date] = [:]
     private var hosting: NSHostingView<ContextEditorRoot>?
@@ -50,8 +63,9 @@ final class ContextWindowController {
     private(set) var inspectorOpen = false
 
     /// Tests pass a temporary workspace. `live` remains source-compatible; no rate fetch occurs.
-    init(workspace: Workspace? = nil, live: Bool = true) {
+    init(workspace: Workspace? = nil, live: Bool = true, index: AppIndex? = nil) {
         self.workspace = workspace ?? Self.openWorkspace()
+        self.index = index
         for p in [Pad.scratch, .clipboard] { self.workspace.store(for: p).collectGarbage() }
         let scratch = self.workspace.store(for: .scratch)
         let first = scratch.liveNotes.first ?? scratch.create()
@@ -95,7 +109,11 @@ final class ContextWindowController {
             aiState = locked ? message : .idle
             render(preservingFocus: true)
         }
-        openNotes.onSaved = { [weak self] in self?.refreshProjectFile() }
+        openNotes.onSaved = { [weak self] in
+            self?.refreshProjectFile()
+            if self?.index != nil { self?.notices.remember() }
+        }
+        projects.registry = { [weak self] in self?.libraryRegistry }
         render()
         applyLook()
         updatePin()
@@ -119,7 +137,14 @@ final class ContextWindowController {
         flushNow()
         ContextSettings.shared.baseVaultPath = url.path
         ContextSettings.shared.save()
-        workspace = Self.openWorkspace()
+        use(Self.openWorkspace())
+    }
+
+    /// Everything on screen, and the index, is of this vault from now on.
+    func use(_ next: Workspace) {
+        flushNow()
+        workspace = next
+        notices.forget()
         openNotes.forgetAll()
         undoElsewhere.removeAllActions()
         movedAway = nil
@@ -128,6 +153,15 @@ final class ContextWindowController {
         pad = .scratch
         noteID = store.liveNotes.first?.id ?? store.create().id
         afterNavigate()
+        startIndex()
+    }
+
+    /// The last save, and then the index is closed.
+    func quit() {
+        hideFinder()
+        flushNow()
+        openNotes.save(certain: true)
+        index?.closeForQuit()
     }
 
     // MARK: - Pads and commands
@@ -234,6 +268,7 @@ final class ContextWindowController {
             show()
             return
         }
+        hideFinder()
         flushNow()
         window.orderOut(nil)
     }
@@ -374,12 +409,21 @@ final class ContextWindowController {
     func trashCurrent() {
         commitMarkedText()
         flushNow()
-        apply(.trash(pad, id: noteID))
-        if let next = store.liveNotes.first {
-            noteID = next.id
-        } else {
-            noteID = store.create().id
-        }
+        trash(pad, id: noteID)
+    }
+
+    /// The overlay goes on to another note if this one is on its page.
+    func trash(_ pad: Pad, id: UUID) {
+        apply(.trash(pad, id: id))
+        if pad == self.pad, id == noteID { noteID = store.liveNotes.first?.id ?? store.create().id }
+        render()
+    }
+
+    /// Back in its pad, and on the page if `reopening`.
+    func restore(_ pad: Pad, id: UUID, reopening: Bool) {
+        flushNow()
+        apply(.restore(pad, id: id))
+        if reopening { (self.pad, noteID) = (pad, id) }
         render()
     }
 
@@ -475,6 +519,7 @@ final class ContextWindowController {
     /// shot, runs the system crosshair picker, OCRs the capture into the
     /// current note, then reshows. Esc in the picker cancels cleanly.
     func captureScreenshotToText() {
+        hideFinder()
         flushNow()
         window.orderOut(nil)
         // Small delay so the panel is gone before the picker arms.
@@ -651,21 +696,6 @@ final class ContextWindowController {
         library.show()
     }
 
-    // MARK: - Search
-
-    func openSearch(query: String? = nil) {
-        let vc = SearchWindowController(store: store) { [weak self] id in
-            self?.noteID = id
-            self?.afterNavigate()
-            self?.show()
-        }
-        if let query, !query.isEmpty {
-            vc.open(query: query)
-        } else {
-            vc.show()
-        }
-    }
-
     // MARK: - URL scheme actions
 
     func newNoteWithText(_ text: String?) {
@@ -686,6 +716,14 @@ final class ContextWindowController {
     /// note was shown.
     @discardableResult
     func showNote(path: String) -> Bool {
+        if openNote(path: path) { return true }
+        let message = "That note isn't in Context anymore."
+        if let missingNoteAlert { missingNoteAlert(message) } else { alert(message) }
+        return false
+    }
+
+    /// The same without a word when the note is missing.
+    func openNote(path: String) -> Bool {
         flushNow()
         switch workspace.locate(relativePath: path) {
         case .note(let target, let id):
@@ -698,8 +736,6 @@ final class ContextWindowController {
             library.show(selecting: .doc(project: project, fileName: fileName))
             return true
         case nil:
-            let message = "That note isn't in Context anymore."
-            if let missingNoteAlert { missingNoteAlert(message) } else { alert(message) }
             return false
         }
     }

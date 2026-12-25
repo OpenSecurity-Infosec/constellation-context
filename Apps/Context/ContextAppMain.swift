@@ -1,5 +1,6 @@
 import AppKit
 import ContextDomain
+import ContextIndex
 import ContextVault
 
 @main
@@ -36,7 +37,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = buildMenu()
         migrateObsidianSetting()
-        let controller = ContextWindowController()
+        let controller = ContextWindowController(index: AppIndex(databaseURL: IndexStore.defaultDatabaseURL()))
         main = controller
         let status = ContextStatusItem()
         self.status = status
@@ -68,6 +69,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             for url in pending { presented = handleSchemeURL(url) || presented }
             if !presented { controller.show() }
         }
+        controller.startIndex()
     }
 
     /// The old "Obsidian vault folder" setting becomes a linked vault once.
@@ -127,7 +129,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             main?.newNoteWithText(text)
             return true
         case .search(let query):
-            main?.openSearch(query: query)
+            main?.find(query)
             return true
         case .append(let text):
             main?.appendToCurrent(text)
@@ -138,7 +140,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        main?.flushNow()
+        main?.quit()
     }
 
     @objc func toggleWindow(_ sender: Any?) { main?.toggle() }
@@ -150,7 +152,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     @objc func sendToAppleNotes(_ sender: Any?) { main?.sendToAppleNotes() }
     @objc func sendToObsidian(_ sender: Any?) { main?.sendToObsidian() }
     @objc func sendToBear(_ sender: Any?) { main?.sendToBear() }
-    @objc func openSearch(_ sender: Any?) { main?.openSearch() }
+    @objc func toggleFinder(_ sender: Any?) { main?.toggleFinder() }
     @objc func captureScreenshot(_ sender: Any?) { main?.captureScreenshotToText() }
     @objc func showSettings(_ sender: Any?) { main?.openSettings() }
     @objc func showVoid(_ sender: Any?) { main?.openVoid() }
@@ -163,6 +165,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     @objc func newProject(_ sender: Any?) { main?.promptNewProject() }
+    @objc func showAIHistory(_ sender: Any?) { main?.showAIHistory() }
     @objc func openLibrary(_ sender: Any?) { main?.openLibrary() }
     @objc func switchPad(_ sender: NSMenuItem) { main?.switchPad(number: sender.tag) }
 
@@ -195,7 +198,12 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         file.addItem(.separator())
         let void = file.addItem(withTitle: "The Void", action: #selector(showVoid(_:)), keyEquivalent: "v")
         void.keyEquivalentModifierMask = [.command, .option]
-        file.addItem(withTitle: "Search Notes…", action: #selector(openSearch(_:)), keyEquivalent: "f")
+        let find = file.addItem(withTitle: "Find…", action: #selector(toggleFinder(_:)), keyEquivalent: "k")
+        find.identifier = NSUserInterfaceItemIdentifier("file.find")
+        // ⌘F was the old search window's key, and still finds.
+        let findToo = file.addItem(withTitle: "Find…", action: #selector(toggleFinder(_:)), keyEquivalent: "f")
+        findToo.isHidden = true
+        findToo.allowsKeyEquivalentWhenHidden = true
         file.addItem(.separator())
         let shot = NSMenuItem(title: "Capture Screenshot to Text", action: #selector(captureScreenshot(_:)), keyEquivalent: "s")
         shot.keyEquivalentModifierMask = [.option, .shift]
@@ -231,6 +239,8 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         let library = NSMenuItem(title: "Library", action: #selector(openLibrary(_:)), keyEquivalent: "l")
         library.keyEquivalentModifierMask = [.command, .shift]
         window.addItem(library)
+        let history = window.addItem(withTitle: "What the AIs changed…", action: #selector(showAIHistory(_:)), keyEquivalent: "")
+        history.identifier = NSUserInterfaceItemIdentifier("window.aiHistory")
         let windowItem = NSMenuItem(); windowItem.submenu = window; menu.addItem(windowItem)
         return menu
     }

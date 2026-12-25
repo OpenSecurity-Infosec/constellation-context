@@ -75,17 +75,79 @@ public struct Proposal: Equatable, Sendable {
     public var isNoChange: Bool { original == proposed }
 }
 
+/// What is looked at before text goes to a model, and in what comes back. The
+/// app brings the checks, because this module knows no other.
+public struct TextGuard: Sendable {
+    /// A private text is never sent.
+    public var isPrivate: @Sendable (String) -> Bool
+    /// The text with its passwords and keys blacked out.
+    public var cover: @Sendable (String) -> String
+    /// Whether a reply holds what stands for a blacked out password.
+    public var holdsMark: @Sendable (String) -> Bool
+
+    public init(
+        isPrivate: @escaping @Sendable (String) -> Bool, cover: @escaping @Sendable (String) -> String,
+        holdsMark: @escaping @Sendable (String) -> Bool
+    ) {
+        self.isPrivate = isPrivate
+        self.cover = cover
+        self.holdsMark = holdsMark
+    }
+}
+
+/// Why there is no proposal, though the model is not to blame.
+public enum AIActionError: Error, Equatable, Sendable {
+    case privateNote
+    case privateProject
+    case blackedOutReply
+
+    public var message: String {
+        switch self {
+        case .privateNote: "This note is private, so nothing was sent to the AI."
+        case .privateProject: "This project's note is private, so nothing was sent to the AI."
+        case .blackedOutReply: "This note holds a password or key, which was hidden from the AI, so its answer can't replace the text. Nothing was changed. Move it to another note and try again."
+        }
+    }
+}
+
 public struct AIActions: Sendable {
     public var client: ModelClient
+    public var textGuard: TextGuard
 
-    public init(client: ModelClient) {
+    public init(client: ModelClient, textGuard: TextGuard) {
         self.client = client
+        self.textGuard = textGuard
     }
 
     /// For `.extract`, `original` and `proposed` are the project's live
-    /// context before and after; otherwise they are the note itself.
-    public func propose(_ action: AIAction, note: String, projectContext: String? = nil, noteID: UUID? = nil) async throws -> Proposal {
-        let reply = Self.clean(try await client.complete(job: action.job, system: action.system, user: action.user(note: note, projectContext: projectContext), noteID: noteID).text)
+    /// context before and after; otherwise they are the note itself. They hold
+    /// the person's own words, passwords too: only what is sent is blacked out.
+    ///
+    /// `refusal` looks at the notes as they are now. It is asked last before
+    /// sending, after the meter, which may wait for the person; and again when
+    /// the answer is there, which is dropped if it says why.
+    public func propose(
+        _ action: AIAction, note: String, projectContext: String? = nil, noteID: UUID? = nil,
+        refusal: @escaping @Sendable () async -> AIActionError? = { nil }
+    ) async throws -> Proposal {
+        guard !textGuard.isPrivate(note) else { throw AIActionError.privateNote }
+        guard projectContext.map(textGuard.isPrivate) != true else { throw AIActionError.privateProject }
+        var client = client
+        client.gate = { [gate = client.gate] job, model, tokens, call in
+            let release = try await gate?(job, model, tokens, call)
+            if let reason = await refusal() {
+                release?()
+                throw reason
+            }
+            return release
+        }
+        // Whole, as it is sent: a label and its password may stand apart.
+        let answer = try await client.complete(
+            job: action.job, system: textGuard.cover(action.system),
+            user: textGuard.cover(action.user(note: note, projectContext: projectContext)), noteID: noteID).text
+        if let reason = await refusal() { throw reason }
+        guard !textGuard.holdsMark(answer) else { throw AIActionError.blackedOutReply }
+        let reply = Self.clean(answer)
         switch action {
         case .summarize:
             guard !reply.isEmpty else { return Proposal(action: action, original: note, proposed: note) }
