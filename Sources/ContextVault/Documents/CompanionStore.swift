@@ -193,9 +193,13 @@ public struct CompanionStore: Sendable {
                 continue
             }
             // Only a note that names these bytes can hold marks for them.
-            guard head.range(of: Data(fileHash.utf8)) != nil,
-                  let companion = try read(url, size: Int(info.st_size)), companion.sourceHash == fileHash
-            else { continue }
+            guard head.range(of: Data(fileHash.utf8)) != nil else {
+                // Past the head the hash may still stand, when front
+                // matter opened here never closes inside the head.
+                if Companion.hasUnclosedFrontMatter(String(decoding: head, as: UTF8.self)) { isSure = false }
+                continue
+            }
+            guard let companion = try read(url, size: Int(info.st_size)), companion.sourceHash == fileHash else { continue }
             if companion.isFor(file.lastPathComponent) || !companion.possibleSources.contains(where: exists) {
                 moved.append(companion)
             }

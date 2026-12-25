@@ -172,7 +172,9 @@ public struct ContextAssembler: Sendable {
     }
 
     private static func mayBeNamed(_ file: URL, _ rule: CompanionRule) -> Bool {
-        if rule.isKnownPublic(file) { return true }
+        // Marks for another version hide the name too: only the hash
+        // tells, so a companion with marks gets the verdict below.
+        if rule.isKnownPublic(file), !rule.hasLeaveOutMarks(for: file) { return true }
         // Some companion here has lost its file. The hash tells whether it is this one.
         guard rule.noneIsPrivate(for: file), let hash = try? DocumentFile(reading: file).hash else { return false }
         return switch rule.verdict(for: file, hash: hash) {

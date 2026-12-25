@@ -134,6 +134,12 @@ func linkedVault() throws -> ObsidianConnector {
             try FileManager.default.removeItem(at: place)
             let moved = await ContextAssembler().assemble(p)
             #expect(!moved.text.contains("HELD_BACK") && moved.privateNotesLeftOut == 1)
+            // Renamed, and its hash stands past the 64 KB scan head.
+            let pad = String(repeating: "x", count: 70_000)
+            try put("---\nsource: Old name.md\n# \(pad)\nsource_hash: \(hash(page))\n\(marks)---\n",
+                    file.deletingLastPathComponent().appendingPathComponent("Old name.md.md"))
+            let movedPadded = await ContextAssembler().assemble(p)
+            #expect(!movedPadded.text.contains("HELD_BACK") && movedPadded.privateNotesLeftOut == (file == doc ? 2 : 1))
             try FileManager.default.removeItem(at: file.deletingLastPathComponent().appendingPathComponent("Old name.md.md"))
             try FileManager.default.removeItem(at: file)
         }
@@ -153,7 +159,8 @@ func linkedVault() throws -> ObsidianConnector {
             return await ContextAssembler().assemble(p)
         }
         for (text, name) in [("#private\n", "Offer.pdf.md"), ("---\nsource_hash: 12\n---\n", "Offer.pdf.md"),
-                             ("---\nsource: Old.pdf\nsource_hash: \(hash)\n---\n#private\n", "Old.pdf.md")] {
+                             ("---\nsource: Old.pdf\nsource_hash: \(hash)\n---\n#private\n", "Old.pdf.md"),
+                             ("---\nsource: Offer.pdf\nsource_hash: \(String(repeating: "0", count: 64))\nleave_out: [\"p1\"]\n---\n", "Offer.pdf.md")] {
             let out = try await put(text, name)
             #expect(!out.text.contains("Offer") && !out.sources.contains("Offer") && out.privateNotesLeftOut == (text.contains("#private") ? 2 : 1), "\(name)")
         }

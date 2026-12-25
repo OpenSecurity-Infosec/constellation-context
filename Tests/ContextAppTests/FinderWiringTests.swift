@@ -605,11 +605,21 @@ private final class WireTap: ModelTransport, @unchecked Sendable {
         defer { desk.close() }
         let head = "---\nsource: \(desk.url.lastPathComponent)\nsource_hash: \(hash)\n"
         let place = URL(fileURLWithPath: desk.url.path + ".md")
-        for companion in ["#private\n", head + "leave_out: [p1]\n---\n"] {
+        let nowhere = String(repeating: "0", count: 64)
+        for companion in ["#private\n", head + "leave_out: [p1]\n---\n", "private: true\n",
+                          "---\nsource: \(desk.url.lastPathComponent)\nsource_hash: \(nowhere)\nleave_out: [p1]\n---\n",
+                          "---\nsource_hash: 12\n---\n"] {
             try desk.saveOutside(companion, to: place)
             let tap = await run(.tidy, on: desk, reply: "- no")
-            #expect(tap.sent.isEmpty && desk.controller.aiState == .failed(AIActionError.privateNote.message))
+            #expect(tap.sent.isEmpty && desk.controller.aiState == .failed(AIActionError.privateNote.message), "\(companion)")
         }
+        // Renamed: the companion stayed behind under the old name.
+        try FileManager.default.removeItem(at: place)
+        let stray = desk.url.deletingLastPathComponent().appendingPathComponent("Old.md.md")
+        try desk.saveOutside("---\nsource: Old.md\nsource_hash: \(hash)\nleave_out: [p1]\n---\n", to: stray)
+        let renamedTap = await run(.tidy, on: desk, reply: "- no")
+        #expect(renamedTap.sent.isEmpty && desk.controller.aiState == .failed(AIActionError.privateNote.message), "renamed")
+        try FileManager.default.removeItem(at: stray)
         try desk.saveOutside(head + "---\nmine\n", to: place)
         #expect(await run(.tidy, on: desk, reply: "- yes").sent.count == 1)
     }

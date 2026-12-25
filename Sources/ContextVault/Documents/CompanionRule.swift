@@ -92,6 +92,17 @@ public struct CompanionRule: Sendable {
         }
     }
 
+    /// Whether a companion beside the file leaves parts out. Their hash
+    /// says whether the marks are for this version, so a caller that
+    /// cannot hash must not treat the file as known public on sight.
+    public func hasLeaveOutMarks(for file: URL) -> Bool {
+        for store in stores(for: file) {
+            if case .found(let companion)? = try? store.find(for: file, fileHash: String(repeating: "0", count: 64)),
+               !companion.leaveOut.isEmpty { return true }
+        }
+        return false
+    }
+
     private func holdsNoStrayCompanion(_ folder: URL, home: URL) -> Bool {
         let names: [String]
         do {
@@ -105,7 +116,8 @@ public struct CompanionRule: Sendable {
             guard let handle = try? FileHandle(forReadingFrom: folder.appendingPathComponent(name)) else { return false }
             defer { try? handle.close() }
             guard let head = try? handle.read(upToCount: CompanionStore.scanHead) ?? Data() else { return false }
-            return !Companion.isCompanion(String(decoding: head, as: UTF8.self))
+            let text = String(decoding: head, as: UTF8.self)
+            return !Companion.isCompanion(text) && !Companion.hasUnclosedFrontMatter(text)
         }
     }
 
@@ -154,7 +166,7 @@ public final class CompanionNames: @unchecked Sendable {
                 defer { try? handle.close() }
                 guard let head = try? handle.read(upToCount: CompanionStore.scanHead) else { return true }
                 let text = String(decoding: head, as: UTF8.self).lowercased()
-                return text.contains("source_hash") || text.contains("leave_out")
+                return text.contains("source_hash") || text.contains("leave_out") || Companion.hasUnclosedFrontMatter(text)
             }
             known[folder.path] = names
             return names

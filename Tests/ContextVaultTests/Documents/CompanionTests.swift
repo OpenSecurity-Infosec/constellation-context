@@ -257,6 +257,16 @@ import Testing
         #expect(throws: CompanionError.damaged) { try store.find(for: new, fileHash: hash) }
     }
 
+    /// The hash stands past the 64 KB head the scan reads, inside front
+    /// matter that never closes within the head: not skipped as "no marks".
+    @Test func aStrayCompanionPastTheScanHeadIsNotSkipped() throws {
+        let new = try file("Final.pdf")
+        let pad = String(repeating: "x", count: 70_000)
+        try "---\nsource: Scope.pdf\n# \(pad)\nsource_hash: \(hash)\nleave_out: [\"p1#1\"]\n---\n"
+            .write(to: docs.appendingPathComponent("Scope.pdf.md"), atomically: true, encoding: .utf8)
+        #expect(try store.find(for: new, fileHash: hash) == .notFullyChecked)
+    }
+
     @Test func aFolderTooBigToCheckSaysSo() throws {
         let scope = try file()
         for n in 0..<1999 { try Data("Note \(n)".utf8).write(to: docs.appendingPathComponent("Note \(n).md")) }
