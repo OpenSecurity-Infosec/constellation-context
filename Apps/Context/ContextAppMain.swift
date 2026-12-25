@@ -7,7 +7,9 @@ import ContextVault
 final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var main: ContextWindowController?
     private var status: ContextStatusItem?
-    private var pendingURL: URL?
+    /// URLs that arrived before the window existed (cold start), drained
+    /// by `applicationDidFinishLaunching` before anything is shown.
+    private(set) var pendingURLs: [URL] = []
 
     static func main() {
         let app = NSApplication.shared
@@ -52,10 +54,18 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         ContextHotKeys.onCapture { [weak controller] in controller?.captureScreenshotToText() }
         controller.startClipboardHistory()
         ClipboardRelayer.changed = { [weak controller] in controller?.startClipboardHistory() }
-        controller.show()
-        if let pending = pendingURL {
-            pendingURL = nil
-            handleSchemeURL(pending)
+        // Cold start: a queued link is handled before the window first
+        // fronts, so `show` lands on its note instead of flashing the
+        // last one. Only when no link presented anything (e.g. a missing
+        // note) does the window open on the current note as before.
+        let pending = pendingURLs
+        pendingURLs = []
+        if pending.isEmpty {
+            controller.show()
+        } else {
+            var presented = false
+            for url in pending { presented = handleSchemeURL(url) || presented }
+            if !presented { controller.show() }
         }
     }
 
@@ -71,10 +81,18 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     /// Handles `context://` URLs from Raycast/Alfred/scripts/Shortcuts.
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls {
-            if URLScheme.parse(url) != nil {
-                handleSchemeURL(url)
-            }
+        for url in urls { deliver(url) }
+    }
+
+    /// Every `context://` arrival goes through here. Before the window
+    /// exists (launching via `open 'context://…'`) the URL is queued for
+    /// `applicationDidFinishLaunching`; afterwards it is handled at once.
+    private func deliver(_ url: URL) {
+        guard URLScheme.parse(url) != nil else { return }
+        if main == nil {
+            pendingURLs.append(url)
+        } else {
+            _ = handleSchemeURL(url)
         }
     }
 
@@ -89,29 +107,32 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     @objc private func handleGetURLEvent(_ event: NSAppleEventDescriptor, withReply _: NSAppleEventDescriptor) {
         if let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
-           let url = URL(string: s), URLScheme.parse(url) != nil
+           let url = URL(string: s)
         {
-            if main == nil {
-                pendingURL = url
-            } else {
-                handleSchemeURL(url)
-            }
+            deliver(url)
         }
     }
 
-    private func handleSchemeURL(_ url: URL) {
-        guard let intent = URLScheme.parse(url) else { return }
+    /// Runs one parsed intent. True when it presented a window, so a
+    /// cold-start drain knows whether the main window still needs showing.
+    @discardableResult
+    private func handleSchemeURL(_ url: URL) -> Bool {
+        guard let intent = URLScheme.parse(url) else { return false }
         switch intent {
         case .open:
             main?.show()
+            return true
         case .newNote(let text):
             main?.newNoteWithText(text)
+            return true
         case .search(let query):
             main?.openSearch(query: query)
+            return true
         case .append(let text):
             main?.appendToCurrent(text)
+            return true
         case .show(let path):
-            main?.showNote(path: path)
+            return main?.showNote(path: path) ?? false
         }
     }
 
