@@ -10,7 +10,7 @@ import Testing
 /// They are for looking at; the checks are in PromptBoxTests.
 @MainActor
 @Suite(.serialized) struct PromptPicturesTests {
-    static let directory = ProcessInfo.processInfo.environment["CONTEXT_PROMPT_DIR"]
+    nonisolated static let directory = ProcessInfo.processInfo.environment["CONTEXT_PROMPT_DIR"]
 
     private func wait(_ seconds: Double = 0.45) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
 

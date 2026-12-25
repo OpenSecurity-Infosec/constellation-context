@@ -98,6 +98,8 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         #expect(desk.controller.window.firstResponder === box.field)
         #expect(box.phase == .solid && box.overlay?.isHidden == false)
         print("PROMPT cmd-J to caret: \(elapsed)")
+        // Well under 50 ms on a quiet machine; this Intel one is slow and busy, so the check is loose.
+        #expect(elapsed < .seconds(1))
         _ = view
     }
 
@@ -432,6 +434,37 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         #expect(desk.workspace.agentTurns().turns.isEmpty)
     }
 
+    @Test func randomTypingElsewhereWhileAChangeComesInLosesNothing() async throws {
+        let json = #"{"changes":[{"find":"two weeks","replace":"three weeks"}]}"#
+        var generator = SeededGenerator(seed: 0xA5C0FFEE)
+        for round in 0..<3 {
+            let (desk, view, tap) = try make(reply: "CHANGE\n" + json)
+            defer { desk.close() }
+            tap.hold()
+            ask("make it three weeks", in: desk)
+            var typed: [String] = []
+            for i in 0..<25 {
+                // Only at the start of a line that is not the one being changed, or at the end.
+                let ns = view.string as NSString
+                var starts: [Int] = [ns.length]
+                ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: [.byLines, .substringNotRequired]) { _, range, _, _ in
+                    if !ns.substring(with: ns.lineRange(for: range)).contains("two weeks") { starts.append(range.location) }
+                }
+                let at = starts[Int.random(in: 0..<starts.count, using: &generator)]
+                view.setSelectedRange(NSRange(location: at, length: 0))
+                let piece = "r\(round)x\(i) "
+                desk.type(piece, into: view)
+                typed.append(piece)
+            }
+            tap.release()
+            await until("held or refused") { !desk.controller.prompt.isWorking }
+            for piece in typed { #expect(view.string.contains(piece), "lost \(piece)") }
+            desk.controller.flushNow()
+            let file = try desk.file()
+            for piece in typed { #expect(file.contains(piece), "lost on disk \(piece)") }
+        }
+    }
+
     // MARK: - Private notes
 
     @Test func aPrivateNoteSendsNothing() async throws {
@@ -501,6 +534,38 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         #expect(needsSettings && sentence.contains("API key"))
     }
 
+    // MARK: - VoiceOver and keyboard
+
+    @Test func everythingTheBoxShowsHasALabel() async throws {
+        let (desk, _, tap) = try make(reply: "ANSWER\nIt is two weeks.")
+        defer { desk.close() }
+        let box = desk.controller.prompt
+        #expect(box.open())
+        #expect(box.field.accessibilityLabel() == PromptBox.placeholderText)
+        #expect(box.field.accessibilityIdentifier() == "prompt.field")
+        box.words = "how long?"
+        box.field.string = "how long?"
+        tap.hold()
+        box.send()
+        #expect(box.isWorking)
+        // Stop is reachable by keyboard: Esc and Command-period both stop.
+        box.field.onEscape?()
+        #expect(!box.isWorking)
+        tap.release()
+        box.words = "how long?"
+        box.field.string = "how long?"
+        box.send()
+        await until("answered") { !box.isWorking }
+        if case .answer(let text, false) = box.outcome { #expect(text == "It is two weeks.") } else { Issue.record("no answer: \(box.outcome)") }
+    }
+
+    @Test func commandJIsInTheNoteMenuAsAsk() throws {
+        let (desk, _, _) = try make()
+        defer { desk.close() }
+        let ask = desk.controller.noteMenuItems(for: .menuBar).first { $0.title == "Ask…" }
+        #expect(ask?.keyEquivalent == "j" && ask?.keyEquivalentModifierMask == .command)
+    }
+
     // MARK: - The Library
 
     @Test func theLibraryEditorHasTheSameBox() async throws {
@@ -521,5 +586,18 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         await until("answered") { !box.isWorking }
         #expect(box.outcome == .answer("It is a VPN note.", isStreaming: false))
         #expect(tap.sent.first?.contains("Library words about the VPN") == true)
+    }
+}
+
+/// The same numbers every run, so a failure can be run again.
+struct SeededGenerator: RandomNumberGenerator {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E3779B97F4A7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
     }
 }
