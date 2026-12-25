@@ -63,6 +63,19 @@ import Testing
         #expect(claims.filter { $0.key == "Z" && $0.mask == [.command, .shift] }.map(\.title) == ["Redo"])
     }
 
+    private final class KeyPanel: NSPanel {
+        override var canBecomeKey: Bool { true }
+    }
+
+    private static func windowsCanTakeKeys() -> Bool {
+        let panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        defer { panel.orderOut(nil) }
+        panel.makeKeyAndOrderFront(nil)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        return NSApp.keyWindow === panel
+    }
+
     // MARK: - Hosted checks
     //
     // The real editor text view in a real window, the real built menu
@@ -139,7 +152,8 @@ import Testing
     /// type, ⌘A, Copy/Cut enablement with a selection, dirty paste
     /// through the Markdown clean-up on a private board, ⌘Z, ⇧⌘Z,
     /// and Undo/Redo enablement.
-    @Test func editShortcutsWorkInTheOverlayPanel() throws {
+    @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await windowsCanTakeKeys() })
+    func editShortcutsWorkInTheOverlayPanel() throws {
         let controller = makeController()
         let window = controller.window
         #expect(window.styleMask.contains(.nonactivatingPanel), "the overlay is a non-activating panel")
