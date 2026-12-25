@@ -7,6 +7,10 @@ import InkCore
 public final class WhiteboardContainerView: NSView {
     public let boardView: WhiteboardView
     public let bar = WhiteboardBarView()
+    /// A clear layer over the board and under the bar, the same size and the
+    /// same way up as the board, for what is drawn above the shapes: a lasso,
+    /// other people's cursors. Nothing is in it yet and it never takes a click.
+    public let overlay = WhiteboardOverlayView()
     public let statusLabel = NSTextField(labelWithString: "")
     /// Only there while the board cannot be saved in its own file.
     public let copyButton = NSButton(title: "Save a Copy", target: nil, action: nil)
@@ -37,7 +41,7 @@ public final class WhiteboardContainerView: NSView {
         copyButton.bezelStyle = .push
         copyButton.target = self
         copyButton.action = #selector(saveCopy)
-        [boardView, bar, statusLabel, copyButton].forEach(addSubview)
+        [boardView, overlay, bar, statusLabel, copyButton].forEach(addSubview)
 
         var previous: NSView = boardView
         for entry in bar.toolButtons {
@@ -124,14 +128,26 @@ public final class WhiteboardContainerView: NSView {
     public override func layout() {
         super.layout()
         boardView.frame = bounds
+        overlay.frame = bounds
         let size = bar.intrinsicContentSize
-        // The window's own origin is at the bottom.
-        bar.frame = NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: 18, width: size.width, height: size.height)
+        // The window's own origin is at the bottom. 24 clear of the foot.
+        bar.frame = NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: 24, width: size.width, height: size.height)
         let limit = max(bounds.width - 32, 1)
         let words = statusLabel.sizeThatFits(NSSize(width: limit, height: 60))
         let width = min(words.width + 20, limit)
-        statusLabel.frame = NSRect(x: (bounds.width - width) / 2, y: bar.isHidden ? 18 : bar.frame.maxY + 8, width: width, height: words.height + 8)
+        statusLabel.frame = NSRect(x: (bounds.width - width) / 2, y: bar.isHidden ? 24 : bar.frame.maxY + 8, width: width, height: words.height + 8)
         copyButton.sizeToFit()
         copyButton.setFrameOrigin(NSPoint(x: ((bounds.width - copyButton.frame.width) / 2).rounded(), y: statusLabel.frame.maxY + 6))
     }
+}
+
+/// The clear layer over a board. It has the board's own coordinates (the top
+/// left is 0, 0, in points of the view), so a later card can put a layer or a
+/// view in it and place it with `WhiteboardView.viewRect(_:)`.
+@MainActor
+public final class WhiteboardOverlayView: NSView {
+    public override var isFlipped: Bool { true }
+    public override var isOpaque: Bool { false }
+    public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    public override func isAccessibilityElement() -> Bool { false }
 }

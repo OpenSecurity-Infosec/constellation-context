@@ -17,8 +17,8 @@ extension WhiteboardView: NSTextViewDelegate {
         field.setAccessibilityLabel("Text on the board")
         field.string = editor.editingWords
         field.onEscape = { [weak self] in self?.cancelTextField() }
-        painter.isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let color = painter.color(text.strokeColor).flatMap(NSColor.init(cgColor:)) ?? .labelColor
+        painter.follow(effectiveAppearance)
+        let color = painter.ink(text.strokeColor, words: true).flatMap(NSColor.init(cgColor:)) ?? painter.token(.text)
         field.textColor = color
         field.insertionPointColor = color
         field.alignment = text.textAlign == .center ? .center : text.textAlign == .right ? .right : .left
