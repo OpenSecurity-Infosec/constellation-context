@@ -28,6 +28,8 @@ final class SettingsWindowController {
         // release this one (pilot, on master).
         window.isReleasedWhenClosed = false
         window.title = "Context Settings"
+        // Shared and shown again later, so closing must not free it.
+        window.isReleasedWhenClosed = false
         window.center()
         // The traffic lights are always visible (titled, closable, never hidden).
         window.contentView = NSHostingView(rootView: SettingsPanelView(model: model))
