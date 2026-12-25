@@ -23,7 +23,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | P4 Contracts | landed | Pilot | D26 to D35 | | |
 | O1 Storage interface (another repo) | ready, needs a thread in that project | Opus 5.6 Low | | | |
 | C1 Copy, paste, undo | landed | Ember 1.1 High | `cf169fb` | 471 tests on Matt's Mac. The Edit menu was read in the running app | Pressing ⌘C, ⌘X and ⌘V needs a check by hand, because tests may not use the real clipboard |
-| A0 MCP server repair | landed | Ember 1.1 High | `20e0489` | 15 automation tests, one session by hand over a pipe | No real MCP client yet |
+| A0 MCP server repair | landed | Ember 1.1 High | `20e0489` | 15 automation tests, one session by hand over a pipe | Claude Code is the only real client tried |
 | M1 Usage on every model call | landed | Ember 1.1 High | `20e0489` | 59 AI tests with fakes | Never run against the live router. Nothing is stored or limited until M2 |
 | N1 Settings registry | landed | Opus 5.6 Low | `b30d750` | 465 tests on Matt's Mac, old files load and nothing is lost | No screen shows it until N2. Nothing enforces "an AI may change this" yet. The token limits are samples Matt has not confirmed |
 | C15 Vim engine (no editor yet) | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/vim-mode` `b4f99fb` | 397 tests, 130 cases from real Vim | Not connected to the editor |
@@ -33,14 +33,14 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | W1 Whiteboard file format | reviewed, fixes under way | Opus 5.6 Low, reviewed by Opus 5.6 | `feat/ink-core` `48dfe5a` | 409 tests, 23 drawings round-trip | Review found 14 items, 4 serious. Not in the app. Not run on cortex02 |
 | N2 Settings panel | landed | Ember 1.1 High, reviewed by the pilot | see git log | 583 tests on Matt's Mac, pictures compared with the screens | Shows General, Models and Knowledge only (D36). An unreadable settings file is not yet mentioned in the panel |
 | C2 A link that opens one note | landed | Ember 1.1 High, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac | Opening a real link with the app running and quit still needs a check |
-| C3 Tools to create, read and show notes | landed | Ember 1.1 High, reviewed by the pilot | `feat/note-tools` `e530cbd` | 653 tests on `master`, a session by hand over a pipe | No real MCP client yet, and no real link opened. The project file goes stale when a note is made private in another app, until Context next refreshes it |
+| C3 Tools to create, read and show notes | landed | Ember 1.1 High, reviewed by the pilot | `4705836` | 653 tests. A Claude Code session used the installed tools on a made-up vault: list, print, create, safe repeat, read, and a private note answers like a missing one | `show_note` opening a real link. The project file goes stale when a note is made private in another app, until Context next refreshes it |
 | C13 Hidden controls, new-note button | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/near-mouse-controls` `15acf3c` | 591 tests, pictures compared with the screen | Not tried in the installed app |
 | A2 AI edits: the engine, no editor or tool | second review | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `98b150a` | 665 tests | No editor, no tool, not tried in the app |
 | A1 Pictures, pages and crops for an AI | building | Opus 5.6 Low | `feat/handover` | | Which apps really take pictures needs a test with each app |
 | M2 Usage table, meter and limits | building | Ember 1.1 High | `feat/usage-meter` | | Owns `Sources/ContextAI`, `AISettings.swift` |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
 | C18 Images and PDFs | building | Ember 1.1 High | `feat/pdf-image-readers` | | |
-| C19 Word files | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/word-reader` `99a213f` | 548 tests | No file saved by Microsoft Word tried |
+| C19 Word files | review said no, being repaired | Opus 5.6 Low takes over | `feat/word-reader-2` | | Hidden and deleted text could reach an AI, and small files could use up memory. No file saved by Microsoft Word tried |
 
 Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 after C22. Connecting the file panes to the Library after C2, C18 and C19. C23 after C22. A2 in the editor after C15.
 
