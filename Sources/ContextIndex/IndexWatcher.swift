@@ -31,8 +31,12 @@ public final class IndexWatcher: Sendable {
         let inbox = Mutex(Inbox())
         let wake: AsyncStream<Void>.Continuation
         let signals: AsyncStream<Void>
+        let onPaths: @Sendable ([String]) -> Void
 
-        init() { (signals, wake) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1)) }
+        init(_ onPaths: @escaping @Sendable ([String]) -> Void) {
+            self.onPaths = onPaths
+            (signals, wake) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        }
 
         func add(_ change: (inout Inbox) -> Void) {
             inbox.withLock {
@@ -61,10 +65,17 @@ public final class IndexWatcher: Sendable {
     private let store: IndexStore
     private let vaultRoot: URL
     private let onEvent: @Sendable (Event) -> Void
-    private let shared = Shared()
+    private let shared: Shared
     private let task = Mutex<Task<Void, Never>?>(nil)
 
-    public init(store: IndexStore, vaultRoot: URL, onEvent: @escaping @Sendable (Event) -> Void = { _ in }) {
+    /// - Parameter onPaths: what the system reports, as soon as it does and
+    ///   whether or not the index can store it: vault-relative files and
+    ///   folders. An empty list means anything may have changed.
+    public init(
+        store: IndexStore, vaultRoot: URL, onEvent: @escaping @Sendable (Event) -> Void = { _ in },
+        onPaths: @escaping @Sendable ([String]) -> Void = { _ in }
+    ) {
+        shared = Shared(onPaths)
         self.store = store
         self.vaultRoot = vaultRoot
         self.onEvent = onEvent
@@ -228,12 +239,15 @@ public final class IndexWatcher: Sendable {
             let inside = paths.compactMap { path -> String? in
                 path == root ? "" : path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : nil
             }
+            // Unreadable or unexpected paths count as dropped.
+            let mustScan = all & UInt32(dropped) != 0 || inside.count != flags.count || inside.contains("")
+            let hasMoved = all & UInt32(moved) != 0
             shared.add {
                 $0.paths.formUnion(inside.filter { !$0.isEmpty })
-                // Unreadable or unexpected paths count as dropped.
-                if all & UInt32(dropped) != 0 || inside.count != flags.count || inside.contains("") { $0.needsScan = true }
-                if all & UInt32(moved) != 0 { $0.needsStream = true }
+                if mustScan { $0.needsScan = true }
+                if hasMoved { $0.needsStream = true }
             }
+            shared.onPaths(mustScan || hasMoved ? [] : inside)
         }
     }
 }
