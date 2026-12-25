@@ -46,6 +46,7 @@ The canvas starts with text and nothing else. These rules turn "less is more" in
 - **Library.** Bear-style sources, note list, and editor, but zen: it opens as the note alone. The pointer at the left edge (or ⌃⌘S) slides in the sources and the list. Opening a note hides the sources at once; the list stays until the pointer moves into the text. Read/Edit (⌘E) and the note's actions sit in a header that fades in at the top edge. Logic: `LibraryReveal`.
 - **Canvas editor.** Markdown is styled inline as you type, Bear-style, not shown in a split preview. Embedded objects render inline at reading size. The file on disk stays plain Markdown.
 - **AI proposals.** Proposals appear on the page as an inline diff or ghost text, with accept and reject. Accepting is one undoable edit.
+- **Held changes.** What an AI holds for the person is drawn on the page and is never in its text: old words struck, new ones on a light accent wash with the AI's name, a bar in the margin. Undo and Keep take the name's place under the pointer or the keys. One pill at the bottom is for all of that AI's work. Nothing moves the caret or the line it is on.
 
 ## Existing themes
 

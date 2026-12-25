@@ -453,8 +453,12 @@ final class ContextTextView: NSTextView {
     /// and when this page has no steps left.
     weak var undoElsewhere: UndoManager?
 
+    /// Nobody has typed or clicked here since it was opened.
+    private var isUntouched = true
+
     /// Another note: a fresh page with the caret at the end.
     func load(_ text: String) {
+        isUntouched = true
         string = text
         setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         refreshStyling()
@@ -500,8 +504,9 @@ final class ContextTextView: NSTextView {
 
     /// Does something to the lines from `index` on that leaves the text as it
     /// is, with the lines on screen staying where they are.
+    /// A page that was only just opened stays at its top instead.
     func standStill(from index: Int, _ change: () -> Void) {
-        let place = placeOnScreen()
+        let place = isUntouched ? nil : placeOnScreen()
         change()
         if let place, index < place.index { scroll(place.index, to: place.top) }
     }
@@ -975,7 +980,13 @@ final class ContextTextView: NSTextView {
         return true
     }
 
+    override func scrollWheel(with event: NSEvent) {
+        isUntouched = false
+        super.scrollWheel(with: event)
+    }
+
     override func mouseDown(with event: NSEvent) {
+        isUntouched = false
         // Option-click (or double-click) a link reveals the full URL in place:
         // selection expands to the whole URL so it can be edited/copied.
         if event.modifierFlags.contains(.option) || event.clickCount >= 2 {
@@ -1017,6 +1028,7 @@ final class ContextTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        isUntouched = false
         bringUpToDate()
         // ⌘↩ opens the URL under the caret.
         if event.modifierFlags.contains(.command),

@@ -174,6 +174,29 @@ import Testing
         #expect(tv.string == Self.sample)
     }
 
+    /// Undo and Keep are there under the pointer. The rest of a chip lets
+    /// clicks through to the page.
+    @Test func keepWithTheMouse() async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), window = try #require(tv.window)
+        try desk.ask("t-a", [("never expires", "expires soon")])
+        await desk.settleHeld()
+        let chip = try #require(chips(tv).first)
+        let buttons = chip.subviews.compactMap { $0 as? NSButton }
+        #expect(buttons.count == 2 && buttons.allSatisfy(\.isHidden))
+        let event = try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        chip.mouseEntered(with: event)
+        let keep = try #require(buttons.first { $0.title == "Keep" })
+        #expect(chip.hitTest(tv.convert(NSPoint(x: keep.frame.midX, y: keep.frame.midY), from: chip)) === keep)
+        #expect(chip.hitTest(NSPoint(x: chip.frame.minX + 8, y: chip.frame.midY)) == nil)
+        #expect(keep.frame.maxX <= chip.bounds.maxX && buttons.allSatisfy { chip.bounds.intersects($0.frame) })
+        let caret = tv.selectedRange()
+        keep.performClick(nil)
+        #expect(try desk.file().contains("link expires soon."))
+        #expect(window.firstResponder === tv && tv.selectedRange().location == caret.location - 1)
+    }
+
     @Test func aKeptChangeTakenBackWaitsAgain() async throws {
         let desk = try Desk(Self.sample)
         defer { desk.close() }
@@ -334,6 +357,8 @@ import Testing
         let tv = try desk.overlayView()
         let window = try #require(tv.window)
         tv.setSelectedRange(NSRange(location: (lines as NSString).range(of: "line 80 ").location + 4, length: 0))
+        desk.type("5", into: tv)
+        tv.deleteBackward(nil)
         tv.scrollRangeToVisible(tv.selectedRange())
         desk.pump(0.1)
         func caret() -> NSRect { tv.firstRect(forCharacterRange: tv.selectedRange(), actualRange: nil) }
@@ -348,6 +373,35 @@ import Testing
         desk.pump(0.1)
         #expect(tv.selectedRange() == selection)
         #expect(abs(caret().minY - before.minY) < 1)
+    }
+
+    /// A note that was opened a moment ago shows its top, whatever comes in.
+    @Test func aNoteJustOpenedStaysAtItsTop() async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        let tv = try desk.libraryView(), clip = try #require(tv.enclosingScrollView?.contentView)
+        desk.pump(0.05)
+        let top = clip.bounds.minY
+        try desk.ask("t-a", [("never expires", (0..<20).map { "line \($0)" }.joined(separator: "\n"))])
+        await desk.settleHeld()
+        desk.pump(0.05)
+        #expect(clip.bounds.minY == top)
+        expectRoom(tv)
+    }
+
+    /// Taking out whole lines strikes them; the name goes right behind.
+    @Test func wholeLinesOnTheirWayOut() async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        try desk.ask("t-a", [("- ask about scope\n", "")])
+        await desk.settleHeld()
+        let line = (tv.string as NSString).range(of: "- ask about scope")
+        #expect(tv.held?.marks.first?.old == NSRange(location: line.location, length: line.length + 1))
+        #expect(chips(tv).first.map { $0.frame.minX > 100 && $0.frame.height < 45 } == true)
+        #expect(chips(tv).first?.accessibilityLabel() == "sample-agent would remove “- ask about scope”")
+        tv.heldPage?.keepTurn()
+        #expect(try desk.file() == Self.sample.replacingOccurrences(of: "- ask about scope\n", with: ""))
     }
 
     @Test func chipsStayWithTheirWordsWhileScrolling() async throws {
@@ -387,8 +441,12 @@ import Testing
         let words = (tv.string as NSString).range(of: "never expires")
         tv.setSelectedRange(NSRange(location: NSMaxRange(words), length: 0))
         desk.type("!", into: tv)
+        // Nor is right in front of them.
+        tv.setSelectedRange(NSRange(location: words.location, length: 0))
+        desk.type("(", into: tv)
         #expect(tv.held?.marks.count == 2)
-        tv.setSelectedRange(NSRange(location: words.location + 2, length: 0))
+        #expect(tv.held?.marks.first.map { (tv.string as NSString).substring(with: $0.whole) } == "never expires")
+        tv.setSelectedRange(NSRange(location: words.location + 3, length: 0))
         desk.type("z", into: tv)
         #expect(tv.held?.marks.map(\.oldText) == ["scope"])
         await desk.settleHeld()
@@ -607,6 +665,7 @@ import Testing
         defer { desk.close() }
         let notes = desk.controller.openNotes
         let views = [try desk.overlayView(), try desk.libraryView()]
+        if seed.isMultiple(of: 2) { views[0].setVim(on: true) }
         var count = 0, log: [String] = []
         /// Letters an AI asked for and nobody has let in.
         var held: [String: Set<String>] = [:]

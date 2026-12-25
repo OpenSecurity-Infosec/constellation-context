@@ -116,9 +116,9 @@ final class EditorHeld: NSObject {
         guard !edit.isEmpty else { return }
         pageLength += edit.changes.reduce(0) { $0 + $1.growth }
         var gone: [NSRange] = []
-        func moved(_ range: NSRange) -> NSRange {
-            let start = edit.place(of: range.location, lineStart: true)
-            return NSRange(location: start, length: range.length)
+        /// Also by what was put in right in front of it.
+        func shift(_ range: NSRange) -> Int {
+            edit.changes.reduce(0) { $1.end <= range.location ? $0 + $1.growth : $0 }
         }
         marks = marks.compactMap { mark in
             var mark = mark
@@ -129,13 +129,13 @@ final class EditorHeld: NSObject {
             }
             // Typing right behind it goes on without the chip in between.
             if edit.changes.contains(where: { $0.at == NSMaxRange(mark.old) && !$0.new.isEmpty }) { chips[mark.key]?.staysBelow = true }
-            let shift = moved(mark.whole).location - mark.whole.location
+            let shift = shift(mark.whole)
             mark.whole.location += shift
             mark.old.location += shift
             chips[mark.key]?.mark = mark
             return mark
         }
-        saved = saved.compactMap { edit.touches($0) ? nil : moved($0) }
+        saved = saved.compactMap { edit.touches($0) ? nil : NSRange(location: $0.location + shift($0), length: $0.length) }
         waits = waits.map { NSRange(location: edit.place(of: $0.location, lineStart: false), length: 0) }
         redraw(gone)
     }
@@ -217,7 +217,7 @@ final class EditorHeld: NSObject {
         var end = NSMaxRange(old)
         while end > old.location, text.character(at: end - 1) == 0x0A { end -= 1 }
         var place = Place(old: old, spot: .below, end: end)
-        guard !chip.staysBelow, !mark.new.contains("\n"), !mark.oldText.contains("\n"), chip.width <= lineWidth * 0.6 else { return place }
+        guard !chip.staysBelow, !mark.new.contains("\n"), !mark.oldText.dropLast(NSMaxRange(old) - end).contains("\n"), chip.width <= lineWidth * 0.6 else { return place }
         guard end < text.length, text.character(at: end) != 0x0A else {
             place.spot = .lineEnd
             return place
