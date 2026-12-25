@@ -350,6 +350,33 @@ import Testing
         #expect(abs(caret().minY - before.minY) < 1)
     }
 
+    @Test func chipsStayWithTheirWordsWhileScrolling() async throws {
+        let lines = (0..<300).map { "line \($0) of the sample, long enough to take up more than one line on a page of this width, end" }.joined(separator: "\n")
+        let desk = try Desk(lines)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), scroll = try #require(tv.enclosingScrollView)
+        try desk.ask("t-a", stride(from: 5, to: 300, by: 5).map { ("line \($0) of the", $0 % 10 == 0 ? "line \($0) of my" : "line \($0)\nand\nthe") })
+        await desk.settleHeld()
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        var seen = Set<HeldKey>()
+        for step in 0..<60 {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: CGFloat(step * 7919 % 60) * 300))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            desk.pump(0.01)
+            tv.window?.displayIfNeeded()
+            let screen = tv.visibleRect.insetBy(dx: 0, dy: 60)
+            for mark in tv.held?.marks ?? [] {
+                let place = tv.firstRect(forCharacterRange: NSRange(location: NSMaxRange(mark.old), length: 0), actualRange: nil)
+                let point = tv.convert(tv.window?.convertPoint(fromScreen: NSPoint(x: place.minX, y: place.midY)) ?? .zero, from: nil)
+                guard screen.contains(point) else { continue }
+                seen.insert(mark.key)
+                let chip = chips(tv).first { $0.mark.key == mark.key }
+                #expect(chip.map { mark.new.contains("\n") ? $0.frame.minY > point.y && $0.frame.minY - point.y < 70 : abs($0.frame.minX - point.x) < 2 && abs($0.frame.midY - point.y) < 8 } == true, "\(step) \(mark.old) \(point) \(chip?.frame ?? .zero)")
+            }
+        }
+        #expect(seen.count > 30)
+    }
+
     @Test func editingTheWordsLetsTheChangeGo() async throws {
         let desk = try Desk(Self.sample)
         defer { desk.close() }

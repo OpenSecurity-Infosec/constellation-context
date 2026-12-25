@@ -53,4 +53,29 @@ import Testing
         await desk.settleHeld()
         try SnapshotTests().snap(window, "45-held-saved")
     }
+
+    /// In the Library, edited and read, with a turn over two notes.
+    @Test(.enabled(if: SnapshotTests.dir != nil)) func heldInTheLibrary() async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        guard case .note(let id) = try desk.workspace.apply(.createNote(.scratch, text: "Other note\nalpha\n")) else { return }
+        desk.workspace.store(for: .scratch).flush()
+        let other = try #require(desk.workspace.store(for: .scratch).file(id: id)?.url)
+        let tv = try desk.libraryView(), window = try #require(tv.window)
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        try desk.ask("t-a", agent: "Claude Code", [("the old build leaks its version, and the reset link never expires", "the reset link never expires, and the old build leaks its version in every answer it gives"), ("- book the small room\n", "")])
+        try desk.ask("t-a", agent: "Claude Code", in: desk.vault.relativePath(of: other), [("alpha", "bravo")])
+        await desk.settleHeld()
+        for (look, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
+            window.appearance = NSAppearance(named: look)
+            desk.model.editing = true
+            desk.pump(0.1)
+            await desk.settleHeld()
+            try SnapshotTests().snap(window, "46-held-library-\(name)")
+            desk.model.editing = false
+            desk.pump(0.1)
+            await desk.settleHeld()
+            try SnapshotTests().snap(window, "47-held-library-read-\(name)")
+        }
+    }
 }

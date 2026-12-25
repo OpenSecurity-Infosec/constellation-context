@@ -37,6 +37,8 @@ final class EditorHeld: NSObject {
     /// disturbed. Drawn when it is done.
     private var waits: [NSRange] = []
     private var width: CGFloat = 0
+    /// Of the page, in UTF-16. Counting a long one takes a while.
+    private var pageLength = 0
 
     init(_ view: ContextTextView) {
         self.view = view
@@ -72,6 +74,7 @@ final class EditorHeld: NSObject {
     func show(_ next: [HeldMark], saved nextSaved: [NSRange], chosen: HeldKey?) {
         let old = marks, oldSaved = saved
         self.chosen = chosen
+        pageLength = (view.page as NSString).length
         guard old != next || oldSaved != nextSaved else { return dressChips() }
         // Beside words being typed right now nothing may shift, so there the
         // new words go below, and stay there.
@@ -111,6 +114,7 @@ final class EditorHeld: NSObject {
     /// when it fits again, after ⌘Z, `HeldPage` puts it back.
     func follow(_ edit: TextEdit) {
         guard !edit.isEmpty else { return }
+        pageLength += edit.changes.reduce(0) { $0 + $1.growth }
         var gone: [NSRange] = []
         func moved(_ range: NSRange) -> NSRange {
             let start = edit.place(of: range.location, lineStart: true)
@@ -148,7 +152,7 @@ final class EditorHeld: NSObject {
     /// standing still.
     private func redraw(_ ranges: [NSRange]) {
         guard !ranges.isEmpty, let storage = view.textStorage else { return placeSoon() }
-        guard !view.hasMarkedText(), storage.length == (view.page as NSString).length else {
+        guard !view.hasMarkedText(), storage.length == pageLength else {
             waits += ranges
             return placeSoon()
         }
@@ -171,7 +175,7 @@ final class EditorHeld: NSObject {
     /// Where a range of `page` is in the storage, if the words there are still
     /// those.
     private func find(_ range: NSRange, saying words: String? = nil) -> NSRange? {
-        let text = text, ahead = text.length - (view.page as NSString).length
+        let text = text, ahead = text.length - pageLength
         for shift in ahead == 0 ? [0] : [0, ahead] {
             let there = NSRange(location: range.location + shift, length: range.length)
             guard there.location >= 0, NSMaxRange(there) <= text.length else { continue }
@@ -181,6 +185,14 @@ final class EditorHeld: NSObject {
             }
         }
         return nil
+    }
+
+    /// The changes that may have to do with a paragraph. AppKit asks about
+    /// every one it lays out, so this only compares numbers.
+    private func marks(near paragraph: NSRange) -> [HeldMark] {
+        let ahead = text.length - pageLength
+        func isNear(_ old: NSRange) -> Bool { old.location <= NSMaxRange(paragraph) && NSMaxRange(old) >= paragraph.location }
+        return marks.filter { isNear($0.old) || ahead != 0 && isNear(NSRange(location: $0.old.location + ahead, length: $0.old.length)) }
     }
 
     private struct Place {
@@ -222,7 +234,7 @@ final class EditorHeld: NSObject {
     /// its last line. That has room for one, if it ends early enough.
     private func tail(of paragraph: NSRange, lineEnd: () -> CGFloat) -> [HeldFragment.Chip] {
         var free: CGFloat?
-        return marks.compactMap { mark in
+        return marks(near: paragraph).compactMap { mark in
             guard let place = place(of: mark), isIn(place.end, paragraph), let chip = chips[mark.key] else { return nil }
             if case .gap = place.spot { return nil }
             var isBeside = false
@@ -284,11 +296,13 @@ final class EditorHeld: NSObject {
             RunLoop.main.perform(inModes: [.common]) { [weak self] in MainActor.assumeIsolated { self?.redraw(all) } }
         }
         let origin = view.textContainerOrigin, padding = view.textContainer?.lineFragmentPadding ?? 0
-        let shown = layout.textViewportLayoutController.viewportRange
+        let shown = layout.textViewportLayoutController.viewportRange.map { range in
+            let start = layout.offset(from: layout.documentRange.location, to: range.location)
+            return start...(start + layout.offset(from: range.location, to: range.endLocation))
+        }
         func location(_ index: Int) -> (any NSTextLocation)? { layout.location(layout.documentRange.location, offsetBy: index) }
         func isShown(_ range: NSRange) -> Bool {
-            guard let shown, let start = location(range.location), let end = location(NSMaxRange(range)) else { return true }
-            return start.compare(shown.endLocation) != .orderedDescending && end.compare(shown.location) != .orderedAscending
+            shown.map { range.location <= $0.upperBound && NSMaxRange(range) >= $0.lowerBound } ?? true
         }
         func segments(_ range: NSRange) -> [(frame: NSRect, baseline: CGFloat)] {
             guard let start = location(range.location), let end = location(NSMaxRange(range)), let there = NSTextRange(location: start, end: end) else { return [] }
@@ -308,13 +322,12 @@ final class EditorHeld: NSObject {
         }
         for mark in marks {
             guard let chip = chips[mark.key] else { continue }
-            guard !view.hasMarkedText() || storage.length == (view.page as NSString).length || find(mark.old, saying: mark.oldText) != nil,
-                  let place = place(of: mark) else {
-                chip.isHidden = true
+            guard isShown(find(mark.old) ?? mark.old) else {
+                if isLaidOut { chip.isHidden = true }
                 continue
             }
-            guard isShown(place.old) else {
-                if isLaidOut { chip.isHidden = true }
+            guard let place = place(of: mark) else {
+                chip.isHidden = true
                 continue
             }
             let font = place.old.location < storage.length
@@ -399,7 +412,7 @@ extension EditorHeld: @preconcurrency NSTextContentStorageDelegate, @preconcurre
         for range in saved {
             if let there = find(range).flatMap(local) { paragraph().addAttribute(.backgroundColor, value: ContextTheme.accent.withAlphaComponent(0.16), range: there) }
         }
-        for mark in marks {
+        for mark in marks(near: range) {
             guard let place = place(of: mark), let chip = chips[mark.key] else { continue }
             if let there = local(place.old) {
                 paragraph().removeAttribute(.link, range: there)
