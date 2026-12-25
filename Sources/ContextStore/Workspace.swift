@@ -34,12 +34,17 @@ public enum ContextCommand: Equatable, Sendable {
     case detachReference(project: String, VaultNoteRef)
     case setHarness(project: String, HarnessKind, enabled: Bool)
     case setRouterSync(project: String, enabled: Bool)
+    /// What an AI may ask for, and what the person decides about it (Turns/).
+    case agent(AgentCommand)
+    case turn(TurnCommand)
 }
 
 public enum CommandResult: Equatable, Sendable {
     case note(UUID)
     case restored(NoteStore.BulkRestoreResult)
     case project(String)
+    case agent(AgentReply)
+    case turn(TurnReport)
     case none
 }
 
@@ -213,6 +218,10 @@ public final class Workspace: @unchecked Sendable {
         case .setRouterSync(let name, let enabled):
             try updateManifest(name) { $0.routerSync = enabled }
             return .project(name)
+        case .agent(let command):
+            return .agent(try applyAgent(command))
+        case .turn(let command):
+            return .turn(try applyTurn(command))
         }
     }
 
