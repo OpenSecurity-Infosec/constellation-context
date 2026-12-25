@@ -54,7 +54,7 @@ private final class SlowSearch {
 
     func reply(_ index: Int) {
         let question = waiting.remove(at: index)
-        question.reply.resume(returning: Self.answer(question.text, question.project))
+        question.reply.resume(returning: Self.answer(question.text, question.project, question.forMyAIs))
     }
 
     func model() -> FinderModel {
@@ -391,7 +391,7 @@ private func fixed(_ hits: @escaping (String, String?, Bool) -> [SearchHit]) -> 
         model.begin(project: seed % 3 == 0 ? "P" : nil)
         view.reset()
         for _ in 0..<150 {
-            switch random(9) {
+            switch random(12) {
             case 0, 1, 2: view.field.stringValue += ["a", "b", "ü", " "][random(4)]
             case 3: view.field.stringValue = String(view.field.stringValue.dropLast())
             case 4:
@@ -409,10 +409,24 @@ private func fixed(_ hits: @escaping (String, String?, Bool) -> [SearchHit]) -> 
                 #expect(opened == marked)
                 waitingFor = isCurrent ? nil : (model.text, model.project, model.forMyAIs)
             case 6, 7: if !slow.waiting.isEmpty { slow.reply(random(slow.waiting.count)) }
-            default: model.refresh()
+            case 8: model.refresh()
+            case 9:
+                model.setForMyAIs(!model.forMyAIs)
+                waitingFor = nil
+            case 10:
+                // ⌫ at the start clears a filter; otherwise widen the project.
+                if view.field.stringValue.isEmpty { _ = view.handle(#selector(NSResponder.deleteBackward(_:))) } else { model.widen() }
+                waitingFor = nil
+            default:
+                // Esc and reopening: through `end`/`begin` it opens unfiltered.
+                model.end()
+                waitingFor = nil
+                model.begin(project: seed % 3 == 0 ? "P" : nil)
+                view.reset()
+                #expect(model.forMyAIs == false, "reopening starts unfiltered")
             }
             view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
-            if waitingFor?.text != model.text || waitingFor?.forMyAIs != model.forMyAIs { waitingFor = nil }
+            if waitingFor?.text != model.text || waitingFor?.forMyAIs != model.forMyAIs || waitingFor?.project != model.project { waitingFor = nil }
             for _ in 0..<random(8) { await Task.yield() }
             check()
         }
