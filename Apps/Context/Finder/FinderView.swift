@@ -164,6 +164,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         message.frame = NSRect(x: 24, y: body.minY + 40, width: split - 48, height: 80)
         previewScroll.frame = NSRect(x: split + 1, y: body.minY, width: width - split - 2, height: body.height)
         kinds.frame = previewScroll.frame
+        restTop()
         let noticeWidth = notice.stringValue.isEmpty ? 0 : min(notice.intrinsicContentSize.width + 4, width * 0.6)
         notice.frame = NSRect(x: width - 22 - noticeWidth, y: height - 33, width: noticeWidth, height: 20)
         keys.frame = NSRect(x: 22, y: height - 33, width: max(0, width - 66 - noticeWidth), height: 20)
