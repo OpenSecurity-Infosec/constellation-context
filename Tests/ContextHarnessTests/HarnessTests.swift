@@ -89,6 +89,60 @@ func linkedVault() throws -> ObsidianConnector {
         #expect(out.warnings.contains { $0.contains("no longer exists") })
     }
 
+    @Test func privateLiveDocsAndLinkedNotesNeverEnterAndCountOnlyInWarnings() async throws {
+        let ws = makeWorkspace()
+        try ws.apply(.createProject(name: "Alpha"))
+        let p = ws.project("Alpha")
+        try "SECRET_LIVE #private\n".write(to: p.contextFile, atomically: true, encoding: .utf8)
+        try "PUBLIC_DOC\n".write(to: p.docs.appendingPathComponent("Public.md"), atomically: true, encoding: .utf8)
+        try "---\nprivate: true\n---\nSECRET_DOC\n".write(to: p.docs.appendingPathComponent("SecretDoc.md"), atomically: true, encoding: .utf8)
+        let linkedRoot = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-linked-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: linkedRoot, withIntermediateDirectories: true)
+        try "Linked public.\n".write(to: linkedRoot.appendingPathComponent("PubLink.md"), atomically: true, encoding: .utf8)
+        try "SECRET_LINKED #private\n".write(to: linkedRoot.appendingPathComponent("SecLink.md"), atomically: true, encoding: .utf8)
+        let linked = ObsidianConnector(id: "obs", displayName: "Notes", root: linkedRoot)
+        try ws.apply(.attachReference(project: "Alpha", ProjectReference(ref: VaultNoteRef(vaultID: "obs", noteID: "PubLink.md"), title: "PubLink")))
+        try ws.apply(.attachReference(project: "Alpha", ProjectReference(ref: VaultNoteRef(vaultID: "obs", noteID: "SecLink.md"), title: "SecLink")))
+
+        let out = await ContextAssembler().assemble(p, connectors: ["obs": linked])
+        #expect(!out.text.contains("SECRET_LIVE"))
+        #expect(!out.text.contains("SECRET_DOC"))
+        #expect(!out.text.contains("SECRET_LINKED"))
+        #expect(!out.text.contains("## SecretDoc"))
+        #expect(!out.text.contains("SecLink"))
+        #expect(out.text.contains("PUBLIC_DOC"))
+        #expect(out.text.contains("Linked public."))
+        #expect(!out.sources.contains("SecretDoc"))
+        #expect(!out.sources.contains("Live context"))
+        #expect(out.warnings == ["3 private notes left out."])
+    }
+
+    @Test func privateNotesAreLeftOutBeforeTheBudget() async throws {
+        let ws = makeWorkspace()
+        try ws.apply(.createProject(name: "Alpha"))
+        let p = ws.project("Alpha")
+        try "Keep me.\n".write(to: p.contextFile, atomically: true, encoding: .utf8)
+        try ("SECRET_BIG #private\n" + String(repeating: "s", count: 500)).write(to: p.docs.appendingPathComponent("Big.md"), atomically: true, encoding: .utf8)
+        try "AFTER_PRIVATE\n".write(to: p.docs.appendingPathComponent("After.md"), atomically: true, encoding: .utf8)
+        let out = await ContextAssembler(budget: 200).assemble(p)
+        #expect(!out.text.contains("SECRET_BIG"))
+        #expect(out.text.contains("AFTER_PRIVATE"))
+        #expect(!out.truncated)
+        #expect(out.warnings == ["1 private note left out."])
+    }
+
+    @Test func unreadableTextDocIsLeftOutAsPrivate() async throws {
+        let ws = makeWorkspace()
+        try ws.apply(.createProject(name: "Alpha"))
+        let p = ws.project("Alpha")
+        try "Keep me.\n".write(to: p.contextFile, atomically: true, encoding: .utf8)
+        try Data([0xFF, 0xFE, 0x00, 0x01]).write(to: p.docs.appendingPathComponent("Binary.md"))
+        let out = await ContextAssembler().assemble(p)
+        #expect(out.text.contains("Keep me."))
+        #expect(!out.sources.contains("Binary"))
+        #expect(out.warnings == ["1 private note left out."])
+    }
+
     @Test func budgetKeepsLiveContextAndDropsTrailingDocs() async throws {
         let ws = makeWorkspace()
         try ws.apply(.createProject(name: "Gamma"))
@@ -119,6 +173,29 @@ func linkedVault() throws -> ObsidianConnector {
         #expect(try !delivery.writeFile(context(), for: p), "same text, no rewrite")
         #expect(try delivery.writeFile(context("# Alpha\n\nnew\n"), for: p))
         #expect(p.output.path.contains("/.context/projects/Alpha.md"))
+    }
+
+    @Test func keptCurrentFileIsRewrittenWithoutANoteThatBecamePrivate() async throws {
+        let ws = makeWorkspace()
+        try ws.apply(.createProject(name: "Alpha"))
+        let p = ws.project("Alpha")
+        try "Live.\n".write(to: p.contextFile, atomically: true, encoding: .utf8)
+        let doc = p.docs.appendingPathComponent("Spec.md")
+        try "PUBLIC_SPEC\n".write(to: doc, atomically: true, encoding: .utf8)
+        let delivery = ContextDelivery(log: DeliveryLog(fileURL: ws.vault.state.appendingPathComponent("deliveries.jsonl")))
+
+        let first = await ContextAssembler().assemble(p)
+        #expect(try delivery.writeFile(first, for: p))
+        #expect(try String(contentsOf: p.output, encoding: .utf8).contains("PUBLIC_SPEC"))
+
+        try "PUBLIC_SPEC\nSECRET_NOW #private\n".write(to: doc, atomically: true, encoding: .utf8)
+        let second = await ContextAssembler().assemble(p)
+        #expect(second.warnings == ["1 private note left out."])
+        #expect(try delivery.writeFile(second, for: p), "the kept-current file is rewritten")
+        let kept = try String(contentsOf: p.output, encoding: .utf8)
+        #expect(!kept.contains("SECRET_NOW"))
+        #expect(!kept.contains("PUBLIC_SPEC"))
+        #expect(try !delivery.writeFile(second, for: p), "unchanged again: no rewrite")
     }
 
     @Test func stubsReportNotConnectedAndEverythingIsLoggedWithoutText() async throws {

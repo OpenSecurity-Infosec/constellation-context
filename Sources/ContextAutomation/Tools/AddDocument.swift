@@ -34,6 +34,7 @@ public struct AddDocumentTool: ContextTool {
     }
 
     public func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply {
+        try arguments.rejectedUnknownArguments(["project", "file"])
         let project = try arguments.requiredString("project")
         let name = try existingProjectName(project, workspace: context.workspace)
         let file = try arguments.requiredString("file")
