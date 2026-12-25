@@ -6,9 +6,10 @@ import Foundation
 struct TurnFiles {
     let folder: URL
     /// How long to wait for the lock.
-    var patience: Duration = .seconds(5)
+    var patience: Duration
 
-    init(vault: BaseVault) {
+    init(vault: BaseVault, patience: Duration = .seconds(5)) {
+        self.patience = patience
         folder = vault.state.appendingPathComponent("turns", isDirectory: true)
     }
 
