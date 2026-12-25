@@ -428,21 +428,50 @@ The site office is the contact for access.
         let finder = FinderController(index: vault.index, actions: FinderActions(open: { _, _ in }))
         let (page, _) = page()
         defer { page.orderOut(nil) }
-        page.makeKeyAndOrderFront(nil)
-        #expect(await finderWait { page.isKeyWindow })
-        finder.toggle(over: page)
-        #expect(await finderWait { finder.panel.isKeyWindow })
-        finder.close()
-        #expect(await finderWait { page.isKeyWindow })
-        // Closed and opened in one go, it stays; a click on the page closes it.
-        finder.toggle(over: page)
-        finder.close()
-        finder.toggle(over: page)
-        #expect(await finderWait { finder.panel.isKeyWindow })
-        for _ in 0..<50 { await Task.yield() }
-        #expect(finder.isOpen)
-        page.makeKey()
-        #expect(await finderWait { !finder.isOpen })
+        // Other suites' windows take the keyboard too, and then the finder
+        // rightly closes. Such a round says nothing, so it is done again.
+        var stolen = false
+        let watch = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil) { note in
+            let window = (note.object as? NSWindow).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated {
+                if window != ObjectIdentifier(page), window != ObjectIdentifier(finder.panel) { stolen = true }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(watch) }
+        /// What went wrong first, if anything.
+        func round() async -> String? {
+            func comes(_ condition: () -> Bool) async -> Bool { await finderWait { stolen || condition() } && condition() }
+            page.makeKeyAndOrderFront(nil)
+            guard await comes({ page.isKeyWindow }) else { return "the page has no keyboard" }
+            finder.toggle(over: page)
+            guard await comes({ finder.panel.isKeyWindow }) else { return "the finder has no keyboard" }
+            finder.close()
+            guard await comes({ page.isKeyWindow }) else { return "the page did not get it back" }
+            // Opened and closed many times in one go, it stays.
+            for _ in 0..<20 {
+                finder.toggle(over: page)
+                finder.close()
+            }
+            finder.toggle(over: page)
+            guard finder.panel.isKeyWindow else { return "reopened without the keyboard" }
+            // As if the news of an earlier closing came late.
+            finder.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: finder.panel))
+            for _ in 0..<50 { await Task.yield() }
+            guard finder.isOpen else { return "closed by itself" }
+            // A click on the page closes it.
+            page.makeKey()
+            return await comes({ !finder.isOpen }) ? nil : "still open after a click on the page"
+        }
+        let end = ContinuousClock.now.advanced(by: .seconds(180))
+        var wrong: String?
+        repeat {
+            finder.close()
+            stolen = false
+            wrong = await round()
+            if stolen { try await Task.sleep(for: .milliseconds(100)) }
+        } while stolen && ContinuousClock.now < end
+        #expect(!stolen, "another window took the keyboard in every round")
+        #expect(wrong == nil)
     }
 
     @Test func keysHintsAndMenuFollowWhatIsConnected() async throws {
