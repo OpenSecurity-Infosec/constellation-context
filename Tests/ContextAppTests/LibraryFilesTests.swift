@@ -546,6 +546,17 @@ enum SampleFiles {
         #expect(without.problem == VisualDocumentError.helperMissing.message)
     }
 
+    @Test func aPictureThatCannotBeReadYetIsNotBlamed() async throws {
+        let desk = try FileDesk { try SampleFiles.write(SampleFiles.png, "a.png", in: $0) }
+        defer { desk.end() }
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("reader-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: script) }
+        try Data("#!/bin/sh\necho '{\"problem\":{\"_0\":\"helperFailed\"}}'\n".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let found = try await FileFinder(own: OwnDatabases(files: []), helper: ReaderHelper(executable: script)).find(desk.url("a.png")) {}
+        #expect(found.problem == VisualDocumentError.visionNotReady.message)
+    }
+
     // MARK: - Size
 
     /// The longest the main thread was away while `body` ran.

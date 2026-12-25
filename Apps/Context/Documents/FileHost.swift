@@ -138,6 +138,10 @@ actor FileFinder {
                 return .picture(try await helper.picture(ofPage: 1, in: document, longSide: PagePicture.maxLongSide))
             case .note, .text, .code, .table, .board, .other: return .nothing
             }
+        } catch VisualDocumentError.helperFailed where format.kind == .image {
+            // Nearly always macOS, which hasn't got text recognition ready for
+            // the helper. A damaged picture has an error of its own.
+            return .problem(VisualDocumentError.visionNotReady.message)
         } catch let error as VisualDocumentError { return .problem(error.message) }
     }
 
