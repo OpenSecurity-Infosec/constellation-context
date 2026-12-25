@@ -12,12 +12,16 @@ public struct ToolContext: Sendable {
     public let workspace: Workspace
     public let openLink: LinkOpener
     public let now: @Sendable () -> Date
+    /// The app on the other end, which decides whether it gets pictures.
+    public let app: ClientApp
 
     public init(
         workspace: Workspace,
         openLink: LinkOpener? = nil,
-        now: (@Sendable () -> Date)? = nil
+        now: (@Sendable () -> Date)? = nil,
+        app: ClientApp = .unknown
     ) {
+        self.app = app
         self.workspace = workspace
         self.openLink = openLink ?? Automation.openWithSystem
         self.now = now ?? { Date() }
@@ -78,6 +82,7 @@ public struct ToolRegistry: Sendable {
         CreateNoteTool(),
         ShowNoteTool(),
         ReadNoteTool(),
+        ReadFileTool(),
     ])
 
     /// A copy with one more tool (used by tests to register a test tool).
