@@ -14,8 +14,10 @@ import Synchronization
 /// `includePrivate: false` means the answer is for an AI. Then each file is
 /// looked at again just before it is returned, and read again if anything
 /// about it changed. It is left out if it is private now, can't be read, or
-/// matches only in words the person marked "leave out". `true` is for the
-/// person's own screen only.
+/// matches only in words the person marked "leave out". What the person keeps
+/// from AIs by a tag or a folder is asked anew for each call, so a changed list
+/// counts at once and no index has to follow it. `true` is for the person's own
+/// screen only.
 ///
 /// To stop a search that is no longer wanted, cancel the task that waits for
 /// it. That stops the query itself.
@@ -33,10 +35,13 @@ public actor IndexReader {
     private let registry: DocumentRegistry
     private let extractor: IndexExtractor
     private let companions: CompanionStore
+    let vault: BaseVault
     private var open: (db: SQLiteDatabase, file: IndexFile.Identity)?
     /// Files read again for an AI, so a marked one is not read for every
     /// search. Good for as long as neither it nor its companion changes.
     private var known: [String: (file: String, companion: String, shown: Shown)] = [:]
+    /// The list that `known` was made with.
+    private var knownFor = HiddenFromAIs.onlyPrivate
     private var knownBytes = 0
     /// An AI gets what was found by then.
     private let timeLimit: Duration
@@ -51,18 +56,20 @@ public actor IndexReader {
     ///   - registry: the same one the index was built with.
     ///   - linkedFolders: linked vaults inside this one, so their companions
     ///     are looked for in the right place.
-    public init(databaseURL: URL, vaultRoot: URL, registry: DocumentRegistry, linkedFolders: [URL] = []) {
-        self.init(databaseURL: databaseURL, vaultRoot: vaultRoot, registry: registry, linkedFolders: linkedFolders, timeLimit: .seconds(2))
+    ///   - hiddenList: what the person keeps from AIs.
+    public init(databaseURL: URL, vaultRoot: URL, registry: DocumentRegistry, linkedFolders: [URL] = [], hiddenList: HiddenList = .standard) {
+        self.init(databaseURL: databaseURL, vaultRoot: vaultRoot, registry: registry, linkedFolders: linkedFolders, hiddenList: hiddenList, timeLimit: .seconds(2))
     }
 
-    init(databaseURL: URL, vaultRoot: URL, registry: DocumentRegistry, linkedFolders: [URL] = [], timeLimit: Duration, busyTimeoutMs: Int32 = 2_000) {
+    init(databaseURL: URL, vaultRoot: URL, registry: DocumentRegistry, linkedFolders: [URL] = [], hiddenList: HiddenList = .standard, timeLimit: Duration, busyTimeoutMs: Int32 = 2_000) {
         self.databaseURL = databaseURL
         self.registry = registry
         self.timeLimit = timeLimit
         self.busyTimeoutMs = busyTimeoutMs
         folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL)
         extractor = IndexExtractor(registry: registry)
-        companions = CompanionStore(base: BaseVault(root: vaultRoot), linkedFolders: linkedFolders)
+        vault = BaseVault(root: vaultRoot, hiddenList: hiddenList)
+        companions = CompanionStore(base: vault, linkedFolders: linkedFolders)
     }
 
     /// Lets go of the file. The next call opens it again.
@@ -305,7 +312,7 @@ public actor IndexReader {
         let end = ContinuousClock.now.advanced(by: timeLimit)
         var found: [Shown] = []
         var seen = Set<String>()
-        var checks = Checks()
+        guard var checks = newChecks() else { return [] }
         // A little more than needed, then everything. -1 is no limit.
         for most in [Int64(limit) + 20, -1] {
             let page = try read(call) { try rows($0, most) }.map(Row.init)
@@ -356,13 +363,17 @@ public actor IndexReader {
         guard hasCompanion || errno == ENOENT || errno == ENOTDIR else { return nil }
         let companion = hasCompanion ? FileStamp(info).text : ""
 
+        guard !checks.hidden.hides(at: url) else { return nil }
         // Not a byte has changed since the index judged it.
         if !hasCompanion, stamp == row.stamp, !row.hash.isEmpty {
+            guard try !hasHiddenTag(path, at: url, call, checks.hidden), FileStamp.of(url)?.text == stamp else { return nil }
             return try isMarkedElsewhere(url, row.hash, place, call, &checks) ? nil : Shown(item: row.item, stamp: stamp)
         }
         if let known = known[path], known.file == stamp, known.companion == companion {
             return known.shown
         }
+        var extractor = extractor
+        extractor.hidden = checks.hidden
         guard case .record(let record) = try await extractor.read(path, at: url),
               !record.isHiddenFromAI, !record.isCompanion, !record.hash.isEmpty,
               let marks = try marks(for: url, record.hash, hasCompanion, place, call, &checks),
@@ -379,9 +390,28 @@ public actor IndexReader {
         return shown
     }
 
+    /// Nil when nobody knows what the person hid. Then an AI gets nothing.
+    private func newChecks() -> Checks? {
+        guard let hidden = try? vault.hiddenFromAIs() else { return nil }
+        if hidden != knownFor { (known, knownBytes, knownFor) = ([:], 0, hidden) }
+        return Checks(hidden: hidden)
+    }
+
+    /// The person's tags in a file that has not changed since it was indexed.
+    /// A note is read again, because the index doesn't keep every byte of it.
+    private func hasHiddenTag(_ path: String, at url: URL, _ call: Call, _ hidden: HiddenFromAIs) throws -> Bool {
+        guard hidden.hasTags else { return false }
+        guard let format = try? DocumentRecognizer.recognize(url).format else { return true }
+        if IndexExtractor.isText(format) { return (try? Data(contentsOf: url)).map(hidden.hides(data:)) ?? true }
+        let body = try read(call) { db in
+            try db.query("SELECT t.body FROM item i JOIN item_text t ON t.id = i.id WHERE i.path = ?", bindings: [.text(path)]).first?.text(at: 0)
+        }
+        return body.map(hidden.hides(text:)) ?? true
+    }
+
     /// Always from the file, not from the index.
     private func reread(_ item: IndexedItem, _ call: Call) async throws -> Shown? {
-        var checks = Checks()
+        guard var checks = newChecks() else { return nil }
         return try await recheck(Row(item), call, &checks)
     }
 
@@ -409,7 +439,7 @@ public actor IndexReader {
     }
 
     /// The person's marks for a file. Nil when they can't be relied on, or
-    /// when the note that holds them is private.
+    /// when the note that holds them is hidden from AIs.
     ///
     /// `CompanionStore.find` reads every note in the folder when a file has
     /// no companion, which is too slow for each hit. The index knows which
@@ -419,7 +449,7 @@ public actor IndexReader {
         do {
             switch try companions.find(for: url, fileHash: hash) {
             case .found(let companion):
-                guard !NotePrivacy.isPrivate(companion.document) else { return nil }
+                guard !checks.hidden.hides(place, Data(companion.document.text.utf8)) else { return nil }
                 return LeaveOut(ids: companion.leaveOut, sourceHash: companion.sourceHash)
             case .none: return .nothing
             case .nameTaken:
@@ -428,7 +458,7 @@ public actor IndexReader {
                 guard let info = VaultFolder.info(place.path) else { return nil }
                 switch info.st_mode & S_IFMT {
                 case S_IFDIR: return .nothing
-                case S_IFREG: return NotePrivacy.isPrivate(contentsOf: place) ? nil : .nothing
+                case S_IFREG: return (try? Data(contentsOf: place)).map { checks.hidden.hides(place, $0) } ?? true ? nil : .nothing
                 default: return nil
                 }
             case .movedFrom, .notFullyChecked: return nil
@@ -453,6 +483,7 @@ public actor IndexReader {
 
     /// What is the same for many files of one answer.
     private struct Checks {
+        let hidden: HiddenFromAIs
         /// Folders that are really in the vault.
         var isInside: [String: Bool] = [:]
         /// Where the companions of a folder's files are.

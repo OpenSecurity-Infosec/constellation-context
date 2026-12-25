@@ -1,5 +1,6 @@
 import ContextHarness
 import ContextStore
+import ContextVault
 import Foundation
 
 /// `print_context`: a project's full assembled context.
@@ -44,6 +45,11 @@ public struct PrintContextTool: ContextTool {
         let name = try existingProjectName(project, workspace: context.workspace)
         let files = context.workspace.project(name)
         let assembled = await ContextAssembler().assemble(files)
+        switch assembled.withheld {
+        case .hidden: throw ToolError.unknownProject(name: name, available: projectsForAI(context.workspace))
+        case .unknown: throw ToolError.message(HiddenListError.message)
+        case nil: break
+        }
         // Never silently return an incomplete context pack — but a
         // private note left out is not incompleteness an AI caller
         // may hear about (D37), and it must not make the call fail. An

@@ -28,7 +28,7 @@ public struct Automation: Sendable {
         registry: DocumentRegistry = .context,
         levels: AILevels = .readsOnly
     ) {
-        workspace = Workspace(vault: vault)
+        workspace = Workspace(vault: Self.vault(vault, levels))
         self.registry = .standard
         linkOpener = openLink
         clock = now
@@ -47,7 +47,7 @@ public struct Automation: Sendable {
         registry: DocumentRegistry = .context,
         levels: AILevels = .readsOnly
     ) {
-        workspace = Workspace(vault: vault)
+        workspace = Workspace(vault: Self.vault(vault, levels))
         self.registry = tools
         linkOpener = openLink
         clock = now
@@ -56,6 +56,7 @@ public struct Automation: Sendable {
         self.levels = levels
     }
 
+    /// "No AI ever sees" is the one that the workspace's vault knows.
     public init(
         workspace: Workspace,
         tools: ToolRegistry = .standard,
@@ -72,6 +73,11 @@ public struct Automation: Sendable {
         self.indexURL = indexURL
         docRegistry = registry
         self.levels = levels
+    }
+
+    /// The settings that say what an AI may do also say what it may see.
+    private static func vault(_ vault: BaseVault, _ levels: AILevels) -> BaseVault {
+        levels.hiddenList.map { BaseVault(root: vault.root, hiddenList: $0) } ?? vault
     }
 
     public var toolContext: ToolContext {
@@ -131,11 +137,18 @@ public struct Automation: Sendable {
 
 public enum AutomationError: Error { case invalidFile, unknownOperation, incompleteContext, couldNotOpen, openTookTooLong }
 
+/// The projects an AI may know of. One in a folder that is kept from AIs, or
+/// whose own folder is, isn't there.
+func projectsForAI(_ workspace: Workspace) -> [String] {
+    guard let hidden = try? workspace.vault.hiddenFromAIs() else { return [] }
+    return workspace.projects.filter { !hidden.hides(at: workspace.project($0).folder) }
+}
+
 /// The exact project name, or a `ToolError` suggesting the closest names.
 /// A name with a slash or a leading dot can never be a project, so it gets
 /// the same suggestion message instead of a path-shaped answer.
 public func existingProjectName(_ name: String, workspace: Workspace) throws -> String {
-    let projects = workspace.projects
+    let projects = projectsForAI(workspace)
     guard !name.isEmpty, !name.contains("/"), !name.hasPrefix("."), projects.contains(name) else {
         throw ToolError.unknownProject(name: name, available: projects)
     }

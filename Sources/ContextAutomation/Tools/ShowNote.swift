@@ -62,7 +62,8 @@ public struct ShowNoteTool: ContextTool {
         // the opener is never called. With parts left out for AIs it can
         // still be shown: only the person sees it.
         let companions = CompanionRule(vault: workspace.vault, companionNames: await context.companionNames(beside: file))
-        guard let data = try? Data(contentsOf: file), !NotePrivacy.isPrivate(data: data),
+        guard let data = try? Data(contentsOf: file),
+              let hidden = try? workspace.vault.hiddenFromAIs(), !hidden.hides(file, data),
               ![.hidden, .unclear].contains(companions.verdict(for: file, bytes: data)) else {
             throw ToolError.message(NoteNotFound.message(path: path))
         }

@@ -102,10 +102,11 @@ struct NotePictures {
 
     private static func key(_ name: String) -> String { name.precomposedStringWithCanonicalMapping.lowercased() }
 
-    /// Every picture by name. With two of a name, the shortest path wins.
+    /// Every picture an AI may know of, by name. With two of a name, the
+    /// shortest path wins, so a hidden one must not take the place.
     private func allNames() -> [String: String] {
         let root = gate.vault.root.resolvingSymlinksInPath()
-        guard let walker = FileManager.default.enumerator(
+        guard let hidden = try? gate.vault.hiddenFromAIs(), let walker = FileManager.default.enumerator(
             atPath: root.path) else { return [:] }
         var found: [String: String] = [:]
         var seen = 0
@@ -117,7 +118,12 @@ struct NotePictures {
                 walker.skipDescendants()
                 continue
             }
-            guard Self.isPicture(name) else { continue }
+            let type = hidden.hasFolders ? walker.fileAttributes?[.type] as? FileAttributeType : nil
+            if type == .typeDirectory, hidden.hides(at: root.appendingPathComponent(path)) {
+                walker.skipDescendants()
+                continue
+            }
+            guard Self.isPicture(name), type != .typeSymbolicLink || gate.locate(path) != nil else { continue }
             let key = Self.key(name)
             if let old = found[key], (old.count, old) <= (path.count, path) { continue }
             found[key] = path

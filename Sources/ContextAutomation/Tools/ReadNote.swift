@@ -15,7 +15,7 @@ import Foundation
 /// `version` is still made from the real bytes: it is the first 16 hex characters of the
 /// SHA-256 of the file's bytes.
 ///
-/// A private note, the Clipboard, the trash and a missing note all get
+/// A note that is hidden from AIs, the Clipboard, the trash and a missing note all get
 /// the identical not-found answer (`NoteNotFound`), and no closest-name
 /// suggestions are offered, so nothing about a private note leaks.
 public struct ReadNoteTool: ContextTool {
@@ -89,7 +89,7 @@ public struct ReadNoteTool: ContextTool {
         // the check cannot read is private, and so is whatever cannot be
         // read here.
         guard let data = try? Data(contentsOf: file),
-              !NotePrivacy.isPrivate(data: data),
+              let hidden = try? workspace.vault.hiddenFromAIs(), !hidden.hides(file, data),
               let text = NoteFileText.decode(data),
               // It lists what was left out of a file, and so where to look.
               !Companion.isCompanion(text),
@@ -133,7 +133,7 @@ public struct ReadNoteTool: ContextTool {
         reply.content.insert(.text("\(flattened(canonical)), page \(page) of \(pages.count), version \(version)."), at: 0)
         // Pictures take a while, and the note may have become private.
         let namesNow = await context.companionNames(beside: file)
-        guard let now = try? Data(contentsOf: file), !NotePrivacy.isPrivate(data: now),
+        guard let now = try? Data(contentsOf: file), let hiddenNow = try? workspace.vault.hiddenFromAIs(), !hiddenNow.hides(file, now),
               let nowText = NoteFileText.decode(now), !Companion.isCompanion(nowText),
               CompanionRule(vault: workspace.vault, companionNames: namesNow).verdict(for: file, bytes: now) == .whole else { throw notFound() }
         return reply
