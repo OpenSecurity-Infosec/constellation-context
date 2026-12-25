@@ -435,10 +435,25 @@ public struct AIsSettings: SettingsGroup {
     /// True: an edit by an AI that `writes` saves at once, with one undo.
     /// False: it waits until the user keeps it.
     /// Undecided by the owner: change the default here and nowhere else.
-    public var trustedEditsSaveRightAway = true
+    public var trustedEditsSaveRightAway = true {
+        didSet {
+            // The person just chose this value, so an unreadable one in
+            // the file (whose stand-in may be the same value) no longer
+            // stands: the choice is written as itself on the next save.
+            leftovers.unread["trustedEditsSaveRightAway"] = nil
+            leftovers.present.insert("trustedEditsSaveRightAway")
+        }
+    }
     public var leftovers = SettingsLeftovers()
 
     public init() {}
+
+    /// What `grant(for:)` actually does with the trusted switch: an
+    /// unreadable saved value is read as "hold it", whatever the
+    /// stand-in the stored property carries.
+    public var effectiveTrustedEditsSaveRightAway: Bool {
+        trustedEditsSaveRightAway && leftovers.unread["trustedEditsSaveRightAway"] == nil
+    }
 
     public func level(of ai: String) -> AILevel { known[ai]?.may ?? .forNewAI }
 
@@ -451,7 +466,7 @@ public struct AIsSettings: SettingsGroup {
         guard let ai, let access = known[ai], leftovers.unknown.isEmpty, access.leftovers == SettingsLeftovers()
         else { return AIGrant(level: .forNewAI) }
         // Read as "hold it" when it can't be read.
-        let trusted = trustedEditsSaveRightAway && leftovers.unread["trustedEditsSaveRightAway"] == nil
+        let trusted = effectiveTrustedEditsSaveRightAway
         return AIGrant(level: access.may, savesRightAway: access.may == .writes && trusted)
     }
 

@@ -72,7 +72,12 @@ import Testing
     @Test func rowsUniteDecidedAndTurnAIsOnReadsInStableOrder() throws {
         let harness = try Harness(json: Self.sampleJSON, turnNames: ["zeta", "claude-code", "Alpha", "zeta"])
         #expect(harness.panel.aiRows.map(\.name) == ["Alpha", "claude-code", "servitor", "zeta"])
-        #expect(harness.panel.aiRows.map(\.level) == [.reads, .writes, .reads, .reads])
+        // The sample file has keys this version does not know beside
+        // claude-code and in the group, so the grant holds every row at
+        // Reads even though claude-code's stored level is Writes.
+        #expect(harness.panel.aiRows.map(\.level) == [.reads, .reads, .reads, .reads])
+        #expect(harness.panel.aiRows.map(\.storedLevel) == [.reads, .writes, .reads, .reads])
+        #expect(harness.panel.aiRows.map(\.isHeldBack) == [false, true, false, false])
         #expect(harness.panel.aiRows.map(\.isKnown) == [false, true, true, false])
     }
 
@@ -122,6 +127,108 @@ import Testing
         let grant = harness.grant("helper")
         #expect(grant.level == .writes)
         #expect(!grant.savesRightAway)
+    }
+
+    // MARK: - The row shows the grant, not the stored promise
+
+    @Test func unknownKeyBesideOneAIHoldsOnlyThatAIAtReads() throws {
+        let harness = try Harness(json: """
+        {"ais": {"trustedEditsSaveRightAway": true, "known": {
+          "claude-code": {"may": "writes", "futureField": {"keep": "yes"}},
+          "servitor": {"may": "writes"}}}}
+        """)
+        let claude = try #require(harness.panel.aiRows.first { $0.name == "claude-code" })
+        #expect(claude.level == .reads)
+        #expect(claude.storedLevel == .writes)
+        #expect(claude.isHeldBack)
+        #expect(harness.grant("claude-code").level == claude.level)
+        let servitor = try #require(harness.panel.aiRows.first { $0.name == "servitor" })
+        #expect(servitor.level == .writes)
+        #expect(servitor.storedLevel == .writes)
+        #expect(!servitor.isHeldBack)
+        #expect(SettingsPanelModel.aiRowMeaning(claude, trustedEditsSaveRightAway: true)
+            == "Only reads: this setting comes from a newer version of Context")
+        #expect(SettingsPanelModel.aiRowMeaning(servitor, trustedEditsSaveRightAway: true)
+            == "Saves right away, with one undo")
+    }
+
+    @Test func unknownKeyInTheGroupHoldsEveryAIAtReads() throws {
+        let harness = try Harness(json: """
+        {"ais": {"futureAisKey": [1, 2, 3], "trustedEditsSaveRightAway": true, "known": {
+          "claude-code": {"may": "writes"}, "servitor": {"may": "suggests"}}}}
+        """)
+        for row in harness.panel.aiRows {
+            #expect(row.level == .reads, "\(row.name)")
+            #expect(row.level == harness.grant(row.name).level, "\(row.name)")
+        }
+        #expect(harness.panel.aiRows.first { $0.name == "claude-code" }?.isHeldBack == true)
+        #expect(harness.panel.aiRows.first { $0.name == "servitor" }?.isHeldBack == true)
+        #expect(harness.panel.aiRows.first { $0.name == "servitor" }?.storedLevel == .suggests)
+    }
+
+    @Test func unreadableTrustedValueShowsOffAndItsChoiceTakesEffect() throws {
+        let harness = try Harness(json: #"{"ais": {"trustedEditsSaveRightAway": "sometimes", "known": {"helper": {"may": "writes"}}}}"#)
+        // Shown off, and the grant holds edits, whatever the stand-in.
+        #expect(!harness.panel.effectiveTrustedEditsSaveRightAway)
+        #expect(!harness.grant("helper").savesRightAway)
+        // Choosing on writes a readable true the next call can use.
+        harness.panel.setTrustedEditsSaveRightAway(true)
+        #expect(harness.panel.effectiveTrustedEditsSaveRightAway)
+        #expect(harness.grant("helper").savesRightAway)
+        let ais = try #require((try harness.rawJSON())["ais"] as? [String: Any])
+        #expect(ais["trustedEditsSaveRightAway"] as? Bool == true)
+        // And back off again.
+        harness.panel.setTrustedEditsSaveRightAway(false)
+        #expect(!harness.panel.effectiveTrustedEditsSaveRightAway)
+        #expect(!harness.grant("helper").savesRightAway)
+        let aisOff = try #require((try harness.rawJSON())["ais"] as? [String: Any])
+        #expect(aisOff["trustedEditsSaveRightAway"] as? Bool == false)
+    }
+
+    @Test func choicesWhileHeldBackKeepEveryUnknownKey() throws {
+        // Beside one AI: choosing Suggests, then Reads, keeps its
+        // unknown field in the file both times.
+        let beside = try Harness(json: """
+        {"ais": {"known": {"claude-code": {"may": "writes", "futureField": {"keep": "yes"}}}}}
+        """)
+        beside.panel.setAILevel("claude-code", .suggests)
+        var ais = try #require((try beside.rawJSON())["ais"] as? [String: Any])
+        var known = try #require(ais["known"] as? [String: Any])
+        var claude = try #require(known["claude-code"] as? [String: Any])
+        #expect(claude["may"] as? String == "suggests")
+        #expect((claude["futureField"] as? [String: Any])?["keep"] as? String == "yes")
+        #expect(beside.grant("claude-code").level == .reads)
+        #expect(beside.panel.aiRows.first?.isHeldBack == true)
+
+        beside.panel.setAILevel("claude-code", .reads)
+        ais = try #require((try beside.rawJSON())["ais"] as? [String: Any])
+        known = try #require(ais["known"] as? [String: Any])
+        claude = try #require(known["claude-code"] as? [String: Any])
+        #expect(claude["may"] as? String == "reads")
+        #expect((claude["futureField"] as? [String: Any])?["keep"] as? String == "yes")
+        #expect(beside.panel.aiRows.first?.isHeldBack == false)
+        #expect(SettingsPanelModel.aiRowMeaning(
+            try #require(beside.panel.aiRows.first), trustedEditsSaveRightAway: true) == "Reads your notes")
+
+        // In the group: choosing a level keeps the group's unknown key
+        // and the other AI's unknown field.
+        let group = try Harness(json: Self.sampleJSON)
+        group.panel.setAILevel("servitor", .suggests)
+        let raw = try group.rawJSON()
+        let groupAis = try #require(raw["ais"] as? [String: Any])
+        #expect(groupAis["futureAisKey"] as? [Int] == [1, 2, 3])
+        let groupKnown = try #require(groupAis["known"] as? [String: Any])
+        let groupClaude = try #require(groupKnown["claude-code"] as? [String: Any])
+        #expect((groupClaude["futureField"] as? [String: Any])?["keep"] as? String == "yes")
+        let groupServitor = try #require(groupKnown["servitor"] as? [String: Any])
+        #expect(groupServitor["may"] as? String == "suggests")
+        #expect(group.grant("servitor").level == .reads)
+
+        // The trusted choice in a held-back file also keeps them.
+        group.panel.setTrustedEditsSaveRightAway(false)
+        let afterTrusted = try #require((try group.rawJSON())["ais"] as? [String: Any])
+        #expect(afterTrusted["futureAisKey"] as? [Int] == [1, 2, 3])
+        #expect(afterTrusted["trustedEditsSaveRightAway"] as? Bool == false)
     }
 
     @Test func longAndSpacedNamesMeanTheSameOnBothSides() throws {

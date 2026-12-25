@@ -63,7 +63,7 @@ struct AIsTabView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(SettingsPanelModel.title(for: "ais.trustedEditsSaveRightAway"))
                     .font(.system(size: 16))
-                Text(model.settings.ais.trustedEditsSaveRightAway
+                Text(model.effectiveTrustedEditsSaveRightAway
                     ? "With one undo"
                     : "Each change waits for your OK")
                     .font(.caption)
@@ -73,7 +73,7 @@ struct AIsTabView: View {
             Toggle(
                 SettingsPanelModel.title(for: "ais.trustedEditsSaveRightAway"),
                 isOn: Binding(
-                    get: { model.settings.ais.trustedEditsSaveRightAway },
+                    get: { model.effectiveTrustedEditsSaveRightAway },
                     set: { model.setTrustedEditsSaveRightAway($0) }
                 )
             )
@@ -110,15 +110,15 @@ struct AIsTabView: View {
                 .frame(width: 238)
                 .accessibilityIdentifier("settings.ais.\(row.name).level")
                 .accessibilityLabel("\(row.name): what it may do")
-                .accessibilityHint(SettingsPanelModel.aiLevelMeaning(
-                    row.level,
-                    trustedEditsSaveRightAway: model.settings.ais.trustedEditsSaveRightAway
+                .accessibilityHint(SettingsPanelModel.aiRowMeaning(
+                    row,
+                    trustedEditsSaveRightAway: model.effectiveTrustedEditsSaveRightAway
                 ))
             }
             HStack(alignment: .firstTextBaseline) {
-                Text(SettingsPanelModel.aiLevelMeaning(
-                    row.level,
-                    trustedEditsSaveRightAway: model.settings.ais.trustedEditsSaveRightAway
+                Text(SettingsPanelModel.aiRowMeaning(
+                    row,
+                    trustedEditsSaveRightAway: model.effectiveTrustedEditsSaveRightAway
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)

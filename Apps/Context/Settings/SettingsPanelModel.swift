@@ -343,11 +343,25 @@ final class SettingsPanelModel {
 
     /// One row of the AIs tab: an AI the person has decided about, or one
     /// that has made a turn in this vault and so is on Reads until decided.
+    /// `level` is what the server really grants (`grant(for:)`), which is
+    /// what the picker shows; `storedLevel` is what the file says. Beside
+    /// a key this version does not know the grant falls back to Reads, so
+    /// the two differ and the row says why.
     struct AIRow: Identifiable, Equatable, Sendable {
         var name: String
         var level: AILevel
+        var storedLevel: AILevel
         var isKnown: Bool
         var id: String { name }
+
+        /// The file promises more than the grant gives.
+        var isHeldBack: Bool {
+            SettingsPanelModel.rank(storedLevel) > SettingsPanelModel.rank(level)
+        }
+    }
+
+    nonisolated static func rank(_ level: AILevel) -> Int {
+        AILevel.allCases.firstIndex(of: level) ?? 0
     }
 
     /// Every row, in name order, so the order stays still as rows come and
@@ -355,11 +369,16 @@ final class SettingsPanelModel {
     var aiRows: [AIRow] {
         var byName: [String: AIRow] = [:]
         for name in settings.ais.known.names {
-            byName[name] = AIRow(name: name, level: settings.ais.level(of: name), isKnown: true)
+            byName[name] = AIRow(
+                name: name,
+                level: settings.ais.grant(for: name).level,
+                storedLevel: settings.ais.level(of: name),
+                isKnown: true
+            )
         }
         for raw in turnAgentNames {
             guard let name = AgentName.clean(raw), byName[name] == nil else { continue }
-            byName[name] = AIRow(name: name, level: .forNewAI, isKnown: false)
+            byName[name] = AIRow(name: name, level: .forNewAI, storedLevel: .forNewAI, isKnown: false)
         }
         return byName.values.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
@@ -385,14 +404,36 @@ final class SettingsPanelModel {
         }
     }
 
-    /// Sets one AI's level, keeping any fields of its entry this version
-    /// does not know. Saved at once; the AI's next call reads the file
-    /// again, so it counts from there.
+    /// The line under a row whose stored level the grant holds back.
+    static let heldBackMeaning = "Only reads: this setting comes from a newer version of Context"
+
+    /// The line under a row: the granted level's meaning, or the
+    /// held-back line when the file promises more than the grant gives.
+    static func aiRowMeaning(_ row: AIRow, trustedEditsSaveRightAway: Bool) -> String {
+        row.isHeldBack
+            ? heldBackMeaning
+            : aiLevelMeaning(row.level, trustedEditsSaveRightAway: trustedEditsSaveRightAway)
+    }
+
+    /// The trusted switch as the grant reads it: off when the saved
+    /// value cannot be read, whatever stand-in the file loaded with.
+    var effectiveTrustedEditsSaveRightAway: Bool {
+        settings.ais.effectiveTrustedEditsSaveRightAway
+    }
+
+    /// Sets one AI's stored level, keeping any fields of its entry this
+    /// version does not know. Saved at once; the AI's next call reads the
+    /// file again, so it counts from there. Choosing a level while the
+    /// grant is held back by an unknown key changes only `may`: the
+    /// unknown keys stay, and the grant stays held until a version that
+    /// knows them reads the file.
     func setAILevel(_ name: String, _ level: AILevel) {
         let current = store.get().ais
         let existing = current.known[name]?.may
-        // No change: the same level already decided, or a turn-only AI
-        // still on Reads, which needs no entry yet.
+        // No change: the same level already stored, or a turn-only AI
+        // still on Reads, which needs no entry yet. Compared against the
+        // stored level, not the granted one the picker shows, so picking
+        // the shown Reads while held back still stores Reads.
         guard existing != level || (existing == nil && level != AILevel.forNewAI) else { return }
         mutateAIs(actionName: "\(name): \(Self.aiLevelTitle(level))", name: name) { ais in
             var access = ais.known[name] ?? AIAccess()
@@ -544,7 +585,7 @@ final class SettingsPanelModel {
         case "usage.askOver": .number(Double(settings.usage.askOver))
         case "usage.atLimit": .text(settings.usage.atLimit.rawValue)
         case "usage.paused": .bool(settings.usage.paused)
-        case "ais.trustedEditsSaveRightAway": .bool(settings.ais.trustedEditsSaveRightAway)
+        case "ais.trustedEditsSaveRightAway": .bool(settings.ais.effectiveTrustedEditsSaveRightAway)
         default: .bool(false)
         }
     }
