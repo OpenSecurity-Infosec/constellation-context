@@ -66,7 +66,7 @@ final class FileDesk {
         try await until("the list") { !model.listing.files.isEmpty && model.items.contains { $0.kind != nil } }
     }
 
-    func item(_ path: String) -> LibraryItem? { model.items.first { $0.id.filePath == path } }
+    func item(_ path: String) -> ContextApp.LibraryItem? { model.items.first { $0.id.filePath == path } }
 
     /// Opens it and waits for its pane or sentence.
     func open(_ path: String) async throws {
@@ -383,6 +383,27 @@ enum SampleFiles {
         #expect(desk.model.file.name == "b.csv")
     }
 
+    /// A board is never opened as text, and a file with a note's name is one.
+    @Test func boardsAndNotesAreToldApart() async throws {
+        let desk = try FileDesk { root in
+            try SampleFiles.write(SampleFiles.boardNote, "Scratch/Plan.excalidraw.md", in: root)
+            try SampleFiles.write(Data("Hello\nthere".utf8), "Work/a.txt", in: root)
+        }
+        defer { desk.end() }
+        // Opened before the files are known.
+        desk.model.selection = .linked(VaultNoteRef(vaultID: Workspace.baseSourceID, noteID: "Scratch/Plan.excalidraw.md"))
+        desk.model.editing = true
+        try await desk.until("a board") { desk.model.selection == .file("Scratch/Plan.excalidraw.md") && desk.model.file.pane != nil }
+        #expect(desk.model.editor.note == nil && desk.views(ContextTextView.self).isEmpty)
+        #expect(desk.model.items.map(\.id) == [.file("Scratch/Plan.excalidraw.md")])
+        #expect(try Data(contentsOf: desk.url("Scratch/Plan.excalidraw.md")) == SampleFiles.boardNote)
+
+        try await desk.open("Work/a.txt")
+        try FileManager.default.moveItem(at: desk.url("Work/a.txt"), to: desk.url("Work/a.md"))
+        try await desk.until("a note") { desk.model.selection == .linked(VaultNoteRef(vaultID: Workspace.baseSourceID, noteID: "Work/a.md")) }
+        #expect(desk.model.text == "Hello\nthere" && !desk.model.file.isOpen)
+    }
+
     @Test func aDeletedFileSaysSoAndComesBack() async throws {
         let desk = try FileDesk { try SampleFiles.write(SampleFiles.csv(5), "a.csv", in: $0) }
         defer { desk.end() }
@@ -446,7 +467,7 @@ enum SampleFiles {
 
     @Test func theListAndTheGridWorkFromTheKeyboard() async throws {
         let desk = try FileDesk { root in
-            for n in 0..<4 { try SampleFiles.write(SampleFiles.csv(5), "f\(n).csv", in: root) }
+            for n in 0..<9 { try SampleFiles.write(SampleFiles.csv(5), "f\(n).csv", in: root) }
         }
         defer { desk.end() }
         try await desk.showAll()
@@ -514,12 +535,16 @@ enum SampleFiles {
             try await desk.until("all listed") { desk.model.listing.files.count == 10_000 }
             listed = .now - ready
         }
+        var set = Duration.zero
         let all = try await longestPause {
+            let start = ContinuousClock.now
+            desk.model.source = .linked(Workspace.baseSourceID)
+            set = .now - start
             try await desk.showAll()
             try await Task.sleep(for: .milliseconds(500))
         }
         #expect(desk.model.items.count == 10_000)
-        print("10,000 files: Library made in \(shown), listed in \(listed), longest pause \(pause); base vault shown, longest pause \(all)")
+        print("10,000 files: Library made in \(shown), listed in \(listed), longest pause \(pause); base vault put together in \(set), shown, longest pause \(all)")
         #expect(shown < .seconds(30) && pause < .seconds(30) && all < .seconds(30))
     }
 
@@ -545,5 +570,43 @@ enum SampleFiles {
         #expect(pause < .seconds(30))
         desk.model.selection = nil
         try await desk.until("no handle") { desk.handles == 0 }
+    }
+
+    // MARK: - Pictures
+
+    /// See `SnapshotTests`: only with CONTEXT_SNAPSHOT_DIR.
+    @Test(.enabled(if: SnapshotTests.dir != nil)) func pictures() async throws {
+        let hosts = """
+            CREATE TABLE hosts(name TEXT, address TEXT, system TEXT, "open ports" INTEGER, "last seen" TEXT);
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<214)
+            INSERT INTO hosts SELECT 'lk-desk-'||printf('%03d',i),'10.20.6.'||i,CASE i%3 WHEN 0 THEN 'Windows 11' WHEN 1 THEN 'Windows Server 2019' ELSE 'Ubuntu 24.04' END,18-i%17,'Dec '||(1+i%24) FROM n;
+            CREATE TABLE ports(host TEXT, port INTEGER); INSERT INTO ports SELECT name, 443 FROM hosts;
+            CREATE TABLE scans(day TEXT); INSERT INTO scans VALUES('Dec 24');
+            """
+        let desk = try FileDesk { root in
+            try SampleFiles.database("Work/hosts.sqlite", in: root, hosts)
+            try SampleFiles.word("Work/Statement of work.docx", in: root)
+            let more: [(String, Data)] = [
+                ("Work/Larkspur findings.md", Data("Larkspur findings\nTwo of these chain together.".utf8)), ("Work/check-hosts.ts", Data("const a = 1".utf8)),
+                ("Work/Larkspur network.excalidraw", SampleFiles.board), ("Work/Scope.pdf", SampleFiles.pdf()), ("Work/VPN portal.png", SampleFiles.png),
+                ("Work/capture.bin", Data(repeating: 0, count: 48_000)), ("Work/A very long file name that does not fit in the list at all.csv", SampleFiles.csv(3)),
+            ]
+            for (index, (path, data)) in more.enumerated() {
+                try SampleFiles.write(data, path, in: root)
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -50_000 * Double(index * index))], ofItemAtPath: root.appendingPathComponent(path).path)
+            }
+        }
+        defer { desk.end() }
+        try await desk.showAll()
+        for (look, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            desk.window.appearance = NSAppearance(named: name)
+            for (shot, path) in [("table", "Work/hosts.sqlite"), ("word", "Work/Statement of work.docx"), ("unknown", "Work/capture.bin"), ("board", "Work/Larkspur network.excalidraw")] {
+                try await desk.open(path)
+                desk.model.reveal.showAll()
+                if shot != "table" { desk.model.reveal.openedNote() }
+                try await Task.sleep(for: .seconds(3))
+                try SnapshotTests().snap(desk.window, "files-\(shot)-\(look)")
+            }
+        }
     }
 }

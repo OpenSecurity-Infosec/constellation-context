@@ -13,9 +13,18 @@ struct VaultFileItem: Equatable, Sendable {
     let kind: DocumentKind
     let modified: Date
     let size: Int64
+    let name: String
+    let folder: String
+    /// The name without characters that would show it as something else.
+    let shownName: String
 
-    var name: String { (path as NSString).lastPathComponent }
-    var folder: String { (path as NSString).deletingLastPathComponent }
+    /// Made off the main thread, because there can be many.
+    init(path: String, kind: DocumentKind, modified: Date, size: Int64) {
+        (self.path, self.kind, self.modified, self.size) = (path, kind, modified, size)
+        name = (path as NSString).lastPathComponent
+        folder = (path as NSString).deletingLastPathComponent
+        shownName = TableNames.shown(name)
+    }
 
     static func kindName(_ kind: DocumentKind) -> String {
         switch kind {

@@ -1,5 +1,4 @@
 import AppKit
-import ContextDocuments
 import ContextDomain
 import ContextStore
 import ContextVault
@@ -186,9 +185,9 @@ final class LibraryModel {
     /// Text and code in a project's documents open as notes do, as before.
     /// Very long ones don't: the note editor reads them on the main thread.
     private func itemID(_ file: VaultFileItem) -> LibraryItemID {
+        guard [.text, .code, .note].contains(file.kind), file.size <= 1_048_576 else { return .file(file.path) }
         let parts = file.path.split(separator: "/").map(String.init)
-        guard parts.count == 4, parts[0] == "Projects", parts[2] == "docs",
-              [.text, .code, .note].contains(file.kind), file.size <= 1_048_576 else { return .file(file.path) }
+        guard parts.count == 4, parts[0] == "Projects", parts[2] == "docs" else { return .file(file.path) }
         return .doc(project: parts[1], fileName: parts[3])
     }
 
@@ -235,7 +234,7 @@ final class LibraryModel {
         }
         var rest = files.map { file in
             LibraryItem(
-                id: itemID(file), title: TableNames.shown(file.name), snippet: "", modified: file.modified,
+                id: itemID(file), title: file.shownName, snippet: "", modified: file.modified,
                 source: file.folder.isEmpty ? "Base Vault" : file.folder, kind: file.kind)
         }[...]
         let notes = listing.notNotes.isEmpty ? noteItems : noteItems.filter {

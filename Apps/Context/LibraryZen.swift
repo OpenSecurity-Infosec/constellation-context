@@ -194,7 +194,7 @@ private struct FileRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Image(systemName: VaultFileItem.sign(kind)).foregroundStyle(.secondary)
+                Image(systemName: VaultFileItem.sign(kind)).foregroundStyle(.secondary).frame(width: 20)
                 Text(item.title).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 Text(VaultFileItem.kindName(kind)).font(.caption).foregroundStyle(.secondary).fixedSize()
