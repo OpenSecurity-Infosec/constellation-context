@@ -32,6 +32,70 @@ import Testing
     }
 }
 
+@Suite struct ShowNoteURLTests {
+    @Test func showNeedsASafePath() {
+        let path = "Scratch/2026-12-24 142500.md"
+        #expect(URLScheme.parse(NotePath.showURL(path)!) == .show(path: path))
+    }
+
+    @Test(arguments: [
+        "Scratch/plain.md",
+        "Scratch/with space.md",
+        "Scratch/plus+sign.md",
+        "Scratch/amp&ersand.md",
+        "Scratch/hash#tag.md",
+        "Scratch/percent%sign.md",
+        "Scratch/emoji 😀.md",
+        "Scratch/雪だるま.md",
+        "Scratch/café.md",
+        "Scratch/cafe\u{301}.md",
+        "Projects/My Project/docs/a+b & c#d%e 😀.md",
+        "Projects/雪/context.md",
+    ])
+    func showRoundTrips(path: String) {
+        let url = NotePath.showURL(path)
+        #expect(url != nil)
+        #expect(url.flatMap(URLScheme.parse) == .show(path: path))
+    }
+
+    @Test func showURLIsNilForUnsafePaths() {
+        for path in ["/etc/x.md", "../x.md", "Scratch/../../x.md", ".context/x.md",
+                     ".trash/x.md", "Scratch/.hidden.md", "Scratch/x.txt", "x.md",
+                     "Scratch//x.md", "Scratch/", ""] {
+            #expect(NotePath.showURL(path) == nil, "\(path) must not build a link")
+            #expect(!NotePath.isSafe(path))
+        }
+    }
+
+    @Test(arguments: [
+        "context://show", "context://show?path=", "context://show?path=/etc/x.md",
+        "context://show?path=Scratch/../../x.md", "context://show?path=.context/x.md",
+        "context://show?path=.trash/x.md", "context://show?path=Scratch/x.txt",
+        "context://show?path=Scratch/x.md&path=Scratch/y.md",
+        "context://show?path=Scratch/x.md&PATH=Scratch/y.md",
+        "context://show?path=Scratch/x.md&text=hi",
+        "context://show?text=hi",
+        "context://show?path",
+        "context://open?path=Scratch/x.md",
+        "context://new?text=hi&path=Scratch/x.md",
+        "context://search?query=hi&path=Scratch/x.md",
+        "context://append?text=hi&path=Scratch/x.md",
+    ])
+    func showRejects(value: String) {
+        #expect(URLScheme.parse(URL(string: value)!) == nil)
+    }
+
+    @Test func oldLinksBehaveExactlyAsBefore() {
+        #expect(URLScheme.parse(URL(string: "context://open")!) == .open)
+        #expect(URLScheme.parse(URL(string: "context://new?text=hello%20world")!) == .newNote(text: "hello world"))
+        #expect(URLScheme.parse(URL(string: "context://search?query=milk")!) == .search(query: "milk"))
+        #expect(URLScheme.parse(URL(string: "context://append?text=more")!) == .append(text: "more"))
+        // A bare `+` stays a plus (URLComponents semantics), never a space.
+        #expect(URLScheme.parse(URL(string: "context://show?path=Scratch/a+b.md")!) == .show(path: "Scratch/a+b.md"))
+        #expect(URLScheme.parse(URL(string: "context://new?text=a+b")!) == .newNote(text: "a+b"))
+    }
+}
+
 @Suite struct URLSchemeEdgeTests {
     @Test func decoding() {
         #expect(URLScheme.parse(URL(string: "context://new?text=%E9%9B%AA%20%F0%9F%98%80%26%25%2B")!) == .newNote(text: "雪 😀&%+"))
