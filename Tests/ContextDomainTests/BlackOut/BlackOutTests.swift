@@ -25,6 +25,20 @@ import Testing
         }
     }
 
+    /// Eleven kinds of secret in nine languages, with nine colons and "is".
+    @Test(arguments: BlackOutLabelTable.languages.indices) func everyLabelInEveryLanguage(index: Int) {
+        let language = BlackOutLabelTable.languages[index], examples = BlackOutLabelTable.examples(language)
+        #expect(language.words.count == BlackOutLabelTable.kinds.count && examples.count >= 150)
+        for example in examples + (index == 0 ? BlackOutLabelTable.others : []) {
+            #expect(BlackOut.cover(Examples.plain(example)).text == Examples.expected(example, mark: BlackOut.mark), "\(language.name)")
+        }
+    }
+
+    @Test func pinsAndCodesInOrdinarySentencesStay() {
+        #expect(BlackOutLabelTable.ordinary.count >= 60)
+        for sentence in BlackOutLabelTable.ordinary { #expect(BlackOut.cover(sentence).text == sentence) }
+    }
+
     /// When one of these is mended, move it to `covered`.
     @Test func knownGapsAreStillGaps() {
         for example in Examples.missed {
@@ -56,7 +70,7 @@ import Testing
 
     @Test func theMarkIsKnownWhenItComesBack() {
         for text in ["[blacked out]", "a [Blacked Out] b", "\\[blacked out\\]", "[blacked\u{200B}out]", "[bla\u{AD}cked  out]", "[blacked\nout]", "[blacked\r\n  out ]",
-                     "[blacked\u{A0}out]", "［ｂｌａｃｋｅｄ　ｏｕｔ］", "é [ＢLACKED\tout]"] { #expect(BlackOut.holdsMark(text), "\(text.debugDescription)") }
+                     "[blacked\u{A0}out]", "［ｂｌａｃｋｅｄ　ｏｕｔ］", "é [ＢLACKED\tout]", "[blacked \u{3BF}ut]", "[bl\u{430}\u{441}ked out]"] { #expect(BlackOut.holdsMark(text), "\(text.debugDescription)") }
         for text in ["", "it was blacked out", "[blacked]", "[blacked it out]", "blacked out]"] { #expect(!BlackOut.holdsMark(text)) }
     }
 
@@ -178,7 +192,7 @@ import Testing
     /// Twice the text takes about twice the time. Only this thread's own time
     /// counts, so a busy Mac makes no difference. Reading everything over
     /// again would make it four times.
-    @Test(arguments: ["the quick brown fox ", "password: ", "password:\n"]) func timeGrowsWithLength(piece: String) {
+    @Test(arguments: ["the quick brown fox ", "password: ", "password:\n", "password is ", "the password is the thing and "]) func timeGrowsWithLength(piece: String) {
         func time(_ megabytes: Int) -> Double {
             let text = String(repeating: piece, count: megabytes * 1_000_000 / piece.utf8.count)
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)

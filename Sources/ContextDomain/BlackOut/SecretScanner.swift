@@ -10,6 +10,8 @@ struct SecretScanner {
     /// Everything before this is in `found` already.
     private var coveredTo = 0
     private var lineEnds = Ahead(), runEnds = Ahead(), slashes = Ahead(), signs = Ahead(), tags = Ahead(), keyEnds = Ahead()
+    /// The label read last. The space, the "is" and the value ask for the same.
+    private var known: (end: Int, floor: Int, label: Label?) = (-1, 0, nil)
     /// Reused for every label.
     private var squashed: [UInt8] = [], starts: [Bool] = []
     /// `name: DB_PASSWORD`, waiting for its `value: …`.
@@ -463,6 +465,10 @@ struct SecretScanner {
         let isPlural: Bool
         /// "password is"
         var isLinked = false
+        /// "pin is near house"
+        var isSentence = false
+
+        var isLogin: Bool { kind == .login || kind == .account }
     }
 
     /// Reads the words that end at `end`, and says whether they name a secret.
@@ -483,6 +489,11 @@ struct SecretScanner {
             if end - 6 > floor, matches(end - 6, "现在") || matches(end - 6, "現在") { end -= 6 } // "is now"
         }
         guard end > floor, Self.isAlnum(b[end - 1]), mayBeLabel(before: end, from: floor) else { return nil }
+        if known.end != end || known.floor != floor { known = (end, floor, readLabel(before: end, from: floor)) }
+        return known.label
+    }
+
+    private mutating func readLabel(before end: Int, from floor: Int) -> Label? {
         var start = end
         let limit = max(floor, end - 72)
         while start > limit, Self.isInLabel(b[start - 1]) || b[start - 1] == 39 && start - 1 > limit && b[start - 2] | 0x20 == 100 { start -= 1 } // d'ordine
@@ -506,7 +517,7 @@ struct SecretScanner {
         while count > 0, (48...57).contains(squashed[count - 1]) { count -= 1 }
         guard count > 1 else { return nil }
 
-        var hit = term(endingAt: count), isLinked = false
+        var hit = term(endingAt: count), isLinked = false, isSentence = false
         if hit == nil {
             var last = count - 1
             while last > 0, !self.starts[last] { last -= 1 }
@@ -520,6 +531,7 @@ struct SecretScanner {
                 // "The password is:"
                 if from > 0, isWord(from..<i, in: i == count ? SecretShapes.links : SecretShapes.connectors), let before = term(endingAt: from) {
                     (hit, isLinked) = (before, i == count)
+                    isSentence = isWord(from..<i, in: SecretShapes.links)
                     break
                 }
                 from = i
@@ -537,7 +549,7 @@ struct SecretScanner {
         }
         return Label(
             kind: hit.term.kind, end: end, lead: lead, isFlag: isFlag(before: end),
-            counts: counts, isPlural: hit.term.word.last == 115 || hit.term.word.last == 114, isLinked: isLinked)
+            counts: counts, isPlural: hit.term.word.last == 115 || hit.term.word.last == 114, isLinked: isLinked, isSentence: isSentence)
     }
 
     /// A capital that begins a word: `apiKey`, `APIKey`.
@@ -761,6 +773,12 @@ struct SecretScanner {
         var from = start
         while from < b.count, b[from] == 32 || b[from] == 34 || b[from] == 39 { from += 1 }
         let end = valueEnd(from, runEnd(from))
+        let run = runEnd(from)
+        if run > from + 1, b[run - 1] == 58, run + 1 < b.count, b[run] == 32 { // "-a admin: x"
+            let end = valueEnd(run + 1, runEnd(run + 1))
+            if isStrong(run + 1..<max(end, run + 1)), !isPlaceholder(run + 1..<end) { add(run + 1..<end) }
+            return
+        }
         guard from < end, let colon = (from..<min(end, from + 128)).first(where: { b[$0] == 58 }), colon + 1 < end,
               !isPlaceholder(colon + 1..<end) else { return }
         add(colon + 1..<end)
@@ -769,8 +787,9 @@ struct SecretScanner {
     /// `password hunter22`, with only a space between.
     private mutating func spaced(_ at: Int) {
         guard at > 2, at + 3 < b.count, !Self.isSpace(b[at + 1]) else { return }
+        if matches(at, " d'") { return } // Parola d'ordine
         // Other scripts are for `native`.
-        guard b[at - 1] < 128, Self.isAlnum(b[at - 1]), let label = label(before: at), !label.isLinked else { return }
+        guard b[at - 1] < 128, Self.isAlnum(b[at - 1]), mayHoldSecret(from: at + 1, to: runEnd(at + 1)) || isFlag(before: at), let label = label(before: at), !label.isLinked else { return }
         if label.isFlag { return value(label, from: at + 1, isTight: true) }
         let end = valueEnd(at + 1, runEnd(at + 1))
         guard end > at + 1, !isPlaceholder(at + 1..<end), !(at + 1..<min(end, at + 5)).contains(where: { isMark($0) }) else { return }
@@ -784,10 +803,25 @@ struct SecretScanner {
         case .pin:
             if Self.isAny(b[at - 1], 67, 86), digits(at + 1..<end), end - at == 4 { return add(at + 1..<end) } // CVC 731
             // "pin 4821" may be a chip's, "PIN 4821" and "door code 4821" aren't.
-            guard Self.isAny(b[at - 1], 78, 101, 69), digits(at + 1..<end), (4...8).contains(end - at - 1) else { return }
+            guard Self.isAny(b[at - 1], 78, 101, 69), !label.isSentence, isCode(ofPin: at + 1..<end) else { return }
             add(at + 1..<end)
         default: break
         }
+    }
+
+    /// Plain words are no secret after a space or an "is", so most sentences
+    /// about passwords are never read for a label.
+    private func mayHoldSecret(from start: Int, to end: Int) -> Bool {
+        let limit = min(end, start + 256)
+        var at = start, rises = 0
+        while at < limit {
+            let byte = b[at]
+            if !Self.isAlnum(byte), byte != 32, byte != 46, byte != 44 { return true }
+            if byte >= 48, byte <= 57 { return true }
+            if at > start, byte >= 65, byte <= 90, b[at - 1] >= 97 { rises += 1; if rises == 3 { return true } }
+            at += 1
+        }
+        return limit < end
     }
 
     private static let links: [StaticString] = [
@@ -827,18 +861,41 @@ struct SecretScanner {
         var end = at
         while end > 0, at - end < 3, b[end - 1] == 32 { end -= 1 }
         guard end < at || isNativeLink(before: end) else { return }
-        // The sentence goes on without a space, and such a letter ends the value.
+        stated(end, valueAt: at, until: nativeEnd(at))
+    }
+
+    /// The sentence goes on without a space, and such a letter ends the value.
+    private mutating func nativeEnd(_ at: Int) -> Int {
         var stop = at
         let limit = min(b.count, at + 256)
-        while stop < limit, !Self.isSpace(b[stop]), !(0xE3...0xED).contains(b[stop]) { stop += 1 }
-        stated(end, valueAt: at, until: stop == limit ? nil : stop)
+        while stop < limit, !Self.isSpace(b[stop]), b[stop] < 0xE3 || b[stop] > 0xED { stop += 1 }
+        return stop == at + 256 ? runEnd(at) : stop
+    }
+
+    /// 7392, 739-2 or A7K2-9QX4, but not the pins 10-12 or GPIO17.
+    private func isCode(ofPin range: Range<Int>) -> Bool {
+        guard range.count >= 4, range.count <= 40 else { return false }
+        var digits = 0, letters = 0, run = 0, longest = 0, dash = -1, isMixed = false
+        for i in range {
+            if b[i] >= 48, b[i] <= 57 { digits += 1; run = 0 } else if b[i] == 45 { dash = dash < 0 ? i : dash; run = 0 } else if b[i] < 128, Self.isAlnum(b[i]) {
+                letters += 1
+                run += 1
+                longest = max(longest, run)
+                if digits > 0 { isMixed = true }
+            } else { return false }
+        }
+        if letters > 0 { return isMixed && longest <= 3 && isStrong(range) }
+        guard (4...8).contains(digits), b[range.upperBound - 1] != 45 else { return false }
+        // Of 10-12 the second is the higher.
+        let first = range.lowerBound..<max(dash, range.lowerBound), second = dash + 1..<range.upperBound
+        return dash < 0 || first.count != second.count || !lowered(first).lexicographicallyPrecedes(lowered(second))
     }
 
     /// A value in a sentence, so it must look like a secret or be quoted.
     private mutating func stated(_ at: Int, valueAt from: Int, until stop: Int? = nil) {
-        guard from < b.count, !Self.isSpace(b[from]), let label = label(before: at) else { return }
-        if label.kind == .login { // "are ada and x"
-            _ = one(label, from: from, lineEnd: lineEnd(from), isTight: false)
+        guard from < b.count, !Self.isSpace(b[from]), mayHoldSecret(from: from, to: lineEnd(from)), let label = label(before: at) else { return }
+        if label.isLogin { // "are ada and x"
+            _ = one(label, from: from, lineEnd: lineEnd(from), isTight: false, isNative: stop != nil)
             return
         }
         guard [.password, .phrase, .key, .token, .pin].contains(label.kind) else { return }
@@ -847,7 +904,7 @@ struct SecretScanner {
         guard end > from, !isPlaceholder(from..<end), !isPath(from..<end), !isCode(from..<end) else { return }
         if label.kind == .pin {
             // 2024年 is a year.
-            guard digits(from..<end), (4...8).contains(end - from), !matches(end, "年"), !matches(end, "년") else { return }
+            guard isCode(ofPin: from..<end), !matches(end, "年"), !matches(end, "년") else { return }
         } else if label.kind == .password, digits(from..<end) {
             guard end - from >= 5, end >= b.count || b[end] != 32 || standsAlone(end, lineEnd(end)) else { return }
         } else { guard isStrong(from..<end) else { return } }
@@ -889,7 +946,7 @@ struct SecretScanner {
 
     /// One value on the label's own line. Returns where it ended, or nil if
     /// nothing was covered.
-    private mutating func one(_ label: Label, from start: Int, lineEnd end: Int, isTight: Bool) -> Int? {
+    private mutating func one(_ label: Label, from start: Int, lineEnd end: Int, isTight: Bool, isNative: Bool = false) -> Int? {
         var from = start
         guard !isMark(from) else { return nil }
         // Python's `b"x"` and C#'s `@"x"`
@@ -929,12 +986,12 @@ struct SecretScanner {
         while stars > 0, stop > from, b[stop - 1] == 42 { stop -= 1; stars -= 1 }
         guard stop > from, !isPlaceholder(from..<stop), !isPath(from..<stop) else { return nil }
         if label.kind == .pin { return pin(from, stop, label.isPlural ? run : end) }
-        if label.kind == .login, run < end { // "ada / x"
+        if label.isLogin, run < end { // "ada / x"
             var second = run
             while second < end, Self.isAny(b[second], 32, 47, 58, 124) { second += 1 }
             var isPair = second > run + 1 || b[run - 1] == 44
             for word in Self.joins where matches(second, word) { second += word.utf8CodeUnitCount; isPair = true; break }
-            let last = valueEnd(second, min(end, runEnd(second)))
+            let last = valueEnd(second, isNative ? nativeEnd(second) : min(end, runEnd(second)))
             guard isPair, last > second, isStrong(second..<last), !isPlaceholder(second..<last), !isPath(second..<last) else { return nil }
             add(second..<last)
             return last
@@ -955,7 +1012,7 @@ struct SecretScanner {
 
     /// The label had nothing after it, so the value may be on the next line.
     private mutating func below(_ label: Label, _ lineEnd0: Int, isBlock: Bool) {
-        guard ![.cookie, .loose, .login].contains(label.kind) else { return }
+        guard ![.cookie, .loose, .login, .account].contains(label.kind) else { return }
         var at = lineEnd0, blanks = 0, covered = false
         for _ in 0..<64 {
             guard at < b.count else { return }
@@ -1034,8 +1091,8 @@ struct SecretScanner {
         }
         let isWholeWord = last >= end || !Self.isAlnum(b[last])
         // "PIN: 4821", but not "PIN: 4 digits" or "pin: 13" on a chip.
-        if isWholeWord, count >= 4 || count == 3 && standsAlone(last, end), count <= 12 {
-            if !(count < 5 && startsWithUnit(last, end)) {
+        if isWholeWord, count >= 4 || count == 3 && standsAlone(last, lineEnd(last)), count <= 12 {
+            if !(count < 5 && startsWithUnit(last, lineEnd(last))) {
                 while last < end, Self.isAny(b[last], 35, 42) { last += 1 }
                 add(from..<last)
                 return last
@@ -1120,7 +1177,8 @@ struct SecretScanner {
         if range.allSatisfy({ (48...57).contains(b[$0]) || [45, 46, 44, 37, 43, 47].contains(b[$0]) }) {
             return label.kind == .password && isAlone && range.count { (48...57).contains(b[$0]) } >= 6
         }
-        if label.kind == .login {
+        if label.isLogin {
+            if label.kind == .login, isAlone, isStrong(range), !range.contains(where: { b[$0] == 58 || b[$0] == 47 }) { return true }
             guard isAlone, let middle = range.first(where: { Self.isAny(b[$0], 58, 47, 124) }), middle > range.lowerBound else { return false }
             return range.upperBound - middle > 3 && isStrong(middle + 1..<range.upperBound)
         }
@@ -1169,6 +1227,8 @@ struct SecretScanner {
         // "12-digit", "90days"
         let number = text.prefix { $0.isNumber || "-.+,".contains($0) }
         if !number.isEmpty, SecretShapes.units.contains(String(text.dropFirst(number.count))) || number.count < text.count && parts.last.map(SecretShapes.units.contains) == true && number.count + parts[parts.count - 1].count >= text.count { return true }
+        // 3つあります, 24時間
+        if (1...3).contains(number.count), number.count < text.count, (0xE3...0xED).contains(b[range.lowerBound + number.utf8.count]), range.dropFirst(number.utf8.count).allSatisfy({ b[$0] >= 128 }) { return true }
         // Versions
         let version = text.first == "v" ? text.dropFirst() : text[...]
         if let first = version.first, first.isNumber, version.contains("."), version.split(separator: ".").prefix(2).allSatisfy({ $0.allSatisfy(\.isNumber) }) { return true }
