@@ -92,20 +92,15 @@ struct IndexExtractor: Sendable {
     private func describe(_ record: inout IndexRecord, _ opened: OpenedDocument) throws {
         let format = opened.file.format
         var text = record.body
-        // Bytes that aren't text. `private: true` could be in there.
-        guard format != .unknown else {
-            record.isHiddenFromAI = true
-            return
+        if Self.isText(format) {
+            let data = try opened.file.data(limit: Self.largestText)
+            record.isHiddenFromAI = NotePrivacy.isPrivate(data: data)
+            // No reader for it yet, but its front matter counts.
+            if opened.isNameOnly { text = String(data: data, encoding: .utf8) ?? "" }
+        } else {
+            // Bytes nobody can read could say `private: true`.
+            record.isHiddenFromAI = format == .unknown || NotePrivacy.isPrivate(text: text)
         }
-        // No reader for it yet, but it is text, so it can say `private`.
-        if opened.isNameOnly, Self.isText(format) {
-            guard let whole = Self.decode(try opened.file.data(limit: Self.largestText)) else {
-                record.isHiddenFromAI = true
-                return
-            }
-            text = whole
-        }
-        record.isHiddenFromAI = NotePrivacy.isPrivate(text: text)
         guard format == .markdown || format == .excalidrawMarkdown else { return }
 
         let document = MarkdownDocument(parsing: text)
@@ -117,12 +112,6 @@ struct IndexExtractor: Sendable {
         }
         record.props = Self.properties(of: document)
         record.links = Self.links(in: document.body)
-    }
-
-    /// UTF-8, or UTF-16 with a byte-order mark, like the document readers.
-    private static func decode(_ data: Data) -> String? {
-        if data.starts(with: [0xFE, 0xFF]) || data.starts(with: [0xFF, 0xFE]) { return String(data: data, encoding: .utf16) }
-        return String(validating: data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data, as: UTF8.self)
     }
 
     /// As one text, like `OpenedDocument.textForAI`, up to the limit.

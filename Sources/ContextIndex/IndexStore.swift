@@ -76,18 +76,14 @@ public actor IndexStore {
         let db = try SQLiteDatabase(path: databaseURL.path)
         do {
             guard try db.userVersion() <= IndexFile.schemaVersion else { throw IndexError.newerVersion }
-            _ = try db.pragma("journal_mode", value: "WAL")
-            _ = try db.pragma("synchronous", value: "NORMAL")
-            _ = try db.pragma("foreign_keys", value: "ON")
-            _ = try db.pragma("cache_size", value: "-32768")
-            _ = try db.pragma("temp_store", value: "MEMORY")
-            if try db.userVersion() < IndexFile.schemaVersion {
-                try db.transaction { db in
-                    // Another process may have done it while we waited.
-                    let version = try db.userVersion()
-                    guard version <= IndexFile.schemaVersion else { throw IndexError.newerVersion }
-                    if version < IndexFile.schemaVersion { try IndexFile.makeTables(db) }
-                }
+            try db.pragma("journal_mode", value: "WAL")
+            try db.pragma("synchronous", value: "NORMAL")
+            try db.pragma("foreign_keys", value: "ON")
+            try db.pragma("cache_size", value: "-32768")
+            try db.pragma("temp_store", value: "MEMORY")
+            // An older index is not worth converting: it can be read again.
+            try db.migrate(to: IndexFile.schemaVersion) { version, db in
+                if version == IndexFile.schemaVersion - 1 { try IndexFile.makeTables(db) }
             }
             return db
         } catch {
@@ -148,7 +144,7 @@ public actor IndexStore {
         do {
             let version = try db.userVersion()
             guard version <= IndexFile.schemaVersion else { throw IndexError.newerVersion }
-            guard try db.query("PRAGMA quick_check(1)").first?.text(at: 0) == "ok" else { return true }
+            guard try db.quickCheckOK() else { return true }
             guard version == IndexFile.schemaVersion else { return false }
             try db.execute("INSERT INTO item_fts(item_fts) VALUES('integrity-check')")
             return false

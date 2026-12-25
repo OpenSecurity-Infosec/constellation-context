@@ -93,16 +93,19 @@ public actor IndexReader {
         return try result.get()
     }
 
+    /// In one transaction, so the checks and the answer are about one moment.
     private func checked<T>(
         _ db: SQLiteDatabase, _ root: VaultFolder.Root, _ body: (SQLiteDatabase, VaultFolder.Root) throws -> T
     ) throws -> T {
-        let version = try db.userVersion()
-        guard version <= IndexFile.schemaVersion else { throw IndexError.newerVersion }
-        guard version == IndexFile.schemaVersion else { throw IndexError.notBuilt }
-        guard let vault = try IndexFile.meta(.vault, db) else { throw IndexError.notBuilt }
-        guard vault == root.key else { throw IndexError.otherVault }
-        guard try IndexFile.meta(.complete, db) != nil else { throw IndexError.notBuilt }
-        return try body(db, root)
+        try db.transaction { db in
+            let version = try db.userVersion()
+            guard version <= IndexFile.schemaVersion else { throw IndexError.newerVersion }
+            guard version == IndexFile.schemaVersion else { throw IndexError.notBuilt }
+            guard let vault = try IndexFile.meta(.vault, db) else { throw IndexError.notBuilt }
+            guard vault == root.key else { throw IndexError.otherVault }
+            guard try IndexFile.meta(.complete, db) != nil else { throw IndexError.notBuilt }
+            return try body(db, root)
+        }
     }
 
     // MARK: - Search

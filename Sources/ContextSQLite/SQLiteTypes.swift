@@ -13,7 +13,6 @@ public enum SQLiteValue: Sendable, Equatable {
 /// One result row. Columns are read by zero-based index.
 public struct SQLiteRow: Sendable, Equatable {
     public let values: [SQLiteValue]
-    public init(values: [SQLiteValue]) { self.values = values }
 
     public subscript(index: Int) -> SQLiteValue {
         guard values.indices.contains(index) else { return .null }
@@ -21,16 +20,31 @@ public struct SQLiteRow: Sendable, Equatable {
     }
 
     public func text(at index: Int) -> String? {
-        switch self[index] { case .text(let s): return s; case .blob(let d): return String(data: d, encoding: .utf8); default: return nil }
+        switch self[index] {
+        case .text(let text): text
+        case .blob(let data): String(data: data, encoding: .utf8)
+        default: nil
+        }
     }
+
+    /// A fraction is cut off. A number that does not fit is nil.
     public func int(at index: Int) -> Int64? {
-        switch self[index] { case .int(let v): return v; case .double(let v): return Int64(v); case .text(let s): return Int64(s); default: return nil }
+        switch self[index] {
+        case .int(let number): number
+        case .double(let number): Int64(exactly: number.rounded(.towardZero))
+        case .text(let text): Int64(text)
+        default: nil
+        }
     }
+
     public func double(at index: Int) -> Double? {
-        switch self[index] { case .double(let v): return v; case .int(let v): return Double(v); case .text(let s): return Double(s); default: return nil }
+        switch self[index] {
+        case .double(let number): number
+        case .int(let number): Double(number)
+        case .text(let text): Double(text)
+        default: nil
+        }
     }
-    public func bool(at index: Int) -> Bool? { int(at: index).map { $0 != 0 } }
-    public var isNull0: Bool { self[0] == .null }
 }
 
 /// Typed SQLite errors. Carries only the primary SQLite result code:
@@ -46,15 +60,16 @@ public enum SQLiteError: Error, Equatable, Sendable, CustomStringConvertible {
     case timedOut
     case closed
     case nestedTransaction
-    case migrationFailed(code: Int32)
+    /// The file was written by a newer build of the app.
+    case newerVersion(found: Int32, supported: Int32)
 
     public var code: Int32 {
         switch self {
         case .openFailed(let c), .prepareFailed(let c), .bindFailed(let c),
-             .stepFailed(let c), .busy(let c), .constraintFailed(let c), .migrationFailed(let c):
+             .stepFailed(let c), .busy(let c), .constraintFailed(let c):
             return c
-        case .interrupted: return SQLITE_INTERRUPT
-        case .timedOut: return SQLITE_INTERRUPT
+        case .interrupted, .timedOut: return SQLITE_INTERRUPT
+        case .newerVersion: return SQLITE_ERROR
         case .closed, .nestedTransaction: return SQLITE_MISUSE
         }
     }
@@ -71,27 +86,28 @@ public enum SQLiteError: Error, Equatable, Sendable, CustomStringConvertible {
         case .timedOut: return "SQLite operation timed out"
         case .closed: return "SQLite database is closed"
         case .nestedTransaction: return "SQLite transactions do not nest"
-        case .migrationFailed: return "SQLite migration failed"
+        case .newerVersion(let found, let supported):
+            return "SQLite schema version \(found) is newer than \(supported)"
         }
     }
 }
 
 extension SQLiteError {
-    /// Maps a primary result code to the typed case for `phase`.
-    static func from(code: Int32, phase: String) -> SQLiteError {
+    enum Phase { case open, prepare, bind, step }
+
+    /// Maps a result code to a typed error.
+    static func from(code: Int32, phase: Phase) -> SQLiteError {
         let primary = code & 0xFF
         switch primary {
         case SQLITE_BUSY, SQLITE_LOCKED: return .busy(code: primary)
         case SQLITE_CONSTRAINT: return .constraintFailed(code: primary)
-        case SQLITE_INTERRUPT:
-            return phase == "timeout" ? .timedOut : .interrupted
+        case SQLITE_INTERRUPT: return .interrupted
         default:
             switch phase {
-            case "open": return .openFailed(code: primary)
-            case "prepare": return .prepareFailed(code: primary)
-            case "bind": return .bindFailed(code: primary)
-            case "migrate": return .migrationFailed(code: primary)
-            default: return .stepFailed(code: primary)
+            case .open: return .openFailed(code: primary)
+            case .prepare: return .prepareFailed(code: primary)
+            case .bind: return .bindFailed(code: primary)
+            case .step: return .stepFailed(code: primary)
             }
         }
     }

@@ -75,7 +75,6 @@ enum IndexFile {
         try drop(try db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name = 'item'"), db)
         try db.executeScript(tables)
         try keep(opened, db)
-        try db.setUserVersion(schemaVersion)
     }
 
     private static func drop(_ rows: [SQLiteRow], _ db: SQLiteDatabase) throws {
@@ -142,6 +141,7 @@ enum IndexFile {
         guard let sqlite = error as? SQLiteError else { return error }
         if case .busy = sqlite { return IndexError.busy }
         if case .closed = sqlite { return IndexError.closed }
+        if case .newerVersion = sqlite { return IndexError.newerVersion }
         if isDamage(sqlite) { return IndexError.damaged }
         return [readOnly, full, cannotOpen].contains(sqlite.code) ? IndexError.notWritable : sqlite
     }
