@@ -95,6 +95,7 @@ private final class SlowAISearch {
         model.setForMyAIs(true)
         #expect(await finderWait { model.message == "No skills, prompts, voices, packs or rules yet." })
         #expect(view.aiChip.title == "For my AIs ×" && !view.aiChip.isHidden)
+        #expect(view.aiChip.isOn && view.aiChip.contentTintColor == ContextTheme.ink)
         #expect(view.aiChip.accessibilityLabel() == "For my AIs, on. Search everything.")
         #expect(view.message.stringValue == "No skills, prompts, voices, packs or rules yet.")
 
@@ -103,7 +104,9 @@ private final class SlowAISearch {
         model.setForMyAIs(false)
         #expect(await finderWait { model.shown?.forMyAIs == false && model.message == nil })
         #expect(view.aiChip.title == "For my AIs")
-        #expect(view.aiChip.accessibilityLabel() == "For my AIs. Show only skills, prompts, voices, packs and rules.")
+        #expect(!view.aiChip.isOn && view.aiChip.contentTintColor == .secondaryLabelColor,
+            "off is quiet: no fill (isOn), secondary text, same title place and size")
+        #expect(view.aiChip.accessibilityLabel() == "For my AIs, off. Show only skills, prompts, voices, packs and rules.")
         model.end()
     }
 

@@ -198,12 +198,14 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
                 chip.setAccessibilityLabel("In \(project). Search everything.")
             }
             let aiTitle = model.forMyAIs ? "For my AIs ×" : "For my AIs"
-            if aiChip.title != aiTitle {
+            if aiChip.title != aiTitle || aiChip.isOn != model.forMyAIs {
                 aiChip.title = aiTitle
-                aiChip.contentTintColor = ContextTheme.ink
+                aiChip.isOn = model.forMyAIs
+                // Off is quiet: secondary text, no fill. On keeps the ink fill.
+                aiChip.contentTintColor = model.forMyAIs ? ContextTheme.ink : .secondaryLabelColor
                 aiChip.setAccessibilityLabel(model.forMyAIs
                     ? "For my AIs, on. Search everything."
-                    : "For my AIs. Show only skills, prompts, voices, packs and rules.")
+                    : "For my AIs, off. Show only skills, prompts, voices, packs and rules.")
             }
             showMark()
             showKeys()
@@ -469,15 +471,24 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     }
 }
 
-/// "Marsh ×": the project it searches in.
+/// "Marsh ×": the project it searches in. A chip that is off
+/// (`isOn == false`, only "For my AIs") draws no fill at all.
 final class FinderChip: NSButton {
+    var isOn = true {
+        didSet {
+            if oldValue != isOn { needsDisplay = true }
+        }
+    }
+
     override var intrinsicContentSize: NSSize {
         NSSize(width: ceil(attributedTitle.size().width) + 24, height: 26)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        ContextTheme.ink.withAlphaComponent(isHighlighted ? 0.18 : 0.09).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        if isOn {
+            ContextTheme.ink.withAlphaComponent(isHighlighted ? 0.18 : 0.09).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        }
         super.draw(dirtyRect)
     }
 }
