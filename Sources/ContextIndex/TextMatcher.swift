@@ -2,8 +2,8 @@ import Foundation
 
 /// Finds the words of a query in a text, by the same rules as the index
 /// (FTS5 `unicode61 remove_diacritics 2`): words are runs of letters and
-/// digits, case and accents don't count, and the last word of each term
-/// matches the start of a word.
+/// digits, case and accents on Latin letters don't count, and the last word of
+/// each term matches the start of a word. It never finds what the index misses.
 ///
 /// One or two letters match the start of words in titles and file names only.
 /// In the text they must be a whole word: half of all notes have a word that
@@ -34,7 +34,7 @@ struct TextMatcher: Sendable {
         phrases = terms.compactMap { term in
             var words: [String] = []
             Self.eachWord(in: term) { bytes, range in
-                words.append(String(decoding: bytes[range], as: UTF8.self))
+                words.append(Self.composed(String(decoding: bytes[range], as: UTF8.self)))
                 return words.count < left
             }
             left -= words.count
@@ -58,8 +58,32 @@ struct TextMatcher: Sendable {
         }.joined(separator: " AND ")
     }
 
+    /// Every term in the title or the file name.
+    var ftsTitleExpression: String {
+        phrases.map { "{title name} : \"\($0.joined(separator: " "))\"*" }.joined(separator: " AND ")
+    }
+
     /// The typed words as `folded` writes a title.
     var foldedText: String { needles.joined().map { String(decoding: $0, as: UTF8.self) }.joined(separator: " ") }
+
+    /// The one way a text is written before it is indexed: "が" as one
+    /// character, not two, and Hebrew and Arabic without their vowel marks,
+    /// which few people type.
+    static func composed(_ text: String) -> String {
+        guard !text.utf8.allSatisfy({ $0 < 0x80 }) else { return text }
+        let text = text.precomposedStringWithCanonicalMapping
+        // Mtavruli capitals are newer than SQLite's unicode61 cases, so fold
+        // them to their Mkhedruli lowercase here, before indexing and
+        // matching, or the index and the files would disagree.
+        let dropMarks = text.unicodeScalars.contains(where: Folder.isVowelMark)
+        let hasMtavruli = text.unicodeScalars.contains { (0x1C90...0x1CBA).contains($0.value) }
+        guard dropMarks || hasMtavruli else { return text }
+        return String(String.UnicodeScalarView(text.unicodeScalars.compactMap { scalar in
+            if dropMarks, Folder.isVowelMark(scalar) { return nil }
+            if (0x1C90...0x1CBA).contains(scalar.value), let lower = Unicode.Scalar(scalar.value - 0xBC0) { return lower }
+            return scalar
+        }))
+    }
 
     /// Only the words, in lowercase and without accents. Stored with each
     /// title, so comparing titles costs nothing per row.
@@ -161,7 +185,7 @@ struct TextMatcher: Sendable {
     }
 
     /// Past the front matter, if any.
-    private static func bodyStart(of text: String) -> String.Index {
+    static func bodyStart(of text: String) -> String.Index {
         guard text.hasPrefix("---\n") || text.hasPrefix("---\r\n"),
               let fence = text.range(of: #"\r?\n(---|\.\.\.)[ \t]*(\r?\n|$)"#, options: .regularExpression)
         else { return text.startIndex }
@@ -245,7 +269,7 @@ struct TextMatcher: Sendable {
 }
 
 /// Lowercases and drops accents.
-private struct Folder {
+struct Folder {
     private var known: [Unicode.Scalar: [UInt8]] = [:]
 
     static func lower(_ byte: UInt8) -> UInt8 { (65...90).contains(byte) ? byte + 32 : byte }
@@ -262,17 +286,54 @@ private struct Folder {
             }
             let scalar = Self.scalar(in: bytes, at: at)
             at += scalar.length
-            if let folded = known[scalar.value] {
-                out += folded
-            } else {
-                let plain = String(scalar.value).lowercased().decomposedStringWithCanonicalMapping.unicodeScalars
-                    .filter { !Self.isMark($0) }
-                let folded = Array(String(String.UnicodeScalarView(plain)).utf8)
-                known[scalar.value] = folded
-                out += folded
-            }
+            if Self.isPart(scalar.value) { return fold(String(decoding: bytes[range], as: UTF8.self)) }
+            out += folded(scalar.value)
         }
         return out
+    }
+
+    /// A word with characters made of several.
+    private mutating func fold(_ word: String) -> [UInt8] {
+        TextMatcher.composed(word).unicodeScalars.reduce(into: []) { $0 += folded($1) }
+    }
+
+    private mutating func folded(_ scalar: Unicode.Scalar) -> [UInt8] {
+        if let folded = known[scalar] { return folded }
+        var out = ""
+        for part in String(scalar).lowercased().precomposedStringWithCanonicalMapping.unicodeScalars where !Self.isAccent(part) {
+            let plain = String(part).decomposedStringWithCanonicalMapping.unicodeScalars
+            // Only Latin letters lose their accent: "が" is not "か". SQLite
+            // leaves out "ǡ".
+            if let base = plain.first, base.isASCII, part.value != 0x01E1, plain.dropFirst().allSatisfy(Self.isMark) {
+                out.unicodeScalars.append(base)
+            } else {
+                out.unicodeScalars.append(part)
+            }
+        }
+        known[scalar] = Array(out.utf8)
+        return Array(out.utf8)
+    }
+
+    /// Joins the character before it: a mark, or a piece of a Korean syllable.
+    private static func isPart(_ scalar: Unicode.Scalar) -> Bool {
+        isMark(scalar) || (0x1100...0x11FF).contains(scalar.value)
+    }
+
+    /// The accents `unicode61` drops when they stand on their own.
+    private static func isAccent(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 768..<800: 0x0802_9FDF & (UInt32(1) << (scalar.value - 768)) != 0
+        case 800...817: 0x0003_61F8 & (UInt32(1) << (scalar.value - 800)) != 0
+        default: false
+        }
+    }
+
+    static func isVowelMark(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0591...0x05BD, 0x05BF, 0x05C1, 0x05C2, 0x05C4, 0x05C5, 0x05C7: true
+        case 0x0610...0x061A, 0x064B...0x065F, 0x0670, 0x06D6...0x06DC, 0x06DF...0x06E4, 0x06E7, 0x06E8, 0x06EA...0x06ED: true
+        default: false
+        }
     }
 
     /// `bytes` come from a String, so they are valid UTF-8.

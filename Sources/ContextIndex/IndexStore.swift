@@ -540,7 +540,7 @@ public actor IndexStore {
             INSERT INTO item_text(id, title, name, body) VALUES(?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET title = excluded.title, name = excluded.name, body = excluded.body
             """,
-            bindings: [id, .text(record.title), .text(IndexRecord.plainName(record.path)), .text(record.body)])
+            bindings: [id] + [record.title, IndexRecord.plainName(record.path), record.body].map { .text(TextMatcher.composed($0)) })
         try db.execute(
             "DELETE FROM kept_opened WHERE path = ? AND vault = (SELECT value FROM meta WHERE key = 'vault')", bindings: [.text(record.path)])
         try db.execute("DELETE FROM prop WHERE item = ?", bindings: [id])

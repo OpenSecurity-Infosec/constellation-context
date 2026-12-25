@@ -5,10 +5,22 @@ import Foundation
 /// The index file: its tables, which version it is, and what an SQLite error
 /// says about it.
 enum IndexFile {
-    static let schemaVersion: Int32 = 3
+    static let schemaVersion: Int32 = 5
 
     /// The database and the files SQLite keeps beside it.
     static let suffixes = ["", "-wal", "-shm", "-journal", ".lock"]
+
+    /// SQLite's list of characters ends with Unicode 6.1. It takes newer signs
+    /// for letters, so "🤖robot" and "₽500" would be one word each. They are
+    /// named here, to be a space between words as in `TextMatcher`.
+    static let tokenizer: String = {
+        var signs = ""
+        for scalar in (UInt32(0x80)...0x3_FFFF).lazy.compactMap(Unicode.Scalar.init) {
+            guard let age = scalar.properties.age, (age.major, age.minor) > (6, 1), !Folder.isWord(scalar, inside: true) else { continue }
+            signs.unicodeScalars.append(scalar)
+        }
+        return "unicode61 remove_diacritics 2 separators '\(signs)'"
+    }()
 
     // The plan's tables, plus `hidden`, `companion`, `stamp` and `size`. The
     // text has a table of its own, so ranking thousands of files doesn't read
@@ -54,7 +66,7 @@ enum IndexFile {
     CREATE TABLE kept_opened(vault TEXT NOT NULL, path TEXT NOT NULL, opened REAL NOT NULL, PRIMARY KEY(vault, path));
     CREATE VIRTUAL TABLE item_fts USING fts5(
       title, name, body, content='item_text', content_rowid='id',
-      prefix='2 3', tokenize="unicode61 remove_diacritics 2"
+      prefix='2 3', tokenize="\(tokenizer)"
     );
     INSERT INTO item_fts(item_fts, rank) VALUES('secure-delete', 1);
     CREATE TRIGGER text_ai AFTER INSERT ON item_text BEGIN

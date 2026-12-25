@@ -1,3 +1,6 @@
+import ContextDocuments
+import ContextDomain
+import ContextIndex
 import ContextStore
 import Foundation
 
@@ -14,17 +17,26 @@ public struct ToolContext: Sendable {
     public let now: @Sendable () -> Date
     /// The app on the other end, which decides whether it gets pictures.
     public let app: ClientApp
+    /// The search index to read (never write). Injected so tests use a
+    /// temporary index; production uses the app's own folder.
+    public let indexURL: URL
+    /// The document readers search reads files with.
+    public let registry: DocumentRegistry
 
     public init(
         workspace: Workspace,
         openLink: LinkOpener? = nil,
         now: (@Sendable () -> Date)? = nil,
-        app: ClientApp = .unknown
+        app: ClientApp = .unknown,
+        indexURL: URL = IndexStore.defaultDatabaseURL(),
+        registry: DocumentRegistry = .context
     ) {
         self.app = app
         self.workspace = workspace
         self.openLink = openLink ?? Automation.openWithSystem
         self.now = now ?? { Date() }
+        self.indexURL = indexURL
+        self.registry = registry
     }
 }
 
@@ -84,6 +96,7 @@ public struct ToolRegistry: Sendable {
         ShowNoteTool(),
         ReadNoteTool(),
         ReadFileTool(),
+        SearchContextTool(),
     ])
 
     /// A copy with one more tool (used by tests to register a test tool).

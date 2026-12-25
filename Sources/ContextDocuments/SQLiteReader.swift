@@ -619,11 +619,14 @@ struct SQLiteCopy: Sendable {
 /// Table names, columns with types, row counts and a few sample rows, within
 /// `TablePassages`' limits.
 public struct SQLiteReader: DocumentReader {
-    public init() {}
+    private let limits: TablePassages.Limits
+    public init() { self.init(limits: .init()) }
+    /// For tests, where a busy Mac must not trip a time limit.
+    init(limits: TablePassages.Limits) { self.limits = limits }
 
     public var formats: Set<DocumentFormat> { [.sqlite] }
 
     public func passages(of file: DocumentFile) async throws -> [Passage] {
-        try await TablePassages.read(largest: SQLiteTableFile.largestCopy) { try await SQLiteTableFile.open(file.url) }
+        try await TablePassages.read(largest: SQLiteTableFile.largestCopy, limits: limits) { try await SQLiteTableFile.open(file.url, timeLimit: limits.query) }
     }
 }

@@ -24,6 +24,7 @@ import Synchronization
 /// - Words inside a run of Chinese or Japanese text are found only from the
 ///   start of the run.
 /// - `ø` and `ß` are letters of their own: "o" doesn't find "ø".
+/// - Hebrew and Arabic are kept, and shown, without their vowel marks.
 /// - A folder named `index.sqlite.lock` beside the index keeps it from being
 ///   written.
 public actor IndexReader {
@@ -39,6 +40,8 @@ public actor IndexReader {
     private var knownBytes = 0
     /// An AI gets what was found by then.
     private let timeLimit: Duration
+    /// How long to wait for a lock.
+    private let busyTimeoutMs: Int32
 
     /// Its own thread, because every call waits for the disk.
     private let queue = DispatchSerialQueue(label: "context.index.reader", qos: .userInitiated)
@@ -52,10 +55,11 @@ public actor IndexReader {
         self.init(databaseURL: databaseURL, vaultRoot: vaultRoot, registry: registry, linkedFolders: linkedFolders, timeLimit: .seconds(2))
     }
 
-    init(databaseURL: URL, vaultRoot: URL, registry: DocumentRegistry, linkedFolders: [URL] = [], timeLimit: Duration) {
+    init(databaseURL: URL, vaultRoot: URL, registry: DocumentRegistry, linkedFolders: [URL] = [], timeLimit: Duration, busyTimeoutMs: Int32 = 2_000) {
         self.databaseURL = databaseURL
         self.registry = registry
         self.timeLimit = timeLimit
+        self.busyTimeoutMs = busyTimeoutMs
         folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL)
         extractor = IndexExtractor(registry: registry)
         companions = CompanionStore(base: BaseVault(root: vaultRoot), linkedFolders: linkedFolders)
@@ -112,7 +116,7 @@ public actor IndexReader {
         if let open, open.file != file { close() }
         do {
             if let open { return try checked(open.db, call, body) }
-            let db = try SQLiteDatabase(path: path, readOnly: true, busyTimeoutMs: 2_000)
+            let db = try SQLiteDatabase(path: path, readOnly: true, busyTimeoutMs: busyTimeoutMs)
             do {
                 let result = try checked(db, call, body)
                 open = (db, file)
