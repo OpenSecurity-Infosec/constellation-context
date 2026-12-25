@@ -710,6 +710,46 @@ private final class FinderKeyPanel: NSPanel {
         try await snap("4-fallback", text: "jump box") { finder.model.notice != nil && hasPreview() }
     }
 
+    @Test(.enabled(if: dir != nil)) func aiFilterPictures() async throws {
+        let dir = try #require(Self.dir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let vault = try FinderVault()
+        defer { vault.finish() }
+        try vault.write("Skills/client-report/SKILL.md", "---\nname: client-report\ndescription: Write quokka reports for clients.\n---\n# Client report\n\nLead with what it means. Quokka evidence first.\n", daysAgo: 1)
+        try vault.write("Notes/ask-evidence.md", "---\ntype: prompt\n---\n# Ask for the missing evidence\n\nquokka evidence words\n", daysAgo: 0)
+        try vault.write("Notes/how-i-write.md", "---\ntype: voice\n---\n# How I write\n\nquokka voice words\n", daysAgo: 2)
+        try vault.write("Notes/larkspur-pack.md", "---\ntype: pack\n---\n# Larkspur\n\nquokka pack words\n", daysAgo: 3)
+        try vault.write("AGENTS.md", "# Rules for this repo\n\nquokka rules words\n", daysAgo: 4)
+        try vault.write("plain.md", "# Quokka plain\n\nquokka words here\n", daysAgo: 0)
+        await vault.start()
+        var actions = FinderActions(open: { _, _ in })
+        actions.openBeside = { _, _ in }
+        let finder = FinderController(index: vault.index, actions: actions)
+        finder.staysOpen()
+        let page = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1180, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
+        page.isReleasedWhenClosed = false
+        page.orderFront(nil)
+        defer { page.orderOut(nil) }
+
+        func snap(_ name: String, text: String) async throws {
+            for (mode, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                page.appearance = NSAppearance(named: look)
+                finder.show(over: page, text: text)
+                finder.model.setForMyAIs(true)
+                #expect(await finderWait { finder.model.shown?.forMyAIs == true && finder.model.shown?.text == text })
+                if let row = finder.model.rows.firstIndex(where: { $0.item?.aiKind == .skill }) { finder.model.mark(row) }
+                #expect(await finderWait { finder.model.preview?.path == finder.model.markedItem?.path && finder.model.preview != nil })
+                finder.view.layoutSubtreeIfNeeded()
+                let rep = try #require(finder.view.bitmapImageRepForCachingDisplay(in: finder.view.bounds))
+                finder.view.cacheDisplay(in: finder.view.bounds, to: rep)
+                try #require(rep.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("\(name)-\(mode).png"))
+                finder.close()
+            }
+        }
+        try await snap("6-ai-filter", text: "")
+        try await snap("7-ai-filter-search", text: "quokka")
+    }
+
     /// Work on the main thread, by its own clock:
     ///
     ///     CONTEXT_FINDER_BENCH=10000 ./Scripts/test.sh -c release -Xswiftc -enable-testing --filter numbers
