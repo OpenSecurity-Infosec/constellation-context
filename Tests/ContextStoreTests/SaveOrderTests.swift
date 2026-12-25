@@ -7,8 +7,8 @@ import Testing
 /// Two and three programs that save the same file at the same moment, in every
 /// order their steps can take, and not only in those a busy Mac happens on.
 ///
-/// `SAVE_ORDERS=20000` tries so many orders of each scene, with more
-/// interruptions, and as many by chance.
+/// `SAVE_ORDERS=20000` tries so many orders of each scene and each way to type,
+/// with more interruptions, and as many by chance.
 @Suite struct SaveOrderTests {
     private final class Words: @unchecked Sendable {
         private let lock = NSLock()
@@ -158,8 +158,11 @@ import Testing
         }
     }
 
+    private static let deep = ProcessInfo.processInfo.environment["SAVE_ORDERS"].flatMap { Int($0) }
+    /// The one that lost words is enough for every day.
+    private static let ways: [Way] = deep == nil ? [.ownLine] : Way.allCases
+
     private static func check(interruptions: Int, _ make: () throws -> SaveOrders.Run) rethrows {
-        let deep = ProcessInfo.processInfo.environment["SAVE_ORDERS"].flatMap { Int($0) }
         let found = try SaveOrders.all(interruptions: deep == nil ? interruptions : 6, limit: deep ?? .max, make)
         #expect(found.failures.isEmpty, "\(found.failures)")
         #expect(found.isComplete || deep != nil)
@@ -179,8 +182,9 @@ import Testing
     /// b0, stays.
     @Test func theOtherProgramHasNotSeenTheLastSave() {
         let scene = Scene()
-        let order = [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1]
-        _ = SaveOrders.play(scene.run([scene.typing("a", .ownLine, 1), scene.typing("b", .ownLine, 2)]), order)
+        let order = [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 1, 1]
+        let trace = SaveOrders.play(scene.run([scene.typing("a", .ownLine, 1), scene.typing("b", .ownLine, 2)]), order)
+        #expect(trace.map(\.who).starts(with: order))
         #expect(read(scene.url) == "shared\nA\na0.\nB\nb1.\nb0.\nC\n")
         let what = Self.verdict(scene.vault, scene.vault.scratch, scene.words)
         #expect(what == nil)
@@ -193,7 +197,8 @@ import Testing
     @Test func aSaveOnTopOfOneThatIsTakenBack() {
         let scene = Scene("shared\n")
         let order = [1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1]
-        _ = SaveOrders.play(scene.run([scene.typing("a", .atTheEnd, 2), scene.editing("b", .atTheEnd, 1)]), order)
+        let trace = SaveOrders.play(scene.run([scene.typing("a", .atTheEnd, 2), scene.editing("b", .atTheEnd, 1)]), order)
+        #expect(trace.map(\.who).starts(with: order))
         #expect(read(scene.url) == "shared\nb0.\na1.\n")
         let what = Self.verdict(scene.vault, scene.vault.scratch, scene.words)
         #expect(what == nil)
@@ -201,35 +206,35 @@ import Testing
 
     // MARK: - All orders
 
-    @Test(arguments: Way.allCases) private func twoType(way: Way) {
+    @Test(arguments: ways) private func twoType(way: Way) {
         Self.check(interruptions: 4) {
             let scene = Scene()
             return scene.run([scene.typing("a", way, 1), scene.typing("b", way, 2)])
         }
     }
 
-    @Test(arguments: Way.allCases) private func oneTypesAndAnAIEdits(way: Way) {
+    @Test(arguments: ways) private func oneTypesAndAnAIEdits(way: Way) {
         Self.check(interruptions: 3) {
             let scene = Scene()
             return scene.run([scene.typing("a", way, 2), scene.editing("b", way, 1)])
         }
     }
 
-    @Test(arguments: Way.allCases) private func twoTypeAndAnAIEdits(way: Way) {
+    @Test(arguments: ways) private func twoTypeAndAnAIEdits(way: Way) {
         Self.check(interruptions: 2) {
             let scene = Scene()
             return scene.run([scene.typing("a", way, 1), scene.typing("b", way, 1), scene.editing("c", way, 1)])
         }
     }
 
-    @Test(arguments: Way.allCases) private func twoSaveADocument(way: Way) throws {
-        try Self.check(interruptions: 3) {
+    @Test(arguments: ways) private func twoSaveADocument(way: Way) throws {
+        try Self.check(interruptions: 4) {
             let vault = tempVault(), words = Words(), workspace = Workspace(vault: vault)
             _ = try workspace.apply(.createProject(name: "P"))
             let docs = workspace.project("P").docs, url = docs.appendingPathComponent("D.md")
             try VaultFile.create(Data("shared\nA\nB\nC\n".utf8), at: url)
             return SaveOrders.Run(
-                programs: ["a", "b"].map { Self.document(vault, url, $0, way, rounds: 2, words) },
+                programs: [Self.document(vault, url, "a", way, rounds: 1, words), Self.document(vault, url, "b", way, rounds: 2, words)],
                 verdict: { Self.verdict(vault, docs, words) })
         }
     }
@@ -246,7 +251,7 @@ import Testing
     }
 
     /// Its words stay, and so do ours that weren't in the file before.
-    @Test(arguments: Way.allCases) private func twoTypeAndAnotherEditorDoesNotLook(way: Way) {
+    @Test(arguments: ways) private func twoTypeAndAnotherEditorDoesNotLook(way: Way) {
         Self.check(interruptions: 2) {
             let scene = Scene()
             return scene.run([scene.typing("a", way, 1), scene.typing("b", way, 1), Self.blind(scene.url, "c", way, scene.words)])
