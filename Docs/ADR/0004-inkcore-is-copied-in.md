@@ -32,7 +32,7 @@ All of the source and `Package.swift` were read before anything was compiled.
 | File access | Only `InkbookPackage.swift`, which is left out |
 | Hidden or direction-changing characters | None |
 | Force unwraps | Four, removed |
-| Other ways to stop the app | `Int(Double)` on numbers from a file, a dictionary that traps on a repeated id. Fixed |
+| Other ways to stop the app | `Int(Double)` on numbers from a file, a dictionary that traps on a repeated id, fills and dashes that never finish on a huge shape. Fixed |
 
 InkDraw's own 100 tests passed on this Mac in a scratch copy. They use XCTest, which the test machine does not have, so they are not copied in.
 
@@ -46,7 +46,9 @@ It promises a lossless round trip. It does not give one. On a plain open and sav
 - rounds `seed`, `roughness` and any whole number above 2^53, and rewrites the file's `version`;
 - sorts every key.
 
-`BoardFile` fixes this without changing the codec's model. It keeps the file's JSON as written. On save it runs the codec on the board as opened and on the board as edited, and applies only the difference to the original. A file with no edits is returned byte for byte.
+`BoardFile` fixes this without changing the codec's model. It keeps the file's JSON as written. On save it runs the codec on the board as opened and on the board as edited, and applies only the difference to the original. A file with no edits is returned byte for byte. Text is compared by its bytes, because Swift counts `é` in one code point and in two as equal.
+
+A fill, line or arrowhead style that the codec does not know is kept until somebody chooses another one.
 
 ### What was left out
 
@@ -66,14 +68,30 @@ The plugin also lists every text shape's words in the Markdown, and may prefer t
 
 ### Joining two copies
 
-`BoardMerge` follows Excalidraw: the higher `version` wins, then the lower `versionNonce`. Excalidraw keeps the local copy when both are equal, and it has no real order for shapes without an `index`. Either can leave two people with different boards. `BoardMerge` settles the first by the shape's content, and puts shapes without an `index` on top, by id. A board where no shape has an `index` gets indexes in drawing order first.
+`BoardMerge` follows Excalidraw: the higher `version` wins, then the lower `versionNonce`. Excalidraw keeps the local copy when both are equal, and it has no real order for shapes without an `index`. Either can leave two people with different boards. `BoardMerge` settles the first by the shape's content.
+
+For the second, `BoardFile` repairs the board in memory when it opens, as Excalidraw does in `restoreElements` (`packages/excalidraw/data/restore.ts`) and `syncInvalidIndices` (`packages/element/src/fractionalIndex.ts`), both read at commit `c2afe49b0c37eef1983e65fc6a4a15d873a1fd0c`:
+
+- **Indexes follow the order of the array.** One that is missing, malformed or out of order is replaced. As many as possible are kept.
+- **No shape is dropped for having the id of another.** The first shape keeps the id. The second `a` becomes `a-2`, and a shape with no id becomes `shape-2`. `renamedShapes` lists the new ids. Excalidraw picks random ids; these are the same for everyone who opens the file.
+
+Opening and saving without an edit still gives the same bytes. The first save after an edit also writes the repairs, so an old file without indexes gets them, as it would in Excalidraw. If they were not written, reopening the file could give shapes other indexes than the people on the same board already have.
+
+A received shape that is broken is left out, and `merge` returns its id. The rest of the message is taken.
+
+### Limits
+
+`encoded()` and `merge` check the same limits as opening a file, so a file we cannot reopen is never written: 100 MB, on disk and unpacked, counted as UTF-8; 100,000 shapes; 128 levels; 5,000,000 values; 10,000,000 pixels.
+
+Drawing has limits too. One shape gets about 20,000 fill lines and as many dashes. Past that the lines are spaced wider and drawn thicker. One SVG gets 400,000 points beyond four for each point in the file. Shapes after that are drawn with a plain fill and a plain line. A zigzag-filled square with the standard 2-pixel line reaches the first limit at about 470 pixels.
 
 ## Consequences
 
 - We own this code. Nobody sends us its fixes.
 - New shape types and styles survive a save, but are not drawn until we add them.
-- A shape more than 10,000,000 pixels away or wide, a file over 100 MB, JSON nested deeper than 128 levels, and text with half of a surrogate pair are refused with a typed error. The file is not changed.
-- Whoever edits a shape must raise its `version` and pick a new `versionNonce`, or a merge will not see the edit. InkCore's editing functions do not do this.
+- A file past one of the limits, and text with half of a surrogate pair, are refused with a typed error. The file is not changed.
+- Shapes are deleted by setting `isDeleted`, never by taking them out of the array. Images in `files` are not merged. An arrow or a text can point at a shape that is gone.
+- Whoever edits a shape must raise its `version` and pick a new `versionNonce`, or a merge will not see the edit. InkCore's editing functions do not do this. After a change of order, `updateIndexes()` says which shapes need it.
 
 ### How to update
 
@@ -91,6 +109,7 @@ The plugin also lists every text shape's words in the Markdown, and may prefer t
 ## Verification
 
 - `Tests/InkCoreTests` round-trips every file in its `Fixtures` folder. Sixteen are public MIT-licensed drawings and seven are made for the tests. `Fixtures/SOURCES.md` lists them.
-- Every shape in every file is moved and saved, and nothing else may differ.
+- Every shape in every file is moved and saved, and nothing else may differ, except for indexes that were missing.
+- New indexes were compared with Excalidraw's own JavaScript for 4,008 random cases, once and by hand. Eighteen of them are in the test suite.
 - 500 random message orders, with fixed seeds, end in the same board on every copy.
-- Saved files were opened in the real Excalidraw component, version 0.18.0, once and by hand. `Fixtures/SOURCES.md` has the result. It is not part of the test suite, and Obsidian itself has not been tried.
+- Saved files were opened in the real Excalidraw component, version 0.18.0, once and by hand. `Fixtures/SOURCES.md` has the result. It is not part of the test suite, it was done before indexes were repaired on opening, and Obsidian itself has not been tried.
