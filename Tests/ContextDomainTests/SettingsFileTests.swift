@@ -98,7 +98,7 @@ import Testing
          "models":{"jobs":{"ask":5,"read":{"model":"m","thinking":12}}}}
         """#
         let (settings, saved) = try pass(text)
-        #expect(settings.fontSize == 14)
+        #expect(settings.fontSize == 18)
         #expect(settings.pinOnTop)
         #expect(settings.writing.waitMS == 700)
         #expect(settings.writing.quietAfterPasses == 9)
@@ -130,6 +130,52 @@ import Testing
         #expect(settings.ais.noAIEverSees == ["#clients", "#private"])
         #expect(settings.writing.neverFrom == ["#diary", "#private"])
         #expect(saved == (try object(text)))
+    }
+
+    /// After damage nobody knows what the person had hidden, and a save by the
+    /// app must not turn that into "nothing".
+    @Test(arguments: ["", "{", "[]", #"{"ais":3}"#, #"{"ais":[]}"#, ##"{"ais":{"noAIEverSees":["#a"],"noAIEverSees":[]}}"##])
+    func aLostPrivacyListStaysLostUntilThePersonSays(text: String) throws {
+        #expect(throws: (any Error).self) { try ContextSettings.noAIEverSees(in: Data(text.utf8)) }
+        try inTempFolder { url in
+            try write(text, to: url)
+            var settings = ContextSettings.load(from: url)
+            #expect(!settings.ais.knowsWhatNoAISees)
+            for size in [17.0, 18] {
+                settings.fontSize = size
+                try settings.save(to: url)
+                settings = ContextSettings.load(from: url)
+                #expect(settings.fontSize == size && !settings.ais.knowsWhatNoAISees)
+                #expect(throws: (any Error).self) { try ContextSettings.noAIEverSees(in: Data(contentsOf: url)) }
+            }
+            // Put back as it was, by undo.
+            let before = settings.ais.savedList
+            settings.ais.noAIEverSees = ["#private", "#client"]
+            #expect(settings.ais.knowsWhatNoAISees)
+            try settings.save(to: url)
+            #expect(try ContextSettings.noAIEverSees(in: Data(contentsOf: url)) == ["#private", "#client"])
+            settings.ais.savedList = before
+            try settings.save(to: url)
+            #expect(!ContextSettings.load(from: url).ais.knowsWhatNoAISees)
+        }
+    }
+
+    @Test func theListIsReadStrictlyForAIs() throws {
+        func list(_ text: String) throws -> [String] { try ContextSettings.noAIEverSees(in: Data(text.utf8)) }
+        #expect(try list("{}") == ["#private"])
+        #expect(try list(#"{"ais":{"future":1}}"#) == ["#private"])
+        // As for every setting: null is nothing chosen.
+        #expect(try list(#"{"ais":{"noAIEverSees":null}}"#) == ["#private"])
+        #expect(try list(#"{"ais":{"noAIEverSees":[]}}"#) == [])
+        #expect(try list(##"{"ais":{"noAIEverSees":["#a \"b\" \\", "C/"]},"fontSize":"?"}"##) == [##"#a "b" \"##, "C/"])
+        for bad in [##"["#a", 5]"##, "5", #""lost""#, #"{"a":1}"#] {
+            #expect(throws: (any Error).self, "\(bad)") { try list(#"{"ais":{"noAIEverSees":\#(bad)}}"#) }
+        }
+        try inTempFolder { url in
+            #expect(ContextSettings.load(from: url).ais.knowsWhatNoAISees, "no file: nobody chose anything")
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            #expect(!ContextSettings.load(from: url).ais.knowsWhatNoAISees)
+        }
     }
 
     @Test func changesInEveryGroupSurvive() throws {

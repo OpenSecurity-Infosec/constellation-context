@@ -29,6 +29,11 @@ public struct SettingsLeftovers: Equatable, Sendable {
     var unread: [String: Unread] = [:]
     /// Known keys that were in the file. Bookkeeping, so not part of equality.
     var present: Set<String> = []
+    /// Keys whose value was lost with a damaged file, where a default would do
+    /// harm. Saved as `lostMark`, which is unreadable on purpose, until the
+    /// person chooses again. Not part of equality either.
+    var lost: Set<String> = []
+    static let lostMark = "lost"
 
     public init() {}
 
@@ -156,7 +161,9 @@ extension SettingsGroup {
             try c.encode(value, forKey: SettingsKey(key))
         }
         for field in Self.fields {
-            if let unread = leftovers.unread[field.key], unread.standIn == field.json(self) {
+            if leftovers.lost.contains(field.key) {
+                try c.encode(SettingsLeftovers.lostMark, forKey: SettingsKey(field.key))
+            } else if let unread = leftovers.unread[field.key], unread.standIn == field.json(self) {
                 try c.encode(unread.original, forKey: SettingsKey(field.key))
             } else if leftovers.present.contains(field.key) || !field.isDefault(self) {
                 try field.write(self, &c)

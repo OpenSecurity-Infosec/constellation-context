@@ -5,6 +5,7 @@ import ContextDomain
 enum SettingsShown {
     static let ids: Set<String> = [
         "general.vimMode",
+        "general.theme",
         "fontSize",
         "pinOnTop",
         "showMenuBarExtra",
@@ -19,6 +20,7 @@ enum SettingsShown {
         "usage.paused",
         "ais.known",
         "ais.trustedEditsSaveRightAway",
+        "ais.noAIEverSees",
     ]
 
     /// Linked vaults live outside `ContextSettings`, so they are a custom

@@ -67,6 +67,10 @@ struct IndexExtractor: Sendable {
     }
 
     let registry: DocumentRegistry
+    /// For the index only `#private` counts, because the person's list can
+    /// change at any time and no file changes with it. Whoever reads for an AI
+    /// gives the list as it is now.
+    var hidden = HiddenFromAIs.onlyPrivate
 
     func read(_ path: String, at url: URL) async throws -> Result {
         guard let stamp = FileStamp.of(url) else { return .gone }
@@ -112,12 +116,12 @@ struct IndexExtractor: Sendable {
         var text = record.body
         if Self.isText(format) {
             let data = try opened.file.data(limit: Self.largestText)
-            record.isHiddenFromAI = NotePrivacy.isPrivate(data: data)
+            record.isHiddenFromAI = hidden.hides(data: data)
             // No reader for it yet, but its front matter counts.
             if opened.isNameOnly { text = String(data: data, encoding: .utf8) ?? "" }
         } else {
             // Bytes nobody can read could say `private: true`.
-            record.isHiddenFromAI = format == .unknown || NotePrivacy.isPrivate(text: text)
+            record.isHiddenFromAI = format == .unknown || hidden.hides(text: text)
         }
         guard format == .markdown || format == .excalidrawMarkdown else { return }
 

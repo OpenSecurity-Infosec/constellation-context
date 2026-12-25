@@ -9,7 +9,7 @@ import SwiftUI
 /// nothing in the file can act here (ADR-0003). Values and closures in: the
 /// host passes what `DocumentRegistry.open` and `ReaderHelper` gave it. If
 /// either fails, the host shows the file's name, kind, size and the error's
-/// sentence instead of this pane. No window hosts it yet.
+/// sentence instead of this pane.
 struct PDFPane: View {
     let title: String
     let passages: [Passage]
@@ -21,27 +21,26 @@ struct PDFPane: View {
 
     private let pageSizes: [CGSize]
     private let byPage: [Int: [Passage]]
+    /// The Library's side panel shares it.
+    private let selection: PassageSelection
 
     @State private var position = ScrollPosition()
     /// What is shown, in the scroll view's own coordinates.
     @State private var shown = CGRect.zero
     @State private var zoom = 1.0
-    @State private var selection = PassageSelection()
     @GestureState private var pinch = 1.0
     @FocusState private var isFocused: Bool
 
     /// `pageSizes` in points, for every page. `onToggleLeaveOut` saves
     /// `Passage.mark`, not the id.
     init(
-        title: String, pageSizes: [CGSize], passages: [Passage], leftOutIDs: Set<String>,
+        title: String, pageSizes: [CGSize], passages: PagePassages, leftOutIDs: Set<String>, selection: PassageSelection,
         loadPage: @escaping (Int, Int) async throws -> PagePicture, onOpenLink: @escaping (URL) -> Void,
         onToggleLeaveOut: @escaping (Passage) -> Void
     ) {
-        (self.title, self.pageSizes, self.passages, self.leftOutIDs) = (title, pageSizes, passages, leftOutIDs)
+        (self.title, self.pageSizes, self.passages, self.leftOutIDs) = (title, pageSizes, passages.all, leftOutIDs)
         (self.loadPage, self.onOpenLink, self.onToggleLeaveOut) = (loadPage, onOpenLink, onToggleLeaveOut)
-        byPage = passages.reduce(into: [:]) { pages, passage in
-            for page in Set(passage.areas.map(\.page)) { pages[page, default: []].append(passage) }
-        }
+        (byPage, self.selection) = (passages.byPage, selection)
     }
 
     var body: some View {

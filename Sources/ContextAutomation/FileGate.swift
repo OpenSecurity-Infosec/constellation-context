@@ -23,7 +23,7 @@ struct FileGate {
     }
 
     enum Refusal: Error {
-        /// Missing, private, outside the vault, or in a place no tool may
+        /// Missing, hidden from AIs, outside the vault, or in a place no tool may
         /// read. They all look the same from outside.
         case notFound
         case failed(HandoverError)
@@ -34,7 +34,8 @@ struct FileGate {
     // MARK: - Where
 
     /// A file's real place, with every link followed. Nil for anything
-    /// outside the vault, hidden, in the trash or in Clipboard.
+    /// outside the vault, in a folder whose name begins with a dot, in the
+    /// trash, in Clipboard or in a folder the person keeps from AIs.
     func locate(_ path: String) -> (url: URL, path: String)? {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         guard !path.isEmpty, !path.contains("\0"),
@@ -47,6 +48,8 @@ struct FileGate {
         let inside = String(real.dropFirst(prefix.count))
         let folders = inside.split(separator: "/")
         guard !folders.contains(where: { $0.hasPrefix(".") }), folders.first?.lowercased() != "clipboard" else { return nil }
+        guard let hidden = try? vault.hiddenFromAIs(), !hidden.hides(at: vault.url(forRelativePath: path)),
+              !hidden.hides(at: URL(fileURLWithPath: real)) else { return nil }
         // A hard link is an ordinary file here. Whoever put one in the vault
         // has put the file in the vault.
         var info = stat()
@@ -63,6 +66,17 @@ struct FileGate {
     }
 
     // MARK: - Whether
+
+    /// Whether `add_document` may copy it into a project: any file out of the
+    /// vault, which the AI's own app can read anyway. In the vault, only what
+    /// `open` gives. Its answer is the same, too, for one that is not there.
+    func mayCopy(_ url: URL) -> Bool {
+        guard let hidden = try? vault.hiddenFromAIs(), !hidden.hides(at: url) else { return false }
+        guard let root = Self.realPath(vault.root.path), let real = Self.realPath(url.path) else { return false }
+        guard real.hasPrefix(root + "/") else { return true }
+        do { _ = try open(String(real.dropFirst(root.count + 1))) } catch Refusal.failed { return true } catch { return false }
+        return true
+    }
 
     func open(_ path: String) throws -> Allowed {
         guard let (url, path) = locate(path) else { throw Refusal.notFound }
@@ -113,7 +127,7 @@ struct FileGate {
     /// companion is never handed over: its marks tell where the gaps are.
     private func checkOwnText(_ file: DocumentFile) throws {
         guard Self.isText(file.format, name: file.name) else { return }
-        guard let data = try? file.data(limit: Self.largestText), !NotePrivacy.isPrivate(data: data),
+        guard let data = try? file.data(limit: Self.largestText), let hidden = try? vault.hiddenFromAIs(), !hidden.hides(data: data),
               let text = NoteFileText.decode(data), !Companion.isCompanion(text)
         else { throw Refusal.notFound }
     }

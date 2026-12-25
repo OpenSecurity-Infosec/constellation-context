@@ -104,10 +104,13 @@ extension IndexReader {
     /// the words, then text. The recent win ties, and matches in the text that
     /// are about as good count as a tie.
     /// - Parameter aiKinds: only files that are for the person's AIs in one
-    ///   of these kinds. Nil is no limit; an empty set matches nothing. With
-    ///   an empty `text` it lists everything of those kinds, newest first.
+    ///   of these kinds. Hidden notes stay in, with their lock: this is the
+    ///   person's own view, and no AI gets anything from it. Nil is no limit; an empty
+    ///   set matches nothing. With an empty `text` it lists everything of those
+    ///   kinds, newest first.
     public func find(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil) async throws -> PersonAnswer {
         try await call { call in try read(call) { db in
+            let hidden = HiddenForPerson(vault, call.root)
             func isKnown(_ sql: String, _ values: [SQLiteValue]) throws -> Bool { try !db.query(sql + " LIMIT 1", bindings: values).isEmpty }
             let query = try IndexQuery.forPerson(text) { try isKnown("SELECT 1 FROM prop WHERE key = ?", [.text($0)]) }
             let matcher = TextMatcher(forPerson: query.terms)
@@ -167,11 +170,16 @@ extension IndexReader {
                 }
             }
             var seen = Set<String>()
-            for item in rows.map({ Row($0).item }) where seen.insert(item.path).inserted {
+            for var item in rows.map({ Row($0).item }) where seen.insert(item.path).inserted {
                 try Task.checkCancellation()
+                var body = ""
+                if !matcher.isEmpty || hidden.needsText {
+                    body = try db.query("SELECT t.body FROM item i JOIN item_text t ON t.id = i.id WHERE i.path = ?", bindings: [.text(item.path)])
+                        .first?.text(at: 0) ?? ""
+                }
+                item.isHiddenFromAI = item.isHiddenFromAI || hidden.holds(item.path, body)
                 guard !matcher.isEmpty else { answer.hits.append(SearchHit(item: item)); continue }
-                let body = try db.query("SELECT t.body FROM item i JOIN item_text t ON t.id = i.id WHERE i.path = ?", bindings: [.text(item.path)])
-                let snippet = matcher.snippet(of: body.first?.text(at: 0) ?? "")
+                let snippet = matcher.snippet(of: body)
                 answer.hits.append(SearchHit(item: item, snippet: snippet.text, matches: snippet.matches))
             }
             if answer.hits.isEmpty {
@@ -189,24 +197,48 @@ extension IndexReader {
     }
 }
 
+/// What the person keeps from AIs, for marks on their own screen. The text is
+/// the index's, so it can be a moment old. When the list can't be read
+/// everything is hidden, as it is for the tools.
+private struct HiddenForPerson {
+    private let hidden: HiddenFromAIs?
+    private let root: VaultFolder.Root
+
+    init(_ vault: BaseVault, _ root: VaultFolder.Root) {
+        hidden = try? vault.hiddenFromAIs()
+        self.root = root
+    }
+
+    var needsText: Bool { hidden?.hasTags == true }
+
+    func holds(_ path: String, _ text: String) -> Bool {
+        guard let hidden else { return true }
+        return hidden.hides(at: root.url(path)) || (hidden.hasTags && hidden.hides(text: text))
+    }
+}
+
 /// The same search without an index, for as long as there is none: it reads
 /// the notes themselves. Other files are not looked at. A note is read once
 /// and again when it changes.
 public actor NoteFiles {
     private let folder: VaultFolder
+    private let vault: BaseVault
     private let extractor = IndexExtractor(registry: .standard)
     private var notes: [String: IndexRecord] = [:]
 
     private let queue = DispatchSerialQueue(label: "context.index.files", qos: .userInitiated)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
-    public init(vaultRoot: URL, databaseURL: URL) { folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL) }
+    public init(vaultRoot: URL, databaseURL: URL, hiddenList: HiddenList = .standard) {
+        folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL)
+        vault = BaseVault(root: vaultRoot, hiddenList: hiddenList)
+    }
 
     /// For tests.
     var held: Set<String> { Set(notes.keys) }
 
     public func find(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil) async throws -> PersonAnswer {
-        let root = try folder.root()
+        let root = try folder.root(), hidden = HiddenForPerson(vault, root)
         let files = try VaultFolder.list("", in: root).files.filter { ["md", "markdown"].contains(($0.path as NSString).pathExtension.lowercased()) }
         // Nothing of a note that is gone stays in memory.
         let listed = Set(files.map(\.path))
@@ -240,6 +272,7 @@ public actor NoteFiles {
             guard let aiKinds else { return true }
             return note.aiKind.map { aiKinds.contains($0) } ?? false
         }
+        func isHidden(_ note: IndexRecord) -> Bool { note.isHiddenFromAI || hidden.holds(note.path, note.body) }
         for note in found where filters.allSatisfy({ fits(note, $0) }) && kindFits(note) {
             try Task.checkCancellation()
             guard !matcher.isEmpty else { ranked.append((0, note)); continue }
@@ -256,7 +289,7 @@ public actor NoteFiles {
             let snippet = matcher.isEmpty ? ("", []) : matcher.snippet(of: note.body)
             return SearchHit(item: IndexedItem(
                 path: note.path, kind: note.kind, title: note.title, modified: Date(timeIntervalSince1970: note.stamp.modified),
-                isHiddenFromAI: note.isHiddenFromAI, size: note.stamp.size, aiKind: note.aiKind), snippet: snippet.0, matches: snippet.1)
+                isHiddenFromAI: isHidden(note), size: note.stamp.size, aiKind: note.aiKind), snippet: snippet.0, matches: snippet.1)
         }
         if answer.hits.isEmpty {
             answer.unknownFilter = query.filters.first { filter in !found.contains { fits($0, filter) } }?.forPerson

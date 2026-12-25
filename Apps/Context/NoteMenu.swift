@@ -64,7 +64,7 @@ extension ContextWindowController {
         noteMenuItems(for: .more).forEach(menu.addItem)
         let y = view.isFlipped ? ZenMetrics.headerHeight : view.bounds.height - ZenMetrics.headerHeight
         let right = view.bounds.width - (inspectorOpen ? NoteInspector.width : 0)
-        menu.popUp(positioning: nil, at: NSPoint(x: right - 44, y: y), in: view)
+        menu.popUp(positioning: nil, at: NSPoint(x: right - HeaderMetrics.tileTrailing - CtxMetrics.tile, y: y), in: view)
     }
 
     /// Every pad, with its ⌘1–⌘9 key in the name, and New Project….

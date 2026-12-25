@@ -21,6 +21,8 @@ public struct IndexedItem: Equatable, Sendable {
     /// Last time the person opened it.
     public var opened: Date?
     /// Private, or Context couldn't read it well enough to be sure it isn't.
+    /// For the person's screen, so without a promise: every way to an AI looks
+    /// at the file itself.
     public var isHiddenFromAI = false
     public var size: Int64 = 0
     /// What the file is for the person's AIs, if anything. Set from the

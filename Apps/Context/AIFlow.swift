@@ -26,11 +26,20 @@ extension ContextWindowController {
     }
 
     /// What an AI may never see, as everywhere else in Context.
-    static var textGuard: TextGuard {
+    static func textGuard(_ vault: BaseVault) -> TextGuard {
         TextGuard(
-            isPrivate: { NotePrivacy.isPrivate(text: $0) },
+            isPrivate: { !mayRead($0, of: nil, in: vault) },
             cover: { BlackOut.cover($0).text },
             holdsMark: { BlackOut.holdsMark($0) })
+    }
+
+    /// Whether a model may get this text of a note, right now: by its words, by
+    /// the folder its file is in, and by what the person listed under "No AI
+    /// ever sees". Quick enough for the main thread. What a companion says
+    /// needs the file read, and `isPrivateNow` asks that as well.
+    nonisolated static func mayRead(_ text: String, of file: URL?, in vault: BaseVault) -> Bool {
+        guard let hidden = try? vault.hiddenFromAIs(), !hidden.hides(text: text) else { return false }
+        return file.map { !hidden.hides(at: $0) } ?? true
     }
 
     func runAI(_ action: AIAction) {
@@ -41,6 +50,11 @@ extension ContextWindowController {
         let text = note.text
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             aiState = .failed("This note is empty.")
+            render(preservingFocus: true)
+            return
+        }
+        do { _ = try workspace.vault.hiddenFromAIs() } catch {
+            aiState = .failed(HiddenListError.messageForPerson)
             render(preservingFocus: true)
             return
         }
@@ -55,7 +69,7 @@ extension ContextWindowController {
         }
         aiState = .thinking("\(action.title) with \(AIConfig.model.model)…")
         render(preservingFocus: true)
-        let actions = AIActions(client: aiClient(), textGuard: Self.textGuard)
+        let actions = AIActions(client: aiClient(), textGuard: Self.textGuard(workspace.vault))
         let sent = (pad: pad, id: noteID), other = target, workspace = workspace
         let refusal: @Sendable () async -> AIActionError? = {
             if await Self.isPrivateNow(sent.pad, sent.id, in: workspace) { return .privateNote }
@@ -88,8 +102,8 @@ extension ContextWindowController {
         }
     }
 
-    /// Asks the file too: another program may have made the note private, and
-    /// Context reads that only later.
+    /// Asks the file too: another program may have made the note private, or
+    /// moved it to a folder no AI ever sees, and Context reads that only later.
     ///
     /// A companion can make it private too. One that leaves only parts out
     /// counts as well, because an action sends the whole note.
@@ -101,14 +115,15 @@ extension ContextWindowController {
                     // It may go by another name now. One that is gone says nothing.
                     let there = FileManager.default.fileExists(atPath: file.url.path) ? file.url : file.identity?.location(in: vault)
                     done.resume(returning: there.map { file in
-                        guard let data = try? Data(contentsOf: file), !NotePrivacy.isPrivate(data: data) else { return true }
+                        guard let data = try? Data(contentsOf: file), let hidden = try? vault.hiddenFromAIs(), !hidden.hides(file, data) else { return true }
                         return CompanionRule(vault: vault).verdict(for: file, bytes: data) != .whole
                     } ?? false)
                 }
             }
             if isPrivate { return true }
         }
-        return store.note(id: id).map { NotePrivacy.isPrivate(text: $0.text) } ?? false
+        // One that isn't saved yet will be in the pad's folder.
+        return store.note(id: id).map { !mayRead($0.text, of: store.folder, in: vault) } ?? false
     }
 
     func cancelAI() {

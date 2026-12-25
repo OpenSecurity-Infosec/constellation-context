@@ -117,6 +117,12 @@ The Constellation router lives at `~/Projects/constellation-workspace/constellat
 
 The apps share no Swift package yet. Do not create one without an ADR.
 
+## Compare the app with the design boards
+
+- Make pictures: `CONTEXT_BOARD_DIR=/tmp/app ./Scripts/test.sh --filter BoardPictures` (each test calls `boardPicture(window, NN)` and writes a 1180x760 `board-NN.png`; skipped without the variable).
+- Compare: `Scripts/compare-boards.py --boards <canvas folder> --app /tmp/app --out /tmp/cmp` (needs macOS `sips` and Chrome); `--only 1,14` limits it. The boards stay outside the repo.
+- Open `/tmp/cmp/index.html` (side by side, overlay slider, difference, boards with no app picture listed); agents look at `/tmp/cmp/pairs/NN.png`.
+
 ## Gotchas
 
 - **Global hotkeys and input-method candidate windows** cannot be tested automatically. They need a manual pass in the installed app.

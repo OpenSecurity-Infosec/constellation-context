@@ -98,6 +98,8 @@ public struct ObsidianConnector: VaultConnector {
         }
     }
 
+    public func file(of ref: VaultNoteRef) -> URL? { try? fileURL(for: ref.noteID) }
+
     public func read(_ ref: VaultNoteRef) async throws -> VaultNote {
         let url = try fileURL(for: ref.noteID)
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { throw VaultError.notFound }

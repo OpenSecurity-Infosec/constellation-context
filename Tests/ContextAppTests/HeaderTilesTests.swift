@@ -40,8 +40,10 @@ import Testing
         var count = 0
         let rows = Int(ZenMetrics.headerHeight * CGFloat(rep.pixelsHigh) / CGFloat(rep.size.height))
         let scale = Double(rep.pixelsWide) / Double(rep.size.width)
-        for y in 0..<rows {
-            for x in Int(Double(fromX) * scale)..<min(rep.pixelsWide, Int(Double(toX ?? Int(rep.size.width)) * scale)) {
+        // The window's own 1 point line runs along the top and the right edge, and curves at the corners.
+        let edge = Int((2 * scale).rounded(.up))
+        for y in edge..<rows {
+            for x in Int(Double(fromX) * scale)..<min(rep.pixelsWide - edge, Int(Double(toX ?? Int(rep.size.width) - 14) * scale)) {
                 guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
                 let off = abs(c.redComponent - bg.redComponent) + abs(c.greenComponent - bg.greenComponent) + abs(c.blueComponent - bg.blueComponent)
                 if off > 0.02 { count += 1 }
@@ -54,6 +56,9 @@ import Testing
     func page(_ rep: NSBitmapImageRep) -> NSColor {
         rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh - 40) ?? .clear
     }
+
+    /// Where the three tiles begin: 18 from the right edge, 34 wide, 6 apart.
+    func tilesFrom(_ width: CGFloat) -> Int { Int(width - 18 - 3 * 34 - 2 * 6) }
 
     /// Right of the traffic lights.
     let afterLights = 76
@@ -80,7 +85,7 @@ import Testing
         defer { window.orderOut(nil) }
         controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 480)
         let rep = try render(window)
-        let tilesFrom = 720 - 12 - 5 * 24 - 4 * 4
+        let tilesFrom = tilesFrom(720)
         #expect(inked(rep, from: tilesFrom, background: page(rep)) > 200, "the tiles are drawn")
         #expect(inked(rep, from: afterLights, to: tilesFrom - 4, background: page(rep)) == 0, "no pad name on Scratch")
     }
@@ -93,7 +98,7 @@ import Testing
         controller.switchPad(.project("Larkspur"))
         controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 480)
         let rep = try render(window)
-        let tilesFrom = 720 - 12 - 5 * 24 - 4 * 4
+        let tilesFrom = tilesFrom(720)
         #expect(inked(rep, from: 300, to: 420, background: page(rep)) > 20, "the name is drawn in the middle")
         #expect(inked(rep, from: afterLights, to: 250, background: page(rep)) == 0)
         #expect(inked(rep, from: 470, to: tilesFrom - 4, background: page(rep)) == 0)
@@ -108,9 +113,9 @@ import Testing
         controller.switchPad(.project(name))
         controller.chrome.pointer(CGPoint(x: 180, y: 10), height: 480)
         let rep = try render(window)
-        let tilesFrom = 360 - 12 - 5 * 24 - 4 * 4
+        let tilesFrom = tilesFrom(360)
         #expect(inked(rep, from: afterLights, to: tilesFrom - 4, background: page(rep)) > 0)
-        #expect(inked(rep, from: afterLights, to: 150, background: page(rep)) == 0, "the name keeps off the lights")
+        #expect(inked(rep, from: afterLights, to: 140, background: page(rep)) == 0, "the name keeps off the lights")
         #expect(inked(rep, from: tilesFrom - 3, to: tilesFrom, background: page(rep)) == 0, "and off the tiles")
     }
 
@@ -118,13 +123,13 @@ import Testing
 
     @Test func theEyeShowsWhatTheGuardYields() throws {
         let text = "Plan the offsite\npassword: hunter2-correct-horse\nbook the room"
-        let gets = AIGets(text: text, textGuard: ContextWindowController.textGuard)
+        let gets = AIGets(text: text, textGuard: ContextWindowController.textGuard(BaseVault(root: FileManager.default.temporaryDirectory.appendingPathComponent("ctx-guard-\(UUID().uuidString)", isDirectory: true))))
         #expect(gets.text == BlackOut.cover(text).text)
         #expect(gets.tokens == (BlackOut.cover(text).text.count + 3) / 4)
     }
 
     @Test func aPrivateNoteGivesNoText() {
-        let gets = AIGets(text: "secret plans #private", textGuard: ContextWindowController.textGuard)
+        let gets = AIGets(text: "secret plans #private", textGuard: ContextWindowController.textGuard(BaseVault(root: FileManager.default.temporaryDirectory.appendingPathComponent("ctx-guard-\(UUID().uuidString)", isDirectory: true))))
         #expect(gets.content == .isPrivate)
         #expect(gets.text == nil)
         #expect(gets.tokens == 0)
@@ -176,6 +181,25 @@ import Testing
         #expect(item.title == "Share…")
     }
 
+    /// The plus and find tiles are gone; the same actions stay in the more menu and on their keys.
+    @Test func newNoteAndFindAreInTheMoreMenuAndOnTheirKeys() throws {
+        let controller = makeController()
+        defer { controller.window.orderOut(nil) }
+        for place in [ContextWindowController.NoteMenuPlace.more, .menuBar] {
+            let items = controller.noteMenuItems(for: place)
+            let new = try #require(items.first { $0.accessibilityIdentifier() == "note.new" })
+            let find = try #require(items.first { $0.accessibilityIdentifier() == "note.search" })
+            #expect(new.title == "New Note" && new.keyEquivalent == "n" && new.keyEquivalentModifierMask == .command)
+            #expect(find.title == "Find…" && find.keyEquivalent == "k" && find.keyEquivalentModifierMask == .command)
+        }
+    }
+
+    @Test func tilesAreTheDesignsSize() {
+        #expect(HeaderTileLook.size == CGSize(width: 34, height: 34))
+        #expect(HeaderTileLook.spacing == 6)
+        #expect(ZenMetrics.headerHeight == 52, "tiles start 18 from the top and are 34 high")
+    }
+
     @Test func moreMenuHasPadsAndTheOthersDoNot() throws {
         let controller = makeController()
         defer { controller.window.orderOut(nil) }
@@ -205,9 +229,10 @@ import Testing
             (obj as? NSView)?.subviews.forEach { collect($0, depth: depth + 1) }
         }
         if let hosting = controller.window.contentView?.subviews.first { collect(hosting, depth: 0) }
-        for id in ["overlay.padMenu", "overlay.newNote", "overlay.search", "overlay.aiReads", "overlay.share", "overlay.more"] {
+        for id in ["overlay.padMenu", "overlay.aiReads", "overlay.share", "overlay.more"] {
             #expect(ids.contains(id), "\(id) missing: \(ids)")
         }
+        #expect(!ids.contains("overlay.newNote") && !ids.contains("overlay.search"), "no plus or find tile: \(ids)")
     }
 
     // MARK: Fresh open

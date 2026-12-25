@@ -174,6 +174,23 @@ struct SettingsPanelView: View {
                         set: { model.setBool("general.vimMode", $0) }
                     )
                 )
+                highlighted("general.theme") {
+                    HStack {
+                        Text(SettingsPanelModel.title(for: "general.theme"))
+                            .font(.system(size: 16))
+                        Spacer()
+                        CtxSegmented(
+                            options: ColorTheme.allCases,
+                            title: { $0.displayName },
+                            selection: Binding(
+                                get: { model.settings.general.theme },
+                                set: { model.setText("general.theme", $0.rawValue) }
+                            ),
+                            label: SettingsPanelModel.title(for: "general.theme")
+                        )
+                        .accessibilityIdentifier("settings.theme")
+                    }
+                }
                 highlighted("fontSize") {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {

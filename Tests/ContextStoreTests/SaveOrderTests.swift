@@ -122,7 +122,7 @@ import Testing
                 step("reads the board")
                 guard let old = read(url) else { return }
                 step("saves " + word)
-                if FileSave.replace(Data(old.utf8), with: Data((old + word + "\n").utf8), at: url, swap: swap(step)) {
+                if FileSave.replace(Data(old.utf8), with: Data((old + word + "\n").utf8), at: url, hidden: .onlyPrivate, swap: swap(step)) {
                     words.add(word)
                     return
                 }

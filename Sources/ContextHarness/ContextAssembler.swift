@@ -23,6 +23,28 @@ public struct AssembledContext: Equatable, Sendable {
     /// (D37): not the kept-current file, not clipboard copies, not
     /// harness or router delivery, not `print_context`.
     public var privateNotesLeftOut: Int
+    /// Why there is no pack at all. `text` is then one plain sentence, which
+    /// is all that anybody gets.
+    public private(set) var withheld: Withheld?
+
+    public enum Withheld: Equatable, Sendable {
+        /// The whole project is in a folder the person keeps from AIs.
+        case hidden
+        /// Nobody knows what the person keeps from AIs.
+        case unknown
+
+        var sentence: String {
+            switch self {
+            case .hidden: "This project is kept from AIs, so there is no context to give."
+            case .unknown: HiddenListError.message
+            }
+        }
+    }
+
+    init(project: String, withheld: Withheld) {
+        self.init(project: project, text: withheld.sentence, sources: [], warnings: [withheld == .unknown ? HiddenListError.messageForPerson : withheld.sentence], truncated: false)
+        self.withheld = withheld
+    }
 
     public init(project: String, text: String, sources: [String], warnings: [String], truncated: Bool, privateNotesLeftOut: Int = 0) {
         self.project = BlackOut.cover(project).text
@@ -51,7 +73,8 @@ public struct AssembledContext: Equatable, Sendable {
 /// Privacy (D37): the check runs here, on the very bytes about to be
 /// included, before the budget — for the live context, each text
 /// document, and each linked-vault note (whose own text decides). A
-/// private or unreadable text source never enters the output; only a
+/// private or unreadable text source, or one the person keeps from AIs by a
+/// tag or a folder (`HiddenFromAIs`), never enters the output; only a
 /// count in `warnings` says something was left out. Non-text documents
 /// contribute only their file name as an attachment placeholder.
 ///
@@ -79,6 +102,11 @@ public struct ContextAssembler: Sendable {
         _ project: ProjectFiles,
         connectors: [String: any VaultConnector] = [:]
     ) async -> AssembledContext {
+        guard let hidden = try? project.vault.hiddenFromAIs() else { return AssembledContext(project: project.name, withheld: .unknown) }
+        // Missing isn't hidden: that has always been an empty pack.
+        if FileManager.default.fileExists(atPath: project.folder.path), hidden.hides(at: project.folder) {
+            return AssembledContext(project: project.name, withheld: .hidden)
+        }
         var sources: [String] = []
         var warnings: [String] = []
         var sections: [(title: String, body: String)] = []
@@ -92,7 +120,7 @@ public struct ContextAssembler: Sendable {
         var liveLeftOut = false
         if !FileManager.default.fileExists(atPath: project.contextFile.path) {
             // Nothing written yet: empty, not private.
-        } else if let data = try? Data(contentsOf: project.contextFile), let text = await Self.text(of: project.contextFile, data, rule),
+        } else if let data = try? Data(contentsOf: project.contextFile), let text = await Self.text(of: project.contextFile, data, rule, hidden),
                   !Companion.isCompanion(text) {
             live = MarkdownDocument(parsing: text).body.trimmingCharacters(in: .whitespacesAndNewlines)
         } else {
@@ -104,14 +132,14 @@ public struct ContextAssembler: Sendable {
         for url in project.documents() {
             let title = url.deletingPathExtension().lastPathComponent
             guard Self.textExtensions.contains(url.pathExtension.lowercased()) else {
-                guard Self.mayBeNamed(url, rule) else {
+                guard !hidden.hides(at: url), !Self.saysHidden(url, hidden), Self.mayBeNamed(url, rule) else {
                     privateLeftOut += 1
                     continue
                 }
                 sections.append((title, "_Attached file: \(url.lastPathComponent) (not text, not included)._"))
                 continue
             }
-            guard let data = try? Data(contentsOf: url), let text = await Self.text(of: url, data, rule) else {
+            guard let data = try? Data(contentsOf: url), let text = await Self.text(of: url, data, rule, hidden) else {
                 privateLeftOut += 1
                 continue
             }
@@ -127,8 +155,9 @@ public struct ContextAssembler: Sendable {
             }
             do {
                 let note = try await connector.read(reference.ref)
-                // The linked note's own text decides (D37).
-                if NotePrivacy.isPrivate(data: Data(note.document.text.utf8)) {
+                // The linked note's own text decides (D37), and its place if
+                // it has one: a linked vault may lie in a hidden folder.
+                if hidden.hides(data: Data(note.document.text.utf8)) || connector.file(of: reference.ref).map(hidden.hides(at:)) == true {
                     privateLeftOut += 1
                     continue
                 }
@@ -159,8 +188,8 @@ public struct ContextAssembler: Sendable {
     }
 
     /// What an AI may read of a text file, or nil when that is nothing.
-    private static func text(of file: URL, _ data: Data, _ rule: CompanionRule) async -> String? {
-        guard !NotePrivacy.isPrivate(data: data), let text = decode(data) else { return nil }
+    private static func text(of file: URL, _ data: Data, _ rule: CompanionRule, _ hidden: HiddenFromAIs) async -> String? {
+        guard !hidden.hides(file, data), let text = decode(data) else { return nil }
         switch rule.verdict(for: file, bytes: data) {
         case .whole: return text
         case .parts(let ids, let hash):
@@ -169,6 +198,13 @@ public struct ContextAssembler: Sendable {
             return try? opened.textForAI(leaving: LeaveOut(ids: ids, sourceHash: hash))
         case .unclear, .hidden: return nil
         }
+    }
+
+    /// A table or a script is text too, and can carry a tag. Other kinds have
+    /// a zero byte early on; what is written in those isn't looked at here.
+    private static func saysHidden(_ file: URL, _ hidden: HiddenFromAIs) -> Bool {
+        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe), !data.prefix(8_192).contains(0), let text = decode(data) else { return false }
+        return hidden.hides(text: text)
     }
 
     private static func mayBeNamed(_ file: URL, _ rule: CompanionRule) -> Bool {

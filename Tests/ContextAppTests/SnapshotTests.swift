@@ -1,5 +1,6 @@
 import AppKit
 @testable import ContextApp
+import ContextDomain
 import ContextStore
 import ContextVault
 import Foundation
@@ -24,7 +25,9 @@ import Testing
         let view = try #require(window.contentView?.superview ?? window.contentView)
         let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: rep)
-        let png = try #require(rep.representation(using: .png, properties: [:]))
+        // In sRGB, so a color in a picture is the color in the design.
+        let srgb = rep.converting(to: .sRGB, renderingIntent: .perceptual) ?? rep
+        let png = try #require(srgb.representation(using: .png, properties: [:]))
         try png.write(to: dir.appendingPathComponent("\(name).png"))
     }
 
@@ -114,7 +117,7 @@ import Testing
         controller.appendToCurrent("Larkspur kickoff\nPriya, Tom and Ada on the call\nstart Jan 11, two weeks\nvendor portal login: password: hunter2-correct-horse")
         controller.render()
         _ = try workspace.apply(.createProject(name: "Larkspur"))
-        let gets = AIGets(text: controller.note.text, textGuard: ContextWindowController.textGuard)
+        let gets = AIGets(text: controller.note.text, textGuard: ContextWindowController.textGuard(workspace.vault))
         let popover = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 320, height: 240), styleMask: [.borderless], backing: .buffered, defer: false)
         defer { popover.orderOut(nil) }
         popover.contentView = NSHostingView(rootView: AIGetsView(gets: gets).background(Color(nsColor: .windowBackgroundColor)))
@@ -230,5 +233,124 @@ import Testing
 
         model.reveal.openedNote()
         try snap(window, "06-library-note-opened")
+    }
+
+    // MARK: The canvas boards
+
+    /// The window at the design's size and text size 18, with the board's own text.
+    func boardWindow(text: String, theme: ColorTheme = .navy) -> ContextWindowController {
+        ContextSettings.shared.fontSize = 18
+        ContextSettings.shared.colorTheme = theme
+        ContextTheme.themeChanged()
+        let controller = ContextWindowController(workspace: tempWorkspace(), live: false)
+        let window = controller.window
+        window.setFrame(NSRect(x: 80, y: 80, width: 1180, height: 760), display: true)
+        window.makeKeyAndOrderFront(nil)
+        controller.appendToCurrent(text)
+        controller.render()
+        pump(0.5)
+        return controller
+    }
+
+    static let board1 = """
+    Larkspur kickoff
+    Priya, Tom and Ada on the call
+    start Jan 11, two weeks
+    web app + VPN portal, not payroll
+    tests after 8pm only
+    report to Priya, not the board
+    who owns the jump box? ask To
+    """
+
+    /// Board 1: where the title and each line sit, in points from the window's top left.
+    @Test func pageSitsWhereBoardOneDrawsIt() throws {
+        let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
+        defer { ContextSettings.shared.fontSize = saved.0; ContextSettings.shared.colorTheme = saved.1; ContextTheme.themeChanged() }
+        let controller = boardWindow(text: Self.board1)
+        defer { controller.window.orderOut(nil) }
+        let window = controller.window
+        let content = try #require(window.contentView)
+        #expect(abs(content.bounds.width - 1180) < 1.5 && abs(content.bounds.height - 760) < 1.5, "window is \(content.bounds.size)")
+        let tv = try #require(ContextTextView.active)
+        // The ink rows of the drawn window against the rows measured on the board
+        // (the first row of ink of the title and of each body line, in points).
+        let frame = try #require(window.contentView?.superview ?? window.contentView)
+        let rep = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
+        frame.cacheDisplay(in: frame.bounds, to: rep)
+        let scale = Double(rep.pixelsWide) / Double(frame.bounds.width)
+        func isInk(_ x: Int, _ y: Int, _ bg: NSColor) -> Bool {
+            guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+            return abs(c.redComponent - bg.redComponent) + abs(c.greenComponent - bg.greenComponent) + abs(c.blueComponent - bg.blueComponent) > 0.5
+        }
+        let bg = try #require(rep.colorAt(x: Int(100 * scale), y: Int(600 * scale))?.usingColorSpace(.deviceRGB))
+        var starts: [Int] = []
+        var inside = false
+        for y in Int(40 * scale)..<Int(420 * scale) {
+            let hit = (Int(260 * scale)..<Int(700 * scale)).contains { isInk($0, y, bg) }
+            if hit && !inside { starts.append(Int((Double(y) / scale).rounded())) }
+            inside = hit
+        }
+        let board = [102, 179, 217, 255, 293, 331]
+        #expect(starts.count >= 6, "rows \(starts)")
+        for (row, expected) in zip(starts, board) {
+            #expect(abs(row - expected) <= 2, "ink starts at \(row), the board has \(expected); rows \(starts)")
+        }
+        let inset = tv.textContainerInset.width + tv.textContainerOrigin.x - tv.textContainerInset.width
+        #expect(abs(tv.convert(NSPoint(x: tv.textContainerOrigin.x, y: 0), to: nil).x - 270) <= 2, "the column starts at 270; \(inset)")
+        #expect(tv.insertionPointColor == ContextTheme.color(.accent))
+    }
+
+    /// The column is 640 wide at 18, grows with the text, and keeps 32 from the sides.
+    @Test func columnScalesAndKeepsItsMargins() throws {
+        let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
+        defer { ContextSettings.shared.fontSize = saved.0; ContextSettings.shared.colorTheme = saved.1; ContextTheme.themeChanged() }
+        let controller = boardWindow(text: Self.board1)
+        defer { controller.window.orderOut(nil) }
+        let tv = try #require(ContextTextView.active)
+        func column() -> CGFloat { tv.bounds.width - 2 * tv.textContainerInset.width }
+        #expect(abs(column() - 640) < 2)
+        controller.window.setFrame(NSRect(x: 80, y: 80, width: 500, height: 600), display: true)
+        pump(0.3)
+        tv.placePage()
+        #expect(abs(tv.textContainerInset.width - 32) < 1.5, "never closer than 32: \(tv.textContainerInset.width)")
+    }
+
+    @Test(.enabled(if: dir != nil)) func boardsAndThemes() throws {
+        let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
+        defer { ContextSettings.shared.fontSize = saved.0; ContextSettings.shared.colorTheme = saved.1; ContextTheme.themeChanged() }
+        do {
+            let controller = boardWindow(text: Self.board1)
+            defer { controller.window.orderOut(nil) }
+            try snap(controller.window, "board1-scratch-navy")
+        }
+        do {
+            let controller = boardWindow(text: """
+            Larkspur kickoff
+            Priya, Tom and Ada on the call
+            start Jan 11, two weeks
+            web app + VPN portal, not payroll
+            tests after 8pm only
+            send the report to “Priya, not the board”
+            who owns the jump box? ask Tom
+            """)
+            defer { controller.window.orderOut(nil) }
+            let window = controller.window
+            let tv = try #require(ContextTextView.active)
+            window.makeFirstResponder(tv)
+            tv.setVim(on: true)
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+            for key in VimEditor.keys("<Esc>") { VimPage.event(key, in: window).map(tv.keyDown) }
+            controller.chrome.pointer(CGPoint(x: 900, y: 10), height: 760)
+            try snap(window, "board4-vim-navy")
+        }
+        for theme in ColorTheme.allCases {
+            for dark in theme.followsSystem ? [false, true] : [true] {
+                let controller = boardWindow(text: Self.board1, theme: theme)
+                defer { controller.window.orderOut(nil) }
+                controller.window.appearance = theme.followsSystem ? NSAppearance(named: dark ? .darkAqua : .aqua) : nil
+                controller.chrome.pointer(CGPoint(x: 900, y: 10), height: 760)
+                try snap(controller.window, "theme-\(theme.rawValue)-\(dark ? "dark" : "light")")
+            }
+        }
     }
 }

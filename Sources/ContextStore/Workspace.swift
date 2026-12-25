@@ -33,10 +33,15 @@ public enum ContextCommand: Equatable, Sendable {
     /// Moves a `docs/` file to the vault trash.
     case renameDocument(project: String, fileName: String, name: String)
     case removeDocument(project: String, fileName: String)
+    /// Brings it back from the vault trash. `trashed` is its name there, as
+    /// `removeDocument` gave it.
+    case restoreDocument(project: String, trashed: String)
     case attachReference(project: String, ProjectReference)
     case detachReference(project: String, VaultNoteRef)
     case setHarness(project: String, HarnessKind, enabled: Bool)
     case setRouterSync(project: String, enabled: Bool)
+    /// Which parts of a file AIs may read.
+    case companion(CompanionCommand)
     /// What an AI may ask for, and what the person decides about it (Turns/).
     case agent(AgentCommand)
     /// `seen` is what the person had on screen when they pressed: the state of
@@ -49,6 +54,9 @@ public enum CommandResult: Equatable, Sendable {
     case note(UUID)
     case restored(NoteStore.BulkRestoreResult)
     case project(String)
+    /// A `docs/` file's name after it moved, in `docs/` or in the trash.
+    case document(project: String, fileName: String)
+    case companion(CompanionSaved)
     case agent(AgentReply)
     case turn(TurnReport)
     case none
@@ -64,8 +72,9 @@ public enum WorkspaceError: Error, Equatable, Sendable {
     case changedSince
     /// The file is locked, or a link to a place outside the vault.
     case notWritable
-    /// Its companion makes the file private or leaves parts of it out for AIs.
-    /// A copy has another name and no companion, so it would lose that.
+    /// Its companion makes the file private or leaves parts of it out for AIs,
+    /// or it is in a folder that no AI may see. A copy is in another place and
+    /// has no companion, so it would lose that.
     case leftOutForAI
 }
 
@@ -74,6 +83,13 @@ public final class Workspace: @unchecked Sendable {
     public let vault: BaseVault
     private let lock = NSLock()
     private var stores: [Pad: NoteStore] = [:]
+    private var linkedVaults: [URL] = []
+    /// Folders of linked vaults, which may lie inside this one. Nothing is
+    /// ever created there.
+    public var linkedFolders: [URL] {
+        get { lock.withLock { linkedVaults } }
+        set { lock.withLock { linkedVaults = newValue } }
+    }
     /// For files in no pad, and for an AI's edits. Tests put another
     /// program's save beside it.
     var swap: @Sendable (URL, URL) -> Int32 = VaultFile.swap
@@ -82,6 +98,7 @@ public final class Workspace: @unchecked Sendable {
         self.vault = vault
         try? vault.ensure()
         for name in projects { FileSave.takeUpDrafts(in: project(name).docs, of: vault) }
+        CompanionMove.tidyTrash(of: vault)
     }
 
     public func store(for pad: Pad) -> NoteStore {
@@ -141,7 +158,12 @@ public final class Workspace: @unchecked Sendable {
         case .createNote(let pad, let text):
             return .note(store(for: pad).create(text: text).id)
         case .renameNote(let pad, let id, let name):
-            try existing(pad, id).rename(id: id, name: name)
+            let s = try existing(pad, id)
+            // As the store makes it. What isn't a name it refuses.
+            let plain = name.trimmingCharacters(in: .whitespacesAndNewlines), stem = plain.hasSuffix(".md") ? String(plain.dropLast(3)) : plain
+            if let old = s.fileURL(id: id), !stem.isEmpty, !stem.contains("/") {
+                try taking(companionOf: old, to: s.folder.appendingPathComponent(stem + ".md")) { try s.rename(id: id, name: name) }
+            } else { try s.rename(id: id, name: name) }
             return .note(id)
         case .setText(let pad, let id, let text):
             let s = try existing(pad, id)
@@ -163,15 +185,22 @@ public final class Workspace: @unchecked Sendable {
             try s.update(id: id, text: base.replacingCharacters(in: range, with: replacement), from: base as String)
             return .note(id)
         case .trash(let pad, let id):
-            try existing(pad, id).trash(id: id)
+            trashNote(try existing(pad, id), id)
             return .none
         case .restore(let pad, let id):
-            try existing(pad, id).restore(id: id)
+            _ = try restoreNote(try existing(pad, id), id, now: nil)
             return .note(id)
         case .restoreMany(let pad, let ids, let now):
-            return .restored(store(for: pad).restoreMany(ids: ids, now: now))
+            let s = store(for: pad)
+            var all = NoteStore.BulkRestoreResult(restored: 0, skippedExpired: 0)
+            for id in ids {
+                guard let one = try? restoreNote(s, id, now: now) else { continue }
+                all.restored += one.restored
+                all.skippedExpired += one.skippedExpired
+            }
+            return .restored(all)
         case .destroy(let pad, let id):
-            try existing(pad, id).destroy(id: id)
+            destroyNote(try existing(pad, id), id)
             return .none
         case .createProject(let name):
             return .project(try createProject(name))
@@ -189,6 +218,7 @@ public final class Workspace: @unchecked Sendable {
             defer { try? FileManager.default.removeItem(at: draft) }
             try FileManager.default.copyItem(at: file, to: draft)
             if (try? draft.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+                guard let hidden = try? vault.hiddenFromAIs(), !hidden.hides(at: file) || hidden.hides(at: p.docs) else { throw WorkspaceError.leftOutForAI }
                 guard let hash = try? DocumentFile(reading: draft).hash, CompanionRule(vault: vault).verdict(for: file, hash: hash) == .whole
                 else { throw WorkspaceError.leftOutForAI }
             }
@@ -212,12 +242,12 @@ public final class Workspace: @unchecked Sendable {
                   !name.isEmpty, !name.contains("/"), !name.contains(":"),
                   !name.hasPrefix(".") else { throw WorkspaceError.noSuchDocument }
             let old = p.docs.appendingPathComponent(fileName)
-            let destination = p.docs.appendingPathComponent(name.hasSuffix(".md") ? name : name + ".md")
-            if old == destination { return .project(project) }
+            let destination = Self.renamed(old, name)
+            if old == destination { return .document(project: project, fileName: fileName) }
             guard FileManager.default.fileExists(atPath: old.path),
                   !FileManager.default.fileExists(atPath: destination.path) else { throw WorkspaceError.noSuchDocument }
-            try VaultFile.move(old, to: destination)
-            return .project(project)
+            try taking(companionOf: old, to: destination) { try VaultFile.move(old, to: destination) }
+            return .document(project: project, fileName: destination.lastPathComponent)
         case .removeDocument(let name, let fileName):
             let p = try existingProject(name)
             let url = p.docs.appendingPathComponent(fileName)
@@ -227,8 +257,25 @@ public final class Workspace: @unchecked Sendable {
             let trash = vault.trash.appendingPathComponent("Projects/\(name)/docs", isDirectory: true)
             try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
             let stem = url.deletingPathExtension().lastPathComponent
-            _ = try VaultFile.move(url, stem: stem, ext: url.pathExtension, to: trash)
-            return .project(name)
+            let trashed = try VaultFile.move(url, stem: stem, ext: url.pathExtension, to: trash)
+            trashCompanion(of: url, now: trashed)
+            return .document(project: name, fileName: trashed.lastPathComponent)
+        case .restoreDocument(let name, let trashed):
+            let p = try existingProject(name)
+            let file = vault.trash.appendingPathComponent("Projects/\(name)/docs/\(trashed)")
+            guard !trashed.contains("/"), !trashed.hasPrefix("."), FileManager.default.fileExists(atPath: file.path) else {
+                throw WorkspaceError.noSuchDocument
+            }
+            try FileManager.default.createDirectory(at: p.docs, withIntermediateDirectories: true)
+            var back = trashed
+            try bringingBack(file, to: p.docs) { place in
+                let url = try VaultFile.move(file, stem: place.deletingPathExtension().lastPathComponent, ext: file.pathExtension, to: p.docs)
+                back = url.lastPathComponent
+                return url
+            }
+            return .document(project: name, fileName: back)
+        case .companion(let command):
+            return .companion(try applyCompanion(command))
         case .attachReference(let name, let reference):
             try updateManifest(name) { m in
                 m.references.removeAll { $0.ref == reference.ref }

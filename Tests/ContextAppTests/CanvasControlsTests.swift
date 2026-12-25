@@ -88,10 +88,17 @@ import Testing
         pump(0.35)
     }
 
-    /// Clicking the plus button gives a new empty note with the cursor in
+    /// Runs a menu item as the menu would.
+    func choose(_ item: NSMenuItem) {
+        guard let action = item.action else { return }
+        NSApp.sendAction(action, to: item.target, from: item)
+        pump(0.35)
+    }
+
+    /// New Note from the more menu gives a new empty note with the cursor in
     /// it, and what was typed before stays saved in the old note.
     @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await Self.windowsCanTakeKeys() })
-    func plusClickCreatesNewEmptyNoteWithCursorInIt() throws {
+    func newNoteFromTheMoreMenuCreatesNewEmptyNoteWithCursorInIt() throws {
         let controller = makeController()
         let window = controller.window
         defer { window.orderOut(nil) }
@@ -102,14 +109,7 @@ import Testing
         let oldID = controller.noteID
         #expect(controller.note.text == "before the click")
 
-        // Pointer reaches the top edge: the header fades in.
-        controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 460)
-        pump(0.35)
-        #expect(controller.chrome.header)
-
-        // Plus is four places left of More (search is three left).
-        let point = try pointLeftOfMore(in: window, steps: 4)
-        click(window, at: point)
+        choose(try #require(controller.noteMenuItems(for: .more).first { $0.accessibilityIdentifier() == "note.new" }))
 
         #expect(controller.noteID != oldID, "a new note became current")
         #expect(controller.note.text == "", "the new note is empty")
@@ -120,9 +120,9 @@ import Testing
         #expect(window.firstResponder === newTV, "the cursor is in the new note")
     }
 
-    /// The search button opens the finder and leaves the note alone.
+    /// Find from the more menu opens the finder and leaves the note alone.
     @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await Self.windowsCanTakeKeys() })
-    func searchClickOpensTheFinder() throws {
+    func findFromTheMoreMenuOpensTheFinder() throws {
         let controller = makeController(index: AppIndex(databaseURL: FileManager.default.temporaryDirectory
             .appendingPathComponent("ctx-canvas-index-\(UUID().uuidString)/index.sqlite")))
         let window = controller.window
@@ -133,14 +133,11 @@ import Testing
         pump(0.1)
         let oldID = controller.noteID
 
-        controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 460)
-        pump(0.35)
-        let point = try pointLeftOfMore(in: window, steps: 3)
-        click(window, at: point)
+        choose(try #require(controller.noteMenuItems(for: .more).first { $0.accessibilityIdentifier() == "note.search" }))
 
         #expect(controller.noteID == oldID)
         #expect(controller.note.text == "keep this note")
-        #expect(controller.finder != nil, "clicking search opened the finder")
+        #expect(controller.finder != nil, "choosing Find opened the finder")
         controller.hideFinder()
     }
 
@@ -210,18 +207,18 @@ import Testing
         }
         #expect(ids.contains("overlay.padMenu"), "pad menu in AX tree at rest: \(ids)")
         #expect(ids.contains("overlay.more"), "more in AX tree at rest: \(ids)")
-        #expect(ids.contains("overlay.newNote"), "new note in AX tree at rest: \(ids)")
-        #expect(ids.contains("overlay.search"), "search in AX tree at rest: \(ids)")
         #expect(ids.contains("overlay.aiReads"), "what the AI gets in AX tree at rest: \(ids)")
         #expect(ids.contains("overlay.share"), "share in AX tree at rest: \(ids)")
 
         // Hidden controls must not take mouse clicks.
-        let oldID = controller.noteID
-        let point = try pointLeftOfMore(in: window, steps: 4)
+        controller.appendToCurrent("a line worth sharing")
+        var shared: [String] = []
+        controller.sharePresenter = { text, _, _ in shared.append(text) }
+        let point = try pointLeftOfMore(in: window, steps: 1)
         mouse(window, .leftMouseDown, at: point)
         mouse(window, .leftMouseUp, at: point)
         pump(0.35)
-        #expect(controller.noteID == oldID, "a hidden plus button must not create a note")
+        #expect(shared.isEmpty, "a hidden share tile must not share")
     }
 
     /// A controller whose current note holds "abc " plus text still being
@@ -243,18 +240,15 @@ import Testing
         return (controller, tv, controller.noteID)
     }
 
-    /// Clicking plus while text is being composed keeps the composed text
+    /// New Note while text is being composed keeps the composed text
     /// in the old note.
     @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await Self.windowsCanTakeKeys() })
-    func plusClickKeepsTextStillBeingComposed() throws {
+    func newNoteKeepsTextStillBeingComposed() throws {
         let (controller, _, oldID) = try makeComposingController()
         let window = controller.window
         defer { window.orderOut(nil) }
 
-        controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 460)
-        pump(0.35)
-        let point = try pointLeftOfMore(in: window, steps: 4)
-        click(window, at: point)
+        choose(try #require(controller.noteMenuItems(for: .more).first { $0.accessibilityIdentifier() == "note.new" }))
 
         #expect(controller.noteID != oldID, "a new note became current")
         #expect(controller.note.text == "", "the new note is empty")
@@ -303,10 +297,10 @@ import Testing
         #expect(!controller.chrome.header, "composing hides the header")
     }
 
-    /// Activating plus from the keyboard moves focus into the new note's
+    /// Choosing New Note with the keyboard on a header control moves focus into the new note's
     /// text and releases the header pin.
     @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await Self.windowsCanTakeKeys() })
-    func keyboardFocusOnPlusEndsInTextViewAfterNewNote() throws {
+    func keyboardFocusOnAHeaderControlEndsInTextViewAfterNewNote() throws {
         let controller = makeController()
         let window = controller.window
         defer { window.orderOut(nil) }
@@ -315,10 +309,10 @@ import Testing
         tv.insertText("before", replacementRange: tv.selectedRange())
         pump(0.1)
 
-        // Focus on the plus control (its proxy is the first of the three
+        // Focus on a header control (its proxy is the first of the
         // header buttons); the pin is what SwiftUI focus reports.
-        let plusProxy = try #require(controlProxies(in: window).first)
-        window.makeFirstResponder(plusProxy)
+        let focusProxy = try #require(controlProxies(in: window).first)
+        window.makeFirstResponder(focusProxy)
         pump(0.2)
         controller.chrome.setKeyboardPinned(true)
         #expect(controller.chrome.header, "keyboard focus pins the header")
@@ -331,7 +325,7 @@ import Testing
     }
 
     /// ⌘N on an already empty note reuses it instead of stacking empties
-    /// (double-clicking plus must make at most one new note).
+    /// (double-pressing it must make at most one new note).
     @Test func newNoteReusesCurrentEmptyNote() throws {
         let controller = makeController()
         defer { controller.window.orderOut(nil) }

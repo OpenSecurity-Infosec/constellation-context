@@ -66,7 +66,10 @@ final class OpenNotes: NSObject {
 
     private struct Weak { weak var editor: OpenEditor? }
 
-    private let workspace: () -> Workspace
+    /// What the AIs have waiting, for the pages to show.
+    private(set) lazy var held = HeldTurns(notes: self, workspace: workspace)
+
+    let workspace: () -> Workspace
     private var registered: [Weak] = []
     private var pages: [LibraryItemID: Page] = [:]
     private var typedInto: Set<Pad> = []
@@ -124,7 +127,7 @@ final class OpenNotes: NSObject {
         center.addObserver(self, selector: #selector(quitting), name: NSApplication.willTerminateNotification, object: nil)
     }
 
-    private var editors: [OpenEditor] { registered.compactMap(\.editor) }
+    var editors: [OpenEditor] { registered.compactMap(\.editor) }
 
     func register(_ editor: OpenEditor) {
         registered.removeAll { $0.editor == nil }
@@ -143,9 +146,10 @@ final class OpenNotes: NSObject {
 
     /// Every open editor shows what the store has now. Whatever changed since
     /// `beforeChange()` is one undo step of its own.
-    func afterChange() {
+    /// Not so when an AI's save is taken back: that was never a step.
+    func afterChange(asStep: Bool = true) {
         for id in openIDs { readFile(id) }
-        followAll(asStep: true)
+        followAll(asStep: asStep)
         lookAgainIfInDoubt()
     }
 
@@ -172,7 +176,9 @@ final class OpenNotes: NSObject {
     }
 
     @objc private func cameForward(_ notification: Notification) {
-        if concerns(notification) { checkFiles() }
+        guard concerns(notification) else { return }
+        checkFiles()
+        held.refresh()
     }
 
     /// Nothing typed waits while its window is out of sight.
@@ -299,7 +305,7 @@ final class OpenNotes: NSObject {
         locked.remove(id)
         open(new)
         if let unsaved, let theirs = text(of: new) {
-            let joined = NoteMerge.join(base: unsaved.base, mine: unsaved.text, theirs: theirs, body: Self.merge)
+            let joined = NoteMerge.join(base: unsaved.base, mine: unsaved.text, theirs: theirs, hidden: hiddenTags, body: Self.merge)
             keepAside(theirs, lost: joined.lost, from: new, mine: joined.text)
             accept(joined.text, for: new)
         }
@@ -386,6 +392,13 @@ final class OpenNotes: NSObject {
         scans = [:]
         holding = []
         lateWrite = nil
+        held.forget()
+    }
+
+    // MARK: - What the AIs have waiting
+
+    func heldChanged(fresh: [HeldTurns.Fresh]) {
+        editors.forEach { $0.held.turnsChanged(fresh: fresh) }
     }
 
     // MARK: - Saving
@@ -446,7 +459,8 @@ final class OpenNotes: NSObject {
         if case .linked(let ref) = id { ref.vaultID == Workspace.baseSourceID } else { true }
     }
 
-    private func url(of id: LibraryItemID) -> URL? {
+    /// Nil for a linked note.
+    func url(of id: LibraryItemID) -> URL? {
         switch id {
         case .note(let pad, let note): workspace().store(for: pad).file(id: note)?.url
         case .doc(let project, let file): workspace().project(project).docs.appendingPathComponent(file)
@@ -491,7 +505,7 @@ final class OpenNotes: NSObject {
 
     private func join(_ theirs: String, into id: LibraryItemID) {
         guard var page = pages[id], !TextEdit.same(theirs, page.saved) else { return }
-        let joined = NoteMerge.join(base: page.saved, mine: page.text, theirs: theirs, body: Self.merge)
+        let joined = NoteMerge.join(base: page.saved, mine: page.text, theirs: theirs, hidden: hiddenTags, body: Self.merge)
         page.settle(theirs)
         page.text = Self.shown(joined.text)
         pages[id] = page
@@ -619,7 +633,7 @@ final class OpenNotes: NSObject {
         case .doc(let project, let file):
             new = addDocument(project, text: page.output, name: (file as NSString).deletingPathExtension)
         case .linked:
-            new = create(.scratch, text: saying(whence: id, page.text), name: name(of: id))
+            new = create(.scratch, text: outOfHiding(id, saying(whence: id, page.text)), name: name(of: id))
         }
         guard let new else { return }
         pages[id] = nil
@@ -636,16 +650,28 @@ final class OpenNotes: NSObject {
     func keepAside(_ other: String, lost: [String], from id: LibraryItemID, mine: String) -> Bool {
         let lost = lost.filter { !$0.isEmpty }
         guard !lost.isEmpty else { return false }
-        var other = NoteMerge.copy(of: other, beside: mine)
-        if case .linked = id { other = saying(whence: id, other) }
-        let isPrivate = NotePrivacy.isPrivate(text: other)
-        if copies(beside: id).contains(where: { NoteMerge.holds($0, lost) && (!isPrivate || NotePrivacy.isPrivate(text: $0)) }) { return false }
+        let hidden = hiddenTags
+        var other = NoteMerge.copy(of: other, beside: mine, hidden: hidden)
+        if case .linked = id { other = outOfHiding(id, saying(whence: id, other)) }
+        let isPrivate = hidden.hides(text: other)
+        if copies(beside: id).contains(where: { NoteMerge.holds($0, lost) && (!isPrivate || hidden.hides(text: $0)) }) { return false }
         let name = name(of: id) + " (conflict)"
         switch id {
         case .note(.project(let project), _), .doc(let project, _): return addDocument(project, text: other, name: name) != nil
         case .note(let pad, _): return create(pad, text: other, name: name) != nil
         case .linked: return create(.scratch, text: other, name: name) != nil
         }
+    }
+
+    /// The person's tags that hide a note from AIs. No join may lose one.
+    var hiddenTags: HiddenFromAIs { workspace().vault.hiddenList.tags() }
+
+    /// `text`, for Scratch. If the note's own folder is kept from AIs, or
+    /// nobody can tell, it is marked private.
+    private func outOfHiding(_ id: LibraryItemID, _ text: String) -> String {
+        guard let folder = url(of: id)?.deletingLastPathComponent() else { return text }
+        guard let hidden = try? workspace().vault.hiddenFromAIs(), !hidden.hides(at: folder) else { return NoteMerge.outOfHiddenFolder(text) }
+        return text
     }
 
     private func copies(beside id: LibraryItemID) -> [String] {

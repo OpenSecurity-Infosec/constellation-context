@@ -72,7 +72,7 @@ final class EditorVim: NSObject {
     /// Vim mode was switched off.
     func end() {
         cursor.removeFromSuperview()
-        view.insertionPointColor = ContextTheme.ink
+        view.insertionPointColor = ContextTheme.accent
         view.selectedTextAttributes = plainSelection
         status.show(nil)
     }
@@ -252,7 +252,7 @@ final class EditorVim: NSObject {
 
     func refresh() {
         status.show(engine)
-        let caret = engine.mode.isTyping ? ContextTheme.ink : .clear
+        let caret = engine.mode.isTyping ? ContextTheme.accent : .clear
         if view.insertionPointColor != caret { view.insertionPointColor = caret }
         let isVisual = engine.mode.isVisual
         if isVisual != isShowingVisual {
@@ -328,8 +328,10 @@ extension ContextTextView {
             letter = NSAttributedString(string: text.substring(with: character), attributes: [.font: font, .foregroundColor: ContextTheme.editorBackground])
         }
         // Before some letters a wide one gets less room than it takes.
-        let width = letter.map { max(place.frame.width, $0.size().width) } ?? ("0" as NSString).size(withAttributes: [.font: font]).width
-        let frame = NSRect(x: place.frame.minX + textContainerOrigin.x, y: textContainerOrigin.y + baseline - ascent,
+        // A character with an AI's words in front of it takes their room too.
+        let spot = letter.flatMap { held?.letterFrame(at: index, in: place.frame, width: $0.size().width) } ?? place.frame
+        let width = letter.map { max(spot.width, $0.size().width) } ?? ("0" as NSString).size(withAttributes: [.font: font]).width
+        let frame = NSRect(x: spot.minX + textContainerOrigin.x, y: textContainerOrigin.y + baseline - ascent,
                            width: width, height: ascent + descent)
         return VimBlock(frame: frame, baseline: ascent, letter: letter)
     }
@@ -351,7 +353,7 @@ final class VimCursorView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        ContextTheme.ink.setFill()
+        ContextTheme.accent.setFill()
         bounds.fill()
         guard let letter = block.letter, let context = NSGraphicsContext.current?.cgContext else { return }
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
@@ -395,11 +397,21 @@ final class VimStatus {
 /// The mode as one quiet word at the bottom edge, and the keys typed so far.
 /// The page ends above it, so it never lies on the text.
 struct VimLine: View {
-    static let height: CGFloat = 32
+    /// The line itself is 32; the design lifts it 38 off the bottom edge.
+    static let height: CGFloat = 70
     let status: VimStatus
 
     var body: some View {
         if status.mode != nil {
+            GeometryReader { proxy in
+                line(sideInset: CanvasTypography.page(width: proxy.size.width, height: 0, textSize: ContextSettings.shared.fontSize).sideInset)
+            }
+            .frame(height: Self.height)
+        }
+    }
+
+    private func line(sideInset: CGFloat) -> some View {
+        VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Text(status.word)
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
@@ -409,7 +421,7 @@ struct VimLine: View {
                     .accessibilityLabel("Vim mode, \(status.word.lowercased())")
                     .accessibilityIdentifier("vim.mode")
                 if let message = status.message {
-                    Text(message).font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text(message).font(.system(size: 12)).foregroundStyle(Color.ctx(.secondary))
                         .accessibilityIdentifier("vim.message")
                 } else {
                     Text(status.pending)
@@ -420,14 +432,15 @@ struct VimLine: View {
                 Spacer(minLength: 12)
                 if let register = status.recording {
                     Text("recording @\(String(register))")
-                        .font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+                        .font(.system(size: 12, design: .monospaced)).foregroundStyle(Color.ctx(.secondary))
                         .accessibilityIdentifier("vim.recording")
                 }
             }
             .lineLimit(1)
-            // In line with the text above.
-            .padding(.horizontal, ZenMetrics.textInset.width + 5)
-            .frame(height: Self.height)
+            // In line with the column of text above.
+            .padding(.horizontal, sideInset)
+            .frame(height: 32)
+            Spacer(minLength: 0).frame(height: Self.height - 32)
         }
     }
 }

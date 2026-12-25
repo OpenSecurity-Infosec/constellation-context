@@ -39,7 +39,7 @@ extension Workspace {
             let old = try boardBytes(at: target)
             guard !FileManager.default.isReadOnlyFile(at: target) else { throw WorkspaceError.notWritable }
             guard Self.boardVersion(old) == version else { throw WorkspaceError.changedSince }
-            if old != data, !FileSave.replace(old, with: data, at: target, swap: swap) {
+            if old != data, !FileSave.replace(old, with: data, at: target, hidden: vault.hiddenList.tags(), swap: swap) {
                 // Another program was there in the same moment, or the disk
                 // refused. Which one, the file says.
                 guard Self.boardVersion(try boardBytes(at: target)) == version else { throw WorkspaceError.changedSince }

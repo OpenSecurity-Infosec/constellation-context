@@ -68,6 +68,7 @@ struct LibraryReveal: Equatable {
 
 struct LibraryView: View {
     @Bindable var model: LibraryModel
+    @State private var width: CGFloat = 1040
 
     var body: some View {
         HStack(spacing: 0) {
@@ -82,7 +83,13 @@ struct LibraryView: View {
                     .transition(.move(edge: .leading))
             }
             LibraryCanvas(model: model)
+            if model.ai.isOpen {
+                AIReadingPanel(model: model.ai)
+                    .frame(width: AIReadingPanel.width(in: width))
+                    .transition(.move(edge: .trailing))
+            }
         }
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
         .contextMenu {
             Button("New Note") { model.createNote() }.keyboardShortcut("n")
                 .accessibilityIdentifier("library.context.new")
@@ -90,15 +97,25 @@ struct LibraryView: View {
                 .accessibilityIdentifier("library.context.rename")
             Button("Move to The Void") { model.deleteNote() }.disabled(!model.canDelete)
                 .accessibilityIdentifier("library.context.trash")
+            Divider()
+            Button(model.ai.isOpen ? "Hide What the AI Reads" : "What the AI Reads") { model.toggleAIReading() }
+                .accessibilityIdentifier("library.context.ai")
         }
         .animation(.easeOut(duration: 0.2), value: model.reveal)
+        .animation(.easeOut(duration: 0.2), value: model.ai.isOpen)
         .background(Color.ctxEditorBackground)
+        .ctxWindowBorder()
         .ignoresSafeArea()
         .frame(minWidth: 520, minHeight: 360)
         .background {
             Button("New Note") { model.createNote() }.keyboardShortcut("n").accessibilityIdentifier("library.new").hidden()
             Button("Toggle Sidebar") { model.reveal.toggle() }
                 .keyboardShortcut("s", modifiers: [.command, .control])
+                .opacity(0)
+                .accessibilityHidden(true)
+            // The key that opens the overlay's side panel.
+            Button("What the AI Reads") { model.toggleAIReading() }
+                .keyboardShortcut("i", modifiers: [.command, .option])
                 .opacity(0)
                 .accessibilityHidden(true)
         }
@@ -166,7 +183,7 @@ struct LibraryView: View {
                         Text(item.title).lineLimit(1)
                     }
                     if !item.snippet.isEmpty {
-                        Text(item.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        Text(item.snippet).font(.caption).foregroundStyle(Color.ctx(.secondary)).lineLimit(2)
                     }
                     if !model.query.isEmpty {
                         Text(item.source).font(.caption2).foregroundStyle(.tertiary)
@@ -180,7 +197,7 @@ struct LibraryView: View {
         }
         .background(Color.ctxEditorBackground)
         .overlay(alignment: .trailing) {
-            Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 0.5)
+            Rectangle().fill(Color.ctx(.lineSoft)).frame(width: 0.5)
         }
         .accessibilityIdentifier("library.notes")
     }
@@ -194,13 +211,13 @@ private struct FileRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Image(systemName: VaultFileItem.sign(kind)).foregroundStyle(.secondary).frame(width: 20)
+                Image(systemName: VaultFileItem.sign(kind)).foregroundStyle(Color.ctx(.secondary)).frame(width: 20)
                 Text(item.title).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
-                Text(VaultFileItem.kindName(kind)).font(.caption).foregroundStyle(.secondary).fixedSize()
+                Text(VaultFileItem.kindName(kind)).font(.caption).foregroundStyle(Color.ctx(.secondary)).fixedSize()
             }
             if let modified = item.modified {
-                Text(VaultFileItem.day(modified)).font(.caption).foregroundStyle(.secondary)
+                Text(VaultFileItem.day(modified)).font(.caption).foregroundStyle(Color.ctx(.secondary))
             }
         }
         .accessibilityElement(children: .ignore)
@@ -225,7 +242,7 @@ struct LibraryCanvas: View {
                 VStack {
                     Spacer()
                     Text(status)
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.caption).foregroundStyle(Color.ctx(.secondary)).lineLimit(1)
                         .padding(.horizontal, 12).padding(.vertical, 6)
                         .background(.regularMaterial, in: Capsule())
                         .padding(.bottom, 12)
@@ -254,21 +271,34 @@ struct LibraryCanvas: View {
             VStack(spacing: 0) {
                 PlainTextEditor(editor: model.editor, vim: vim)
                     .accessibilityIdentifier("library.editor")
+                    .overlay(alignment: .bottom) { heldRow() }
                     .belowHeader()
                 VimLine(status: vim)
             }
         } else {
-            ScrollView {
-                CanvasReader(text: model.text, imageURL: model.imageURL, followLink: model.followLink)
-                    .padding(.horizontal, ZenMetrics.textInset.width)
-                    .padding(.top, ZenMetrics.textInset.height)
-                    .padding(.bottom, ZenMetrics.textInset.width)
-                    .frame(maxWidth: 720, alignment: .leading)
-                    .frame(maxWidth: .infinity)
+            GeometryReader { proxy in
+                // The same column and top space as the editor and the overlay.
+                let page = CanvasTypography.page(
+                    width: proxy.size.width, height: proxy.size.height + ZenMetrics.headerHeight,
+                    textSize: ContextSettings.shared.fontSize
+                )
+                ScrollView {
+                    CanvasReader(text: model.text, imageURL: model.imageURL, followLink: model.followLink)
+                        .frame(width: page.column, alignment: .leading)
+                        .padding(.top, max(ZenMetrics.textInset.height, page.titleTop - ZenMetrics.headerHeight))
+                        .padding(.bottom, ZenMetrics.textInset.width)
+                        .frame(maxWidth: .infinity)
+                }
             }
             .accessibilityIdentifier("library.reader")
+            // The changes themselves show while editing.
+            .overlay(alignment: .bottom) { heldRow { model.editing = true } }
             .belowHeader()
         }
+    }
+
+    private func heldRow(show: (() -> Void)? = nil) -> some View {
+        HeldRow(page: model.editor.held, show: show).padding(.bottom, model.status == nil ? 14 : 44)
     }
 
     /// A board stays until it is saved, whatever is selected by then.
@@ -290,10 +320,23 @@ struct LibraryCanvas: View {
                 .accessibilityIdentifier("library.mode")
             }
             if model.selection != nil {
+                Button { model.toggleAIReading() } label: {
+                    Image(systemName: "eye")
+                        .foregroundStyle(model.ai.isOpen ? Color.ctxAccent : .secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("What the AI reads (⌥⌘I)")
+                .accessibilityLabel("What the AI reads")
+                .accessibilityValue(model.ai.isOpen ? "Shown" : "Hidden")
+                .accessibilityIdentifier("library.ai.button")
                 Menu {
                     Button("New Note") { model.createNote() }.keyboardShortcut("n").accessibilityIdentifier("library.new")
                     Button("Rename Note…") { model.renameNote() }.disabled(!model.canRename).accessibilityIdentifier("library.rename")
                     Button("Move to The Void") { model.deleteNote() }.disabled(!model.canDelete).accessibilityIdentifier("library.trash")
+                    Button(model.ai.isOpen ? "Hide What the AI Reads" : "What the AI Reads") { model.toggleAIReading() }
+                        .accessibilityIdentifier("library.more.ai")
                     if !model.projects.isEmpty, !isFile {
                         Menu("Add to Project") {
                             ForEach(model.projects, id: \.self) { p in Button(p) { model.addToProject(p) } }
@@ -314,7 +357,7 @@ struct LibraryCanvas: View {
             }
         }
         .font(.system(size: 12))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.ctx(.secondary))
         .padding(.horizontal, 12)
         .frame(height: ZenMetrics.headerHeight)
         .background {

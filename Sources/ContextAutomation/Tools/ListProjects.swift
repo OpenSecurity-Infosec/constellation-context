@@ -25,7 +25,7 @@ public struct ListProjectsTool: ContextTool {
     public func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply {
         try arguments.rejectedUnknownArguments([])
         // One name at a time: across names, a quote or comma could be lost.
-        let projects = context.workspace.projects.map { blackedOut($0) }
+        let projects = projectsForAI(context.workspace).map { blackedOut($0) }
         // Same plain text the CLI has always printed: a JSON array of names.
         let data = try JSONSerialization.data(withJSONObject: projects)
         return .text(String(decoding: data, as: UTF8.self))

@@ -121,6 +121,21 @@ import Testing
         #expect(recorder.saves.count == 3)
     }
 
+    @Test func theThemeIsAGeneralRowThatTellsEveryWindowAndCanBeUndone() {
+        let recorder = Recorder()
+        let model = recorder.model()
+        #expect(model.settings.general.theme == .navy, "navy is the default")
+        model.query = "mocha"
+        #expect(model.results.map(\.id) == ["general.theme"], "findable by a theme's name")
+        model.setText("general.theme", "mocha")
+        #expect(recorder.saves.map(\.general.theme) == [.mocha])
+        #expect(recorder.saves.first?.colorTheme == .mocha)
+        #expect(recorder.seenLooks.count == 1, "the look relay ran, which restyles every window")
+        model.undoManager.undo()
+        #expect(model.settings.general.theme == .navy)
+        #expect(recorder.seenLooks.count == 2)
+    }
+
     @Test func vimModeIsOffAndTellsTheOpenPages() {
         let recorder = Recorder()
         let model = recorder.model()
@@ -147,18 +162,18 @@ import Testing
         let model = recorder.model()
         model.beginSlider("fontSize")
         model.updateSlider("fontSize", 16)
-        model.updateSlider("fontSize", 19)
-        model.updateSlider("fontSize", 18)
-        #expect(model.settings.fontSize == 18)
+        model.updateSlider("fontSize", 21)
+        model.updateSlider("fontSize", 20)
+        #expect(model.settings.fontSize == 20)
         // The relayer saw every step; the file was written none yet.
-        #expect(recorder.seenLooks == [16, 19, 18])
+        #expect(recorder.seenLooks == [16, 21, 20])
         #expect(recorder.saves.isEmpty)
         model.endSlider("fontSize")
         #expect(recorder.saves.count == 1)
-        #expect(recorder.saves.first?.fontSize == 18)
+        #expect(recorder.saves.first?.fontSize == 20)
 
         model.undoManager.undo()
-        #expect(model.settings.fontSize == 14)
+        #expect(model.settings.fontSize == 18)
         #expect(recorder.saves.count == 2)
         #expect(!model.canUndo)
     }
@@ -196,18 +211,18 @@ import Testing
         model.setBool("showMenuBarExtra", false)
         model.setBool("pinOnTop", true)
         model.setBool("clipboardHistory", false)
-        model.setNumber("fontSize", 18)
+        model.setNumber("fontSize", 20)
         #expect(recorder.seenDock == [false])
         #expect(recorder.seenMenuBar == [false])
         #expect(recorder.seenPins == [true])
         #expect(recorder.seenClipboard == [false])
-        #expect(recorder.seenLooks == [18])
+        #expect(recorder.seenLooks == [20])
 
         // Undo fires them too, again with the restored value in the store.
-        model.undoManager.undo() // fontSize back to 14
-        #expect(recorder.seenLooks == [18, 14])
+        model.undoManager.undo() // fontSize back to 18
+        #expect(recorder.seenLooks == [20, 18])
         model.undoManager.redo()
-        #expect(recorder.seenLooks == [18, 14, 18])
+        #expect(recorder.seenLooks == [20, 18, 20])
     }
 
     @Test func externalChangeSurvivesBetweenPanelChanges() {

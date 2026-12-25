@@ -34,6 +34,7 @@ struct ContextEditorRoot: View {
         }
         .animation(.easeOut(duration: 0.2), value: inspectorOpen)
         .background(Color.ctxEditorBackground)
+        .ctxWindowBorder()
         .ignoresSafeArea()
         .frame(minWidth: 360, minHeight: 240)
     }
@@ -52,6 +53,8 @@ struct ContextEditorRoot: View {
                     if aiState != .idle {
                         // Above the line that says which mode Vim is in.
                         aiCard.padding(.bottom, vim.mode != nil && liveCount <= 1 ? VimLine.height - 10 : 0)
+                    } else {
+                        HeldRow(page: editor.held).padding(.bottom, vim.mode != nil ? VimLine.height - (liveCount <= 1 ? 10 : 0) : 0)
                     }
                     CanvasFooter(footerVisible: chrome.footer, positionFlash: chrome.positionFlash, liveCount: liveCount, noteIndex: noteIndex)
                 }
@@ -172,7 +175,7 @@ struct ContextEditorRoot: View {
                         Text("::\(matches[i].name)")
                             .font(.system(.body).monospaced())
                         Text(matches[i].hint)
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(Color.ctx(.secondary))
                         Spacer()
                     }
                     .padding(.horizontal, 10).padding(.vertical, 5)
@@ -206,14 +209,14 @@ struct ContextEditorRoot: View {
             case .thinking(let label):
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text(label).font(.caption).foregroundStyle(.secondary)
+                    Text(label).font(.caption).foregroundStyle(Color.ctx(.secondary))
                     Spacer()
                     Button("Cancel") { controller?.cancelAI() }
                         .keyboardShortcut(.cancelAction)
                 }
             case .failed(let message):
                 HStack {
-                    Text(message).font(.caption).foregroundStyle(.secondary)
+                    Text(message).font(.caption).foregroundStyle(Color.ctx(.secondary))
                     Spacer()
                     Button("OK") { controller?.cancelAI() }
                         .keyboardShortcut(.cancelAction)
@@ -250,9 +253,9 @@ struct ContextEditorRoot: View {
         let marker: String
         let style: Color
         switch line.kind {
-        case .same: marker = "  "; style = .secondary
-        case .added: marker = "+ "; style = .primary
-        case .removed: marker = "− "; style = .secondary
+        case .same: marker = "  "; style = .ctx(.secondary)
+        case .added: marker = "+ "; style = .ctx(.text)
+        case .removed: marker = "− "; style = .ctx(.secondary)
         }
         return Text(marker + line.text)
             .font(.system(.caption, design: .monospaced))
@@ -304,11 +307,14 @@ struct PlainTextEditor: NSViewRepresentable {
         tv.isRichText = false
         tv.usesFontPanel = false
         tv.backgroundColor = .clear
-        tv.insertionPointColor = ContextTheme.ink
+        tv.insertionPointColor = ContextTheme.accent
+        tv.selectedTextAttributes = [.backgroundColor: ContextTheme.accent.withAlphaComponent(0.3)]
         // An inset is the same above and below; `bottomExtra` moves the text
         // up so that the extra room is all under the last line.
         tv.bottomExtra = ZenMetrics.textBottomExtra
         tv.topFade = ZenMetrics.headerFade
+        tv.pagePlacement = true
+        tv.textContainer?.lineFragmentPadding = 0
         tv.textContainerInset = NSSize(width: ZenMetrics.textInset.width, height: ZenMetrics.textInset.height + ZenMetrics.textBottomExtra / 2)
         let scroll = NSScrollView()
         scroll.documentView = tv
@@ -333,7 +339,8 @@ struct PlainTextEditor: NSViewRepresentable {
         if (context.coordinator.styleKey != key || tv.titlesFirstLine != titlesFirstLine), !tv.hasMarkedText() {
             context.coordinator.styleKey = key
             tv.titlesFirstLine = titlesFirstLine
-            tv.insertionPointColor = ContextTheme.ink
+            tv.insertionPointColor = ContextTheme.accent
+        tv.selectedTextAttributes = [.backgroundColor: ContextTheme.accent.withAlphaComponent(0.3)]
             tv.refreshStyling()
             tv.vim?.refresh()
         }
@@ -382,6 +389,44 @@ final class ContextTextView: NSTextView {
     override var textContainerOrigin: NSPoint {
         let origin = super.textContainerOrigin
         return NSPoint(x: origin.x, y: origin.y - bottomExtra / 2)
+    }
+
+    /// Whether the page is set in the centred column of the design. The
+    /// column's width scales with the text size and keeps 32 points from
+    /// each side; the title starts 96 from the window's top in a tall
+    /// window and nearer in a short one.
+    var pagePlacement = false
+    private var resizeWatch: NSObjectProtocol?
+
+    /// Follows the window's size, which the page's top space depends on.
+    private func watchWindowSize() {
+        resizeWatch = nil
+        guard pagePlacement, let window else { return }
+        resizeWatch = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.placePage() }
+        }
+        placePage()
+    }
+
+    /// Sets the text container's inset from the width of the view and the
+    /// height of the window. Unchanged insets are left alone, so this never
+    /// starts a layout of its own.
+    func placePage() {
+        guard pagePlacement else { return }
+        let width = enclosingScrollView?.contentSize.width ?? bounds.width
+        let height = window?.contentView?.bounds.height ?? enclosingScrollView?.bounds.height ?? 0
+        guard width > 0, height > 0 else { return }
+        let page = CanvasTypography.page(width: width, height: height, textSize: ContextSettings.shared.fontSize)
+        let inset = NSSize(width: page.sideInset, height: max(ZenMetrics.textInset.height, page.titleTop - ZenMetrics.headerHeight) + bottomExtra / 2)
+        guard abs(inset.width - textContainerInset.width) > 0.01 || abs(inset.height - textContainerInset.height) > 0.01 else { return }
+        textContainerInset = inset
+    }
+
+    /// The caret is two points wide.
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        var thin = rect
+        thin.size.width = CanvasTypography.caretWidth
+        super.drawInsertionPoint(in: thin, color: color, turnedOn: flag)
     }
 
     override func scrollToVisible(_ rect: NSRect) -> Bool {
@@ -453,6 +498,8 @@ final class ContextTextView: NSTextView {
             page = newValue
             isStyled = false
             forgetSteps()
+            held?.end()
+            held = nil
             vim?.begin()
         }
     }
@@ -470,8 +517,12 @@ final class ContextTextView: NSTextView {
     /// and when this page has no steps left.
     weak var undoElsewhere: UndoManager?
 
+    /// Nobody has typed or clicked here since it was opened.
+    private var isUntouched = true
+
     /// Another note: a fresh page with the caret at the end.
     func load(_ text: String) {
+        isUntouched = true
         string = text
         setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         refreshStyling()
@@ -512,6 +563,16 @@ final class ContextTextView: NSTextView {
         }
         storage.endEditing()
         page = edit.applied(to: page)
+        held?.follow(edit)
+    }
+
+    /// Does something to the lines from `index` on that leaves the text as it
+    /// is, with the lines on screen staying where they are.
+    /// A page that was only just opened stays at its top instead.
+    func standStill(from index: Int, _ change: () -> Void) {
+        let place = isUntouched ? nil : placeOnScreen()
+        change()
+        if let place, index < place.index { scroll(place.index, to: place.top) }
     }
 
     /// The caret if it shows, or else the first letter that does, and how far
@@ -534,6 +595,27 @@ final class ContextTextView: NSTextView {
         return top.map { $0 + textContainerOrigin.y }
     }
 
+    /// The least the view needs: for a chip below the last line, which AppKit
+    /// doesn't count, and for the place just scrolled to.
+    var heightForChips: CGFloat = 0 { didSet { takeHeight() } }
+    private var heightForPlace: CGFloat = 0 { didSet { takeHeight() } }
+
+    /// What the scroll view asks for, so that an empty page fills the window.
+    private var plainMinSize = NSSize.zero
+
+    override var minSize: NSSize {
+        get { super.minSize }
+        set {
+            plainMinSize = newValue
+            takeHeight()
+        }
+    }
+
+    private func takeHeight() {
+        super.minSize = NSSize(width: plainMinSize.width, height: max(plainMinSize.height, heightForChips, heightForPlace))
+        if max(heightForChips, heightForPlace) > frame.height { setFrameSize(NSSize(width: frame.width, height: super.minSize.height)) }
+    }
+
     private func scroll(_ index: Int, to top: CGFloat) {
         // Places are guesses until everything above is laid out, and lines
         // laid out before the edit still say where they were then.
@@ -547,10 +629,10 @@ final class ContextTextView: NSTextView {
         let off = now - clip.bounds.minY - top
         guard abs(off) > 0.5 else { return }
         var bounds = clip.bounds
-        bounds.origin.y += off
+        bounds.origin.y = (bounds.origin.y + off).rounded()
         // The view gets its new height at its next layout; until then the
-        // place may be past its end.
-        if off > 0, bounds.maxY > frame.height { setFrameSize(NSSize(width: frame.width, height: bounds.maxY)) }
+        // place may be past its end, and a view that ends there is scrolled back.
+        heightForPlace = bounds.maxY
         clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
         scroll.reflectScrolledClipView(clip)
     }
@@ -581,8 +663,10 @@ final class ContextTextView: NSTextView {
                 record(step)
             }
             isTypingRun = step.isOneLetter
+            held?.follow(edit)
         }
         refreshStyling(after: edit)
+        held?.catchUp()
         vim?.refresh()
         // Also when nothing changed: an outside change may have waited for
         // the input method to finish.
@@ -707,6 +791,7 @@ final class ContextTextView: NSTextView {
     @objc func redo(_ sender: Any?) { history.redo() }
 
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if let isOn = validateHeld(item) { return isOn }
         guard item.action == #selector(undo(_:)) || item.action == #selector(redo(_:)) else {
             return super.validateUserInterfaceItem(item)
         }
@@ -908,7 +993,7 @@ final class ContextTextView: NSTextView {
             let line = (string as NSString).substring(with: titleRange)
             let hashes = line.prefix(while: { $0 == "#" }).count
             if (1...6).contains(hashes), line.dropFirst(hashes).first == " " {
-                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: NSRange(location: titleRange.location, length: hashes + 1))
+                storage.addAttribute(.foregroundColor, value: ContextTheme.color(.tertiary), range: NSRange(location: titleRange.location, length: hashes + 1))
             }
         }
         storage.endEditing()
@@ -941,7 +1026,7 @@ final class ContextTextView: NSTextView {
             }
         }
         linkTextAttributes = [
-            .foregroundColor: NSColor.linkColor,
+            .foregroundColor: ContextTheme.color(.accent),
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .cursor: NSCursor.pointingHand,
         ]
@@ -959,7 +1044,13 @@ final class ContextTextView: NSTextView {
         return true
     }
 
+    override func scrollWheel(with event: NSEvent) {
+        isUntouched = false
+        super.scrollWheel(with: event)
+    }
+
     override func mouseDown(with event: NSEvent) {
+        isUntouched = false
         // Option-click (or double-click) a link reveals the full URL in place:
         // selection expands to the whole URL so it can be edited/copied.
         if event.modifierFlags.contains(.option) || event.clickCount >= 2 {
@@ -1001,6 +1092,7 @@ final class ContextTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        isUntouched = false
         bringUpToDate()
         // ⌘↩ opens the URL under the caret.
         if event.modifierFlags.contains(.command),
@@ -1010,6 +1102,54 @@ final class ContextTextView: NSTextView {
         }
         if vim?.takes(event) == true { return }
         super.keyDown(with: event)
+    }
+
+    // MARK: - What the AIs would change
+
+    /// Nil while nothing is held here, and then nothing here differs.
+    private(set) var held: EditorHeld?
+    weak var heldPage: HeldPage?
+
+    func showHeld(_ marks: [HeldMark], saved: [NSRange], chosen: HeldKey?) {
+        if marks.isEmpty, saved.isEmpty {
+            guard let held else { return }
+            held.show([], saved: [], chosen: nil)
+            // The last paragraphs go plain when the input method is done.
+            if !hasMarkedText() {
+                held.end()
+                self.held = nil
+            }
+            return
+        }
+        let held = held ?? EditorHeld(self)
+        self.held = held
+        held.show(marks, saved: saved, chosen: chosen)
+    }
+
+    /// The last lines can be scrolled out from under what lies over the page
+    /// at the bottom. Nothing moves by itself.
+    func leaveRoom(below height: CGFloat) {
+        guard let scroll = enclosingScrollView, scroll.contentInsets.bottom != height else { return }
+        // Only while it is needed does AppKit leave the insets alone.
+        scroll.automaticallyAdjustsContentInsets = height == 0
+        scroll.contentInsets.bottom = height
+        scroll.scrollerInsets.bottom = -height
+    }
+
+    @objc func nextHeldChange(_ sender: Any?) { heldPage?.choose(by: 1) }
+    @objc func previousHeldChange(_ sender: Any?) { heldPage?.choose(by: -1) }
+    @objc func keepHeldChange(_ sender: Any?) { heldPage?.keep() }
+    @objc func undoHeldChange(_ sender: Any?) { heldPage?.undo() }
+
+    private func validateHeld(_ item: any NSValidatedUserInterfaceItem) -> Bool? {
+        guard let action = item.action, EditMenu.heldActions.contains(action) else { return nil }
+        if let item = item as? NSMenuItem, let title = EditMenu.title(of: action, isOne: heldPage?.chosen != nil) { item.title = title }
+        return heldPage?.marks.isEmpty == false
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        guard let elements = held?.elements, !elements.isEmpty else { return super.accessibilityChildren() }
+        return (super.accessibilityChildren() ?? []).filter { !($0 is HeldChip) } + elements
     }
 
     // MARK: - Vim
@@ -1049,6 +1189,7 @@ final class ContextTextView: NSTextView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         watchWindow()
+        watchWindowSize()
         vim?.refresh()
     }
 
@@ -1064,6 +1205,9 @@ final class ContextTextView: NSTextView {
 
     override func layout() {
         super.layout()
+        placePage()
+        held?.placeChips()
+        if heightForPlace > 0 { heightForPlace = 0 }
         vim?.placeCursor()
     }
 
