@@ -23,7 +23,7 @@ Context should feel like a calm, native Mac utility where **text is the interfac
 
 The canvas starts with text and nothing else. These rules turn "less is more" into layout:
 
-- **No visible window chrome.** No title bar, separator, toolbar, or status bar. The traffic lights always show; hiding them makes the window look broken.
+- **No visible window chrome.** No title bar, separator, toolbar, or status bar. The traffic lights always show; hiding them makes the window look broken. Text never runs under that top row: the page starts below it, and lines scrolling out fade at its edge.
 - **Three layers of disclosure.**
   1. **Hidden (the default).** Text, the caret, and generous margins. Nothing else is drawn.
   2. **Hover bands.** When the pointer is near the top edge, the header fades in: the pad name (truncated in the middle when long), plus, search, and a quiet More text menu. When the pointer is near the bottom edge, the note-position dots fade in. The dots also flash briefly after a note switch. Typing or composing hides both until the pointer moves again; keyboard focus on a header control pins it open. Hidden controls draw clear, never opacity 0, so they stay in the accessibility tree for VoiceOver while hit testing keeps the mouse out.
