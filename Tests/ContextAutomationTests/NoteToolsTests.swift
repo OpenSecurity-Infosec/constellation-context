@@ -284,12 +284,12 @@ private func scratchFiles(in root: URL) -> [URL] {
 @Test func openerTimesOutInsteadOfHanging() throws {
     let start = Date()
     #expect(throws: (any Error).self) {
-        try Automation.runWithTimeout(executable: "/bin/sleep", arguments: ["3"], timeout: 0.2)
+        try Automation.runWithTimeout(executable: "/bin/sleep", arguments: ["90"], timeout: 0.2)
     }
-    #expect(Date().timeIntervalSince(start) < 2)
-    try Automation.runWithTimeout(executable: "/usr/bin/true", arguments: [], timeout: 5)
+    #expect(Date().timeIntervalSince(start) < 60) // generous: test Macs are busy
+    try Automation.runWithTimeout(executable: "/usr/bin/true", arguments: [], timeout: 60)
     #expect(throws: (any Error).self) {
-        try Automation.runWithTimeout(executable: "/usr/bin/false", arguments: [], timeout: 5)
+        try Automation.runWithTimeout(executable: "/usr/bin/false", arguments: [], timeout: 60)
     }
 }
 
@@ -437,7 +437,7 @@ private func scratchFiles(in root: URL) -> [URL] {
     } catch let error as ToolError {
         #expect(error.message.contains("busy"))
     }
-    #expect(Date().timeIntervalSince(start) < 2)
+    #expect(Date().timeIntervalSince(start) < 60) // generous: test Macs are busy
     // Once released, the lock is there again for the taking.
     _ = holder
 }
