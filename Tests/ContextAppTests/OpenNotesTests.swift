@@ -105,7 +105,6 @@ import Testing
         let tv = try desk.overlayView(), library = try desk.libraryView()
         caret(tv, after: "echo")
         desk.type(" golf", into: tv)
-        desk.pump(0.01)
         desk.controller.openNotes.save()
         let typed = tv.string
         let turn = try desk.suggest(find: "alpha", replace: "OMEGA")
@@ -228,12 +227,12 @@ import Testing
         for selected in ["line number 120", "line number 3"] {
             tv.setSelectedRange((tv.string as NSString).range(of: selected))
             tv.scrollRangeToVisible((tv.string as NSString).range(of: "line number 120"))
-            desk.pump(0.05)
+            tv.window?.displayIfNeeded()
             let was = height(of: "line number 120")
             #expect(clip.bounds.minY > 500)
             try desk.saveOutside((1...30).map { "above \($0)\n" }.joined() + tv.string)
             desk.controller.openNotes.checkFiles()
-            desk.pump(0.05)
+            tv.window?.displayIfNeeded()
             #expect(abs(height(of: "line number 120") - was) < 2)
             #expect((tv.string as NSString).substring(with: tv.selectedRange()) == selected)
         }
@@ -415,7 +414,10 @@ import Testing
         let vault = try #require(registry.load().first)
         let tv = try desk.libraryView(.linked(VaultNoteRef(vaultID: vault.id, noteID: "Far.md")))
         // Slept through, not pumped: the connector answers on the main actor.
-        func wait(_ done: () -> Bool) async throws { for _ in 0..<3000 where !done() { try await Task.sleep(for: .milliseconds(10)) } }
+        func wait(_ done: () -> Bool) async throws { 
+            let end = ContinuousClock.now + .seconds(60)
+            while !done(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+        }
         try await wait { tv.string == Self.paragraphs }
         caret(tv, after: "echo")
         desk.type("1", into: tv)

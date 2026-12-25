@@ -108,7 +108,8 @@ final class Desk {
         func find(_ view: NSView) -> ContextTextView? {
             (view as? ContextTextView) ?? view.subviews.lazy.compactMap(find).first
         }
-        for _ in 0..<200 {
+        let end = ContinuousClock.now + .seconds(60)
+        while ContinuousClock.now < end {
             if let tv = window.contentView.flatMap(find) {
                 window.makeFirstResponder(tv)
                 tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))

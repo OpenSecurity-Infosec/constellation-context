@@ -14,7 +14,7 @@ import Testing
 @Suite(.serialized) struct EverythingAtOnceTests {
     nonisolated static let seeds = Array(1...(ProcessInfo.processInfo.environment["CONTEXT_SEEDS"].flatMap(UInt64.init) ?? 3))
 
-    @Test(arguments: seeds) func nothingAnyoneWroteIsEverLost(seed: UInt64) throws {
+    @Test(arguments: seeds) func nothingAnyoneWroteIsEverLost(seed: UInt64) async throws {
         var dice = TextEditTests.Dice(state: seed)
         func chance(_ one: Int) -> Bool { Int.random(in: 0..<one, using: &dice) == 0 }
         let desk = try Desk("---\nodd :  x\n---\n" + (0..<8).map { "para \($0) alpha bravo\n" }.joined())
@@ -186,6 +186,7 @@ import Testing
                 try #require(keys.filter { !text.contains($0) } == [], "seed \(seed) step \(step) \(log.suffix(25))")
                 #expect(!isPrivate || NotePrivacy.isPrivate(text: text))
                 #expect(try markdown().count - copies() == 1, "one note")
+                await Task.yield() // other tests need the main thread too
             }
         }
         if let writing { try Data(writing.utf8).write(to: desk.url) }
