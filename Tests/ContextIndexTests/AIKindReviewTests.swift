@@ -132,6 +132,19 @@ import Testing
         #expect(try await tool(vault).search("keptword", limit: 5, seconds: 3_600).hits.map(\.kind) == ["prompt"])
     }
 
+    /// Words are matched after keys are covered, a folder's name included, or
+    /// an AI could guess one letter by letter.
+    @Test func aKeyInASkillsNameCannotBeGuessed() async throws {
+        let vault = try TempVault()
+        let key = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+        try vault.write("Skills/\(key)/SKILL.md", "---\nname: x\n---\nkeptword\n")
+        _ = try await vault.built()
+        #expect(try await tool(vault).search("a1B2", limit: 5, seconds: 3_600).hits.isEmpty)
+        #expect(try await tool(vault).search("ghp_a1B2", limit: 5, seconds: 3_600).hits.isEmpty)
+        let hit = try #require(try await tool(vault).search("keptword", limit: 5, seconds: 3_600).hits.first)
+        #expect(!hit.title.contains("a1B2"))
+    }
+
     // MARK: - Odd values
 
     @Test func oddTypes() async throws {

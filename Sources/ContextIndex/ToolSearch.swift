@@ -176,7 +176,7 @@ public struct ToolSearch: Sendable {
             // The title may be one of the parts left out, and so may the kind.
             aiKind = IndexExtractor.aiKind(path: allowed.path, of: allowed.file.format == .markdown ? opened.passagesForPerson : [], kept: kept)
         }
-        if aiKind == .skill, let folder = IndexExtractor.skillFolder(allowed.path) { title = folder }
+        if aiKind == .skill, let folder = IndexExtractor.skillFolder(allowed.path) { title = BlackOut.cover(folder).text }
         guard matcher.allMatch(names: [title, name], text: text.text), allowed.isStillAllowed() else { return nil }
         let (passages, place, secrets) = text.passages(matcher, hasHeadings: allowed.file.kind == .note)
         let hit = Hit(
