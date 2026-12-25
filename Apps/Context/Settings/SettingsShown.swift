@@ -19,6 +19,7 @@ enum SettingsShown {
         "usage.paused",
         "ais.known",
         "ais.trustedEditsSaveRightAway",
+        "ais.noAIEverSees",
     ]
 
     /// Linked vaults live outside `ContextSettings`, so they are a custom

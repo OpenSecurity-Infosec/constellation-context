@@ -54,6 +54,12 @@ public struct NoteMerge: Equatable, Sendable {
         hidden.hides(text: mine) && !hidden.hides(text: other) ? NotePrivacy.marking(other) : other
     }
 
+    /// A copy that goes out of a folder no AI may see has nothing left that says
+    /// so, and is marked private.
+    public static func outOfHiddenFolder(_ text: String) -> String {
+        NotePrivacy.isPrivate(text: text) ? text : NotePrivacy.marking(text)
+    }
+
     /// Whether a copy made before has all of `lost` already.
     public static func holds(_ copy: String, _ lost: [String]) -> Bool {
         Set(lost).isSubset(of: split(LineEndings.plain(copy)))

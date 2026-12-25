@@ -49,6 +49,9 @@ extension ContextWindowController {
         }
     }
 
+    /// What the person keeps from AIs has changed.
+    func hiddenListChanged() { refreshProjectFiles(workspace.projects) }
+
     private func refreshProjectFiles(_ names: [String]) {
         for name in names { projects.refreshSoon(workspace.project(name), workspace: workspace) }
     }

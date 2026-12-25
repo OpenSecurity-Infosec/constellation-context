@@ -95,7 +95,7 @@ public struct ContextSettings: SettingsGroup {
 
     // MARK: - Load and save
 
-    private static var fileURL: URL {
+    public static var fileURL: URL {
         URL.applicationSupportDirectory
             .appendingPathComponent("ConstellationContext", isDirectory: true)
             .appendingPathComponent("settings.json")
