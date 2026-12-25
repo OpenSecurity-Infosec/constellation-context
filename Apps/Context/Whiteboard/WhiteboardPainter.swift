@@ -179,7 +179,12 @@ final class WhiteboardPainter {
     private func paths(for element: CanvasElement, isMoving: Bool) -> Paths {
         // Left where they are: to move thousands of them takes a while too.
         let ready = prepared[element.id]
-        if let ready, !isMoving, ready.isOf(element) { return ready }
+        if let ready, !isMoving, ready.isOf(element) {
+            // Used now: it is a path like any other, and need not be kept twice.
+            prepared[element.id] = nil
+            paths[element.id] = ready
+            return ready
+        }
         let known = paths[element.id]
         if let known, !isMoving, known.isOf(element) { return known }
         let look = Self.look(of: element)

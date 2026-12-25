@@ -180,6 +180,7 @@ public final class WhiteboardDocument {
     /// Stops trying. Only when the user said that their changes may go.
     public func closeWithoutSaving() async {
         isAbandoned = true
+        running?.cancel()
         while let running { _ = await running.value }
         timer?.cancel()
         timer = nil
@@ -258,6 +259,9 @@ public final class WhiteboardDocument {
             }
             let revision = editor.revision
             guard let data = try? await Self.encoded(editor.file) else { return .mismatch }
+            // The user may have said to let this board go while it was read,
+            // joined or written out above. Nothing is written after that.
+            guard !isAbandoned else { return .failed }
             do {
                 expectedVersion = try await save(data, expectedVersion)
                 savedRevision = revision
@@ -274,18 +278,28 @@ public final class WhiteboardDocument {
 
     /// The work is done away from the main thread, on the board as it was then.
     /// When the person changed it meanwhile, once more with what it is now.
+    /// That only goes a few times: somebody drawing without stopping would
+    /// otherwise put off the save, and the close, for good. After that the
+    /// join is finished here, in one go. It takes the board as it is at that
+    /// moment, so no shape is lost; it only holds this thread while it runs.
     private func join(_ newest: (data: Data, version: String)) async -> Bool {
         let joiner = BoardJoiner()
         defer { Task { await joiner.letGo() } }
         guard (try? await joiner.read(newest.data)) != nil else { return false }
-        while true {
+        for _ in 0..<4 {
             guard let joined = try? await joiner.join(editor.snapshot()) else { return false }
             await beforeJoin?(joined.newShapes)
+            guard !isAbandoned else { return false }
             guard let outcome = editor.take(joined) else { continue }
             expectedVersion = newest.version
             onJoin?(outcome)
             return true
         }
+        guard !isAbandoned else { return false }
+        guard let outcome = try? editor.applyRemote(data: newest.data) else { return false }
+        expectedVersion = newest.version
+        onJoin?(outcome)
+        return true
     }
 
     private nonisolated static func read(_ data: Data) async throws -> BoardFile {

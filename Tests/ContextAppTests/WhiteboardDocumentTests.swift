@@ -312,6 +312,51 @@ struct WhiteboardDocumentTests {
         #expect(disk.shapes == 1)
     }
 
+    /// Drawing on during every try at joining another copy cannot put the
+    /// save off for good: after a few tries the join is finished at once,
+    /// with the board as it then is.
+    @Test func drawingDuringEveryJoinTryStillSaves() async throws {
+        let (editor, disk, document) = try open()
+        var joined = 0
+        document.onJoin = { _ in joined += 1 }
+        let other = try makeEditor(disk.data)
+        draw(other, 300)
+        disk.write(try other.file.encoded())
+        draw(editor, 0)
+        var tries = 0
+        document.beforeJoin = { _ in
+            tries += 1
+            draw(editor, Double(1000 + tries * 100))
+            document.markChanged()
+        }
+        #expect(await document.saveNow())
+        #expect(tries == 4)
+        #expect(joined == 1)
+        #expect(disk.shapes == 6)
+        #expect(editor.visibleElements.count == 6)
+        #expect(try editor.file.encoded() == disk.data)
+    }
+
+    /// Letting the board go while another copy is being joined: nothing is
+    /// written afterwards, and trying stops.
+    @Test func leavingWithoutSavingDuringAJoinWritesNothing() async throws {
+        let (editor, disk, document) = try open()
+        let other = try makeEditor(disk.data)
+        draw(other, 300)
+        disk.write(try other.file.encoded())
+        draw(editor, 0)
+        document.beforeJoin = { _ in
+            Task { await document.closeWithoutSaving() }
+            for _ in 0..<20 { await Task.yield() }
+        }
+        #expect(await !document.saveNow())
+        #expect(disk.saves.isEmpty)
+        let tries = disk.tries
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(disk.tries == tries)
+        #expect(disk.saves.isEmpty)
+    }
+
     @Test func closingWithoutSavingStopsTrying() async throws {
         let (editor, disk, document) = try open()
         disk.failures = .max
