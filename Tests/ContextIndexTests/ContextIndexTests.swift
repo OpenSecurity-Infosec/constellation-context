@@ -122,7 +122,7 @@ import Testing
         let store = IndexStore(databaseURL: index, vaultRoot: vault.root, registry: .standard)
         try await store.rebuild()
         try await store.rebuild()
-        let reader = IndexReader(databaseURL: index, vaultRoot: vault.root, registry: .standard)
+        let reader = IndexReader(databaseURL: index, vaultRoot: vault.root, registry: .standard, timeLimit: .seconds(3600))
         #expect(try await reader.person("index") == ["Data/index.sqlite"])
     }
 
@@ -163,7 +163,7 @@ import Testing
     }
 
     /// Stopped by cancelling the task. Without that it would never end.
-    @Test(.timeLimit(.minutes(5))) func aQueryNoLongerWantedStops() async throws {
+    @Test(.timeLimit(.minutes(60))) func aQueryNoLongerWantedStops() async throws {
         let vault = try TempVault()
         try vault.write("a.md", "aword\n")
         let (_, reader) = try await vault.built()

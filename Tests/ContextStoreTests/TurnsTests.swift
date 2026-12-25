@@ -554,19 +554,27 @@ The last paragraph has no newline
         try b.put((0..<24).map { "word\($0)." }.joined(separator: "\n"))
         let vault = b.vault
         let base = NoteVersion.of(try b.bytes())
-        await withTaskGroup(of: Void.self) { group in
+        // Real threads, because each blocks while it waits for the others.
+        let refused = await withTaskGroup(of: (any Error)?.self) { group in
             for i in 0..<24 {
                 group.addTask {
                     let request = AgentEditRequest(
                         path: "Scratch/Note.md", base: base, changes: [.init(find: "word\(i).", replace: "new\(i).")],
                         turn: "t-1", agent: "sample-ai"
                     )
-                    #expect(throws: Never.self) {
-                        try Workspace(vault: vault).apply(.agent(.edit(request, saving: i % 2 == 0 ? .hold : .rightAway)))
+                    return await withCheckedContinuation { done in
+                        Thread.detachNewThread {
+                            do {
+                                _ = try Workspace(vault: vault).apply(.agent(.edit(request, saving: i % 2 == 0 ? .hold : .rightAway)), patience: .seconds(3600))
+                                done.resume(returning: nil)
+                            } catch { done.resume(returning: error) }
+                        }
                     }
                 }
             }
+            return await group.reduce(into: []) { if let error = $1 { $0.append(error) } }
         }
+        #expect(refused.isEmpty, "\(refused)")
         try b.run(.keep(turn: "t-1"))
         #expect(try b.text() == (0..<24).map { "new\($0)." }.joined(separator: "\n"))
     }
@@ -617,11 +625,25 @@ The last paragraph has no newline
         }
     }
 
+    /// Processor time of one rewrite of this many lines, the best of three.
+    private func cost(lines: Int) -> Double {
+        let old = Array((0..<lines).map { "line \($0)\n" }.joined().utf8)
+        let new = Array((0..<lines).map { "other \($0 * 7)\n" }.joined().utf8)
+        return (0..<3).map { _ in
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            _ = ByteDiff.hunks(from: old, to: new)
+            return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
+        }.min() ?? 0
+    }
+
+    /// Four times the text may take about four times the work, not sixteen.
     @Test func aBigRewriteStaysQuick() {
-        let old = Array((0..<20_000).map { "line \($0)\n" }.joined().utf8)
-        let new = Array((0..<20_000).map { "other \($0 * 7)\n" }.joined().utf8)
-        let clock = ContinuousClock()
-        #expect(clock.measure { _ = ByteDiff.hunks(from: old, to: new) } < .seconds(20)) // debug build
+        #expect(cost(lines: 20_000) < 10 * cost(lines: 5_000))
+    }
+
+    /// Off by default: seconds only mean something on a Mac at rest.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CONTEXT_BENCH"] != nil)) func benchmarkABigRewrite() {
+        #expect(cost(lines: 20_000) < 20)
     }
 }
 

@@ -552,13 +552,20 @@ public enum SVGExporter {
         return (base, min(max(opacity * rgba.a, 0), 1))
     }
 
-    private static func number(_ value: Double) -> String {
+    static func number(_ value: Double) -> String {
         guard value.isFinite else { return "0" }
         // Far outside any drawing, and small enough to be an `Int` below.
         let value = min(max(value, -1e15), 1e15)
         let rounded = (value * 100).rounded() / 100
         if abs(rounded - rounded.rounded()) < 1e-9 {
             return String(Int(rounded.rounded()))
+        }
+        // Drawings have hundreds of thousands of these, and `String(format:)`
+        // takes a lock that every thread shares.
+        if abs(value) < 1e12 {
+            let hundredths = abs(Int((value * 100).rounded()))
+            let whole = "\(value < 0 ? "-" : "")\(hundredths / 100).", part = hundredths % 100
+            return whole + (part % 10 == 0 ? "\(part / 10)" : part < 10 ? "0\(part)" : "\(part)")
         }
         let formatted = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), rounded)
         if formatted.contains(".") {

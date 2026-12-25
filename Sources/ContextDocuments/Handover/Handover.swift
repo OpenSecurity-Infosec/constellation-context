@@ -142,6 +142,10 @@ public enum HandoverError: Error, Equatable, Sendable {
     case changedWhileReading
     /// The marks can't be matched to the file, so nothing may be shared.
     case marksUnclear
+    /// A password or key was found in a picture, but not where it is.
+    case secretNotPlaced
+    /// A picture's words couldn't be read, so nobody knows what is in it.
+    case wordsNotChecked
     case noSuchPage(Int, of: Int)
     case noSuchPassage
     case noRegions
@@ -161,6 +165,10 @@ public enum HandoverError: Error, Equatable, Sendable {
         case .marksUnclear:
             "The person left out parts of this file, and Context can't tell where they are now. "
                 + "Nothing can be shared until the person checks the marks in Context."
+        case .secretNotPlaced:
+            "This picture shows a password or key, and Context can't tell where, so it can't be blacked out and the picture is not sent."
+        case .wordsNotChecked:
+            "Context couldn't read the words in this picture, so it can't tell whether a password or key is among them. The picture is not sent. Try again."
         case .noSuchPage(let page, let count):
             "There is no page \(page). This file has \(count) page\(count == 1 ? "" : "s"), counted from 1."
         case .noSuchPassage: "There is no such passage in this file."

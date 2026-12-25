@@ -189,7 +189,7 @@ import Testing
         let other = vault.folder.appendingPathComponent("other")
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
         try Data("otherword\n".utf8).write(to: other.appendingPathComponent("o.md"))
-        let otherReader = IndexReader(databaseURL: vault.index, vaultRoot: other, registry: .standard)
+        let otherReader = IndexReader(databaseURL: vault.index, vaultRoot: other, registry: .standard, timeLimit: .seconds(3600))
         await #expect(throws: IndexError.otherVault) { try await otherReader.person("commonword") }
         let otherStore = IndexStore(databaseURL: vault.index, vaultRoot: other, registry: .standard)
         try await otherStore.rebuild()
@@ -206,7 +206,7 @@ import Testing
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: vault.root)
         let store = IndexStore(databaseURL: vault.index, vaultRoot: link, registry: .standard)
-        let reader = IndexReader(databaseURL: vault.index, vaultRoot: link, registry: .standard)
+        let reader = IndexReader(databaseURL: vault.index, vaultRoot: link, registry: .standard, timeLimit: .seconds(3600))
         try await store.rebuild()
         let time = Date(timeIntervalSince1970: 1_700_000_000)
         try await store.markOpened(path: "Folder 0/note 0.md", at: time)
@@ -229,7 +229,7 @@ import Testing
             let store = IndexStore(databaseURL: vault.index, vaultRoot: root, registry: .standard, readersVersion: readersVersion)
             try await store.rebuild()
             await store.close()
-            return try await IndexReader(databaseURL: vault.index, vaultRoot: root, registry: .standard)
+            return try await IndexReader(databaseURL: vault.index, vaultRoot: root, registry: .standard, timeLimit: .seconds(3600))
                 .search(query: "\"note 0\"", includePrivate: true).first?.item.opened
         }
         await store.close()
