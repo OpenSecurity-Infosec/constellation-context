@@ -274,6 +274,7 @@ public actor IndexStore {
         let stamp: String
         let hash: String
         let kind: String
+        let aiKind: String?
     }
 
     /// A path's exact bytes. Swift calls two spellings of "é" equal; the
@@ -282,7 +283,7 @@ public actor IndexStore {
 
     /// Rows for files below `folder`. The whole index for "".
     private func storedRows(in folder: String) throws -> [String: StoredRow] {
-        let sql = "SELECT path, stamp, hash, kind FROM item"
+        let sql = "SELECT path, stamp, hash, kind, ai_kind FROM item"
         let rows = folder.isEmpty
             ? try database().query(sql)
             : try database().query(sql + " WHERE path > ? AND path < ?", bindings: Self.below(folder))
@@ -290,12 +291,12 @@ public actor IndexStore {
     }
 
     private func storedRow(_ path: String) throws -> StoredRow? {
-        try database().query("SELECT path, stamp, hash, kind FROM item WHERE path = ?", bindings: [.text(path)]).first.flatMap(Self.stored)
+        try database().query("SELECT path, stamp, hash, kind, ai_kind FROM item WHERE path = ?", bindings: [.text(path)]).first.flatMap(Self.stored)
     }
 
     private static func stored(_ row: SQLiteRow) -> StoredRow? {
         row.text(at: 0).map {
-            StoredRow(path: $0, stamp: row.text(at: 1) ?? "", hash: row.text(at: 2) ?? "", kind: row.text(at: 3) ?? "")
+            StoredRow(path: $0, stamp: row.text(at: 1) ?? "", hash: row.text(at: 2) ?? "", kind: row.text(at: 3) ?? "", aiKind: row.text(at: 4))
         }
     }
 
@@ -421,7 +422,7 @@ public actor IndexStore {
                         let row = stored[file.path]
                         note(record)
                         if row != nil { hasLeftovers = true }
-                        let isSame = row.map { !$0.hash.isEmpty && $0.hash == record.hash && $0.kind == record.kind } ?? false
+                        let isSame = row.map { !$0.hash.isEmpty && $0.hash == record.hash && $0.kind == record.kind && $0.aiKind == record.aiKind?.rawValue } ?? false
                         step.append(isSame ? .touch(VaultFolder.File(path: file.path, stamp: record.stamp)) : .store(record))
                         bytes += record.body.utf8.count
                     }
@@ -518,12 +519,13 @@ public actor IndexStore {
     private static func insert(_ record: IndexRecord, _ db: SQLiteDatabase) throws {
         let row = try db.query(
             """
-            INSERT INTO item(path, kind, title, modified, size, hidden, companion, companion_of, stamp, hash, title_fold, opened)
-            VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+            INSERT INTO item(path, kind, title, modified, size, hidden, companion, companion_of, ai_kind, stamp, hash, title_fold, opened)
+            VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
               (SELECT opened FROM kept_opened WHERE path = ?1 AND vault = (SELECT value FROM meta WHERE key = 'vault')))
             ON CONFLICT(path) DO UPDATE SET
               kind = excluded.kind, title = excluded.title, modified = excluded.modified, size = excluded.size,
               hidden = excluded.hidden, companion = excluded.companion, companion_of = excluded.companion_of,
+              ai_kind = excluded.ai_kind,
               stamp = excluded.stamp, hash = excluded.hash, title_fold = excluded.title_fold,
               opened = coalesce(item.opened, excluded.opened)
             RETURNING id
@@ -531,7 +533,7 @@ public actor IndexStore {
             bindings: [
                 .text(record.path), .text(record.kind), .text(record.title), .double(record.stamp.modified),
                 .int(record.stamp.size), .int(record.isHiddenFromAI ? 1 : 0), .int(record.isCompanion ? 1 : 0),
-                .text(record.companionOf), .text(record.wasRead ? record.stamp.text : ""), .text(record.hash),
+                .text(record.companionOf), record.aiKind.map { SQLiteValue.text($0.rawValue) } ?? .null, .text(record.wasRead ? record.stamp.text : ""), .text(record.hash),
                 .text(TextMatcher.folded(record.title)),
             ])
         guard let id = row.first?[0] else { return }
