@@ -526,6 +526,27 @@ final class ContextTextView: NSTextView {
         return top.map { $0 + textContainerOrigin.y }
     }
 
+    /// The least the view needs: for a chip below the last line, which AppKit
+    /// doesn't count, and for the place just scrolled to.
+    var heightForChips: CGFloat = 0 { didSet { takeHeight() } }
+    private var heightForPlace: CGFloat = 0 { didSet { takeHeight() } }
+
+    /// What the scroll view asks for, so that an empty page fills the window.
+    private var plainMinSize = NSSize.zero
+
+    override var minSize: NSSize {
+        get { super.minSize }
+        set {
+            plainMinSize = newValue
+            takeHeight()
+        }
+    }
+
+    private func takeHeight() {
+        super.minSize = NSSize(width: plainMinSize.width, height: max(plainMinSize.height, heightForChips, heightForPlace))
+        if max(heightForChips, heightForPlace) > frame.height { setFrameSize(NSSize(width: frame.width, height: super.minSize.height)) }
+    }
+
     private func scroll(_ index: Int, to top: CGFloat) {
         // Places are guesses until everything above is laid out, and lines
         // laid out before the edit still say where they were then.
@@ -541,8 +562,8 @@ final class ContextTextView: NSTextView {
         var bounds = clip.bounds
         bounds.origin.y = (bounds.origin.y + off).rounded()
         // The view gets its new height at its next layout; until then the
-        // place may be past its end.
-        if off > 0, bounds.maxY > frame.height { setFrameSize(NSSize(width: frame.width, height: bounds.maxY)) }
+        // place may be past its end, and a view that ends there is scrolled back.
+        heightForPlace = bounds.maxY
         clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
         scroll.reflectScrolledClipView(clip)
     }
@@ -1108,6 +1129,7 @@ final class ContextTextView: NSTextView {
     override func layout() {
         super.layout()
         held?.placeChips()
+        if heightForPlace > 0 { heightForPlace = 0 }
         vim?.placeCursor()
     }
 

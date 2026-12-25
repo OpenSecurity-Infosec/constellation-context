@@ -24,6 +24,25 @@ import Testing
         tv.subviews.compactMap { $0 as? HeldChip }.filter { !$0.isHidden }.sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
     }
 
+    /// No chip lies on a line of the text, or on another chip.
+    func expectRoom(_ tv: ContextTextView, _ comment: Comment = "") {
+        var lines: [NSRect] = []
+        tv.textLayoutManager?.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
+            for line in fragment.textLineFragments where line.characterRange.length > 0 {
+                lines.append(line.typographicBounds.offsetBy(dx: fragment.layoutFragmentFrame.minX + tv.textContainerOrigin.x, dy: fragment.layoutFragmentFrame.minY + tv.textContainerOrigin.y))
+            }
+            return true
+        }
+        let chips = chips(tv)
+        for (i, chip) in chips.enumerated() {
+            #expect(chip.frame.maxY <= tv.frame.maxY + 0.5 && chip.frame.maxX <= tv.frame.maxX - tv.textContainerOrigin.x + 1, "\(chip.frame) \(tv.frame) \(comment)")
+            #expect(!chips.dropFirst(i + 1).contains { $0.frame.insetBy(dx: 1, dy: 1).intersects(chip.frame) }, comment)
+            // Either in a line's own height, or off every line.
+            let onLine = lines.contains { abs($0.midY - chip.frame.midY) < 6 && chip.frame.height < 45 }
+            #expect(onLine || !lines.contains { $0.insetBy(dx: 0, dy: 2).intersects(chip.frame) }, comment)
+        }
+    }
+
     // MARK: - Shown, and nowhere else
 
     @Test func aHeldChangeShowsAndIsNotInTheText() async throws {
@@ -38,6 +57,7 @@ import Testing
         #expect(tv.held?.marks.map(\.oldText) == ["never expires", ""])
         #expect(tv.held?.marks.map(\.new) == ["is good for an hour", " and dates"])
         #expect(chips(tv).count == 2)
+        expectRoom(tv)
         #expect(tv.heldPage?.waiting == .init(agent: "Sample Agent", changes: 2, notes: 1))
 
         #expect(tv.string == Self.sample)
@@ -64,7 +84,7 @@ import Testing
         defer { desk.close() }
         let tv = try desk.overlayView()
         tv.setSelectedRange(NSRange(location: 0, length: 0))
-        try desk.ask("t-a", [("never expires", "is good for an hour"), ("last line of the note", "one\ntwo\nthree")])
+        try desk.ask("t-a", [("never expires", "is good for an hour"), ("ask about scope", "ask about scope or dates"), ("last line of the note", "one\ntwo\nthree")])
         await desk.settleHeld()
         let text = tv.string as NSString, words = text.range(of: "never expires")
         func x(_ index: Int) -> CGFloat { tv.window?.convertFromScreen(tv.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)).minX ?? 0 }
@@ -73,7 +93,16 @@ import Testing
         #expect(x(NSMaxRange(words) + 1) - left > chip.width - 1)
         // The other is below its line, on the page.
         let below = try #require(chips(tv).last)
-        #expect(below.frame.height > 40 && below.frame.maxY <= tv.frame.maxY)
+        #expect(below.frame.height > 40)
+        expectRoom(tv)
+        // The rest of the text goes on below it, at another width too.
+        for width in [380.0, 330, 900, 640] {
+            tv.window?.setContentSize(NSSize(width: width, height: 480))
+            await desk.settleHeld()
+            desk.pump(0.05)
+            await desk.settleHeld()
+            expectRoom(tv, "\(width)")
+        }
         // The caret passes from one side of the gap to the other in one step.
         tv.setSelectedRange(NSRange(location: NSMaxRange(words), length: 0))
         tv.moveRight(nil)
@@ -625,6 +654,8 @@ import Testing
             default:
                 log.append("look")
                 await desk.settleHeld()
+                await desk.settleHeld()
+                for tv in views { expectRoom(tv, "seed \(seed) step \(step) \(log.suffix(6))") }
             }
             try check(step)
             if chance(4) { desk.pump(0.002) }

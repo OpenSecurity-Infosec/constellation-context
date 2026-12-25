@@ -189,13 +189,13 @@ final class HeldPage {
     private func show(_ marks: [HeldMark], saved: [NSRange]) {
         placed = marks
         if let chosen, !marks.contains(where: { $0.key == chosen }) { self.chosen = nil }
+        // First the row, because room for it can move the page.
+        updateRow(marks)
         editor.view?.showHeld(marks, saved: saved, chosen: chosen)
-        updateRow()
     }
 
-    private func updateRow() {
+    private func updateRow(_ marks: [HeldMark]) {
         var next: Waiting?
-        let marks = marks
         if let turn = chosen?.turn ?? marks.first?.key.turn, let agent = marks.first(where: { $0.key.turn == turn })?.agent {
             let others = turns.waiting(in: turn, outside: path)
             next = Waiting(agent: agent, changes: marks.count { $0.key.turn == turn } + others.count, notes: 1 + Set(others.map(\.path)).count)
@@ -237,7 +237,7 @@ final class HeldPage {
         guard chosen != key else { return }
         chosen = key
         editor.view?.held?.choose(key)
-        updateRow()
+        updateRow(marks)
     }
 
     /// The change named, or else the one chosen, or else the whole turn of the
@@ -264,18 +264,19 @@ final class HeldPage {
     }
 
     private func finish(_ outcome: HeldTurns.Outcome, turn: String) {
+        if !outcome.isPlain {
+            said = outcome.line
+            cancelSaid?()
+            cancelSaid = timing.after(6) { [weak self] in
+                guard let self else { return }
+                said = nil
+                cancelSaid = nil
+                updateRow(marks)
+            }
+        }
         show(marks.filter { turns.isWaiting($0.key) }, saved: [])
         look()
         announce(outcome.line)
-        if outcome.isPlain { return }
-        said = outcome.line
-        cancelSaid?()
-        cancelSaid = timing.after(6) { [weak self] in
-            self?.said = nil
-            self?.cancelSaid = nil
-            self?.updateRow()
-        }
-        updateRow()
         if outcome.needsChoice { turns.showHistory(turn) }
     }
 

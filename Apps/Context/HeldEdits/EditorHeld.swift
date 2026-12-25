@@ -56,7 +56,7 @@ final class EditorHeld: NSObject {
         view.textLayoutManager?.delegate = nil
         chips.values.forEach { $0.removeFromSuperview() }
         bars.forEach { $0.removeFromSuperview() }
-        view.minSize.height = 0
+        view.heightForChips = 0
     }
 
     private var text: NSString { view.textStorage?.mutableString ?? NSMutableString() }
@@ -218,21 +218,35 @@ final class EditorHeld: NSObject {
         return place
     }
 
-    /// The chips of a paragraph that aren't in a gap, and whether each is on
+    /// The chips of a paragraph that aren't in a gap, and whether each goes on
     /// its last line. That has room for one, if it ends early enough.
-    private func tail(of paragraph: NSRange, lineEnd: CGFloat) -> [(chip: HeldChip, isBeside: Bool)] {
-        var isTaken = false
+    private func tail(of paragraph: NSRange, lineEnd: () -> CGFloat) -> [HeldFragment.Chip] {
+        var free: CGFloat?
         return marks.compactMap { mark in
             guard let place = place(of: mark), isIn(place.end, paragraph), let chip = chips[mark.key] else { return nil }
             if case .gap = place.spot { return nil }
-            let isBeside = place.spot == .lineEnd && !isTaken && lineEnd + chip.width <= lineWidth
-            if isBeside { isTaken = true }
-            return (chip, isBeside)
+            var isBeside = false
+            if place.spot == .lineEnd {
+                isBeside = chip.width <= free ?? (lineWidth - lineEnd())
+                free = 0
+            }
+            return .init(key: mark.key, isBeside: isBeside, height: isBeside ? 0 : chip.height(below: lineWidth) + HeldChip.gap)
         }
     }
 
-    fileprivate func room(below paragraph: NSRange, lineEnd: CGFloat) -> CGFloat {
-        tail(of: paragraph, lineEnd: lineEnd).reduce(0) { $1.isBeside ? $0 : $0 + $1.chip.height(below: lineWidth) + HeldChip.gap }
+    /// Where the last line of a paragraph ends, found by laying it out by
+    /// itself: when the paragraph asks for its room its lines aren't there yet.
+    private func lineEnd(of paragraph: NSAttributedString) -> CGFloat {
+        let content = NSTextContentStorage(), layout = NSTextLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: view.textContainer?.size.width ?? 0, height: 0))
+        container.lineFragmentPadding = view.textContainer?.lineFragmentPadding ?? 0
+        layout.textContainer = container
+        content.addTextLayoutManager(layout)
+        // A line break at the end would give it one more line, an empty one.
+        let hasBreak = paragraph.string.utf16.last == 0x0A
+        content.textStorage?.setAttributedString(hasBreak ? paragraph.attributedSubstring(from: NSRange(location: 0, length: paragraph.length - 1)) : paragraph)
+        layout.ensureLayout(for: layout.documentRange)
+        return layout.textLayoutFragment(for: layout.documentRange.location)?.textLineFragments.last?.typographicBounds.maxX ?? .greatestFiniteMagnitude
     }
 
     /// Whether what ends at `end` belongs to the paragraph.
@@ -250,25 +264,18 @@ final class EditorHeld: NSObject {
         return chip
     }
 
-    private var willPlace = false
+    /// With the next layout, which comes before anything is drawn.
+    private func placeSoon() { view.needsLayout = true }
 
-    private func placeSoon() {
-        guard !willPlace else { return }
-        willPlace = true
-        view.needsLayout = true
-        RunLoop.main.perform(inModes: [.common]) { [weak self] in
-            MainActor.assumeIsolated {
-                self?.willPlace = false
-                self?.placeChips()
-            }
-        }
+    /// They move with the page. What came into sight isn't laid out yet.
+    @objc private func scrolled() {
+        placeChips(isLaidOut: false)
+        placeSoon()
     }
-
-    @objc private func scrolled() { placeChips() }
 
     /// Puts each chip where the paragraph on screen has room for it. Those out
     /// of sight are laid out by guess, so they wait.
-    func placeChips() {
+    func placeChips(isLaidOut: Bool = true) {
         guard let layout = view.textLayoutManager, let storage = view.textStorage else { return }
         if abs(width - lineWidth) > 0.5 {
             // Another width: what was beside may have to go below, or back.
@@ -302,8 +309,12 @@ final class EditorHeld: NSObject {
         for mark in marks {
             guard let chip = chips[mark.key] else { continue }
             guard !view.hasMarkedText() || storage.length == (view.page as NSString).length || find(mark.old, saying: mark.oldText) != nil,
-                  let place = place(of: mark), isShown(place.old) else {
+                  let place = place(of: mark) else {
                 chip.isHidden = true
+                continue
+            }
+            guard isShown(place.old) else {
+                if isLaidOut { chip.isHidden = true }
                 continue
             }
             let font = place.old.location < storage.length
@@ -323,25 +334,19 @@ final class EditorHeld: NSObject {
                 // The last character's paragraph; behind the last line break
                 // there is none.
                 let index = place.end == storage.length && place.end > 0 ? place.end - 1 : place.end
-                guard let start = location(index), let fragment = layout.textLayoutFragment(for: start), let last = fragment.textLineFragments.last else {
+                guard let start = location(index), let fragment = layout.textLayoutFragment(for: start) as? HeldFragment,
+                      let own = fragment.chips.firstIndex(where: { $0.key == mark.key }), let last = fragment.textLineFragments.last(where: { $0.characterRange.length > 0 }) ?? fragment.textLineFragments.last else {
                     chip.isHidden = true
                     continue
                 }
-                let frame = fragment.layoutFragmentFrame, lineEnd = last.typographicBounds.maxX
-                let paragraph = text.paragraphRange(for: NSRange(location: index, length: 0))
-                var y = frame.maxY - fragment.bottomMargin + origin.y
-                for (other, isBeside) in tail(of: paragraph, lineEnd: lineEnd) {
-                    let height = other.height(below: lineWidth)
-                    if other === chip {
-                        if isBeside {
-                            let line = NSRect(x: frame.minX + lineEnd + origin.x, y: frame.minY + last.typographicBounds.minY + origin.y, width: chip.width, height: last.typographicBounds.height)
-                            chip.putBeside(line, baseline: last.glyphOrigin.y, letter: nil)
-                        } else {
-                            chip.putBelow(NSRect(x: origin.x + padding, y: y + HeldChip.gap / 2, width: lineWidth, height: height))
-                            bottom = max(bottom, chip.frame.maxY)
-                        }
-                    }
-                    if !isBeside { y += height + HeldChip.gap }
+                let frame = fragment.layoutFragmentFrame
+                if fragment.chips[own].isBeside {
+                    let line = last.typographicBounds
+                    chip.putBeside(NSRect(x: frame.minX + line.maxX + origin.x, y: frame.minY + line.minY + origin.y, width: chip.width, height: line.height), baseline: last.glyphOrigin.y, letter: nil)
+                } else {
+                    let above = fragment.chips[own...].reduce(0) { $0 + $1.height }
+                    chip.putBelow(NSRect(x: origin.x + padding, y: frame.maxY - above + origin.y + HeldChip.gap / 2, width: lineWidth, height: fragment.chips[own].height - HeldChip.gap))
+                    bottom = max(bottom, chip.frame.maxY)
                 }
             }
             chip.isHidden = false
@@ -358,10 +363,7 @@ final class EditorHeld: NSObject {
         for (bar, frame) in zip(bars, barFrames) where bar.frame != frame { bar.frame = frame }
         // AppKit doesn't count the room below the last paragraph.
         let height = bottom > 0 ? bottom + view.textContainerInset.height : 0
-        if view.minSize.height != height {
-            view.minSize.height = height
-            if view.frame.height < height { view.setFrameSize(NSSize(width: view.frame.width, height: height)) }
-        }
+        if view.heightForChips != height { view.heightForChips = height }
     }
 
     /// Chips on the page, for VoiceOver.
@@ -422,27 +424,26 @@ extension EditorHeld: @preconcurrency NSTextContentStorageDelegate, @preconcurre
         guard let range = element.elementRange else { return NSTextLayoutFragment(textElement: element, range: nil) }
         let start = layout.offset(from: layout.documentRange.location, to: range.location)
         let paragraph = NSRange(location: start, length: layout.offset(from: range.location, to: range.endLocation))
-        guard !tail(of: paragraph, lineEnd: 0).isEmpty else { return NSTextLayoutFragment(textElement: element, range: range) }
+        let tail = tail(of: paragraph) { lineEnd(of: (element as? NSTextParagraph)?.attributedString ?? NSAttributedString()) }
+        guard !tail.isEmpty else { return NSTextLayoutFragment(textElement: element, range: range) }
         let fragment = HeldFragment(textElement: element, range: range)
-        fragment.room = { [weak self, weak layout, weak fragment] lineEnd in
-            // Lines may have come in above since.
-            guard let self, let layout, let range = fragment?.rangeInElement else { return 0 }
-            let start = layout.offset(from: layout.documentRange.location, to: range.location)
-            return self.room(below: NSRange(location: start, length: layout.offset(from: range.location, to: range.endLocation)), lineEnd: lineEnd)
-        }
+        fragment.chips = tail
         return fragment
     }
 }
 
-/// A paragraph with room below it.
+/// A paragraph with chips behind it or below, and room for those below.
 private final class HeldFragment: NSTextLayoutFragment {
-    var room: ((_ lineEnd: CGFloat) -> CGFloat)?
-
-    /// Known once it is laid out, when AppKit asks for it again.
-    override var bottomMargin: CGFloat {
-        guard let last = textLineFragments.last else { return super.bottomMargin }
-        return super.bottomMargin + (room?(last.typographicBounds.maxX) ?? 0)
+    struct Chip {
+        var key: HeldKey
+        var isBeside: Bool
+        /// Of the room it needs below.
+        var height: CGFloat
     }
+
+    var chips: [Chip] = []
+
+    override var bottomMargin: CGFloat { super.bottomMargin + chips.reduce(0) { $0 + $1.height } }
 }
 
 extension TextEdit {
