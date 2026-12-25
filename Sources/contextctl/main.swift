@@ -1,5 +1,6 @@
 import Foundation
 import ContextAutomation
+import ContextIndex
 import ContextVault
 
 @main struct ContextCLI {
@@ -34,7 +35,10 @@ import ContextVault
             fail("contextctl: the vault could not be opened.")
         }
 
-        let automation = Automation(vault: BaseVault(root: root))
+        // Tests point this at a temporary index; production uses the app's folder.
+        let indexURL = ProcessInfo.processInfo.environment["CONTEXTCTL_INDEX_URL"]
+            .map { URL(fileURLWithPath: $0) } ?? IndexStore.defaultDatabaseURL()
+        let automation = Automation(vault: BaseVault(root: root), indexURL: indexURL)
         if args == ["mcp"] {
             while let line = readLine() {
                 if let reply = await MCP.respond(Data(line.utf8), automation: automation) {
