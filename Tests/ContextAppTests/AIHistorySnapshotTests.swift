@@ -89,6 +89,8 @@ import Testing
         await controller.model.refresh()
         await controller.model.refresh()
         controller.model.keepAll()
+        await controller.model.refresh()
+        await controller.model.refresh()
         pump(0.3)
         try bothAppearances(controller.window, "conflict")
     }
