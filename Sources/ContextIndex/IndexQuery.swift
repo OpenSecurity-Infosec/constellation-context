@@ -20,7 +20,7 @@ struct IndexQuery: Equatable, Sendable {
 
     static func parse(_ text: String) -> IndexQuery {
         var query = IndexQuery(terms: [], filters: [])
-        for token in tokenize(text) where !token.isEmpty {
+        for token in tokenize(text).map(\.text) where !token.isEmpty {
             if let colon = token.firstIndex(of: ":") {
                 let key = token[..<colon].lowercased()
                 let value = String(token[token.index(after: colon)...])
@@ -36,16 +36,17 @@ struct IndexQuery: Equatable, Sendable {
 
     /// Splits on whitespace and keeps double-quoted spans together. A quote
     /// that never ends keeps the rest as one token.
-    private static func tokenize(_ text: String) -> [String] {
-        var tokens = [""]
+    static func tokenize(_ text: String) -> [(text: String, isQuoted: Bool)] {
+        var tokens = [(text: "", isQuoted: false)]
         var inQuotes = false
         for character in text {
             if character == "\"" {
                 inQuotes.toggle()
+                if tokens[tokens.count - 1].text.isEmpty { tokens[tokens.count - 1].isQuoted = true }
             } else if character.isWhitespace, !inQuotes {
-                tokens.append("")
+                tokens.append(("", false))
             } else {
-                tokens[tokens.count - 1].append(character)
+                tokens[tokens.count - 1].text.append(character)
             }
         }
         return tokens

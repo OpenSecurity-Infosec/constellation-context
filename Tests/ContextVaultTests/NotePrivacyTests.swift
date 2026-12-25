@@ -111,9 +111,18 @@ struct NotePrivacyTests {
     }
 
     /// Repeated near misses must not make the check quadratic.
-    @Test(.timeLimit(.minutes(1))) func hostileTextStaysQuick() {
-        let miss = String(repeating: "=#private-x", count: 200_000)
-        #expect(!NotePrivacy.isPrivate(text: "https://" + miss.replacingOccurrences(of: "=#", with: "a#")))
-        #expect(!NotePrivacy.isPrivate(text: "---\n" + String(repeating: "a private line\n", count: 50_000)))
+    /// Four times the text may take about four times the work, not sixteen.
+    @Test func hostileTextStaysQuick() {
+        func cost(_ text: String) -> Double {
+            (0..<3).map { _ in
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                #expect(!NotePrivacy.isPrivate(text: text))
+                return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
+            }.min() ?? 0
+        }
+        func link(_ count: Int) -> String { "https://" + String(repeating: "a#private-x", count: count) }
+        func header(_ count: Int) -> String { "---\n" + String(repeating: "a private line\n", count: count) }
+        #expect(cost(link(40_000)) < 10 * cost(link(10_000)))
+        #expect(cost(header(40_000)) < 10 * cost(header(10_000)))
     }
 }

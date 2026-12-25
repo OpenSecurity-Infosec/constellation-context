@@ -361,9 +361,9 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         ```
         ![](<three c.png>) ![[Other note]] ![](a(1).png) ![](https://example.com/x) ![y](file:///etc/x.png)
         """
-        func found(_ range: Range<Int>) -> [String] { NotePictures.embeds(in: note, characters: range).map(\.target) }
+        func found(_ range: Range<Int>) -> [String] { NotePictures.embeds(in: note, bytes: range).map(\.target) }
         #expect(found(0..<10_000) == ["one.png", "two b.jpg", "three c.png", "a(1).png", "https://example.com/x", "file:///etc/x.png"])
-        #expect(NotePictures.embeds(in: note, characters: 0..<10_000).map(\.isWeb) == [false, false, false, false, true, true])
+        #expect(NotePictures.embeds(in: note, bytes: 0..<10_000).map(\.isWeb) == [false, false, false, false, true, true])
         // One that is cut by the end of a page belongs to that page only.
         #expect(found(0..<5) == ["one.png"] && !found(5..<10_000).contains("one.png"))
     }
@@ -396,7 +396,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         let data = try await made.ask("read_note", ["path": .string("Scratch/note.md"), "pictures": .bool(true)])
         let reply = try Reply(data)
         #expect(reply.pictures.count == 3)
-        #expect(reply.kinds == ["text", "text"] + ["text", "image", "text", "image", "text", "image"] + Array(repeating: "text", count: 6))
+        #expect(reply.kinds == ["text", "text"] + ["text", "image", "text", "image", "text", "image"] + Array(repeating: "text", count: 7))
         #expect(reply.object["structuredContent"] == nil)
         #expect(reply.content[2]["text"] == .string("Picture 1 of 9, one.png:"))
         for (number, name) in [(4, "secret.png"), (5, "nothing.png"), (6, "link.png"), (7, "clip.png")] {
@@ -445,7 +445,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         input.fileHandleForWriting.write(Data((lines.joined(separator: "\n") + "\n").utf8))
         try input.fileHandleForWriting.close()
         let answers = output.fileHandleForReading.readDataToEndOfFile().split(separator: 10)
-        process.waitUntilExit()
+        try await process.ended()
 
         #expect(process.terminationStatus == 0 && answers.count == 2)
         let reply = try Reply(Data(try #require(answers.last)))
@@ -456,5 +456,13 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         #expect(image.width == 1200 && image.height == 800)
         #expect(try await recognized(sent).contains("4.2.17"))
         #expect(reply.text.contains("Files/signin.png, as a picture (1200 x 800 pixels)"))
+    }
+}
+
+extension Process {
+    /// Instead of `waitUntilExit`, which needs a run loop and can wait for ever
+    /// on one of Swift's shared threads, even for a program that has ended.
+    func ended() async throws {
+        while isRunning { try await Task.sleep(for: .milliseconds(20)) }
     }
 }

@@ -13,6 +13,11 @@ public struct IndexedItem: Equatable, Sendable {
     public var isHiddenFromAI = false
     public var size: Int64 = 0
 
+    public init(path: String, kind: String, title: String, modified: Date, opened: Date? = nil, isHiddenFromAI: Bool = false, size: Int64 = 0) {
+        (self.path, self.kind, self.title, self.modified) = (path, kind, title, modified)
+        (self.opened, self.isHiddenFromAI, self.size) = (opened, isHiddenFromAI, size)
+    }
+
     /// Recency key used for ordering: last opened, else modified.
     public var recency: Date { opened ?? modified }
 }
@@ -21,6 +26,8 @@ public struct IndexedItem: Equatable, Sendable {
 public struct SnippetMatch: Equatable, Sendable {
     public var location: Int
     public var length: Int
+
+    public init(location: Int, length: Int) { (self.location, self.length) = (location, length) }
 }
 
 public struct SearchHit: Equatable, Sendable {
@@ -30,6 +37,10 @@ public struct SearchHit: Equatable, Sendable {
     public var matches: [SnippetMatch] = []
     public var path: String { item.path }
     public var title: String { item.title }
+
+    public init(item: IndexedItem, snippet: String = "", matches: [SnippetMatch] = []) {
+        (self.item, self.snippet, self.matches) = (item, snippet, matches)
+    }
 }
 
 public struct RecentSection: Equatable, Sendable {

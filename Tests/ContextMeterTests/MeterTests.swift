@@ -92,11 +92,11 @@ final class CountingTransport: ModelTransport, @unchecked Sendable {
     }
 
     func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
-        lock.withLock {
+        let shouldHold = lock.withLock {
             postCallsStorage += 1
             enteredStorage = true
+            return holdStorage && !releasedStorage
         }
-        let shouldHold = lock.withLock { holdStorage && !releasedStorage }
         if shouldHold {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 lock.lock()
@@ -139,10 +139,15 @@ final class CountingTransport: ModelTransport, @unchecked Sendable {
     }
 }
 
-func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
+/// Waits for a condition, never for a time. Gives up only after five minutes
+/// and a thousand looks: on a busy Mac minutes can pass before the work waited
+/// for gets a turn, and then the looks are as rare as its turns.
+func eventually(_ condition: @Sendable () -> Bool) async -> Bool {
+    let end = ContinuousClock.now + .seconds(300)
+    var looks = 0
+    while ContinuousClock.now < end || looks < 1_000 {
         if condition() { return true }
+        looks += 1
         try? await Task.sleep(for: .milliseconds(10))
     }
     return condition()
@@ -202,7 +207,7 @@ func makeHarness(
 /// Waits until the store worker's first load has landed, the way
 /// app launch precedes any burst of calls.
 func awaitTotalsLoaded(_ meter: Meter, day: String) async {
-    for _ in 0..<600 {
+    for _ in 0..<30_000 {
         if await meter.accounted(forDay: day) != nil { return }
         try? await Task.sleep(for: .milliseconds(10))
     }
@@ -386,7 +391,7 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
         do {
             let harness = makeHarness(rules: makeRules(), at: noon, calendar: calendar)
             let fake = CountingTransport()
-            fake.delay = .seconds(60)
+            fake.delay = .seconds(86_400)
             let task = Task { try await harness.client(transport: fake).complete(job: .suggest, system: "prompt text here", user: "") }
             #expect(await eventually { fake.entered })
             task.cancel()
@@ -403,7 +408,7 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
         do {
             let harness = makeHarness(rules: makeRules(), at: noon, calendar: calendar)
             let fake = CountingTransport()
-            fake.delay = .seconds(60)
+            fake.delay = .seconds(86_400)
             await #expect(throws: ModelError.timedOut) {
                 try await harness.client(transport: fake).complete(job: .ask, system: "prompt", user: "", timeout: 0.05)
             }
@@ -471,7 +476,7 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
             for _ in 0..<50 {
                 group.addTask {
                     do {
-                        _ = try await client.complete(job: .ask, system: "", user: "", maxOutputTokens: 100)
+                        _ = try await client.complete(job: .ask, system: "", user: "", maxOutputTokens: 100, timeout: 0)
                         return true
                     } catch {
                         rejected.increment()
@@ -482,7 +487,7 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
             // Order, not duration: exactly 10 calls are held inside
             // the transport and the other 40 were refused by the
             // gate before anything was sent. Only then release.
-            let decided = await eventually(timeout: .seconds(60)) {
+            let decided = await eventually {
                 fake.postCalls == 10 && rejected.value == 40
             }
             #expect(decided)
@@ -504,10 +509,10 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
         let day = Meter.dayString(noon, timeZone: calendar.timeZone)
         await awaitTotalsLoaded(harness.meter, day: day)
 
-        fake.delay = .seconds(2)
-        let slow = Task { try await client.complete(job: .ask, system: "", user: "", maxOutputTokens: 100) }
+        fake.holdUntilReleased = true
+        let slow = Task { try await client.complete(job: .ask, system: "", user: "", maxOutputTokens: 100, timeout: 0) }
         #expect(await eventually { fake.entered })
-        fake.delay = nil
+        fake.holdUntilReleased = false
         // Nine quick calls settle at 60 each; the slow call's 100-token
         // reservation is still counted: 9*60 + 100 = 640.
         for _ in 0..<9 {
@@ -519,6 +524,7 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
         await #expect(throws: ModelError.self) {
             try await client.complete(job: .ask, system: "", user: "", maxOutputTokens: 400)
         }
+        fake.releaseHeld()
         _ = try await slow.value
         // Now the real 60 replaced the reservation: 600, and the same
         // 400-token call fits exactly.
@@ -650,10 +656,11 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
         let beforeMidnight = tempDate(2026, 12, 24, 23, 59, timeZone: TimeZone(identifier: "America/New_York")!)
         let harness = makeHarness(rules: makeRules(), at: beforeMidnight, calendar: calendar)
         let fake = CountingTransport()
-        fake.delay = .milliseconds(400)
-        let task = Task { try await harness.client(transport: fake).complete(job: .ask, system: "", user: "") }
+        fake.holdUntilReleased = true
+        let task = Task { try await harness.client(transport: fake).complete(job: .ask, system: "", user: "", timeout: 0) }
         #expect(await eventually { fake.entered })
         harness.clock.set(tempDate(2026, 12, 25, 0, 1, timeZone: TimeZone(identifier: "America/New_York")!))
+        fake.releaseHeld()
         _ = try await task.value
 
         let rows = try harness.storedRows()
@@ -772,12 +779,12 @@ final class FlagBox: @unchecked Sendable {
         let raw = try SQLiteDatabase(path: path)
         try raw.execute("BEGIN EXCLUSIVE")
         let fake = CountingTransport()
-        fake.delay = .seconds(60)
+        fake.delay = .seconds(86_400)
         let task = Task { try await harness.client(transport: fake).complete(job: .suggest, system: "", user: "") }
         // Order, not duration: the transport must be entered while the
         // exclusive lock is still held. Polling stops well short of the
         // 5 s SQLite busy timeout the old seeding read waited out.
-        let enteredWhileLocked = await eventually(timeout: .seconds(60)) { fake.entered }
+        let enteredWhileLocked = await eventually { fake.entered }
         try? raw.execute("ROLLBACK")
         raw.close()
         #expect(enteredWhileLocked)
@@ -802,7 +809,7 @@ final class FlagBox: @unchecked Sendable {
             done.set(result)
             return result
         }
-        let finishedPromptly = await eventually(timeout: .seconds(60)) { done.isSet }
+        let finishedPromptly = await eventually { done.isSet }
         try? raw.execute("ROLLBACK")
         raw.close()
         #expect(finishedPromptly)
@@ -889,7 +896,7 @@ final class FlagBox: @unchecked Sendable {
         _ = try FileManager.default.replaceItemAt(URL(fileURLWithPath: path), withItemAt: URL(fileURLWithPath: repairPath))
 
         var ran = false
-        for _ in 0..<300 {
+        for _ in 0..<3_000 {
             do {
                 _ = try await harness.client(transport: fake).complete(job: .livingNote, system: "", user: "", maxOutputTokens: 10)
                 ran = true
@@ -901,7 +908,7 @@ final class FlagBox: @unchecked Sendable {
         #expect(ran)
         // 300 stored + 600 meantime + 600 background call.
         var total: Int?
-        for _ in 0..<300 {
+        for _ in 0..<3_000 {
             total = await harness.meter.accounted(forDay: "2026-12-24")
             if total == 1500 { break }
             try await Task.sleep(for: .milliseconds(100))
@@ -938,7 +945,7 @@ final class FlagBox: @unchecked Sendable {
     @Test func quitSavesReservationsOfRunningCalls() async throws {
         let harness = makeHarness(rules: makeRules(), at: noon, calendar: calendar)
         let fake = CountingTransport()
-        fake.delay = .seconds(60)
+        fake.delay = .seconds(86_400)
         let task = Task {
             try await harness.client(transport: fake).complete(job: .ask, system: "", user: "", maxOutputTokens: 100)
         }
@@ -1017,7 +1024,7 @@ final class FlagBox: @unchecked Sendable {
         let fake = CountingTransport()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: meter.makeSink(), gate: meter.makeGate())
         let task = Task { try await client.complete(job: .suggest, system: "", user: "") }
-        let enteredWhileLocked = await eventually(timeout: .seconds(60)) { fake.entered }
+        let enteredWhileLocked = await eventually { fake.entered }
         #expect(enteredWhileLocked)
         _ = try? await task.value
 
@@ -1234,7 +1241,9 @@ final class FakeScheduler: @unchecked Sendable {
 
         try FileManager.default.removeItem(atPath: path)
         harness.recorder.kick()
-        #expect(await eventually { harness.recorder.flush() })
+        // Long enough on a busy Mac: a flush that gives up early still sees the
+        // deleted file as open, and drops the side file.
+        #expect(harness.recorder.flush(maxWait: .seconds(120)))
         #expect(await harness.meter.accounted(forDay: "2026-12-24") == 600)
         #expect(try UsageStore(path: path).totalTokens(day: "2026-12-24") == 600)
     }

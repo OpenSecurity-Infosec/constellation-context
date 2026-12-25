@@ -235,9 +235,9 @@ public actor IndexReader {
 
     // MARK: - Rows
 
-    private static let columns = "i.path, i.kind, i.title, i.modified, i.opened, i.hidden, i.size, i.hash, i.stamp"
+    static let columns = "i.path, i.kind, i.title, i.modified, i.opened, i.hidden, i.size, i.hash, i.stamp"
 
-    private struct Row: Sendable {
+    struct Row: Sendable {
         let item: IndexedItem
         let hash: String
         let stamp: String
@@ -455,26 +455,7 @@ public actor IndexReader {
     /// Recent files under "Today", "Yesterday", "This week" and then months.
     public func recentItems(includePrivate: Bool, limit: Int = 200, calendar: Calendar, now: Date = Date()) async throws -> [RecentSection] {
         let items = try await list("", [], includePrivate, limit) { _ in true }
-        let today = calendar.startOfDay(for: now)
-        let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
-        let week = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? today
-        let month = DateFormatter()
-        month.calendar = calendar
-        month.timeZone = calendar.timeZone
-        month.locale = Locale(identifier: "en_US_POSIX")
-        month.dateFormat = "LLLL yyyy"
-        var sections: [RecentSection] = []
-        for item in items {
-            let day = calendar.startOfDay(for: item.recency)
-            // A date in the future belongs with today.
-            let name = day >= today ? "Today" : day == yesterday ? "Yesterday" : day >= week ? "This week" : month.string(from: item.recency)
-            if sections.last?.name == name {
-                sections[sections.count - 1].items.append(item)
-            } else {
-                sections.append(RecentSection(name: name, items: [item]))
-            }
-        }
-        return sections
+        return RecentSection.byDay(items, date: \.recency, calendar: calendar, now: now)
     }
 
     /// Files with this property value, most recent first. Case doesn't count.

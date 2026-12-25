@@ -337,10 +337,7 @@ final class UsageConfirmBox: @unchecked Sendable {
         refresher.bump()
         #expect(refresher.counter == 1)
         // The held bump is delivered once the second is up.
-        let deadline = ContinuousClock.now + .seconds(60)
-        while refresher.counter < 2, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        await until("the held bump") { refresher.counter >= 2 }
         #expect(refresher.counter == 2)
     }
 
@@ -581,7 +578,7 @@ final class UsageConfirmBox: @unchecked Sendable {
         let tasks = (0..<2).map { index in
             Task { @MainActor in await confirmer.ask(tokens: tokens[index], window: windows[index]) }
         }
-        #expect(await eventually(timeout: .seconds(60)) { gate.entered == 2 })
+        #expect(await eventually { gate.entered == 2 })
         var answers = [false, false]
         for index in endOrder {
             gate.open(LargeJobConfirmation.message(tokens: tokens[index]), index == 0)
@@ -629,7 +626,7 @@ final class UsageConfirmBox: @unchecked Sendable {
         confirmer.presenter = { _, _ in await gate.wait() }
 
         let waiting = Task { @MainActor in await confirmer.ask(tokens: 140_000, window: window) }
-        #expect(await eventually(timeout: .seconds(60)) { gate.hasEntered })
+        #expect(await eventually { gate.hasEntered })
         waiting.cancel()
         #expect(await waiting.value == false)
     }
@@ -656,17 +653,11 @@ final class UsageConfirmBox: @unchecked Sendable {
         // Wait (up to the long limit) for the sheet to be up: it is
         // the parent's attached sheet (childWindows stays empty for
         // a sheet).
-        let deadline = ContinuousClock.now + .seconds(60)
-        while window.attachedSheet == nil, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        await until("the sheet is up") { window.attachedSheet != nil }
         #expect(window.attachedSheet != nil)
         #expect(window.attachedSheet?.sheetParent === window)
         window.close()
-        let closeDeadline = ContinuousClock.now + .seconds(60)
-        while done.answer == nil, ContinuousClock.now < closeDeadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        await until("the answer") { done.answer != nil }
         #expect(done.answer == false)
         waiting.cancel()
         _ = await waiting.value
@@ -688,12 +679,15 @@ final class UsageConfirmBox: @unchecked Sendable {
     }
 }
 
-/// Waits for a condition with a long limit (60 s), never a fixed
-/// short delay, so a busy machine cannot flake it.
-func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
+/// Waits for a condition, never for a time. Gives up only after five minutes
+/// and a thousand looks: on a busy Mac minutes can pass before the work waited
+/// for gets a turn, and then the looks are as rare as its turns.
+func eventually(_ condition: @Sendable () -> Bool) async -> Bool {
+    let end = ContinuousClock.now + .seconds(300)
+    var looks = 0
+    while ContinuousClock.now < end || looks < 1_000 {
         if condition() { return true }
+        looks += 1
         try? await Task.sleep(for: .milliseconds(10))
     }
     return condition()

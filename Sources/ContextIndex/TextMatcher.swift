@@ -16,6 +16,19 @@ struct TextMatcher: Sendable {
     /// Terms that must be a whole word in the text.
     private let isShort: [Bool]
 
+    /// What to look for letter by letter, when nothing typed has a letter or a
+    /// digit: an emoji, say. Only with `forPerson`.
+    private(set) var signs: [String] = []
+
+    init(forPerson terms: [String]) {
+        self.init(terms: terms)
+        guard phrases.isEmpty else { return }
+        // "❤" and "❤️" differ by an invisible character at the end.
+        signs = terms.prefix(IndexQuery.mostTokens).map {
+            $0.unicodeScalars.last == "\u{FE0F}" ? String($0.unicodeScalars.dropLast()) : $0
+        }.filter { !$0.isEmpty }
+    }
+
     init(terms: [String]) {
         var left = IndexQuery.mostTokens
         phrases = terms.compactMap { term in
@@ -34,7 +47,7 @@ struct TextMatcher: Sendable {
     }
 
     /// Nothing typed has a letter or a digit in it.
-    var isEmpty: Bool { phrases.isEmpty }
+    var isEmpty: Bool { phrases.isEmpty && signs.isEmpty }
 
     /// Only quoted runs of letters and digits, so what the person typed is
     /// never read as FTS5 syntax.
@@ -62,6 +75,9 @@ struct TextMatcher: Sendable {
 
     /// True when every term is in one of the names or in the text.
     func allMatch(names: [String], text: String) -> Bool {
+        guard signs.isEmpty else {
+            return signs.allSatisfy { sign in (names + [text]).contains { !Self.places(of: [sign], in: $0, most: 1).isEmpty } }
+        }
         var missing = Set(needles.indices)
         for (part, isText) in names.map({ ($0, false) }) + [(text, true)] where !missing.isEmpty {
             scan(part, isText: isText) { phrase, _ in
@@ -72,13 +88,39 @@ struct TextMatcher: Sendable {
         return missing.isEmpty
     }
 
-    private func matches(in text: String, most: Int) -> [Range<Int>] {
+    func matches(in text: String, most: Int) -> [Range<Int>] {
+        guard signs.isEmpty else { return Self.places(of: signs, in: text, most: most) }
         var found: [Range<Int>] = []
         scan(text, isText: true) { _, range in
             if found.last.map({ $0.upperBound <= range.lowerBound }) ?? true { found.append(range) }
             return found.count < most
         }
         return found
+    }
+
+    /// Byte for byte.
+    private static func places(of signs: [String], in text: String, most: Int) -> [Range<Int>] {
+        var text = text
+        var found: [Range<Int>] = []
+        text.withUTF8 { bytes in
+            guard let base = bytes.baseAddress else { return }
+            for sign in signs.map({ Array($0.utf8) }) {
+                var at = 0
+                var count = 0
+                while count < most, let hit = memmem(base + at, bytes.count - at, sign, sign.count) {
+                    let start = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(hit))
+                    at = start + sign.count
+                    count += 1
+                    found.append(start..<at)
+                }
+            }
+        }
+        found.sort { $0.lowerBound < $1.lowerBound }
+        var end = 0
+        return Array(found.filter { range in
+            defer { end = max(end, range.upperBound) }
+            return range.lowerBound >= end
+        }.prefix(most))
     }
 
     // MARK: - Snippet
