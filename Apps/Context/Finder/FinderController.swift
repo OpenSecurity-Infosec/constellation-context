@@ -38,7 +38,7 @@ final class FinderController: NSObject, NSWindowDelegate {
         model = FinderModel(
             search: { [weak index] in
                 guard let index else { throw CancellationError() }
-                return try await index.find($0, inProject: $1)
+                return try await index.find($0, inProject: $1, forMyAIs: $2)
             },
             load: { [weak index] item, terms in
                 guard let index, let root = index.vaultRoot else {
@@ -61,6 +61,7 @@ final class FinderController: NSObject, NSWindowDelegate {
         panel.initialFirstResponder = view.field
         panel.delegate = self
         panel.onClose = { [weak self] in self?.close() }
+        panel.onToggleForMyAIs = { [weak model] in model?.setForMyAIs(!(model?.forMyAIs ?? false)) }
         panel.onUndo = { [weak model] in
             guard let model, model.canUndoTrash else { return false }
             model.undoLastTrash()
@@ -152,6 +153,7 @@ final class FinderController: NSObject, NSWindowDelegate {
 
 private final class FinderPanel: NSPanel {
     var onClose: () -> Void = {}
+    var onToggleForMyAIs: () -> Void = {}
     var onUndo: () -> Bool = { false }
     /// Before any key or click does what it does.
     var onInput: () -> Void = {}
@@ -167,6 +169,13 @@ private final class FinderPanel: NSPanel {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.contains(.command) { onInput() }
+        // ⌥⌘A: only files that are for the person's AIs. The cursor stays
+        // in the field, so nothing here takes the first responder.
+        if event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .option],
+           event.charactersIgnoringModifiers == "a" {
+            onToggleForMyAIs()
+            return true
+        }
         if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command {
             switch event.charactersIgnoringModifiers {
             // Never on to the menu: there it is for the note on the page.

@@ -479,7 +479,7 @@ The site office is the contact for access.
 
     @Test func keysHintsAndMenuFollowWhatIsConnected() async throws {
         func model() -> FinderModel {
-            FinderModel(search: { _, _ in (PersonAnswer(hits: [finderHit("a.md"), finderHit("b.md")]), nil) }, load: { item, _ in
+            FinderModel(search: { _, _, _ in (PersonAnswer(hits: [finderHit("a.md"), finderHit("b.md")]), nil) }, load: { item, _ in
                 FinderPreview(path: item.path, title: item.name, detail: "", body: .facts(""))
             })
         }
@@ -491,7 +491,7 @@ The site office is the contact for access.
         let plain = FinderView(model: model(), actions: FinderActions(open: { _, _ in }))
         plain.model.begin(project: nil)
         #expect(await finderWait { plain.model.markedItem != nil })
-        #expect(plain.keys.stringValue.trimmingCharacters(in: .whitespaces) == "↵ open")
+        #expect(plain.keys.stringValue.contains("↵ open") && plain.keys.stringValue.contains("⌥⌘A For my AIs"))
         #expect(try titles(plain) == ["Open"])
         #expect(plain.field.placeholderString == "Find")
 
@@ -531,7 +531,7 @@ The site office is the contact for access.
     /// While an input method composes, its keys are its own and its letters
     /// are not a question yet.
     @Test func composedTextIsLeftAlone() {
-        let model = FinderModel(search: { _, _ in (PersonAnswer(), nil) }, load: { item, _ in
+        let model = FinderModel(search: { _, _, _ in (PersonAnswer(), nil) }, load: { item, _ in
             FinderPreview(path: item.path, title: "", detail: "", body: .facts(""))
         })
         let view = FinderView(model: model, actions: FinderActions(open: { _, _ in }))

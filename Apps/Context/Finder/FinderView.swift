@@ -19,6 +19,8 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     let field = NSTextField()
     let table = NSTableView()
     let chip = FinderChip()
+    /// "For my AIs": only skills, prompts, voices, packs and rules.
+    let aiChip = FinderChip()
     let keys = NSTextField(labelWithString: "")
     let message = NSTextField(wrappingLabelWithString: "")
     let notice = NSTextField(labelWithString: "")
@@ -77,6 +79,13 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         chip.refusesFirstResponder = true
         chip.setAccessibilityIdentifier("finder.project")
 
+        aiChip.isBordered = false
+        aiChip.font = .systemFont(ofSize: 13)
+        aiChip.target = self
+        aiChip.action = #selector(toggleForMyAIs)
+        aiChip.refusesFirstResponder = true
+        aiChip.setAccessibilityIdentifier("finder.forMyAIs")
+
         let column = NSTableColumn(identifier: .init("item"))
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
@@ -126,7 +135,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
         notice.alignment = .right
         notice.setAccessibilityIdentifier("finder.notice")
-        [glass, field, chip, list, message, previewScroll, keys, notice].forEach(addSubview)
+        [glass, field, chip, aiChip, list, message, previewScroll, keys, notice].forEach(addSubview)
     }
 
     override func layout() {
@@ -136,8 +145,11 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         let body = NSRect(x: 0, y: Self.top + 1, width: width, height: height - Self.top - Self.foot - 2)
         glass.frame = NSRect(x: 20, y: 21, width: 22, height: 20)
         let chipWidth = chip.isHidden ? 0 : min(chip.intrinsicContentSize.width, 220)
+        let aiWidth = aiChip.isHidden ? 0 : min(aiChip.intrinsicContentSize.width, 220)
+        let gap: CGFloat = chipWidth > 0 && aiWidth > 0 ? 8 : 0
         chip.frame = NSRect(x: width - 22 - chipWidth, y: 19, width: chipWidth, height: 26)
-        field.frame = NSRect(x: 54, y: 18, width: width - 54 - 36 - chipWidth, height: 26)
+        aiChip.frame = NSRect(x: width - 22 - chipWidth - gap - aiWidth, y: 19, width: aiWidth, height: 26)
+        field.frame = NSRect(x: 54, y: 18, width: width - 54 - 36 - chipWidth - gap - aiWidth, height: 26)
         list.frame = NSRect(x: 0, y: body.minY, width: split, height: body.height)
         message.frame = NSRect(x: 24, y: body.minY + 40, width: split - 48, height: 80)
         previewScroll.frame = NSRect(x: split + 1, y: body.minY, width: width - split - 2, height: body.height)
@@ -185,6 +197,14 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
                 chip.contentTintColor = ContextTheme.ink
                 chip.setAccessibilityLabel("In \(project). Search everything.")
             }
+            let aiTitle = model.forMyAIs ? "For my AIs ×" : "For my AIs"
+            if aiChip.title != aiTitle {
+                aiChip.title = aiTitle
+                aiChip.contentTintColor = ContextTheme.ink
+                aiChip.setAccessibilityLabel(model.forMyAIs
+                    ? "For my AIs, on. Search everything."
+                    : "For my AIs. Show only skills, prompts, voices, packs and rules.")
+            }
             showMark()
             showKeys()
             needsLayout = true
@@ -219,11 +239,12 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         if model.markedItem != nil {
             hints.append(("↵", place.map { "open at \($0.name.prefix(1).lowercased() + $0.name.dropFirst())" } ?? "open"))
             if actions.openBeside != nil { hints.append(("⌥↵", "open beside")) }
-        } else if model.project != nil, model.message != nil {
-            hints.append(("↵", "search everything"))
+        } else if (model.project != nil || model.forMyAIs), model.message != nil {
+            hints.append(("↵", model.forMyAIs && model.project == nil ? "show everything" : "search everything"))
         }
         if wouldTrash { hints.append(("⌘⌫", "move to trash")) }
         if actions.ask != nil { hints.append(("⇥", "ask")) }
+        hints.append(("⌥⌘A", model.forMyAIs ? "everything" : "For my AIs"))
         let line = NSMutableAttributedString()
         for hint in hints {
             line.append(NSAttributedString(string: hint.key, attributes: [.foregroundColor: ContextTheme.ink]))
@@ -301,7 +322,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         // ⌃↵ is the menu key of a Mac.
         case #selector(insertLineBreak(_:)): showMenuForMarked()
         case #selector(cancelOperation(_:)): onClose()
-        case #selector(deleteBackward(_:)) where field.stringValue.isEmpty && model.project != nil: model.widen()
+        case #selector(deleteBackward(_:)) where field.stringValue.isEmpty && (model.project != nil || model.forMyAIs): clearFilter()
         case #selector(insertTab(_:)):
             if actions.ask != nil { onAsk(model.text) }
         case #selector(insertBacktab(_:)): break
@@ -313,7 +334,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     private func openMarked(beside: Bool) {
         // Never what an earlier text found.
         guard model.isCurrent else { return model.openWhenReady(beside: beside) }
-        if let item = model.markedItem { open(item, beside: beside) } else if model.message != nil { model.widen() }
+        if let item = model.markedItem { open(item, beside: beside) } else if model.message != nil { clearFilter() }
     }
 
     private func open(_ item: FinderItem, beside: Bool) {
@@ -373,6 +394,14 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     }
 
     @objc private func widen() { model.widen() }
+
+    @objc private func toggleForMyAIs() { model.setForMyAIs(!model.forMyAIs) }
+
+    /// ⌫ at the start, or ↵ with nothing found: the AI filter comes off
+    /// first, then the project.
+    private func clearFilter() {
+        if model.forMyAIs { model.setForMyAIs(false) } else { model.widen() }
+    }
 
     // MARK: - Mouse and menu
 
@@ -523,8 +552,17 @@ final class FinderCell: NSView {
         let right = bounds.width - 26 - dayWidth
         day.draw(with: NSRect(x: right, y: 11, width: dayWidth + 1, height: 18), options: Self.oneLine)
 
+        // A file for the person's AIs says which kind, in one word.
+        var limit = right
+        if item.aiKind != nil {
+            let kindText = Self.text(item.kindName, 13, .secondaryLabelColor)
+            let kindWidth = ceil(kindText.size().width)
+            kindText.draw(with: NSRect(x: right - 8 - kindWidth, y: 11, width: kindWidth + 1, height: 18), options: Self.oneLine)
+            limit = right - 8 - kindWidth
+        }
+
         let title = Self.text(item.name, 16, ContextTheme.ink)
-        let width = min(ceil(title.size().width) + 1, right - 54 - 10 - (item.isPrivate ? 18 : 0))
+        let width = min(ceil(title.size().width) + 1, limit - 54 - 10 - (item.isPrivate ? 18 : 0))
         title.draw(with: NSRect(x: 54, y: 8, width: width, height: 21), options: Self.oneLine)
         if item.isPrivate { Self.lock.map { Self.draw($0, centeredIn: NSRect(x: 54 + width + 4, y: 12, width: 12, height: 13)) } }
 
