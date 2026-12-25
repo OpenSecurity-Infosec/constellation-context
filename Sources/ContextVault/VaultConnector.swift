@@ -100,4 +100,10 @@ public protocol VaultConnector: Sendable {
     @discardableResult
     func write(_ note: VaultNote) async throws -> VaultNote
     func create(title: String, body: String) async throws -> VaultNote
+    /// Where the note is on this Mac, for a vault that is a folder.
+    func file(of ref: VaultNoteRef) -> URL?
+}
+
+extension VaultConnector {
+    public func file(of ref: VaultNoteRef) -> URL? { nil }
 }

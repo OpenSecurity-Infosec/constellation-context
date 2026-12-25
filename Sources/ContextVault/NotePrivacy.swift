@@ -1,6 +1,10 @@
 import Foundation
 
-/// Decides whether a note may ever reach an AI.
+/// Decides whether a note calls itself private.
+///
+/// What an AI may see is asked of `HiddenFromAIs`, which adds the person's own
+/// tags and folders to this. Ask here only where a `#private` mark itself has
+/// to be kept.
 ///
 /// Private means any of:
 /// - `#private` or `#private/…` anywhere in the text, code included;
@@ -29,57 +33,37 @@ public enum NotePrivacy {
         isPrivate(text: document.text)
     }
 
-    public static func isPrivate(text: String) -> Bool {
+    public static func isPrivate(text: String) -> Bool { hides(text, []) }
+
+    /// Private, or with one of these tags. The person's own tags count in the
+    /// same places as `#private` (`HiddenFromAIs`); only `private: true` is
+    /// `#private`'s alone.
+    static func hides(_ text: String, _ tags: [HiddenTag]) -> Bool {
         var text = text
-        let found = text.withUTF8(scan)
-        return found.tag || (found.word && headerIsPrivate(text))
+        let found = text.withUTF8 { bytes -> (tag: Bool, words: [HiddenTag]) in
+            var words: [HiddenTag] = []
+            for tag in CollectionOfOne(HiddenTag.private) + tags {
+                let found = tag.scan(bytes)
+                if found.tag { return (true, []) }
+                if found.word { words.append(tag) }
+            }
+            return (false, words)
+        }
+        return found.tag || (!found.words.isEmpty && headerHides(text, found.words))
     }
 
     // MARK: - The tag, anywhere in the text
 
-    private static let word = Array("private".utf8)
-
-    /// Finds the word and the tag in one pass. The seven letters of "private"
-    /// all differ, so looking at every seventh byte meets each occurrence once
-    /// and tells where it starts. Most notes end here.
-    private static func scan(_ bytes: UnsafeBufferPointer<UInt8>) -> (word: Bool, tag: Bool) {
-        var foundWord = false
-        var at = 0
-        while at < bytes.count {
-            defer { at += 7 }
-            let offset: Int
-            switch bytes[at] | 0x20 {
-            case 0x70: offset = 0 // p
-            case 0x72: offset = 1 // r
-            case 0x69: offset = 2 // i
-            case 0x76: offset = 3 // v
-            case 0x61: offset = 4 // a
-            case 0x74: offset = 5 // t
-            case 0x65: offset = 6 // e
-            default: continue
-            }
-            let start = at - offset, end = start + 7
-            guard start >= 0, end <= bytes.count,
-                  (0..<7).allSatisfy({ bytes[start + $0] | 0x20 == word[$0] }) else { continue }
-            foundWord = true
-            if start > 0, bytes[start - 1] == UInt8(ascii: "#"),
-               !continues(bytes, from: end), !isFragment(bytes, hash: start - 1) {
-                return (true, true)
-            }
-        }
-        return (foundWord, false)
-    }
-
     /// `#privateer`, `#private-ish`, `#private_notes`. A dash or underscore
     /// with no word after it is punctuation, as in `_#private_`.
-    private static func continues(_ bytes: UnsafeBufferPointer<UInt8>, from end: Int) -> Bool {
+    static func continues(_ bytes: UnsafeBufferPointer<UInt8>, from end: Int) -> Bool {
         guard end < bytes.count else { return false }
         let joined = bytes[end] == UInt8(ascii: "-") || bytes[end] == UInt8(ascii: "_")
         return startsWord(bytes, at: joined ? end + 1 : end)
     }
 
     /// `page#private`, `/#private`, `https://host/?q=#private`, `[link](#private)`.
-    private static func isFragment(_ bytes: UnsafeBufferPointer<UInt8>, hash: Int) -> Bool {
+    static func isFragment(_ bytes: UnsafeBufferPointer<UInt8>, hash: Int) -> Bool {
         guard hash > 0 else { return false }
         let before = bytes[hash - 1]
         let second = hash > 1 ? bytes[hash - 2] : UInt8(ascii: " ")
@@ -118,7 +102,8 @@ public enum NotePrivacy {
     private static let blank = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}\u{200B}"))
     private static let quotes = "\"'“”‘’*"
 
-    private static func headerIsPrivate(_ text: String) -> Bool {
+    private static func headerHides(_ text: String, _ tags: [HiddenTag]) -> Bool {
+        let asksPrivate = tags.contains(.private)
         var rest = Substring(text)
         func nextLine() -> String? {
             guard !rest.isEmpty else { return nil }
@@ -151,13 +136,14 @@ public enum NotePrivacy {
                 if closes(line) { closed = true } else { lines.append(line) }
             }
             guard closed else {
-                return lines.contains { ["private:true", "private:yes"].contains($0.filter { !$0.isWhitespace }) }
+                return asksPrivate && lines.contains { ["private:true", "private:yes"].contains($0.filter { !$0.isWhitespace }) }
             }
         }
-        return linesArePrivate(lines, closed: closed)
+        return linesHide(lines, closed: closed, tags, asksPrivate)
     }
 
-    private static func linesArePrivate(_ lines: [String], closed: Bool) -> Bool {
+    private static func linesHide(_ lines: [String], closed: Bool, _ tags: [HiddenTag], _ asksPrivate: Bool) -> Bool {
+        let marks = tags.reduce(into: Set<Character>()) { $0.formUnion($1.marks) }
         var inTags = false, inBrackets = false, valueOnNextLine = false
         // `{private: true, tags: [a]}` is read as if each part had its own line.
         let parts = lines.flatMap { $0.contains("{") ? $0.split { "{,".contains($0) }.map(String.init) : [$0] }
@@ -175,7 +161,7 @@ public enum NotePrivacy {
             let after = start.dropFirst(name.count).drop { $0.isWhitespace || quotes.contains($0) }
             let isKey = after.first.map { ":=：".contains($0) } ?? false
 
-            if name == "private" {
+            if asksPrivate, name == "private" {
                 if isKey {
                     if isOn(after.dropFirst()) { return true }
                     valueOnNextLine = true
@@ -191,7 +177,7 @@ public enum NotePrivacy {
                 inTags = isItem || (!isKey && (closed || isNested || !line.contains(where: \.isWhitespace)))
             }
             guard inTags else { continue }
-            if holdsPrivateTag(line) { return true }
+            if holds(line, tags, marks) { return true }
             if let bracket = line.last(where: { "[]".contains($0) }) { inBrackets = bracket == "[" }
         }
         return false
@@ -208,10 +194,10 @@ public enum NotePrivacy {
         return !["", "false", "no", "off", "0"].contains(plain)
     }
 
-    private static func holdsPrivateTag(_ line: String) -> Bool {
-        line.split { !($0.isLetter || $0.isNumber || "_-/".contains($0)) }.contains {
-            let tag = $0.drop { $0 == "-" }
-            return tag == "private" || tag.hasPrefix("private/")
+    /// `marks` are signs in the person's tags that aren't letters, such as 🔒.
+    private static func holds(_ line: String, _ tags: [HiddenTag], _ marks: Set<Character>) -> Bool {
+        line.split { !($0.isLetter || $0.isNumber || "_-/".contains($0) || marks.contains($0)) }.contains { word in
+            tags.contains { $0.names(word) || $0.names(word.drop { $0 == "-" }) }
         }
     }
 }

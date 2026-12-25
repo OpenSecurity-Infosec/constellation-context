@@ -109,6 +109,7 @@ public struct WritingSettings: SettingsGroup {
 /// A damaged privacy list must not shrink: keep every tag that can be read,
 /// and the default ones.
 private func keepingReadableTags(_ raw: JSONValue, and defaults: [String]) -> [String]? {
+    guard raw != .string(SettingsLeftovers.lostMark) else { return nil }
     let items: [JSONValue]
     switch raw {
     case .array(let list): items = list
@@ -430,8 +431,17 @@ public struct AIGrant: Equatable, Sendable {
 public struct AIsSettings: SettingsGroup {
     /// AIs the user has decided about, by id.
     public var known = SettingsMap<AIAccess>()
-    /// Tags no AI ever sees.
-    public var noAIEverSees = ["#private"]
+    /// Tags (`#client`) and folders of the vault (`Clients/`) no AI ever sees.
+    /// `HiddenFromAIs` in ContextVault reads the lines and enforces them.
+    /// `#private` always counts, whether it is listed or not.
+    public var noAIEverSees = ["#private"] {
+        didSet {
+            // The person's new list takes the place of one nobody could read.
+            leftovers.unread["noAIEverSees"] = nil
+            leftovers.lost.remove("noAIEverSees")
+            leftovers.present.insert("noAIEverSees")
+        }
+    }
     /// True: an edit by an AI that `writes` saves at once, with one undo.
     /// False: it waits until the user keeps it.
     /// Undecided by the owner: change the default here and nowhere else.
@@ -453,6 +463,39 @@ public struct AIsSettings: SettingsGroup {
     /// stand-in the stored property carries.
     public var effectiveTrustedEditsSaveRightAway: Bool {
         trustedEditsSaveRightAway && leftovers.unread["trustedEditsSaveRightAway"] == nil
+    }
+
+    /// False when the saved list, or a part of it, can't be read. Then nobody
+    /// knows what the person hid, and no AI gets anything.
+    public var knowsWhatNoAISees: Bool {
+        leftovers.unread["noAIEverSees"] == nil && !leftovers.lost.contains("noAIEverSees")
+    }
+
+    /// The list as one value with all that is known about it, to put it back
+    /// exactly as it was.
+    public struct SavedList: Equatable, Sendable {
+        public let lines: [String]
+        fileprivate let unread: SettingsLeftovers.Unread?
+        fileprivate let isLost: Bool
+    }
+
+    public var savedList: SavedList {
+        get {
+            SavedList(lines: noAIEverSees, unread: leftovers.unread["noAIEverSees"], isLost: leftovers.lost.contains("noAIEverSees"))
+        }
+        set {
+            noAIEverSees = newValue.lines
+            leftovers.unread["noAIEverSees"] = newValue.unread
+            if newValue.isLost { leftovers.lost.insert("noAIEverSees") }
+        }
+    }
+
+    /// For settings that were there and couldn't be read: the default list
+    /// would quietly show AIs what the person had hidden.
+    static var afterDamage: AIsSettings {
+        var ais = AIsSettings()
+        ais.leftovers.lost = ["noAIEverSees"]
+        return ais
     }
 
     public func level(of ai: String) -> AILevel { known[ai]?.may ?? .forNewAI }

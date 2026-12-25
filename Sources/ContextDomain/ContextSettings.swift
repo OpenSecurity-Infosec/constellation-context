@@ -90,7 +90,7 @@ public struct ContextSettings: SettingsGroup {
         .group("models", \.models),
         .group("refresh", \.refresh),
         .group("usage", \.usage),
-        .group("ais", \.ais),
+        .value("ais", \.ais, children: AIsSettings.fieldIDs, repair: { _ in .afterDamage }),
     ]
 
     // MARK: - Load and save
@@ -104,8 +104,59 @@ public struct ContextSettings: SettingsGroup {
     public static func load() -> ContextSettings { load(from: fileURL) }
 
     /// Defaults when the file is missing or is not a JSON object. Never writes.
+    ///
+    /// Of a file that is there and can't be read, one thing is remembered:
+    /// that nobody knows any more what the person kept from AIs.
     public static func load(from url: URL) -> ContextSettings {
-        (try? read(url)) ?? ContextSettings()
+        do {
+            let data = try Data(contentsOf: url)
+            var settings = try JSONDecoder().decode(ContextSettings.self, from: data)
+            if !hasEachKeyOnce(data) { settings.loseNoAIList() }
+            return settings
+        } catch {
+            var settings = ContextSettings(), info = stat()
+            if lstat(url.path, &info) == 0 || errno != ENOENT { settings.loseNoAIList() }
+            return settings
+        }
+    }
+
+    private mutating func loseNoAIList() {
+        ais.leftovers.lost.insert("noAIEverSees")
+        // Or a group that is otherwise at its defaults is not saved.
+        leftovers.present.insert("ais")
+    }
+
+    /// The list "No AI ever sees" in the bytes of a settings file. Throws when
+    /// the file or the list is damaged in any way, where `load` would go on
+    /// with a default.
+    public static func noAIEverSees(in data: Data) throws -> [String] {
+        let settings = try JSONDecoder().decode(ContextSettings.self, from: data)
+        guard hasEachKeyOnce(data), settings.leftovers.unread["ais"] == nil, settings.ais.knowsWhatNoAISees else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return settings.ais.noAIEverSees
+    }
+
+    /// Foundation keeps one of two equal keys and says nothing, so
+    /// `{"may": "writes", "may": "reads"}` would be a level nobody chose.
+    ///
+    /// Counts instead of parsing: every key and every text has two quotes, and
+    /// a key that was dropped leaves two too many in the file. The file is
+    /// known to be valid JSON by then, where backslashes stand only in texts.
+    public static func hasEachKeyOnce(_ data: Data) -> Bool {
+        guard let json = try? JSONSerialization.jsonObject(with: data), let text = String(data: data, encoding: .utf8) else { return false }
+        func strings(in value: Any) -> Int {
+            switch value {
+            case is NSString: 1
+            case let list as NSArray: list.reduce(0) { $0 + strings(in: $1) }
+            // As Swift compares them: two spellings of "é" are one key.
+            case let object as NSDictionary:
+                Set(object.allKeys.compactMap { $0 as? String }).count + object.allValues.reduce(0) { $0 + strings(in: $1) }
+            default: 0
+            }
+        }
+        let plain = text.replacingOccurrences(of: "\\\\", with: "", options: .literal).replacingOccurrences(of: "\\\"", with: "", options: .literal)
+        return plain.utf8.count { $0 == UInt8(ascii: "\"") } == 2 * strings(in: json)
     }
 
     public func save() { try? save(to: Self.fileURL) }

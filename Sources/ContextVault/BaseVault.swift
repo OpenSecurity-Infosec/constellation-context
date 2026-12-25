@@ -5,9 +5,13 @@ import Foundation
 /// with no conversion. Context never creates `.obsidian/`.
 public struct BaseVault: Equatable, Sendable {
     public let root: URL
+    /// What the person keeps from AIs in it. Everything that hands a file to
+    /// an AI has the vault, so nothing can forget to ask.
+    public let hiddenList: HiddenList
 
     /// Links in the way to the root are followed here, once.
-    public init(root: URL) {
+    public init(root: URL, hiddenList: HiddenList = .standard) {
+        self.hiddenList = hiddenList
         self.root = URL(fileURLWithPath: Self.realPath(root), isDirectory: true)
     }
 
