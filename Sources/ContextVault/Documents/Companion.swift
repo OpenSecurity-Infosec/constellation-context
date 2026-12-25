@@ -7,6 +7,8 @@ public struct Companion: Equatable, Sendable {
     public let url: URL
     /// The whole note, with any front matter we don't know about.
     public let document: MarkdownDocument
+    /// Name of the file it was made for, as read from the front matter.
+    public let source: String
     /// SHA-256 of the file when it was marked, as lowercase hex.
     public let sourceHash: String
     /// Ids of the passages to keep from the AI.
@@ -22,73 +24,124 @@ public struct Companion: Equatable, Sendable {
     /// For lists, search and project documents, which must not show a
     /// companion as a note of its own. True for a damaged one too.
     public static func isCompanion(_ text: String) -> Bool {
-        !Set(keys(MarkdownDocument(parsing: text))).isDisjoint(with: marks) || hidesMarks(text)
+        let header = headerLines(MarkdownDocument(parsing: text))
+        return !marks(in: header).isEmpty || !marks(in: topOutsideCode(text)).isEmpty
     }
 
     // MARK: - Telling a companion from a note
 
     /// Front matter only a companion has. `source` is not one of them:
     /// people use it in their own notes.
-    private static let marks: Set = ["source_hash", "leave_out"]
+    private static let markKeys = ["source_hash", "leave_out"]
 
     /// Nil means a normal note that happens to have the name. Throws
     /// `.damaged` for a companion we can't fully trust, because reading past
     /// a problem could send the AI something the person left out.
-    init?(url: URL, text: String, fileName: String) throws {
-        let document = MarkdownDocument(parsing: text)
+    init?(url: URL, text: String) throws {
         guard Self.isCompanion(text) else { return nil }
-        let keys = Self.keys(document)
-        for key in ["source", "source_hash", "leave_out"] {
-            let count = keys.filter { $0 == key }.count
-            guard count == 1 || (count == 0 && key == "leave_out"),
-                  document.keys.filter({ $0 == key }).count == count
-            else { throw CompanionError.damaged }
-        }
-        guard let hash = document.value(for: "source_hash"), Self.isHash(hash),
-              let source = document.value(for: "source"),
-              source == fileName || source == Self.asWritten(fileName)
+        let document = MarkdownDocument(parsing: text)
+        let lines = Self.headerLines(document)
+        // Any other way of writing a key, such as indented or quoted, is a
+        // mark we would not read.
+        guard Self.marks(in: lines).sorted() == Self.markKeys.filter({ Self.count($0, in: lines) == 1 }).sorted(),
+              let source = try Self.entry("source", in: lines), source.count == 1,
+              let hash = try Self.entry("source_hash", in: lines), hash.count == 1, Self.isHash(hash[0])
         else { throw CompanionError.damaged }
-        let leaveOut = document.list(for: "leave_out")
-        guard leaveOut.allSatisfy(Self.isPassageID), Self.marksAreAList(document) else { throw CompanionError.damaged }
-        self.init(url: url, document: document, sourceHash: hash, leaveOut: leaveOut)
+        let leaveOut = try Self.entry("leave_out", in: lines) ?? []
+        guard leaveOut.allSatisfy(Self.isPassageID) else { throw CompanionError.damaged }
+        self.init(url: url, document: document, source: source[0], sourceHash: hash[0], leaveOut: leaveOut)
     }
 
-    init(url: URL, document: MarkdownDocument, sourceHash: String, leaveOut: [String]) {
+    init(url: URL, document: MarkdownDocument, source: String, sourceHash: String, leaveOut: [String]) {
         self.url = url
         self.document = document
+        self.source = source
         self.sourceHash = sourceHash
         self.leaveOut = leaveOut
     }
 
-    /// Top-level keys, with `"leave_out":` read the way YAML reads it.
-    private static func keys(_ document: MarkdownDocument) -> [String] {
-        document.keys.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
+    private static func headerLines(_ document: MarkdownDocument) -> [String] {
+        (document.yaml ?? "").components(separatedBy: "\n")
     }
 
-    /// Front matter that `MarkdownDocument` can't see, because it follows a
-    /// byte-order mark or never ends, but that has our keys in it.
-    private static func hidesMarks(_ text: String) -> Bool {
-        let text = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
-        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        guard lines.first == "---" else { return false }
-        return lines.dropFirst().prefix { $0 != "---" && $0 != "..." }
-            .contains { line in marks.contains { line.hasPrefix($0 + ":") } }
+    private static func count(_ key: String, in lines: [String]) -> Int {
+        MarkdownDocument.spans(lines).filter { $0.key == key }.count
     }
 
-    /// `MarkdownDocument` skips lines under a key that aren't list items.
-    /// Under `leave_out` that would drop a mark without a word.
-    private static func marksAreAList(_ document: MarkdownDocument) -> Bool {
-        let lines = (document.yaml ?? "").components(separatedBy: "\n")
-        guard let span = MarkdownDocument.spans(lines).first(where: { $0.key == "leave_out" }) else { return true }
-        return lines[(span.start + 1)..<(span.end + 1)].allSatisfy {
+    /// The values under one top-level key. Nil if the key is absent.
+    ///
+    /// `MarkdownDocument` skips what it can't parse, so this counts what is
+    /// written and throws unless the same number came back. It also gives the
+    /// parser this one key only: a key with nothing after it, such as an empty
+    /// `aliases:`, stops the app inside `MarkdownDocument.entries()`.
+    private static func entry(_ key: String, in lines: [String]) throws -> [String]? {
+        let spans = MarkdownDocument.spans(lines)
+        guard let at = spans.firstIndex(where: { $0.key == key }) else { return nil }
+        let first = lines[spans[at].start]
+        let end = at + 1 < spans.count ? spans[at + 1].start : lines.count
+        let below = lines[(spans[at].start + 1)..<end].filter {
             let line = $0.trimmingCharacters(in: .whitespaces)
-            return line.isEmpty || line.hasPrefix("#") || line.hasPrefix("-")
+            return !line.isEmpty && !line.hasPrefix("#")
+        }
+        let rest = first.drop { $0 != ":" }.dropFirst().trimmingCharacters(in: .whitespaces)
+        let written: Int
+        if rest.isEmpty {
+            written = below.count
+        } else {
+            guard below.isEmpty else { throw CompanionError.damaged }
+            let isEmptyList = rest.hasPrefix("[") && rest.hasSuffix("]")
+                && rest.dropFirst().dropLast().allSatisfy(\.isWhitespace)
+            written = isEmptyList ? 0 : rest.hasPrefix("[") ? rest.filter { $0 == "," }.count + 1 : 1
+        }
+        guard written > 0 else { return [] }
+        // One entry that reaches the last line, or the parser would skip some.
+        let only = MarkdownDocument.spans([first] + below)
+        guard only.count == 1, only[0].end == below.count else { throw CompanionError.damaged }
+        let header = (["---", first] + below + ["---", ""]).joined(separator: "\n")
+        let values = MarkdownDocument(header: header, body: "").list(for: key)
+        guard values.count == written else { throw CompanionError.damaged }
+        return values
+    }
+
+    /// Every `source_hash` or `leave_out` used as a key, however it is
+    /// written: indented, quoted, in a list, in braces, in capitals, or after
+    /// invisible characters. Not in a `#` comment or in a sentence.
+    private static func marks(in lines: [String]) -> [String] {
+        lines.flatMap { line -> [String] in
+            let line = line.lowercased()
+            let parts = line.contains("{") ? line.split(separator: ",").map(String.init) : [line]
+            return parts.compactMap { part in
+                let start = part.drop { !$0.isLetter && !$0.isNumber && $0 != "#" && $0 != "`" }
+                return markKeys.first { key in
+                    start.hasPrefix(key) && start.dropFirst(key.count).first { $0 == ":" || $0.isLetter || $0.isNumber } == ":"
+                }
+            }
         }
     }
 
-    /// `MarkdownDocument` escapes quotes and backslashes when it writes a
-    /// value but not when it reads one back, so compare like with like.
-    private static func asWritten(_ name: String) -> String? {
+    /// The first 200 lines without fenced code, where a note may well show
+    /// what a companion looks like.
+    private static func topOutsideCode(_ text: String) -> [String] {
+        var isCode = false
+        return text.split(maxSplits: 200, omittingEmptySubsequences: false, whereSeparator: \.isNewline).prefix(200).compactMap {
+            let line = $0.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("```") || line.hasPrefix("~~~") else { return isCode ? nil : String($0) }
+            isCode.toggle()
+            return nil
+        }
+    }
+
+    // MARK: - Which file
+
+    func isFor(_ fileName: String) -> Bool { source == fileName || source == Self.asWritten(fileName) }
+
+    /// `source` as a file name. `MarkdownDocument` escapes quotes and
+    /// backslashes when it writes a value but not when it reads one back.
+    var possibleSources: Set<String> {
+        [source, source.replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")]
+    }
+
+    static func asWritten(_ name: String) -> String? {
         var document = MarkdownDocument(body: "")
         document.setValue(name, for: "source")
         return document.value(for: "source")
@@ -116,6 +169,9 @@ public enum CompanionError: Error, Equatable, Sendable {
     case damaged
     /// The companion is not the version the person was looking at.
     case conflict
+    /// The file looks like one that was marked under another name. The person
+    /// must say whether the marks belong to it.
+    case needsConfirmation
     /// The file changed since it was marked. Marks must be made again.
     case changedSinceMarked
     /// Hidden folders such as `.obsidian` and `.trash`, or a name that can't
@@ -130,6 +186,7 @@ public enum CompanionError: Error, Equatable, Sendable {
         case .nameTaken: "A note already has the name Context needs here. Rename that note to save your marks."
         case .damaged: "The note that holds your marks for this file can't be read. Fix or delete it."
         case .conflict: "Your marks for this file changed somewhere else. Reopen it to see the latest."
+        case .needsConfirmation: "This may be a file you marked under another name. Check its marks first."
         case .changedSinceMarked: "This file changed since you marked it."
         case .notAllowed: "Context can't save marks for a file here."
         case .invalidMark: "That part of the file can't be marked."

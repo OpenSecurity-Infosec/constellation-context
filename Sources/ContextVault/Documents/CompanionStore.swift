@@ -7,12 +7,21 @@ import Foundation
 /// Saving changes the base vault, so it belongs behind `Workspace.apply` like
 /// every other change. Don't call `save` from a view.
 public struct CompanionStore: Sendable {
+    /// Only `.none`, `.nameTaken` and a `.found` whose marks apply allow
+    /// sharing. The other two block it until the person has decided.
     public enum Lookup: Equatable, Sendable {
         /// Nothing marked and nothing added.
         case none
         case found(Companion)
         /// A normal note has the name. The file has no marks.
         case nameTaken
+        /// The same bytes were marked under another name, and that file is
+        /// gone or the name in the companion is not this one. Never empty.
+        /// Ask, then call `reattach`, or save `.markAgain` to start afresh.
+        case movedFrom([Companion])
+        /// Too many notes in the folder, or one that can't be read, to rule
+        /// out `movedFrom`. Ask, then save `.markAgain`, which may be empty.
+        case notFullyChecked
     }
 
     public enum Change: Equatable, Sendable {
@@ -20,13 +29,25 @@ public struct CompanionStore: Sendable {
         /// it was last marked.
         case leaveOut([String], fileHash: String)
         /// The same, after the person has looked at the changed file and
-        /// marked it again.
+        /// marked it again. Also the person's answer to `.movedFrom` and
+        /// `.notFullyChecked`, so there it is saved even with no marks.
         case markAgain([String], fileHash: String)
         /// What the person wrote. Leaves the marks and their hash alone.
         case note(String, fileHash: String)
+
+        var fileHash: String {
+            switch self {
+            case .leaveOut(_, let hash), .markAgain(_, let hash), .note(_, let hash): hash
+            }
+        }
     }
 
     static let largestCompanion = 5 * 1_048_576
+
+    /// Notes opened while looking for a file's old companion. Each costs one
+    /// short read.
+    var scanLimit = 2000
+    static let scanHead = 65_536
 
     public let base: BaseVault
     /// Folders of linked vaults. Nothing is ever created inside one.
@@ -98,20 +119,83 @@ public struct CompanionStore: Sendable {
 
     /// Throws `.damaged` or `.unreadable` instead of saying "no marks" when
     /// it can't be sure. Don't share the file's text in that case.
-    public func find(for file: URL) throws -> Lookup {
+    public func find(for file: URL, fileHash: String) throws -> Lookup {
         let url = try location(for: file)
         var info = stat()
         guard lstat(url.path, &info) == 0 else {
-            if errno == ENOENT || errno == ENOTDIR { return .none }
-            throw CompanionError.unreadable
+            guard errno == ENOENT || errno == ENOTDIR else { throw CompanionError.unreadable }
+            return try findMoved(to: file, fileHash: fileHash, in: url.deletingLastPathComponent()) ?? .none
         }
-        // A link or folder with the name is somebody else's. Leave it alone.
-        guard info.st_mode & S_IFMT == S_IFREG else { return .nameTaken }
-        guard info.st_size <= Self.largestCompanion, let data = try? Data(contentsOf: url) else {
+        let companion: Companion?
+        switch info.st_mode & S_IFMT {
+        case S_IFDIR: companion = nil
+        // A link may lead to marks, but we neither follow nor replace it.
+        case S_IFREG: companion = try read(url, size: Int(info.st_size))
+        default: throw CompanionError.damaged
+        }
+        guard let companion else {
+            return try findMoved(to: file, fileHash: fileHash, in: url.deletingLastPathComponent()) ?? .nameTaken
+        }
+        if companion.isFor(file.lastPathComponent) { return .found(companion) }
+        // Both were renamed, or only the letter case changed.
+        guard companion.sourceHash == fileHash else { throw CompanionError.damaged }
+        return .movedFrom([companion])
+    }
+
+    private func read(_ url: URL, size: Int) throws -> Companion? {
+        guard size <= Self.largestCompanion, let data = try? Data(contentsOf: url) else {
             throw CompanionError.unreadable
         }
         guard let text = String(validating: data, as: UTF8.self) else { throw CompanionError.damaged }
-        return try Companion(url: url, text: text, fileName: file.lastPathComponent).map(Lookup.found) ?? .nameTaken
+        return try Companion(url: url, text: text)
+    }
+
+    /// Companions in `folder` that were made for these exact bytes and whose
+    /// own file is gone. Nil when there are certainly none.
+    private func findMoved(to file: URL, fileHash: String, in folder: URL) throws -> Lookup? {
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        } catch CocoaError.fileReadNoSuchFile { return nil } catch { return .notFullyChecked }
+        let home = file.deletingLastPathComponent()
+        func exists(_ name: String) -> Bool {
+            var info = stat()
+            return lstat(home.appendingPathComponent(name).path, &info) == 0
+        }
+
+        var reads = 0
+        var isSure = true
+        var moved: [Companion] = []
+        for name in names.sorted() where name.lowercased().hasSuffix(".md") {
+            // Most companions still sit next to their file: no need to read.
+            if exists(String(name.dropLast(3))) { continue }
+            guard reads < scanLimit else {
+                isSure = false
+                break
+            }
+            reads += 1
+            let url = folder.appendingPathComponent(name)
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { continue }
+            guard let handle = try? FileHandle(forReadingFrom: url) else {
+                isSure = false
+                continue
+            }
+            defer { try? handle.close() }
+            guard let head = try? handle.read(upToCount: Self.scanHead) ?? Data() else {
+                isSure = false
+                continue
+            }
+            // Only a note that names these bytes can hold marks for them.
+            guard head.range(of: Data(fileHash.utf8)) != nil,
+                  let companion = try read(url, size: Int(info.st_size)), companion.sourceHash == fileHash
+            else { continue }
+            if companion.isFor(file.lastPathComponent) || !companion.possibleSources.contains(where: exists) {
+                moved.append(companion)
+            }
+        }
+        if !moved.isEmpty { return .movedFrom(moved) }
+        return isSure ? nil : .notFullyChecked
     }
 
     // MARK: - Save
@@ -123,34 +207,66 @@ public struct CompanionStore: Sendable {
     /// A companion that becomes empty is kept: the note is the person's.
     @discardableResult
     public func save(_ change: Change, for file: URL, basedOn: Companion?) throws -> Companion? {
+        guard Companion.isHash(change.fileHash) else { throw CompanionError.invalidMark }
         let current: Companion?
-        switch try find(for: file) {
+        var answersQuestion = false
+        switch try find(for: file, fileHash: change.fileHash) {
         case .none: current = nil
         case .found(let companion): current = companion
         case .nameTaken: throw CompanionError.nameTaken
+        case .movedFrom(let found) where found.contains { $0.url.lastPathComponent == file.lastPathComponent + ".md" }:
+            // It has the right name already, so it must be reattached first.
+            throw CompanionError.needsConfirmation
+        case .movedFrom, .notFullyChecked:
+            guard case .markAgain = change else { throw CompanionError.needsConfirmation }
+            (current, answersQuestion) = (nil, true)
         }
         guard current == basedOn else { throw CompanionError.conflict }
         return if let current {
             try update(current, with: change)
         } else {
-            try create(change, for: file)
+            try create(change, for: file, evenIfEmpty: answersQuestion)
         }
     }
 
-    private func create(_ change: Change, for file: URL) throws -> Companion? {
+    /// Gives a renamed file its marks back, once the person has said they
+    /// belong to it. `companion` comes from `.movedFrom`.
+    @discardableResult
+    public func reattach(_ companion: Companion, to file: URL, fileHash: String) throws -> Companion {
+        guard case .movedFrom(let found) = try find(for: file, fileHash: fileHash), found.contains(companion) else {
+            throw CompanionError.conflict
+        }
+        let name = file.lastPathComponent
+        var document = companion.document
+        document.setValue(name, for: "source")
+        let url = try location(for: file)
+        let moved = Companion(url: url, document: document, source: Companion.asWritten(name) ?? name,
+                              sourceHash: companion.sourceHash, leaveOut: companion.leaveOut)
+        if companion.url.lastPathComponent == url.lastPathComponent {
+            do { try Data(document.text.utf8).write(to: url, options: .atomic) } catch { throw CompanionError.notSaved }
+        } else {
+            // The new note first: a failure in between leaves two, never none.
+            try writeNew(moved)
+            try? FileManager.default.removeItem(at: companion.url)
+        }
+        return moved
+    }
+
+    private func create(_ change: Change, for file: URL, evenIfEmpty: Bool) throws -> Companion? {
         let ids: [String], note: String, hash: String
         switch change {
         case .leaveOut(let list, let fileHash), .markAgain(let list, let fileHash): (ids, note, hash) = (list, "", fileHash)
         case .note(let text, let fileHash): (ids, note, hash) = ([], text, fileHash)
         }
         try Self.check(ids, hash)
-        guard !ids.isEmpty || !note.allSatisfy(\.isWhitespace) else { return nil }
+        guard evenIfEmpty || !ids.isEmpty || !note.allSatisfy(\.isWhitespace) else { return nil }
         var document = MarkdownDocument(body: "")
         document.setValue(file.lastPathComponent, for: "source")
         document.setValue(hash, for: "source_hash")
         if !ids.isEmpty { document.setList(ids, for: "leave_out") }
         document.body = note
-        let companion = Companion(url: try location(for: file), document: document, sourceHash: hash, leaveOut: ids)
+        let name = file.lastPathComponent
+        let companion = Companion(url: try location(for: file), document: document, source: Companion.asWritten(name) ?? name, sourceHash: hash, leaveOut: ids)
         try writeNew(companion)
         return companion
     }
@@ -179,7 +295,7 @@ public struct CompanionStore: Sendable {
             try Data(document.text.utf8).write(to: old.url, options: .atomic)
         } catch { throw CompanionError.notSaved }
         // Parse what was written, so the caller holds what the disk holds.
-        return Companion(url: old.url, document: MarkdownDocument(parsing: document.text), sourceHash: hash, leaveOut: ids)
+        return Companion(url: old.url, document: MarkdownDocument(parsing: document.text), source: old.source, sourceHash: hash, leaveOut: ids)
     }
 
     private static func check(_ ids: [String], _ hash: String) throws {

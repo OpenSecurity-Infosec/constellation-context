@@ -25,7 +25,7 @@ Context should open any file a person attaches, show an AI what is in it, and le
 | PDFKit, Vision, ImageIO, AppKit, SQLite | a new module, `ContextDocuments`, which depends on `ContextDomain` only |
 | Views for a kind | `ContextApp` |
 
-`ContextDomain` may not import AppKit, and PDFKit brings AppKit in. The readers can't live in the app either, because `contextctl` and the MCP server need the same text. `ContextDocuments` holds readers and no views. It does not exist yet: it needs a target in `Package.swift`, and one file with the list of readers, one line for each kind.
+`ContextDomain` may not import AppKit, and PDFKit brings AppKit in. The readers can't live in the app either, because `contextctl` and the MCP server need the same text. `ContextDocuments` holds readers and no views. `Sources/ContextDocuments/DocumentReaders.swift` lists every reader, one line each. The app, `contextctl` and the MCP server all use that list.
 
 ### Word files
 
@@ -35,8 +35,8 @@ The name `word/document.xml` is often past the first 4096 bytes. `ZipDirectory` 
 
 - Passage ids are numbered by position, so they are the same each time an unchanged file is read. They use letters, digits and `# . _ -` only.
 - Text for an AI comes from `OpenedDocument.passagesForAI`, `textForAI` and `areasToCover`. Each requires a `LeaveOut`, and all go through one function.
-- That function refuses instead of guessing. If the file changed since it was marked, or a marked passage can't be found, nothing is returned.
-- The rule covers pictures too. A passage carries the areas its words cover. If a left-out passage has none, no picture of the file may be shared. Paint over a flattened copy, never a layer on the original.
+- That function refuses instead of guessing. If the file changed since it was marked, or a marked passage can't be found, nothing is returned. Everywhere below, when Context can't be sure what was marked, nothing is shared.
+- The rule covers pictures too. A passage carries the areas its words cover. An area that isn't on its page is refused. If a left-out passage has none, no picture of the file may be shared. Paint over a flattened copy, never a layer on the original.
 
 ### Companion notes
 
@@ -52,10 +52,11 @@ leave_out:
 What the person wrote about the file.
 ```
 
-- **When:** only when there is a mark or a note to save. It is kept if it later becomes empty.
+- **When:** only when there is a mark, a note or an answer (see "Renamed file") to save. It is kept if it later becomes empty.
 - **Where:** beside the file if the folder is in the base vault. For a file in a linked vault, or anywhere else on the Mac, it goes in the base vault at `Companions/<folder name> <key>/Scope.pdf.md`. The key is the first 12 hex digits of the SHA-256 of the folder's full path. ADR-0002 holds: nothing is created in a linked vault. The path itself is not stored. If one vault is inside the other, the inner one decides. An Anytype object is not a file and has no companion.
-- **Told apart from a normal note:** a companion has `source_hash` or `leave_out` in its front matter. A note without either is the person's own, whatever its name, and is never changed; saving marks then fails with `nameTaken`.
-- **Damaged:** a note with those keys that is not fully valid is an error, never "no marks". Nothing from the file may go to an AI until it is fixed.
+- **Told apart from a normal note:** a companion has `source_hash` or `leave_out` as a key. A note without either is the person's own, whatever its name, and is never changed; saving marks then fails with `nameTaken`. The keys count in any shape (indented, quoted, in capitals, after a broken `---`) anywhere in the front matter or the first 200 lines, except in fenced code and `#` comments. A normal note that uses one of them as a key there is therefore taken for a damaged companion.
+- **Damaged:** a note with those keys that is not fully valid is an error, never "no marks". That includes a list where the number of items written is not the number read, and a companion that is a symbolic link. Nothing from the file may go to an AI until it is fixed.
+- **Renamed file:** if a file has no companion, `find` looks at the notes in the folder where its companion would be. One made for the same bytes, whose own file is gone, gives `movedFrom`. Sharing stops until the person says the marks belong (`reattach`) or marks the file again. It reads the start of at most 2,000 notes; past that, or if one can't be read, the answer is `notFullyChecked`, which also stops sharing. An answer of "nothing to leave out" is saved as a companion with no marks, so the question is asked once.
 - **Changed file:** the companion and its old hash stay. New marks need the person to look again (`markAgain`). Writing a note does not update the hash.
 - **Saving:** through `MarkdownDocument`, so unknown keys, comments and line endings stay. A new companion is created without ever replacing a file. An update is refused if the companion is not the one the person was looking at.
 - `CompanionStore.save` changes the base vault, so the app must call it from a `Workspace.apply` operation.
@@ -69,7 +70,8 @@ See the comment on `DocumentReader` in `Sources/ContextDomain/Documents/Document
 ## Consequences
 
 - Everything that lists, searches or assembles notes must skip companions with `Companion.isCompanion`. `ContextAssembler` includes every file in `docs/` today, so it would send a companion's text and ignore its marks. It must use `OpenedDocument` before marking is offered to anyone.
-- Moving or renaming a file, its folder or a linked vault separates it from its companion. The marks are then not found and the file looks unmarked. `source_hash` allows a later search by content. Until that exists, a move inside Context must move the companion too.
+- A move to another folder, a renamed or moved folder, and a rename together with an edit still separate a file from its companion, and the file then looks unmarked. A move inside Context must move the companion too. Finding the rest needs an index of companions.
+- A copy of a marked file, with the original still there, has no marks.
 - `source_hash` covers the file, not the reader. If a reader starts splitting text differently, or Vision finds different words after a macOS update, an old id can name different text. A reader that changes how it numbers passages must use a new part letter, so old marks fail instead of moving.
 - Opening a file reads all of it once to hash it.
 - `ContextVault` does not depend on `ContextDomain`, so the rule for a valid passage id is written in both.
