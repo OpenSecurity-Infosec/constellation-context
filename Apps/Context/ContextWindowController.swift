@@ -659,7 +659,7 @@ final class ContextWindowController {
             let h = NSHostingView(rootView: view)
             h.translatesAutoresizingMaskIntoConstraints = false
             let container = ZenContainerView(frame: window.contentLayoutRect)
-            container.onPointer = { [weak self] point, height in self?.chrome.pointer(point, height: height) }
+            container.onPointer = { [weak self] point, size in self?.chrome.pointer(point, height: size.height, width: size.width) }
             container.addSubview(h)
             NSLayoutConstraint.activate([
                 h.leadingAnchor.constraint(equalTo: container.leadingAnchor),

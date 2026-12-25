@@ -1,13 +1,19 @@
 import ContextDomain
 import SwiftUI
 
-/// The zen canvas header: pad name and More, in a hover band at the top
-/// edge. Moved out of `ContextEditorView.swift` unchanged so the text
-/// view part of that file stays free for the Vim card.
+/// The zen canvas header: pad name, new note, search and More, in a
+/// hover band at the top edge. Every control also lives in the menu bar
+/// (see `noteMenuItems`), carries a label and a tooltip with its key,
+/// and stays reachable by keyboard while it is not drawn: focus pins
+/// the header open through `onKeyboardFocus`.
 struct CanvasHeader: View {
     weak var controller: ContextWindowController?
     var pad: Pad = .scratch
     var pads: [Pad] = []
+    var onKeyboardFocus: (Bool) -> Void = { _ in }
+
+    private enum Field: Hashable { case pad, newNote, search, more }
+    @FocusState private var focused: Field?
 
     var body: some View {
         HStack(spacing: 14) {
@@ -25,10 +31,15 @@ struct CanvasHeader: View {
             .fixedSize()
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(.secondary)
+            .help("Switch pad (⌘1–⌘9)")
             .accessibilityIdentifier("overlay.padMenu")
+            .focused($focused, equals: .pad)
             Spacer(minLength: 0)
-            headerText("More", help: "Note actions", id: "overlay.more") { controller?.showMoreMenu() }
+            headerIcon("plus", label: "New Note", help: "New Note (⌘N)", id: "overlay.newNote", field: .newNote) { controller?.newNote() }
+            headerIcon("magnifyingglass", label: "Search", help: "Search Notes (⌘F)", id: "overlay.search", field: .search) { controller?.openSearch() }
+            headerText("More", help: "Note actions", id: "overlay.more", field: .more) { controller?.showMoreMenu() }
         }
+        .onChange(of: focused) { _, value in onKeyboardFocus(value != nil) }
         .padding(.horizontal, 12)
         .frame(height: ZenMetrics.headerHeight)
         .background {
@@ -39,7 +50,22 @@ struct CanvasHeader: View {
         }
     }
 
-    private func headerText(_ title: String, help: String, id: String, action: @escaping () -> Void) -> some View {
+    private func headerIcon(_ symbol: String, label: String, help: String, id: String, field: Field, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .regular))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .help(help)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
+        .focused($focused, equals: field)
+    }
+
+    private func headerText(_ title: String, help: String, id: String, field: Field, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12, weight: .regular))
@@ -51,6 +77,7 @@ struct CanvasHeader: View {
         .foregroundStyle(.secondary)
         .help(help)
         .accessibilityIdentifier(id)
+        .focused($focused, equals: field)
     }
 }
 
@@ -83,6 +110,7 @@ struct CanvasFooter: View {
             .frame(height: 12)
             .opacity(footerVisible || positionFlash ? 0.8 : 0)
             .allowsHitTesting(false)
+            .accessibilityLabel("Note \(noteIndex + 1) of \(liveCount)")
             .accessibilityIdentifier("overlay.position")
         }
     }

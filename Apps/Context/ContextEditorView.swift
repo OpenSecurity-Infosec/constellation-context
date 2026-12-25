@@ -18,6 +18,7 @@ struct ContextEditorRoot: View {
     var aiState: AIState = .idle
     var liveCount: Int
     var noteIndex: Int = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var slashFragment: String? = nil
     @State private var slashRange: NSRange = NSRange(location: 0, length: 0)
     @State private var slashSelected: Int = 0
@@ -40,7 +41,7 @@ struct ContextEditorRoot: View {
         ZStack {
             editor
             VStack(spacing: 0) {
-                CanvasHeader(controller: controller, pad: pad, pads: pads)
+                CanvasHeader(controller: controller, pad: pad, pads: pads, onKeyboardFocus: { chrome.setKeyboardPinned($0) })
                     .opacity(chrome.header ? 1 : 0)
                     .allowsHitTesting(chrome.header)
                 Spacer(minLength: 0)
@@ -52,9 +53,9 @@ struct ContextEditorRoot: View {
                 .padding(.bottom, 10)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: chrome.header)
-        .animation(.easeOut(duration: 0.18), value: chrome.footer)
-        .animation(.easeOut(duration: 0.25), value: chrome.positionFlash)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: chrome.header)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: chrome.footer)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: chrome.positionFlash)
     }
 
     private var editor: some View {
