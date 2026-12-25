@@ -1,0 +1,59 @@
+import ContextVault
+import Foundation
+
+/// The file itself, whatever it is called: its number on its volume. A rename
+/// or a move keeps it. An atomic save makes a new one, so it has to be taken
+/// again after every write.
+public struct FileIdentity: Hashable, Sendable {
+    let volume: dev_t
+    let number: ino_t
+
+    /// Nil when there is no plain file at `url`.
+    public init?(of url: URL) {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        volume = info.st_dev
+        number = info.st_ino
+    }
+
+    /// Where the file is now, if that is a Markdown file in `vault`. Costs one
+    /// open; nothing is searched.
+    public func location(in vault: BaseVault) -> URL? {
+        let descriptor = open("/.vol/\(volume)/\(number)", O_EVTONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(descriptor, F_GETPATH, &buffer) != -1 else { return nil }
+        let path = buffer.withUnsafeBufferPointer { $0.baseAddress.map { String(cString: $0) } } ?? ""
+        guard let root = realpath(vault.root.path, nil) else { return nil }
+        defer { free(root) }
+        let prefix = String(cString: root) + "/"
+        guard path.hasPrefix(prefix), path.lowercased().hasSuffix(".md") else { return nil }
+        return vault.url(forRelativePath: String(path.dropFirst(prefix.count)))
+    }
+}
+
+/// What tells that a file changed without reading it. The date alone doesn't:
+/// a program can set it back, and two saves can have the same.
+struct FileStamp: Equatable {
+    private var identity: FileIdentity
+    private(set) var size: off_t
+    private var written: [Int], changed: [Int]
+
+    init?(of url: URL) {
+        var info = stat()
+        guard let identity = FileIdentity(of: url), stat(url.path, &info) == 0 else { return nil }
+        self.identity = identity
+        size = info.st_size
+        written = [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec]
+        changed = [info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
+    }
+
+    var date: Date { Date(timeIntervalSince1970: Double(written[0]) + Double(written[1]) / 1e9) }
+
+    /// The same file with the same text in it, though its name or its
+    /// attributes may have changed.
+    func isSameText(as other: FileStamp) -> Bool {
+        (identity, size) == (other.identity, other.size) && written == other.written
+    }
+}

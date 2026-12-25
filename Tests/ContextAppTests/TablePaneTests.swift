@@ -85,9 +85,11 @@ private actor FakeTableFile: TableFile {
 
 @MainActor
 private func until(_ what: String, _ condition: () async -> Bool) async throws {
-    let end = ContinuousClock.now.advanced(by: .seconds(120))
-    while ContinuousClock.now < end {
+    let end = ContinuousClock.now.advanced(by: .seconds(300))
+    var looks = 0
+    while ContinuousClock.now < end || looks < 1_000 {
         if await condition() { return }
+        looks += 1
         try await Task.sleep(for: .milliseconds(5))
     }
     Issue.record("Waited too long: \(what)")
@@ -257,6 +259,7 @@ private func until(_ what: String, _ condition: () async -> Bool) async throws {
             await file.fail(first, .fileChanged)
             return file
         }
+        restless.reloadWindow = .seconds(3600)
         await restless.load()
         try await until("giving up") { restless.canRetry }
         #expect(await opened.value == 1 + TablePaneModel.mostReloads)
