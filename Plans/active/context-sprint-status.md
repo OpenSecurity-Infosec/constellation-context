@@ -28,7 +28,8 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | N1 Settings registry | landed | Opus 5.6 Low | `b30d750` | 465 tests on Matt's Mac, old files load and nothing is lost | No screen shows it until N2. Nothing enforces "an AI may change this" yet. The token limits are samples Matt has not confirmed |
 | C15 Vim engine (no editor yet) | review said no, being redone | Opus 5.6 High takes over | `feat/vim-engine` | | Compared with real Vim, 1,845 of 7,000 single commands differed, some keys froze it, and some edits hit the wrong text |
 | C16 Open any file: contract | landed | Opus 5.6 Low, reviewed by Ember 1.1 | `2da1d6a` | 531 tests on Matt's Mac | Nothing in the app uses it yet. A marked file moved to another folder, renamed and edited, or copied is not recognised, so its marks are not applied |
-| C22 SQLite index | third version, last check | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/sqlite-index` `e010a35` | 92 tests of its own; 6 killed writers | A letter typed costs 2 ms in the middle case and 20 ms at the slow end (10,000 notes); accepted. Not in the app, not run on real notes |
+| C22 SQLite index | landed | Opus 5.6 Low, reviewed three times by Ember 1.1 | `feat/sqlite-index` `e010a35` | 1,018 tests on `master`, 8 keyboard tests skipped (locked screen) | A letter typed costs 2 ms in the middle case and 20 ms at the slow end (10,000 notes). Nothing in the app uses it yet (C23, C4). Not run on real notes |
+| C23 One finder on ⌘K | building | Opus 5.6 Low, Ember 1.1 reviews | `feat/one-finder` | | Owns `Apps/Context/Finder/*` and `AppIndex.swift`. Connected to the windows after E1 |
 | C22a Privacy check and SQLite wrapper | landed | Opus 5.6 Low, reviewed by the pilot | `feat/privacy-and-sqlite` `27b0fe6` | 621 tests on `master` | Nothing calls them yet: C3, A2, C22 and M2 do next. A reader in a separate process isn't tested |
 | W1 Whiteboard file format | landed | Opus 5.6 Low, reviewed twice by Ember 1.1 | `feat/ink-core` `9e5de22` | 780 tests on `master`, 8 keyboard tests skipped (locked screen); 23 drawings round-trip | Nothing in the app uses it yet (W2). New saves not yet opened in Excalidraw or Obsidian. Pushed before a failing run was read; the failures were test waits, see Problems |
 | W2 Whiteboard on the Mac | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/whiteboard` `fd111b1` | 39 tests of its own, 5,000 random edit sequences | Panning 5,000 shapes takes 18 ms a frame, goal 16. No real mouse, trackpad or input method tried. Not connected to the Library. Owns `Sources/InkCore/Editing/*` and `Apps/Context/Whiteboard/*` |
@@ -98,4 +99,4 @@ These are defaults Matt can change.
 
 ## Installed on Matt's Mac
 
-`dc5ecca`, Dec 24, 2026. The Aa and code buttons are gone with it (see Base).
+`7be4b48` or later (the merge of C22), Dec 24, 2026. The Aa and code buttons are gone with it (see Base).
