@@ -143,6 +143,8 @@ struct SettingsPanelView: View {
             ModelsTabView(model: model, aiLoadKey: aiLoadKey, aiStoreKey: aiStoreKey)
         case .usage:
             UsageTabView(panel: model, makeModel: makeUsageModel)
+        case .ais:
+            AIsTabView(model: model)
         case .knowledge:
             VStack(alignment: .leading, spacing: 12) {
                 sectionCaption("Outside sources")

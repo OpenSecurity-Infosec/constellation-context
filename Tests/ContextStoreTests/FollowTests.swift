@@ -121,7 +121,7 @@ import Testing
         let id = store.create(text: "one\n").id
         let url = try #require(store.fileURL(id: id))
         try Data().write(to: url)
-        store.update(id: id, text: "two\n")
+        try! store.update(id: id, text: "two\n")
         #expect(read(url) == "two\n")
         try Data().write(to: url)
         store.stage(id: id, text: "three\n")

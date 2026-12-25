@@ -48,7 +48,7 @@ struct CanvasHeader: View {
             .focused($focused, equals: .pad)
             Spacer(minLength: 0)
             headerIcon("plus", label: "New Note", help: "New Note (⌘N)", id: "overlay.newNote", field: .newNote) { controller?.newNote() }
-            headerIcon("magnifyingglass", label: "Search", help: "Search Notes (⌘F)", id: "overlay.search", field: .search) { controller?.openSearch() }
+            headerIcon("magnifyingglass", label: "Find", help: "Find (⌘K)", id: "overlay.search", field: .search) { controller?.toggleFinder() }
             headerText("More", help: "Note actions", id: "overlay.more", field: .more) { controller?.showMoreMenu() }
                 .overlay(alignment: .topTrailing) {
                     // Today's token limit is reached; Usage says more.

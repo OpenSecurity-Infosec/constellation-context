@@ -117,10 +117,10 @@ import Testing
     @Test func aClickMarksThePageThatIsShownAfterAKey() async throws {
         let host = Host()
         let blank = try picture()
-        let passages = (1...6).map { Self.passage($0, 1, y: 0, "Words of page \($0)") }
+        let passages = (1...12).map { Self.passage($0, 1, y: 0, "Words of page \($0)") }
             .map { Passage(id: $0.id, text: $0.text, place: $0.place, areas: [PassageArea(page: $0.areas[0].page, x: 0, y: 0, width: 1, height: 1)]) }
         let window = window(PDFPane(
-            title: "Plan.pdf", pageSizes: Array(repeating: CGSize(width: 612, height: 792), count: 6), passages: passages, leftOutIDs: [],
+            title: "Plan.pdf", pageSizes: Array(repeating: CGSize(width: 612, height: 792), count: 12), passages: passages, leftOutIDs: [],
             loadPage: { number, _ in await MainActor.run { _ = host.loaded.insert(number) }; return blank },
             onOpenLink: { host.opened.append($0) }, onToggleLeaveOut: { host.toggled.append($0.id) }))
         defer { window.orderOut(nil) }
@@ -135,7 +135,7 @@ import Testing
             try? click(window, middle)
             return host.toggled.last == "p4#1"
         }
-        #expect(!host.loaded.contains(6), "only pages near the shown one are drawn")
+        #expect(host.loaded.isDisjoint(with: 8...12), "only pages near the shown one are drawn")
         try press(window, NSPageDownFunctionKey, 121)
         try await until("page 5 is marked") {
             try? click(window, middle)

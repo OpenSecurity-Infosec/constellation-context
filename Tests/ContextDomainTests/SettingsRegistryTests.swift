@@ -50,6 +50,20 @@ import Testing
         #expect(SettingsRegistry.info("fontSize")?.aiMayChange == true)
     }
 
+    @Test func whatAnAIMayDo() throws {
+        func grant(_ ais: String, _ name: String? = "helper") throws -> AIGrant {
+            try JSONDecoder().decode(AIsSettings.self, from: Data(ais.utf8)).grant(for: name)
+        }
+        #expect(try grant(#"{"known": {"helper": {"may": "writes"}}}"#) == AIGrant(level: .writes, savesRightAway: true))
+        #expect(try grant(#"{"known": {"helper": {"may": "writes"}}, "trustedEditsSaveRightAway": false}"#) == AIGrant(level: .writes))
+        #expect(try grant(#"{"known": {"helper": {"may": "writes"}}, "trustedEditsSaveRightAway": 7}"#) == AIGrant(level: .writes))
+        #expect(try grant(#"{"known": {"helper": {"may": "suggests"}}}"#) == AIGrant(level: .suggests))
+        for doubt in [#"{}"#, #"{"known": {"helper": {"may": "all"}}}"#, #"{"known": {"helper": {"may": "writes", "folders": []}}}"#, #"{"new": 1, "known": {"helper": {"may": "writes"}}}"#] {
+            #expect(try grant(doubt) == AIGrant(level: .reads), "\(doubt)")
+        }
+        #expect(try grant(#"{"known": {"helper": {"may": "writes"}, "": {"may": "writes"}}}"#, nil) == AIGrant(level: .reads))
+    }
+
     @Test func noFieldLooksLikeASecret() {
         for id in ContextSettings.fieldIDs.map({ $0.lowercased() }) {
             for word in ["apikey", "secret", "password", "credential"] { #expect(!id.contains(word)) }

@@ -160,7 +160,11 @@ struct LibraryView: View {
             .padding(.bottom, 8)
             List(model.items, selection: $model.selection) { item in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title).lineLimit(1)
+                    if let kind = item.kind {
+                        FileRow(item: item, kind: kind)
+                    } else {
+                        Text(item.title).lineLimit(1)
+                    }
                     if !item.snippet.isEmpty {
                         Text(item.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
@@ -179,6 +183,28 @@ struct LibraryView: View {
             Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 0.5)
         }
         .accessibilityIdentifier("library.notes")
+    }
+}
+
+/// A file in the list: its sign and name, its kind on the right, and the day.
+private struct FileRow: View {
+    let item: LibraryItem
+    let kind: DocumentKind
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Image(systemName: VaultFileItem.sign(kind)).foregroundStyle(.secondary).frame(width: 20)
+                Text(item.title).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text(VaultFileItem.kindName(kind)).font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
+            if let modified = item.modified {
+                Text(VaultFileItem.day(modified)).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.spokenFile ?? item.title)
     }
 }
 
@@ -211,6 +237,7 @@ struct LibraryCanvas: View {
         .background(Color.ctxEditorBackground)
         .background {
             Button("Toggle Edit") { model.editing.toggle() }
+                .disabled(model.selection?.filePath != nil)
                 .keyboardShortcut("e", modifiers: .command)
                 .opacity(0)
                 .accessibilityHidden(true)
@@ -221,6 +248,8 @@ struct LibraryCanvas: View {
     private var content: some View {
         if model.selection == nil {
             Color.clear
+        } else if isFile {
+            FileHostView(host: model.file, window: model.editor.window)
         } else if model.editing {
             VStack(spacing: 0) {
                 PlainTextEditor(editor: model.editor, vim: vim)
@@ -240,10 +269,12 @@ struct LibraryCanvas: View {
         }
     }
 
+    private var isFile: Bool { model.selection?.filePath != nil }
+
     private var header: some View {
         HStack(spacing: 14) {
             Spacer(minLength: 0)
-            if model.selection != nil {
+            if model.selection != nil, !isFile {
                 Button {
                     model.editing.toggle()
                 } label: {
@@ -254,11 +285,13 @@ struct LibraryCanvas: View {
                 .buttonStyle(.plain)
                 .help(model.editing ? "Read (⌘E)" : "Edit (⌘E)")
                 .accessibilityIdentifier("library.mode")
+            }
+            if model.selection != nil {
                 Menu {
                     Button("New Note") { model.createNote() }.keyboardShortcut("n").accessibilityIdentifier("library.new")
                     Button("Rename Note…") { model.renameNote() }.disabled(!model.canRename).accessibilityIdentifier("library.rename")
                     Button("Move to The Void") { model.deleteNote() }.disabled(!model.canDelete).accessibilityIdentifier("library.trash")
-                    if !model.projects.isEmpty {
+                    if !model.projects.isEmpty, !isFile {
                         Menu("Add to Project") {
                             ForEach(model.projects, id: \.self) { p in Button(p) { model.addToProject(p) } }
                         }
@@ -282,7 +315,8 @@ struct LibraryCanvas: View {
         .padding(.horizontal, 12)
         .frame(height: ZenMetrics.headerHeight)
         .background {
-            Color.ctxEditorBackground
+            // A file's name stays readable under it.
+            (isFile ? Color.clear : Color.ctxEditorBackground)
                 .contentShape(Rectangle())
                 .gesture(WindowDragGesture())
         }

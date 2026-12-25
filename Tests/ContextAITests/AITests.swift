@@ -57,7 +57,35 @@ final class FakeModel: ModelTransport, @unchecked Sendable {
     func actions(_ reply: String) -> (AIActions, FakeModel) {
         let fake = FakeModel()
         fake.reply = reply
-        return (AIActions(client: ModelClient(apiKey: "k", transport: fake)), fake)
+        // Stands in for the app's checks.
+        let textGuard = TextGuard(
+            isPrivate: { $0.contains("#private") },
+            cover: { $0.replacingOccurrences(of: "hunter2", with: "[hidden]") },
+            holdsMark: { $0.contains("[hidden]") })
+        return (AIActions(client: ModelClient(apiKey: "k", transport: fake), textGuard: textGuard), fake)
+    }
+
+    @Test func onlyWhatIsSentIsCovered() async throws {
+        let (ai, fake) = actions("- fine")
+        let note = "login hunter2\n", context = "# Alpha\n\nkey hunter2\n"
+        #expect(try await ai.propose(.summarize, note: note).original == note)
+        #expect(fake.messages.last?["content"] == "login [hidden]\n")
+        let extract = try await ai.propose(.extract(project: "hunter2"), note: note, projectContext: context)
+        #expect(extract.original == context && extract.proposed.contains("key hunter2"))
+        #expect(!fake.messages.contains { $0["content"]?.contains("hunter2") != false })
+    }
+
+    @Test(arguments: [AIAction.summarize, .tidy, .compact, .extract(project: "A")])
+    func aReplyWithTheMarkIsRefused(_ action: AIAction) async {
+        let (ai, _) = actions("login [hidden]")
+        await #expect(throws: AIActionError.blackedOutReply) { try await ai.propose(action, note: "login hunter2", projectContext: "c") }
+    }
+
+    @Test func privateTextIsNotSent() async {
+        let (ai, fake) = actions("- fine")
+        await #expect(throws: AIActionError.privateNote) { try await ai.propose(.tidy, note: "#private\nn") }
+        await #expect(throws: AIActionError.privateProject) { try await ai.propose(.extract(project: "A"), note: "n", projectContext: "#private") }
+        #expect(fake.postCalls == 0)
     }
 
     @Test func summarizeAppendsASummarySection() async throws {

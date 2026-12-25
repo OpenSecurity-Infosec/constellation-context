@@ -6,6 +6,7 @@ public enum FreehandEasing: String, Codable, CaseIterable, Hashable, Sendable {
     case linear
     case easeOutQuad
     case easeOutCubic
+    case easeOutSine
 
     public func apply(_ t: Double) -> Double {
         switch self {
@@ -16,6 +17,8 @@ public enum FreehandEasing: String, Codable, CaseIterable, Hashable, Sendable {
         case .easeOutCubic:
             let u = t - 1
             return u * u * u + 1
+        case .easeOutSine:
+            return sin(t * .pi / 2)
         }
     }
 }

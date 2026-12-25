@@ -80,7 +80,7 @@ import Testing
     @Test func hiddenTabsDoNotAppear() {
         let model = Recorder().model()
         // Usage appears since card M3: the meter really uses its settings.
-        #expect(model.visibleTabs == [.general, .models, .knowledge, .usage])
+        #expect(model.visibleTabs == [.general, .models, .knowledge, .usage, .ais])
     }
 
     @Test func revealGoesToTheTabAndMarksTheRow() {

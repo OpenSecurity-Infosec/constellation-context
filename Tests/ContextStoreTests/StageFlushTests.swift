@@ -37,7 +37,7 @@ func read(_ url: URL?) -> String? {
     @Test func updateStillSavesImmediately() {
         let s = NoteStore(vault: tempVault())
         let n = s.create(text: "hello")
-        s.update(id: n.id, text: "saved now")
+        try! s.update(id: n.id, text: "saved now")
         #expect(read(s.fileURL(id: n.id)) == "saved now")
     }
 
