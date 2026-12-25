@@ -2,7 +2,7 @@ import Foundation
 import RoughSwift
 
 /// One drawn line or closed outline, in the shape's own coordinates
-/// (origin at the shape's top-left corner, before the shape's rotation).
+/// (from the corner of its box, before the shape is turned).
 public struct DrawnPath: Equatable, Sendable {
     public var points: [Point2D]
     public var closed: Bool
@@ -13,252 +13,141 @@ public struct DrawnPath: Equatable, Sendable {
     }
 }
 
-/// Everything needed to draw one shape in the hand-drawn style: outline
-/// strokes, solid fill polygons and fill strokes (hatching). The caller
-/// colours them from the shape (stroke colour for outlines and freehand,
-/// background colour for fills) and applies the shape's rotation.
+/// Everything needed to draw one shape in the hand-drawn style. The caller
+/// colours it and turns it about the middle of `size`.
 public struct DrawnShape: Equatable, Sendable {
+    /// In the stroke colour, with the shape's line width.
     public var strokePaths: [DrawnPath] = []
+    /// Filled with the stroke colour: freehand ink and arrowheads.
+    public var inkPolygons: [[Point2D]] = []
+    /// In the background colour.
     public var fillPolygons: [[Point2D]] = []
     public var fillPaths: [DrawnPath] = []
-    /// Line weight for the fill strokes, in board units.
+    /// Line width for `fillPaths`, in board units.
     public var fillWeight: Double = 1
+    public var size = Point2D.zero
 
     public init() {}
 }
 
 /// Turns shapes into hand-drawn paths. Pure logic over `RoughSwift` and
-/// `PerfectFreehand`, so any renderer (the Mac view now, others later)
-/// draws the same lines.
+/// `PerfectFreehand`, so any renderer draws the same lines.
 public enum BoardDrawing {
-
     public static func drawnShape(for element: CanvasElement) -> DrawnShape {
-        switch element {
-        case .shape(let shape):
-            return drawn(shape: shape)
-        case .arrow(let arrow):
-            return drawn(arrow: arrow)
-        case .stroke(let stroke):
-            return drawn(stroke: stroke)
-        case .text, .frame, .image, .unknown:
-            return DrawnShape()
+        let element = BoardGeometry.cornered(element)
+        var drawn = switch element {
+        case .shape(let shape) where shape.shapeKind == .line: self.drawn(line: shape)
+        case .shape(let shape): self.drawn(shape: shape)
+        case .arrow(let arrow): self.drawn(arrow: arrow)
+        case .stroke(let stroke): self.drawn(stroke: stroke)
+        case .text, .frame, .image, .unknown: DrawnShape()
         }
+        drawn.size = Point2D(x: element.width, y: element.height)
+        return drawn
     }
 
-    private static func roughOptions(
-        seed: UInt32,
-        roughness: Int,
-        strokeWidth: Double,
-        strokeStyle: StrokeStyle,
-        fillStyle: ShapeFillStyle,
-        fillColor: String
-    ) -> RoughOptions {
-        var options = RoughOptions(
-            seed: seed,
-            roughness: Double(max(roughness, 0)),
-            strokeWidth: max(strokeWidth, 0.1),
-            strokeStyle: roughStrokeStyle(strokeStyle),
-            fillStyle: roughFillStyle(fillStyle),
-            disableMultiStroke: false
-        )
-        _ = fillColor
-        return options
+    private static func options(for element: CanvasElement, strokeStyle: StrokeStyle, fillStyle: ShapeFillStyle = .solid) -> RoughOptions {
+        RoughOptions(
+            seed: element.seed, roughness: Double(max(element.roughness, 0)), strokeWidth: max(element.strokeWidth, 0.1),
+            strokeStyle: RoughStrokeStyle(rawValue: strokeStyle.rawValue) ?? .solid,
+            fillStyle: RoughFillStyle(rawValue: fillStyle.rawValue) ?? .solid)
     }
 
-    private static func roughStrokeStyle(_ style: StrokeStyle) -> RoughStrokeStyle {
-        switch style {
-        case .solid: return .solid
-        case .dashed: return .dashed
-        case .dotted: return .dotted
-        }
-    }
+    private static func points(_ points: [RoughPoint]) -> [Point2D] { points.map { Point2D(x: $0.x, y: $0.y) } }
+    private static func rough(_ points: [Point2D]) -> [RoughPoint] { points.map { RoughPoint(x: $0.x, y: $0.y) } }
+    private static func paths(_ paths: [RoughPath]) -> [DrawnPath] { paths.map { DrawnPath(points: points($0.points), closed: $0.closed) } }
 
-    private static func roughFillStyle(_ style: ShapeFillStyle) -> RoughFillStyle {
-        switch style {
-        case .hachure: return .hachure
-        case .crossHatch: return .crossHatch
-        case .solid: return .solid
-        case .zigzag: return .zigzag
-        }
-    }
-
-    private static func convert(_ ops: RoughOpSet, into result: inout DrawnShape) {
-        result.strokePaths = ops.strokePaths.map {
-            DrawnPath(points: $0.points.map { Point2D(x: $0.x, y: $0.y) }, closed: $0.closed)
-        }
-        result.fillPolygons = ops.fillPolygons.map { polygon in
-            polygon.map { Point2D(x: $0.x, y: $0.y) }
-        }
-        result.fillPaths = ops.fillStrokes.map {
-            DrawnPath(points: $0.points.map { Point2D(x: $0.x, y: $0.y) }, closed: $0.closed)
-        }
+    private static func fill(from ops: RoughOpSet, into result: inout DrawnShape) {
+        result.fillPolygons = ops.fillPolygons.map(points)
+        result.fillPaths = paths(ops.fillStrokes)
         result.fillWeight = ops.fillWeight
     }
 
     private static func drawn(shape: ShapeElement) -> DrawnShape {
-        var result = DrawnShape()
-        let options = roughOptions(
-            seed: shape.seed, roughness: shape.roughness, strokeWidth: shape.strokeWidth,
-            strokeStyle: shape.strokeStyle, fillStyle: shape.fillStyle,
-            fillColor: shape.backgroundColor
-        )
-        let width = abs(shape.width)
-        let height = abs(shape.height)
-        let ops: RoughOpSet
-        switch shape.shapeKind {
-        case .rectangle:
-            ops = RoughGenerator.rectangle(x: 0, y: 0, width: width, height: height,
-                                           cornerRadius: shape.effectiveCornerRadius, options: options)
-        case .diamond:
-            ops = RoughGenerator.diamond(x: 0, y: 0, width: width, height: height, options: options)
-        case .ellipse:
-            ops = RoughGenerator.ellipse(x: 0, y: 0, width: width, height: height, options: options)
-        case .triangle:
-            ops = RoughGenerator.triangle(x: 0, y: 0, width: width, height: height, options: options)
-        case .line:
-            let points = ElementGeometry.localLinePoints(for: shape).map { RoughPoint(x: $0.x, y: $0.y) }
-            ops = RoughGenerator.linearPath(points, closed: false, options: options)
+        let options = options(for: .shape(shape), strokeStyle: shape.strokeStyle, fillStyle: shape.fillStyle)
+        let (width, height) = (shape.width, shape.height)
+        let ops = switch shape.shapeKind {
+        case .diamond: RoughGenerator.diamond(x: 0, y: 0, width: width, height: height, options: options)
+        case .ellipse: RoughGenerator.ellipse(x: 0, y: 0, width: width, height: height, options: options)
+        case .triangle: RoughGenerator.triangle(x: 0, y: 0, width: width, height: height, options: options)
+        case .rectangle, .line:
+            RoughGenerator.rectangle(x: 0, y: 0, width: width, height: height,
+                                     cornerRadius: shape.effectiveCornerRadius, options: options)
         }
-        convert(ops, into: &result)
+        var result = DrawnShape()
+        result.strokePaths = paths(ops.strokePaths)
+        fill(from: ops, into: &result)
+        return result
+    }
+
+    /// A line through points: straight parts, or a curve when the shape has
+    /// roundness. It is never closed by the drawing.
+    private static func trace(_ points: [Point2D], isCurved: Bool, _ options: RoughOptions) -> RoughOpSet {
+        isCurved && points.count > 2
+            ? RoughGenerator.curve(rough(points), options: options)
+            : RoughGenerator.linearPath(rough(points), closed: false, options: options)
+    }
+
+    private static func isLoop(_ points: [Point2D]) -> Bool {
+        guard points.count > 3, let first = points.first, let last = points.last else { return false }
+        return first.distance(to: last) <= 8
+    }
+
+    private static func isFilled(_ color: String) -> Bool { color != "transparent" && !color.isEmpty }
+
+    private static func drawn(line: ShapeElement) -> DrawnShape {
+        var result = DrawnShape()
+        let options = options(for: .shape(line), strokeStyle: line.strokeStyle, fillStyle: line.fillStyle)
+        let points = ElementGeometry.localLinePoints(for: line)
+        if isLoop(points), isFilled(line.backgroundColor) {
+            // Excalidraw fills a line that ends where it began.
+            var clean = options
+            clean.roughness = 0
+            let edge = trace(points, isCurved: line.roundness != nil, clean).strokePaths.first?.points ?? rough(points)
+            fill(from: RoughGenerator.linearPath(edge, closed: true, options: options), into: &result)
+            if result.fillPolygons.isEmpty && result.fillPaths.isEmpty { result.fillPolygons = [self.points(edge)] }
+        }
+        result.strokePaths = paths(trace(points, isCurved: line.roundness != nil, options).strokePaths)
         return result
     }
 
     private static func drawn(arrow: ArrowElement) -> DrawnShape {
         var result = DrawnShape()
-        let options = roughOptions(
-            seed: arrow.seed, roughness: arrow.roughness, strokeWidth: arrow.strokeWidth,
-            strokeStyle: arrow.strokeStyle, fillStyle: .solid, fillColor: arrow.strokeColor
-        )
-        let localPoints = arrow.points.count >= 2
-            ? arrow.points
-            : [Point2D(x: 0, y: 0), Point2D(x: arrow.width, y: arrow.height)]
-        let ops = RoughGenerator.linearPath(
-            localPoints.map { RoughPoint(x: $0.x, y: $0.y) }, closed: false, options: options)
-        convert(ops, into: &result)
-        result.fillPolygons = []
-        result.fillPaths = []
-
-        // Arrowheads, in the same local coordinates.
-        if arrow.arrowheadStartStyle != .none, let second = localPoints.dropFirst().first {
-            let tangent = (localPoints[0] - second).normalized
-            let head = ArrowheadGeometry.build(style: arrow.arrowheadStartStyle, tip: localPoints[0],
-                                               tangent: tangent, strokeWidth: arrow.strokeWidth)
-            result.strokePaths += head.strokes.map { DrawnPath(points: $0, closed: false) }
-            result.fillPolygons += head.fills
+        let points = BoardGeometry.points(of: .arrow(arrow)) ?? []
+        let options = options(for: .arrow(arrow), strokeStyle: arrow.strokeStyle)
+        result.strokePaths = paths(trace(points, isCurved: arrow.roundness != nil && !arrow.elbowed, options).strokePaths)
+        func head(_ style: ArrowheadStyle, at tip: Point2D?, from other: Point2D?) {
+            guard style != .none, let tip, let other else { return }
+            let head = ArrowheadGeometry.build(style: style, tip: tip, tangent: (tip - other).normalized, strokeWidth: arrow.strokeWidth)
+            result.strokePaths += head.strokes.map { DrawnPath(points: $0) }
+            result.inkPolygons += head.fills
         }
-        if arrow.arrowheadEndStyle != .none, let previous = localPoints.dropLast().last {
-            let tangent = (localPoints[localPoints.count - 1] - previous).normalized
-            let head = ArrowheadGeometry.build(style: arrow.arrowheadEndStyle, tip: localPoints[localPoints.count - 1],
-                                               tangent: tangent, strokeWidth: arrow.strokeWidth)
-            result.strokePaths += head.strokes.map { DrawnPath(points: $0, closed: false) }
-            result.fillPolygons += head.fills
-        }
+        head(arrow.arrowheadStartStyle, at: points.first, from: points.dropFirst().first)
+        head(arrow.arrowheadEndStyle, at: points.last, from: points.dropLast().last)
         return result
     }
 
     private static func drawn(stroke: StrokeElement) -> DrawnShape {
         var result = DrawnShape()
-        let world = stroke.worldPoints
-        guard !world.isEmpty else { return result }
-        if world.count == 1, let single = world.first {
-            let radius = max(stroke.strokeWidth / 2, 0.5)
-            let local = Point2D(x: single.x - stroke.x, y: single.y - stroke.y)
-            result.fillPolygons = [(0..<16).map { index in
-                let angle = Double(index) / 16 * 2 * Double.pi
-                return Point2D(x: local.x + cos(angle) * radius, y: local.y + sin(angle) * radius)
-            }]
+        if isFilled(stroke.backgroundColor), isLoop(stroke.points.map(\.point)) {
+            result.fillPolygons = [stroke.points.map(\.point)]
+        }
+        guard stroke.penStyle == .ballpoint else {
+            result.inkPolygons = [PerfectFreehand.outline(for: stroke.penStyle, points: stroke.points, width: stroke.strokeWidth)]
             return result
         }
-        let outline = PerfectFreehand.outline(for: stroke.penStyle, points: world, width: stroke.strokeWidth)
-        let element = CanvasElement.stroke(stroke)
-        let local = outline.map { ElementGeometry.worldToLocal($0, element: element) }
-        if local.count >= 3 {
-            result.fillPolygons = [local]
-        } else if local.count == 2 {
-            result.strokePaths = [DrawnPath(points: local, closed: false)]
-        }
+        // As in Excalidraw's `getFreeDrawSvgPath`; its sine easing is within a
+        // few hundredths of this one.
+        let options = FreehandOptions(
+            size: stroke.strokeWidth * 4.25, thinning: 0.6, smoothing: 0.5, streamline: 0.5, easing: .easeOutQuad,
+            simulatePressure: stroke.extraFields["simulatePressure"]?.boolValue ?? false, last: true)
+        result.inkPolygons = [PerfectFreehand.getStroke(stroke.points, options: options)]
         return result
     }
 }
 
-/// Names for VoiceOver, from the words on the board. Pure, so the view and
-/// the tests agree on them.
-public enum BoardAccessibility {
-
-    public static func name(for element: CanvasElement, in elements: [CanvasElement]) -> String {
-        switch element {
-        case .text(let text):
-            let words = firstLine(text.text)
-            return words.isEmpty ? "Text" : words
-        case .shape(let shape):
-            let kindName = shapeKindName(shape.shapeKind)
-            if let label = boundLabel(of: element.id, in: elements) {
-                return "\(kindName), \(label)"
-            }
-            return kindName
-        case .arrow(let arrow):
-            let start = arrow.startBinding.flatMap { label(of: $0.elementId, in: elements) }
-            let end = arrow.endBinding.flatMap { label(of: $0.elementId, in: elements) }
-            switch (start, end) {
-            case let (start?, end?): return "Arrow from \(start) to \(end)"
-            case let (start?, nil): return "Arrow from \(start)"
-            case let (nil, end?): return "Arrow to \(end)"
-            case (nil, nil): return "Arrow"
-            }
-            _ = arrow
-        case .stroke:
-            return "Drawing"
-        case .image:
-            return "Image"
-        case .frame(let frame):
-            let words = firstLine(frame.name ?? "")
-            return words.isEmpty ? "Frame" : "Frame, \(words)"
-        case .unknown:
-            return "Shape"
-        }
-    }
-
-    private static func firstLine(_ text: String) -> String {
-        let line = text.components(separatedBy: "\n").first ?? ""
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.count <= 40 { return trimmed }
-        return String(trimmed.prefix(40)).trimmingCharacters(in: .whitespaces) + "…"
-    }
-
-    private static func boundLabel(of id: String, in elements: [CanvasElement]) -> String? {
-        for element in elements {
-            if case .text(let text) = element, text.containerId == id, !text.isDeleted {
-                let words = firstLine(text.text)
-                return words.isEmpty ? nil : words
-            }
-        }
-        return nil
-    }
-
-    private static func label(of id: String, in elements: [CanvasElement]) -> String? {
-        guard let target = elements.first(where: { $0.id == id }), !target.isDeleted else { return nil }
-        if case .text(let text) = target {
-            let words = firstLine(text.text)
-            return words.isEmpty ? nil : words
-        }
-        if let label = boundLabel(of: id, in: elements) { return label }
-        switch target {
-        case .shape(let shape): return shapeKindName(shape.shapeKind)
-        case .image: return "Image"
-        case .frame(let frame):
-            let words = firstLine(frame.name ?? "")
-            return words.isEmpty ? "Frame" : words
-        default: return nil
-        }
-    }
-
-    private static func shapeKindName(_ kind: ShapeKind) -> String {
-        switch kind {
-        case .rectangle: return "Rectangle"
-        case .ellipse: return "Ellipse"
-        case .diamond: return "Diamond"
-        case .triangle: return "Triangle"
-        case .line: return "Line"
-        }
-    }
+extension CanvasElement {
+    /// The upright box round the shape, before it is turned about its middle.
+    /// Not always at `x`, `y`: a line can go left or up from there.
+    public var box: Rect2D { BoardGeometry.box(of: self) }
 }

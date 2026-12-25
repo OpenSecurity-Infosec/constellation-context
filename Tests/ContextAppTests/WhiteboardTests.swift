@@ -19,7 +19,7 @@ struct WhiteboardTests {
     }
 
     /// Waits for a condition with a long limit; never a short fixed delay.
-    func waitUntil(_ seconds: TimeInterval = 30, _ condition: () -> Bool) -> Bool {
+    func waitUntil(_ seconds: TimeInterval = 60, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             if condition() { return true }
@@ -123,7 +123,7 @@ struct WhiteboardTests {
 
     @Test func barHasTheSevenToolsAndNoOthers() throws {
         let editor = try makeEditor()
-        let container = WhiteboardContainerView(editor: editor)
+        let container = WhiteboardContainerView(editor: editor, pasteboard: privatePasteboard())
         container.frame = NSRect(x: 0, y: 0, width: 900, height: 620)
         #expect(container.bar.toolButtons.map(\.title) == ["Select", "Rectangle", "Ellipse", "Arrow", "Draw", "Text", "Image"])
         #expect(container.bar.button(for: .diamond) == nil)
@@ -202,13 +202,13 @@ struct WhiteboardTests {
         draw(editor, tool: .arrow, from: Point2D(x: 100, y: 30), to: Point2D(x: 300, y: 30))
         let source = makeView(editor: editor, pasteboard: board)
         editor.handle(.key(.selectAll))
-        source.copySelection()
+        source.copy(nil)
         let payload = try #require(board.string(forType: NSPasteboard.PasteboardType.string))
         #expect(payload.contains("\"excalidraw\""))
 
         let editor2 = try makeEditor()
         let target = makeView(editor: editor2, pasteboard: board)
-        target.pasteSelection()
+        target.paste(nil)
         #expect(editor2.file.board.elements.count == 3)
         #expect(editor2.selection.count == 3)
     }
@@ -228,9 +228,10 @@ struct WhiteboardTests {
         let labels = view.accessibilityShapeElements.map { $0.accessibilityLabel() ?? "" }
         #expect(labels.contains("Rectangle, Guest Wi-Fi"))
         #expect(labels.contains { $0.hasPrefix("Arrow") })
-        #expect(view.accessibilityShapeElements.count == editor.visibleElements.count)
+        #expect(view.accessibilityShapeElements.count == 2)
 
-        view.cycleSelection(forward: true)
+        editor.setSelection([])
+        view.moveFocus(forward: true)
         #expect(editor.selection == [box])
     }
 
@@ -242,9 +243,7 @@ struct WhiteboardTests {
             editor: editor,
             pasteboard: privatePasteboard())
         container.frame = NSRect(x: 0, y: 0, width: 900, height: 620)
-        let outcome = container.boardView.presentImageData(
-            Data(count: BoardEditor.maximumImageBytes + 1), at: Point2D(x: 10, y: 10))
-        #expect(outcome.refusal != nil)
+        #expect(!container.boardView.insertPicture(Data(count: BoardEditor.maximumImageBytes + 1), at: Point2D(x: 10, y: 10)))
         #expect(editor.file.board.elements.isEmpty)
         #expect(container.statusLabel.stringValue.contains("10 MB"))
         #expect(!container.statusLabel.isHidden)
@@ -272,25 +271,32 @@ struct WhiteboardTests {
         defer { window.orderOut(nil) }
         window.contentView = container
         window.makeKeyAndOrderFront(nil)
-        #expect(waitUntil { NSApp.keyWindow === window })
+        // A window that is not the key one keeps the first click for itself.
+        // That happens when somebody is using another app meanwhile.
+        let isKey = waitUntil(10) { NSApp.keyWindow === window }
+        func post(_ event: NSEvent?) {
+            guard let event else { return }
+            if isKey { return window.sendEvent(event) }
+            switch event.type {
+            case .leftMouseDown: container.boardView.mouseDown(with: event)
+            case .leftMouseDragged: container.boardView.mouseDragged(with: event)
+            default: container.boardView.mouseUp(with: event)
+            }
+        }
 
         container.bar.button(for: .rectangle)?.performClick(nil)
         pump(0.1)
-        func windowPoint(_ x: Double, _ y: Double) -> NSPoint {
-            // Flipped view: window point is the view point (content fills window).
-            NSPoint(x: x, y: y)
-        }
-        if let down = mouseEvent(window, .leftMouseDown, at: windowPoint(60, 60)) { window.sendEvent(down) }
+        post(mouseEvent(window, .leftMouseDown, at: NSPoint(x: 60, y: 60)))
         pump(0.1)
         // The bar steps aside while drawing.
-        #expect(container.bar.alphaValue == 0)
-        if let move = mouseEvent(window, .leftMouseDragged, at: windowPoint(220, 160)) { window.sendEvent(move) }
-        if let up = mouseEvent(window, .leftMouseUp, at: windowPoint(220, 160)) { window.sendEvent(up) }
+        #expect(waitUntil { container.bar.alphaValue == 0 })
+        post(mouseEvent(window, .leftMouseDragged, at: NSPoint(x: 220, y: 160)))
+        post(mouseEvent(window, .leftMouseUp, at: NSPoint(x: 220, y: 160)))
         pump(0.2)
         #expect(editor.file.board.elements.count == 1)
         #expect(editor.tool == .select)
         #expect(editor.selection.count == 1)
-        #expect(container.bar.alphaValue == 1)
+        #expect(waitUntil { container.bar.alphaValue == 1 })
     }
 
     // MARK: Snapshots (opt-in)

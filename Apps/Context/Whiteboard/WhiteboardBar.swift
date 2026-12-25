@@ -48,7 +48,6 @@ public final class WhiteboardBarView: NSView {
             button.wantsLayer = true
             button.layer?.cornerRadius = 8
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-            button.contentTintColor = .labelColor
             button.toolTip = title
             button.setAccessibilityLabel(title)
             button.setAccessibilityIdentifier("whiteboard.tool.\(tool.rawValue)")
@@ -68,10 +67,10 @@ public final class WhiteboardBarView: NSView {
     private func updateAppearance() {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         layer?.backgroundColor = (dark
-            ? NSColor(srgbRed: 0.13, green: 0.14, blue: 0.21, alpha: 0.96)
+            ? NSColor(srgbRed: 0x21 / 255, green: 0x23 / 255, blue: 0x36 / 255, alpha: 1)
             : NSColor(srgbRed: 0.98, green: 0.98, blue: 0.99, alpha: 0.96)).cgColor
         layer?.borderColor = (dark
-            ? NSColor(srgbRed: 0.29, green: 0.31, blue: 0.42, alpha: 1)
+            ? NSColor(srgbRed: 0x4A / 255, green: 0x4E / 255, blue: 0x6C / 255, alpha: 1)
             : NSColor.secondaryLabelColor.withAlphaComponent(0.25)).cgColor
     }
 
@@ -81,24 +80,23 @@ public final class WhiteboardBarView: NSView {
     }
 
     /// Shows the current tool as selected and steps aside while drawing.
-    public func update(tool: BoardTool, interacting: Bool, reduceMotion: Bool) {
+    public func update(tool: BoardTool, interacting: Bool) {
         for entry in toolButtons {
             let selected = entry.tool == tool
-            entry.button.layer?.backgroundColor = selected
-                ? NSColor.controlAccentColor.cgColor : NSColor.clear.cgColor
-            entry.button.contentTintColor = selected ? .white : .labelColor
+            entry.button.layer?.backgroundColor = selected ? WhiteboardPainter.accent.cgColor : NSColor.clear.cgColor
+            entry.button.contentTintColor = selected ? WhiteboardPainter.onAccent : .labelColor
             entry.button.setAccessibilityValue(selected ? "selected" : nil)
         }
-        let targetAlpha: CGFloat = interacting ? 0 : 1
-        if reduceMotion || alphaValue == targetAlpha {
-            alphaValue = targetAlpha
+        let alpha: CGFloat = interacting ? 0 : 1
+        guard alphaValue != alpha else { return }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            alphaValue = alpha
         } else {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.15
-                animator().alphaValue = targetAlpha
+                animator().alphaValue = alpha
             }
         }
-        isHidden = targetAlpha == 0 && reduceMotion
     }
 
     public override func layout() {

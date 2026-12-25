@@ -347,7 +347,8 @@ struct BoardEditorTests {
         #expect(editor.file.board.files[value.fileId]?.dataURL.hasPrefix("data:image/png;base64,") == true)
         editor.handle(.key(.undo))
         #expect(editor.element(id: value.id)?.isDeleted == true)
-        #expect(editor.file.board.files[value.fileId] == nil)
+        // The bytes stay: a copy of the board somewhere may still show them.
+        #expect(editor.file.board.files[value.fileId] != nil)
     }
 
     @Test func oversizedPicturesAreRefused() throws {
@@ -379,8 +380,12 @@ struct BoardEditorTests {
         let arrow = editor2.file.board.elements.first { if case .arrow = $0 { return true }; return false }
         let arrowElement = try #require(arrow)
         guard case .arrow(let value) = arrowElement else { Issue.record("not an arrow"); return }
-        #expect(value.startBinding?.elementId != left)
-        #expect(value.endBinding?.elementId != right)
+        #expect(value.startBinding.flatMap { editor2.element(id: $0.elementId) }?.boundElements?.first?.id == value.id)
+        #expect(value.endBinding.flatMap { editor2.element(id: $0.elementId) }?.boundElements?.first?.id == value.id)
+        // Pasted where it was copied, nothing keeps its id.
+        let again = editor.handle(.key(.paste(payload)))
+        #expect(again.changedIDs.count == 3)
+        #expect(Set(again.changedIDs).isDisjoint(with: [left, right]))
         #expect(editor2.selection.count == 3)
     }
 }

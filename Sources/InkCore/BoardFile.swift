@@ -299,7 +299,7 @@ public struct BoardFile: Sendable {
 
     /// Drawing code turns sizes into step counts. A size like 1e300 would stop
     /// the app or never finish.
-    private static func isInRange(_ element: CanvasElement) -> Bool {
+    static func isInRange(_ element: CanvasElement) -> Bool {
         var numbers = [element.x, element.y, element.width, element.height, element.angle, element.strokeWidth]
         switch element {
         case .stroke(let stroke): numbers += stroke.points.flatMap { [$0.x, $0.y] }

@@ -1,155 +1,283 @@
-import Foundation
+import AppKit
 import InkCore
 import Testing
 @testable import ContextApp
 
+/// Saving, against a made-up disk that can be slow, broken, or changed by
+/// somebody else.
 @MainActor
 struct WhiteboardDocumentTests {
+    struct Broken: Error {}
 
-    final class Box {
-        var saves: [(Data, String)] = []
-        var loads = 0
+    @MainActor
+    final class Disk {
+        var data: Data
+        var number = 0
+        var version: String { "v\(number)" }
+        var saves: [Data] = []
+        var tries = 0
+        var running = 0
+        var mostRunning = 0
+        var failures = 0
+        /// Runs in the middle of every save.
+        var during: () async throws -> Void = {}
+
+        init(_ data: Data) { self.data = data }
+
+        func save(_ data: Data, _ expected: String) async throws -> String {
+            tries += 1
+            running += 1
+            mostRunning = max(mostRunning, running)
+            defer { running -= 1 }
+            try await during()
+            // What the real one does: it gives up when it is cancelled.
+            try Task.checkCancellation()
+            if failures > 0 {
+                failures -= 1
+                throw Broken()
+            }
+            guard expected == version else { throw WhiteboardSaveConflict() }
+            write(data)
+            saves.append(data)
+            return version
+        }
+
+        func write(_ data: Data) {
+            self.data = data
+            number += 1
+        }
+
+        var shapes: Int { (try? BoardFile(data).board.elements.filter { !$0.isDeleted }.count) ?? -1 }
     }
 
-    func makeEditor(prefix: String = "doc") throws -> BoardEditor {
-        var tick = 1_700_000_000_000
-        var ids = 0
-        var nonces = 0
-        return BoardEditor(
-            file: try BoardEditor.makeEmptyFile(),
-            now: { tick += 1000; return tick },
-            makeID: { ids += 1; return "\(prefix)-\(ids)" },
-            makeNonce: { nonces += 1; return nonces * 31 + 7 },
-            makeSeed: { 99 }
-        )
+    func makeEditor(_ data: Data? = nil) throws -> BoardEditor {
+        BoardEditor(file: try data.map(BoardFile.init) ?? BoardEditor.makeEmptyFile())
     }
 
-    func drawRect(_ editor: BoardEditor, x: Double) {
+    func open(_ editor: BoardEditor? = nil) throws -> (BoardEditor, Disk, WhiteboardDocument) {
+        let editor = try editor ?? makeEditor()
+        let disk = Disk(try editor.file.encoded())
+        return (editor, disk, WhiteboardDocument(
+            editor: editor, expectedVersion: disk.version, save: disk.save, load: { (disk.data, disk.version) },
+            delay: .milliseconds(5), pauses: [.milliseconds(5), .milliseconds(20)]))
+    }
+
+    func draw(_ editor: BoardEditor, _ x: Double) {
         editor.handle(.key(.tool(.rectangle)))
-        editor.handle(.pointer(EditorPointer(phase: .down, point: Point2D(x: x, y: 0))))
-        editor.handle(.pointer(EditorPointer(phase: .moved, point: Point2D(x: x + 80, y: 50))))
-        editor.handle(.pointer(EditorPointer(phase: .up, point: Point2D(x: x + 80, y: 50))))
+        for (phase, corner) in [(EditorPointer.Phase.down, Point2D(x: x, y: 0)), (.up, Point2D(x: x + 80, y: 50))] {
+            editor.handle(.pointer(EditorPointer(phase: phase, point: corner)))
+        }
     }
 
-    @Test func closingACleanBoardWritesNothing() async throws {
-        let box = Box()
-        let document = WhiteboardDocument(
-            editor: try makeEditor(),
-            expectedVersion: "v0",
-            save: { data, expected in
-                box.saves.append((data, expected))
-                return "v1"
-            })
-        await document.close()
-        #expect(box.saves.isEmpty)
+    func waitUntil(_ condition: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(60)
+        // Also a number of turns: the main thread may be busy for all that time.
+        var turns = 0
+        while Date() < end || turns < 500, !condition() {
+            turns += 1
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return condition()
     }
 
-    @Test func saveSendsEncodedBytesWithTheExpectedVersion() async throws {
-        let box = Box()
-        let editor = try makeEditor()
-        drawRect(editor, x: 0)
-        let document = WhiteboardDocument(
-            editor: editor,
-            expectedVersion: "v0",
-            save: { data, expected in
-                box.saves.append((data, expected))
-                return "v1"
-            })
+    @Test func aCleanBoardWritesNothing() async throws {
+        let (_, disk, document) = try open()
         document.markChanged()
-        await document.saveNow()
-        #expect(box.saves.count == 1)
-        #expect(box.saves.first?.1 == "v0")
+        #expect(await document.close())
+        #expect(disk.tries == 0)
+    }
+
+    @Test func aChangeIsSavedByItselfAndCloseSavesTheRest() async throws {
+        let (editor, disk, document) = try open()
+        draw(editor, 0)
+        document.markChanged()
+        #expect(document.state == .unsaved)
+        #expect(await waitUntil { document.state == .saved })
+        #expect(disk.shapes == 1)
         #expect(document.expectedVersion == "v1")
-        #expect(!document.isDirty)
-        let reopened = try BoardFile(try #require(box.saves.first?.0))
-        #expect(reopened.board.elements.count == 1)
-    }
-
-    @Test func closeFlushesAWaitingSave() async throws {
-        let box = Box()
-        let editor = try makeEditor()
-        drawRect(editor, x: 0)
-        let document = WhiteboardDocument(
-            editor: editor,
-            expectedVersion: "v0",
-            save: { data, expected in
-                box.saves.append((data, expected))
-                return "v1"
-            })
+        draw(editor, 100)
         document.markChanged()
-        await document.close()
-        #expect(box.saves.count == 1)
+        #expect(await document.close())
+        #expect(disk.shapes == 2)
         #expect(!document.isDirty)
     }
 
-    @Test func conflictMergesBothBoardsAndRetries() async throws {
-        let box = Box()
-        let editor = try makeEditor()
-        drawRect(editor, x: 0)
-        let mineID = try #require(editor.file.board.elements.first).id
-
-        let remoteEditor = try makeEditor(prefix: "remote")
-        drawRect(remoteEditor, x: 300)
-        let remoteData = try remoteEditor.file.encoded()
-        let remoteToken = WhiteboardDocument.versionToken(for: remoteData)
-
-        var calls = 0
-        let document = WhiteboardDocument(
-            editor: editor,
-            expectedVersion: "v0",
-            save: { data, expected in
-                box.saves.append((data, expected))
-                calls += 1
-                if calls == 1 { throw WhiteboardSaveConflict() }
-                return "v9"
-            },
-            load: {
-                box.loads += 1
-                return remoteData
-            })
-        document.markChanged()
-        await document.saveNow()
-
-        #expect(box.loads == 1)
-        #expect(box.saves.count == 2)
-        // The retry saved against the disk copy's version, never over it.
-        #expect(box.saves.last?.1 == remoteToken)
-        let merged = try BoardFile(try #require(box.saves.last?.0))
-        let ids = Set(merged.board.elements.map(\.id))
-        #expect(ids.contains(mineID))
-        #expect(merged.board.elements.count == 2)
-        #expect(document.expectedVersion == "v9")
+    @Test func anEditDuringASaveIsSavedToo() async throws {
+        let (editor, disk, document) = try open()
+        draw(editor, 0)
+        disk.during = {
+            if editor.visibleElements.count == 1 { draw(editor, 100) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await document.saveNow())
+        #expect(disk.shapes == 2)
+        #expect(disk.saves.count == 2)
+        #expect(disk.mostRunning == 1)
         #expect(!document.isDirty)
     }
 
-    @Test func failedSaveKeepsTheBoardAndSaysSo() async throws {
-        let editor = try makeEditor()
-        drawRect(editor, x: 0)
-        let document = WhiteboardDocument(
-            editor: editor,
-            expectedVersion: "v0",
-            save: { _, _ in throw NSError(domain: "test", code: 7) })
+    @Test func aTimedSaveLooksAgainAfterAnEditDuringIt() async throws {
+        let (editor, disk, document) = try open()
+        draw(editor, 0)
+        disk.during = {
+            if editor.visibleElements.count == 1 {
+                draw(editor, 100)
+                document.markChanged()
+            }
+        }
         document.markChanged()
-        await document.saveNow()
+        #expect(await waitUntil { disk.shapes == 2 && document.state == .saved })
+    }
+
+    @Test func aFailedSaveIsTriedAgainWithoutAnEdit() async throws {
+        let (editor, disk, document) = try open()
+        var states: [WhiteboardDocument.State] = []
+        document.onStateChange = { states.append($0) }
+        disk.failures = 3
+        draw(editor, 0)
+        document.markChanged()
+        #expect(await waitUntil { document.state == .failed })
         #expect(document.isDirty)
-        #expect(document.saveErrorMessage == WhiteboardDocument.saveFailureSentence)
-        #expect(editor.file.board.elements.count == 1)
+        #expect(await waitUntil { document.state == .saved })
+        #expect(disk.tries == 4)
+        #expect(disk.shapes == 1)
+        #expect(states.contains(.failed) && states.last == .saved)
     }
 
-    @Test func openLoadsThroughTheGivenReader() async throws {
-        let editor = try makeEditor()
-        drawRect(editor, x: 10)
-        let data = try editor.file.encoded()
-        let box = Box()
-        let document = try await WhiteboardDocument.open(
-            load: { data },
-            save: { saved, expected in
-                box.saves.append((saved, expected))
-                return "v2"
-            })
-        #expect(document.editor.file.board.elements.count == 1)
-        #expect(document.expectedVersion == WhiteboardDocument.versionToken(for: data))
-        await document.close()
-        #expect(box.saves.isEmpty)
+    @Test func closeSaysWhenTheBoardIsNotSavedAndKeepsTrying() async throws {
+        let (editor, disk, document) = try open()
+        disk.failures = 2
+        draw(editor, 0)
+        #expect(await !document.close())
+        #expect(document.isDirty)
+        #expect(editor.visibleElements.count == 1)
+        #expect(await waitUntil { disk.shapes == 1 })
+        #expect(await document.close())
+    }
+
+    @Test func closingInMidGestureFinishesIt() async throws {
+        let (editor, disk, document) = try open()
+        draw(editor, 0)
+        editor.handle(.pointer(EditorPointer(phase: .down, point: Point2D(x: 40, y: 25))))
+        editor.handle(.pointer(EditorPointer(phase: .moved, point: Point2D(x: 140, y: 25))))
+        #expect(await document.close())
+        let saved = try #require(try BoardFile(disk.data).board.elements.first)
+        #expect(saved.x == 100)
+        #expect(saved.version == 2)
+    }
+
+    @Test func aSaveInMidGestureWritesTheBoardFromBefore() async throws {
+        let (editor, disk, document) = try open()
+        draw(editor, 0)
+        editor.handle(.key(.tool(.ellipse)))
+        editor.handle(.pointer(EditorPointer(phase: .down, point: Point2D(x: 200, y: 200))))
+        editor.handle(.pointer(EditorPointer(phase: .moved, point: Point2D(x: 300, y: 300))))
+        document.markChanged()
+        #expect(await waitUntil { document.state == .saved })
+        #expect(disk.shapes == 1)
+        editor.handle(.key(.escape))
+        #expect(!document.isDirty)
+        #expect(editor.visibleElements.count == 1)
+    }
+
+    @Test func aChangedFileIsJoinedNotOverwritten() async throws {
+        let (editor, disk, document) = try open()
+        var joined = 0
+        document.onJoin = { _ in joined += 1 }
+        let other = try makeEditor(disk.data)
+        draw(other, 300)
+        disk.write(try other.file.encoded())
+        draw(editor, 0)
+        #expect(await document.saveNow())
+        #expect(disk.shapes == 2)
+        #expect(editor.visibleElements.count == 2)
+        #expect(joined == 1)
+        #expect(try editor.file.encoded() == disk.data)
+    }
+
+    /// The file changes again each time it is read, a few times.
+    @Test func aFileThatKeepsChangingIsJoinedAgain() async throws {
+        let (editor, disk, document) = try open()
+        var others = 0
+        disk.during = {
+            guard others < 3 else { return }
+            others += 1
+            let other = try makeEditor(disk.data)
+            draw(other, Double(others) * 200)
+            disk.write(try other.file.encoded())
+        }
+        draw(editor, 0)
+        #expect(await document.saveNow())
+        #expect(disk.shapes == 4)
+        #expect(editor.visibleElements.count == 4)
+    }
+
+    @Test func theOwnerSeesThatTheBoardIsNotSaved() async throws {
+        let (editor, disk, document) = try open()
+        let container = WhiteboardContainerView(
+            document: document, pasteboard: NSPasteboard(name: NSPasteboard.Name("whiteboard-save-\(UUID().uuidString)")))
+        disk.failures = .max
+        draw(editor, 0)
+        container.boardView.applyOutcome(EditOutcome())
+        #expect(await waitUntil { !container.statusLabel.isHidden })
+        #expect(container.statusLabel.stringValue == WhiteboardDocument.saveFailureSentence)
+        // Drawing on does not take the sentence away.
+        container.boardView.send(.key(.nudge(x: 5, y: 0)))
+        #expect(!container.statusLabel.isHidden)
+        disk.failures = 0
+        #expect(await waitUntil { container.statusLabel.isHidden })
+        container.boardView.applyOutcome(editor.beginNewText(at: .zero, containerID: nil))
+        container.boardView.textEditorView?.string = "Last words"
+        #expect(await container.close())
+        #expect(disk.shapes == 2)
+    }
+
+    @Test func openingReadsTheVersionWithTheFile() async throws {
+        let (_, disk, _) = try open()
+        disk.number = 7
+        let document = try await WhiteboardDocument.open(load: { (disk.data, disk.version) }, save: disk.save)
+        #expect(document.expectedVersion == "v7")
+        draw(document.editor, 0)
+        #expect(await document.close())
+        #expect(disk.shapes == 1)
+    }
+
+    /// Drawing, typing and dragging on one board while another keeps changing
+    /// the same file and saves fail now and then. After a quiet moment the file
+    /// is what is on screen, on both.
+    @Test func afterAQuietMomentTheFileIsTheScreen() async throws {
+        for seed in 1...6 {
+            let (editor, disk, document) = try open()
+            let second = try makeEditor(disk.data)
+            let other = WhiteboardDocument(
+                editor: second, expectedVersion: disk.version, save: disk.save, load: { (disk.data, disk.version) },
+                delay: .milliseconds(3), pauses: [.milliseconds(3)])
+            var random = UInt64(seed)
+            func next(_ limit: UInt64) -> UInt64 {
+                random = random &* 6364136223846793005 &+ 1442695040888963407
+                return (random >> 33) % limit
+            }
+            for step in 0..<60 {
+                let (mine, its) = next(2) == 0 ? (editor, document) : (second, other)
+                switch next(5) {
+                case 0, 1: draw(mine, Double(step) * 30)
+                case 2:
+                    mine.handle(.key(.selectAll))
+                    mine.handle(.key(.nudge(x: 3, y: 1)))
+                case 3: mine.undo()
+                default: disk.failures = 1
+                }
+                its.markChanged()
+                if next(3) == 0 { try await Task.sleep(for: .milliseconds(4)) }
+            }
+            // Two rounds: the first join may bring in what the other needs too.
+            #expect(await waitUntil { document.state == .saved && other.state == .saved })
+            try editor.applyRemote(data: disk.data)
+            try second.applyRemote(data: disk.data)
+            #expect(await document.saveNow())
+            try second.applyRemote(data: disk.data)
+            #expect(try editor.file.encoded() == disk.data)
+            #expect(try second.file.encoded() == disk.data)
+        }
     }
 }

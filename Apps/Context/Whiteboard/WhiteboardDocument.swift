@@ -1,149 +1,165 @@
 import Foundation
 import InkCore
 
-/// Thrown by the injected save closure when the file on disk is no longer
-/// the version the caller expected. The document then loads the disk copy,
-/// joins both boards with `BoardFile.merge` (through the editor) and saves
-/// the result. A save never overwrites a changed file blindly.
+/// Thrown by the injected save closure when the file on disk is no longer the
+/// version the caller expected. The document then joins its board with the
+/// newest file and saves the result; a changed file is never overwritten.
 public struct WhiteboardSaveConflict: Error, Equatable, Sendable {
     public init() {}
 }
 
-/// Saving for one board. The document opens data the pilot read through
-/// the vault, and writes through an injected
-/// `save(Data, expectedVersion)` closure that the pilot connects to
-/// `Workspace`. Saves happen half a second after the last change and on
-/// close. A failed save keeps the board in memory and says so in one
-/// sentence; nothing is lost from the screen.
+/// Saving for one board, through closures the app connects to `Workspace`.
+///
+/// Saves half a second after the last change, one save at a time. The board is
+/// clean only when the version that reached the disk is the one on screen, so
+/// an edit during a save is saved next. A failed save is tried again with
+/// growing pauses until it works; the document keeps itself alive for that.
 @MainActor
 public final class WhiteboardDocument {
-    public typealias Save = (Data, String) async throws -> String
-    public typealias Load = () async throws -> Data
+    /// Writes the bytes if the file is still at `expectedVersion`, and answers
+    /// with the new version.
+    public typealias Save = (_ data: Data, _ expectedVersion: String) async throws -> String
+    /// Reads the file: its bytes and the version `Save` would expect.
+    public typealias Load = () async throws -> (data: Data, version: String)
 
-    /// The one sentence shown when a save fails.
-    public static let saveFailureSentence =
-        "This board could not be saved. It is still open here."
+    public enum State: Equatable, Sendable {
+        case saved
+        /// Changed, and to be saved in a moment.
+        case unsaved
+        case saving
+        /// The last save failed. Another try comes by itself.
+        case failed
+    }
+
+    /// The one sentence shown while a board cannot be saved.
+    public static let saveFailureSentence = "This board could not be saved. It is still open here."
 
     public let editor: BoardEditor
     public private(set) var expectedVersion: String
-    public private(set) var isDirty = false
-    public private(set) var saveErrorMessage: String?
-    /// Told about save errors so the frame can show the sentence.
-    public var onSaveError: ((String?) -> Void)?
+    public private(set) var state = State.saved { didSet { if state != oldValue { onStateChange?(state) } } }
+    public var onStateChange: ((State) -> Void)?
+    /// The board now holds what somebody else saved; show it.
+    public var onJoin: ((EditOutcome) -> Void)?
+
+    public var isDirty: Bool { editor.revision != savedRevision }
 
     private let save: Save
-    private let load: Load?
-    private let debounce: Duration
-    private var pending: Task<Void, Never>?
+    private let load: Load
+    private let delay: Duration
+    private let pauses: [Duration]
+    private var savedRevision: Int
+    private var seenRevision: Int
+    private var failures = 0
+    private var timer: Task<Void, Never>?
+    private var running: Task<Bool, Never>?
 
     public init(
-        editor: BoardEditor,
-        expectedVersion: String,
-        save: @escaping Save,
-        load: Load? = nil,
-        debounce: Duration = .milliseconds(500)
+        editor: BoardEditor, expectedVersion: String, save: @escaping Save, load: @escaping Load,
+        delay: Duration = .milliseconds(500),
+        pauses: [Duration] = [2, 4, 8, 16, 32, 60].map { .seconds($0) }
     ) {
         self.editor = editor
         self.expectedVersion = expectedVersion
         self.save = save
         self.load = load
-        self.debounce = debounce
+        self.delay = delay
+        self.pauses = pauses
+        savedRevision = editor.revision
+        seenRevision = editor.revision
     }
 
-    /// Opens through the pilot's file reading: `load` returns the bytes
-    /// from the vault, and the expected version starts as their token.
     public static func open(load: @escaping Load, save: @escaping Save) async throws -> WhiteboardDocument {
-        let data = try await load()
-        let editor = BoardEditor(file: try BoardFile(data))
-        return WhiteboardDocument(
-            editor: editor,
-            expectedVersion: versionToken(for: data),
-            save: save,
-            load: load
-        )
+        let file = try await load()
+        return WhiteboardDocument(editor: BoardEditor(file: try BoardFile(file.data)), expectedVersion: file.version, save: save, load: load)
     }
 
-    /// A stable token for one set of bytes, handed to `save` as the
-    /// expected version and replaced by whatever `save` returns.
-    public static func versionToken(for data: Data) -> String {
-        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in data {
-            hash ^= UInt64(byte)
-            hash &*= 0x0000_0100_0000_01b3
-        }
-        return "\(data.count)-\(String(hash, radix: 16))"
-    }
-
-    /// Marks the board changed and saves half a second after the last
-    /// change, cancelling any save still waiting.
+    /// Call after every edit. Saves half a second after the last one.
     public func markChanged() {
-        isDirty = true
-        pending?.cancel()
-        pending = Task { [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(for: debounce)
-            guard !Task.isCancelled else { return }
-            await saveNow()
+        guard isDirty, editor.revision != seenRevision else { return }
+        seenRevision = editor.revision
+        if state == .saved { state = .unsaved }
+        // A running save, or the pause after a failed one, looks again itself.
+        if running == nil, failures == 0 { wait(delay) }
+    }
+
+    private func wait(_ time: Duration) {
+        timer?.cancel()
+        timer = Task {
+            guard (try? await Task.sleep(for: time)) != nil else { return }
+            // From here on nothing may cancel the save.
+            timer = nil
+            _ = await saveOnce()
         }
     }
 
-    /// Saves now. On a conflict the disk copy is loaded, merged with this
-    /// board, and the merged result is saved instead.
-    public func saveNow() async {
-        pending?.cancel()
-        pending = nil
-        guard isDirty else { return }
-        let data: Data
+    /// Saves everything there is now. False when it could not; the board is
+    /// kept, and is tried again.
+    @discardableResult
+    public func saveNow() async -> Bool {
+        while isDirty {
+            // One that is running may have begun before the last edit.
+            let hadBegun = running != nil
+            if await !saveOnce(), !hadBegun { return false }
+        }
+        return true
+    }
+
+    /// Ends a drag as if the mouse were let go, and waits for the last save.
+    /// False when the board is not on disk. Then keep it: nothing is dropped,
+    /// and it is still being tried again.
+    public func close() async -> Bool {
+        editor.finishGesture()
+        return await saveNow()
+    }
+
+    private func saveOnce() async -> Bool {
+        if let running { return await running.value }
+        timer?.cancel()
+        timer = nil
+        guard isDirty else { return true }
+        state = .saving
+        let task = Task {
+            let worked = await write()
+            running = nil
+            failures = worked ? 0 : failures + 1
+            if !worked {
+                state = .failed
+                wait(pauses[min(failures, pauses.count) - 1])
+            } else if isDirty {
+                state = .unsaved
+                wait(delay)
+            } else {
+                state = .saved
+            }
+            return worked
+        }
+        running = task
+        return await task.value
+    }
+
+    private func write() async -> Bool {
         do {
-            data = try editor.file.encoded()
-        } catch {
-            fail()
-            return
-        }
-        do {
-            expectedVersion = try await save(data, expectedVersion)
-            isDirty = false
-            clearError()
-        } catch is WhiteboardSaveConflict {
-            await resolveConflict()
-        } catch {
-            fail()
-        }
+            // A busy file may change again between reading and writing it.
+            for _ in 0..<5 {
+                let revision = editor.revision
+                let data = try await Self.encoded(editor.file)
+                do {
+                    expectedVersion = try await save(data, expectedVersion)
+                    savedRevision = revision
+                    return true
+                } catch is WhiteboardSaveConflict {
+                    let newest = try await load()
+                    let outcome = try editor.applyRemote(data: newest.data)
+                    expectedVersion = newest.version
+                    onJoin?(outcome)
+                }
+            }
+        } catch {}
+        return false
     }
 
-    private func resolveConflict() async {
-        guard let load else {
-            fail()
-            return
-        }
-        do {
-            let remote = try await load()
-            let remoteToken = Self.versionToken(for: remote)
-            try editor.applyRemote(data: remote)
-            expectedVersion = remoteToken
-            let merged = try editor.file.encoded()
-            expectedVersion = try await save(merged, expectedVersion)
-            isDirty = false
-            clearError()
-        } catch {
-            fail()
-        }
-    }
-
-    /// Flushes a waiting save. Closing a clean board writes nothing.
-    public func close() async {
-        pending?.cancel()
-        pending = nil
-        await saveNow()
-    }
-
-    private func fail() {
-        saveErrorMessage = Self.saveFailureSentence
-        onSaveError?(saveErrorMessage)
-    }
-
-    private func clearError() {
-        saveErrorMessage = nil
-        onSaveError?(nil)
+    /// Away from the main thread: a large board takes a while.
+    private nonisolated static func encoded(_ file: BoardFile) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) { try file.encoded() }.value
     }
 }

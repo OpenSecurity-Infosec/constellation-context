@@ -1,52 +1,73 @@
 import AppKit
-import Foundation
 import InkCore
 import Testing
 @testable import ContextApp
 
-/// 5,000 shapes: measures one frame while panning. Timings are reported,
-/// never asserted (the machine is busy); run with
-/// `swift test -c release --filter WhiteboardPerfTests` for the number
-/// the brief asks for.
+/// 5,000 shapes, panned with real scroll events. The times are printed and
+/// never checked, because the machine is busy. For numbers that mean something:
+/// `swift test -c release -Xswiftc -enable-testing --filter WhiteboardPerfTests`
 @MainActor
 struct WhiteboardPerfTests {
-    func privatePasteboard() -> NSPasteboard {
-        NSPasteboard(name: NSPasteboard.Name("whiteboard-perf-\(UUID().uuidString)"))
+    func milliseconds(_ work: () throws -> Void) rethrows -> Double {
+        let time = try ContinuousClock().measure(work)
+        return Double(time.components.seconds) * 1000 + Double(time.components.attoseconds) / 1e15
     }
 
+    func makeBoard() throws -> WhiteboardView {
+        let shapes = (0..<5000).map { index in
+            let place = "\"x\":\((index % 100) * 60),\"y\":\((index / 100) * 60)"
+            return "{\"id\":\"s\(index)\",\"type\":\"\(index % 3 == 0 ? "ellipse" : "rectangle")\",\(place),\"width\":40,\"height\":30,\"seed\":\(index + 1),\"index\":\"b\(String(format: "%04d", index))1\",\"strokeColor\":\"#1e1e1e\",\"backgroundColor\":\"\(index % 5 == 0 ? "#ffc9c9" : "transparent")\",\"fillStyle\":\"hachure\"}"
+        }
+        let file = try BoardFile(Data("{\"type\":\"excalidraw\",\"version\":2,\"elements\":[\(shapes.joined(separator: ","))]}".utf8))
+        let view = WhiteboardView(editor: BoardEditor(file: file), pasteboard: NSPasteboard(name: NSPasteboard.Name("whiteboard-perf-\(UUID().uuidString)")))
+        view.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+        return view
+    }
+
+    /// The frames of a pan, each from a scroll event to the finished picture.
+    func pan(_ view: WhiteboardView, frames: Int) throws -> [Double] {
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        let scroll = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -4, wheel2: -6, wheel3: 0))
+        let event = try #require(NSEvent(cgEvent: scroll))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let before = view.editor.camera.offset
+        let times = (0..<frames).map { _ in
+            milliseconds {
+                view.scrollWheel(with: event)
+                view.cacheDisplay(in: view.bounds, to: rep)
+            }
+        }
+        #expect(view.editor.camera.offset != before)
+        return times.sorted()
+    }
 
     @Test func fiveThousandShapesFrameTimeIsReported() throws {
-        var elements: [CanvasElement] = []
-        for index in 0..<5000 {
-            let x = Double(index % 100) * 60
-            let y = Double(index / 100) * 60
-            elements.append(.shape(ShapeElement(
-                id: "perf-\(index)", x: x, y: y, width: 40, height: 30,
-                seed: UInt32(index + 1), shapeKind: index % 3 == 0 ? .ellipse : .rectangle)))
+        let view = try makeBoard()
+        let editor = view.editor
+        func report(_ what: String, _ times: [Double]) {
+            let seen = editor.shapes(in: editor.camera.visibleWorldRect(screenSize: editor.viewportSize)).count
+            print(String(format: "WhiteboardPerf: %@, %d shapes in view: %.1f ms in the middle, %.1f ms at worst", what, seen, times[times.count / 2], times[times.count - 1]))
         }
-        var document = BoardDocument(elements: elements)
-        document.title = "Perf"
-        let json = String(decoding: try ExcalidrawCodec.encode(document), as: UTF8.self)
-        let editor = BoardEditor(file: try BoardFile(Data(json.utf8)))
-        let view = WhiteboardView(
-            editor: editor,
-            pasteboard: privatePasteboard())
-        view.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
-        view.layoutSubtreeIfNeeded()
+        report("pan", try pan(view, frames: 60))
 
-        // Warm the path cache, then pan and time frames.
+        editor.handle(.key(.selectAll))
+        report("pan with everything selected", try pan(view, frames: 20))
+        let start = Point2D(x: 60, y: 60)
+        view.send(.pointer(EditorPointer(phase: .down, point: start)))
         let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: rep)
-        let frames = 20
-        let start = ContinuousClock.now
-        for _ in 0..<frames {
-            editor.camera.pan(by: Point2D(x: 3, y: 2))
-            view.cacheDisplay(in: view.bounds, to: rep)
-        }
-        let elapsed = start.duration(to: ContinuousClock.now)
-        let perFrame = Double(elapsed.components.seconds) / Double(frames) * 1000
-            + Double(elapsed.components.attoseconds) / 1e15 / Double(frames)
-        print("WhiteboardPerf: \(perFrame) ms per frame with 5000 shapes (panning, cache warm)")
-        #expect(perFrame.isFinite)
+        report("drag of all 5,000", (1...10).map { step in
+            milliseconds {
+                view.send(.pointer(EditorPointer(phase: .moved, point: start + Point2D(x: Double(step) * 5, y: 0))))
+                view.cacheDisplay(in: view.bounds, to: rep)
+            }
+        }.sorted())
+        report("letting go of all 5,000", [milliseconds { view.send(.pointer(EditorPointer(phase: .up, point: start + Point2D(x: 50, y: 0)))) }])
+        report("undo of moving all 5,000", [milliseconds { view.send(.key(.undo)) }])
+        report("VoiceOver list, only when asked", [milliseconds { _ = view.accessibilityChildren() }])
+        #expect(editor.visibleElements.first?.x == 0)
+
+        editor.setSelection([])
+        editor.handle(.key(.zoomFit))
+        report("pan with the whole board in view", try pan(view, frames: 20))
     }
 }

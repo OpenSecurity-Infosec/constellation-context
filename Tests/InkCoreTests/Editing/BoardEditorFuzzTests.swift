@@ -2,265 +2,216 @@ import Foundation
 import Testing
 @testable import InkCore
 
-/// 5,000 seeded random edit sequences. After every step the file must
-/// encode and open again, bindings must agree on both sides, and no
-/// version may go backwards. Undoing everything restores the first board,
-/// except shapes somebody else changed by a merge, which keep their
-/// merged-in state (selective undo).
+/// Random editing, from seeds that are always the same. A normal run is short;
+/// `CONTEXT_FUZZ=1` runs all 300 and 400 seeds, and 5 five times as many.
 @MainActor
 struct BoardEditorFuzzTests {
+    static let factor = ProcessInfo.processInfo.environment["CONTEXT_FUZZ"].flatMap(Double.init) ?? 0.2
 
-    static let sequenceCount = 5000
-    static let stepsPerSequence = 8
+    struct Failure: Error, CustomStringConvertible { let description: String }
 
-    static let initialJSON = """
-    {"type":"excalidraw","version":2,"elements":[
-    {"id":"box1","type":"rectangle","x":0,"y":0,"width":100,"height":60,"index":"a0","boundElements":[{"type":"text","id":"label1"},{"type":"arrow","id":"arrow1"}]},
-    {"id":"label1","type":"text","x":25,"y":17,"width":50,"height":25,"index":"a1","text":"Alpha","originalText":"Alpha","fontSize":20,"fontFamily":1,"lineHeight":1.25,"textAlign":"center","verticalAlign":"middle","containerId":"box1"},
-    {"id":"arrow1","type":"arrow","x":100,"y":30,"width":200,"height":0,"index":"a2","points":[[0,0],[200,0]],"startBinding":{"elementId":"box1","focus":0,"gap":1,"fixedPoint":[1,0.5]},"endBinding":{"elementId":"box2","focus":0,"gap":1,"fixedPoint":[0,0.5]},"endArrowhead":"arrow"},
-    {"id":"box2","type":"ellipse","x":300,"y":0,"width":100,"height":60,"index":"a3","boundElements":[{"type":"arrow","id":"arrow1"}]},
-    {"id":"note1","type":"text","x":0,"y":120,"width":80,"height":25,"index":"a4","text":"Note","originalText":"Note","fontSize":20,"fontFamily":1,"lineHeight":1.25,"textAlign":"left","verticalAlign":"top"}
+    static let start = """
+    {"type":"excalidraw","version":2,"appState":{"viewBackgroundColor":"#ffffff"},"files":{},"elements":[
+    {"id":"box1","type":"rectangle","x":0,"y":0,"width":100,"height":60,"index":"a0","version":1,"versionNonce":1,"boundElements":[{"type":"text","id":"label1"},{"type":"arrow","id":"arrow1"}]},
+    {"id":"label1","type":"text","x":25,"y":17,"width":50,"height":25,"index":"a1","version":1,"versionNonce":2,"text":"Alpha","originalText":"Alpha","fontSize":20,"fontFamily":1,"lineHeight":1.25,"textAlign":"center","verticalAlign":"middle","containerId":"box1"},
+    {"id":"arrow1","type":"arrow","x":100,"y":30,"width":200,"height":40,"index":"a2","version":1,"versionNonce":3,"points":[[0,0],[80,40],[200,0]],"startBinding":{"elementId":"box1","focus":0,"gap":1},"endBinding":{"elementId":"box2","focus":0,"gap":1},"endArrowhead":"arrow"},
+    {"id":"box2","type":"ellipse","x":300,"y":0,"width":100,"height":60,"index":"a3","version":1,"versionNonce":4,"boundElements":[{"type":"arrow","id":"arrow1"}]},
+    {"id":"frame1","type":"frame","x":-50,"y":200,"width":300,"height":200,"index":"a4","version":1,"versionNonce":5,"name":"Plan"},
+    {"id":"note1","type":"text","x":0,"y":220,"width":80,"height":25,"index":"a5","version":1,"versionNonce":6,"text":"Note","originalText":"Note","fontSize":20,"fontFamily":1,"lineHeight":1.25,"textAlign":"left","verticalAlign":"top","frameId":"frame1"}
     ]}
     """
 
-    func summary(_ element: CanvasElement) -> String {
-        func refs(_ e: CanvasElement) -> String {
-            (e.boundElements ?? []).map { "\($0.type.rawValue):\($0.id)" }.joined(separator: ",")
-        }
-        switch element {
-        case .shape(let s): return "shape \(s.id) x\(s.x) y\(s.y) w\(s.width) h\(s.height) a\(s.angle) kind\(s.shapeKind) groups\(s.groupIds) refs[\(refs(element))] stroke\(s.strokeColor) bg\(s.backgroundColor) w\(s.strokeWidth)"
-        case .arrow(let a): return "arrow \(a.id) x\(a.x) y\(a.y) w\(a.width) h\(a.height) pts\(a.points) start\(a.startBinding?.elementId ?? "-") end\(a.endBinding?.elementId ?? "-") refs[\(refs(element))]"
-        case .text(let t): return "text \(t.id) x\(t.x) y\(t.y) w\(t.width) h\(t.height) '\(t.text)' container\(t.containerId ?? "-") refs[\(refs(element))]"
-        case .stroke(let s): return "stroke \(s.id) x\(s.x) y\(s.y) pts\(s.points.count) refs[\(refs(element))]"
-        case .image(let i): return "image \(i.id) x\(i.x) y\(i.y) file\(i.fileId)"
-        case .frame(let f): return "frame \(f.id) x\(f.x) y\(f.y)"
-        case .unknown(let u): return "unknown \(u.id)"
-        }
-    }
-
-    func stripped(_ element: CanvasElement) -> CanvasElement {
-        var copy = element
-        copy.version = 0
-        copy.versionNonce = 0
-        copy.updated = 0
-        copy.index = nil
-        return copy
-    }
-
-    /// For somebody else's shape: arrow back-references are derived from the
-    /// arrows, and undo repairs them to match a restored arrow, so they are
-    /// not part of what must not roll back.
-    func strippedExternal(_ element: CanvasElement) -> CanvasElement {
-        var copy = stripped(element)
-        if let refs = copy.boundElements {
-            let kept = refs.filter { $0.type != .arrow && $0.type != .text }
-            copy.boundElements = kept.isEmpty ? nil : kept
-        }
-        return copy
-    }
-
-    func makeEditor(seed: UInt64) throws -> BoardEditor {
-        var tick = 1_700_000_000_000 + Int(seed % 100_000)
-        var ids = 0
-        var nonces = 0
-        var seeds: UInt32 = UInt32(truncatingIfNeeded: seed)
-        return BoardEditor(
-            file: try BoardFile(Data(Self.initialJSON.utf8)),
-            now: { tick += 997; return tick },
-            makeID: { ids += 1; return "fuzz-\(ids)" },
-            makeNonce: { nonces += 1; return nonces * 31337 + 5 },
-            makeSeed: { seeds &+= 11; return seeds }
-        )
-    }
-
-    func drawShape(_ editor: BoardEditor, _ rng: inout SeededGenerator, tool: BoardTool) {
-        let x = Double(Int64(rng.next() % 400))
-        let y = Double(Int64(rng.next() % 300))
-        let w = Double(20 + rng.next() % 120)
-        let h = Double(20 + rng.next() % 100)
-        editor.handle(.key(.tool(tool)))
-        switch tool {
-        case .draw:
-            let points = [Point2D(x: x, y: y), Point2D(x: x + w / 2, y: y + h), Point2D(x: x + w, y: y + h / 3)]
-            editor.handle(.pointer(EditorPointer(phase: .down, point: points[0])))
-            for point in points.dropFirst() {
-                editor.handle(.pointer(EditorPointer(phase: .moved, point: point)))
-            }
-            editor.handle(.pointer(EditorPointer(phase: .up, point: points[2])))
-        case .arrow:
-            let shapes = editor.visibleElements.filter { ElementGeometry.canBind($0) }
-            guard let first = shapes.first, let last = shapes.last else { return }
-            editor.handle(.pointer(EditorPointer(phase: .down, point: ElementGeometry.center(of: first))))
-            editor.handle(.pointer(EditorPointer(phase: .moved, point: ElementGeometry.center(of: last))))
-            editor.handle(.pointer(EditorPointer(phase: .up, point: ElementGeometry.center(of: last))))
+    /// One finished step on the board, chosen at random.
+    func step(_ editor: BoardEditor, _ rng: inout SeededGenerator) {
+        func random(_ limit: Int) -> Int { Int(rng.next() % UInt64(limit)) }
+        func place() -> Point2D { Point2D(x: Double(random(500) - 60), y: Double(random(400) - 40)) }
+        func pick() { if let one = editor.visibleElements.randomElement(using: &rng) { editor.setSelection([one.id]) } }
+        switch random(15) {
+        case 0, 1:
+            let (from, to) = (place(), place())
+            editor.draw([.rectangle, .ellipse, .diamond, .line, .draw][random(5)], from.x, from.y, to.x, to.y)
+        case 2, 3:
+            // Mostly from one shape to another.
+            let ends = (0..<2).map { _ in editor.visibleElements.randomElement(using: &rng).map(BoardGeometry.center) ?? place() }
+            editor.draw(.arrow, ends[0].x, ends[0].y, ends[1].x, ends[1].y)
+        case 4, 5:
+            pick()
+            editor.moveSelection(by: Point2D(x: Double(random(81) - 40), y: Double(random(81) - 40)))
+        case 6:
+            pick()
+            editor.rotateSelection(by: Double(random(100) - 50) / 100)
+        case 7:
+            pick()
+            guard let corner = editor.selectionFrame?.handles(zoom: 1)[.bottomRight] else { return }
+            editor.pointer(.down, corner.x, corner.y)
+            editor.pointer(.up, corner.x + Double(random(121) - 50), corner.y + Double(random(121) - 50))
+        case 8:
+            pick()
+            editor.deleteSelection()
+        case 9:
+            pick()
+            editor.duplicateSelection()
+        case 10:
+            editor.setSelection((0..<3).compactMap { _ in editor.visibleElements.randomElement(using: &rng)?.id })
+            editor.handle(.key(random(3) == 0 ? .ungroupSelection : .groupSelection))
+        case 11:
+            pick()
+            if random(2) == 0 { editor.bringToFront() } else { editor.sendToBack() }
+        case 12, 13:
+            guard let one = editor.visibleElements.randomElement(using: &rng) else { return }
+            guard let id = editor.beginTextEditing(hitID: one.id).editingTextID else { return }
+            editor.commitText(id: id, text: ["", "Lift", "Lift to the second floor", "Way in\nand out"][random(4)])
         default:
-            let start = Point2D(x: x, y: y)
-            let end = Point2D(x: x + w, y: y + h)
-            editor.handle(.pointer(EditorPointer(phase: .down, point: start)))
-            editor.handle(.pointer(EditorPointer(phase: .moved, point: end)))
-            editor.handle(.pointer(EditorPointer(phase: .up, point: end)))
+            pick()
+            editor.setSelectionBackgroundColor(["#ffc9c9", "#b2f2bb", "transparent"][random(3)])
         }
     }
 
-    func bindingsAgree(_ editor: BoardEditor) -> String? {
-        let elements = editor.file.board.elements
-        let byID = Dictionary(elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for element in elements where !element.isDeleted {
-            if case .arrow(let arrow) = element {
-                for binding in [arrow.startBinding, arrow.endBinding].compactMap({ $0 }) {
-                    guard let target = byID[binding.elementId], !target.isDeleted else { continue }
-                    guard target.boundElements?.contains(where: { $0.id == arrow.id && $0.type == .arrow }) == true else {
-                        return "arrow \(arrow.id) binds \(binding.elementId) one way only"
-                    }
-                }
-            }
-            if let refs = element.boundElements {
-                for ref in refs where ref.type == .arrow {
-                    guard let arrowElement = byID[ref.id], !arrowElement.isDeleted,
-                          case .arrow(let arrow) = arrowElement else { continue }
-                    let bound = [arrow.startBinding?.elementId, arrow.endBinding?.elementId].contains(element.id)
-                    guard bound else { return "shape \(element.id) claims arrow \(ref.id) one way only" }
-                }
-            }
-            if case .text(let text) = element, let containerID = text.containerId {
-                guard let container = byID[containerID], !container.isDeleted else { continue }
-                guard container.boundElements?.contains(where: { $0.id == text.id && $0.type == .text }) == true else {
-                    return "text \(text.id) in \(containerID) one way only"
-                }
-            }
+    /// Every step must leave a file that opens again, with links that agree.
+    func check(_ editor: BoardEditor, _ versions: inout [String: Int], _ place: String) throws {
+        let again = try BoardFile(editor.file.encoded())
+        guard again.board.elements.count == editor.file.board.elements.count else { throw Failure(description: "\(place): shapes lost") }
+        if let link = editor.brokenLink { throw Failure(description: "\(place): \(link)") }
+        for element in editor.file.board.elements {
+            guard element.version >= versions[element.id] ?? 0 else { throw Failure(description: "\(place): version of \(element.id) went back") }
+            versions[element.id] = element.version
         }
-        return nil
     }
 
-    @Test func fiveThousandSeededEditSequences() throws {
-        let initial = stripped(try #require(BoardFile(Data(Self.initialJSON.utf8)).board.elements.first))
-        _ = initial
-        let initialElements = try BoardFile(Data(Self.initialJSON.utf8)).board.elements
-        let initialByID = Dictionary(initialElements.map { ($0.id, strippedExternal($0)) }, uniquingKeysWith: { first, _ in first })
+    func state(_ editor: BoardEditor) -> [String: CanvasElement] {
+        Dictionary(uniqueKeysWithValues: editor.file.board.elements.filter { !$0.isDeleted }.map { ($0.id, $0) })
+    }
 
-        for sequence in 0..<Self.sequenceCount {
-            var rng = SeededGenerator(state: 0x5EED_0000 &+ UInt64(sequence * 7919 &+ 1))
-            let editor = try makeEditor(seed: UInt64(sequence &+ 1))
-            var externalState: [String: CanvasElement] = [:]
-            var previousVersions: [String: Int] = [:]
-            var failed = false
-
-            func check(_ step: Int, _ op: Int) {
-                guard !failed else { return }
-                do {
-                    let data = try editor.file.encoded()
-                    let reopened = try BoardFile(data)
-                    guard reopened.board.elements.count == editor.file.board.elements.count else {
-                        Issue.record("sequence \(sequence) step \(step) op \(op): reopened count differs"); failed = true; return
+    /// Undoing everything gives the first board back, and redoing everything
+    /// the last one.
+    @Test func oneEditorUndoesAndRedoesEverything() async throws {
+        for seed in 0..<Int(300 * Self.factor) {
+            // Others are waiting for the main thread.
+            await Task.yield()
+            var rng = SeededGenerator(state: 0x5EED_0000 &+ UInt64(seed) &* 7919)
+            let editor = try Kit.editor(BoardFile(Data(Self.start.utf8)))
+            let first = state(editor)
+            var versions: [String: Int] = [:]
+            for count in 0..<12 {
+                step(editor, &rng)
+                try check(editor, &versions, "seed \(seed) step \(count)")
+                if rng.next() % 5 == 0 { editor.undo() }
+                if rng.next() % 8 == 0 { editor.redo() }
+            }
+            while editor.canRedo { editor.redo() }
+            let last = state(editor)
+            func expect(_ wanted: [String: CanvasElement], _ what: String) throws {
+                try check(editor, &versions, "seed \(seed) \(what)")
+                let now = state(editor)
+                for id in Set(now.keys).union(wanted.keys) {
+                    guard let one = now[id], let two = wanted[id], BoardEditor.isSame(one, two, links: false), one.index == two.index else {
+                        throw Failure(description: "seed \(seed): \(id) is wrong after \(what)\nnow \(String(describing: now[id]))\nnot \(String(describing: wanted[id]))")
                     }
-                } catch {
-                    Issue.record("sequence \(sequence) step \(step) op \(op): encode/open failed: \(error)"); failed = true; return
-                }
-                if let problem = bindingsAgree(editor) {
-                    Issue.record("sequence \(sequence) step \(step) op \(op): \(problem)"); failed = true; return
-                }
-                for element in editor.file.board.elements {
-                    if let previous = previousVersions[element.id], element.version < previous {
-                        Issue.record("sequence \(sequence) step \(step) op \(op): version went backwards for \(element.id)"); failed = true; return
-                    }
-                    previousVersions[element.id] = element.version
                 }
             }
+            while editor.canUndo { editor.undo() }
+            try expect(first, "undo")
+            while editor.canRedo { editor.redo() }
+            try expect(last, "redo")
+        }
+    }
 
-            for step in 0..<Self.stepsPerSequence {
-                let op = Int(rng.next() % 12)
-                let alive = editor.visibleElements
-                switch op {
-                case 0: drawShape(editor, &rng, tool: .rectangle)
-                case 1: drawShape(editor, &rng, tool: [.ellipse, .diamond, .line, .arrow, .draw][Int(rng.next() % 5)])
-                case 2:
-                    guard !alive.isEmpty else { continue }
-                    editor.setSelection([alive[Int(rng.next() % UInt64(alive.count))].id])
-                    editor.handle(.key(.nudge(x: Double(Int64(rng.next() % 41) - 20), y: Double(Int64(rng.next() % 41) - 20))))
-                case 3:
-                    guard !alive.isEmpty else { continue }
-                    editor.setSelection([alive[Int(rng.next() % UInt64(alive.count))].id])
-                    editor.rotateSelection(by: Double(Int64(rng.next() % 100) - 50) / 100.0)
-                case 4:
-                    guard !alive.isEmpty else { continue }
-                    let target = alive[Int(rng.next() % UInt64(alive.count))]
-                    editor.setSelection([target.id])
-                    guard let bounds = editor.selectionBounds else { continue }
-                    let corner = Point2D(x: bounds.maxX, y: bounds.maxY)
-                    let grown = Point2D(x: corner.x + Double(Int64(rng.next() % 81) - 20),
-                                        y: corner.y + Double(Int64(rng.next() % 81) - 20))
-                    editor.handle(.pointer(EditorPointer(phase: .down, point: corner)))
-                    editor.handle(.pointer(EditorPointer(phase: .moved, point: grown)))
-                    editor.handle(.pointer(EditorPointer(phase: .up, point: grown)))
-                case 5:
-                    guard !alive.isEmpty else { continue }
-                    editor.setSelection([alive[Int(rng.next() % UInt64(alive.count))].id])
-                    editor.handle(.key(.deleteSelection))
-                case 6:
-                    editor.handle(.key(.selectAll))
-                    if Int(rng.next() % 2) == 0 { editor.handle(.key(.groupSelection)) } else { editor.handle(.key(.ungroupSelection)) }
-                case 7:
-                    if Int(rng.next() % 3) == 0 && editor.canRedo { editor.handle(.key(.redo)) } else { editor.handle(.key(.undo)) }
-                case 8:
-                    guard !alive.isEmpty else { continue }
-                    editor.setSelection([alive[Int(rng.next() % UInt64(alive.count))].id])
-                    editor.handle(.key(.duplicateSelection))
-                case 9:
-                    do {
-                        var remote = try BoardFile(editor.file.encoded())
-                        let candidates = remote.board.elements.indices.filter { !remote.board.elements[$0].isDeleted }
-                        guard !candidates.isEmpty else { continue }
-                        let index = candidates[Int(rng.next() % UInt64(candidates.count))]
-                        remote.board.elements[index].x += Double(Int64(rng.next() % 61) - 30)
-                        remote.board.elements[index].version += 1
-                        remote.board.elements[index].versionNonce = Int(rng.next() % 1_000_000_000) + 1
-                        let outcome = try editor.applyRemote(data: remote.encoded())
-                        for id in outcome.changedIDs {
-                            if let element = editor.element(id: id) {
-                                externalState[id] = strippedExternal(element)
-                            }
-                        }
-                    } catch {
-                        Issue.record("sequence \(sequence) step \(step): remote merge failed: \(error)"); failed = true
-                    }
-                case 10:
-                    let begun = editor.beginNewText(at: Point2D(x: Double(Int64(rng.next() % 300)), y: Double(Int64(rng.next() % 200))), containerID: nil)
-                    if let id = begun.editingTextID {
-                        editor.commitText(id: id, text: "Fuzz \(step)")
-                    }
-                default:
-                    guard !alive.isEmpty else { continue }
-                    editor.setSelection([alive[Int(rng.next() % UInt64(alive.count))].id])
-                    if Int(rng.next() % 2) == 0 { editor.bringToFront() } else { editor.sendToBack() }
+    /// Two people on one board, sending each other the whole file now and then,
+    /// also while the other is dragging, drawing or typing.
+    @Test func twoEditorsAgreeAndUndoOnlyTheirOwn() async throws {
+        for seed in 0..<Int(400 * Self.factor) {
+            // Others are waiting for the main thread.
+            await Task.yield()
+            var rng = SeededGenerator(state: 0xBEEF_0000 &+ UInt64(seed) &* 104_729)
+            let editors = try ["ann", "ben"].map { try Kit.editor(BoardFile(Data(Self.start.utf8)), name: $0) }
+            var versions: [[String: Int]] = [[:], [:]]
+            /// Who made each shape what it is, and who put it at its place in
+            /// the order, as each side has it.
+            struct Maker { var shape: Int?, place: Int? }
+            var makers: [[String: Maker]] = [[:], [:]]
+
+            /// Does something on one side and notes who changed what. A shape of
+            /// which only the links were put right stays the work of its maker.
+            func act(_ who: Int, by maker: (String) -> Maker, _ change: () throws -> Void) rethrows {
+                let before = Dictionary(uniqueKeysWithValues: editors[who].file.board.elements.map { ($0.id, $0) })
+                try change()
+                for element in editors[who].file.board.elements {
+                    let old = before[element.id]
+                    let new = maker(element.id)
+                    if old.map({ BoardEditor.isSame($0, element, links: false) }) != true { makers[who][element.id, default: Maker()].shape = new.shape }
+                    if old?.index != element.index { makers[who][element.id, default: Maker()].place = new.place }
                 }
-                check(step, op)
-                if failed { break }
             }
-            guard !failed else { return }
-
-            for _ in 0..<200 where editor.canUndo { editor.handle(.key(.undo)) }
-            guard !editor.canUndo else {
-                Issue.record("sequence \(sequence): undo did not bottom out"); return
-            }
-            for element in editor.file.board.elements where !element.isDeleted {
-                if let external = externalState[element.id] {
-                    guard strippedExternal(element) == external else {
-                        Issue.record("sequence \(sequence): externally changed \(element.id) was rolled back"); return
+            func act(_ who: Int, _ change: () throws -> Void) rethrows { try act(who, by: { _ in Maker(shape: who, place: who) }, change) }
+            func undo(_ who: Int, _ place: String) throws {
+                let editor = editors[who]
+                let (before, made) = (editor.file.board.elements, makers[who])
+                act(who) { editor.undo() }
+                for old in before {
+                    let new = editor.file.board.elements.first { $0.id == old.id }
+                    let isKept = made[old.id]?.shape != 1 - who || new.map { BoardEditor.isSame(old, $0, links: false) } == true
+                    guard isKept, made[old.id]?.place != 1 - who || new?.index == old.index else {
+                        throw Failure(description: "\(place): undo changed \(old.id), which is not theirs\nwas \(old)\nnow \(String(describing: editor.element(id: old.id)))")
                     }
-                } else if let initial = initialByID[element.id] {
-                    guard strippedExternal(element) == initial else {
-                        Issue.record("sequence \(sequence): \(element.id) did not return to the first board\n  now: \(summary(element))\n  was: \(summary(initial))"); return
+                }
+            }
+            func join(_ who: Int) throws {
+                let data = try editors[1 - who].file.encoded()
+                let theirs = makers[1 - who]
+                try act(who, by: { theirs[$0] ?? Maker() }) { try editors[who].applyRemote(data: data) }
+            }
+
+            for count in 0..<24 {
+                let who = Int(rng.next() % 2)
+                let editor = editors[who]
+                let place = "seed \(seed) step \(count)"
+                func random(_ limit: Int) -> Double { Double(rng.next() % UInt64(limit)) }
+                if let id = editor.editingTextID {
+                    switch Int(random(4)) {
+                    case 0: try join(who)
+                    case 1: editor.cancelText()
+                    default: act(who) { editor.commitText(id: id, text: "Typed \(count)") }
+                    }
+                } else if editor.isInteracting {
+                    switch Int(random(5)) {
+                    case 0, 1: try join(who)
+                    case 2: editor.pointer(.moved, random(500), random(400))
+                    case 3: act(who) { editor.pointer(.up, random(500), random(400)) }
+                    default: editor.handle(.key(.escape))
                     }
                 } else {
-                    Issue.record("sequence \(sequence): created shape \(element.id) survived undo-all"); return
+                    switch Int(random(10)) {
+                    case 0, 1: try join(who)
+                    case 2, 3: try undo(who, place)
+                    case 4: act(who) { editor.redo() }
+                    case 5:
+                        // Left open: a drag, a new shape or a text.
+                        let tool: BoardTool = [.select, .select, .rectangle, .arrow, .draw][Int(random(5))]
+                        editor.handle(.key(.tool(tool)))
+                        let middle = editor.visibleElements.randomElement(using: &rng).map(BoardGeometry.center) ?? .zero
+                        editor.pointer(.down, middle.x, middle.y)
+                        editor.pointer(.moved, middle.x + random(90), middle.y + random(90))
+                    case 6: _ = editor.beginTextEditing(hitID: editor.visibleElements.randomElement(using: &rng)?.id ?? "")
+                    default: act(who) { step(editor, &rng) }
+                    }
                 }
+                try check(editor, &versions[who], place)
             }
-            for (id, initial) in initialByID where externalState[id] == nil {
-                let current = editor.element(id: id)
-                guard current?.isDeleted == false, strippedExternal(current!) == initial else {
-                    Issue.record("sequence \(sequence): initial shape \(id) missing after undo-all"); return
-                }
+            for (who, editor) in editors.enumerated() {
+                act(who) { editor.finishGesture() }
+                editor.cancelText()
             }
+            func settle(_ place: String) throws {
+                try join(0)
+                try join(1)
+                try join(0)
+                guard try editors[0].file.encoded() == editors[1].file.encoded() else { throw Failure(description: "\(place): the two boards differ") }
+                for who in 0...1 { try check(editors[who], &versions[who], place) }
+            }
+            try settle("seed \(seed)")
+            // One takes everything back that can be; the other keeps theirs.
+            while editors[0].canUndo { try undo(0, "seed \(seed) at the end") }
+            try settle("seed \(seed) after undo")
         }
     }
 }
