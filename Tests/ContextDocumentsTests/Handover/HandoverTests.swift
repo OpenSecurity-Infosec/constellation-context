@@ -160,7 +160,7 @@ import Testing
                               areas: [PassageArea(page: 1, x: 0.07, y: 0.79, width: 0.3, height: 0.08)])
         let title = Passage(id: "i1#1", text: "Sign in to Example", place: "Image",
                             areas: [PassageArea(page: 1, x: 0.07, y: 0.16, width: 0.5, height: 0.12)])
-        let pieces = try await handOver(url, HandoverRequest(forms: [.picture, .words]), passages: [title, version], leaving: ["i1#2"])
+        let pieces = try await handOver(url, HandoverRequest(forms: [.picture, .words]), passages: [title, version], leaving: [version.mark])
         let read = try await Made.recognized(try #require(pieces.pictures.first).data)
         #expect(read.contains("Sign in") && !read.contains("4.2"))
         #expect(pieces.words.contains("Sign in to Example") && !pieces.words.contains("4.2"))
@@ -305,6 +305,16 @@ import Testing
                 #expect(Made.color(image, x, y) == color, "\(rotation) \(corner)")
             }
         }
+    }
+
+    /// A word nobody could check may be a password. The passage "u" says there
+    /// may be some.
+    @Test func aPageWithUncheckedWordsIsNotSentAsAPicture() async throws {
+        let (data, passages) = Self.proposal(pages: 2)
+        let unchecked = Passage(id: "u1#2", text: "Page 1 has pictures", place: "Page 1", areas: [PassageArea(page: 1, x: 0, y: 0, width: 1, height: 1)])
+        let pieces = try await handOver(try Made.file(data, "Two.pdf"), passages: passages + [unchecked])
+        #expect(pieces.pictures.map(\.label).map { $0.prefix(10) } == ["Page 2 of "])
+        #expect(pieces.words.contains("Page 1 of 2 isn't sent as a picture, because Context couldn't read all the words on it."))
     }
 
     @Test func missingPagesAreNamed() async throws {
