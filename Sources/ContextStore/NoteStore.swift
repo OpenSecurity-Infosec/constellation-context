@@ -241,6 +241,7 @@ public final class NoteStore: @unchecked Sendable {
             if options.singleNoteStem != nil, let existing = entries.values.first(where: { !$0.note.isTrashed }) {
                 return existing.note
             }
+            let text = text.withoutMark
             var note = ContextNote(text: text)
             note.expiresAt = options.expireAfter.map { note.createdAt.addingTimeInterval($0) }
             entries[note.id] = Entry(note: note)
@@ -283,7 +284,10 @@ public final class NoteStore: @unchecked Sendable {
     /// Text change shared by update and stage. Editing a note that would
     /// expire (a clipboard entry) keeps it.
     private func edit(_ id: UUID, text: String) {
-        guard entries[id]?.note.text != text else { return }
+        guard let old = entries[id]?.note.text, !old.isSame(as: text) else { return }
+        // The mark is the file's, and `put` keeps it there.
+        let text = text.withoutMark
+        guard !old.isSame(as: text) else { return }
         entries[id]?.note.text = text
         entries[id]?.note.updatedAt = Date()
         if options.expireAfter != nil, entries[id]?.note.expiresAt != nil {

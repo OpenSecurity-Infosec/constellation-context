@@ -480,7 +480,7 @@ final class OpenNotes: NSObject {
     /// A document that is a link out of the vault can't be saved. One copy
     /// beside it keeps up with the page, as long as nobody else changes it.
     private func keepBeside(_ id: LibraryItemID, _ output: String) {
-        guard case .doc(let project, let file) = id, asides[id]?.text != output else { return }
+        guard case .doc(let project, let file) = id, asides[id].map({ TextEdit.same($0.text, output) }) != true else { return }
         if case .doc(_, let copy)? = asides[id]?.copy, let last = asides[id]?.text,
            (try? String(contentsOf: workspace().project(project).docs.appendingPathComponent(copy), encoding: .utf8)) == last,
            (try? workspace().apply(.writeDocument(project: project, fileName: copy, text: output, base: last))) != nil {

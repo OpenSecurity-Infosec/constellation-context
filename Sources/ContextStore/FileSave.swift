@@ -22,11 +22,11 @@ struct FileSave {
             if FileManager.default.isReadOnlyFile(at: target) { throw Failure.locked }
             let data: Data
             do { data = try Data(contentsOf: target) } catch CocoaError.fileReadNoSuchFile { throw Failure.missing }
-            let mine = Self.unmarked(text), theirs = NoteStore.decode(data)
+            let mine = text.withoutMark, theirs = NoteStore.decode(data)
             var put = mine
             if let theirs, !theirs.isSame(as: mine) {
                 let joined: NoteMerge
-                if let base = base.map(Self.unmarked) {
+                if let base = base?.withoutMark {
                     joined = NoteMerge.join(base: base, mine: mine, theirs: theirs, body: LineMerge.join)
                 } else {
                     let lines = Set(NoteMerge.split(LineEndings.plain(mine)))
@@ -48,6 +48,18 @@ struct FileSave {
         throw Failure.notSaved
     }
 
+    /// The same for every document in a folder, when the vault opens.
+    static func takeUpDrafts(in folder: URL, of vault: BaseVault) {
+        let drafts = VaultFile.leftDrafts(in: folder)
+        guard !drafts.isEmpty else { return }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for stem in Set(drafts.map(\.stem)) {
+            let name = names.first { !$0.hasPrefix(".") && ($0 as NSString).deletingPathExtension == stem } ?? stem + ".md"
+            let url = folder.appendingPathComponent(name), text = (try? Data(contentsOf: url)).flatMap(NoteStore.decode)
+            FileSave(vault: vault, url: url).takeUpDrafts(of: url, beside: text ?? "")
+        }
+    }
+
     /// What a program that crashed while saving this file left: a version that
     /// had been replaced goes, any other becomes a copy.
     private func takeUpDrafts(of target: URL, beside mine: String) {
@@ -59,15 +71,17 @@ struct FileSave {
         }
     }
 
-    /// Puts `new` in the place of `old`, or changes nothing: a version another
-    /// program saved in between stays where it is.
+    /// Puts `new` in the place of `old`. True only if the file holds `new`
+    /// afterwards. A version another program saved, before or right after the
+    /// swap, stays where it is.
     static func replace(_ old: Data, with new: Data, at url: URL, swap: (URL, URL) -> Int32) -> Bool {
         guard let draft = try? VaultFile.draft(
             new, for: url.deletingPathExtension().lastPathComponent, in: url.deletingLastPathComponent(),
             like: url, version: NoteStore.version(old)
         ) else { return false }
+        func isThere() -> Bool { (try? Data(contentsOf: url)) == new }
         let error = swap(draft, url)
-        if error == ENOTSUP || error == EINVAL, (try? Data(contentsOf: url)) == old, rename(draft.path, url.path) == 0 { return true }
+        if error == ENOTSUP || error == EINVAL, (try? Data(contentsOf: url)) == old, rename(draft.path, url.path) == 0 { return isThere() }
         guard error == 0 else {
             unlink(draft.path)
             return false
@@ -76,7 +90,7 @@ struct FileSave {
         guard let found = try? Data(contentsOf: draft) else { return false }
         if found == old {
             unlink(draft.path)
-            return true
+            return isThere()
         }
         // Back it goes. Should yet another version come out by that, that one
         // is the latest, and has to be there in the end.
@@ -104,10 +118,6 @@ struct FileSave {
               !file.dropFirst(root.count + 1).split(separator: "/").contains(where: { $0.hasPrefix(".") })
         else { return nil }
         return URL(fileURLWithPath: file)
-    }
-
-    private static func unmarked(_ text: String) -> String {
-        text.unicodeScalars.first == "\u{FEFF}" ? String(text.unicodeScalars.dropFirst()) : text
     }
 
     /// Keeps a version beside the file, unless a copy has the words already.

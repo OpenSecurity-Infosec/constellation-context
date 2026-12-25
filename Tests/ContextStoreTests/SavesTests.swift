@@ -191,6 +191,65 @@ import Testing
         #expect(try b.all() == ["one\nTWO\n"])
     }
 
+    /// The other save comes right after the swap.
+    @Test func anAIsEditThatIsWrittenOverSaysSo() throws {
+        let b = try Bench("one\ntwo\n")
+        defer { b.done() }
+        #expect(!FileSave.replace(Data("one\ntwo\n".utf8), with: Data("one\nTWO\n".utf8), at: b.url, swap: Self.swapping(["one other\ntwo\n"])))
+        #expect(try b.all() == ["one other\ntwo\n"])
+    }
+
+    @Test func whatACrashLeftIsTakenUpWhenTheVaultOpens() throws {
+        let b = try Bench("x")
+        defer { b.done() }
+        let (docs, url) = try document(b, "---\nprivate: true\n---\none\n")
+        for (name, text) in [("1", "one other\n"), ("2", "one other\n"), ("3", try #require(read(url)))] {
+            try Data(text.utf8).write(to: docs.appendingPathComponent(".Doc.99999999.0000.\(name).context-save"))
+        }
+        let before = FileStamp(of: url)
+        _ = Workspace(vault: b.vault)
+        #expect(FileStamp(of: url) == before)
+        #expect(try b.all(docs).count == 2)
+        #expect(read(docs.appendingPathComponent("Doc (conflict).md")) == "---\nprivate: true\n---\none other\n")
+    }
+
+    // MARK: - Bytes
+
+    /// Swift calls both spellings of é equal; they are different files.
+    @Test(arguments: [("caf\u{E9}\n", "cafe\u{301}\n"), ("cafe\u{301}\n", "caf\u{E9}\n")]) func anotherSpellingIsAChange(old: String, new: String) throws {
+        let b = try Bench(old)
+        defer { b.done() }
+        b.store.stage(id: b.id, text: new)
+        b.store.flush()
+        #expect(try Data(contentsOf: b.url) == Data(new.utf8))
+    }
+
+    @Test(arguments: ["", "\u{FEFF}"]) func aByteOrderMarkIsNeverAdded(mark: String) throws {
+        let b = try Bench("one\n")
+        defer { b.done() }
+        try Data((mark + "one\n").utf8).write(to: b.url)
+        b.store.reloadFromDisk()
+        for text in ["one a\n", "one ab\n", "one abc\n"] {
+            b.store.stage(id: b.id, text: "\u{FEFF}" + text)
+            b.store.flush()
+            #expect(try Data(contentsOf: b.url) == Data((mark + text).utf8))
+        }
+    }
+
+    /// Opened, handed back as it was, and closed.
+    @Test(arguments: ["cafe\u{301}\n", "caf\u{E9}\n", "\u{FEFF}one\n", "\u{FEFF}\u{FEFF}one\n", "one\r\ntwo\r\n"]) func openingWritesNothing(text: String) throws {
+        let b = try Bench("x")
+        defer { b.done() }
+        try Data(text.utf8).write(to: b.url)
+        b.store.reloadFromDisk()
+        let before = FileStamp(of: b.url)
+        b.store.stage(id: b.id, text: try #require(b.store.note(id: b.id)).text)
+        b.store.flush()
+        b.store.reloadFromDisk()
+        #expect(FileStamp(of: b.url) == before)
+        #expect(try Data(contentsOf: b.url) == Data(text.utf8))
+    }
+
     // MARK: - 4. Links
 
     @Test func aLinkInTheVaultIsWrittenThrough() throws {

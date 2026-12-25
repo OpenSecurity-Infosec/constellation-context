@@ -78,6 +78,7 @@ public final class Workspace: @unchecked Sendable {
     public init(vault: BaseVault) {
         self.vault = vault
         try? vault.ensure()
+        for name in projects { FileSave.takeUpDrafts(in: project(name).docs, of: vault) }
     }
 
     public func store(for pad: Pad) -> NoteStore {

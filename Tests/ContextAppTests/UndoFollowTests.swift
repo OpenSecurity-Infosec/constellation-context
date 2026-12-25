@@ -32,6 +32,21 @@ import Testing
         #expect(try copies(desk.vault.scratch) == ["alpha outside\n"])
     }
 
+    @Test(arguments: ["cafe\u{301} one\n", "\u{FEFF}caf\u{E9}\r\none\r\n"]) func openingANoteWritesNothing(text: String) throws {
+        let desk = try Desk("x")
+        defer { desk.close() }
+        try desk.saveOutside(text)
+        desk.controller.openNotes.checkFiles()
+        let before = FileIdentity(of: desk.url)
+        for tv in [try desk.overlayView(), try desk.libraryView()] {
+            #expect(tv.string.contains("one"))
+            desk.controller.openNotes.save()
+            desk.controller.openNotes.beforeChange()
+        }
+        #expect(try Data(contentsOf: desk.url) == Data(text.utf8))
+        #expect(FileIdentity(of: desk.url) == before, "a save makes a new file")
+    }
+
     /// A document that is a link to somewhere else: the typing stays on the
     /// page, and one copy keeps up with it.
     @Test func aDocumentLinkedFromOutsideIsNotWritten() throws {

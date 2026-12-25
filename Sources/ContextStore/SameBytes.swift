@@ -1,6 +1,11 @@
 import Foundation
 
 extension String {
+    /// Without the byte order marks it starts with.
+    var withoutMark: String {
+        unicodeScalars.first == "\u{FEFF}" ? String(unicodeScalars.drop { $0 == "\u{FEFF}" }) : self
+    }
+
     /// Byte for byte, because Swift calls both spellings of é equal. As fast as
     /// the memory; comparing the UTF-8 views takes 3 ms for 1 MB.
     func isSame(as other: String) -> Bool {
