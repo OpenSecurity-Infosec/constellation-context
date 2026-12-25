@@ -26,9 +26,11 @@ enum AIConfig {
         let customBase = s.aiBaseURL.flatMap(URL.init(string:))
         var config = ModelConfig(baseURL: customBase ?? ModelConfig.standard.baseURL, model: customModel ?? ModelConfig.defaultModel)
         guard let resolved = s.models.resolved(job.rawValue) else { return (config, nil) }
-        if resolved.thinking != .instant { config.reasoningEffort = resolved.thinking.rawValue }
+        // A typed model or a custom endpoint's single default sends no
+        // thinking field: a plain OpenAI-compatible server may reject it.
         if customModel != nil { return (config, nil) }
         if customBase != nil, s.models.jobs[job.rawValue]?.model == nil { return (config, nil) }
+        if resolved.thinking != .instant { config.reasoningEffort = resolved.thinking.rawValue }
         config.model = resolved.model
         return (config, resolved.fallback)
     }

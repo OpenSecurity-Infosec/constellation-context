@@ -37,7 +37,7 @@ import Testing
         let (config, fallback) = AIConfig.jobConfig(for: .livingNote, settings: settings)
         #expect(config.model == "typed-model")
         #expect(fallback == nil)
-        #expect(config.reasoningEffort == "low")
+        #expect(config.reasoningEffort == nil)
     }
 
     @Test func aCustomEndpointKeepsTheOldSingleModel() {
@@ -47,5 +47,15 @@ import Testing
         #expect(config.baseURL.host == "example.test")
         #expect(config.model == ModelConfig.defaultModel)
         #expect(fallback == nil)
+        #expect(config.reasoningEffort == nil)
+    }
+
+    @Test func aCustomEndpointWithAJobSetByHandKeepsThatThinking() {
+        var settings = ContextSettings()
+        settings.aiBaseURL = "https://example.test/v1"
+        settings.models.jobs["ask"] = ModelChoice(model: "my-model", thinking: .high, fallback: "")
+        let (config, _) = AIConfig.jobConfig(for: .ask, settings: settings)
+        #expect(config.model == "my-model")
+        #expect(config.reasoningEffort == "high")
     }
 }
