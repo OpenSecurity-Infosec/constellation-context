@@ -1,5 +1,6 @@
 @testable import ContextAutomation
 import ContextDomain
+import CryptoKit
 import ContextStore
 import ContextVault
 import Foundation
@@ -258,6 +259,40 @@ private let readsOnly = "This AI (helper) may read notes but not change them. No
         try b.allow(["helper": "writes"])
         await ai.hello("helper")
         #expect(try await ai.edit([("one", "1")]).text.hasPrefix("This AI (reader) may read notes"))
+    }
+
+    /// A companion file beside a Markdown note can mark it private or leave
+    /// parts out, and `read_note` must not show it whole then, any more than
+    /// `edit` (through `FileGate`) may touch it.
+    @Test func readNoteRespectsCompanionFiles() async throws {
+        let b = try Bench(), ai = await b.ai("helper")
+        try b.allow(["helper": "writes"])
+        let page = "one two\n", path = "Scratch/Marked.md"
+        try b.put(page, path)
+        let hash = SHA256.hash(data: Data(page.utf8)).map { String(format: "%02x", $0) }.joined()
+        func companion(_ hash: String, _ leaveOut: Bool, _ body: String = "") -> String {
+            "---\nsource: Marked.md\nsource_hash: \(hash)\n" + (leaveOut ? "leave_out: [p1]\n" : "") + "---\n" + body
+        }
+        let missing = "No note called \(path). Check the path and try again."
+        for blocked in [
+            "#private\n",
+            companion(hash, true), companion(hash, true, "#private\n"),
+            companion(hash, false, "#private\n"),
+            companion(String(repeating: "0", count: 64), true),
+            "---\nsource_hash: 12\n---\n",
+        ] {
+            try b.put(blocked, path + ".md")
+            let read = try await ai.call("read_note", ["path": .string(path)])
+            #expect(read.failed && read.text == missing, "\(blocked.prefix(40))")
+            #expect(try await ai.edit([("one", "1")], path).text == missing)
+        }
+        for allowed in [companion(hash, false, "a note about it\n"), "just my own words\n"] {
+            try b.put(allowed, path + ".md")
+            #expect(try await !ai.call("read_note", ["path": .string(path)]).failed, "\(allowed.prefix(40))")
+        }
+        try? FileManager.default.removeItem(at: b.root.appendingPathComponent(path + ".md"))
+        #expect(try await !ai.call("read_note", ["path": .string(path)]).failed)
+        #expect(try b.text(path) == page)
     }
 
     @Test func turnsBelongToOneAI() async throws {
