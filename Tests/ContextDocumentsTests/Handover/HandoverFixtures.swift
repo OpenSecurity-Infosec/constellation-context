@@ -155,7 +155,10 @@ func handOver(
 ) async throws -> [Handover] {
     let file = try DocumentFile(reading: url)
     let registry = passages.map { DocumentRegistry.standard.adding(FixedReader(found: $0)) } ?? .standard
-    return try await HandoverMaker(registry: registry, limits: limits).make(
+    // Time limits have their own tests. Here a busy Mac must not trip them.
+    var limits = limits
+    (limits.seconds, limits.readerSeconds) = (900, 900)
+    return try await HandoverMaker(registry: registry, limits: limits, abandoned: AbandonedWork()).make(
         request, file: file, name: url.lastPathComponent, marks: LeaveOut(ids: ids, sourceHash: file.hash))
 }
 
