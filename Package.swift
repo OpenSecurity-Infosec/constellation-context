@@ -37,12 +37,12 @@ let package = Package(
         .target(name: "ContextSQLite", linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(
             name: "ContextApp",
-            dependencies: ["ContextDomain", "ContextMath", "ContextVault", "ContextStore", "ContextHarness", "ContextAI", "ContextExport"],
+            dependencies: ["ContextDomain", "ContextMath", "ContextVault", "ContextStore", "ContextHarness", "ContextAI", "ContextExport", "InkCore"],
             path: "Apps/Context"
         ),
         .testTarget(name: "ContextDomainTests", dependencies: ["ContextDomain", "ContextExport"], path: "Tests/ContextDomainTests"),
         .testTarget(name: "ContextMathTests", dependencies: ["ContextMath", "ContextDomain"], path: "Tests/ContextMathTests"),
-        .testTarget(name: "ContextAppTests", dependencies: ["ContextApp", "ContextStore", "ContextVault", "ContextDomain"], path: "Tests/ContextAppTests"),
+        .testTarget(name: "ContextAppTests", dependencies: ["ContextApp", "ContextStore", "ContextVault", "ContextDomain", "InkCore"], path: "Tests/ContextAppTests"),
         .testTarget(name: "ContextStoreTests", dependencies: ["ContextStore", "ContextDomain", "ContextVault"], path: "Tests/ContextStoreTests"),
         .testTarget(name: "ContextHarnessTests", dependencies: ["ContextHarness", "ContextStore", "ContextVault", "ContextDomain"], path: "Tests/ContextHarnessTests"),
         .testTarget(name: "ContextAITests", dependencies: ["ContextAI"], path: "Tests/ContextAITests"),
