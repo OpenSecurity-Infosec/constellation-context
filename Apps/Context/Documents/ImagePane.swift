@@ -17,7 +17,7 @@ struct ImagePane: View {
     let onToggleLeaveOut: (Passage) -> Void
 
     @State private var fullSize = false
-    @State private var selected: String?
+    @State private var selection = PassageSelection()
     @FocusState private var isFocused: Bool
 
     private var pixelSize: CGSize { CGSize(width: picture.image.width, height: picture.image.height) }
@@ -39,7 +39,7 @@ struct ImagePane: View {
         .focusEffectDisabled()
         .focused($isFocused)
         .onAppear { isFocused = true }
-        .marksPassagesWithKeys(passages, selected: $selected, toggle: onToggleLeaveOut)
+        .marksPassagesWithKeys(passages, selection: selection, toggle: onToggleLeaveOut)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }
@@ -47,7 +47,7 @@ struct ImagePane: View {
     private func page(_ size: CGSize) -> some View {
         MarkablePage(
             picture: picture, number: 1, size: size, passages: passages, leftOutIDs: leftOutIDs,
-            selected: selected, onOpenLink: { _ in }, onToggleLeaveOut: onToggleLeaveOut)
+            selected: selection.id, onOpenLink: { _ in }, onToggleLeaveOut: onToggleLeaveOut)
     }
 
     private var sizeButton: some View {

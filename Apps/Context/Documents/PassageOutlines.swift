@@ -112,12 +112,19 @@ private struct PassageOutline: View {
     }
 }
 
+/// The passage the keys are on. An object, not `@State`: that still reads the
+/// old value when two keys come in the same moment, and Space would then
+/// change the wrong passage.
+@MainActor @Observable final class PassageSelection {
+    var id: String?
+}
+
 extension View {
     /// Up and down go from passage to passage, Space or Return leaves one out
     /// or puts it back.
-    func marksPassagesWithKeys(_ passages: [Passage], selected: Binding<String?>, toggle: @escaping (Passage) -> Void) -> some View {
+    func marksPassagesWithKeys(_ passages: [Passage], selection: PassageSelection, toggle: @escaping (Passage) -> Void) -> some View {
         onKeyPress(keys: [.upArrow, .downArrow, .space, .return]) { press in
-            let at = passages.firstIndex { $0.id == selected.wrappedValue }
+            let at = passages.firstIndex { $0.id == selection.id }
             if press.key == .space || press.key == .return {
                 guard let at else { return .ignored }
                 toggle(passages[at])
@@ -126,7 +133,7 @@ extension View {
             guard !passages.isEmpty else { return .ignored }
             let step = press.key == .downArrow ? 1 : -1
             let next = at.map { min(max($0 + step, 0), passages.count - 1) } ?? (step > 0 ? 0 : passages.count - 1)
-            selected.wrappedValue = passages[next].id
+            selection.id = passages[next].id
             return .handled
         }
     }

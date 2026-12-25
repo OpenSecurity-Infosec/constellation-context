@@ -30,6 +30,24 @@ import Testing
     }
 }
 
+@Suite struct PageStackTests {
+    @Test func pagesOfDifferentSizesAreFoundByTheirPlace() {
+        let stack = PageStack([CGSize(width: 100, height: 200), CGSize(width: 200, height: 100), CGSize(width: 100, height: 400)], scale: 2)
+        #expect(stack.frames.map(\.minY) == [64, 480, 696])
+        #expect(stack.height == 1_560)
+        #expect([-50, 0, 463, 481, 679, 700, 9_000].map { stack.number(at: $0) } == [1, 1, 1, 2, 2, 3, 3])
+        #expect(stack.numbers(from: 0, to: 300) == [1, 2])
+        #expect(PageStack([], scale: 1).numbers(from: 0, to: 300).isEmpty)
+    }
+
+    @Test func aLongFileShowsOnlyAFewPages() {
+        let stack = PageStack(Array(repeating: CGSize(width: 612, height: 792), count: 5_000), scale: 1)
+        let page = stack.frames[3_999]
+        #expect(stack.number(at: page.midY) == 4_000)
+        #expect(stack.numbers(from: page.minY, to: page.maxY) == [3_999, 4_000, 4_001])
+    }
+}
+
 /// The real panes in a window, with pictures made here instead of a file.
 @MainActor
 @Suite(.serialized) struct DocumentPaneTests {
@@ -69,7 +87,7 @@ import Testing
 
     /// Waits for something to become true, for as long as a busy Mac needs.
     private func until(_ what: String, _ isTrue: () -> Bool) async throws {
-        for _ in 0..<3_000 {
+        for _ in 0..<1_500 {
             if isTrue() { return }
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -94,9 +112,9 @@ import Testing
         }
     }
 
-    /// Page Down moves the pages and the outlines together: a click on the
-    /// same spot of the pane marks the page that is there now.
-    @Test func aClickMarksThePageThatIsShownAfterPageDown() async throws {
+    /// The keys move the pages and the outlines together: a click on the same
+    /// spot of the pane marks the page that is there now.
+    @Test func aClickMarksThePageThatIsShownAfterAKey() async throws {
         let host = Host()
         let blank = try picture()
         let passages = (1...6).map { Self.passage($0, 1, y: 0, "Words of page \($0)") }
@@ -111,13 +129,18 @@ import Testing
             try? click(window, middle)
             return host.toggled.last == "p1#1"
         }
-        for _ in 0..<3 { try press(window, NSPageDownFunctionKey, 121) }
+        for _ in 0..<3 { try press(window, NSRightArrowFunctionKey, 124) }
         try await until("page 4 is drawn") { host.loaded.contains(4) }
         try await until("page 4 is marked") {
             try? click(window, middle)
             return host.toggled.last == "p4#1"
         }
         #expect(!host.loaded.contains(6), "only pages near the shown one are drawn")
+        try press(window, NSPageDownFunctionKey, 121)
+        try await until("page 5 is marked") {
+            try? click(window, middle)
+            return host.toggled.last == "p5#1"
+        }
     }
 
     @Test func marksCanBeReachedAndChangedWithTheKeyboard() async throws {

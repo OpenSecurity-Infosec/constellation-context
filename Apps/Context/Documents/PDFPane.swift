@@ -12,79 +12,118 @@ import SwiftUI
 /// sentence instead of this pane. No window hosts it yet.
 struct PDFPane: View {
     let title: String
-    /// In points, for every page.
-    let pageSizes: [CGSize]
     let passages: [Passage]
     let leftOutIDs: Set<String>
     /// A page number from 1 and the longest side in pixels.
     let loadPage: (Int, Int) async throws -> PagePicture
     let onOpenLink: (URL) -> Void
-    /// Save `Passage.mark`, not the id.
     let onToggleLeaveOut: (Passage) -> Void
 
-    @State private var current: Int? = 1
+    private let pageSizes: [CGSize]
+    private let byPage: [Int: [Passage]]
+
+    @State private var position = ScrollPosition()
+    /// What is shown, in the scroll view's own coordinates.
+    @State private var shown = CGRect.zero
     @State private var zoom = 1.0
-    @State private var selected: String?
+    @State private var selection = PassageSelection()
     @GestureState private var pinch = 1.0
     @FocusState private var isFocused: Bool
 
+    /// `pageSizes` in points, for every page. `onToggleLeaveOut` saves
+    /// `Passage.mark`, not the id.
+    init(
+        title: String, pageSizes: [CGSize], passages: [Passage], leftOutIDs: Set<String>,
+        loadPage: @escaping (Int, Int) async throws -> PagePicture, onOpenLink: @escaping (URL) -> Void,
+        onToggleLeaveOut: @escaping (Passage) -> Void
+    ) {
+        (self.title, self.pageSizes, self.passages, self.leftOutIDs) = (title, pageSizes, passages, leftOutIDs)
+        (self.loadPage, self.onOpenLink, self.onToggleLeaveOut) = (loadPage, onOpenLink, onToggleLeaveOut)
+        byPage = passages.reduce(into: [:]) { pages, passage in
+            for page in Set(passage.areas.map(\.page)) { pages[page, default: []].append(passage) }
+        }
+    }
+
     var body: some View {
         GeometryReader { proxy in
-            let widest = max(1, pageSizes.map(\.width).max() ?? 1)
             // The screen has 80 points of room beside a 560 point page.
-            let scale = min(proxy.size.width * 0.78, 900) * zoom * pinch / widest
+            let widest = max(1, pageSizes.map(\.width).max() ?? 1)
+            let stack = PageStack(pageSizes, scale: min(proxy.size.width * 0.78, 900) * zoom * pinch / widest)
             ScrollView(zoom * pinch > 1 ? [.vertical, .horizontal] : .vertical) {
-                LazyVStack(spacing: 16) {
-                    ForEach(Array(pageSizes.enumerated()), id: \.offset) { index, size in
+                ZStack(alignment: .top) {
+                    Color.clear
+                    // Only the pages in sight and one on either side.
+                    ForEach(stack.numbers(from: shown.minY, to: max(shown.maxY, proxy.size.height)), id: \.self) { number in
                         PDFPageView(
-                            number: index + 1, size: CGSize(width: size.width * scale, height: size.height * scale),
-                            passages: byPage[index + 1] ?? [], leftOutIDs: leftOutIDs, selected: selected,
+                            number: number, size: stack.frames[number - 1].size, passages: byPage[number] ?? [],
+                            leftOutIDs: leftOutIDs, selected: selection.id,
                             load: loadPage, onOpenLink: onOpenLink, onToggleLeaveOut: onToggleLeaveOut)
-                        .id(index + 1)
+                        .offset(y: stack.frames[number - 1].minY)
                     }
                 }
-                .scrollTargetLayout()
-                .frame(minWidth: proxy.size.width)
-                .padding(.top, 64)
-                .padding(.bottom, 64)
+                .frame(width: max(proxy.size.width, widest * stack.scale), height: stack.height, alignment: .top)
             }
-            .scrollPosition(id: $current, anchor: .center)
-            .overlay(alignment: .bottom) { pageNumber.padding(.bottom, 20) }
+            .scrollPosition($position)
+            .focusable()
+            .focusEffectDisabled()
+            .focused($isFocused)
+            .onAppear { isFocused = true }
+            .onScrollGeometryChange(for: CGRect.self, of: \.visibleRect) { shown = $1 }
+            .onChange(of: stack.scale) { old, new in keepPlace(from: PageStack(pageSizes, scale: old), to: stack, by: new / old) }
+            .overlay(alignment: .bottom) { pageNumber(stack.number(at: shown.midY)).padding(.bottom, 20) }
+            .onKeyPress(keys: [.pageDown, .pageUp, .rightArrow, .leftArrow, .home, .end]) { press in
+                let page = stack.number(at: shown.midY)
+                switch press.key {
+                // A little of what was shown stays in sight.
+                case .pageDown: scroll(to: shown.minY + shown.height - 40, in: stack)
+                case .pageUp: scroll(to: shown.minY - shown.height + 40, in: stack)
+                case .rightArrow: showPage(page + 1, in: stack)
+                case .leftArrow: showPage(page - 1, in: stack)
+                case .home: scroll(to: 0, in: stack)
+                default: scroll(to: stack.height, in: stack)
+                }
+                return .handled
+            }
+            .onChange(of: selection.id) {
+                guard let area = passages.first(where: { $0.id == selection.id })?.areas.first,
+                      stack.frames.indices.contains(area.page - 1) else { return }
+                let rect = DocumentPaneLayout.rect(for: area, in: stack.frames[area.page - 1])
+                if rect.minY < shown.minY || rect.maxY > shown.maxY { scroll(to: rect.midY - shown.height / 2, in: stack) }
+            }
         }
         .background(Color.ctxEditorBackground)
         .gesture(MagnifyGesture().updating($pinch) { value, pinch, _ in pinch = value.magnification }
             .onEnded { setZoom(zoom * $0.magnification) })
         .background { zoomKeys }
-        .focusable()
-        .focusEffectDisabled()
-        .focused($isFocused)
-        .onAppear { isFocused = true }
-        .onKeyPress(keys: [.pageDown, .pageUp, .rightArrow, .leftArrow, .home, .end]) { press in
-            switch press.key {
-            case .home: current = 1
-            case .end: current = pageSizes.count
-            default:
-                let step = press.key == .pageDown || press.key == .rightArrow ? 1 : -1
-                current = min(max((current ?? 1) + step, 1), pageSizes.count)
-            }
-            return .handled
-        }
-        .marksPassagesWithKeys(passages, selected: $selected, toggle: onToggleLeaveOut)
-        .onChange(of: selected) {
-            if let page = passages.first(where: { $0.id == selected })?.areas.first?.page { current = page }
-        }
+        .marksPassagesWithKeys(passages, selection: selection, toggle: onToggleLeaveOut)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }
 
-    private var byPage: [Int: [Passage]] {
-        passages.reduce(into: [:]) { pages, passage in
-            for page in Set(passage.areas.map(\.page)) { pages[page, default: []].append(passage) }
-        }
+    /// Also notes the new place at once, so the next key counts from there.
+    private func scroll(to y: CGFloat, in stack: PageStack) {
+        shown.origin.y = min(max(y, 0), max(0, stack.height - shown.height))
+        position.scrollTo(y: shown.minY)
     }
 
-    private var pageNumber: some View {
-        Text("Page \(current ?? 1) of \(pageSizes.count)")
+    private func showPage(_ number: Int, in stack: PageStack) {
+        guard stack.frames.indices.contains(number - 1) else { return }
+        let page = stack.frames[number - 1]
+        // A page that fits is centered, of a longer one the top is shown.
+        scroll(to: page.height < shown.height ? page.midY - shown.height / 2 : page.minY - 16, in: stack)
+    }
+
+    /// Zooming keeps what is in the middle there.
+    private func keepPlace(from old: PageStack, to new: PageStack, by factor: CGFloat) {
+        guard !old.frames.isEmpty else { return }
+        let index = old.number(at: shown.midY) - 1
+        let y = new.frames[index].minY + (shown.midY - old.frames[index].minY) * factor - shown.height / 2
+        shown.origin = CGPoint(x: max(0, shown.midX * factor - shown.width / 2), y: min(max(y, 0), max(0, new.height - shown.height)))
+        position.scrollTo(point: shown.origin)
+    }
+
+    private func pageNumber(_ number: Int) -> some View {
+        Text("Page \(number) of \(pageSizes.count)")
             .font(.system(size: 14))
             .monospacedDigit()
             .foregroundStyle(Color(nsColor: ContextTheme.ink))
@@ -107,6 +146,40 @@ struct PDFPane: View {
     }
 
     private func setZoom(_ new: Double) { zoom = min(max(new, 0.5), 4) }
+}
+
+/// Where every page sits. The sizes are known, so nothing is guessed while
+/// scrolling, and page 4,000 is as easy to find as page 1.
+struct PageStack {
+    let scale: CGFloat
+    /// From the top of the first page's margin. Only y and the size count.
+    let frames: [CGRect]
+    let height: CGFloat
+
+    init(_ sizes: [CGSize], scale: CGFloat) {
+        var y: CGFloat = 64
+        self.scale = scale
+        frames = sizes.map { size in
+            defer { y += size.height * scale + 16 }
+            return CGRect(x: 0, y: y, width: size.width * scale, height: size.height * scale)
+        }
+        height = y + 48
+    }
+
+    /// The page at this height, or the nearest one. Counted from 1.
+    func number(at y: CGFloat) -> Int {
+        var (low, high) = (0, frames.count)
+        while low < high {
+            let middle = (low + high) / 2
+            if frames[middle].maxY + 8 < y { low = middle + 1 } else { high = middle }
+        }
+        return min(low + 1, max(1, frames.count))
+    }
+
+    /// The pages between two heights and one more on either side.
+    func numbers(from top: CGFloat, to bottom: CGFloat) -> [Int] {
+        frames.isEmpty ? [] : Array(max(1, number(at: top) - 1)...min(frames.count, number(at: bottom) + 1))
+    }
 }
 
 private struct PDFPageView: View {
@@ -152,7 +225,5 @@ private struct PDFPageView: View {
                     ?? VisualDocumentError.helperFailed.message
             }
         }
-        // A long file would otherwise keep every page it ever showed.
-        .onDisappear { picture = nil }
     }
 }
