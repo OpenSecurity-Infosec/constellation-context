@@ -17,9 +17,7 @@ struct AIsTabView: View {
             right
         } rightFoot: {
             if let row = chosen, row.isKnown {
-                Button("Remove") { model.removeAI(row.name) }
-                    .buttonStyle(.ctxOutline)
-                    .frame(width: 110)
+                SettingsButton(title: "Remove", width: 110) { model.removeAI(row.name) }
                     .accessibilityIdentifier("settings.ais.\(row.name).remove")
                     .accessibilityLabel("Remove \(row.name), back on Reads")
             }
@@ -35,22 +33,11 @@ struct AIsTabView: View {
 
     private var left: some View {
         VStack(alignment: .leading, spacing: 0) {
-            CtxPageTitle(text: "Which AIs, and what they may do").frame(height: 40, alignment: .leading)
+            CtxPageTitle(text: "Which AIs, and what they may do").frame(height: 40, alignment: .leading).offset(y: -2)
             Spacer().frame(height: 18)
-            HStack(spacing: 0) {
-                Text("AI").ctxLine(13, .secondary).frame(maxWidth: .infinity, alignment: .leading)
-                Text("May").ctxLine(13, .secondary).frame(width: 200, alignment: .leading)
-                Text("Last here").ctxLine(13, .secondary).frame(width: 80, alignment: .trailing)
-            }
-            .frame(height: 20)
-            .accessibilityHidden(true)
-            Spacer().frame(height: 4)
-            VStack(alignment: .leading, spacing: 6) {
-                if model.aiRows.isEmpty {
-                    Text("No AIs yet. One that connects shows up here, on Reads.")
-                        .ctxLine(15, .secondary).padding(.top, 8)
-                }
-                ForEach(model.aiRows) { row in aiRow(row) }
+            ViewThatFits(in: .horizontal) {
+                table(showLast: true)
+                table(showLast: false)
             }
             .settingHighlight(model, "ais.known")
 
@@ -78,6 +65,31 @@ struct AIsTabView: View {
             HiddenListRow(model: model)
                 .settingHighlight(model, "ais.noAIEverSees")
         }
+    }
+
+    /// The list with its heading. Where the window is too narrow for the
+    /// "Last here" column, the column goes and the names keep their room.
+    private func table(showLast: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Text("AI").ctxLine(13, .secondary).frame(maxWidth: .infinity, alignment: .leading)
+                Text("May").ctxLine(13, .secondary).frame(width: 200, alignment: .leading)
+                if showLast {
+                    Text("Last here").ctxLine(13, .secondary).frame(width: 80, alignment: .trailing)
+                }
+            }
+            .frame(height: 20)
+            .accessibilityHidden(true)
+            Spacer().frame(height: 4)
+            VStack(alignment: .leading, spacing: 6) {
+                if model.aiRows.isEmpty {
+                    Text("No AIs yet. One that connects shows up here, on Reads.")
+                        .ctxLine(15, .secondary).padding(.top, 8)
+                }
+                ForEach(model.aiRows) { row in aiRow(row, showLast: showLast) }
+            }
+        }
+        .frame(minWidth: showLast ? 480 : 0)
     }
 
     @ViewBuilder private var addAnAI: some View {
@@ -109,7 +121,7 @@ struct AIsTabView: View {
         }
     }
 
-    private func aiRow(_ row: SettingsPanelModel.AIRow) -> some View {
+    private func aiRow(_ row: SettingsPanelModel.AIRow, showLast: Bool) -> some View {
         let picked = row.name == chosen?.name
         return HStack(spacing: 0) {
             Circle().fill(Color.ctx(Self.tint(for: row.name))).frame(width: 10, height: 10)
@@ -127,9 +139,11 @@ struct AIsTabView: View {
                     levelButton(row, level)
                 }
             }
-            Text(lastHere(row.name)).ctxLine(14, .secondary)
-                .frame(width: 80, alignment: .trailing)
-                .allowsHitTesting(false)
+            if showLast {
+                Text(lastHere(row.name)).ctxLine(14, .secondary)
+                    .frame(width: 80, alignment: .trailing)
+                    .allowsHitTesting(false)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.trailing, 2)

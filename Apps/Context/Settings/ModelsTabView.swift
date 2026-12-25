@@ -1,3 +1,4 @@
+import AppKit
 import ContextAI
 import ContextDomain
 import SwiftUI
@@ -20,6 +21,9 @@ struct ModelsTabView: View {
         Job(raw: "read", title: "Read a note", detail: "For Extract", glyph: nil),
         Job(raw: "ask", title: "Ask my notes", detail: "For the connection test", glyph: .search),
     ]
+
+    /// The older name for `jobs`.
+    static var liveJobs: [Job] { jobs }
 
     struct Job: Identifiable, Equatable {
         var raw: String
@@ -70,7 +74,7 @@ struct ModelsTabView: View {
 
     private var left: some View {
         VStack(alignment: .leading, spacing: 0) {
-            CtxPageTitle(text: "Which model does what").frame(height: 40, alignment: .leading)
+            CtxPageTitle(text: "Which model does what").frame(height: 40, alignment: .leading).offset(y: -2)
             Spacer().frame(height: 18)
             routerCard
             Spacer().frame(height: 22)
@@ -291,7 +295,8 @@ private struct TokenSlider: View {
                 .frame(width: 100, alignment: .trailing)
         }
         .frame(maxWidth: 440, minHeight: 22, maxHeight: 22, alignment: .leading)
-        .focusable()
+        // Like the buttons, reached by Tab only with Full Keyboard Access.
+        .focusable(NSApp?.isFullKeyboardAccessEnabled ?? false)
         .focused($focused)
         .ctxFocusRing(radius: 4)
         .onKeyPress(.leftArrow) { step(-1); return .handled }

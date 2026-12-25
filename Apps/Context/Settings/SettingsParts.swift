@@ -42,6 +42,7 @@ struct SettingsAsideTitle: View {
                 .font(.system(size: 24, design: .serif))
                 .foregroundStyle(Color.ctx(.text))
                 .frame(height: 34, alignment: .leading)
+                .offset(y: -2)
                 .accessibilityAddTraits(.isHeader)
             if let line {
                 Text(line).ctxLine(15, .secondary)
@@ -81,6 +82,10 @@ struct SettingsColumns<Left: View, Right: View, LeftFoot: View, RightFoot: View>
     @ViewBuilder var leftFoot: () -> LeftFoot
     @ViewBuilder var rightFoot: () -> RightFoot
 
+    /// Room kept at the left inside the scroll, so a row's chosen fill can
+    /// reach 14 points past the text without being cut off.
+    private static var gutter: CGFloat { 14 }
+
     var body: some View {
         CtxTwoColumnPage(rightInset: 39) {
             column(left, foot: leftFoot, extra: leftExtra)
@@ -93,12 +98,15 @@ struct SettingsColumns<Left: View, Right: View, LeftFoot: View, RightFoot: View>
         ZStack(alignment: .bottomLeading) {
             ScrollView(.vertical) {
                 body()
+                    .padding(.leading, Self.gutter)
+                    .padding(.trailing, Self.gutter + 2)
                     .padding(.top, 16)
                     .padding(.bottom, 80)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .scrollIndicators(.automatic)
-            .padding(.trailing, -extra)
+            .padding(.leading, -Self.gutter)
+            .padding(.trailing, -(extra + Self.gutter + 2))
             foot()
                 .padding(.bottom, 26)
         }
@@ -117,5 +125,20 @@ extension SettingsColumns where LeftFoot == EmptyView {
         @ViewBuilder rightFoot: @escaping () -> RightFoot
     ) {
         self.init(leftExtra: leftExtra, left: left, right: right, leftFoot: { EmptyView() }, rightFoot: rightFoot)
+    }
+}
+
+/// A quiet outline button at a width the page asks for (the label sits
+/// inside the button's own padding, so the button is exactly `width`).
+struct SettingsButton: View {
+    var title: String
+    var width: CGFloat
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title).frame(minWidth: width - 32)
+        }
+        .buttonStyle(.ctxOutline)
     }
 }

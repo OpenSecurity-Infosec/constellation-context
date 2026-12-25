@@ -22,13 +22,11 @@ struct GeneralTabView: View {
                 .frame(height: 21)
                 .padding(.bottom, 13)
         } rightFoot: {
-            Button("Reset all keys") {
+            SettingsButton(title: "Reset all keys", width: 150) {
                 recorder.stop()
                 model.recordingSlot = nil
                 model.resetAllKeys()
             }
-            .buttonStyle(.ctxOutline)
-            .frame(width: 150)
             .accessibilityIdentifier("settings.keys.resetAll")
         }
         .onDisappear {
@@ -41,7 +39,7 @@ struct GeneralTabView: View {
 
     private var left: some View {
         VStack(alignment: .leading, spacing: 0) {
-            CtxPageTitle(text: "General").frame(height: 40, alignment: .leading)
+            CtxPageTitle(text: "General").frame(height: 40, alignment: .leading).offset(y: -2)
             Spacer().frame(height: 18)
             CtxSectionLabel(text: "The page").frame(height: 20, alignment: .leading)
             Spacer().frame(height: 8)

@@ -26,18 +26,16 @@ struct KnowledgeTabView: View {
             right
         } rightFoot: {
             if let vault = chosenVault {
-                Button("Disconnect") {
+                SettingsButton(title: "Disconnect", width: 120) {
                     vaults.unlink(vault)
                     selection = Self.contextID
                 }
-                .buttonStyle(.ctxOutline)
-                .frame(width: 120)
                 .accessibilityIdentifier("settings.linked.unlink.\(vault.id)")
                 .accessibilityLabel("Disconnect \(vault.name)")
             } else if selection == Self.contextID {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([vaultURL]) }
-                    .buttonStyle(.ctxOutline)
-                    .frame(width: 140)
+                SettingsButton(title: "Show in Finder", width: 140) {
+                    NSWorkspace.shared.activateFileViewerSelecting([vaultURL])
+                }
                     .accessibilityIdentifier("settings.baseVault.reveal")
             }
         }
@@ -54,7 +52,7 @@ struct KnowledgeTabView: View {
 
     private var left: some View {
         VStack(alignment: .leading, spacing: 0) {
-            CtxPageTitle(text: "Where knowledge lives").frame(height: 40, alignment: .leading)
+            CtxPageTitle(text: "Where knowledge lives").frame(height: 40, alignment: .leading).offset(y: -2)
             Spacer().frame(height: 18)
             CtxSectionLabel(text: "Kept here").frame(height: 20, alignment: .leading)
             Spacer().frame(height: 2)

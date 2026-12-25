@@ -33,6 +33,8 @@ struct SettingsPanelView: View {
         }
         .background(Color.ctx(.window))
         .ctxWindowBorder()
+        // The page runs under the transparent title bar to the top edge.
+        .ignoresSafeArea()
         .onChange(of: model.highlightedID) { _, id in
             guard id != nil else { return }
             Task {
@@ -172,7 +174,7 @@ struct SettingsPanelView: View {
             // the same title and tabs.
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    CtxPageTitle(text: "Usage").frame(height: 40, alignment: .leading)
+                    CtxPageTitle(text: "Usage").frame(height: 40, alignment: .leading).offset(y: -2)
                     UsageTabView(panel: model, makeModel: makeUsageModel)
                 }
                 .frame(maxWidth: 560, alignment: .leading)
