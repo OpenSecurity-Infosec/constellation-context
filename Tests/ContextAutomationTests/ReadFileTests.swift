@@ -361,9 +361,9 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         ```
         ![](<three c.png>) ![[Other note]] ![](a(1).png) ![](https://example.com/x) ![y](file:///etc/x.png)
         """
-        func found(_ range: Range<Int>) -> [String] { NotePictures.embeds(in: note, characters: range).map(\.target) }
+        func found(_ range: Range<Int>) -> [String] { NotePictures.embeds(in: note, bytes: range).map(\.target) }
         #expect(found(0..<10_000) == ["one.png", "two b.jpg", "three c.png", "a(1).png", "https://example.com/x", "file:///etc/x.png"])
-        #expect(NotePictures.embeds(in: note, characters: 0..<10_000).map(\.isWeb) == [false, false, false, false, true, true])
+        #expect(NotePictures.embeds(in: note, bytes: 0..<10_000).map(\.isWeb) == [false, false, false, false, true, true])
         // One that is cut by the end of a page belongs to that page only.
         #expect(found(0..<5) == ["one.png"] && !found(5..<10_000).contains("one.png"))
     }
@@ -396,7 +396,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         let data = try await made.ask("read_note", ["path": .string("Scratch/note.md"), "pictures": .bool(true)])
         let reply = try Reply(data)
         #expect(reply.pictures.count == 3)
-        #expect(reply.kinds == ["text", "text"] + ["text", "image", "text", "image", "text", "image"] + Array(repeating: "text", count: 6))
+        #expect(reply.kinds == ["text", "text"] + ["text", "image", "text", "image", "text", "image"] + Array(repeating: "text", count: 7))
         #expect(reply.object["structuredContent"] == nil)
         #expect(reply.content[2]["text"] == .string("Picture 1 of 9, one.png:"))
         for (number, name) in [(4, "secret.png"), (5, "nothing.png"), (6, "link.png"), (7, "clip.png")] {
