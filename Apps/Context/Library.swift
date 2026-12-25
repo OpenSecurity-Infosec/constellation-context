@@ -20,12 +20,32 @@ enum LibraryItemID: Hashable {
     case linked(VaultNoteRef)
 }
 
+/// A file that is not a note. It goes by the linked case with a vault of its
+/// own, so everything that handles notes leaves it alone.
+extension LibraryItemID {
+    private static let filesID = "context.files"
+
+    /// `path` is relative to the base vault.
+    static func file(_ path: String) -> LibraryItemID { .linked(VaultNoteRef(vaultID: filesID, noteID: path)) }
+
+    var filePath: String? {
+        if case .linked(let ref) = self, ref.vaultID == Self.filesID { ref.noteID } else { nil }
+    }
+}
+
 struct LibraryItem: Identifiable, Hashable {
     var id: LibraryItemID
     var title: String
     var snippet: String
     var modified: Date?
     var source: String
+    /// Nil for a note.
+    var kind: DocumentKind?
+
+    /// What VoiceOver reads for a file.
+    var spokenFile: String? {
+        kind.map { [title, VaultFileItem.kindName($0), modified.map { VaultFileItem.day($0) }].compactMap(\.self).joined(separator: ", ") }
+    }
 }
 
 @MainActor
@@ -44,7 +64,8 @@ final class LibraryModel {
         didSet {
             guard oldValue != selection else { return }
             // The open note itself got another id.
-            if selection == editor.note { return loadItems() }
+            if selection == editor.note, oldValue?.filePath == nil { return loadItems() }
+            file.close()
             editor.commitComposition()
             notes.save()
             open(selection)
@@ -64,6 +85,17 @@ final class LibraryModel {
         if next != reveal { reveal = next }
     }
     var status: String?
+    /// Shows the open file when it is not a note.
+    let file: FileHost
+    private(set) var listing = VaultListing()
+    @ObservationIgnored private let lister: VaultFileLister
+    @ObservationIgnored private var listingTask: Task<Void, Never>?
+    @ObservationIgnored private var needsListing = false
+    @ObservationIgnored private var listingNumber = 0
+    /// The notes of the list; `items` has the files among them.
+    @ObservationIgnored private var noteItems: [LibraryItem] = [] { didSet { arrange() } }
+    /// Folders with notes in them, by vault.
+    @ObservationIgnored private var noteFolders: [String: [String]] = [:]
     @ObservationIgnored let notes: OpenNotes
     @ObservationIgnored let editor: OpenEditor
     /// Linked notes as their connector last gave them.
@@ -76,8 +108,13 @@ final class LibraryModel {
     private let registry: LinkedVaultRegistry?
 
     /// Tests pass a temp registry so they never read the real one.
-    init(workspace: @escaping () -> Workspace, registry: LinkedVaultRegistry? = .standard, notes: OpenNotes? = nil) {
+    init(
+        workspace: @escaping () -> Workspace, registry: LinkedVaultRegistry? = .standard, notes: OpenNotes? = nil,
+        own: OwnDatabases = .standard
+    ) {
         let notes = notes ?? OpenNotes(workspace: workspace)
+        file = FileHost(own: own)
+        lister = VaultFileLister(own: own)
         self.workspace = workspace
         self.registry = registry
         self.notes = notes
@@ -92,12 +129,146 @@ final class LibraryModel {
         notes.vaultName = { [weak self] id in self?.linked.first { $0.id == id }?.name }
         notes.saveLinked = { [weak self] in self?.saveLinked($0) }
         notes.readLinked = { [weak self] in self?.readLinked($0) }
+        file.onChanged = { [weak self] in self?.listFiles() }
+        file.onMoved = { [weak self] path in
+            guard let self else { return }
+            // Given a note's name, it is a note from now on.
+            selection = path.lowercased().hasSuffix(".md") && !path.lowercased().hasSuffix(".excalidraw.md")
+                ? itemID(VaultNoteRef(vaultID: Workspace.baseSourceID, noteID: path)) : .file(path)
+        }
         reloadSources()
+    }
+
+    // MARK: - Files that aren't notes
+
+    /// For a file watcher. Paths are relative to the base vault; none at all
+    /// means anything may have changed.
+    func filesChanged(_ paths: [String]) {
+        file.check()
+        listFiles()
+    }
+
+    /// The window has the keyboard again.
+    func cameForward() { filesChanged([]) }
+
+    /// Nothing stays open behind a closed window.
+    func windowClosed() { file.close() }
+
+    func windowShown() {
+        if let path = selection?.filePath, !file.isOpen { file.open(path, in: workspace().vault) }
+    }
+
+    /// Lists them again, off the main thread. The list on screen stays until
+    /// the new one is there.
+    private func listFiles() {
+        guard listingTask == nil else { return needsListing = true }
+        needsListing = false
+        let current = listingNumber
+        let root = workspace().vault.root
+        listingTask = Task { [weak self, lister] in
+            let found = try? await lister.list(root)
+            guard let self, current == self.listingNumber else { return }
+            self.listingTask = nil
+            if let found, found != self.listing { self.listed(found) }
+            if self.needsListing { self.listFiles() }
+        }
+    }
+
+    private func listed(_ found: VaultListing) {
+        listing = found
+        if noteFolders[Workspace.baseSourceID] != nil { showFolders(Workspace.baseSourceID) }
+        arrange()
+        // What is open may turn out to be a file, or a document after all.
+        if let selection, let right = fileID(for: selection), right != selection { self.selection = right }
+    }
+
+    /// Text and code in a project's documents open as notes do, as before.
+    /// Very long ones don't: the note editor reads them on the main thread.
+    private func itemID(_ file: VaultFileItem) -> LibraryItemID {
+        guard [.text, .code, .note].contains(file.kind), file.size <= 1_048_576 else { return .file(file.path) }
+        let parts = file.path.split(separator: "/").map(String.init)
+        guard parts.count == 4, parts[0] == "Projects", parts[2] == "docs" else { return .file(file.path) }
+        return .doc(project: parts[1], fileName: parts[3])
+    }
+
+    /// The id under which something opens, when it is a file and not a note.
+    func fileID(for id: LibraryItemID) -> LibraryItemID? {
+        guard let path = basePath(of: id) else { return nil }
+        if listing.notNotes.contains(path) || id.filePath != nil { return listing.file(path).map(itemID) }
+        guard case .doc = id, !Self.isNoteName(path) else { return nil }
+        return listing.file(path).map(itemID) ?? .file(path)
+    }
+
+    private static func isNoteName(_ path: String) -> Bool { path.lowercased().hasSuffix(".md") }
+
+    private static func folder(of pad: Pad) -> String {
+        switch pad {
+        case .scratch: "Scratch"
+        case .clipboard: "Clipboard"
+        case .project(let name): "Projects/" + name
+        }
+    }
+
+    private func basePath(of id: LibraryItemID) -> String? {
+        switch id {
+        case .note(let pad, let note):
+            workspace().store(for: pad).fileURL(id: note).map { Self.folder(of: pad) + "/" + $0.lastPathComponent }
+        case .doc(let project, let file): "Projects/\(project)/docs/\(file)"
+        case .linked(let ref): id.filePath ?? (ref.vaultID == Workspace.baseSourceID ? ref.noteID : nil)
+        }
+    }
+
+    /// Puts the files among the notes, newest first. The notes keep the order
+    /// they came in.
+    private func arrange() {
+        let text = query.trimmingCharacters(in: .whitespaces)
+        let folder: String? = switch source {
+        case .pad(let pad)?: Self.folder(of: pad)
+        case .linked(Workspace.baseSourceID)?: ""
+        case .linkedFolder(Workspace.baseSourceID, let folder)?: folder
+        default: nil
+        }
+        let files = listing.files.filter { file in
+            guard text.isEmpty else { return file.name.localizedCaseInsensitiveContains(text) }
+            return folder.map { $0.isEmpty || file.path.hasPrefix($0 + "/") } ?? false
+        }
+        var rest = files.map { file in
+            LibraryItem(
+                id: itemID(file), title: file.shownName, snippet: "", modified: file.modified,
+                source: file.folder.isEmpty ? "Base Vault" : file.folder, kind: file.kind)
+        }[...]
+        let notes = listing.notNotes.isEmpty ? noteItems : noteItems.filter {
+            guard let path = basePath(of: $0.id) else { return true }
+            return !listing.notNotes.contains(path)
+        }
+        guard !rest.isEmpty else { return items = notes }
+        var all: [LibraryItem] = []
+        all.reserveCapacity(notes.count + rest.count)
+        for note in notes {
+            while let file = rest.first, (file.modified ?? .distantPast) > (note.modified ?? .distantPast) {
+                all.append(file)
+                rest.removeFirst()
+            }
+            all.append(note)
+        }
+        items = all + rest
+    }
+
+    private func showFolders(_ id: String) {
+        var paths = noteFolders[id] ?? []
+        if id == Workspace.baseSourceID {
+            let files = Set(listing.files.map(\.folder)).filter { !$0.isEmpty }
+            let summaries = files.map { VaultNoteSummary(ref: VaultNoteRef(vaultID: id, noteID: $0 + "/file"), title: "", snippet: "", modified: nil) }
+            paths = Set(paths).union(VaultFolders.paths(in: summaries)).sorted()
+        }
+        folders[id] = paths
     }
 
     /// The open note belongs to the vault Context just left.
     func vaultSwitched() {
         selection = nil
+        (listing, listingTask) = (VaultListing(), nil)
+        listingNumber += 1
         reloadSources()
     }
 
@@ -107,10 +278,13 @@ final class LibraryModel {
         connectors = Dictionary(uniqueKeysWithValues: linked.compactMap { v in Connectors.make(v, secrets: secrets).map { (v.id, $0) } })
         connectors[Workspace.baseSourceID] = workspace().baseConnector
         folders = [:]
+        noteFolders = [:]
+        listFiles()
         for (id, connector) in connectors where connector.kind == .obsidian {
             Task {
                 guard let notes = try? await connector.list() else { return }
-                folders[id] = VaultFolders.paths(in: notes)
+                noteFolders[id] = VaultFolders.paths(in: notes)
+                showFolders(id)
             }
         }
         projects = workspace().projects
@@ -203,6 +377,7 @@ final class LibraryModel {
                     case .doc(let project, let f): path = "Projects/\(project)/docs/" + (f as NSString).deletingPathExtension
                     case .linked: path = ""
                     }
+                    if listing.notNotes.contains(path + ".md") { continue }
                     if file == name || path == name || item.title == name { matches.append(item.id) }
                 }
             }
@@ -210,6 +385,7 @@ final class LibraryModel {
                 guard let connector = connectors[key] else { continue }
                 do {
                     for item in try await connector.list() {
+                        if key == Workspace.baseSourceID, listing.notNotes.contains(item.ref.noteID) { continue }
                         let path = (item.ref.noteID as NSString).deletingPathExtension
                         if path == name || (path as NSString).lastPathComponent == name || item.title == name {
                             matches.append(itemID(item.ref))
@@ -246,9 +422,9 @@ final class LibraryModel {
         }
         switch source {
         case .pad(let pad)?:
-            items = padItems(pad)
+            noteItems = padItems(pad)
         case .linked(let id)?, .linkedFolder(let id, _)?:
-            items = []
+            noteItems = []
             guard let connector = connectors[id] else { return }
             loadTask = Task {
                 do {
@@ -260,7 +436,8 @@ final class LibraryModel {
                         }
                         return true
                     }
-                    items = visible.map { LibraryItem(id: itemID($0.ref), title: $0.title, snippet: $0.snippet, modified: $0.modified, source: connector.displayName) }
+                    let ids = id == Workspace.baseSourceID ? baseIDs() : [:]
+                    noteItems = visible.map { LibraryItem(id: ids[$0.ref.noteID] ?? .linked($0.ref), title: $0.title, snippet: $0.snippet, modified: $0.modified, source: connector.displayName) }
                     status = nil
                 } catch let error as VaultError {
                     status = error.message
@@ -269,27 +446,34 @@ final class LibraryModel {
                 }
             }
         case nil:
-            items = []
+            noteItems = []
         }
     }
 
     private func itemID(_ ref: VaultNoteRef) -> LibraryItemID {
         guard ref.vaultID == Workspace.baseSourceID else { return .linked(ref) }
+        return baseIDs()[ref.noteID] ?? .linked(ref)
+    }
+
+    /// Every note of the pads and projects by its path, made once for a whole
+    /// list.
+    private func baseIDs() -> [String: LibraryItemID] {
+        var ids: [String: LibraryItemID] = [:]
         let ws = workspace()
         for pad in ws.pads {
             let store = ws.store(for: pad)
             for note in store.liveNotes {
-                if let file = store.fileURL(id: note.id), ws.vault.relativePath(of: file) == ref.noteID {
-                    return .note(pad, note.id)
+                if let file = store.fileURL(id: note.id) {
+                    ids[Self.folder(of: pad) + "/" + file.lastPathComponent] = .note(pad, note.id)
                 }
             }
             if case .project(let name) = pad {
-                for file in ws.project(name).documents() where ws.vault.relativePath(of: file) == ref.noteID {
-                    return .doc(project: name, fileName: file.lastPathComponent)
+                for file in ws.project(name).documents() {
+                    ids["Projects/\(name)/docs/\(file.lastPathComponent)"] = .doc(project: name, fileName: file.lastPathComponent)
                 }
             }
         }
-        return .linked(ref)
+        return ids
     }
 
     private func padItems(_ pad: Pad) -> [LibraryItem] {
@@ -298,7 +482,8 @@ final class LibraryModel {
             LibraryItem(id: .note(pad, note.id), title: Self.title(note.text), snippet: Self.snippet(note.text), modified: note.updatedAt, source: pad.title)
         }
         if case .project(let name) = pad {
-            for url in ws.project(name).documents() {
+            // The others come with the files, which are looked at elsewhere.
+            for url in ws.project(name).documents() where Self.isNoteName(url.lastPathComponent) {
                 let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
                 out.append(LibraryItem(
                     id: .doc(project: name, fileName: url.lastPathComponent),
@@ -329,12 +514,13 @@ final class LibraryModel {
                 }()
             }
         }
-        items = local
+        noteItems = local
         let connectors = self.connectors
         loadTask = Task {
-            for connector in connectors.values {
+            for (key, connector) in connectors {
                 guard let hits = try? await connector.search(q), !Task.isCancelled else { continue }
-                items += hits.map { LibraryItem(id: itemID($0.ref), title: $0.title, snippet: $0.snippet, modified: $0.modified, source: connector.displayName) }
+                let ids = key == Workspace.baseSourceID ? baseIDs() : [:]
+                noteItems += hits.map { LibraryItem(id: ids[$0.ref.noteID] ?? .linked($0.ref), title: $0.title, snippet: $0.snippet, modified: $0.modified, source: connector.displayName) }
             }
         }
     }
@@ -344,7 +530,15 @@ final class LibraryModel {
     private func open(_ id: LibraryItemID?) {
         status = nil
         guard let id else { return editor.show(nil) }
+        if let path = id.filePath {
+            editor.show(nil)
+            return file.open(path, in: workspace().vault)
+        }
         editor.show(id)
+        // The store may be behind the disk: another program may have changed
+        // this note while a file or another note was shown. Showing our old
+        // copy and then typing would write over that change.
+        if case .note = id { notes.checkFiles() }
         guard case .linked(let ref) = id, ref.vaultID != Workspace.baseSourceID else {
             if notes.text(of: id) == nil { status = "Couldn't open this note." }
             return
@@ -413,7 +607,7 @@ final class LibraryModel {
     /// Linked notes attach by reference; base-vault notes are copied into
     /// the project's docs.
     func addToProject(_ project: String) {
-        guard let id = selection else { return }
+        guard let id = selection, id.filePath == nil else { return }
         saveNow()
         let ws = workspace()
         do {
@@ -443,6 +637,7 @@ final class LibraryModel {
         case .note(let pad, let id)?: return ws.store(for: pad).fileURL(id: id)
         case .doc(let project, let file)?: return ws.project(project).docs.appendingPathComponent(file)
         case .linked(let ref)?:
+            if let path = selection?.filePath { return ws.vault.url(forRelativePath: path) }
             guard let c = connectors[ref.vaultID] as? ObsidianConnector else { return nil }
             return try? c.fileURL(for: ref.noteID)
         case nil: return nil
@@ -604,6 +799,7 @@ final class LibraryWindowController {
         if let window, let model {
             model.reloadSources()
             if let target { select(target, in: model) }
+            model.windowShown()
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             return
@@ -642,6 +838,9 @@ final class LibraryWindowController {
         container.onPointer = { [weak model] point, _ in model?.pointer(point) }
         window.contentView = container
         model.editor.window = window
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(cameForward), name: NSWindow.didBecomeKeyNotification, object: window)
+        center.addObserver(self, selector: #selector(closed), name: NSWindow.willCloseNotification, object: window)
         window.center()
         self.window = window
         self.model = model
@@ -653,6 +852,9 @@ final class LibraryWindowController {
     /// its project so the item sits in the list being shown.
     private func select(_ id: LibraryItemID, in model: LibraryModel) {
         if case .doc(let project, _) = id { model.source = .pad(.project(project)) }
-        model.selection = id
+        model.selection = model.fileID(for: id) ?? id
     }
+
+    @objc private func cameForward() { model?.cameForward() }
+    @objc private func closed() { model?.windowClosed() }
 }
