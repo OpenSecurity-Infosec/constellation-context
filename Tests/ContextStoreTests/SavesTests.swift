@@ -185,17 +185,19 @@ import Testing
             if !left.value.isEmpty { try? Data(left.value.removeFirst().utf8).write(to: file, options: .atomic) }
             return VaultFile.swap(draft, url)
         }
-        #expect(!FileSave.replace(Data("one\ntwo\n".utf8), with: Data("one\nTWO\n".utf8), at: file, swap: swap))
-        #expect(try b.all() == [saves[saves.count - 1]])
-        #expect(FileSave.replace(Data(saves[saves.count - 1].utf8), with: Data("one\nTWO\n".utf8), at: file, swap: swap))
-        #expect(try b.all() == ["one\nTWO\n"])
+        #expect(!FileSave.replace(Data("one\ntwo\n".utf8), with: Data("one\nTWO\n".utf8), at: file, hidden: .onlyPrivate, swap: swap))
+        #expect(read(file) == saves[saves.count - 1])
+        // The second was put over the edit, and says nothing of the first.
+        #expect(try b.all().sorted() == saves.sorted())
+        #expect(FileSave.replace(Data(saves[saves.count - 1].utf8), with: Data("one\nTWO\n".utf8), at: file, hidden: .onlyPrivate, swap: swap))
+        #expect(read(file) == "one\nTWO\n")
     }
 
     /// The other save comes right after the swap.
     @Test func anAIsEditThatIsWrittenOverSaysSo() throws {
         let b = try Bench("one\ntwo\n")
         defer { b.done() }
-        #expect(!FileSave.replace(Data("one\ntwo\n".utf8), with: Data("one\nTWO\n".utf8), at: b.url, swap: Self.swapping(["one other\ntwo\n"])))
+        #expect(!FileSave.replace(Data("one\ntwo\n".utf8), with: Data("one\nTWO\n".utf8), at: b.url, hidden: .onlyPrivate, swap: Self.swapping(["one other\ntwo\n"])))
         #expect(try b.all() == ["one other\ntwo\n"])
     }
 

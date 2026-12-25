@@ -45,7 +45,7 @@ struct ContextEditorRoot: View {
                 // Hidden draws clear, never opacity 0: opacity removes the
                 // controls from the accessibility tree. Hit testing is off
                 // while hidden, so the mouse cannot click them either.
-                CanvasHeader(controller: controller, pad: pad, pads: pads, visible: chrome.header, onKeyboardFocus: { chrome.setKeyboardPinned($0) })
+                CanvasHeader(controller: controller, pad: pad, pads: pads, visible: chrome.header, aiGets: $chrome.aiGets, shareAnchor: chrome.shareAnchor, onKeyboardFocus: { chrome.setKeyboardPinned($0) })
                     .allowsHitTesting(chrome.header)
                 Spacer(minLength: 0)
                 VStack(spacing: 8) {
@@ -71,7 +71,7 @@ struct ContextEditorRoot: View {
 
     private var page: some View {
         VStack(spacing: 0) {
-            editorPage
+            editorPage.belowHeader()
             VimLine(status: vim)
         }
         .onChange(of: vim.mode) { _, mode in
@@ -305,7 +305,11 @@ struct PlainTextEditor: NSViewRepresentable {
         tv.usesFontPanel = false
         tv.backgroundColor = .clear
         tv.insertionPointColor = ContextTheme.ink
-        tv.textContainerInset = ZenMetrics.textInset
+        // An inset is the same above and below; `bottomExtra` moves the text
+        // up so that the extra room is all under the last line.
+        tv.bottomExtra = ZenMetrics.textBottomExtra
+        tv.topFade = ZenMetrics.headerFade
+        tv.textContainerInset = NSSize(width: ZenMetrics.textInset.width, height: ZenMetrics.textInset.height + ZenMetrics.textBottomExtra / 2)
         let scroll = NSScrollView()
         scroll.documentView = tv
         scroll.hasVerticalScroller = true
@@ -369,6 +373,23 @@ struct PlainTextEditor: NSViewRepresentable {
 ///   no way forward again. The engine reads the file and sees for itself: with
 ///   the old bytes back the change is waiting again, and after ⇧⌘Z it is kept.
 final class ContextTextView: NSTextView {
+    /// How much more room there is below the text than above it.
+    var bottomExtra: CGFloat = 0
+    /// The top of the visible part is faded over this distance, so a line
+    /// brought into view goes below it.
+    var topFade: CGFloat = 0
+
+    override var textContainerOrigin: NSPoint {
+        let origin = super.textContainerOrigin
+        return NSPoint(x: origin.x, y: origin.y - bottomExtra / 2)
+    }
+
+    override func scrollToVisible(_ rect: NSRect) -> Bool {
+        guard topFade > 0, rect.height + topFade < visibleRect.height else { return super.scrollToVisible(rect) }
+        let top = max(bounds.minY, rect.minY - topFade)
+        return super.scrollToVisible(NSRect(x: rect.minX, y: top, width: rect.width, height: rect.maxY - top))
+    }
+
     /// The page has new text from the person, never provisional.
     var onChange: ((String) -> Void)?
     /// Called before the person's edit, so that it is made to the latest text.

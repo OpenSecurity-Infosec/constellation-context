@@ -26,7 +26,7 @@ extension ContextWindowController {
     }
 
     /// What an AI may never see, as everywhere else in Context.
-    private static func textGuard(_ vault: BaseVault) -> TextGuard {
+    static func textGuard(_ vault: BaseVault) -> TextGuard {
         TextGuard(
             isPrivate: { !mayRead($0, of: nil, in: vault) },
             cover: { BlackOut.cover($0).text },

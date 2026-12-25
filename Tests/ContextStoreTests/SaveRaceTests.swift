@@ -95,6 +95,40 @@ import Testing
         #expect(try b.names().count == 1)
     }
 
+    /// And before it is back there, another program saves a whole new file.
+    @Test func aSaveWhileAFileGoesBackStays() throws {
+        let b = try Bench("one\ntwo\n")
+        defer { b.done() }
+        b.store.stage(id: b.id, text: "one typed\ntwo\n")
+        let turn = Box(0)
+        b.store.swap = { draft, file in
+            turn.value += 1
+            if turn.value == 1 { try? Data().write(to: file) }
+            if turn.value == 2 { try? Data("one\ntwo other\n".utf8).write(to: file, options: .atomic) }
+            return VaultFile.swap(draft, file)
+        }
+        b.store.flush()
+        #expect(read(b.url) == "one\ntwo other\n")
+        #expect(b.store.isUnsaved(id: b.id))
+        b.store.flush()
+        #expect(read(b.url) == "one typed\ntwo other\n")
+        #expect(try b.names().count == 1)
+    }
+
+    /// Nobody can tell a line taken out from one the other never saw.
+    @Test func whatALateVersionLacksStays() {
+        func common(_ base: String, _ other: String) -> String { NoteMerge.common(base, with: other) }
+        #expect(common("one\ntwo\nthree\n", "one\nthree\n") == "one\nthree\n")
+        #expect(common("one\ntwo\nthree\n", "one\ntwo more\nthree\nfour\n") == "one\ntwo\nthree\n")
+        #expect(common("one\ntwo", "zero\none\ntwo") == "one\ntwo")
+        // The same word elsewhere is another one.
+        #expect(common("one\ntwo\nthree\n", "one\nthree\ntwo\n") != "one\ntwo\nthree\n")
+        #expect(common("---\na: 1\nb: 2\n---\none\n", "---\na: 1\n---\none\n") == "---\na: 1\n---\none\n")
+        #expect(common("---\na: 1\n---\none\n", "one\ntwo\n") == "one\n")
+        #expect(common("", "one\n") == "" && common("one\n", "") == "")
+        #expect(common("---\na: 1\n---\none\r\ntwo\r\n", "one\n") == "one\n")
+    }
+
     @Test func theFileGoesInTheLastMoment() throws {
         let b = try Bench("one\n")
         defer { b.done() }

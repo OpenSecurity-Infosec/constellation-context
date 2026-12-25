@@ -65,6 +65,38 @@ public struct NoteMerge: Equatable, Sendable {
         Set(lost).isSubset(of: split(LineEndings.plain(copy)))
     }
 
+    /// What `base` and `other` surely have in common: `base` without the lines
+    /// that `other` doesn't have in that place, not even with words added. For
+    /// a join with a version that came from nobody knows where: its writer may
+    /// never have seen those lines. With this as the base they count as added
+    /// by whoever has them, and stay.
+    static func common(_ base: String, with other: String) -> String {
+        /// The front matter without its fences, and the text below it.
+        func split(_ text: String) -> (header: [UInt8], body: [UInt8]) {
+            let (header, body) = HeaderMerge.split(LineEndings.plain(text.withoutMark))
+            return (Array((header?.dropFirst().dropLast().joined() ?? "").utf8), Array(body.utf8))
+        }
+        func common(_ old: [UInt8], _ new: [UInt8]) -> String {
+            var out: [UInt8] = [], position = 0
+            for hunk in ByteDiff.hunks(from: old, to: new, by: .lines) {
+                out += old[position..<hunk.old.lowerBound]
+                position = hunk.old.upperBound
+                let gone = LostLines.of(
+                    String(decoding: old[hunk.old], as: UTF8.self), notIn: "", base: String(decoding: new[hunk.new], as: UTF8.self))
+                let lines = Set(gone.map { Array($0.utf8) })
+                var start = hunk.old.lowerBound
+                while start < position {
+                    let end = old[start..<position].firstIndex(of: 0x0A) ?? position, next = min(end + 1, position)
+                    if !lines.contains(Array(old[start..<end])) { out += old[start..<next] }
+                    start = next
+                }
+            }
+            return String(decoding: out + old[position...], as: UTF8.self)
+        }
+        let b = split(base), o = split(other), header = common(b.header, o.header), body = common(b.body, o.body)
+        return header.isEmpty ? body : "---\n" + header + "---\n" + body
+    }
+
     static func split(_ text: String) -> [String] {
         text.utf8.split(separator: 0x0A).map { String(decoding: $0, as: UTF8.self) }
     }

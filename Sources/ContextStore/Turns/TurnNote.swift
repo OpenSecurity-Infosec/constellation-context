@@ -37,7 +37,7 @@ extension Workspace {
     /// Check `isReadOnly` first.
     func write(_ bytes: [UInt8], to note: TurnNote) -> Bool {
         let data = Data(bytes)
-        guard FileSave.replace(Data(note.bytes), with: data, at: note.url, swap: swap) else { return false }
+        guard FileSave.replace(Data(note.bytes), with: data, at: note.url, hidden: vault.hiddenList.tags(), swap: swap) else { return false }
         turnStore(for: note.path)?.reloadFromDisk()
         return (try? Data(contentsOf: note.url)) == data
     }

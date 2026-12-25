@@ -4,8 +4,14 @@ import SwiftUI
 /// Zen canvas metrics. The canvas is text only; chrome lives in thin
 /// hover bands at the top and bottom edges and never overlaps the text.
 enum ZenMetrics {
-    /// Space around the text. The top inset clears the hidden title bar.
-    static let textInset = NSSize(width: 32, height: 44)
+    /// Space around the text, inside the page. The page itself starts below
+    /// the header (`belowHeader`), so text never runs under its controls.
+    static let textInset = NSSize(width: 32, height: 16)
+    /// More space after the last line, so it clears the note-position dots.
+    static let textBottomExtra: CGFloat = 28
+    /// Lines scrolling out at the top dissolve over this distance. No more
+    /// than the top inset, so a page at rest is never dimmed.
+    static let headerFade: CGFloat = 16
     /// Height of the header row, matched to the title bar so its controls
     /// line up with the traffic lights.
     static let headerHeight: CGFloat = 28
@@ -39,6 +45,10 @@ final class ZenChrome: ObservableObject {
     private var flashTask: Task<Void, Never>?
     private var pointerHeader = false
     private var keyboardPinned = false
+    /// What "What the AI gets" shows; non-nil while its popover is open.
+    @Published var aiGets: AIGets?
+    /// The Share tile's view, so the share picker can anchor to it.
+    let shareAnchor = ViewBox()
 
     /// `point` is measured from the top-left of the canvas; nil means the
     /// pointer left the window.
@@ -161,5 +171,20 @@ final class ActionMenuItem: NSMenuItem {
         items.forEach(menu.addItem)
         item.submenu = menu
         return item
+    }
+}
+
+extension View {
+    /// Keeps a scrolling page out of the header row, where the traffic lights
+    /// always show, and fades its lines out at that edge instead of slicing them.
+    func belowHeader() -> some View {
+        overlay(alignment: .top) {
+            LinearGradient(colors: [.ctxEditorBackground, .ctxEditorBackground.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: ZenMetrics.headerFade)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .clipped()
+        .padding(.top, ZenMetrics.headerHeight)
     }
 }
