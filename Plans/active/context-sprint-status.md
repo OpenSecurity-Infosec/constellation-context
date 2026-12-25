@@ -97,4 +97,4 @@ These are defaults Matt can change.
 
 ## Installed on Matt's Mac
 
-`ccd5e5f`, Dec 24, 2026. The Aa and code buttons are gone with it (see Base).
+`dc5ecca`, Dec 24, 2026. The Aa and code buttons are gone with it (see Base).
