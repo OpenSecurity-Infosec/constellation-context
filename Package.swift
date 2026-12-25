@@ -17,6 +17,7 @@ let package = Package(
         .library(name: "InkCore", targets: ["InkCore"]),
         .library(name: "ContextSQLite", targets: ["ContextSQLite"]),
         .library(name: "ContextIndex", targets: ["ContextIndex"]),
+        .library(name: "ContextMeter", targets: ["ContextMeter"]),
         .executable(name: "context-bench", targets: ["ContextBench"]),
         .executable(name: "Context", targets: ["ContextApp"]),
     ],
@@ -37,9 +38,10 @@ let package = Package(
         .target(name: "RoughSwift", exclude: ["LICENSE"]),
         .target(name: "InkCore", dependencies: ["RoughSwift"], exclude: ["Upstream/LICENSE"]),
         .target(name: "ContextSQLite", linkerSettings: [.linkedLibrary("sqlite3")]),
+        .target(name: "ContextMeter", dependencies: ["ContextAI", "ContextDomain", "ContextSQLite"]),
         .executableTarget(
             name: "ContextApp",
-            dependencies: ["ContextDomain", "ContextMath", "ContextVault", "ContextStore", "ContextHarness", "ContextAI", "ContextExport"],
+            dependencies: ["ContextDomain", "ContextMath", "ContextVault", "ContextStore", "ContextHarness", "ContextAI", "ContextExport", "ContextMeter"],
             path: "Apps/Context"
         ),
         .testTarget(name: "ContextDomainTests", dependencies: ["ContextDomain", "ContextExport"], path: "Tests/ContextDomainTests"),
@@ -51,6 +53,7 @@ let package = Package(
         .testTarget(name: "InkCoreTests", dependencies: ["InkCore"], exclude: ["Fixtures"]),
         .testTarget(name: "ContextVaultTests", dependencies: ["ContextVault"], path: "Tests/ContextVaultTests"),
         .testTarget(name: "ContextSQLiteTests", dependencies: ["ContextSQLite"], path: "Tests/ContextSQLiteTests"),
+        .testTarget(name: "ContextMeterTests", dependencies: ["ContextMeter", "ContextAI", "ContextDomain", "ContextSQLite"], path: "Tests/ContextMeterTests"),
         // Readers that need PDFKit, Vision, ImageIO, AppKit or SQLite (ADR-0003).
         .target(name: "ContextDocuments", dependencies: ["ContextDomain"]),
         .testTarget(name: "ContextDocumentsTests", dependencies: ["ContextDocuments", "ContextDomain"]),

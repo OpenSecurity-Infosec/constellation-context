@@ -66,6 +66,9 @@ final class SettingsPanelModel {
         var lookChanged: () -> Void = { ThemeRelayer.lookChanged() }
         var clipboardChanged: () -> Void = { ClipboardRelayer.changed() }
         var vaultChanged: (URL) -> Void = { VaultRelayer.baseVaultChanged($0) }
+        /// Hands the new usage rules to the meter as a value, so the
+        /// meter never reads the shared settings off the main actor.
+        var usageChanged: () -> Void = { UsageMetering.refreshRules() }
     }
 
     /// What the panel shows. A cache of the store, refreshed on every
@@ -291,6 +294,10 @@ final class SettingsPanelModel {
     }
 
     private func relay(_ id: String, _ value: Value) {
+        if id.hasPrefix("usage.") {
+            relayers.usageChanged()
+            return
+        }
         switch (id, value) {
         case ("fontSize", .number): relayers.lookChanged()
         case ("pinOnTop", .bool(let v)): relayers.pinChanged(v)

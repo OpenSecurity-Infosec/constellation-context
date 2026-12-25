@@ -64,6 +64,7 @@ cortex02 is the default computer-use and testing machine. It is a dedicated MacB
 | `Sources/ContextStore` | `NoteStore` (one pad's files, trash, and index), `Workspace` + `ContextCommand` (**the single mutation path**), the project model (`ProjectFiles`, `project.json`), and the `notes.json` migration |
 | `Sources/ContextHarness` | `ContextAssembler`, `ContextDelivery` (kept-current file and delivery log), and the `HarnessConnector`/`RouterSync` interfaces with stubs |
 | `Sources/ContextAI` | OpenAI-compatible `ModelClient`, `AIActions` → `Proposal`, `LineDiff`, and `OpencodeConfig` |
+| `Sources/ContextMeter` | Counts model calls and enforces the daily and per-job limits. Numbers, model and ids only, never text |
 | `Sources/ContextMath` | `math`/`sum`/`avg` evaluation, units, currency rates |
 | `Sources/ContextExport` | Export (txt/md/pdf) and handoff to Notes/Obsidian/Bear |
 | `Sources/InkCore`, `Sources/RoughSwift` | Whiteboards in Excalidraw's format. Always open and save through `BoardFile` (ADR-0004) |
@@ -83,7 +84,7 @@ See [automation usage and limits](../Plans/active/context-automation.md).
   - `Projects/<name>/` with `context.md`, `docs/`, and `project.json`;
   - `.trash/`, Obsidian's own trash name, with per-pad subfolders;
   - `.context/`, which is derived and safe to delete: the indexes, `projects/<name>.md` (the assembled context), and `deliveries.jsonl`.
-- **App data:** `~/Library/Application Support/ConstellationContext/` holds `settings.json`, `vaults.json` (linked vaults), `Extensions/`, the currency cache, and `notes.json.migrated-*` (the pre-vault backup).
+- **App data:** `~/Library/Application Support/ConstellationContext/` holds `settings.json`, `vaults.json` (linked vaults), `Extensions/`, the currency cache, `usage.sqlite` (tokens used), and `notes.json.migrated-*` (the pre-vault backup).
 - **Secrets:** the Keychain, service `app.constellation.Context`, with accounts `anytype.apiKey` and `ai.apiKey`.
 - **Bundle and scheme:** bundle id `app.constellation.Context`; URL scheme `context://` (`open`, `new`, `search`, `append`).
 - **Global hotkey:** ⌥A. Region OCR: ⌥⇧S.
