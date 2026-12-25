@@ -11,33 +11,74 @@ enum ZenMetrics {
     static let headerHeight: CGFloat = 28
     /// Pointer within this distance of the top edge reveals the header.
     static let headerBand: CGFloat = 44
+    /// Once revealed, the header stays until the pointer is this far from
+    /// the top edge. The gap between the bands stops flicker at the edge.
+    static let headerExitBand: CGFloat = 56
     /// Pointer within this distance of the bottom edge reveals the footer.
     static let footerBand: CGFloat = 40
+    /// Once revealed, the footer stays until the pointer retreats this far.
+    static let footerExitBand: CGFloat = 52
     /// How long the note-position dots stay after switching notes.
     static let positionFlash: Duration = .milliseconds(1200)
 }
 
-/// What chrome is visible right now. Hidden by default; the pointer near an
-/// edge reveals it, and typing hides it again.
+/// What chrome is visible right now. One rule for every group: nothing
+/// but the text at rest; the pointer near the top edge or the bottom
+/// edge reveals the matching group; it stays while the pointer is on it
+/// (with hysteresis past the band edge, so it cannot flicker) and goes
+/// when the pointer leaves or typing starts. The header also stays
+/// while a keyboard user has focus on one of its controls
+/// (`setKeyboardPinned`), so Full Keyboard Access can reach controls
+/// that are not drawn. The traffic lights are window buttons, not
+/// chrome: they always show.
 @MainActor
 final class ZenChrome: ObservableObject {
     @Published private(set) var header = false
     @Published private(set) var footer = false
     @Published private(set) var positionFlash = false
     private var flashTask: Task<Void, Never>?
+    private var pointerHeader = false
+    private var keyboardPinned = false
 
     /// `point` is measured from the top-left of the canvas; nil means the
     /// pointer left the window.
     func pointer(_ point: CGPoint?, height: CGFloat) {
-        setHeader(point.map { $0.y <= ZenMetrics.headerBand } ?? false)
-        let nearBottom = point.map { $0.y >= height - ZenMetrics.footerBand } ?? false
+        guard let point else {
+            pointerHeader = false
+            if footer { footer = false }
+            refreshHeader()
+            return
+        }
+        pointerHeader = pointerHeader
+            ? point.y <= ZenMetrics.headerExitBand
+            : point.y <= ZenMetrics.headerBand
+        let nearBottom = footer
+            ? point.y >= height - ZenMetrics.footerExitBand
+            : point.y >= height - ZenMetrics.footerBand
         if footer != nearBottom { footer = nearBottom }
+        refreshHeader()
     }
 
-    /// Typing hides everything until the pointer moves again.
+    /// Typing hides the pointer-revealed chrome until the pointer moves
+    /// again. A header pinned by keyboard focus stays: hiding it would
+    /// strand the focus on an invisible control.
     func typing() {
-        setHeader(false)
+        pointerHeader = false
         if footer { footer = false }
+        refreshHeader()
+    }
+
+    /// Pins or unpins the header for a keyboard user (VoiceOver / Full
+    /// Keyboard Access) while focus is on one of its controls.
+    func setKeyboardPinned(_ pinned: Bool) {
+        keyboardPinned = pinned
+        refreshHeader()
+    }
+
+    private func refreshHeader() {
+        let visible = pointerHeader || keyboardPinned
+        guard header != visible else { return }
+        header = visible
     }
 
     /// Briefly shows where this note sits among the pad's notes.
@@ -51,10 +92,6 @@ final class ZenChrome: ObservableObject {
         }
     }
 
-    private func setHeader(_ visible: Bool) {
-        guard header != visible else { return }
-        header = visible
-    }
 }
 
 /// Window content view that reports the pointer to `ZenChrome`. The
