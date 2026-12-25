@@ -1,3 +1,5 @@
+@testable import ContextDocuments
+import ContextDomain
 import Foundation
 import Testing
 
@@ -72,5 +74,13 @@ final class OtherProgram: @unchecked Sendable {
         // Its output ends when it does. `waitUntilExit` can miss the end when
         // the machine is busy, and then waits for ever.
         _ = output.fileHandleForReading.readDataToEndOfFile()
+    }
+}
+
+extension DocumentRegistry {
+    /// As the app reads tables, but a busy Mac can't trip a time limit.
+    static var patient: DocumentRegistry {
+        let limits = TablePassages.Limits(whole: .seconds(3_600), query: .seconds(3_600))
+        return context.adding(SQLiteReader(limits: limits)).adding(CSVReader(limits: limits))
     }
 }

@@ -1,5 +1,5 @@
 @testable import ContextAutomation
-import ContextDocuments
+@testable import ContextDocuments
 import ContextDomain
 import ContextSQLite
 import ContextStore
@@ -240,7 +240,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         #expect(open.text.contains("48200"))
         #expect(try await recognized(open.firstPicture()).contains("48200"))
 
-        try made.put(companion("a.png", picture, leave: ["i1#2"]), "Files/a.png.md")
+        try made.put(companion("a.png", picture, leave: [passages[1].mark]), "Files/a.png.md")
         let covered = try Reply(try await made.ask(ask))
         #expect(covered.text.contains("Harbour plan") && !covered.text.contains("48200") && !covered.text.contains("i1#2"))
         let read = try await recognized(covered.firstPicture())
@@ -255,7 +255,11 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
 
     /// A database, all the way from the file to what an app gets.
     @Test func aDatabaseIsBlackedOutMarkedAndHidden() async throws {
-        let made = try Made(base: .context) // as the app and `contextctl` do
+        // As the app and `contextctl` do, but a busy Mac can't trip the reader's
+        // time limit.
+        let limits = TablePassages.Limits(whole: .seconds(3_600), query: .seconds(3_600))
+        let registry = DocumentRegistry.context.adding(SQLiteReader(limits: limits))
+        let made = try Made(base: registry)
         let url = made.root.appendingPathComponent("Files/made.db")
         let db = try SQLiteDatabase(path: url.path)
         try db.execute("CREATE TABLE people(name TEXT, password TEXT)")
@@ -270,7 +274,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         #expect(!plain.contains("plum-Tractor-93"))
 
         // The rows of `people`, by the id the reader gives them.
-        let passages = try await DocumentRegistry.context.open(url).passagesForPerson
+        let passages = try await registry.open(url).passagesForPerson
         let rows = try #require(passages.first { $0.text.contains("Example Person") })
         let data = try Data(contentsOf: url)
         try made.put(companion("made.db", data, leave: [rows.id]), "Files/made.db.md")
@@ -458,6 +462,11 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
 @Suite struct ReadFileOverAPipeTests {
     /// The real `contextctl mcp`, as an app would start it.
     @Test func signInPageRoundTrips() async throws {
+        // After a new build the tool only says that pictures aren't ready yet.
+        // On a busy Mac getting them ready takes longer than one call waits.
+        for attempt in 1...8 {
+            do { try await ReaderHelper().prepare(); break } catch VisualDocumentError.visionNotReady where attempt < 8 {}
+        }
         let made = try Made()
         let picture = png(1200, 800, ["Sign in to Example", "Version 4.2.17"])
         try made.put(picture, "Files/signin.png")

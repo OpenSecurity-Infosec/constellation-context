@@ -45,7 +45,7 @@ struct IndexRecord: Sendable {
 struct IndexExtractor: Sendable {
     /// Goes up when the same bytes would now give another record. Every file
     /// is then read again.
-    static let version = 1
+    static let version = 2
 
     /// Larger files are listed by name only, and never shown to an AI.
     static let largestFile = 100 * 1_048_576
@@ -134,7 +134,7 @@ struct IndexExtractor: Sendable {
         return text
     }
 
-    private static func isText(_ format: DocumentFormat) -> Bool {
+    static func isText(_ format: DocumentFormat) -> Bool {
         switch format {
         case .markdown, .plainText, .sourceCode, .csv, .tsv, .excalidraw, .excalidrawMarkdown: true
         case .png, .jpeg, .gif, .webp, .heic, .tiff, .pdf, .docx, .sqlite, .unknown: false
