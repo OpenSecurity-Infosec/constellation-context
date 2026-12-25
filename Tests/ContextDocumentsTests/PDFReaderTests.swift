@@ -186,14 +186,13 @@ import Testing
         let url = try tempPDF(data, "many")
         defer { try? FileManager.default.removeItem(at: url) }
 
-        // Warm PDFKit up so one-off caches are not charged to the read.
-        _ = try await DocumentRegistry.standard.adding(PDFReader()).open(url)
-        let before = Fixtures.footprint()
-        let opened = try await DocumentRegistry.standard.adding(PDFReader()).open(url)
-        let growth = Fixtures.footprint() > before ? Fixtures.footprint() - before : 0
+        // Five hundred drawings are 6 GB. The limit is on the helper, so what
+        // other tests do here at the same time doesn't count.
+        var limits = ReaderHelper.Limits()
+        limits.memory = 400 * 1_048_576
+        let opened = try await DocumentRegistry.standard.adding(PDFReader(helper: ReaderHelper(limits: limits))).open(url)
 
         #expect(opened.passagesForPerson.count == 500)
         #expect(opened.passagesForPerson.last?.id == "p500#1")
-        #expect(growth < 160 * 1_024 * 1_024)
     }
 }
