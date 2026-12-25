@@ -313,6 +313,35 @@ private actor Gate {
         return view.subviews.lazy.compactMap { grid(in: $0) }.first
     }
 
+    @Test func namesAndCellsThatTurnTheDirection() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pane-names-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("a.csv")
+        try Data("na\u{202E}me,other\nx\u{202E}y,plain\n".utf8).write(to: url)
+        let board = PrivateTablePasteboard()
+        defer { NSPasteboard(name: board.name).releaseGlobally() }
+        let model = TablePaneModel(url: url, pasteboard: board)
+        await model.load()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TablePane(model: model, title: "a.csv"))
+        try await until("columns") {
+            window.layoutIfNeeded()
+            return grid(in: window.contentView)?.numberOfColumns == 2
+        }
+        let table = try #require(grid(in: window.contentView))
+        #expect(table.tableColumns.map(\.title) == ["na\u{FFFD}me", "other"])
+        let cells = table.tableColumns.compactMap { table.delegate?.tableView?(table, viewFor: $0, row: 0) as? NSTableCellView }
+        #expect(cells.map { $0.textField?.stringValue } == ["x\u{202E}y", "plain"])
+        #expect(cells.allSatisfy { $0.textField?.baseWritingDirection == .leftToRight })
+        #expect(cells.first?.accessibilityLabel() == "na\u{FFFD}me: x\u{202E}y")
+        model.copyRows(at: [0])
+        #expect(board.string == "x\u{202E}y\tplain")
+        window.contentView = nil
+        await model.close()
+    }
+
     @Test func valuesStayUnderTheirHeaders() async throws {
         let file = FakeTableFile()
         let model = TablePaneModel(pasteboard: PrivateTablePasteboard()) { file }

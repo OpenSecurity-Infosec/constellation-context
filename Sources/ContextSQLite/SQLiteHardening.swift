@@ -41,7 +41,9 @@ extension SQLiteDatabase {
         }
         let state = UntrustedState()
         try withHandle { db in
-            sqlite3_limit(db, SQLITE_LIMIT_SQL_LENGTH, 1_000_000)
+            // Also holds for each table's own definition, names and all: one
+            // that is over the limit keeps the whole file from opening.
+            sqlite3_limit(db, SQLITE_LIMIT_SQL_LENGTH, Int32(Self.largestStoredValue))
             sqlite3_limit(db, SQLITE_LIMIT_EXPR_DEPTH, 500)
             sqlite3_limit(db, SQLITE_LIMIT_COMPOUND_SELECT, 50)
             sqlite3_limit(db, SQLITE_LIMIT_ATTACHED, 0)
@@ -54,7 +56,9 @@ extension SQLiteDatabase {
     }
 
     public struct UntrustedItem: Sendable, Equatable {
-        public enum Kind: Sendable, Equatable { case table, view, virtualTable }
+        /// A side table holds the insides of a virtual table, such as
+        /// `ft_content` of the full-text table `ft`.
+        public enum Kind: Sendable, Equatable { case table, view, virtualTable, sideTable }
         public let name: String
         public let kind: Kind
         public let hasGeneratedColumns: Bool
@@ -77,6 +81,7 @@ extension SQLiteDatabase {
             SELECT DISTINCT m.name FROM sqlite_schema AS m, pragma_table_xinfo(m.name) AS x
              WHERE m.type = 'table' AND m.rootpage > 0 AND x.hidden = 2
             """).compactMap { $0.text(at: 0) })
+        let side = try sideTables(state)
         var items: [UntrustedItem] = []
         var total = 0
         var views: [String: String] = [:]
@@ -89,11 +94,24 @@ extension SQLiteDatabase {
             total += 1
             guard items.count < limit else { continue }
             items.append(UntrustedItem(
-                name: name, kind: isVirtual ? .virtualTable : row.text(at: 1) == "view" ? .view : .table,
+                name: name, kind: isVirtual ? .virtualTable : row.text(at: 1) == "view" ? .view : side.contains(name) ? .sideTable : .table,
                 hasGeneratedColumns: generated.contains(name)))
         }
         state.viewSizes = SQLiteViewSizes(texts: views)
         return (items, total)
+    }
+
+    /// SQLite knows which tables are the insides of a virtual table. To list
+    /// them it also starts to compile every view, for its columns, and nothing
+    /// could stop a hostile one. So every SELECT is refused meanwhile: the list
+    /// needs none, and SQLite goes on without those columns.
+    private func sideTables(_ state: UntrustedState) throws -> Set<String> {
+        state.isListingTables = true
+        defer {
+            state.isListingTables = false
+            state.refusal = nil
+        }
+        return Set(try query("PRAGMA main.table_list").filter { $0.text(at: 2) == "shadow" }.compactMap { $0.text(at: 1) })
     }
 
     /// Runs one SELECT over `table`, or its `PRAGMA table_xinfo`, inside the
@@ -112,7 +130,12 @@ extension SQLiteDatabase {
             return try query(sql, bindings: bindings)
         } catch let error as SQLiteError {
             guard !error.isStop else { throw error }
+            // SQLite refuses some itself, before it asks us. Only its message
+            // tells which. The message can quote the file, so it goes no further.
+            let message = error.code == SQLITE_ERROR ? try withHandle { String(cString: sqlite3_errmsg($0)) } : ""
             if let refusal = state.refusal { throw refusal }
+            if message.hasPrefix("unsafe use of virtual table") { throw UntrustedRefusal.virtualTable }
+            if message.hasPrefix("no such function") || message.hasPrefix("unsafe use of") { throw UntrustedRefusal.function }
             // The program was longer than the limit; SQLite reports that as
             // running out of memory.
             if error.code == SQLITE_NOMEM { throw UntrustedRefusal.tooComplicated }
@@ -192,6 +215,7 @@ final class UntrustedState {
     var virtualTables: Set<String> = []
     var viewSizes = SQLiteViewSizes(texts: [:])
     var isReadingSchema = false
+    var isListingTables = false
     var refusal: UntrustedRefusal?
 
     func refuse(_ reason: UntrustedRefusal) -> Int32 {
@@ -207,7 +231,10 @@ private let untrustedAuthorizer: @convention(c) (
     guard let context else { return SQLITE_DENY }
     let state = Unmanaged<UntrustedState>.fromOpaque(context).takeUnretainedValue()
     func name(_ pointer: UnsafePointer<CChar>?) -> String { pointer.map { String(cString: $0).lowercased() } ?? "" }
+    if state.isListingTables, action != SQLITE_PRAGMA || name(first) != "table_list" { return SQLITE_DENY }
     switch action {
+    case SQLITE_PRAGMA where state.isListingTables:
+        return SQLITE_OK
     case SQLITE_SELECT, SQLITE_RECURSIVE:
         return SQLITE_OK
     case SQLITE_READ:

@@ -61,7 +61,7 @@ final class OtherProgram: @unchecked Sendable {
         input.fileHandleForWriting.write(Data("\(sql)\n.print \(done)\n".utf8))
         var seen = Data()
         while seen.range(of: Data(done.utf8)) == nil {
-            let more = output.fileHandleForReading.availableData
+            let more = autoreleasepool { output.fileHandleForReading.availableData }
             guard !more.isEmpty else { break }
             seen += more
         }

@@ -297,6 +297,7 @@ struct CSVLayout: Sendable {
 /// every call first checks that the file is still the one that was opened.
 public actor CSVTableFile: TableFile {
     private let source: TableSource
+    private let queue: DispatchSerialQueue
     nonisolated let layout: CSVLayout
     nonisolated let hasHeader: Bool
     private let columns: [TableColumn]
@@ -314,7 +315,15 @@ public actor CSVTableFile: TableFile {
     private static let mostSorted = 2_000_000
     private static let mostSortText = 64 * 1_048_576
 
+    /// Its own thread, as for a database.
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
     public static func open(_ url: URL, timeLimit: Duration = .seconds(2)) async throws -> CSVTableFile {
+        let queue = TableQueue.make()
+        return try await TableQueue.run(on: queue) { try open(url, timeLimit: timeLimit, queue: queue) }
+    }
+
+    private static func open(_ url: URL, timeLimit: Duration, queue: DispatchSerialQueue) throws -> CSVTableFile {
         let source = try TableSource(url)
         let size = source.version.size
         guard size > 0 else { throw TableError.empty }
@@ -328,10 +337,11 @@ public actor CSVTableFile: TableFile {
             return try source.read(at: offset, into: buffer)
         }
         try source.checkUnchanged()
-        return try CSVTableFile(source: source, layout: layout, name: url.deletingPathExtension().lastPathComponent, timeLimit: timeLimit)
+        return try CSVTableFile(queue: queue, source: source, layout: layout, name: url.deletingPathExtension().lastPathComponent, timeLimit: timeLimit)
     }
 
-    private init(source: TableSource, layout: CSVLayout, name: String, timeLimit: Duration) throws {
+    private init(queue: DispatchSerialQueue, source: TableSource, layout: CSVLayout, name: String, timeLimit: Duration) throws {
+        self.queue = queue
         self.source = source
         self.layout = layout
         self.name = name.isEmpty ? "Table" : name

@@ -82,9 +82,13 @@ SQLite and CSV/TSV files open as a `TableFile`: tables, columns, pages of rows, 
 - before a view runs, `EXPLAIN` lists what it calls, and one round may cost at most about half a second;
 - before a view is compiled, its size with all views inside it written out is estimated from its text, and a view that would grow too large is refused.
 
-A refused function, a time limit and an unsupported feature each have their own sentence. "Damaged" is said only when SQLite says so, and only when the damaged page is reached. Virtual tables such as rtree and full-text search are named but not shown.
+A refused function, a time limit and an unsupported feature each have their own sentence. "Damaged" is said only when SQLite says so, and only when the damaged page is reached. Virtual tables such as rtree and full-text search, and the side tables that hold their insides, are named but not shown.
 
 **SQLite's defensive mode is not set.** `sqlite3_db_config` takes variable arguments, which Swift can't call without a small C target. Defensive mode stops SQL from damaging a file through the schema or shadow tables. Here the file is a throwaway copy, `query_only` is on and the authorizer refuses every write, so it would add a second lock on a closed door. If Context ever runs SQL that a stranger wrote whole, add the C target first.
+
+**Names** can hold characters that can't be seen or that turn the direction of text. On screen, for VoiceOver and for an AI, `�` stands for each. Cells keep their text, and copying gives the real text. A table whose name is over 10,000 bytes is only listed. A definition over 10 MB keeps the whole file from opening.
+
+**Each open file has its own queue**, so a slow query never takes one of Swift's few shared threads.
 
 **CSV** is read once to find its rows, and one handle stays open. Every call checks size, date and inode, and says "This file changed" when they differ. A quote that is never closed is plain text. The first row is the header when its cells are all different, not empty and not numbers.
 

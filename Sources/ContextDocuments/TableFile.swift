@@ -13,6 +13,8 @@ public struct TableColumn: Sendable, Equatable {
         self.declaredType = declaredType
     }
 
+    public var shownName: String { TableNames.shown(name) }
+
     public var isNumericType: Bool {
         let type = declaredType.uppercased()
         return ["INT", "REAL", "FLOA", "DOUB", "NUM", "DEC"].contains { type.contains($0) }
@@ -31,6 +33,35 @@ public struct TableInfo: Sendable, Equatable {
         self.name = name
         self.isView = isView
         self.problem = problem
+    }
+}
+
+extension TableInfo {
+    public var shownName: String { TableNames.shown(name) }
+}
+
+/// Names in a file can hold characters that can't be seen, or that turn the
+/// direction of the words around them, so that one name passes for another.
+public enum TableNames {
+    static let longest = 200
+
+    /// The name for people and AIs: `�` stands for each such character, a
+    /// line break or tab is a space, and a very long name is cut.
+    public static func shown(_ name: String) -> String {
+        let scalars = name.unicodeScalars
+        let end = scalars.index(scalars.startIndex, offsetBy: longest, limitedBy: scalars.endIndex) ?? scalars.endIndex
+        var shown = String.UnicodeScalarView()
+        for scalar in scalars[..<end] {
+            switch scalar.properties.generalCategory {
+            case _ where "\n\r\t".unicodeScalars.contains(scalar): shown.append(" ")
+            case .control, .format, .lineSeparator, .paragraphSeparator: shown.append("\u{FFFD}")
+            // Others that are never drawn. The marks that choose a picture's
+            // style stay: they belong to the emoji before them.
+            case _ where scalar.properties.isDefaultIgnorableCodePoint && !(0xFE00...0xFE0F).contains(scalar.value): shown.append("\u{FFFD}")
+            default: shown.append(scalar)
+            }
+        }
+        return String(shown) + (end < scalars.endIndex ? "…" : "")
     }
 }
 
@@ -249,6 +280,8 @@ public struct TableError: Error, Sendable, Equatable, CustomStringConvertible {
     public static let refusedFunction = TableError("This uses a function Context doesn't run on files from others, so its rows can't be shown.")
     public static let tooManyTables = TableError("This database has more tables than Context lists.")
     public static let specialTable = TableError("This is a special kind of table that Context can't show.")
+    public static let sideTable = TableError("This holds the inner workings of a special kind of table, so Context doesn't show it.")
+    public static let nameTooLong = TableError("This table's name is too long, so it can't be shown.")
     public static let tooComplicated = TableError("This view is too complicated for Context to run safely.")
     public static let unsupported = TableError("This uses a database feature Context doesn't support, so it can't be shown.")
     public static let valueTooBig = TableError("A value here is too big for Context to read safely.")
@@ -408,8 +441,8 @@ enum TablePassages {
     }
 
     static func passages(of file: any TableFile, timeLimit: Duration = timeLimit) async throws -> [Passage] {
-        let tables = try await file.tables()
-        guard !tables.isEmpty else {
+        let all = try await file.tables()
+        guard !all.isEmpty else {
             return [Passage(id: Passage.id("t", 1, 1), text: "This file has no tables.", place: "Tables")]
         }
         let deadline = ContinuousClock.now.advanced(by: timeLimit)
@@ -417,18 +450,25 @@ enum TablePassages {
         var left = bytes
         var leftOut: [String] = []
         /// False when the passage no longer fits.
-        func add(_ table: Int, _ number: Int, _ text: String, _ place: String) -> Bool {
-            let passage = Passage(id: Passage.id("t", table, number), text: text, place: place)
+        func add(letter: Character = "t", _ table: Int, _ number: Int, _ text: String, _ place: String) -> Bool {
+            let passage = Passage(id: Passage.id(letter, table, number), text: text, place: place)
             guard text.utf8.count <= left else { return false }
             left -= text.utf8.count
             passages.append(passage)
             return true
         }
+        // The insides of a special table say nothing about the file.
+        let side = all.count { $0.problem == .sideTable }
+        let tables = all.filter { $0.problem != .sideTable }
+        if side > 0 {
+            let words = side == 1 ? "1 table holds" : "\(side) tables hold"
+            _ = add(letter: "y", 1, 1, "\(words) the inner workings of special tables and can't be shown.", "Side tables")
+        }
         if tables.count > Self.tables { leftOut.append("\(tables.count - Self.tables) more tables") }
 
         reading: for (index, table) in tables.prefix(Self.tables).enumerated() {
             let number = index + 1
-            let name = short(table.name, nameLength)
+            let name = short(table.shownName, nameLength)
             let kind = table.isView ? "View" : "Table"
             var shape: TableShape?
             var problem = table.problem
@@ -458,8 +498,8 @@ enum TablePassages {
             let columns = shape.columns.prefix(Self.columns)
             if shape.columnCount > columns.count { leftOut.append("\(shape.columnCount - columns.count) more columns in \(name)") }
             for (columnIndex, column) in columns.enumerated() {
-                let columnName = short(column.name, nameLength)
-                let type = column.declaredType.isEmpty ? "" : " (\(short(column.declaredType, 40)))"
+                let columnName = short(column.shownName, nameLength)
+                let type = column.declaredType.isEmpty ? "" : " (\(short(TableNames.shown(column.declaredType), 40)))"
                 guard add(number, columnIndex + 2, "Column \(columnName)\(type) in \(name).", "\(name), column \(columnName)") else {
                     leftOut.append("everything after column \(columnIndex) of \(name)")
                     break reading
@@ -470,7 +510,7 @@ enum TablePassages {
                 do {
                     let page = try await file.page(table: table.name, offset: 0, limit: sampleRows, sort: nil, filter: nil)
                     let lines = page.rows.map { row in
-                        zip(columns, row).map { "\(short($0.name, nameLength)): \(short($1.displayText, cellLength))" }.joined(separator: "; ")
+                        zip(columns, row).map { "\(short($0.shownName, nameLength)): \(short($1.displayText, cellLength))" }.joined(separator: "; ")
                     }
                     sample = lines.isEmpty ? "No rows in \(name)." : "Sample rows from \(name):\n" + lines.joined(separator: "\n")
                 } catch let error as TableError {

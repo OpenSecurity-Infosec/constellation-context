@@ -398,11 +398,110 @@ import Testing
         let tables = try await file.tables()
         #expect(tables.filter { $0.problem == .specialTable }.map(\.name) == ["f", "r"])
         #expect(try await file.page(table: "t", offset: 0).rows == [[.int(1)]])
-        for name in ["f", "r", "vf", "vj"] {
+        for name in ["f", "r", "vf", "vj", "vp"] {
             #expect(await error { try await file.page(table: name, offset: 0) } == .specialTable, "\(name)")
         }
-        // SQLite refuses this one itself, before we are asked.
-        #expect(await error { try await file.page(table: "vp", offset: 0) } == .unsupported)
+    }
+
+    @Test func aHugeNameSparesTheOtherTables() async throws {
+        let folder = try TableFolder()
+        let huge = String(repeating: "n", count: 1_100_000)
+        let url = try make(folder, ["CREATE TABLE t(a)", "INSERT INTO t VALUES(1)"])
+        let writer = try OtherProgram(database: url)
+        writer.run("CREATE TABLE \"\(huge)\"(a); CREATE TABLE \"\(huge)2\"(a);")
+        writer.stop()
+        let file = try await open(url)
+        let tables = try await file.tables()
+        let cut = String(repeating: "n", count: 60) + "…"
+        #expect(tables == [TableInfo(name: cut, problem: .nameTooLong), TableInfo(name: cut + " (2)", problem: .nameTooLong), TableInfo(name: "t")])
+        #expect(try await file.page(table: "t", offset: 0).rows == [[.int(1)]])
+        #expect(await error { try await file.page(table: cut, offset: 0) } == .nameTooLong)
+        #expect(try await TablePassages.passages(of: file).contains { $0.text == "Table t: 1 row, 1 columns." })
+    }
+
+    /// Hostile views are there because SQLite compiles views to list tables.
+    @Test func sideTablesAreNamedOnly() async throws {
+        let folder = try TableFolder()
+        var statements = ["CREATE VIRTUAL TABLE ft USING fts5(body)", "CREATE VIRTUAL TABLE old USING fts4(body)", "CREATE VIRTUAL TABLE r USING rtree(id, a, b)",
+                          "CREATE TABLE ft_mine(a)", "CREATE TABLE t_content(a)", "INSERT INTO t_content VALUES(1)", "CREATE VIEW n0 AS SELECT a FROM t_content"]
+        for level in 1...9 { statements.append("CREATE VIEW n\(level) AS SELECT \(Array(repeating: "a", count: 10).joined(separator: "||")) AS a FROM n\(level - 1)") }
+        let file = try await open(make(folder, statements))
+        let tables = try await file.tables()
+        let side = tables.filter { $0.problem == .sideTable }.map(\.name)
+        #expect(Set(side).isSuperset(of: ["ft_config", "ft_content", "ft_data", "ft_docsize", "ft_idx", "old_content", "old_segdir", "old_segments",
+                                          "r_node", "r_parent", "r_rowid"]))
+        #expect(tables.filter { $0.problem == .specialTable }.map(\.name) == ["ft", "old", "r"])
+        #expect(!side.contains("ft_mine") && !side.contains("t_content"))
+        #expect(await error { try await file.page(table: "ft_config", offset: 0) } == .sideTable)
+        #expect(try await file.page(table: "t_content", offset: 0).rows == [[.int(1)]])
+        #expect(try await file.page(table: "n1", offset: 0).rows.count == 1)
+
+        let passages = try await TablePassages.passages(of: file)
+        #expect(passages.filter { $0.text.contains("\(side.count) tables hold the inner workings") }.count == 1)
+        #expect(!passages.contains { $0.text.contains("ft_config") })
+        #expect(Set(passages.map(\.id)).count == passages.count)
+    }
+
+    @Test func namesShowWhatCannotBeSeen() async throws {
+        for value: UInt32 in [0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x200E, 0x200F, 0x200B, 0x200C, 0x200D, 0xFEFF, 0x2060, 0x061C, 0x01, 0x1B, 0x7F, 0x85, 0x2028, 0xE0041, 0x3164] {
+            let hidden = String(try #require(Unicode.Scalar(value)))
+            #expect(TableNames.shown("a\(hidden)b") == "a\u{FFFD}b", "\(String(value, radix: 16))")
+        }
+        #expect(TableNames.shown("open\nports ❤️ ñ שם") == "open ports ❤️ ñ שם")
+        #expect(TableNames.shown(String(repeating: "x", count: 1_000)) == String(repeating: "x", count: 200) + "…")
+
+        let folder = try TableFolder()
+        let file = try await open(make(folder, ["CREATE TABLE \"us\u{202E}ers\"(\"na\u{200B}me\" \"TE\u{2066}XT\")", "INSERT INTO \"us\u{202E}ers\" VALUES('a\u{202E}b')"]))
+        let text = try await TablePassages.passages(of: file).map { $0.text + $0.place }.joined(separator: "\n")
+        #expect(text.contains("Column na\u{FFFD}me (TE\u{FFFD}XT) in us\u{FFFD}ers."))
+        #expect(!text.unicodeScalars.contains { [0x200B, 0x2066].contains($0.value) })
+        // The cell keeps its text.
+        #expect(text.contains("na\u{FFFD}me: a\u{202E}b"))
+        #expect(TableCell.text("a\u{202E}b").copyText == "a\u{202E}b")
+    }
+
+    /// Swift's shared threads are as many as the cores. With more readers busy
+    /// than that, everything else in the app must still run.
+    @Test func busyReadersLeaveSwiftsThreadsAlone() async throws {
+        let folder = try TableFolder()
+        let url = try make(folder, ["CREATE VIEW silent AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c WHERE x < 0"])
+        let cores = ProcessInfo.processInfo.activeProcessorCount
+        let busy = Mutex<Set<Int>>([]), ended = Atomic<Int>(0)
+        var readers: [Task<Void, Never>] = []
+        for index in 0..<(cores + 4) {
+            let file = try await open(url)
+            let old = file.database.stopRequested
+            file.database.stopRequested = {
+                _ = busy.withLock { $0.insert(index) }
+                return old?() ?? false
+            }
+            readers.append(Task { @Sendable in
+                _ = try? await file.page(table: "silent", offset: 0)
+                ended.add(1, ordering: .relaxed)
+            })
+        }
+        try await wait { busy.withLock { $0.count } == cores + 4 }
+        // As many small tasks at once as there are shared threads.
+        await withTaskGroup(of: Void.self) { group in for _ in 0..<cores { group.addTask { await Task.yield() } } }
+        #expect(ended.load(ordering: .relaxed) == 0)
+        readers.forEach { $0.cancel() }
+        for reader in readers { await reader.value }
+    }
+
+    @Test func bothKindsReadOnTheirOwnQueue() async throws {
+        let folder = try TableFolder()
+        let seen = Mutex<[String]>([])
+        var copy = SQLiteCopy()
+        copy.beforeCopy = { seen.withLock { $0.append(queueName()) } }
+        let database = try await SQLiteTableFile.open(make(folder, ["CREATE TABLE t(a)"]), timeLimit: Self.patient, copy: copy)
+        let list = try await CSVTableFile.open(folder.write("a.csv", Data("a,b\n1,2\n".utf8)))
+        #expect(seen.withLock { $0 } == ["context.table-file"])
+        #expect(await database.currentQueue() == "context.table-file")
+        #expect(await list.currentQueue() == "context.table-file")
+        #expect(try await TableQueue.run(on: TableQueue.make()) {
+            try await Task.sleep(for: .milliseconds(1))
+            return queueName()
+        } == "context.table-file")
     }
 
     // MARK: - Formulas from the file
@@ -437,8 +536,7 @@ import Testing
         let file = try await open(make(folder, statements))
         for (index, formula) in refused.enumerated() {
             let found = await error { try await file.page(table: "v\(index)", offset: 0) }
-            #expect(found == .refusedFunction || found == .unsupported, "\(formula): \(found?.message ?? "ran")")
-            #expect(found != .damaged)
+            #expect(found == .refusedFunction, "\(formula): \(found?.message ?? "ran")")
         }
         #expect(await error { try await file.page(table: "reads", offset: 0) } == .refusedFunction)
         // The stored column still shows.
@@ -574,3 +672,7 @@ import Testing
         #expect(try await DocumentRegistry.context.open(url).passagesForPerson.map(\.id) == passages.map(\.id))
     }
 }
+
+private func queueName() -> String { String(cString: __dispatch_queue_get_label(nil)) }
+private extension SQLiteTableFile { func currentQueue() -> String { queueName() } }
+private extension CSVTableFile { func currentQueue() -> String { queueName() } }

@@ -420,14 +420,14 @@ struct TablePane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(title)
+            Text(TableNames.shown(title))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
-                .accessibilityLabel("File \(title)")
+                .accessibilityLabel("File \(TableNames.shown(title))")
             HStack(spacing: 0) {
                 sidebar
                 Divider()
@@ -435,7 +435,7 @@ struct TablePane: View {
                     filterLine
                     Divider()
                     TableGrid(model: model)
-                        .accessibilityLabel(model.selectedTable.map { "Table \($0)" } ?? "Table")
+                        .accessibilityLabel(model.selectedInfo.map { "Table \($0.shownName)" } ?? "Table")
                         .accessibilityIdentifier("tableGrid")
                     if let message = model.errorMessage ?? model.notice {
                         HStack(spacing: 10) {
@@ -484,7 +484,7 @@ struct TablePane: View {
                             Task { await model.selectTable(table.name) }
                         } label: {
                             HStack {
-                                Text(table.name)
+                                Text(table.shownName)
                                     .lineLimit(1)
                                 Spacer()
                                 Text(Self.shortCount(model.totals[table.name]))
@@ -503,8 +503,8 @@ struct TablePane: View {
                         }
                         .buttonStyle(.plain)
                         .opacity(table.problem == nil ? 1 : 0.5)
-                        .accessibilityLabel("\(table.name), \(table.problem?.message ?? model.totals[table.name]?.words ?? "counting rows")")
-                        .accessibilityIdentifier("tableList-\(table.name)")
+                        .accessibilityLabel("\(table.shownName), \(table.problem?.message ?? model.totals[table.name]?.words ?? "counting rows")")
+                        .accessibilityIdentifier("tableList-\(table.shownName)")
                     }
                 }
                 .padding(8)
@@ -541,7 +541,7 @@ struct TablePane: View {
         HStack(spacing: 10) {
             if let filter = model.filter {
                 HStack(spacing: 6) {
-                    Text("\(filter.column) \(filter.op.label) \(filter.value)")
+                    Text("\(TableNames.shown(filter.column)) \(filter.op.label) \(filter.value)")
                     Button {
                         Task { await model.applyFilter(nil) }
                     } label: {
@@ -557,7 +557,7 @@ struct TablePane: View {
             }
             if showFilterEditor {
                 Picker("Column", selection: $filterColumn) {
-                    ForEach(model.columns, id: \.name) { Text($0.name).tag($0.name) }
+                    ForEach(model.columns, id: \.name) { Text($0.shownName).tag($0.name) }
                 }
                 .frame(width: 150)
                 .accessibilityIdentifier("tableFilterColumn")
@@ -668,7 +668,7 @@ private struct TableGrid: NSViewRepresentable {
                 let name = model.columns[index].name
                 // Largest first points down, as on the screen design.
                 let arrow = model.sort?.column == name ? (model.sort?.direction == .descending ? " ↓" : " ↑") : ""
-                item.title = name.replacingOccurrences(of: "\n", with: " ") + arrow
+                item.title = model.columns[index].shownName + arrow
             }
         }
 
@@ -689,6 +689,9 @@ private struct TableGrid: NSViewRepresentable {
                 current.columns.indices.contains(columnIndex)
                     && current.columns[columnIndex].isNumericType ? .right : .left
             }
+            // Each cell is a line of its own that starts on the left, so
+            // characters that turn the direction stop at its edge.
+            field.baseWritingDirection = .leftToRight
             field.identifier = NSUserInterfaceItemIdentifier("cell")
             cellView.addSubview(field)
             cellView.textField = field
@@ -701,7 +704,7 @@ private struct TableGrid: NSViewRepresentable {
             let cell = MainActor.assumeIsolated { current.cell(row: row, column: columnIndex) }
             if let cell {
                 field.stringValue = cell.displayText
-                cellView.setAccessibilityLabel("\(shown.columns.indices.contains(columnIndex) ? shown.columns[columnIndex].name : ""): \(cell.displayText)")
+                cellView.setAccessibilityLabel("\(shown.columns.indices.contains(columnIndex) ? shown.columns[columnIndex].shownName : ""): \(cell.displayText)")
             } else {
                 MainActor.assumeIsolated { current.ensureRow(row) }
             }

@@ -18,6 +18,8 @@ public actor SQLiteTableFile: TableFile {
     static let mostTables = 2_000
     /// A stored text longer than this shows its size instead.
     static let largestShownText = 1_000_000
+    /// A table with a longer name than this, in bytes, is only listed.
+    static let longestName = 10_000
 
     nonisolated let folder: CopyFolder
     nonisolated let database: SQLiteDatabase
@@ -25,6 +27,8 @@ public actor SQLiteTableFile: TableFile {
     private let timeLimit: Duration
     private let items: [String: SQLiteDatabase.UntrustedItem]
     private let list: [TableInfo]
+    private let problems: [String: TableError]
+    private let queue: DispatchSerialQueue
     private var shapes: [String: Shape] = [:]
     private var closed = false
 
@@ -41,16 +45,40 @@ public actor SQLiteTableFile: TableFile {
         var showsGenerated = true
     }
 
-    private init(folder: CopyFolder, database: SQLiteDatabase, stop: StopFlag, timeLimit: Duration,
+    /// Its own thread: a query can take seconds, and Swift has only a few
+    /// shared ones.
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    private init(queue: DispatchSerialQueue, folder: CopyFolder, database: SQLiteDatabase, stop: StopFlag, timeLimit: Duration,
                  items: [SQLiteDatabase.UntrustedItem], unlisted: Int) {
+        self.queue = queue
         self.folder = folder
         self.database = database
         self.stop = stop
         self.timeLimit = timeLimit
         self.items = Dictionary(items.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-        list = items.map {
-            TableInfo(name: $0.name, isView: $0.kind == .view, problem: $0.kind == .virtualTable ? .specialTable : nil)
-        } + (unlisted > 0 ? [TableInfo(name: "\(unlisted.formatted()) more", problem: .tooManyTables)] : [])
+        var names = Set(items.map(\.name))
+        let known = items.map { item -> TableInfo in
+            var name = item.name
+            var problem: TableError? = switch item.kind {
+            case .virtualTable: .specialTable
+            case .sideTable: .sideTable
+            case .table, .view: nil
+            }
+            if name.utf8.count > Self.longestName {
+                problem = .nameTooLong
+                let start = String(name.prefix(60)) + "…"
+                name = start
+                var number = 1
+                while !names.insert(name).inserted {
+                    number += 1
+                    name = "\(start) (\(number))"
+                }
+            }
+            return TableInfo(name: name, isView: item.kind == .view, problem: problem)
+        }
+        problems = Dictionary(known.compactMap { info in info.problem.map { (info.name, $0) } }, uniquingKeysWith: { first, _ in first })
+        list = known + (unlisted > 0 ? [TableInfo(name: "\(unlisted.formatted()) more", problem: .tooManyTables)] : [])
     }
 
     // Folder first: SQLite doesn't bother to tidy up a database whose file is
@@ -68,6 +96,11 @@ public actor SQLiteTableFile: TableFile {
     }
 
     static func open(_ url: URL, timeLimit: Duration, copy: SQLiteCopy) async throws -> SQLiteTableFile {
+        let queue = TableQueue.make()
+        return try await TableQueue.run(on: queue) { try await open(url, timeLimit: timeLimit, copy: copy, queue: queue) }
+    }
+
+    private static func open(_ url: URL, timeLimit: Duration, copy: SQLiteCopy, queue: DispatchSerialQueue) async throws -> SQLiteTableFile {
         CopyFolder.cleanUpStale()
         // Whatever goes wrong below, letting go of `folder` removes the copy.
         let folder = try await copy.make(of: url)
@@ -81,7 +114,7 @@ public actor SQLiteTableFile: TableFile {
                     try database.withTimeLimit(timeLimit) { try $0.readUntrustedSchema(limit: mostTables) }
                 } onCancel: { stop.isSet.store(true, ordering: .relaxed); database.cancel() }
                 try TableError.checkCancelled()
-                return SQLiteTableFile(folder: folder, database: database, stop: stop, timeLimit: timeLimit,
+                return SQLiteTableFile(queue: queue, folder: folder, database: database, stop: stop, timeLimit: timeLimit,
                                        items: schema.items, unlisted: schema.total - schema.items.count)
             } catch {
                 folder.remove()
@@ -175,8 +208,8 @@ public actor SQLiteTableFile: TableFile {
     }
 
     private func shapeNow(_ table: String) throws -> Shape {
-        guard let item = items[table] else { throw TableError.noSuchTable }
-        guard item.kind != .virtualTable else { throw TableError.specialTable }
+        if let problem = problems[table] { throw problem }
+        guard items[table] != nil else { throw TableError.noSuchTable }
         if let known = shapes[table] { return known }
         let rows = try database.untrustedQuery("PRAGMA table_xinfo(\(table.sqlQuotedLiteral))", reading: table, work: .formulas)
         let shown = rows.prefix(TableShape.mostColumns)

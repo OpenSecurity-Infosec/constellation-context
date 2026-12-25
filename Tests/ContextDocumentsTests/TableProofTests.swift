@@ -177,7 +177,7 @@ struct TableProofTests {
         }
         isDone.store(true, ordering: .relaxed)
         let rounds = await feeding.value
-        print("PROOF \(journal): \(opens) opens, \(good) whole, \(mixed) mixed, \(busy) said busy, \(states.count) different states, \(rounds) transactions meanwhile")
+        print("PROOF \(journal): \(opens) opens, \(good) whole, \(mixed) mixed, \(busy) said busy, \(states.count) different states, \(rounds) transactions meanwhile, peak \(peak()) MB")
         #expect(mixed == 0)
         #expect(good > 0)
     }
