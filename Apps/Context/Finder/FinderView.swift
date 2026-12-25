@@ -592,7 +592,7 @@ final class FinderCell: NSView {
         }
 
         let title = Self.text(item.name, 16, ContextTheme.ink)
-        let width = min(ceil(title.size().width) + 1, limit - 54 - 10 - (item.isPrivate ? 18 : 0))
+        let width = max(0, min(ceil(title.size().width) + 1, limit - 54 - 10 - (item.isPrivate ? 18 : 0)))
         title.draw(with: NSRect(x: 54, y: 8, width: width, height: 21), options: Self.oneLine)
         if item.isPrivate { Self.lock.map { Self.draw($0, centeredIn: NSRect(x: 54 + width + 4, y: 12, width: 12, height: 13)) } }
 

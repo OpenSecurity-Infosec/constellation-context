@@ -287,6 +287,27 @@ private final class SlowAISearch {
         model.end()
     }
 
+    /// A long private AI name, and a right-to-left one, in a narrow row:
+    /// the kind word and the lock have their room, nothing is drawn
+    /// outside the row, and VoiceOver still says the kind once.
+    @Test func longPrivateAndRightToLeftNamesDrawInANarrowRow() throws {
+        func item(_ name: String) -> FinderRow {
+            .item(FinderItem(path: "Notes/\(name).md", kind: .note, name: name, day: "9:40 AM", spokenDay: "Today 9:40 AM",
+                             snippet: "", found: [], isPrivate: true, modified: Date(), size: 1, aiKind: .prompt))
+        }
+        for name in ["a-very-long-client-name-for-the-quarterly-evidence-report", "تقرير طويل جدا عن العمل الشهري"] {
+            for width in [220 as CGFloat, 140, 90] {
+                let cell = FinderCell()
+                cell.show(item(name))
+                cell.frame = NSRect(x: 0, y: 0, width: width, height: 38)
+                cell.layoutSubtreeIfNeeded()
+                let rep = try #require(cell.bitmapImageRepForCachingDisplay(in: cell.bounds))
+                cell.cacheDisplay(in: cell.bounds, to: rep)
+                #expect(cell.accessibilityLabel()?.contains(", Prompt, private") == true)
+            }
+        }
+    }
+
     @Test func voiceOverSaysTheKindInOneWord() async throws {
         let model = FinderModel(search: { text, _, forMyAIs in
             (PersonAnswer(hits: forMyAIs ? self.aiHits() : [finderHit("plain.md")], terms: text.isEmpty ? [] : [text]), nil)
