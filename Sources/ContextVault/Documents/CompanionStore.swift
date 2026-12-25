@@ -188,24 +188,29 @@ public struct CompanionStore: Sendable {
                 continue
             }
             defer { try? handle.close() }
-            guard let head = try? handle.read(upToCount: Self.scanHead) ?? Data() else {
+            guard let head = try? Self.head(of: handle) else {
                 isSure = false
                 continue
             }
             // Only a note that names these bytes can hold marks for them.
-            guard head.range(of: Data(fileHash.utf8)) != nil else {
-                // Past the head the hash may still stand, when front
-                // matter opened here never closes inside the head.
-                if Companion.hasUnclosedFrontMatter(String(decoding: head, as: UTF8.self)) { isSure = false }
-                continue
-            }
-            guard let companion = try read(url, size: Int(info.st_size)), companion.sourceHash == fileHash else { continue }
+            guard head.range(of: Data(fileHash.utf8)) != nil,
+                  let companion = try read(url, size: Int(info.st_size)), companion.sourceHash == fileHash
+            else { continue }
             if companion.isFor(file.lastPathComponent) || !companion.possibleSources.contains(where: exists) {
                 moved.append(companion)
             }
         }
         if !moved.isEmpty { return .movedFrom(moved) }
         return isSure ? nil : .notFullyChecked
+    }
+
+    /// Enough of a note to tell whether it is a companion: its beginning, and
+    /// all of it when the front matter goes on past that. Never "unsure" for
+    /// a note that only starts with a line: it would hide its whole folder.
+    static func head(of handle: FileHandle) throws -> Data {
+        let head = try handle.read(upToCount: scanHead) ?? Data()
+        guard head.count == scanHead, Companion.hasUnclosedFrontMatter(String(decoding: head, as: UTF8.self)) else { return head }
+        return head + (try handle.read(upToCount: largestCompanion) ?? Data())
     }
 
     // MARK: - Save

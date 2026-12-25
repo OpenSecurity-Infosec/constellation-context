@@ -9,6 +9,7 @@ import Testing
         deinit { try? FileManager.default.removeItem(at: root) }
     }
     let folders = Folders()
+    let base: BaseVault
     let docs: URL
     let linked: URL
     let store: CompanionStore
@@ -16,7 +17,7 @@ import Testing
     let newer = String(repeating: "b", count: 64)
 
     init() throws {
-        let base = BaseVault(root: folders.root.appendingPathComponent("Context"))
+        base = BaseVault(root: folders.root.appendingPathComponent("Context"))
         try base.ensure()
         docs = base.projects.appendingPathComponent("Acme/docs", isDirectory: true)
         linked = folders.root.appendingPathComponent("Obsidian", isDirectory: true)
@@ -262,9 +263,24 @@ import Testing
     @Test func aStrayCompanionPastTheScanHeadIsNotSkipped() throws {
         let new = try file("Final.pdf")
         let pad = String(repeating: "x", count: 70_000)
-        try "---\nsource: Scope.pdf\n# \(pad)\nsource_hash: \(hash)\nleave_out: [\"p1#1\"]\n---\n"
-            .write(to: docs.appendingPathComponent("Scope.pdf.md"), atomically: true, encoding: .utf8)
-        #expect(try store.find(for: new, fileHash: hash) == .notFullyChecked)
+        let stray = docs.appendingPathComponent("Scope.pdf.md")
+        try "---\nsource: Scope.pdf\n# \(pad)\nsource_hash: \(hash)\nleave_out: [\"p1#1\"]\n---\n".write(to: stray, atomically: true, encoding: .utf8)
+        guard case .movedFrom(let found) = try store.find(for: new, fileHash: hash) else { Issue.record("not found"); return }
+        #expect(found.map(\.leaveOut) == [["p1#1"]])
+        #expect(CompanionRule(vault: base).verdict(for: new, hash: hash) != .whole)
+        #expect(!CompanionRule(vault: base).isKnownPublic(new))
+        #expect(CompanionNames().names(in: docs) == ["Scope.pdf.md"])
+    }
+
+    /// Many notes begin with a line. One of them must not hide all the others.
+    @Test(arguments: ["---\nA thought\n", "---", "---\n" + String(repeating: "word\n", count: 20_000)])
+    func aNoteThatBeginsWithALineHidesNothing(_ text: String) throws {
+        let scope = try file()
+        try text.write(to: docs.appendingPathComponent("Thoughts.md"), atomically: true, encoding: .utf8)
+        #expect(try store.find(for: scope, fileHash: hash) == .none)
+        #expect(CompanionRule(vault: base).verdict(for: scope, hash: hash) == .whole)
+        #expect(CompanionRule(vault: base).isKnownPublic(scope))
+        #expect(CompanionNames().names(in: docs) == [])
     }
 
     @Test func aFolderTooBigToCheckSaysSo() throws {

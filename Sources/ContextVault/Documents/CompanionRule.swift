@@ -115,9 +115,8 @@ public struct CompanionRule: Sendable {
         return strays.allSatisfy { name in
             guard let handle = try? FileHandle(forReadingFrom: folder.appendingPathComponent(name)) else { return false }
             defer { try? handle.close() }
-            guard let head = try? handle.read(upToCount: CompanionStore.scanHead) ?? Data() else { return false }
-            let text = String(decoding: head, as: UTF8.self)
-            return !Companion.isCompanion(text) && !Companion.hasUnclosedFrontMatter(text)
+            guard let head = try? CompanionStore.head(of: handle) else { return false }
+            return !Companion.isCompanion(String(decoding: head, as: UTF8.self))
         }
     }
 
@@ -164,9 +163,9 @@ public final class CompanionNames: @unchecked Sendable {
                 // One that can't be read could be anything.
                 guard let handle = try? FileHandle(forReadingFrom: file) else { return true }
                 defer { try? handle.close() }
-                guard let head = try? handle.read(upToCount: CompanionStore.scanHead) else { return true }
+                guard let head = try? CompanionStore.head(of: handle) else { return true }
                 let text = String(decoding: head, as: UTF8.self).lowercased()
-                return text.contains("source_hash") || text.contains("leave_out") || Companion.hasUnclosedFrontMatter(text)
+                return text.contains("source_hash") || text.contains("leave_out")
             }
             known[folder.path] = names
             return names

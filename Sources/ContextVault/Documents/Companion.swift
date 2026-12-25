@@ -29,8 +29,8 @@ public struct Companion: Equatable, Sendable {
     }
 
     /// True when the text opens front matter (`---` on the first line) that
-    /// does not close within it. A scan that only reads this head cannot
-    /// rule such a note out: its marks may stand past the head.
+    /// does not close within it. If this is only the head of a note, its
+    /// marks may stand further on.
     static func hasUnclosedFrontMatter(_ head: String) -> Bool {
         func fence(_ line: Substring) -> String { String(line).trimmingCharacters(in: CharacterSet(charactersIn: "\r")) }
         let lines = head.split(separator: "\n", omittingEmptySubsequences: false)

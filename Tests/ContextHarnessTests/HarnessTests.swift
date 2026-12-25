@@ -139,7 +139,7 @@ func linkedVault() throws -> ObsidianConnector {
             try put("---\nsource: Old name.md\n# \(pad)\nsource_hash: \(hash(page))\n\(marks)---\n",
                     file.deletingLastPathComponent().appendingPathComponent("Old name.md.md"))
             let movedPadded = await ContextAssembler().assemble(p)
-            #expect(!movedPadded.text.contains("HELD_BACK") && movedPadded.privateNotesLeftOut == (file == doc ? 2 : 1))
+            #expect(!movedPadded.text.contains("HELD_BACK") && movedPadded.privateNotesLeftOut == 1)
             try FileManager.default.removeItem(at: file.deletingLastPathComponent().appendingPathComponent("Old name.md.md"))
             try FileManager.default.removeItem(at: file)
         }
