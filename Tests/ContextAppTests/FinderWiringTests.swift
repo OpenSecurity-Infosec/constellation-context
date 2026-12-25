@@ -1,3 +1,4 @@
+import CryptoKit
 import AppKit
 @testable import ContextApp
 import ContextAI
@@ -594,6 +595,23 @@ private final class WireTap: ModelTransport, @unchecked Sendable {
         let tap = await run(.tidy, on: desk, reply: "- no")
         #expect(tap.sent.isEmpty)
         #expect(desk.controller.aiState == .failed(AIActionError.privateNote.message))
+    }
+
+    /// An action sends the whole note, so one with parts left out isn't sent.
+    @Test func aNoteItsCompanionKeepsFromAIsSendsNothing() async throws {
+        let page = "Jump box\n"
+        let hash = SHA256.hash(data: Data(page.utf8)).map { String(format: "%02x", $0) }.joined()
+        let desk = try Desk(page)
+        defer { desk.close() }
+        let head = "---\nsource: \(desk.url.lastPathComponent)\nsource_hash: \(hash)\n"
+        let place = URL(fileURLWithPath: desk.url.path + ".md")
+        for companion in ["#private\n", head + "leave_out: [p1]\n---\n"] {
+            try desk.saveOutside(companion, to: place)
+            let tap = await run(.tidy, on: desk, reply: "- no")
+            #expect(tap.sent.isEmpty && desk.controller.aiState == .failed(AIActionError.privateNote.message))
+        }
+        try desk.saveOutside(head + "---\nmine\n", to: place)
+        #expect(await run(.tidy, on: desk, reply: "- yes").sent.count == 1)
     }
 
     enum When: CaseIterable { case atOnce, afterTheMeter, duringTheAnswer }

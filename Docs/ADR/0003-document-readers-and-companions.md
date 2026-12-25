@@ -128,7 +128,9 @@ See the comment on `DocumentReader` in `Sources/ContextDomain/Documents/Document
 
 ## Consequences
 
-- Everything that lists, searches or assembles notes must skip companions with `Companion.isCompanion`. `ContextAssembler` includes every file in `docs/` today, so it would send a companion's text and ignore its marks. It must use `OpenedDocument` before marking is offered to anyone.
+- Everything that lists, searches or assembles notes must skip companions with `Companion.isCompanion`.
+- What a companion says about AIs is judged in one place, `CompanionRule` in `ContextVault`: the file may go whole, without the marked parts, or not at all (private, damaged, unreadable, or marks for another version of the file). `FileGate`, `ContextAssembler`, `read_note`, `show_note`, `Workspace`'s `.addDocument` and the app's AI actions ask it. Anything new that hands a file to an AI must too. Notes from a linked vault that a project refers to are judged by their own text only.
+- A file kept from AIs, whole or in parts, can't be added to a project, because the copy would have no companion.
 - A move to another folder, a renamed or moved folder, and a rename together with an edit still separate a file from its companion, and the file then looks unmarked. A move inside Context must move the companion too. Finding the rest needs an index of companions.
 - A copy of a marked file, with the original still there, has no marks.
 - `source_hash` covers the file, not the reader. If a reader starts splitting text differently, or Vision finds different words after a macOS update, an old id can name different text. The hash in a mark catches that, and the person marks again. For marks without one, a reader that changes how it numbers passages must use a new part letter, so old marks fail instead of moving.

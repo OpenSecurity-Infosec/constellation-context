@@ -1,3 +1,4 @@
+import CryptoKit
 import ContextDomain
 import ContextHarness
 import ContextStore
@@ -87,6 +88,96 @@ func linkedVault() throws -> ObsidianConnector {
         #expect(out.warnings.count == 3)
         #expect(out.warnings.contains { $0.contains("isn't linked") })
         #expect(out.warnings.contains { $0.contains("no longer exists") })
+    }
+
+    /// ADR-0003: a companion can keep a file from AIs, whole or in parts.
+    @Test func companionsDecideWhatEnters() async throws {
+        let ws = makeWorkspace()
+        try ws.apply(.createProject(name: "Alpha"))
+        let p = ws.project("Alpha"), doc = p.docs.appendingPathComponent("Fees.md")
+        let page = "Kept words.\n\nHELD_BACK words.\n\nMore kept words.\n"
+        func put(_ text: String, _ url: URL) throws { try Data(text.utf8).write(to: url) }
+        func hash(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
+        func companion(_ file: URL, _ hash: String, _ leaveOut: String = "", _ body: String = "") -> String {
+            "---\nsource: \(file.lastPathComponent)\nsource_hash: \(hash)\n\(leaveOut)---\n\(body)"
+        }
+        let nowhere = String(repeating: "0", count: 64)
+        for file in [doc, p.contextFile] {
+            let place = URL(fileURLWithPath: file.path + ".md")
+            try put("Live.\n", p.contextFile)
+            try put(page, file)
+            let ids = try await DocumentRegistry.standard.open(file).passagesForPerson.filter { $0.text.contains("HELD_BACK") }.map(\.id)
+            let marks = "leave_out: [\"\(try #require(ids.first))\"]\n"
+
+            for blocked in ["#private\n", companion(file, hash(page), "", "#private\n"), companion(file, nowhere, marks),
+                            companion(file, hash(page), "leave_out: [\"no-such\"]\n"), "---\nsource_hash: 12\n---\n"] {
+                try put(blocked, place)
+                let out = await ContextAssembler().assemble(p)
+                #expect(!out.text.contains("ept words") && !out.text.contains("HELD_BACK"), "\(blocked)")
+                #expect(!out.text.contains("source_hash"))
+                // In `docs`, a private companion is a private document itself.
+                #expect(out.privateNotesLeftOut == (file == doc && blocked.contains("#private") ? 2 : 1), "\(blocked)")
+            }
+
+            try put(companion(file, hash(page), marks, "ABOUT_IT\n"), place)
+            let parts = await ContextAssembler().assemble(p)
+            #expect(parts.text.contains("Kept words.") && parts.text.contains("More kept words."))
+            #expect(!parts.text.contains("HELD_BACK") && !parts.text.contains("ABOUT_IT"))
+            #expect(parts.privateNotesLeftOut == 0)
+
+            try put(companion(file, hash(page), "", "ABOUT_IT\n"), place)
+            let whole = await ContextAssembler().assemble(p)
+            #expect(whole.text.contains("HELD_BACK") && !whole.text.contains("ABOUT_IT"))
+
+            // Renamed, and the companion stayed behind.
+            try put(companion(file, hash(page), marks), file.deletingLastPathComponent().appendingPathComponent("Old name.md.md"))
+            try FileManager.default.removeItem(at: place)
+            let moved = await ContextAssembler().assemble(p)
+            #expect(!moved.text.contains("HELD_BACK") && moved.privateNotesLeftOut == 1)
+            try FileManager.default.removeItem(at: file.deletingLastPathComponent().appendingPathComponent("Old name.md.md"))
+            try FileManager.default.removeItem(at: file)
+        }
+    }
+
+    @Test func aPrivateCompanionHidesTheNameOfAnAttachment() async throws {
+        let ws = makeWorkspace()
+        try ws.apply(.createProject(name: "Alpha"))
+        let p = ws.project("Alpha"), file = p.docs.appendingPathComponent("Offer.pdf"), bytes = Data("%PDF-made-up".utf8)
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        try Data("Live.\n".utf8).write(to: p.contextFile)
+        try bytes.write(to: file)
+        func put(_ text: String?, _ name: String) async throws -> AssembledContext {
+            let url = p.docs.appendingPathComponent(name)
+            defer { try? FileManager.default.removeItem(at: url) }
+            try text.map { try Data($0.utf8).write(to: url) }
+            return await ContextAssembler().assemble(p)
+        }
+        for (text, name) in [("#private\n", "Offer.pdf.md"), ("---\nsource_hash: 12\n---\n", "Offer.pdf.md"),
+                             ("---\nsource: Old.pdf\nsource_hash: \(hash)\n---\n#private\n", "Old.pdf.md")] {
+            let out = try await put(text, name)
+            #expect(!out.text.contains("Offer") && !out.sources.contains("Offer") && out.privateNotesLeftOut == (text.contains("#private") ? 2 : 1), "\(name)")
+        }
+        let other = "---\nsource: Old.pdf\nsource_hash: \(String(repeating: "0", count: 64))\n---\n"
+        for (text, name) in [(nil, "none"), (other, "Old.pdf.md")] {
+            let out = try await put(text, name)
+            #expect(out.text.contains("Offer.pdf") && out.privateNotesLeftOut == 0, "\(name)")
+        }
+    }
+
+    /// The copy would have no companion.
+    @Test func aFileKeptFromAIsIsNotCopiedIntoAProject() throws {
+        let ws = makeWorkspace()
+        try ws.apply(.createProject(name: "Alpha"))
+        let p = ws.project("Alpha"), file = ws.vault.root.appendingPathComponent("Files/Offer.txt")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("words".utf8).write(to: file)
+        let place = URL(fileURLWithPath: file.path + ".md")
+        try Data("#private\n".utf8).write(to: place)
+        #expect(throws: WorkspaceError.leftOutForAI) { try ws.apply(.addDocument(project: "Alpha", file: file)) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: p.docs.path).isEmpty)
+        try Data("my words\n".utf8).write(to: place)
+        try ws.apply(.addDocument(project: "Alpha", file: file))
+        #expect(p.documents().map(\.lastPathComponent) == ["Offer.txt"])
     }
 
     /// A project nobody has written in is empty, not "1 private note left out".

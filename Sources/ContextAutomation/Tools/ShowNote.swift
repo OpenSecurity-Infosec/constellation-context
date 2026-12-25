@@ -59,8 +59,11 @@ public struct ShowNoteTool: ContextTool {
             file = workspace.project(project).docs.appendingPathComponent(fileName)
         }
         // Private (or unreadable) answers exactly like missing, and
-        // the opener is never called.
-        guard let data = try? Data(contentsOf: file), !NotePrivacy.isPrivate(data: data) else {
+        // the opener is never called. With parts left out for AIs it can
+        // still be shown: only the person sees it.
+        let companions = CompanionRule(vault: workspace.vault, companionNames: await context.companionNames(beside: file))
+        guard let data = try? Data(contentsOf: file), !NotePrivacy.isPrivate(data: data),
+              ![.hidden, .unclear].contains(companions.verdict(for: file, bytes: data)) else {
             throw ToolError.message(NoteNotFound.message(path: path))
         }
         let canonical = workspace.vault.relativePath(of: file) ?? path

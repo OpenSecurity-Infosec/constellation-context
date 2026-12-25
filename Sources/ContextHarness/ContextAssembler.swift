@@ -55,6 +55,10 @@ public struct AssembledContext: Equatable, Sendable {
 /// count in `warnings` says something was left out. Non-text documents
 /// contribute only their file name as an attachment placeholder.
 ///
+/// A file's companion counts too (`CompanionRule`): it can make the file
+/// private, which is counted the same way, or leave parts of it out. A
+/// companion itself is never included, because it says what was left out.
+///
 /// What is left is checked for passwords and keys last, as one text, when
 /// the `AssembledContext` is made.
 public struct ContextAssembler: Sendable {
@@ -79,6 +83,8 @@ public struct ContextAssembler: Sendable {
         var warnings: [String] = []
         var sections: [(title: String, body: String)] = []
         var privateLeftOut = 0
+        let names = CompanionNames()
+        let rule = CompanionRule(vault: project.vault) { names.names(in: $0) }
 
         // The live context: read once, check those bytes, include only
         // the text decoded from them.
@@ -86,8 +92,8 @@ public struct ContextAssembler: Sendable {
         var liveLeftOut = false
         if !FileManager.default.fileExists(atPath: project.contextFile.path) {
             // Nothing written yet: empty, not private.
-        } else if let data = try? Data(contentsOf: project.contextFile), !NotePrivacy.isPrivate(data: data),
-                  let text = Self.decode(data) {
+        } else if let data = try? Data(contentsOf: project.contextFile), let text = await Self.text(of: project.contextFile, data, rule),
+                  !Companion.isCompanion(text) {
             live = MarkdownDocument(parsing: text).body.trimmingCharacters(in: .whitespacesAndNewlines)
         } else {
             privateLeftOut += 1
@@ -98,14 +104,19 @@ public struct ContextAssembler: Sendable {
         for url in project.documents() {
             let title = url.deletingPathExtension().lastPathComponent
             guard Self.textExtensions.contains(url.pathExtension.lowercased()) else {
+                guard Self.mayBeNamed(url, rule) else {
+                    privateLeftOut += 1
+                    continue
+                }
                 sections.append((title, "_Attached file: \(url.lastPathComponent) (not text, not included)._"))
                 continue
             }
-            guard let data = try? Data(contentsOf: url), !NotePrivacy.isPrivate(data: data),
-                  let text = Self.decode(data) else {
+            guard let data = try? Data(contentsOf: url), let text = await Self.text(of: url, data, rule) else {
                 privateLeftOut += 1
                 continue
             }
+            // Not a document of the project, so nobody misses it.
+            if Companion.isCompanion(text) { continue }
             sections.append((title, MarkdownDocument(parsing: text).body))
         }
 
@@ -145,6 +156,29 @@ public struct ContextAssembler: Sendable {
         var assembled = AssembledContext(project: project.name, text: text, sources: sources, warnings: warnings, truncated: truncated, privateNotesLeftOut: privateLeftOut)
         if let warning = assembled.privateLeftOutWarning { assembled.warnings.append(warning) }
         return assembled
+    }
+
+    /// What an AI may read of a text file, or nil when that is nothing.
+    private static func text(of file: URL, _ data: Data, _ rule: CompanionRule) async -> String? {
+        guard !NotePrivacy.isPrivate(data: data), let text = decode(data) else { return nil }
+        switch rule.verdict(for: file, bytes: data) {
+        case .whole: return text
+        case .parts(let ids, let hash):
+            // Throws unless the file still has that hash and every mark fits.
+            guard let opened = try? await DocumentRegistry.standard.open(file), !opened.isNameOnly else { return nil }
+            return try? opened.textForAI(leaving: LeaveOut(ids: ids, sourceHash: hash))
+        case .unclear, .hidden: return nil
+        }
+    }
+
+    private static func mayBeNamed(_ file: URL, _ rule: CompanionRule) -> Bool {
+        if rule.isKnownPublic(file) { return true }
+        // Some companion here has lost its file. The hash tells whether it is this one.
+        guard rule.noneIsPrivate(for: file), let hash = try? DocumentFile(reading: file).hash else { return false }
+        return switch rule.verdict(for: file, hash: hash) {
+        case .whole, .parts: true
+        case .unclear, .hidden: false
+        }
     }
 
     private static func decode(_ data: Data) -> String? {
