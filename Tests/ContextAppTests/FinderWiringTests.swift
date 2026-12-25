@@ -250,7 +250,8 @@ final class SearchDesk {
         #expect(checks == 0)
         try search.desk.saveOutside("First!\ntyped")
         await notices.takeUp(["Scratch/Sample.md"])
-        #expect(checks == 1 && tv.string == "First!\ntyped on")
+        #expect(checks == 1)
+        #expect(tv.string == "First!\ntyped on")
         search.controller.flushNow()
 
         // Renamed: followed. Deleted: looked at once, and it stays on the page.
@@ -260,7 +261,8 @@ final class SearchDesk {
         #expect(checks == 2 && search.controller.store.fileURL(id: search.controller.noteID)?.lastPathComponent == "Renamed.md")
         try FileManager.default.removeItem(at: renamed)
         for _ in 0..<3 { await notices.takeUp(["Scratch/Renamed.md"]) }
-        #expect(checks == 3 && tv.string == "First!\ntyped on")
+        #expect(checks == 3)
+        #expect(tv.string == "First!\ntyped on")
     }
 
     @Test func aDocumentInTheLibraryFollowsToo() async throws {
