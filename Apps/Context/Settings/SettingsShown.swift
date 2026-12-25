@@ -12,6 +12,10 @@ enum SettingsShown {
         "clipboardHistory",
         "aiModel",
         "aiBaseURL",
+        "usage.dailyLimit",
+        "usage.askOver",
+        "usage.atLimit",
+        "usage.paused",
     ]
 
     /// Linked vaults live outside `ContextSettings`, so they are a custom

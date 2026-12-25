@@ -1,4 +1,5 @@
 import ContextDomain
+import Darwin
 @testable import ContextStore
 import ContextVault
 import Foundation
@@ -56,8 +57,8 @@ final class TurnBench {
     }
 
     @discardableResult
-    func run(_ command: TurnCommand) throws -> TurnReport {
-        guard case .turn(let report) = try ws.apply(.turn(command)) else { throw AgentEditError.noSuchTurn }
+    func run(_ command: TurnCommand, seen: [Int: AgentChange.State]? = nil) throws -> TurnReport {
+        guard case .turn(let report) = try ws.apply(.turn(command, seen: seen)) else { throw AgentEditError.noSuchTurn }
         return report
     }
 
@@ -276,6 +277,45 @@ The last paragraph has no newline
         #expect(try b.ws.agentTurn("t-1")?.changes.map(\.state) == [.undone, .undone, .dropped])
         #expect(try b.ws.agentTurn("t-1")?.canUndo == false)
         #expect(try b.run(.undo(turn: "t-1")).notes.allSatisfy { $0.outcome == .unchanged })
+    }
+
+    @Test func undoOneNoteLeavesTheOtherNotesExactlyAsTheyAre() throws {
+        let b = TurnBench()
+        for (name, word) in [("A", "alpha"), ("B", "bravo"), ("C", "charlie")] {
+            try b.put("\(word) body\n", at: "Scratch/\(name).md")
+            try b.edit([(word, word.uppercased())], at: "Scratch/\(name).md")
+        }
+        try b.run(.keep(turn: "t-1"))
+        try b.hand("body", "hand body", at: "Scratch/A.md")
+
+        let report = try b.run(.undo(turn: "t-1", paths: ["Scratch/A.md"]))
+        #expect(report.notes.map(\.path) == ["Scratch/A.md"])
+        #expect(try b.text("Scratch/A.md") == "alpha hand body\n")
+        #expect(try b.text("Scratch/B.md") == "BRAVO body\n")
+        #expect(try b.text("Scratch/C.md") == "CHARLIE body\n")
+        #expect(try b.ws.agentTurn("t-1")?.changes.map(\.state) == [.undone, .kept, .kept])
+
+        // Empty and unknown paths are refused and change nothing.
+        #expect(b.refusal { try b.run(.undo(turn: "t-1", paths: [])) } == .nothingChosen)
+        #expect(b.refusal { try b.run(.undo(turn: "t-1", paths: ["Scratch/Nope.md"])) } == .noSuchPath)
+        #expect(b.refusal { try b.run(.undo(turn: "t-1", paths: ["Scratch/B.md", "Scratch/Nope.md"])) } == .noSuchPath)
+        #expect(try b.text("Scratch/B.md") == "BRAVO body\n")
+
+        _ = try b.run(.undo(turn: "t-1", paths: ["Scratch/B.md", "Scratch/C.md"]))
+        #expect(try b.text("Scratch/B.md") == "bravo body\n")
+        #expect(try b.text("Scratch/C.md") == "charlie body\n")
+        #expect(try b.ws.agentTurn("t-1")?.canUndo == false)
+    }
+
+    @Test func undoOneNoteDropsOnlyThatNotesWaitingChanges() throws {
+        let b = TurnBench()
+        try b.put("alpha\n", at: "Scratch/A.md")
+        try b.put("bravo\n", at: "Scratch/B.md")
+        try b.edit([("alpha", "ALPHA")], at: "Scratch/A.md", saving: .rightAway)
+        try b.edit([("bravo", "BRAVO")], at: "Scratch/B.md")
+        _ = try b.run(.undo(turn: "t-1", paths: ["Scratch/B.md"]))
+        #expect(try b.text("Scratch/A.md") == "ALPHA\n")
+        #expect(try b.ws.agentTurn("t-1")?.changes.map(\.state) == [.kept, .dropped])
     }
 
     @Test func rightAwaySavesAndUndoes() throws {
@@ -616,11 +656,9 @@ The last paragraph has no newline
             #expect(b.refusal { try b.run(.settle(conflict, choice)) } == .nothingChosen)
         }
         // A real change, but of another note.
-        conflict.action = .keep([1])
-        conflict.path = "Scratch/B.md"
-        conflict.current = "3 four"
-        conflict.other = "3 four"
-        conflict.version = NoteVersion.of(try b.bytes("Scratch/B.md"))
+        conflict = TurnConflict(
+            turn: conflict.turn, path: "Scratch/B.md", action: .keep([1]),
+            version: NoteVersion.of(try b.bytes("Scratch/B.md")), current: "3 four", other: "3 four")
         #expect(b.refusal { try b.run(.settle(conflict, .other)) } == .noSuchChange(1))
         #expect(try Data(contentsOf: b.record) == record)
         try b.run(.undo(turn: "t-1"))
@@ -772,5 +810,184 @@ The last paragraph has no newline
             #expect(b.refusal { try files.locked {} } == .busy)
         }
         try files.locked {}
+    }
+}
+
+// MARK: - What was on screen, and what an AI says
+
+@Suite struct TurnsOnScreenTests {
+    // A case-only rename: the conflict carries the turn's own path, so it
+    // can still be answered.
+    @Test func conflictAfterCaseOnlyRenameCarriesTheTurnsPath() throws {
+        let b = TurnBench()
+        try b.put("The reset link never expires. It also works on phones.\n")
+        try b.edit([("never expires", "lasts for days")])
+        let folder = b.vault.url(forRelativePath: "Scratch")
+        try FileManager.default.moveItem(
+            at: folder.appendingPathComponent("Note.md"),
+            to: folder.appendingPathComponent("renamed.md")
+        )
+        try FileManager.default.moveItem(
+            at: folder.appendingPathComponent("renamed.md"),
+            to: folder.appendingPathComponent("NOTE.md")
+        )
+        try b.hand("never expires", "works for days", at: "Scratch/NOTE.md")
+        let report = try b.run(.keep(turn: "t-1", changes: [0]))
+        guard case .conflict(let conflict) = report.notes.first?.outcome else {
+            Issue.record("expected a conflict, got \(String(describing: report.notes.first?.outcome))")
+            return
+        }
+        #expect(conflict.path == "Scratch/Note.md")
+        let settled = try b.run(.settle(conflict, .current))
+        #expect(settled.notes.first?.outcome == .unchanged)
+        #expect(try b.text("Scratch/NOTE.md") == "The reset link works for days. It also works on phones.\n")
+        #expect(try b.ws.agentTurn("t-1")?.waiting.isEmpty == true)
+    }
+
+    // `did`: cleaned, one line, 120 scalars; older records still read.
+    @Test func didIsCleanedAndOlderRecordsStillRead() throws {
+        let b = TurnBench()
+        try b.put("alpha bravo\n")
+        let messy = "  Tagged\tthe\nsample\u{202E} notes.  " + String(repeating: "extra ", count: 60)
+        _ = try b.ask(.edit(AgentEditRequest(
+            path: "Scratch/Note.md", base: NoteVersion.of(try b.bytes()),
+            changes: [AgentReplacement(find: "alpha", replace: "ALPHA", why: "x")],
+            turn: "t-1", agent: "sample-ai", asked: "tidy it", did: messy
+        ), saving: .hold))
+        let turn = try #require(try b.ws.agentTurn("t-1"))
+        #expect(turn.did != nil)
+        #expect(!turn.did!.contains("\n"))
+        #expect(!turn.did!.contains("\u{202E}"))
+        #expect(turn.did!.unicodeScalars.count <= 120)
+
+        // An older record, with no `did` key at all, still reads.
+        let record = b.record
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [String: Any])
+        object.removeValue(forKey: "did")
+        try JSONSerialization.data(withJSONObject: object).write(to: record)
+        let older = try #require(try b.ws.agentTurn("t-1"))
+        #expect(older.did == nil)
+        #expect(older.asked == "tidy it")
+    }
+
+    /// Anything the person did not see in a note a command touches stops it,
+    /// whatever the command; news in another note of the turn does not.
+    @Test func aCommandDoesNothingWhenItsNoteHoldsSomethingUnseen() throws {
+        let b = TurnBench()
+        try b.put("alpha bravo charlie\n", at: "Scratch/A.md")
+        try b.put("alpha bravo charlie\n", at: "Scratch/B.md")
+        try b.edit([("alpha", "A1")], at: "Scratch/A.md", saving: .rightAway)
+        try b.edit([("bravo", "B1")], at: "Scratch/A.md")
+        let seen: [Int: AgentChange.State] = [0: .kept, 1: .waiting]
+        try b.edit([("charlie", "C1")], at: "Scratch/A.md")
+        let before = try b.bytes("Scratch/A.md"), record = try Data(contentsOf: b.record)
+        let commands: [TurnCommand] = [
+            .keep(turn: "t-1", changes: [1]), .drop(turn: "t-1", changes: [1]), .undo(turn: "t-1", paths: ["Scratch/A.md"]),
+            .keep(turn: "t-1"), .drop(turn: "t-1"), .undo(turn: "t-1"),
+        ]
+        for command in commands {
+            #expect(b.refusal { try b.run(command, seen: seen) } == .somethingNew, "\(command)")
+        }
+        // The same ids in another state are news too.
+        #expect(b.refusal { try b.run(.undo(turn: "t-1"), seen: [0: .kept, 1: .waiting, 2: .kept]) } == .somethingNew)
+        #expect(try b.bytes("Scratch/A.md") == before)
+        #expect(try Data(contentsOf: b.record) == record)
+
+        try b.edit([("alpha", "A1")], at: "Scratch/B.md", saving: .rightAway)
+        let all: [Int: AgentChange.State] = [0: .kept, 1: .waiting, 2: .waiting]
+        try b.run(.undo(turn: "t-1", paths: ["Scratch/A.md"]), seen: all)
+        #expect(try b.text("Scratch/A.md") == "alpha bravo charlie\n")
+        #expect(try b.text("Scratch/B.md") == "A1 bravo charlie\n")
+    }
+
+    /// Either answer to a conflict can drop waiting changes, so it is checked too.
+    @Test func anAnswerToAConflictIsCheckedAgainstWhatWasSeen() throws {
+        let b = TurnBench()
+        try b.put("alpha bravo\n")
+        try b.edit([("alpha", "ALPHA")], saving: .rightAway)
+        try b.hand("ALPHA", "ALPINE")
+        let conflict = try #require(try b.run(.undo(turn: "t-1")).conflicts.first)
+        try b.edit([("bravo", "BRAVO")])
+        for choice in [TurnChoice.current, .other] {
+            #expect(b.refusal { try b.run(.settle(conflict, choice), seen: [0: .kept]) } == .somethingNew)
+        }
+        #expect(try b.ws.agentTurn("t-1")?.changes.map(\.state) == [.kept, .waiting])
+        #expect(try b.text() == "ALPINE bravo\n")
+    }
+
+    @Test func theFirstThingAnAISaysAboutATurnStays() throws {
+        let b = TurnBench()
+        try b.put("alpha bravo charlie\n")
+        for (find, did) in [("alpha", nil), ("bravo", "Fixed two words"), ("charlie", "Undone by you")] {
+            try b.ask(.edit(AgentEditRequest(
+                path: "Scratch/Note.md", base: NoteVersion.of(try b.bytes()),
+                changes: [AgentReplacement(find: find, replace: find.uppercased())], turn: "t-1", agent: "sample-ai", did: did
+            ), saving: .hold))
+        }
+        #expect(try b.ws.agentTurn("t-1")?.did == "Fixed two words")
+    }
+
+    @Test func aTurnThatOnlyAddsTagsIsKnown() throws {
+        func onlyTags(_ changes: [(String, String)]) throws -> Bool? {
+            let b = TurnBench()
+            try b.put("Sample line one\n# Heading #old\n")
+            try b.edit(changes)
+            return try b.ws.agentTurn("t-1")?.onlyAddsTags
+        }
+        #expect(try onlyTags([("line one", "line one #vpn"), ("#old", "#old #new/part")]) == true)
+        #expect(try onlyTags([("#old", "#new")]) == false)
+        #expect(try onlyTags([("#old", "")]) == false)
+        #expect(try onlyTags([("line one", "line two #vpn")]) == false)
+        #expect(try onlyTags([("Sample", "# Sample")]) == false)
+        #expect(try onlyTags([("line one", "line one #12")]) == false)
+    }
+
+    @Test func sightOfANote() throws {
+        let b = TurnBench()
+        try b.put("open\n", at: "Scratch/A.md")
+        try b.put("mine #private\n", at: "Scratch/B.md")
+        #expect(b.ws.noteSight("Scratch/A.md") == .open)
+        #expect(b.ws.noteSight("Scratch/B.md") == .hidden)
+        #expect(b.ws.noteSight("Scratch/C.md") == .gone)
+        #expect(b.ws.noteSight("../outside.md") == .gone)
+    }
+}
+
+@Suite struct TurnsCleanTextTests {
+    @Test func oneLineFromAnAIHidesNothingAndEndsInTime() {
+        #expect(CleanText.line("fine\nKept. 7 notes\u{202E} saved.\u{7}\tx\u{E0041}", limit: 100) == "fine Kept. 7 notes saved. x")
+        #expect(CleanText.line(String(repeating: "word ", count: 100), limit: 50).unicodeScalars.count <= 50)
+        let tower = "a" + String(repeating: "\u{301}", count: 100_000)
+        #expect(CleanText.line(tower, limit: 64).unicodeScalars.count == 9)
+        #expect(CleanText.visible(tower).unicodeScalars.count < 40)
+        #expect(CleanText.visible(tower).hasSuffix("[99992 × extra accent]"))
+    }
+
+    /// Joiners that belong to the writing stay; the same ones elsewhere are named.
+    @Test(arguments: ["hi 👨‍👩‍👧 there", "❤️‍🔥", "می\u{200C}خواهم", "क्\u{200D}ष", "ക്\u{200D}ക", "naïve café", "नमस्ते"])
+    func writingStaysWhole(text: String) {
+        #expect(CleanText.visible(text).unicodeScalars.elementsEqual(text.unicodeScalars))
+        #expect(CleanText.line(text, limit: 100).unicodeScalars.elementsEqual(text.unicodeScalars))
+    }
+
+    @Test func whatCannotBeSeenIsNamed() {
+        #expect(CleanText.visible("one\r\ntwo\tthree") == "one↵two→three")
+        #expect(CleanText.visible("pay \u{202E}bob") == "pay [direction mark]bob")
+        #expect(CleanText.visible("a\u{200D}b\u{200B}\u{200B}") == "a[zero-width joiner]b[2 × zero-width space]")
+    }
+
+    @Test func twoThatLookTheSameShowWhatDiffers() {
+        func pair(_ a: String, _ b: String) -> [String] { let p = CleanText.visiblePair(a, b); return [p.a, p.b, "\(p.looksSame)"] }
+        #expect(pair("a b", "a  b") == ["a·b", "a··b", "true"])
+        #expect(pair("a b", "a\u{A0}b") == ["a·b", "a[non-breaking space]b", "true"])
+        #expect(pair("می\u{200C}خ", "میخ") == ["می[zero-width non-joiner]خ", "میخ", "true"])
+        #expect(pair("one two", "one\ntwo") == ["one two", "one↵two", "false"])
+        #expect(pair("e\u{301}", "\u{E9}")[2] == "true")
+        #expect(pair("cat", "dog") == ["cat", "dog", "false"])
+    }
+
+    @Test func aCutKeepsWholeCharacters() {
+        #expect(CleanText.cut("ab👨‍👩‍👧", limit: 4).text == "ab")
+        #expect(CleanText.cut("abcd", limit: 4) == ("abcd", false))
     }
 }

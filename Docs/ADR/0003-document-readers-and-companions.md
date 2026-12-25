@@ -29,7 +29,7 @@ Context should open any file a person attaches, show an AI what is in it, and le
 
 ### Word files
 
-The name `word/document.xml` is often past the first 4096 bytes. `ZipDirectory` reads the zip's table of contents from the end of the file: at most 64 KB to find it and 4 MB to read it. It checks every offset, then checks that the named entry is really there and not empty. Nothing is unpacked. Zip64 archives, password-protected Word files, and files that name their main part differently open as `other`.
+The name `word/document.xml` is often past the first 4096 bytes. `ZipDirectory` reads the zip's table of contents from the end of the file: at most 64 KB to find it and 4 MB to read it. It checks every offset, then checks that the named entry is really there and not empty. One small part is unpacked, `_rels/.rels` (64 KB at most), because it says which part is the main one: a file that only carries the name as a decoy opens as `other`. Zip64 archives, password-protected Word files, and files that name their main part differently open as `other`.
 
 ### PDFs and pictures
 
@@ -46,9 +46,9 @@ The name `word/document.xml` is often past the first 4096 bytes. `ZipDirectory` 
 **What becomes a passage.** What the picture shows, the person must be able to mark. What nobody can see is left out unless the person puts it back.
 
 - Words are compared with the drawn page. Words that leave no trace on it (white on white, covered, tiny, outside the page) are hidden. `PDFReader(includesHiddenText: true)` gives them with their own part letter.
-- Notes, form fields and stamps are passages.
+- Text and stamps put on top of a page and filled-in form fields are passages. What a closed sticky note says isn't on the page, so it is not.
 - If pictures cover a good part of a page, or it has hardly any text, Vision reads it too, and lines the PDF already has are not repeated. The invisible text layer of a scan counts where Vision agrees with it.
-- Part letters: `p` text in the PDF, `r` read by Vision on a PDF page, `i` a picture file, `a` notes, fields and stamps, `h` hidden, `u` words whose place is unknown. No picture of a file may be shared while a `u` passage is left out.
+- Part letters: `p` text in the PDF, `r` read by Vision on a PDF page, `i` a picture file, `a` things put on top, `h` hidden, `u` says that some words have no known place. Those words are not handed on, and leaving the `u` passage out covers the whole page.
 
 **The pane never opens the file.** It shows pictures from the helper, with the outlines as part of each page. Links are areas the helper reports: only `http` and `https`, and only on a click. Nothing else in a PDF can act.
 

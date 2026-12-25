@@ -9,6 +9,8 @@ import ContextHarness
 public struct Automation: Sendable {
     public let workspace: Workspace
     public let registry: ToolRegistry
+    /// Who is asking. One `Automation` serves one connection.
+    let session = ClientSession()
     let linkOpener: LinkOpener?
     let clock: (@Sendable () -> Date)?
 
@@ -49,7 +51,7 @@ public struct Automation: Sendable {
     }
 
     public var toolContext: ToolContext {
-        ToolContext(workspace: workspace, openLink: linkOpener, now: clock)
+        ToolContext(workspace: workspace, openLink: linkOpener, now: clock, app: session.app)
     }
 
     /// Opens a link with `/usr/bin/open`, giving up after the timeout so a

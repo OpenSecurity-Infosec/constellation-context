@@ -8,4 +8,5 @@ extension DocumentRegistry {
     public static let context = DocumentRegistry.standard
         .adding(ImageReader())
         .adding(PDFReader())
+        .adding(WordReader())
 }

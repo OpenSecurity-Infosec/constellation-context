@@ -48,10 +48,13 @@ public struct AgentEditRequest: Codable, Equatable, Sendable {
     public var agent: String
     /// What the person asked for, in their words, when known.
     public var asked: String?
+    /// What the AI says it did, in its words, when known. Stored as
+    /// one clean line; the first one a turn gives stays.
+    public var did: String?
 
     public init(
         path: String, base: String, changes: [AgentReplacement],
-        turn: String, agent: String, asked: String? = nil
+        turn: String, agent: String, asked: String? = nil, did: String? = nil
     ) {
         self.path = path
         self.base = base
@@ -59,6 +62,7 @@ public struct AgentEditRequest: Codable, Equatable, Sendable {
         self.turn = turn
         self.agent = agent
         self.asked = asked
+        self.did = did
     }
 }
 
@@ -78,6 +82,9 @@ public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let agent: String
     public internal(set) var asked: String?
+    /// What the AI says it did: a claim, not a fact. One clean line. Nil in
+    /// records written before the field existed.
+    public internal(set) var did: String?
     public let started: Date
     public internal(set) var changes: [AgentChange] = []
     /// Every save this turn made, oldest first.
@@ -98,6 +105,9 @@ public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
         return changes.map(\.path).filter { seen.insert($0).inserted }
     }
 
+    /// True when every change does nothing but add tags such as `#vpn`.
+    public var onlyAddsTags: Bool { !changes.isEmpty && changes.allSatisfy(\.onlyAddsTags) }
+
     public var waiting: [AgentChange] { changes.filter { $0.state == .waiting } }
     /// True while some saved change can still be taken back.
     public var canUndo: Bool { changes.contains { $0.state == .kept } }
@@ -117,6 +127,19 @@ public struct AgentChange: Codable, Equatable, Sendable, Identifiable {
     public internal(set) var state: State
     /// Where `find` is, in one of the turn's texts.
     var spot: TextSpot
+
+    var onlyAddsTags: Bool {
+        func parts(_ text: String) -> (words: [Substring], tags: [Substring]) {
+            let all = text.split(whereSeparator: \.isWhitespace)
+            func isTag(_ word: Substring) -> Bool {
+                word.first == "#" && word.dropFirst().contains(where: \.isLetter)
+                    && word.dropFirst().allSatisfy { $0.isLetter || $0.isNumber || "-_/".contains($0) }
+            }
+            return (all.filter { !isTag($0) }, all.filter(isTag))
+        }
+        let old = parts(find), new = parts(replace)
+        return old.words == new.words && new.tags.count > old.tags.count && Set(new.tags).isSuperset(of: old.tags)
+    }
 }
 
 struct TextSpot: Codable, Equatable, Sendable {
