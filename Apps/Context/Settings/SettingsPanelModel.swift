@@ -46,9 +46,12 @@ final class BoxSettingsStore: SettingsStore {
 }
 
 /// One registered undo (or redo) step, held as an `UndoManager` target.
+/// `UndoManager` does not retain its target, so the model keeps these
+/// alive until they fire.
 @MainActor
 final class SettingsUndoTarget: NSObject {
     var action: (() -> Void)?
+    var fired = false
 
     @objc func performAction() { action?() }
 }
@@ -99,6 +102,7 @@ final class SettingsPanelModel {
 
     private let relayers: Relayers
     private var sliderStart: (id: String, before: Value)?
+    private var undoTargets: [SettingsUndoTarget] = []
 
     init(
         store: any SettingsStore,
@@ -325,59 +329,47 @@ final class SettingsPanelModel {
 
     // MARK: - Undo registration
 
-    private func registerUndo(id: String, before: Value, after: Value) {
-        undoManager.removeAllRedo()
-        let title = Self.title(for: id)
+    /// Registers one step, keeping its target alive until it fires.
+    /// Registering while the manager is undoing makes it a redo step, and
+    /// registering a fresh undo step clears the redo stack.
+    private func enqueueUndo(title: String, action: @escaping () -> Void) {
+        undoTargets.removeAll { $0.fired }
         let target = SettingsUndoTarget()
-        target.action = { [weak self] in
-            guard let self else { return }
-            self.applyValue(id, before, write: true)
-            self.registerRedo(id: id, before: before, after: after)
+        target.action = { [weak target] in
+            target?.fired = true
+            action()
         }
-        undoManager.beginUndoGrouping()
+        undoTargets.append(target)
         undoManager.registerUndo(
             withTarget: target,
             selector: #selector(SettingsUndoTarget.performAction),
             object: nil
         )
         undoManager.setActionName(title)
-        undoManager.endUndoGrouping()
+    }
+
+    private func registerUndo(id: String, before: Value, after: Value) {
+        enqueueUndo(title: Self.title(for: id)) { [weak self] in
+            guard let self else { return }
+            self.applyValue(id, before, write: true)
+            self.registerRedo(id: id, before: before, after: after)
+        }
     }
 
     private func registerRedo(id: String, before: Value, after: Value) {
-        let title = Self.title(for: id)
-        let target = SettingsUndoTarget()
-        target.action = { [weak self] in
+        enqueueUndo(title: Self.title(for: id)) { [weak self] in
             guard let self else { return }
             self.applyValue(id, after, write: true)
             self.registerUndoAfterRedo(id: id, before: before, after: after)
         }
-        undoManager.beginUndoGrouping()
-        undoManager.registerUndo(
-            withTarget: target,
-            selector: #selector(SettingsUndoTarget.performAction),
-            object: nil
-        )
-        undoManager.setActionName(title)
-        undoManager.endUndoGrouping()
     }
 
-    /// Re-registers the undo after a redo, without clearing the redo stack.
+    /// Re-registers the undo after a redo.
     private func registerUndoAfterRedo(id: String, before: Value, after: Value) {
-        let title = Self.title(for: id)
-        let target = SettingsUndoTarget()
-        target.action = { [weak self] in
+        enqueueUndo(title: Self.title(for: id)) { [weak self] in
             guard let self else { return }
             self.applyValue(id, before, write: true)
             self.registerRedo(id: id, before: before, after: after)
         }
-        undoManager.beginUndoGrouping()
-        undoManager.registerUndo(
-            withTarget: target,
-            selector: #selector(SettingsUndoTarget.performAction),
-            object: nil
-        )
-        undoManager.setActionName(title)
-        undoManager.endUndoGrouping()
     }
 }

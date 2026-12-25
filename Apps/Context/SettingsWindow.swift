@@ -6,21 +6,17 @@ import SwiftUI
 @MainActor
 final class SettingsWindowController {
     static let shared = SettingsWindowController(
-        model: SettingsPanelModel(
-            settings: ContextSettings.shared,
-            save: { newSettings in
-                ContextSettings.shared = newSettings
-                newSettings.save()
-            }
-        )
+        model: SettingsPanelModel(store: SharedSettingsStore())
     )
     let window: NSWindow
     let model: SettingsPanelModel
+    private let delegate: SettingsWindowDelegate
 
     init(model: SettingsPanelModel) {
         self.model = model
+        delegate = SettingsWindowDelegate(model: model)
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 820, height: 640),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 640),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered, defer: false
         )
@@ -28,9 +24,8 @@ final class SettingsWindowController {
         // release this one (pilot, on master).
         window.isReleasedWhenClosed = false
         window.title = "Context Settings"
-        // Shared and shown again later, so closing must not free it.
-        window.isReleasedWhenClosed = false
         window.center()
+        window.delegate = delegate
         // The traffic lights are always visible (titled, closable, never hidden).
         window.contentView = NSHostingView(rootView: SettingsPanelView(model: model))
     }
@@ -42,11 +37,42 @@ final class SettingsWindowController {
     /// Opens the panel, going to `settingID`'s tab and marking its row when
     /// it is shown. The ⌘K finder (a later card) opens settings through here.
     func show(settingID: String?) {
+        // Values may have been saved elsewhere since the panel last showed.
+        model.refreshFromStore()
         if let settingID {
             model.reveal(settingID)
         }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// Gives the panel window the model's one undo manager, so the Edit menu's
+/// Undo/Redo (⌘Z/⇧⌘Z) apply to setting changes. A text field being edited
+/// keeps its own typing undo. Closing commits any typed AI fields.
+@MainActor
+final class SettingsWindowDelegate: NSObject, NSWindowDelegate {
+    private let model: SettingsPanelModel
+    private var returningTextUndo = false
+
+    init(model: SettingsPanelModel) {
+        self.model = model
+    }
+
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
+        // While a field editor is first responder, typing undo is its own.
+        if !returningTextUndo, let textView = window.firstResponder as? NSTextView {
+            returningTextUndo = true
+            defer { returningTextUndo = false }
+            if let manager = textView.undoManager, manager !== model.undoManager {
+                return manager
+            }
+        }
+        return model.undoManager
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        model.commitAIFields()
     }
 }
 

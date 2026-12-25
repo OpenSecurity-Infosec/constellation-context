@@ -45,7 +45,7 @@ import Testing
         )
         model.selectedTab = tab
         let window = NSWindow(
-            contentRect: NSRect(x: 80, y: 80, width: 820, height: 640),
+            contentRect: NSRect(x: 80, y: 80, width: 640, height: 640),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered, defer: false
         )

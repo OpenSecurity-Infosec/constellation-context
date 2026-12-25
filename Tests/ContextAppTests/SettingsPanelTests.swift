@@ -4,31 +4,37 @@ import ContextDomain
 import Foundation
 import Testing
 
-/// The settings panel model, with fakes for saving and the live-app
-/// relayers. Nothing here reads the real settings file, the Keychain, or
-/// the clipboard: the model is given its settings value and save closure.
+/// The settings panel model, with a fake store and fake live-app relayers.
+/// Nothing here reads the real settings file, the Keychain, or the
+/// clipboard: the model is given its store, whose `write` is a recorder.
 @MainActor
 @Suite(.serialized) struct SettingsPanelTests {
     @MainActor final class Recorder {
         var saves: [ContextSettings] = []
-        var dock = 0
-        var menuBar = 0
-        var pins: [Bool] = []
-        var looks = 0
-        var clipboard = 0
+        /// Values the relayers saw by reading the store, as the real
+        /// listeners (applyPlacement, updatePin, ...) do.
+        var seenDock: [Bool] = []
+        var seenMenuBar: [Bool] = []
+        var seenPins: [Bool] = []
+        var seenLooks: [CGFloat] = []
+        var seenClipboard: [Bool] = []
         var vaults: [URL] = []
         var storedKey: String?
+        private(set) var store: BoxSettingsStore!
 
         func model(settings: ContextSettings = ContextSettings()) -> SettingsPanelModel {
-            SettingsPanelModel(
-                settings: settings,
-                save: { [self] newSettings in saves.append(newSettings) },
+            let store = BoxSettingsStore(value: settings) { [self] newSettings in
+                saves.append(newSettings)
+            }
+            self.store = store
+            return SettingsPanelModel(
+                store: store,
                 relayers: SettingsPanelModel.Relayers(
-                    dockChanged: { [self] in dock += 1 },
-                    menuBarChanged: { [self] in menuBar += 1 },
-                    pinChanged: { [self] in pins.append($0) },
-                    lookChanged: { [self] in looks += 1 },
-                    clipboardChanged: { [self] in clipboard += 1 },
+                    dockChanged: { [self] in seenDock.append(store.get().showInDock) },
+                    menuBarChanged: { [self] in seenMenuBar.append(store.get().showMenuBarExtra) },
+                    pinChanged: { [self] _ in seenPins.append(store.get().pinOnTop) },
+                    lookChanged: { [self] in seenLooks.append(store.get().fontSize) },
+                    clipboardChanged: { [self] in seenClipboard.append(store.get().clipboardHistory) },
                     vaultChanged: { [self] in vaults.append($0) }
                 )
             )
@@ -99,14 +105,15 @@ import Testing
         #expect(recorder.saves.count == 1)
         #expect(recorder.saves.first?.showInDock == false)
         #expect(model.canUndo)
+        #expect(model.undoManager.undoActionName == "Show in the Dock")
 
-        model.undo()
+        model.undoManager.undo()
         #expect(model.settings.showInDock)
         #expect(recorder.saves.count == 2)
         #expect(recorder.saves.last?.showInDock == true)
         #expect(model.canRedo)
 
-        model.redo()
+        model.undoManager.redo()
         #expect(!model.settings.showInDock)
         #expect(recorder.saves.count == 3)
     }
@@ -127,12 +134,14 @@ import Testing
         model.updateSlider("fontSize", 19)
         model.updateSlider("fontSize", 18)
         #expect(model.settings.fontSize == 18)
+        // The relayer saw every step; the file was written none yet.
+        #expect(recorder.seenLooks == [16, 19, 18])
         #expect(recorder.saves.isEmpty)
         model.endSlider("fontSize")
         #expect(recorder.saves.count == 1)
         #expect(recorder.saves.first?.fontSize == 18)
 
-        model.undo()
+        model.undoManager.undo()
         #expect(model.settings.fontSize == 14)
         #expect(recorder.saves.count == 2)
         #expect(!model.canUndo)
@@ -147,7 +156,7 @@ import Testing
         model.setAIModel("some-other-model")
         #expect(model.settings.aiModel == "some-other-model")
         #expect(recorder.saves.count == 1)
-        model.undo()
+        model.undoManager.undo()
         #expect(model.settings.aiModel == nil)
     }
 
@@ -162,9 +171,9 @@ import Testing
         #expect(!model.canUndo)
     }
 
-    // MARK: - Relayers
+    // MARK: - Review 1 and 2: relayers see the new value; external saves survive
 
-    @Test func relayersFireOnChangeAndOnUndo() {
+    @Test func relayersReadTheNewValueFromTheStore() {
         let recorder = Recorder()
         let model = recorder.model()
         model.setBool("showInDock", false)
@@ -172,15 +181,80 @@ import Testing
         model.setBool("pinOnTop", true)
         model.setBool("clipboardHistory", false)
         model.setNumber("fontSize", 18)
-        #expect(recorder.dock == 1)
-        #expect(recorder.menuBar == 1)
-        #expect(recorder.pins == [true])
-        #expect(recorder.clipboard == 1)
-        #expect(recorder.looks == 1)
+        #expect(recorder.seenDock == [false])
+        #expect(recorder.seenMenuBar == [false])
+        #expect(recorder.seenPins == [true])
+        #expect(recorder.seenClipboard == [false])
+        #expect(recorder.seenLooks == [18])
 
-        model.undo() // fontSize back
-        #expect(recorder.looks == 2)
+        // Undo fires them too, again with the restored value in the store.
+        model.undoManager.undo() // fontSize back to 14
+        #expect(recorder.seenLooks == [18, 14])
+        model.undoManager.redo()
+        #expect(recorder.seenLooks == [18, 14, 18])
     }
+
+    @Test func externalChangeSurvivesBetweenPanelChanges() {
+        let recorder = Recorder()
+        let model = recorder.model()
+        model.setBool("showInDock", false)
+
+        // Saved elsewhere meanwhile: Inspector's text size, an export
+        // folder, a vault switch.
+        recorder.store.update { current in
+            current.lastExportDirectory = "/tmp/elsewhere"
+            current.baseVaultPath = "/tmp/other-vault"
+            current.fontSize = 20
+        }
+
+        model.setBool("pinOnTop", true)
+        let saved = recorder.store.get()
+        #expect(saved.pinOnTop)
+        #expect(!saved.showInDock)
+        #expect(saved.lastExportDirectory == "/tmp/elsewhere")
+        #expect(saved.baseVaultPath == "/tmp/other-vault")
+        #expect(saved.fontSize == 20)
+        #expect(recorder.saves.last?.lastExportDirectory == "/tmp/elsewhere")
+
+        // And the panel refreshes what it shows when it comes to the front.
+        model.refreshFromStore()
+        #expect(model.settings.fontSize == 20)
+        #expect(model.settings.lastExportDirectory == "/tmp/elsewhere")
+    }
+
+    // MARK: - Review 4: endpoint validation and commit paths
+
+    @Test func nonHTTPSEndpointIsRefusedAndOldValueStays() {
+        let recorder = Recorder()
+        let model = recorder.model()
+        model.setAIBaseURL("not a url at all")
+        #expect(model.settings.aiBaseURL == nil)
+        #expect(model.endpointError != nil)
+        #expect(model.endpointText == "https://infer.cxn.sh/v1")
+        #expect(recorder.saves.isEmpty)
+
+        model.setAIBaseURL("ftp://example.com/v1")
+        #expect(model.settings.aiBaseURL == nil)
+        #expect(recorder.saves.isEmpty)
+
+        model.setAIBaseURL("https://example.com/v1")
+        #expect(model.settings.aiBaseURL == "https://example.com/v1")
+        #expect(model.endpointError == nil)
+        #expect(recorder.saves.count == 1)
+    }
+
+    @Test func commitAIFieldsSavesTypedEndpointAndModel() {
+        let recorder = Recorder()
+        let model = recorder.model()
+        model.endpointText = "https://example.com/v1"
+        model.modelNameText = "some-other-model"
+        model.commitAIFields()
+        #expect(model.settings.aiBaseURL == "https://example.com/v1")
+        #expect(model.settings.aiModel == "some-other-model")
+        #expect(recorder.saves.count == 2)
+    }
+
+    // MARK: - Relayers (default routing to the existing enums)
 
     @Test func defaultRelayersReachTheExistingRelayEnums() {
         var dock = 0
@@ -208,7 +282,7 @@ import Testing
         ClipboardRelayer.changed = { clipboard += 1 }
         PinRelayer.onChange = { pinValues.append($0) }
 
-        let model = SettingsPanelModel(settings: ContextSettings(), save: { _ in })
+        let model = SettingsPanelModel(store: BoxSettingsStore(value: ContextSettings()) { _ in })
         model.setBool("showInDock", false)
         model.setBool("showMenuBarExtra", false)
         model.setBool("pinOnTop", true)
@@ -235,7 +309,7 @@ import Testing
         #expect(recorder.storedKey == nil)
     }
 
-    // MARK: - Window lifecycle
+    // MARK: - Window lifecycle, undo manager, close commits typed fields
 
     @Test func windowStaysAliveAcrossCloseAndReopen() throws {
         let recorder = Recorder()
@@ -246,14 +320,21 @@ import Testing
         // Closing must not release the window: `show()` reopens this one.
         #expect(controller.window.isReleasedWhenClosed == false)
         #expect(controller.window.styleMask.contains(.titled))
+        // The window hands the Edit menu the model's undo manager.
+        #expect(controller.window.undoManager === model.undoManager)
 
         controller.show()
         pump()
         #expect(controller.window.isVisible)
 
+        // Typed AI fields commit when the window closes.
+        model.endpointText = "https://example.com/v1"
+        model.modelNameText = "typed-model"
         controller.window.close()
         pump()
         #expect(!controller.window.isVisible)
+        #expect(model.settings.aiBaseURL == "https://example.com/v1")
+        #expect(model.settings.aiModel == "typed-model")
 
         controller.show(settingID: "aiModel")
         pump()
