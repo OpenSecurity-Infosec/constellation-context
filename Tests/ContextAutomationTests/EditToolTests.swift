@@ -356,6 +356,32 @@ private let readsOnly = "This AI (helper) may read notes but not change them. No
         ] { #expect(try may(good) == .writes, "\(good)") }
     }
 
+    /// JSONSerialization refuses numbers past its range; that alone must
+    /// not read as a duplicated key, and the scan behind it must still
+    /// catch duplicates, however spelled.
+    @Test func numbersTooLargeForFoundationDoNotHideDuplicatesOrReads() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("huge-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        func may(_ json: String) throws -> AILevel {
+            try Data(json.utf8).write(to: file)
+            return AILevels(settingsURL: file).grant(for: "helper").level
+        }
+        let hugeInt = "1" + String(repeating: "0", count: 400)
+        for good in [
+            #"{"ais": {"known": {"helper": {"may": "writes"}}}, "x": 1e999}"#,
+            #"{"ais": {"known": {"helper": {"may": "writes"}}}, "x": -1e999}"#,
+            "{\"ais\": {\"known\": {\"helper\": {\"may\": \"writes\"}}}, \"x\": \(hugeInt)}",
+            #"{"x": [1e999, {"y": 1e400}], "ais": {"known": {"helper": {"may": "writes"}}}}"#,
+            #"{"x": "1e999", "ais": {"known": {"helper": {"may": "writes"}}}}"#,
+        ] { #expect(try may(good) == .writes, "\(good)") }
+        for bad in [
+            #"{"ais": {"known": {"helper": {"may": "writes", "may": "reads"}}}, "x": 1e999}"#,
+            #"{"ais": {"known": {"helper": {"may": "writes"}}}, "x": 1e999, "ais": {}}"#,
+            #"{"x": {"a": 1e999, "a": 2}, "ais": {"known": {"helper": {"may": "writes"}}}}"#,
+            "{\"ais\": {\"known\": {\"helper\": {\"may\": \"writes\"}, \"hel\\u0070er\": {\"may\": \"reads\"}}}, \"x\": \(hugeInt)}",
+        ] { #expect(try may(bad) == .reads, "\(bad)") }
+    }
+
     @Test func turnsBelongToOneAI() async throws {
         let b = try Bench()
         try b.put("one two three")
