@@ -9,7 +9,7 @@ import Testing
     }
 
     private func rows(_ file: CSVTableFile, _ sort: TableSort? = nil, _ filter: TableFilter? = nil) async throws -> [[String]] {
-        let name = try await file.tables()[0].name
+        let name = try #require(try await file.tables().first).name
         return try await file.page(table: name, offset: 0, sort: sort, filter: filter).rows.map { $0.map(\.displayText) }
     }
 

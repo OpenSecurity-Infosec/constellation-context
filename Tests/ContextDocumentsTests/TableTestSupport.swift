@@ -29,7 +29,10 @@ final class TableFolder: Sendable {
             let file = url.appendingPathComponent(name)
             var info = stat()
             lstat(file.path, &info)
-            return (name, [(try? Data(contentsOf: file))?.base64EncodedString() ?? "", "\(info.st_mtimespec)", "\(info.st_mode)"])
+            // The program that has a database open writes its -shm as memory, and
+            // the system dates that when it gets round to it.
+            let date = name.hasSuffix("-shm") ? "" : "\(info.st_mtimespec)"
+            return (name, [(try? Data(contentsOf: file))?.base64EncodedString() ?? "", date, "\(info.st_mode)"])
         })
     }
 }

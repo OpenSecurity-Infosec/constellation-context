@@ -390,7 +390,7 @@ import Testing
         let file = try DocumentFile(reading: try Made.file(data, "Scope.pdf"))
         var limits = HandoverLimits()
         limits.readerSeconds = 0.3
-        limits.seconds = 900 // only the reader's own limit is tested here
+        limits.seconds = 7_200 // only the reader's own limit is tested here
         // Ignores being cancelled, as a system framework would.
         let stuck = FixedReader(found: passages) { await withCheckedContinuation { done in
             DispatchQueue.global().asyncAfter(deadline: .now() + 60) { done.resume() }
@@ -444,7 +444,7 @@ import Testing
         let text = (0..<2500).map { "line \($0)\n" }.joined()
         let url = try Made.file(Data(text.utf8), "log.txt")
         let pages = BlackOut.cover(text).pages(characters: HandoverMaker.pageCharacters).map(\.text)
-        #expect(pages.joined() == text && pages.count > 2)
+        try #require(pages.joined() == text && pages.count > 2)
         let pieces = try await handOver(url, HandoverRequest(maxTokens: 4_000))
         #expect(pieces.words.contains("Not sent: pages 2-\(pages.count) of \(pages.count)."))
         #expect(textTokens(pieces.words) <= 4_000)
@@ -465,7 +465,7 @@ import Testing
     @Test func factsAreJSON() async throws {
         let url = try Made.file(HandoverPDFTests.proposal(pages: 3).0, "Scope.pdf")
         let pieces = try await handOver(url, HandoverRequest(forms: [.data]))
-        #expect(pieces.count == 2 && pieces.pictures.isEmpty)
+        try #require(pieces.count == 2 && pieces.pictures.isEmpty)
         guard case .data(let json) = pieces[1] else { Issue.record("no data"); return }
         let facts = try #require(try JSONSerialization.jsonObject(with: json) as? [String: Any])
         #expect(facts["pages"] as? Int == 3 && facts["kind"] as? String == "pdf" && facts["path"] as? String == "Scope.pdf")
@@ -552,8 +552,8 @@ import Testing
         let file = try DocumentFile(reading: try Self.file("png"))
         func picture(_ reader: FixedReader?) async throws -> (picture: HandoverPicture?, isChecked: Bool) {
             var limits = HandoverLimits()
-            (limits.seconds, limits.readerSeconds) = (900, 900)
-            let maker = HandoverMaker(registry: reader.map { DocumentRegistry.standard.adding($0) } ?? .standard, limits: limits, abandoned: AbandonedWork())
+            (limits.seconds, limits.readerSeconds) = (7_200, 7_200)
+            let maker = HandoverMaker(registry: reader.map { DocumentRegistry.standard.adding($0) } ?? .standard, limits: limits, abandoned: AbandonedWork(), helper: .patient)
             return try await maker.picture(of: file, label: "a", marks: .nothing, size: .standard, budget: 8_000, maxBase64: 5_000_000, mayShrink: false)
         }
         let covered = try await picture(FixedReader(found: Self.passages()))

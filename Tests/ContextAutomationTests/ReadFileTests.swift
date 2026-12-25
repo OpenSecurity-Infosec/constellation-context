@@ -22,7 +22,7 @@ private final class Made {
         let registry = passages.map { base.adding(FixedReader(found: $0)) } ?? base
         // Time limits have their own tests. Here a busy Mac must not trip them.
         var limits = HandoverLimits()
-        (limits.seconds, limits.readerSeconds) = (900, 900)
+        (limits.seconds, limits.readerSeconds) = (7_200, 7_200)
         let maker = HandoverMaker(registry: registry, limits: limits, abandoned: AbandonedWork())
         let tools = ToolRegistry([ReadFileTool(maker: maker), ReadNoteTool(maker: maker)])
         api = Automation(vault: BaseVault(root: root), tools: tools)
@@ -120,9 +120,9 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
 }
 
 @Suite struct ReadFileTests {
-    private func size(_ data: Data) -> [Int] {
-        let source = CGImageSourceCreateWithData(data as CFData, nil)!
-        let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+    private func size(_ data: Data) throws -> [Int] {
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
         return [image.width, image.height]
     }
 
@@ -131,7 +131,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         try made.put(png(), "Files/a.png")
         let data = try await made.ask(["path": .string("Files/a.png")])
         let reply = try Reply(data)
-        #expect(reply.kinds == ["text", "text", "image"])
+        try #require(reply.kinds == ["text", "text", "image"])
         #expect(reply.content[1]["text"]?.stringValue?.contains("Files/a.png") == true)
         #expect(Set(reply.content[2].keys) == ["type", "data", "mimeType"])
         #expect(reply.content[2]["mimeType"] == .string("image/png"))
