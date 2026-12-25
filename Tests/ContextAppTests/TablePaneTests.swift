@@ -257,6 +257,7 @@ private func until(_ what: String, _ condition: () async -> Bool) async throws {
             await file.fail(first, .fileChanged)
             return file
         }
+        restless.reloadWindow = .seconds(3600)
         await restless.load()
         try await until("giving up") { restless.canRetry }
         #expect(await opened.value == 1 + TablePaneModel.mostReloads)

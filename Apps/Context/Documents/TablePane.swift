@@ -61,6 +61,8 @@ public final class TablePaneModel: ObservableObject {
     /// A file that keeps changing is read again this often in ten seconds,
     /// then left alone until the person asks.
     static let mostReloads = 3
+    /// Reloads are counted over this long. Tests on a slow Mac need longer.
+    var reloadWindow = Duration.seconds(10)
 
     private let open: Opener
     private let pasteboard: any TablePasteboard
@@ -343,7 +345,7 @@ public final class TablePaneModel: ObservableObject {
         if let page { loading[page] = nil }
         if error as? TableError == .fileChanged {
             let now = ContinuousClock.now
-            reloads.removeAll { $0.duration(to: now) > .seconds(10) }
+            reloads.removeAll { $0.duration(to: now) > reloadWindow }
             if reloads.count < Self.mostReloads {
                 reloads.append(now)
                 // In a task of its own: reopening cancels the one we are in.
