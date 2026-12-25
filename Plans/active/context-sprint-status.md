@@ -33,12 +33,12 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | W1 Whiteboard file format | in review | Opus 5.6 Low | `feat/ink-core` `48dfe5a` | 409 tests, 23 drawings round-trip | Not in the app. Not run on cortex02 |
 | N2 Settings panel | landed | Ember 1.1 High, reviewed by the pilot | see git log | 583 tests on Matt's Mac, pictures compared with the screens | Shows General, Models and Knowledge only (D36). An unreadable settings file is not yet mentioned in the panel |
 | C2 A link that opens one note | landed | Ember 1.1 High, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac | Opening a real link with the app running and quit still needs a check |
-| C3 Tools to create, read and show notes | building | Ember 1.1 High | `feat/note-tools` | | |
+| C3 Tools to create, read and show notes | reviewed, fixes under way | Ember 1.1 High, reviewed by the pilot | `feat/note-tools` `6753bcb` | 585 tests, a full session by hand over a pipe | No real MCP client, and no real link opened yet |
 | C13 Hidden controls, new-note button | building | Ember 1.1 High | `feat/near-mouse-controls` | | |
 | A2 AI edits: the engine, no editor or tool | reviewed, fixes under way | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `caec51f` | 496 tests, 560 random steps by the reviewer | No editor, no tool |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
 | C18 Images and PDFs | building | Ember 1.1 High | `feat/pdf-image-readers` | | |
-| C19 Word files | building | Ember 1.1 High | `feat/word-reader` | | |
+| C19 Word files | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/word-reader` `99a213f` | 548 tests | No file saved by Microsoft Word tried |
 
 Next: C4 after C3 and C22. M2 after M1 and C22's SQLite wrapper. C17 after C15 is in the editor. C20 after C22. Connecting the file panes to the Library after C2, C18 and C19. C23 after C22. A2 in the editor after C15.
 
@@ -48,7 +48,7 @@ Next: C4 after C3 and C22. M2 after M1 and C22's SQLite wrapper. C17 after C15 i
 | --- | --- |
 | `Apps/Context/ContextEditorView.swift` | C13 (header and footer only). C15 takes the text view next, then Z1 |
 | `Apps/Context/ContextAppMain.swift` | nobody (`Library.swift` too). `ContextWindowController.swift`: C13 |
-| `Sources/ContextAutomation/*` | C3 |
+| `Sources/ContextAutomation/*`, `Sources/ContextHarness/*` | C3 |
 | `Sources/ContextDomain/ContextSettings.swift` | nobody |
 | `Apps/Context/SettingsWindow.swift`, `AISettings.swift`, `LinkedVaultsSettings.swift`, `Settings/*` | nobody |
 | `Sources/ContextStore/Workspace.swift` | A2 (its own cases in `apply` only) |
@@ -69,6 +69,7 @@ These are defaults Matt can change.
 | D31 | Dec 24, 2026 | `contextctl` ships inside Context.app and uses the vault chosen in the app's settings. |
 | D32 to D35 | Dec 24, 2026 | About other repositories. Recorded in the private plan. |
 | D36 | Dec 24, 2026 | The settings panel shows a setting only when something in the app uses it. Each card adds its own settings to the shown list, so there is never a switch that does nothing. |
+| D37 | Dec 24, 2026 | Private notes are left out of everything assembled for an AI: `print_context`, copy as context, and the project file that Claude Code reads. |
 
 ## Problems
 
