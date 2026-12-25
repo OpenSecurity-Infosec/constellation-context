@@ -7,17 +7,18 @@ import SwiftUI
 /// was removed, so this is the whole surface.
 ///
 /// Values and closures in: the host passes the picture from `ReaderHelper`,
-/// so the app doesn't decode the file itself. No window hosts this yet.
+/// so the app doesn't decode the file itself.
 struct ImagePane: View {
     let title: String
     let picture: PagePicture
     let passages: [Passage]
     let leftOutIDs: Set<String>
+    /// The Library's side panel shares it.
+    let selection: PassageSelection
     /// Save `Passage.mark`, not the id.
     let onToggleLeaveOut: (Passage) -> Void
 
     @State private var fullSize = false
-    @State private var selection = PassageSelection()
     @FocusState private var isFocused: Bool
 
     private var pixelSize: CGSize { CGSize(width: picture.image.width, height: picture.image.height) }

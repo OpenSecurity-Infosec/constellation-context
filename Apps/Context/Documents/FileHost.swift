@@ -17,7 +17,7 @@ struct FoundFile: Sendable {
         case nothing
         case quickLook(DocumentFile)
         case pdf(OpenedDocument, pageSizes: [CGSize])
-        case picture(PagePicture)
+        case picture(OpenedDocument, PagePicture)
         case board(FoundBoard)
         /// It can't be shown, and why in one sentence.
         case problem(String)
@@ -148,7 +148,7 @@ actor FileFinder {
                 let readers = DocumentRegistry([PDFReader(helper: helper), ImageReader(helper: helper)])
                 let document = try await withTaskExecutorPreference(Executor(queue)) { try await readers.open(url) }
                 if format.kind == .pdf { return .pdf(document, pageSizes: try await helper.pageSizes(of: document)) }
-                return .picture(try await helper.picture(ofPage: 1, in: document, longSide: PagePicture.maxLongSide))
+                return .picture(document, try await helper.picture(ofPage: 1, in: document, longSide: PagePicture.maxLongSide))
             case .board: return .board(try BoardDisk.find(url, onlyToLook: onlyToLook))
             case .note, .text, .code, .table, .other: return .nothing
             }
@@ -280,7 +280,23 @@ final class FileHost {
     private(set) var isGettingReady = false
 
     private(set) var isOpen = false
+    /// What AIs get of the open file, and the marks on its pages.
+    let marks = AIReadingModel()
 
+    /// How far reading is, for the side panel. PDFs and pictures take long
+    /// to read, so it uses what the pane has.
+    var reading: AIReadingModel.FileReading {
+        if let message { return .failed(message) }
+        guard pane != nil else { return .reading }
+        switch file?.content {
+        case .pdf(let document, _)?, .picture(let document, _)?: return .read(document)
+        case .problem(let sentence)? where [.pdf, .image].contains(file?.format.kind): return .failed(sentence)
+        default: return .read(nil)
+        }
+    }
+
+    /// The open file can be read, or it turned out that it can't be.
+    @ObservationIgnored var onShown: () -> Void = {}
     /// The open board has another path, and stays as it is on the canvas.
     @ObservationIgnored var onFollowed: (String) -> Void = { _ in }
     /// Where a board's copies go. Tests give it one of their own.
@@ -416,6 +432,7 @@ final class FileHost {
         (file, log) = (nil, nil)
         drop()
         message = sentence
+        onShown()
     }
 
     private func show(_ found: FoundFile) async {
@@ -435,15 +452,16 @@ final class FileHost {
             let start = ContinuousClock.now
             await refresh()
             lastRead = .now - start
-            return
+            return onShown()
         }
         let camera = pane?.board?.camera
         drop()
         shown += 1
-        pane = FilePane.make(for: found, openOutside: { [weak self] in self?.openOutside() },
+        pane = FilePane.make(for: found, marks: marks, openOutside: { [weak self] in self?.openOutside() },
                              onRetry: { [weak self] in self?.retry() },
                              board: { board($0, camera: camera) })
         if pane?.board != nil { file = found.at(found.url, found.watch) }
+        onShown()
     }
 
     // MARK: - Boards
@@ -480,7 +498,10 @@ final class FileHost {
 
     /// The board on the canvas has to be saved, or at least looked after,
     /// before it goes.
-    var mustSettle: Bool { pane?.board?.isTouched == true }
+    var boardMustSettle: Bool { pane?.board?.isTouched == true }
+
+    /// The same, or marks are being saved, which takes a moment.
+    var mustSettle: Bool { boardMustSettle || marks.unsaved > 0 }
 
     /// Saves the board. When that can't be, or takes too long, the person says
     /// what to do. True when it may go.

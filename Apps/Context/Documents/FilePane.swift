@@ -19,14 +19,14 @@ struct FilePane {
     var board: OpenBoard?
 
     static func make(
-        for file: FoundFile, openOutside: @escaping () -> Void, onRetry: @escaping () -> Void = {},
+        for file: FoundFile, marks: AIReadingModel, openOutside: @escaping () -> Void, onRetry: @escaping () -> Void = {},
         board: (FoundBoard) -> FilePane
     ) -> FilePane {
         switch file.format.kind {
         case .table: table(file)
         case .board: if case .board(let found) = file.content { board(found) } else { facts(file, file.problem, openOutside) }
-        case .pdf: pdf(file, openOutside, onRetry)
-        case .image: picture(file, openOutside, onRetry)
+        case .pdf: pdf(file, marks, openOutside, onRetry)
+        case .image: picture(file, marks, openOutside, onRetry)
         case .word: quickLook(file, openOutside)
         case .note, .text, .code, .other: facts(file, nil, openOutside)
         }
@@ -74,30 +74,32 @@ struct FilePane {
         }))
     }
 
-    // Leaving parts out needs an operation of `Workspace` that saves the mark.
-    // Until there is one, the panes get no passages, so nothing on a page
-    // looks as if it could be left out.
-
     private static func pdf(
-        _ file: FoundFile, _ openOutside: @escaping () -> Void, _ onRetry: @escaping () -> Void = {}
+        _ file: FoundFile, _ marks: AIReadingModel, _ openOutside: @escaping () -> Void, _ onRetry: @escaping () -> Void = {}
     ) -> FilePane {
         guard case .pdf(let document, let pageSizes) = file.content else { return facts(file, file.problem, openOutside, retry: onRetry) }
         return FilePane(view: AnyView(VStack(spacing: 0) {
             FileTitle(name: file.name).zIndex(1) // the pane's background reaches up behind the title
-            PDFPane(
-                title: TableNames.shown(file.name), pageSizes: pageSizes, passages: [], leftOutIDs: [],
-                loadPage: { try await ReaderHelper().picture(ofPage: $0, in: document, longSide: $1) },
-                onOpenLink: { NSWorkspace.shared.open($0) }, onToggleLeaveOut: { _ in })
+            Marked(marks: marks) { passages, leftOut in
+                PDFPane(
+                    title: TableNames.shown(file.name), pageSizes: pageSizes, passages: passages, leftOutIDs: leftOut, selection: marks.selection,
+                    loadPage: { try await ReaderHelper().picture(ofPage: $0, in: document, longSide: $1) },
+                    onOpenLink: { NSWorkspace.shared.open($0) }, onToggleLeaveOut: { marks.toggle($0.id) })
+            }
         }), takesKeys: true)
     }
 
     private static func picture(
-        _ file: FoundFile, _ openOutside: @escaping () -> Void, _ onRetry: @escaping () -> Void = {}
+        _ file: FoundFile, _ marks: AIReadingModel, _ openOutside: @escaping () -> Void, _ onRetry: @escaping () -> Void = {}
     ) -> FilePane {
-        guard case .picture(let picture) = file.content else { return facts(file, file.problem, openOutside, retry: onRetry) }
+        guard case .picture(_, let picture) = file.content else { return facts(file, file.problem, openOutside, retry: onRetry) }
         return FilePane(view: AnyView(VStack(spacing: 0) {
             FileTitle(name: file.name).zIndex(1) // the pane's background reaches up behind the title
-            ImagePane(title: TableNames.shown(file.name), picture: picture, passages: [], leftOutIDs: [], onToggleLeaveOut: { _ in })
+            Marked(marks: marks) { passages, leftOut in
+                ImagePane(
+                    title: TableNames.shown(file.name), picture: picture, passages: passages.all, leftOutIDs: leftOut,
+                    selection: marks.selection, onToggleLeaveOut: { marks.toggle($0.id) })
+            }
         }), takesKeys: true)
     }
 
@@ -119,6 +121,15 @@ struct FilePane {
             .padding(8)
         }))
     }
+}
+
+/// Follows the marks. While the side panel is closed there are none, so
+/// nothing on a page looks as if it could be left out.
+private struct Marked<Pane: View>: View {
+    let marks: AIReadingModel
+    @ViewBuilder let pane: (PagePassages, Set<String>) -> Pane
+
+    var body: some View { pane(marks.markable, marks.leftOut) }
 }
 
 /// The name at the top, as over a table.

@@ -68,6 +68,7 @@ struct LibraryReveal: Equatable {
 
 struct LibraryView: View {
     @Bindable var model: LibraryModel
+    @State private var width: CGFloat = 1040
 
     var body: some View {
         HStack(spacing: 0) {
@@ -82,7 +83,13 @@ struct LibraryView: View {
                     .transition(.move(edge: .leading))
             }
             LibraryCanvas(model: model)
+            if model.ai.isOpen {
+                AIReadingPanel(model: model.ai)
+                    .frame(width: AIReadingPanel.width(in: width))
+                    .transition(.move(edge: .trailing))
+            }
         }
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
         .contextMenu {
             Button("New Note") { model.createNote() }.keyboardShortcut("n")
                 .accessibilityIdentifier("library.context.new")
@@ -90,8 +97,12 @@ struct LibraryView: View {
                 .accessibilityIdentifier("library.context.rename")
             Button("Move to The Void") { model.deleteNote() }.disabled(!model.canDelete)
                 .accessibilityIdentifier("library.context.trash")
+            Divider()
+            Button(model.ai.isOpen ? "Hide What the AI Reads" : "What the AI Reads") { model.toggleAIReading() }
+                .accessibilityIdentifier("library.context.ai")
         }
         .animation(.easeOut(duration: 0.2), value: model.reveal)
+        .animation(.easeOut(duration: 0.2), value: model.ai.isOpen)
         .background(Color.ctxEditorBackground)
         .ctxWindowBorder()
         .ignoresSafeArea()
@@ -100,6 +111,11 @@ struct LibraryView: View {
             Button("New Note") { model.createNote() }.keyboardShortcut("n").accessibilityIdentifier("library.new").hidden()
             Button("Toggle Sidebar") { model.reveal.toggle() }
                 .keyboardShortcut("s", modifiers: [.command, .control])
+                .opacity(0)
+                .accessibilityHidden(true)
+            // The key that opens the overlay's side panel.
+            Button("What the AI Reads") { model.toggleAIReading() }
+                .keyboardShortcut("i", modifiers: [.command, .option])
                 .opacity(0)
                 .accessibilityHidden(true)
         }
@@ -297,10 +313,23 @@ struct LibraryCanvas: View {
                 .accessibilityIdentifier("library.mode")
             }
             if model.selection != nil {
+                Button { model.toggleAIReading() } label: {
+                    Image(systemName: "eye")
+                        .foregroundStyle(model.ai.isOpen ? Color.ctxAccent : .secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("What the AI reads (⌥⌘I)")
+                .accessibilityLabel("What the AI reads")
+                .accessibilityValue(model.ai.isOpen ? "Shown" : "Hidden")
+                .accessibilityIdentifier("library.ai.button")
                 Menu {
                     Button("New Note") { model.createNote() }.keyboardShortcut("n").accessibilityIdentifier("library.new")
                     Button("Rename Note…") { model.renameNote() }.disabled(!model.canRename).accessibilityIdentifier("library.rename")
                     Button("Move to The Void") { model.deleteNote() }.disabled(!model.canDelete).accessibilityIdentifier("library.trash")
+                    Button(model.ai.isOpen ? "Hide What the AI Reads" : "What the AI Reads") { model.toggleAIReading() }
+                        .accessibilityIdentifier("library.more.ai")
                     if !model.projects.isEmpty, !isFile {
                         Menu("Add to Project") {
                             ForEach(model.projects, id: \.self) { p in Button(p) { model.addToProject(p) } }

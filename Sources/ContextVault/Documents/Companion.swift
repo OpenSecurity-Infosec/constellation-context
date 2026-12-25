@@ -14,6 +14,8 @@ public struct Companion: Equatable, Sendable {
     /// Ids of the passages to keep from the AI.
     public let leaveOut: [String]
 
+    var data: Data { Data(document.text.utf8) }
+
     /// What the person wrote about the file.
     public var note: String { document.body }
 
@@ -168,6 +170,32 @@ public struct Companion: Equatable, Sendable {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [35, 45, 46, 95].contains($0)
         }
     }
+}
+
+/// What one change did to the notes that hold marks, to take it back exactly.
+public struct CompanionStep: Equatable, Sendable {
+    struct Part: Equatable, Sendable {
+        let url: URL
+        /// Nil when there was no note.
+        let before: Data?
+        let after: Data?
+    }
+
+    let parts: [Part]
+    public var reversed: CompanionStep { CompanionStep(parts: parts.map { Part(url: $0.url, before: $0.after, after: $0.before) }) }
+
+    init(parts: [Part]) { self.parts = parts.filter { $0.before != $0.after } }
+
+    /// From one companion to another. Nil stands for none.
+    public init(from old: Companion?, to new: Companion?) {
+        if let old, let new, old.url == new.url {
+            self.init(parts: [Part(url: old.url, before: old.data, after: new.data)])
+        } else {
+            self.init(parts: [old.map { Part(url: $0.url, before: $0.data, after: nil) }, new.map { Part(url: $0.url, before: nil, after: $0.data) }].compactMap(\.self))
+        }
+    }
+
+    public var isEmpty: Bool { parts.isEmpty }
 }
 
 /// Carries no paths and no text, so it is safe to log.

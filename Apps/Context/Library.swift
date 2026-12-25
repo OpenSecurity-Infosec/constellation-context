@@ -71,7 +71,7 @@ final class LibraryModel {
             editor.commitComposition()
             notes.save()
             if selection != nil { reveal.openedNote() } else { reveal.showAll() }
-            guard file.mustSettle else { return openSelection() }
+            guard file.boardMustSettle else { return openSelection() }
             leaveBoard(oldValue)
         }
     }
@@ -99,8 +99,9 @@ final class LibraryModel {
     func settleBoard(toQuit: Bool = false) async -> Bool {
         if toQuit { isQuitting = true }
         defer { if toQuit { isQuitting = false } }
+        await ai.settle()
         if let settling { return await settling.value }
-        guard file.mustSettle else { return true }
+        guard file.boardMustSettle else { return true }
         let task = Task { await file.settle(BoardQuestions(notSaved: askAboutBoard, stillSaving: askAboutWaiting)) }
         settling = task
         defer { settling = nil }
@@ -133,6 +134,7 @@ final class LibraryModel {
         selection = id
         shownFile = id
         isStaying = false
+        ai.look()
     }
 
     private func askToWait(_ name: String) async -> Bool {
@@ -181,6 +183,8 @@ final class LibraryModel {
     var status: String?
     /// Shows the open file when it is not a note.
     let file: FileHost
+    /// The side panel "What the AI reads".
+    var ai: AIReadingModel { file.marks }
     private(set) var listing = VaultListing()
     @ObservationIgnored private let lister: VaultFileLister
     @ObservationIgnored private var listingTask: Task<Void, Never>?
@@ -223,7 +227,16 @@ final class LibraryModel {
         notes.vaultName = { [weak self] id in self?.linked.first { $0.id == id }?.name }
         notes.saveLinked = { [weak self] in self?.saveLinked($0) }
         notes.readLinked = { [weak self] in self?.readLinked($0) }
-        file.onChanged = { [weak self] in self?.listSoon() }
+        file.onChanged = { [weak self] in
+            self?.listSoon()
+            self?.ai.look()
+        }
+        file.onShown = { [weak self] in self?.ai.look() }
+        ai.workspace = workspace
+        ai.undoManager = { [weak self] in self?.editor.window?.undoManager }
+        ai.target = { [weak self] in self?.aiTarget ?? .nothing }
+        ai.retryPane = { [weak self] in self?.file.retry() }
+        ai.onSaved = { [weak self] in self?.listSoon() }
         file.onFollowed = { [weak self] in self?.boardFollowed(.file($0)) }
         file.onMoved = { [weak self] path in
             guard let self else { return }
@@ -240,6 +253,7 @@ final class LibraryModel {
     /// means anything may have changed.
     func filesChanged(_ paths: [String]) {
         guard isShown else { return } // Everything is looked at when it is.
+        if ai.isOpen { ai.look() }
         let seen = paths.filter { !$0.split(separator: "/").contains { $0.hasPrefix(".") } }
         guard paths.isEmpty || !seen.isEmpty else { return }
         if let open = shownFile?.filePath, !seen.isEmpty {
@@ -415,6 +429,7 @@ final class LibraryModel {
 
     func reloadSources() {
         linked = registry?.load() ?? []
+        workspace().linkedFolders = linked.compactMap { $0.path.map { URL(fileURLWithPath: $0, isDirectory: true) } }
         let secrets = KeychainSecretStore()
         connectors = Dictionary(uniqueKeysWithValues: linked.compactMap { v in Connectors.make(v, secrets: secrets).map { (v.id, $0) } })
         connectors[Workspace.baseSourceID] = workspace().baseConnector
@@ -469,32 +484,80 @@ final class LibraryModel {
         alert.addButton(withTitle: "Rename")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        do {
-            switch selected {
-            case .note(let pad, let id):
-                try workspace().apply(.renameNote(pad, id: id, name: field.stringValue))
-            case .doc(let project, let file):
-                try workspace().apply(.renameDocument(project: project, fileName: file, name: field.stringValue))
-                let name = field.stringValue
-                selection = .doc(project: project, fileName: name.hasSuffix(".md") ? name : name + ".md")
-            case .linked: return
-            }
-            loadItems()
-        } catch { status = "Couldn't rename the note. Check the name or an existing file." }
+        rename(selected, to: field.stringValue)
+    }
+
+    /// Its marks for AIs go with it, and one ⌘Z takes both back.
+    func rename(_ id: LibraryItemID, to name: String) {
+        afterMarks { [self] in
+            do {
+                switch id {
+                case .note(let pad, let note):
+                    let old = workspace().store(for: pad).fileURL(id: note)?.deletingPathExtension().lastPathComponent
+                    try workspace().apply(.renameNote(pad, id: note, name: name))
+                    if let old, old != workspace().store(for: pad).fileURL(id: note)?.deletingPathExtension().lastPathComponent { undo("Rename") { $0.rename(id, to: old) } }
+                case .doc(let project, let file):
+                    let result = try workspace().apply(.renameDocument(project: project, fileName: file, name: name))
+                    guard case .document(_, let new) = result, new != file else { return }
+                    let now = LibraryItemID.doc(project: project, fileName: new)
+                    if selection == id { selection = now }
+                    undo("Rename") { $0.rename(now, to: file) }
+                case .linked: return
+                }
+                loadItems()
+                ai.look()
+            } catch { status = "Couldn't rename the note. Check the name or an existing file." }
+        }
+    }
+
+    /// Marks that are being saved are saved for the file as it is called now.
+    private func afterMarks(_ work: @escaping @MainActor () -> Void) {
+        guard ai.unsaved > 0 else { return work() }
+        Task {
+            await ai.settle()
+            work()
+        }
+    }
+
+    private func undo(_ name: String, _ work: @escaping @MainActor (LibraryModel) -> Void) {
+        guard let manager = editor.window?.undoManager else { return }
+        manager.registerUndo(withTarget: self) { model in MainActor.assumeIsolated { work(model) } }
+        manager.setActionName(name)
     }
 
     func deleteNote() {
         guard let id = selection else { return }
         saveNow()
+        delete(id)
+    }
+
+    private func delete(_ id: LibraryItemID) {
+        afterMarks { [self] in
+            do {
+                switch id {
+                case .note(let pad, let note):
+                    try workspace().apply(.trash(pad, id: note))
+                    undo("Move to The Void") { $0.bringBack(id) { .restore(pad, id: note) } }
+                case .doc(let project, let file):
+                    if case .document(_, let trashed) = try workspace().apply(.removeDocument(project: project, fileName: file)) {
+                        undo("Move to The Void") { $0.bringBack(id) { .restoreDocument(project: project, trashed: trashed) } }
+                    }
+                case .linked: return
+                }
+                if selection == id { selection = nil }
+                loadItems()
+            } catch { status = "Couldn't move the note to The Void." }
+        }
+    }
+
+    private func bringBack(_ id: LibraryItemID, _ command: () -> ContextCommand) {
         do {
-            switch id {
-            case .note(let pad, let note): try workspace().apply(.trash(pad, id: note))
-            case .doc(let project, let file): try workspace().apply(.removeDocument(project: project, fileName: file))
-            case .linked: return
-            }
-            if selection == id { selection = nil }
+            var back = id
+            if case .document(let project, let file) = try workspace().apply(command()) { back = .doc(project: project, fileName: file) }
+            undo("Move to The Void") { $0.delete(back) }
             loadItems()
-        } catch { status = "Couldn't move the note to The Void." }
+            selection = back
+        } catch { status = "Couldn't bring the note back. It is still in The Void." }
     }
 
     func followLink(_ target: String) {
@@ -668,7 +731,22 @@ final class LibraryModel {
 
     // MARK: - Opening and saving
 
+    /// What is on the canvas, for "What the AI reads".
+    private var aiTarget: AIReadingModel.Target {
+        guard let id = shownFile ?? selection else { return .nothing }
+        if case .linked(let ref) = id, id.filePath == nil, ref.vaultID != Workspace.baseSourceID { return .linked }
+        guard let path = basePath(of: id) else { return .nothing }
+        return .file(path, id.filePath == nil ? .read(nil) : file.reading)
+    }
+
+    func toggleAIReading() {
+        // An AI gets what is in the file, so what was typed goes there first.
+        saveNow()
+        ai.toggle()
+    }
+
     private func open(_ id: LibraryItemID?) {
+        defer { ai.look() }
         status = nil
         shownFile = nil
         guard let id else { return editor.show(nil) }
