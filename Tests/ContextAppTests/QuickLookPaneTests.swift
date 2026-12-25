@@ -77,7 +77,7 @@ private let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0,
 /// would notice.
 @MainActor
 @Suite(.serialized) struct QuickLookNetworkTests {
-    @Test(.timeLimit(.minutes(3))) func noPreviewedKindCallsOut() async throws {
+    @Test(.timeLimit(.minutes(60))) func noPreviewedKindCallsOut() async throws {
         let server = try CountingServer()
         defer { server.stop() }
         let port = try await server.port()

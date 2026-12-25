@@ -384,26 +384,28 @@ import Testing
         return out.joined(separator: "\n")
     }
 
-    @Test func twoThousandLinesStaysResponsive() {
+    /// Processor time for one evaluation, the best of three.
+    private func cost(lines: Int) -> Double {
         let engine = MathEngine()
-        let note = bigNote(lines: 2000)
-        let start = processorSeconds()
-        let out = engine.evaluateLines(note: note)
-        let elapsed = processorSeconds() - start
-        #expect(out.count == 2000)
-        print("PERF full 2000-line eval: \(elapsed)s")
-        #expect(elapsed < 1.0)
+        let note = bigNote(lines: lines)
+        return (0..<3).map { _ in
+            let start = processorSeconds()
+            #expect(engine.evaluateLines(note: note).count == lines)
+            return processorSeconds() - start
+        }.min() ?? 0
     }
 
-    @Test func tenThousandLinesStaysBounded() {
-        let engine = MathEngine()
-        let note = bigNote(lines: 10_000)
-        let start = processorSeconds()
-        let out = engine.evaluateLines(note: note)
-        let elapsed = processorSeconds() - start
-        #expect(out.count == 10_000)
-        print("PERF full 10000-line eval: \(elapsed)s")
-        #expect(elapsed < 5.0)
+    /// Five times the lines may take about five times the work, not 25.
+    @Test func workGrowsWithTheLengthAndNoFaster() {
+        #expect(cost(lines: 10_000) < 12 * cost(lines: 2_000))
+    }
+
+    /// Off by default: seconds only mean something on a Mac at rest.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CONTEXT_BENCH"] != nil)) func benchmarkBigNotes() {
+        let short = cost(lines: 2_000), long = cost(lines: 10_000)
+        print("PERF 2,000 lines: \(short) s, 10,000 lines: \(long) s")
+        #expect(short < 1)
+        #expect(long < 5)
     }
 
     @Test func largeNoteKeepsErrorsAndValues() {

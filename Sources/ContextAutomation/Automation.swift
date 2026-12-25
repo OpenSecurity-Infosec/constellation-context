@@ -57,10 +57,10 @@ public struct Automation: Sendable {
     /// Opens a link with `/usr/bin/open`, giving up after the timeout so a
     /// hung `open` can never hang the server.
     public static let openWithSystem: LinkOpener = { url in
-        try runWithTimeout(executable: "/usr/bin/open", arguments: [url.absoluteString], timeout: 10)
+        try await runWithTimeout(executable: "/usr/bin/open", arguments: [url.absoluteString], timeout: 10)
     }
 
-    static func runWithTimeout(executable: String, arguments: [String], timeout: TimeInterval) throws {
+    static func runWithTimeout(executable: String, arguments: [String], timeout: TimeInterval) async throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -71,14 +71,19 @@ public struct Automation: Sendable {
         } catch {
             throw AutomationError.couldNotOpen
         }
-        let done = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
-            process.waitUntilExit()
-            done.signal()
-        }
-        if done.wait(timeout: .now() + timeout) == .timedOut {
-            process.terminate()
-            throw AutomationError.couldNotOpen
+        // Suspends instead of blocking one of Swift's shared threads, and
+        // looks at the process before the clock: on a busy Mac this can wake
+        // long after the program ended.
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        while process.isRunning {
+            guard ContinuousClock.now < deadline else {
+                process.terminate()
+                throw AutomationError.openTookTooLong
+            }
+            do { try await Task.sleep(for: .milliseconds(20)) } catch {
+                process.terminate()
+                throw error
+            }
         }
         guard process.terminationStatus == 0 else { throw AutomationError.couldNotOpen }
     }
@@ -98,7 +103,7 @@ public struct Automation: Sendable {
     }
 }
 
-public enum AutomationError: Error { case invalidFile, unknownOperation, incompleteContext, couldNotOpen }
+public enum AutomationError: Error { case invalidFile, unknownOperation, incompleteContext, couldNotOpen, openTookTooLong }
 
 /// The exact project name, or a `ToolError` suggesting the closest names.
 /// A name with a slash or a leading dot can never be a project, so it gets

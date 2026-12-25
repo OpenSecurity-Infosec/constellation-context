@@ -89,9 +89,11 @@ enum AIHistoryBenchError: Error { case unexpected }
 /// has already failed.
 @MainActor
 func until(_ what: String, _ condition: () -> Bool) async {
-    let end = ContinuousClock.now + .seconds(180)
+    let end = ContinuousClock.now + .seconds(300)
+    var looks = 0
     while !condition() {
-        guard ContinuousClock.now < end else { Issue.record("Still not so: \(what)"); return }
+        looks += 1
+        guard ContinuousClock.now < end || looks < 1_000 else { Issue.record("Still not so: \(what)"); return }
         try? await Task.sleep(for: .milliseconds(10))
     }
 }

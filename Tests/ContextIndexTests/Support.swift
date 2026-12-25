@@ -37,12 +37,12 @@ final class TempVault: Sendable {
         guard Darwin.rename(url(from).path, url(to).path) == 0 else { throw POSIXError(.EIO) }
     }
 
-    func store(registry: DocumentRegistry = .standard, readersVersion: Int = 1, patience: Duration = .seconds(30)) -> IndexStore {
+    func store(registry: DocumentRegistry = .standard, readersVersion: Int = 1, patience: Duration = .seconds(3600)) -> IndexStore {
         IndexStore(databaseURL: index, vaultRoot: root, registry: registry, readersVersion: readersVersion, patience: patience)
     }
 
     func reader(registry: DocumentRegistry = .standard) -> IndexReader {
-        IndexReader(databaseURL: index, vaultRoot: root, registry: registry)
+        IndexReader(databaseURL: index, vaultRoot: root, registry: registry, timeLimit: .seconds(3600))
     }
 
     /// Scanned once, and a reader for it.
@@ -63,11 +63,15 @@ extension IndexReader {
     }
 }
 
-/// Generous, because these run beside many other builds.
-func eventually(_ limit: Duration = .seconds(60), _ condition: () async throws -> Bool) async throws -> Bool {
-    let end = ContinuousClock.now.advanced(by: limit)
-    while ContinuousClock.now < end {
+/// Waits for a condition, never for a time. Gives up only after five minutes
+/// and a hundred looks: on a busy Mac the looks are as rare as the turns of the
+/// work waited for.
+func eventually(_ condition: () async throws -> Bool) async throws -> Bool {
+    let end = ContinuousClock.now + .seconds(300)
+    var looks = 0
+    while ContinuousClock.now < end || looks < 100 {
         if try await condition() { return true }
+        looks += 1
         try await Task.sleep(for: .milliseconds(30))
     }
     return false

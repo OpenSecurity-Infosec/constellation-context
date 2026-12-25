@@ -3,7 +3,7 @@ import Foundation
 
 /// Opens a `context://show` link. The production opener runs
 /// `/usr/bin/open` under a timeout; tests inject a recorder.
-public typealias LinkOpener = @Sendable (URL) throws -> Void
+public typealias LinkOpener = @Sendable (URL) async throws -> Void
 
 /// What a tool may reach: the shared workspace. Tools go through
 /// `Workspace.apply` like every other mutation path. Privacy is the

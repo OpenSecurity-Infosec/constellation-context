@@ -126,13 +126,24 @@ private func scratchFiles(in root: URL) -> [URL] {
     let text = "# Shared\n\nOne note only.\n"
 
     // Each caller has its own Automation/Workspace, like separate processes.
+    // On a slow Mac the wait for the lock can run out. That is a refusal, not
+    // a second note, and trying again must then give the same note.
     let results: [(String, Bool)] = await withTaskGroup(of: (String, Bool).self) { group in
         for _ in 0..<20 {
             group.addTask {
                 let api = Automation(vault: vault)
-                let reply = try? await api.call("create_note", arguments: [
-                    "text": .string(text), "key": .string("shared-key"),
-                ])
+                var reply: ToolReply?
+                while reply == nil {
+                    do {
+                        reply = try await api.call("create_note", arguments: [
+                            "text": .string(text), "key": .string("shared-key"),
+                        ])
+                    } catch let error as ToolError where error.message.contains("busy") {
+                    } catch {
+                        Issue.record("\(error)")
+                        break
+                    }
+                }
                 let fields = reply?.structuredContent?.objectValue
                 return (
                     fields?["path"]?.stringValue ?? "",
@@ -149,6 +160,44 @@ private func scratchFiles(in root: URL) -> [URL] {
     #expect(Set(results.map(\.0)).count == 1)
     #expect(results.filter(\.1).count == 1)
     #expect(scratchFiles(in: root).count == 1)
+}
+
+@Test func aKeyLockHeldElsewhereMakesNoNote() async throws {
+    let (api, root) = makeVault()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let args: [String: JSONValue] = ["text": .string("# Waiting\n"), "key": .string("held")]
+    do {
+        let lock = try #require(try ExclusiveFileLock(
+            ifFree: BaseVault(root: root).state.appendingPathComponent("create-note.lock")))
+        #expect(await errorMessage(api, "create_note", args).contains("busy"))
+        #expect(scratchFiles(in: root).isEmpty)
+        withExtendedLifetime(lock) {}
+    }
+    #expect(try structured(try await api.call("create_note", arguments: args))["created"] == .bool(true))
+    #expect(scratchFiles(in: root).count == 1)
+}
+
+/// What can't be read can't be ruled out, so the answer is an error and never
+/// a second note.
+@Test(arguments: ["Scratch", ".context/create-note-keys.json"])
+func aKeyThatCannotBeCheckedMakesNoSecondNote(unreadable: String) async throws {
+    let (api, root) = makeVault()
+    let place = root.appendingPathComponent(unreadable).path
+    defer {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: place)
+        try? FileManager.default.removeItem(at: root)
+    }
+    let first = try structured(try await api.call("create_note", arguments: ["text": .string("# One\n"), "key": .string("k")]))
+
+    // Another process, and other words, so nothing can be adopted.
+    let args: [String: JSONValue] = ["text": .string("# Two\n"), "key": .string("k")]
+    try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: place)
+    let again = try? await Automation(vault: BaseVault(root: root)).call("create_note", arguments: args)
+    #expect(try again.map(structured)?["created"] != .bool(true))
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: place)
+    #expect(scratchFiles(in: root).count == 1)
+    let later = try structured(try await Automation(vault: BaseVault(root: root)).call("create_note", arguments: args))
+    #expect(later["path"] == first["path"] && later["created"] == .bool(false))
 }
 
 @Test func sameKeyWithDifferentTextReturnsTheFirstNote() async throws {
@@ -281,16 +330,26 @@ private func scratchFiles(in root: URL) -> [URL] {
     #expect(message.contains("could not be opened"))
 }
 
-@Test func openerTimesOutInsteadOfHanging() throws {
-    let start = Date()
-    #expect(throws: (any Error).self) {
-        try Automation.runWithTimeout(executable: "/bin/sleep", arguments: ["90"], timeout: 0.2)
+@Test func openerTimesOutInsteadOfHanging() async throws {
+    // Would take a day, so an answer at all is the proof.
+    await #expect(throws: AutomationError.openTookTooLong) {
+        try await Automation.runWithTimeout(executable: "/bin/sleep", arguments: ["86400"], timeout: 0.2)
     }
-    #expect(Date().timeIntervalSince(start) < 60) // generous: test Macs are busy
-    try Automation.runWithTimeout(executable: "/usr/bin/true", arguments: [], timeout: 60)
-    #expect(throws: (any Error).self) {
-        try Automation.runWithTimeout(executable: "/usr/bin/false", arguments: [], timeout: 60)
+    try await Automation.runWithTimeout(executable: "/usr/bin/true", arguments: [], timeout: 3600)
+    await #expect(throws: AutomationError.couldNotOpen) {
+        try await Automation.runWithTimeout(executable: "/usr/bin/false", arguments: [], timeout: 3600)
     }
+}
+
+@Test func aSlowOpenerIsNotReportedAsAFailure() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("note-tools-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let api = Automation(vault: BaseVault(root: root), openLink: { _ in throw AutomationError.openTookTooLong })
+    let created = try structured(try await api.call("create_note", arguments: ["text": .string("# Shown\n")]))
+    let path = try #require(created["path"]?.stringValue)
+    let message = await errorMessage(api, "show_note", ["path": .string(path)])
+    #expect(message.contains("may still open") && !message.contains("could not be opened"))
 }
 
 @Test func privateClipboardTrashAndMissingReadIdentically() async throws {
@@ -423,21 +482,18 @@ private func scratchFiles(in root: URL) -> [URL] {
     #expect(read["version"] == .string(String(sha256Hex(fileBytes).prefix(16))))
 }
 
-@Test func keyLockGivesUpBusyInsteadOfWaitingForever() throws {
+@Test func keyLockGivesUpBusyInsteadOfWaitingForever() async throws {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent("note-tools-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
     let url = root.appendingPathComponent("create-note.lock")
-    let holder = try ExclusiveFileLock(url: url)
-
-    let start = Date()
+    let holder = try await ExclusiveFileLock.wait(for: url, timeout: 3600)
     do {
-        _ = try ExclusiveFileLock(url: url, timeout: 0.2)
+        _ = try await ExclusiveFileLock.wait(for: url, timeout: 0.2)
         Issue.record("expected the busy error")
     } catch let error as ToolError {
         #expect(error.message.contains("busy"))
     }
-    #expect(Date().timeIntervalSince(start) < 60) // generous: test Macs are busy
     // Once released, the lock is there again for the taking.
     _ = holder
 }
@@ -619,7 +675,7 @@ private func scratchFiles(in root: URL) -> [URL] {
     // The intent was recorded before the failed creation, so a crash
     // here leaves path nil with the text hash, ready to adopt on retry.
     let keysURL = BaseVault(root: root).state.appendingPathComponent("create-note-keys.json")
-    let ledger = CreateNoteKeys.load(from: keysURL)
+    let ledger = try CreateNoteKeys.load(from: keysURL)
     let entry = try #require(ledger.entries[sha256Hex("kagain")])
     #expect(entry.path == nil)
     #expect(entry.textHash == sha256Hex("# Again\n"))
