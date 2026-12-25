@@ -65,6 +65,7 @@ cortex02 is the default computer-use and testing machine. It is a dedicated MacB
 | `Sources/ContextAI` | OpenAI-compatible `ModelClient`, `AIActions` → `Proposal`, `LineDiff`, and `OpencodeConfig` |
 | `Sources/ContextMath` | `math`/`sum`/`avg` evaluation, units, currency rates |
 | `Sources/ContextExport` | Export (txt/md/pdf) and handoff to Notes/Obsidian/Bear |
+| `Sources/InkCore`, `Sources/RoughSwift` | Whiteboards in Excalidraw's format. Always open and save through `BoardFile` (ADR-0004) |
 | `Apps/Context` | App composition root: `ContextWindowController` (overlay, pads, menu bar), `ContextEditorView`, `ProjectActions`, `AIFlow`, `Library`, `ClipboardWatcher`, Settings (`LinkedVaultsSettings`, `AISettings`), and the other windows |
 | `Tests/*` | Swift Testing suites, including the connector conformance suite (`Tests/ContextVaultTests/ConnectorConformance.swift`) |
 | `Scripts/` | `package-app.sh` and `run-app.sh` |
