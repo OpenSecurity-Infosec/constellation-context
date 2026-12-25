@@ -431,7 +431,7 @@ final class UsageConfirmBox: @unchecked Sendable {
         // A drag from a click's height gives a real limit, never 0.
         #expect(UsageFormatting.dailyLimit(atY: 75, chartHeight: 150, scale: scale) > 0)
         // And one call takes the limit away.
-        let model = UsageTabHarness().usageModel()
+        let model = Harness().usageModel()
         model.setDailyLimit(120_000)
         model.clearDailyLimit()
         #expect(model.usage.dailyLimit == 0)
