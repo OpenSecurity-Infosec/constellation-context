@@ -3,17 +3,31 @@ import AppKit
 /// Display-only Markdown accents. Delimiters remain editable source text.
 @MainActor
 enum MarkdownStyling {
+    // Made once: this runs on every key.
+    private static let fenceTicks = regex("(?s)^ {0,3}(`{3,})[^`\\n]*\\n.*?(?:^ {0,3}\\1`*[ \\t]*(?:\\n|$)|\\z)")
+    private static let fenceTildes = regex("(?s)^ {0,3}(~{3,})[^\\n]*\\n.*?(?:^ {0,3}\\1~*[ \\t]*(?:\\n|$)|\\z)")
+    private static let codeSpan = regex("`[^`\\n]+`")
+    private static let heading = regex("^ {0,3}#{1,6}[ \\t]+[^\\n]+")
+    private static let bold = regex("\\*\\*[^*\\n]+\\*\\*|__[^_\\n]+__")
+    private static let italic = regex("(?<!\\*)\\*[^*\\n]+\\*(?!\\*)|(?<![\\w_])_[^_\\n]+_(?![\\w_])")
+    private static let listMarker = regex("^[ \\t]*(?:[-+*]|[0-9]+[.)])[ \\t]+(?:\\[[ xX]\\])?")
+    private static let quote = regex("^ {0,3}>[^\\n]*")
+    private static let link = regex("\\[\\[[^\\]\\n]+\\]\\]|\\[[^\\]\\n]+\\]\\([^\\n)]+\\)")
+
+    private static func regex(_ pattern: String) -> NSRegularExpression? {
+        try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
+    }
+
     /// - Parameter lines: whole lines to style; nil for all of them. Only
     ///   code fences reach over a line, and those are always looked up in all.
     static func apply(to storage: NSTextStorage, lines: NSRange? = nil) {
         let string = storage.string
         let full = NSRange(location: 0, length: storage.length), lines = lines ?? full
         var code: [NSRange] = []
-        func matches(_ pattern: String, in range: NSRange) -> [NSTextCheckingResult] {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else { return [] }
-            return regex.matches(in: string, range: range)
+        func matches(_ pattern: NSRegularExpression?, in range: NSRange) -> [NSTextCheckingResult] {
+            pattern?.matches(in: string, range: range) ?? []
         }
-        func paint(_ pattern: String, _ attributes: [NSAttributedString.Key: Any]) {
+        func paint(_ pattern: NSRegularExpression?, _ attributes: [NSAttributedString.Key: Any]) {
             for match in matches(pattern, in: lines) where !code.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
                 storage.addAttributes(attributes, range: match.range)
             }
@@ -21,19 +35,19 @@ enum MarkdownStyling {
         // Match each fence character separately so a longer closing fence is valid.
         // Backtick info strings cannot contain backticks (CommonMark).
         if hasMarks("```", "~~~", in: storage.mutableString, full) {
-            let fences = matches("(?s)^ {0,3}(`{3,})[^`\\n]*\\n.*?(?:^ {0,3}\\1`*[ \\t]*(?:\\n|$)|\\z)", in: full)
-                + matches("(?s)^ {0,3}(~{3,})[^\\n]*\\n.*?(?:^ {0,3}\\1~*[ \\t]*(?:\\n|$)|\\z)", in: full)
+            let fences = matches(fenceTicks, in: full)
+                + matches(fenceTildes, in: full)
             code = fences.map { NSIntersectionRange($0.range, lines) }.filter { $0.length > 0 }
         }
-        for match in matches("`[^`\\n]+`", in: lines) where !code.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
+        for match in matches(codeSpan, in: lines) where !code.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
             code.append(match.range)
         }
-        paint("^ {0,3}#{1,6}[ \\t]+[^\\n]+", [.font: NSFont.systemFont(ofSize: ContextTheme.bodyFont.pointSize * 1.25, weight: .semibold)])
-        paint("\\*\\*[^*\\n]+\\*\\*|__[^_\\n]+__", [.font: NSFont.boldSystemFont(ofSize: ContextTheme.bodyFont.pointSize)])
-        paint("(?<!\\*)\\*[^*\\n]+\\*(?!\\*)|(?<![\\w_])_[^_\\n]+_(?![\\w_])", [.obliqueness: 0.18])
-        paint("^[ \\t]*(?:[-+*]|[0-9]+[.)])[ \\t]+(?:\\[[ xX]\\])?", [.foregroundColor: NSColor.secondaryLabelColor])
-        paint("^ {0,3}>[^\\n]*", [.foregroundColor: NSColor.secondaryLabelColor])
-        paint("\\[\\[[^\\]\\n]+\\]\\]|\\[[^\\]\\n]+\\]\\([^\\n)]+\\)", [.foregroundColor: NSColor.linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue])
+        paint(heading, [.font: NSFont.systemFont(ofSize: ContextTheme.bodyFont.pointSize * 1.25, weight: .semibold)])
+        paint(bold, [.font: NSFont.boldSystemFont(ofSize: ContextTheme.bodyFont.pointSize)])
+        paint(italic, [.obliqueness: 0.18])
+        paint(listMarker, [.foregroundColor: NSColor.secondaryLabelColor])
+        paint(quote, [.foregroundColor: NSColor.secondaryLabelColor])
+        paint(link, [.foregroundColor: NSColor.linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue])
         for range in code {
             storage.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: ContextTheme.bodyFont.pointSize, weight: .regular), .foregroundColor: NSColor.secondaryLabelColor], range: range)
         }

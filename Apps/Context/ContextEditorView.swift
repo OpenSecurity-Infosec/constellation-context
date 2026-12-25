@@ -190,13 +190,6 @@ struct ContextEditorRoot: View {
         .offset(x: ZenMetrics.textInset.width, y: ZenMetrics.textInset.height + 24)
     }
 
-    private func handleSlashKey(_ event: NSEvent, matches: [SlashCommand.Definition]) -> NSEvent? {
-        // Kept for AppKit-level handling if needed; SwiftUI onKeyPress owns keys.
-        _ = event
-        _ = matches
-        return event
-    }
-
     private func runSlashCommand(_ name: String) {
         controller?.runSlashCommand(name: name, tokenRange: slashRange)
         slashFragment = nil
@@ -415,7 +408,6 @@ final class ContextTextView: NSTextView {
     var titlesFirstLine = true
     /// All of the text has its styling.
     private var isStyled = false
-    private var slashCompletion: NSView?
     /// The overlay's text view, so accepted AI proposals can be applied
     /// as a native, undoable edit.
     static weak var active: ContextTextView?
@@ -479,7 +471,7 @@ final class ContextTextView: NSTextView {
             (steps, undone) = EditStep.moved(steps, undone, over: edit)
         }
         isTypingRun = false
-        make(edit)
+        if let vim { vim.whileFollowing { make(edit) } } else { make(edit) }
         setSelectedRange(vim?.changed(edit, selection: moved) ?? moved)
         refreshStyling(after: edit)
         vim?.refresh()
@@ -829,29 +821,13 @@ final class ContextTextView: NSTextView {
         let caret = line.distance(from: line.startIndex, to: caretIndex)
         let token = SlashCommand.token(at: caret, in: line)
         hasTokenUnderCaret = token != nil
-        guard let found = token else {
-            hideSlashCompletion()
-            return
-        }
+        guard let found = token else { return }
         let fragment = String(found.token.dropFirst(2))
         let start = line.index(line.startIndex, offsetBy: found.range.lowerBound)
         let end = line.index(line.startIndex, offsetBy: found.range.upperBound)
         var range = NSRange(start..<end, in: line)
         range.location += lineRange.location
         onSlash?(fragment, range)
-        showSlashCompletion(fragment: fragment, tokenRange: range)
-    }
-
-    private func showSlashCompletion(fragment: String, tokenRange: NSRange) {
-        // SwiftUI owns the popup (see ContextEditorRoot); AppKit just reports
-        // the fragment. Hide any stale AppKit view.
-        hideSlashCompletion()
-        _ = tokenRange
-    }
-
-    private func hideSlashCompletion() {
-        slashCompletion?.removeFromSuperview()
-        slashCompletion = nil
     }
 
     /// Re-applies display styling: typography, then links. After an edit that

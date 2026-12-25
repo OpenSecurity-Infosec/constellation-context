@@ -281,6 +281,63 @@ extension VimKeyEvent.Key: Hashable {
         #expect(try desk.file() == tv.string)
     }
 
+    /// Another program saves the note between two keys of one command.
+    @Test func aHalfTypedCommandOutlivesAnOutsideChange() throws {
+        func outcome(_ first: String, _ second: String, outside: (String) -> String) throws -> (text: String, engine: VimEngine?, place: Int) {
+            let (desk, tv, _) = try desk("alpha beta gamma delta\nsecond line here\nthird\n")
+            defer { desk.close() }
+            func type(_ keys: String) { for key in VimEditor.keys(keys) { VimPage.event(key, in: tv.window).map(tv.keyDown) } }
+            type("<Esc>gg" + first)
+            let pending = tv.vim?.engine.pendingKeys, prompt = tv.vim?.engine.prompt
+            let text = outside(tv.string)
+            try desk.saveOutside(text)
+            desk.controller.openNotes.checkFiles()
+            #expect(tv.string == text)
+            if !text.contains("ALPHA") { #expect(tv.vim?.engine.pendingKeys == pending && tv.vim?.engine.prompt == prompt, "\(first)") }
+            type(second)
+            return (tv.string, tv.vim?.engine, tv.selectedRange().location)
+        }
+        let ways: [(String) -> String] = [
+            { "above\n" + $0 }, { $0 + "below\n" }, { "above\n" + $0 + "below\n" },
+            // As long as before, with the cursor between the two changes.
+            { "x\n" + $0.replacingOccurrences(of: "third", with: "thi") },
+        ]
+        for (index, way) in ways.enumerated() {
+            let base = way("alpha beta gamma delta\nsecond line here\nthird\n"), start = (base as NSString).range(of: "alpha").location
+            let deleted = base.replacingOccurrences(of: "alpha beta ", with: "")
+            #expect(try outcome("2d", "w", outside: way).text == deleted, "\(index)")
+            #expect(try outcome("2", "dw", outside: way).text == deleted, "\(index)")
+            #expect(try outcome("d", "2w", outside: way).text == deleted, "\(index)")
+            let named = try outcome("\"a", "2dw", outside: way)
+            #expect(named.text == deleted && named.engine?.register("a")?.text == "alpha beta ", "\(index)")
+            #expect(try outcome("f", "g", outside: way).place == start + 11, "\(index)")
+            #expect(try outcome("/gam", "ma<CR>", outside: way).place == start + 11, "\(index)")
+            let recorded = try outcome("qa2d", "wq", outside: way)
+            #expect(recorded.text == deleted && recorded.engine?.register("a")?.text == "2dw", "\(index)")
+            #expect(recorded.engine?.recordingRegister == nil)
+        }
+        // The word the command starts from is another one now.
+        let touched = try outcome("qa2d", "wq", outside: { "above\n" + $0.replacingOccurrences(of: "alpha", with: "ALPHA") })
+        #expect(touched.text.contains("ALPHA beta gamma"))
+        #expect(touched.engine?.register("a")?.text == "2d\u{1B}w")
+        // A click still drops it.
+        let page = VimPage("one two three")
+        defer { page.close() }
+        page.press("<Esc>02d")
+        page.tv.setSelectedRange(NSRange(location: 4, length: 0))
+        #expect(page.tv.vim?.engine.pendingKeys == "")
+    }
+
+    @Test func theBlockIsAsWideAsItsLetter() throws {
+        let page = VimPage("title\nweb AVA We Wa To fi\n")
+        defer { page.close() }
+        page.press("<Esc>ggj0")
+        for index in 6..<24 {
+            let block = try #require(page.tv.block(at: index))
+            #expect(block.frame.width >= (block.letter?.size().width ?? 0), "\(index)")
+        }
+    }
+
     /// A command and an AI's edit are steps of their own, also while typing.
     @Test func commandsWhileTypingAreTheirOwnStep() throws {
         let (desk, tv, _) = try desk("one\n")

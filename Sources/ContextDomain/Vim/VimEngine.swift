@@ -51,7 +51,9 @@ import Foundation
 /// **The mouse.** Call ``didSelect(_:in:)`` when the selection changes for a
 /// reason of its own. A click drops half-typed commands and the remembered
 /// column; a drag starts visual mode. Should a call be missed, the next key
-/// notices that the selection moved and does the same.
+/// notices that the selection moved and does the same. When it only went
+/// along with text that came in elsewhere, call ``didFollow(_:in:)``, which
+/// keeps a half-typed command.
 ///
 /// **Input methods.** While `hasMarkedText()` is true, pass `isComposing`:
 /// every key then passes through, Esc too. Report the text changes as usual,
@@ -339,6 +341,23 @@ public struct VimEngine: Sendable {
         return shown
     }
 
+    /// The caret went along with a change that ``textDidChange(in:replacement:text:)``
+    /// was told of, one that nobody made here. What is half typed stays.
+    /// Returns the selection to show instead.
+    @discardableResult
+    public mutating func didFollow(_ selection: NSRange, in text: NSString) -> NSRange {
+        expect(text.length)
+        let text = VimText(text)
+        guard !missedReport, state.mode.isTyping || selection.length == 0 && !state.mode.isVisual else { return select(selection, showing: text) }
+        state.selection = selection
+        guard !state.mode.isTyping else { return selection }
+        state.cursor = Self.clamp(selection, to: text.length).lowerBound
+        state.cursor = VimMachine(text: text, state: state, cursor: state.cursor, visible: 0..<0).settled(text.snap(state.cursor))
+        let shown = NSRange(location: state.cursor, length: 0)
+        state.selection = shown
+        return shown
+    }
+
     /// Forgets everything half done: a pending command, a selection, a
     /// recording, the insert in progress. Close the undo group if one is
     /// open: the next change begins a new one. What registers hold, and what `.`,
@@ -378,6 +397,12 @@ public struct VimEngine: Sendable {
         expect(text.length, after: count - max(range.length, 0))
         let old = Self.clamp(range, to: max(text.length - count + max(range.length, 0), 0))
         state.hasNoLines = false
+        if state.mode == .normal, old.contains(state.cursor), !state.parser.isEmpty || state.parser.prompt != nil {
+            // What the command was to start from is gone. A macro that is
+            // being recorded drops it there too.
+            state.parser.reset()
+            state.recording?.text += VimKeyEvent(key: .escape).macroText
+        }
         follow(old, count: count, typing: state.mode.isTyping, in: text)
         if state.mode.isTyping {
             if state.typing == nil {

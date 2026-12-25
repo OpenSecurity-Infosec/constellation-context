@@ -178,8 +178,17 @@ final class EditorVim: NSObject {
     /// Text came in from elsewhere, and `selection` is on the same words as
     /// before. Returns what to select.
     func changed(_ edit: TextEdit, selection: NSRange) -> NSRange {
-        shown = report(edit, isTyping: engine.mode.isTyping) ?? engine.didSelect(selection, in: text)
+        shown = report(edit, isTyping: engine.mode.isTyping) ?? engine.didFollow(selection, in: text)
         return shown
+    }
+
+    /// The text view moves its caret about while text comes in. That is not
+    /// a click.
+    func whileFollowing(_ change: () -> Void) {
+        let was = isActing
+        isActing = true
+        change()
+        isActing = was
     }
 
     /// - Parameter isTyping: someone is in the middle of typing, and this isn't it.
@@ -310,17 +319,18 @@ extension ContextTextView {
         } else {
             font = text.length == 0 ? typingAttributes[.font] as? NSFont ?? ContextTheme.bodyFont : ContextTheme.bodyFont
         }
-        let width = isBlank || place.frame.width < 1 ? ("0" as NSString).size(withAttributes: [.font: font]).width : place.frame.width
         let ascent = font.ascender.rounded(.up), descent = (-font.descender).rounded(.up)
         // On an empty line the frame has the space between lines at its top,
         // and the baseline leaves that out.
         let baseline = isBlank ? place.frame.maxY + font.descender.rounded() : place.frame.minY + place.baseline
-        let frame = NSRect(x: place.frame.minX + textContainerOrigin.x, y: textContainerOrigin.y + baseline - ascent,
-                           width: width, height: ascent + descent)
         var letter: NSAttributedString?
         if !isBlank {
             letter = NSAttributedString(string: text.substring(with: character), attributes: [.font: font, .foregroundColor: ContextTheme.editorBackground])
         }
+        // Before some letters a wide one gets less room than it takes.
+        let width = letter.map { max(place.frame.width, $0.size().width) } ?? ("0" as NSString).size(withAttributes: [.font: font]).width
+        let frame = NSRect(x: place.frame.minX + textContainerOrigin.x, y: textContainerOrigin.y + baseline - ascent,
+                           width: width, height: ascent + descent)
         return VimBlock(frame: frame, baseline: ascent, letter: letter)
     }
 }
