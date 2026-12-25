@@ -35,6 +35,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     private var isMarking = false
 
     static let top: CGFloat = 62
+    static let listGap: CGFloat = 12
     static let foot: CGFloat = 46
     /// The list is 430 of a 960 wide panel.
     static func split(of width: CGFloat) -> CGFloat { (width * 430 / 960).rounded() }
@@ -114,7 +115,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         menu.delegate = self
         table.menu = menu
         list.documentView = table
-        list.contentInsets = NSEdgeInsets(top: 12, left: 0, bottom: 8, right: 0)
+        list.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
 
         previewText.isEditable = false
         previewText.isRichText = true
@@ -160,11 +161,12 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         chip.frame = NSRect(x: width - 22 - chipWidth, y: 16, width: chipWidth, height: 30)
         aiChip.frame = NSRect(x: width - 22 - chipWidth - gap - aiWidth, y: 16, width: aiWidth, height: 30)
         field.frame = NSRect(x: 56, y: 19, width: max(0, width - 56 - 36 - chipWidth - gap - aiWidth), height: 30)
-        list.frame = NSRect(x: 0, y: body.minY, width: split, height: body.height)
+        // The board leaves 12 above the first day. A scroll view will not rest
+        // at a top inset when its content is short, so the frame starts lower.
+        list.frame = NSRect(x: 0, y: body.minY + Self.listGap, width: split, height: max(0, body.height - Self.listGap))
         message.frame = NSRect(x: 24, y: body.minY + 40, width: split - 48, height: 80)
         previewScroll.frame = NSRect(x: split + 1, y: body.minY, width: width - split - 2, height: body.height)
         kinds.frame = previewScroll.frame
-        restTop()
         let noticeWidth = notice.stringValue.isEmpty ? 0 : min(notice.intrinsicContentSize.width + 4, width * 0.6)
         notice.frame = NSRect(x: width - 22 - noticeWidth, y: height - 33, width: noticeWidth, height: 20)
         keys.frame = NSRect(x: 22, y: height - 33, width: max(0, width - 66 - noticeWidth), height: 20)
@@ -213,7 +215,6 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             if model.rows != drawn {
                 drawn = model.rows
                 table.reloadData()
-                restTop()
             }
             message.stringValue = model.message ?? ""
             message.isHidden = model.message == nil
@@ -263,16 +264,6 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         table.selectRowIndexes([row], byExtendingSelection: false)
         // The day above the first item belongs in sight too.
         table.scrollRowToVisible(row == 1 ? 0 : row)
-        if row <= 1 { restTop() }
-    }
-
-    /// The list at its top rests below its inset (the board's 12 px above
-    /// the first day). `scrollRowToVisible` and a reload put it flush.
-    private func restTop() {
-        let clip = list.contentView
-        guard clip.bounds.origin.y > -list.contentInsets.top, clip.bounds.origin.y <= 0 else { return }
-        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: -list.contentInsets.top))
-        list.reflectScrolledClipView(clip)
     }
 
     private func showKeys() {

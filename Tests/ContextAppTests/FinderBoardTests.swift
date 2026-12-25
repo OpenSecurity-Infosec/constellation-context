@@ -197,12 +197,13 @@ import Testing
         finder.staysOpen()
         defer { finder.close() }
         try await show(finder, over: window, text: "", mark: nil)
-        let clip = try #require(finder.view.table.enclosingScrollView?.contentView)
-        #expect(clip.bounds.origin.y == -12, "the first day sits 12 below the line, not flush: \(clip.bounds.origin.y)")
-        // The same after the mark moves to the first item and after a new search.
+        let view = finder.view
+        // Row 0 is the first day: 12 below the line under the field.
+        let top = view.convert(view.table.rect(ofRow: 0), from: view.table).minY
+        #expect(abs(top - (FinderView.top + 1 + 12)) <= 0.5, "the first day starts at \(top), 12 below the line")
         finder.model.mark(1)
-        finder.view.layoutSubtreeIfNeeded()
-        #expect(clip.bounds.origin.y == -12)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.convert(view.table.rect(ofRow: 0), from: view.table).minY == top)
     }
 
     // MARK: Behavior
