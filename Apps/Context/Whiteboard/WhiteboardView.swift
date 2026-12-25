@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 @MainActor
 public final class WhiteboardView: NSView {
     public let editor: BoardEditor
+    /// Looking, moving the view and copying still work.
+    public var isReadOnly = false
     /// Where copies go and pastes come from. The app gives it the general one,
     /// tests a private one.
     public let pasteboard: NSPasteboard
@@ -115,9 +117,17 @@ public final class WhiteboardView: NSView {
 
     @discardableResult
     public func send(_ input: EditorInput) -> EditOutcome {
+        guard !isReadOnly || Self.isLooking(input) else { return EditOutcome() }
         let outcome = editor.handle(input)
         applyOutcome(outcome)
         return outcome
+    }
+
+    private static func isLooking(_ input: EditorInput) -> Bool {
+        switch input {
+        case .key(.escape), .key(.selectAll), .key(.copySelection), .key(.zoomActual), .key(.zoomFit): true
+        case .key, .pointer: false
+        }
     }
 
     func refuse(_ sentence: String) { onRefusal?(sentence) }
@@ -149,14 +159,22 @@ public final class WhiteboardView: NSView {
     public override func mouseDown(with event: NSEvent) {
         commitTextField()
         window?.makeFirstResponder(self)
+        if isReadOnly {
+            editor.selectHit(at: boardPoint(from: convert(event.locationInWindow, from: nil)))
+            needsDisplay = true
+        }
         send(event, .down)
     }
 
-    public override func mouseDragged(with event: NSEvent) { send(event, .moved) }
+    public override func mouseDragged(with event: NSEvent) {
+        guard isReadOnly else { return send(event, .moved) }
+        editor.camera.pan(by: Point2D(x: event.deltaX, y: event.deltaY))
+        cameraMoved()
+    }
     public override func mouseUp(with event: NSEvent) { send(event, .up) }
 
     public override func rightMouseDown(with event: NSEvent) {
-        guard !editor.isInteracting else { return }
+        guard !editor.isInteracting, !isReadOnly else { return }
         commitTextField()
         window?.makeFirstResponder(self)
         editor.selectHit(at: boardPoint(from: convert(event.locationInWindow, from: nil)))
@@ -291,7 +309,7 @@ public final class WhiteboardView: NSView {
 
     /// Shapes from Excalidraw or Context, or else a picture.
     @objc public func paste(_ sender: Any?) {
-        guard !editor.isInteracting else { return }
+        guard !editor.isInteracting, !isReadOnly else { return }
         var refused: EditOutcome?
         for shapes in WhiteboardClipboard.candidates(on: pasteboard) {
             let outcome = editor.pastePayload(shapes)
@@ -321,6 +339,7 @@ public final class WhiteboardView: NSView {
     /// Puts a picture on the board, or says in one sentence why not.
     @discardableResult
     public func insertPicture(_ data: Data, at point: Point2D) -> Bool {
+        guard !isReadOnly else { return false }
         do {
             let picture = try WhiteboardPicture(data)
             commitTextField()
@@ -335,7 +354,7 @@ public final class WhiteboardView: NSView {
     }
 
     public override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        editor.isInteracting ? [] : .copy
+        editor.isInteracting || isReadOnly ? [] : .copy
     }
 
     public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
@@ -359,6 +378,7 @@ extension WhiteboardView: NSMenuItemValidation {
 
     func canPerform(_ action: Selector?) -> Bool {
         if editor.isInteracting { return false }
+        if isReadOnly, action != #selector(copy(_:)), action != #selector(selectAll(_:)) { return false }
         switch action {
         case #selector(undo(_:)): return editor.canUndo
         case #selector(redo(_:)): return editor.canRedo
