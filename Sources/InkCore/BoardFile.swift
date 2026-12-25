@@ -77,7 +77,9 @@ public struct BoardFile: Sendable {
     public static let maximumCoordinate = 1e7
 
     public var kind: Kind { container == nil ? .excalidraw : .obsidianMarkdown }
-    public var board: BoardDocument
+    public var board: BoardDocument { didSet { mayBeEdited = true } }
+    /// Not found out by comparing: Swift takes two ways to write `é` for one.
+    private var mayBeEdited = false
     /// The new ids of shapes that had the id of an earlier shape, or none, when
     /// the file was opened. Everything that names a shape by id still means the
     /// earlier one; see `shapesWithUnclearReferences`.
@@ -227,6 +229,7 @@ public struct BoardFile: Sendable {
         root = next
         opened = document
         board = document
+        mayBeEdited = false
         unreadableShapes = Self.unreadable(merged)
         return skipped
     }
@@ -271,7 +274,7 @@ public struct BoardFile: Sendable {
 
     /// `root` with the edits in `board`. Equal to `root` when there are none.
     private func currentRoot() throws -> LosslessJSON {
-        let edited = try root.applying(
+        let edited = !mayBeEdited ? root : try root.applying(
             from: .object(ExcalidrawCodec.encodeJSONObject(opened)),
             to: .object(ExcalidrawCodec.encodeJSONObject(board))
         )
