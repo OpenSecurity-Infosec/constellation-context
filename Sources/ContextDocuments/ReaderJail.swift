@@ -28,7 +28,7 @@ enum ReaderJail {
     ///   something behind for the next one.
     static func close(canWrite: Bool) -> Bool {
         typealias Start = @convention(c) (UnsafePointer<CChar>, UInt64, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32
-        guard let program, let rules = rules(program: program, models: PreparedRecognizer.folder.path, canWrite: canWrite),
+        guard let program, let folder = PreparedRecognizer.folder, let rules = rules(program: program, models: folder.path, canWrite: canWrite),
               let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sandbox_init") else { return false }
         return unsafeBitCast(symbol, to: Start.self)(rules, 0, nil) == 0
     }
