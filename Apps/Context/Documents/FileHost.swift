@@ -1,9 +1,11 @@
 import AppKit
 import ContextDocuments
 import ContextDomain
+import ContextStore
 import ContextVault
 import Darwin
 import Foundation
+import InkCore
 import Observation
 import UniformTypeIdentifiers
 
@@ -16,22 +18,33 @@ struct FoundFile: Sendable {
         case quickLook(DocumentFile)
         case pdf(OpenedDocument, pageSizes: [CGSize])
         case picture(PagePicture)
+        case board(FoundBoard)
         /// It can't be shown, and why in one sentence.
         case problem(String)
     }
 
-    let url: URL
+    private(set) var url: URL
     let format: DocumentFormat
     let size: Int
-    let content: Content
+    private(set) var content: Content
     /// The app to open it in. Nil means it is only pointed out in the Finder.
     let app: URL?
     let outsideTitle: String
-    fileprivate let watch: FileWatch?
-    fileprivate let version: FileVersion?
+    fileprivate var watch: FileWatch?
+    fileprivate var version: FileVersion?
 
     var name: String { url.lastPathComponent }
     var problem: String? { if case .problem(let sentence) = content { sentence } else { nil } }
+
+    /// The same board after it was saved or renamed. What was read of it is
+    /// with the board by now.
+    fileprivate func at(_ url: URL, _ watch: FileWatch?) -> FoundFile {
+        var file = self
+        (file.url, file.content, file.watch) = (url, .nothing, watch)
+        file.version = watch?.version ?? FileVersion(at: url.path)
+        return file
+    }
+
     @MainActor var summary: String { QuickLookPane.summary(name: name, kind: format.kind, size: size) }
 }
 
@@ -125,7 +138,7 @@ actor FileFinder {
     }
 
     /// PDFs and pictures are opened by the helper alone (ADR-0003).
-    private func content(of url: URL, _ format: DocumentFormat) async throws -> FoundFile.Content {
+    private func content(of url: URL, _ format: DocumentFormat, onlyToLook: String?) async throws -> FoundFile.Content {
         do {
             switch format.kind {
             case .word:
@@ -136,8 +149,11 @@ actor FileFinder {
                 let document = try await withTaskExecutorPreference(Executor(queue)) { try await readers.open(url) }
                 if format.kind == .pdf { return .pdf(document, pageSizes: try await helper.pageSizes(of: document)) }
                 return .picture(try await helper.picture(ofPage: 1, in: document, longSide: PagePicture.maxLongSide))
-            case .note, .text, .code, .table, .board, .other: return .nothing
+            case .board: return .board(try BoardDisk.find(url, onlyToLook: onlyToLook))
+            case .note, .text, .code, .table, .other: return .nothing
             }
+        } catch let error as BoardFileError {
+            return .problem(error.errorDescription ?? "Context can’t open this file.")
         } catch VisualDocumentError.helperFailed where format.kind == .image {
             // Nearly always macOS, which hasn't got text recognition ready for
             // the helper. A damaged picture has an error of its own.
@@ -145,7 +161,7 @@ actor FileFinder {
         } catch let error as VisualDocumentError { return .problem(error.message) }
     }
 
-    func find(_ url: URL, onChange: @escaping @Sendable () -> Void) async throws -> FoundFile {
+    func find(_ url: URL, onlyToLook: String? = nil, onChange: @escaping @Sendable () -> Void) async throws -> FoundFile {
         try Task.checkCancellation()
         var info = stat()
         if lstat(url.path, &info) == 0, own.contain(url.lastPathComponent, info) { throw OwnData() }
@@ -153,7 +169,7 @@ actor FileFinder {
         let watch = FileWatch(url.path, onChange: onChange)
         let format = try DocumentRecognizer.recognize(url).format
         guard let version = watch?.version ?? FileVersion(at: url.path) else { throw DocumentError.notFound }
-        let content = try await content(of: url, format)
+        let content = try await content(of: url, format, onlyToLook: onlyToLook)
         // The name and the bytes agree.
         let isWhatItSays = await QuickLookPane.canPreview(name: url.lastPathComponent, format: format)
         let app = isWhatItSays || Self.isHarmless(url.pathExtension, at: url) ? Self.app(for: url, isWord: format == .docx) : nil
@@ -225,17 +241,23 @@ actor FileFinder {
         (try? DocumentRecognizer.recognize(file.url).format) == file.format
     }
 
-    /// What became of an open file.
-    func place(of file: FoundFile, in vault: BaseVault) -> Place {
+    /// Listens to the file that is there now, and says what is in it.
+    func renew(_ file: FoundFile, at url: URL, onChange: @escaping @Sendable () -> Void) -> (file: FoundFile, version: String?) {
+        let next = file.at(url, FileWatch(url.path, onChange: onChange))
+        return (next, (try? BoardDisk.read(url))?.version)
+    }
+
+    /// What became of an open file. A file of a linked vault isn't followed.
+    func place(of file: FoundFile, in vault: BaseVault?) -> Place {
         let there = FileVersion(at: file.url.path)
         let place = file.watch?.place
         if let there {
             // Only the case of a letter may differ, and it is still the file.
             if let place, let version = file.version, there.isSameFile(as: version), (place as NSString).lastPathComponent != file.name,
-               let path = Self.visible(place, in: vault) { return .moved(path) }
+               let path = vault.flatMap({ Self.visible(place, in: $0) }) { return .moved(path) }
             return there == file.version ? .same : .changed
         }
-        return place.flatMap { Self.visible($0, in: vault) }.map(Place.moved) ?? .gone
+        return place.flatMap { place in vault.flatMap { Self.visible(place, in: $0) } }.map(Place.moved) ?? .gone
     }
 
     private static func visible(_ place: String, in vault: BaseVault) -> String? {
@@ -259,6 +281,12 @@ final class FileHost {
     /// Reading takes long enough to say so. A long scan can take minutes.
     private(set) var isSlow = false
 
+    private(set) var isOpen = false
+
+    /// The open board has another path, and stays as it is on the canvas.
+    @ObservationIgnored var onFollowed: (String) -> Void = { _ in }
+    /// Where a board's copies go. Tests give it one of their own.
+    @ObservationIgnored var pasteboard: () -> NSPasteboard = { .general }
     /// It has another path in the vault now.
     @ObservationIgnored var onMoved: (String) -> Void = { _ in }
     /// Something happened to it, so a list may be out of date.
@@ -274,7 +302,19 @@ final class FileHost {
     private static let longestWait = Duration.seconds(5)
 
     @ObservationIgnored private let finder: FileFinder
-    @ObservationIgnored private var place: (url: URL, vault: BaseVault)?
+    private struct Place {
+        var url: URL
+        /// Nil in a linked vault, where nothing is written.
+        var workspace: Workspace?
+        var onlyToLook: String?
+    }
+
+    @ObservationIgnored private let disk = BoardDisk()
+    /// The last boards, to go on with where the person left them.
+    @ObservationIgnored private var kept: [(url: URL, version: String, editor: BoardEditor)] = []
+    @ObservationIgnored private var isRenewing = false
+    @ObservationIgnored private var needsRenewing = false
+    @ObservationIgnored private var place: Place? { didSet { isOpen = place != nil } }
     @ObservationIgnored private var file: FoundFile?
     /// The log of a database, where other programs write first.
     @ObservationIgnored private var log: FileWatch?
@@ -288,22 +328,33 @@ final class FileHost {
 
     init(own: OwnDatabases = .standard) { finder = FileFinder(own: own) }
 
-    var isOpen: Bool { place != nil }
+    func open(_ path: String, in workspace: Workspace) {
+        open(Place(url: workspace.vault.url(forRelativePath: path), workspace: workspace))
+    }
 
-    func open(_ path: String, in vault: BaseVault) {
+    /// A board of a linked vault.
+    func openLinked(_ url: URL) { open(Place(url: url, onlyToLook: BoardDisk.inLinkedVault)) }
+
+    private func open(_ next: Place) {
         close()
-        let url = vault.url(forRelativePath: path)
-        place = (url, vault)
+        let url = next.url
+        place = next
         name = url.lastPathComponent
         read(certain: false)
     }
 
+    /// A board that isn't saved yet goes on saving itself. Wait for `settle`
+    /// first, to be able to ask when it can't.
     func close() {
         number += 1
+        if let url = place?.url, let board = pane?.board?.kept {
+            kept.removeAll { $0.url == url }
+            kept = kept.suffix(4) + [(url, board.version, board.editor)]
+        }
         opening?.cancel()
         waiting?.cancel()
         (opening, waiting, firstChange, log, file, place) = (nil, nil, nil, nil, nil, nil)
-        (isLooking, hasMissed, isSlow) = (false, false, false)
+        (isLooking, hasMissed, isSlow, isRenewing, needsRenewing) = (false, false, false, false, false)
         (name, message) = ("", nil)
         drop()
     }
@@ -330,7 +381,7 @@ final class FileHost {
                 if let self, current == self.number { self.isSlow = false }
             }
             do {
-                let found = try await finder.find(place.url) { [weak self] in
+                let found = try await finder.find(place.url, onlyToLook: place.onlyToLook) { [weak self] in
                     Task { @MainActor in self?.changed(current) }
                 }
                 guard let self, current == self.number, !Task.isCancelled else { return }
@@ -352,6 +403,7 @@ final class FileHost {
     }
 
     private func say(_ sentence: String) {
+        if keepsBoard() { return }
         (file, log) = (nil, nil)
         drop()
         message = sentence
@@ -359,6 +411,11 @@ final class FileHost {
 
     private func show(_ found: FoundFile) async {
         let current = number
+        if let board = pane?.board, case .board(let new) = found.content {
+            if keepsBoard() { return }
+            file = found.at(found.url, found.watch)
+            if new.version == board.place?.version, new.onlyToLook == board.onlyToLook { return }
+        }
         let isSameKind = file?.format == found.format
         file = found
         message = nil
@@ -371,10 +428,101 @@ final class FileHost {
             lastRead = .now - start
             return
         }
+        let camera = pane?.board?.camera
         drop()
         shown += 1
         pane = FilePane.make(for: found, openOutside: { [weak self] in self?.openOutside() },
-                             onRetry: { [weak self] in self?.retry() })
+                             onRetry: { [weak self] in self?.retry() },
+                             board: { board($0, camera: camera) })
+        if pane?.board != nil { file = found.at(found.url, found.watch) }
+    }
+
+    // MARK: - Boards
+
+    private func board(_ found: FoundBoard, camera: Camera2D?) -> FilePane {
+        let url = place?.url
+        let old = kept.first { $0.url == url && $0.version == found.version }?.editor
+        kept.removeAll { $0.url == url }
+        let workspace = place?.workspace
+        let board = OpenBoard(
+            found, editor: old,
+            at: workspace.map { BoardPlace(path: url.flatMap($0.vault.relativePath) ?? "", version: found.version, workspace: $0, disk: disk) },
+            pasteboard: pasteboard())
+        if let camera { (board.camera, board.isNew) = (camera, false) }
+        board.place?.onSaved = { [weak self, weak board] in
+            guard let self, let board, pane?.board === board else { return }
+            renew()
+            onChanged()
+        }
+        board.place?.onCopied = { [weak self, weak board] in
+            guard let self, let board, pane?.board === board, let path = board.place?.path else { return }
+            follow(path)
+            onChanged()
+        }
+        return .board(board, in: self)
+    }
+
+    /// The board on the canvas has to be saved, or at least looked after,
+    /// before it goes.
+    var mustSettle: Bool { pane?.board?.isTouched == true }
+
+    /// Saves the board. When that can't be, the person says what to do. True
+    /// when it may go.
+    func settle(_ ask: (_ name: String) async -> BoardAnswer) async -> Bool {
+        guard let board = pane?.board, board.isTouched else { return true }
+        if await board.settle() { return true }
+        switch await ask(name) {
+        case .saveCopy: return await board.saveCopy()
+        case .keepOpen: return false
+        case .discard:
+            await board.discard()
+            return true
+        }
+    }
+
+    /// Another vault.
+    func forget() { kept = [] }
+
+    /// What the person is doing on a board isn't taken from them because the
+    /// file changed or went away.
+    private func keepsBoard() -> Bool {
+        guard let board = pane?.board, board.isTouched else { return false }
+        if board.isEdited {
+            board.fileMayHaveChanged()
+            renew()
+        } else {
+            changed(number) // Look again when they are done.
+        }
+        return true
+    }
+
+    private func follow(_ path: String) {
+        guard let workspace = place?.workspace else { return }
+        let url = workspace.vault.url(forRelativePath: path)
+        place?.url = url
+        pane?.board?.place?.path = path
+        name = url.lastPathComponent
+        renew()
+        onFollowed(path)
+    }
+
+    /// Every save puts a new file in the old one's place, so the watch goes
+    /// along. Should somebody have saved in between, the board joins that.
+    private func renew() {
+        guard let file, let url = place?.url else { return }
+        guard !isRenewing else { return needsRenewing = true }
+        (isRenewing, needsRenewing) = (true, false)
+        let current = number
+        Task { [finder] in
+            let (next, version) = await finder.renew(file, at: url) { [weak self] in
+                Task { @MainActor in self?.changed(current) }
+            }
+            guard current == number else { return }
+            isRenewing = false
+            self.file = next
+            if needsRenewing { return renew() }
+            if let board = pane?.board, let version, version != board.place?.version { board.fileMayHaveChanged() }
+        }
     }
 
     /// Reads the open file again because the person asked, for example when
@@ -389,7 +537,8 @@ final class FileHost {
     /// Something may have changed: the window came forward, or a watcher of
     /// the vault says so.
     func check() {
-        guard place != nil else { return }
+        // The file's own watch has said so already.
+        guard place != nil, waiting == nil else { return }
         look(certain: false, hasEvent: false)
     }
 
@@ -404,7 +553,7 @@ final class FileHost {
         waiting?.cancel()
         waiting = Task { [weak self] in
             guard (try? await Task.sleep(for: wait)) != nil, let self, from == self.number else { return }
-            self.firstChange = nil
+            (self.firstChange, self.waiting) = (nil, nil)
             self.look(certain: false, hasEvent: true)
         }
     }
@@ -420,14 +569,19 @@ final class FileHost {
         isLooking = true
         let current = number
         Task { [finder] in
-            let found = await finder.place(of: file, in: place.vault)
+            let found = await finder.place(of: file, in: place.workspace?.vault)
             guard current == number else { return }
             switch found {
-            case .same where !hasEvent: break
+            // A database's changes may be in its log only.
+            case .same where !hasEvent || file.format != .sqlite: break
             case .same, .changed:
+                if keepsBoard() { break }
                 read(certain: false)
                 await opening?.value
                 guard current == number else { return }
+                onChanged()
+            case .moved(let path) where pane?.board != nil:
+                follow(path)
                 onChanged()
             case .moved(let path):
                 onChanged()
@@ -439,6 +593,12 @@ final class FileHost {
                 isLooking = false
                 return look(certain: true, hasEvent: hasEvent)
             case .gone:
+                if pane?.board?.isAhead == true {
+                    _ = keepsBoard()
+                    break
+                }
+                await pane?.board?.discard()
+                guard current == number else { return }
                 say("This file was deleted or moved out of your vault.")
                 onChanged()
             }

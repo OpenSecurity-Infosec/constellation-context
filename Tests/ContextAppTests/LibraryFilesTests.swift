@@ -19,6 +19,8 @@ final class FileDesk {
     let window: NSWindow
     var revealed: [URL] = []
     var openedInApp: [URL] = []
+    /// What the person says about a board that can't be saved.
+    var answer: () -> BoardAnswer = { .discard }
 
     /// `prepare` fills the vault before the Library looks at it.
     init(own: OwnDatabases = OwnDatabases(files: []), _ prepare: (URL) throws -> Void = { _ in }) throws {
@@ -37,6 +39,9 @@ final class FileDesk {
         window.contentView = NSHostingView(rootView: LibraryView(model: model))
         model.editor.window = window
         window.orderBack(nil)
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("library-files-\(UUID().uuidString)"))
+        model.file.pasteboard = { pasteboard }
+        model.askAboutBoard = { [weak self] _ in self?.answer() ?? .discard }
         model.file.reveal = { [weak self] in self?.revealed.append($0) }
         model.file.openInApp = { [weak self] file, _ in self?.openedInApp.append(file) }
     }
@@ -610,7 +615,7 @@ enum SampleFiles {
     // MARK: - Size
 
     /// The longest the main thread was away while `body` ran.
-    private func longestPause(_ body: () async throws -> Void) async throws -> Duration {
+    func longestPause(_ body: () async throws -> Void) async throws -> Duration {
         var longest = Duration.zero
         var last = ContinuousClock.now
         let timer = Timer(timeInterval: 0.002, repeats: true) { _ in

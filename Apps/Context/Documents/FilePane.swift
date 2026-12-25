@@ -15,19 +15,27 @@ struct FilePane {
     var refresh: (() async -> Void)?
     /// Lets go of everything it holds. May be called more than once.
     var close: () async -> Void = {}
+    /// Unlike the others it can be changed, so it is saved before it goes.
+    var board: OpenBoard?
 
     static func make(
-        for file: FoundFile, openOutside: @escaping () -> Void, onRetry: @escaping () -> Void = {}
+        for file: FoundFile, openOutside: @escaping () -> Void, onRetry: @escaping () -> Void = {},
+        board: (FoundBoard) -> FilePane
     ) -> FilePane {
         switch file.format.kind {
         case .table: table(file)
-        // W2's board goes here, in place of this sentence.
-        case .board: facts(file, "Context can’t show boards yet, but it will soon.", openOutside)
+        case .board: if case .board(let found) = file.content { board(found) } else { facts(file, file.problem, openOutside) }
         case .pdf: pdf(file, openOutside, onRetry)
         case .image: picture(file, openOutside, onRetry)
         case .word: quickLook(file, openOutside)
         case .note, .text, .code, .other: facts(file, nil, openOutside)
         }
+    }
+
+    static func board(_ board: OpenBoard, in host: FileHost) -> FilePane {
+        FilePane(view: AnyView(BoardPane(board: board, host: host)), close: {
+            if board.isTouched { _ = await board.settle() } else { await board.discard() }
+        }, board: board)
     }
 
     private static func table(_ file: FoundFile) -> FilePane {

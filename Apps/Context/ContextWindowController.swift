@@ -134,6 +134,10 @@ final class ContextWindowController {
     /// Switches to another base-vault folder. Files in the old folder stay
     /// where they are.
     func switchVault(to url: URL) {
+        guard !boardMustSettle else {
+            Task { if await settleBoard() { switchVault(to: url) } }
+            return
+        }
         flushNow()
         ContextSettings.shared.baseVaultPath = url.path
         ContextSettings.shared.save()
@@ -155,6 +159,10 @@ final class ContextWindowController {
         afterNavigate()
         startIndex()
     }
+
+    /// A board in the Library has to be saved before Context goes on.
+    var boardMustSettle: Bool { library.model?.file.mustSettle == true }
+    func settleBoard() async -> Bool { await library.model?.settleBoard() ?? true }
 
     /// The last save, and then the index is closed.
     func quit() {
@@ -686,7 +694,7 @@ final class ContextWindowController {
     /// Tests pass a temp registry so the Library never reads the real one.
     var libraryRegistry: LinkedVaultRegistry? = .standard
     private(set) lazy var library = LibraryWindowController(
-        workspace: { [unowned self] in self.workspace },
+        workspace: { [weak self, workspace] in self?.workspace ?? workspace },
         registry: libraryRegistry,
         notes: openNotes
     )

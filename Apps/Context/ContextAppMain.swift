@@ -139,6 +139,13 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
     }
 
+    /// An open board is saved first, or the person says what to do with it.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let main, main.boardMustSettle else { return .terminateNow }
+        Task { sender.reply(toApplicationShouldTerminate: await main.settleBoard()) }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         main?.quit()
     }

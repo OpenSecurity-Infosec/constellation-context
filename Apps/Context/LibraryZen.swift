@@ -236,7 +236,7 @@ struct LibraryCanvas: View {
         .background(Color.ctxEditorBackground)
         .background {
             Button("Toggle Edit") { model.editing.toggle() }
-                .disabled(model.selection?.filePath != nil)
+                .disabled(isFile)
                 .keyboardShortcut("e", modifiers: .command)
                 .opacity(0)
                 .accessibilityHidden(true)
@@ -245,10 +245,10 @@ struct LibraryCanvas: View {
 
     @ViewBuilder
     private var content: some View {
-        if model.selection == nil {
-            Color.clear
-        } else if isFile {
+        if isFile {
             FileHostView(host: model.file, window: model.editor.window)
+        } else if model.selection == nil {
+            Color.clear
         } else if model.editing {
             PlainTextEditor(editor: model.editor)
                 .accessibilityIdentifier("library.editor")
@@ -265,7 +265,8 @@ struct LibraryCanvas: View {
         }
     }
 
-    private var isFile: Bool { model.selection?.filePath != nil }
+    /// A board stays until it is saved, whatever is selected by then.
+    private var isFile: Bool { model.file.isOpen || model.selection?.filePath != nil }
 
     private var header: some View {
         HStack(spacing: 14) {

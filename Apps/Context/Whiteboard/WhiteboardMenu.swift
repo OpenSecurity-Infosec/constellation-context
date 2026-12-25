@@ -63,7 +63,7 @@ extension WhiteboardView {
 
     /// Opens the menu under the selection, or in the middle of the board.
     func showStyleMenu() {
-        guard !editor.isInteracting else { return }
+        guard !editor.isInteracting, !isReadOnly else { return }
         let place = editor.selectionBounds.map { NSPoint(x: viewRect($0).midX, y: viewRect($0).maxY) }
         makeStyleMenu().popUp(positioning: nil, at: place ?? NSPoint(x: bounds.midX, y: bounds.midY), in: self)
     }
