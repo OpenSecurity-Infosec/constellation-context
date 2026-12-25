@@ -243,7 +243,29 @@ public final class WhiteboardDocument {
             if !isDirty {
                 // A file that is gone can only be answered with a copy.
                 guard let newest = try? await load() else { return .mismatch }
-                if newest.version == expectedVersion { return .saved }
+                if newest.version == expectedVersion {
+                    // The reading may already be stale: somebody saved while it
+                    // was being made. Only the compare-and-swap save proves the
+                    // file is still at this version, so save the same bytes.
+                    let revision = editor.revision
+                    guard let data = try? await Self.encoded(editor.file) else { return .mismatch }
+                    do {
+                        expectedVersion = try await save(data, newest.version)
+                        savedRevision = revision
+                        return .saved
+                    } catch is WhiteboardSaveConflict {
+                        guard let current = try? await load() else { return .mismatch }
+                        guard join(current) else { return .mismatch }
+                        continue
+                    } catch {
+                        // The write failed (locked file). If the file is still
+                        // exactly the version we read, nothing was ours to save.
+                        guard let again = try? await load() else { return .failed }
+                        if again.version == expectedVersion { return .saved }
+                        guard join(again) else { return .mismatch }
+                        continue
+                    }
+                }
                 guard join(newest) else { return .mismatch }
                 let revision = editor.revision
                 guard let data = try? await Self.encoded(editor.file) else { return .mismatch }

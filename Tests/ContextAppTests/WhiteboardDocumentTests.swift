@@ -90,11 +90,31 @@ struct WhiteboardDocumentTests {
         return condition()
     }
 
-    @Test func aCleanBoardWritesNothing() async throws {
+    @Test func aCleanBoardRewritesNothingNew() async throws {
         let (_, disk, document) = try open()
         document.markChanged()
+        let before = disk.data
         #expect(await document.close())
-        #expect(disk.tries == 0)
+        // One compare-and-swap save of the same bytes: it proves the file is
+        // still the version we read, which a reading alone cannot.
+        #expect(disk.tries == 1)
+        #expect(disk.data == before)
+    }
+
+    @Test func somebodySavingWhileTheCleanBoardChecksLosesNothing() async throws {
+        let (editor, disk, document) = try open()
+        draw(editor, 0)
+        #expect(await document.saveNow())
+        let older = disk.data
+        draw(editor, 100)
+        #expect(await document.saveNow())
+        disk.during = {
+            disk.during = {}
+            disk.write(older)
+        }
+        #expect(await document.close())
+        #expect(disk.shapes == 2)
+        #expect(try editor.file.encoded() == disk.data)
     }
 
     @Test func aChangeIsSavedByItselfAndCloseSavesTheRest() async throws {
@@ -452,7 +472,7 @@ struct WhiteboardDocumentTests {
         // Told of its own save, or of nothing at all.
         document.fileMayHaveChanged()
         #expect(await document.close())
-        #expect(disk.tries == 0 && joined == 1)
+        #expect(disk.tries == 1 && joined == 1)  // the close's compare-and-swap proof, same bytes
     }
 
     @Test func aChangeOutsideLeavesADragAndOpenWordsAlone() async throws {
