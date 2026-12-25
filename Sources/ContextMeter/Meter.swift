@@ -25,6 +25,27 @@ final class MeterRulesBox: @unchecked Sendable {
     }
 }
 
+/// The "Pause all of it" switch, handed over as a value like the
+/// rules: the panel owns the switch, the meter only reads its copy.
+final class MeterPausedBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool
+
+    init(_ value: Bool) { self.value = value }
+
+    func get() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ newValue: Bool) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+}
+
 /// The synchronous heart of the meter: reservations, the totals the
 /// store worker has confirmed, and session counts the disk has not
 /// accepted yet. Lock-guarded because its three sides run on
@@ -244,15 +265,18 @@ final class MeterLedger: @unchecked Sendable {
 /// alone reaches the daily limit. Counts from the meantime are
 /// already in the ledger and stay counted on top of the loaded base.
 public actor Meter {
-    /// Asks the person before a large foreground call. The app's
-    /// current version always answers false (no confirmation screen
-    /// exists yet; card M3), so such calls are refused with a plain
-    /// sentence. Background jobs never reach this closure.
+    /// Asks the person before a large foreground call (card M3).
+    /// Background jobs never reach this closure.
     public typealias Confirm = @Sendable (_ estimatedTokens: Int) async -> Bool
+
+    /// What a person is told when a call meets the pause switch:
+    /// said where the AI action was started, in the refusal itself.
+    public static let pausedMessage = "AI work is paused in Settings → Usage. Switch “Pause all of it” off to run it again."
 
     private let recorder: UsageRecorder
     private let ledger = MeterLedger()
     private let rulesBox: MeterRulesBox
+    private let pausedBox: MeterPausedBox
     private let confirm: Confirm
     private let now: @Sendable () -> Date
     private let timeZoneProvider: @Sendable () -> TimeZone
@@ -262,10 +286,12 @@ public actor Meter {
         rules: UsageRules,
         confirm: @escaping @Sendable (Int) async -> Bool,
         now: @escaping @Sendable () -> Date = { Date() },
-        timeZone: @escaping @Sendable () -> TimeZone = { TimeZone.current }
+        timeZone: @escaping @Sendable () -> TimeZone = { TimeZone.current },
+        paused: Bool? = nil
     ) {
         self.recorder = recorder
         rulesBox = MeterRulesBox(rules)
+        pausedBox = MeterPausedBox(paused ?? rules.paused)
         self.confirm = confirm
         self.now = now
         timeZoneProvider = timeZone
@@ -277,6 +303,15 @@ public actor Meter {
     public nonisolated func updateRules(_ rules: UsageRules) {
         rulesBox.set(rules)
     }
+
+    /// Hands the meter the "Pause all of it" switch (from the main
+    /// thread, when the panel flips it). Applies to the next call.
+    public nonisolated func setPaused(_ paused: Bool) {
+        pausedBox.set(paused)
+    }
+
+    /// Whether "Pause all of it" is on.
+    public nonisolated var isPaused: Bool { pausedBox.get() }
 
     // MARK: - Days
 
@@ -314,7 +349,8 @@ public actor Meter {
     // MARK: - Reserving
 
     /// Reserves `estimate` tokens for one call, or throws
-    /// `ModelError.waitsUntil` (daily limit), `.tooLargeNeedsApproval`
+    /// `ModelError.gateRefused` (paused, or a declined large job),
+    /// `.waitsUntil` (daily limit), `.tooLargeNeedsApproval`
     /// (background over `askOver`), `.usageStoreUnavailable`
     /// (background while day totals are unknown) or `.gateRefused`
     /// (foreground over `askOver`, declined) before anything is
@@ -324,12 +360,21 @@ public actor Meter {
     /// after it), so concurrent calls cannot pass the limit
     /// together and no call ever waits on the disk here.
     public func reserve(callID: UUID, job: ModelJob, estimate: Int, model: String = "") async throws {
+        // The pause switch comes first: while it is on, no call runs
+        // and nobody is asked -- background work and questions both
+        // wait for it to be switched off, told in the refusal.
+        if pausedBox.get() {
+            throw ModelError.gateRefused(Self.pausedMessage)
+        }
         let preliminaryRules = rulesBox.get()
         if preliminaryRules.askOver > 0, estimate > preliminaryRules.askOver {
             if job.isBackground {
                 throw ModelError.tooLargeNeedsApproval(estimate: estimate)
             }
             guard await confirm(estimate) else {
+                // A cancelled wait is a cancellation, not a refusal:
+                // the caller already knows they stopped it.
+                if Task.isCancelled { throw CancellationError() }
                 throw ModelError.gateRefused(
                     "This job is larger than your limit for one run, so it didn't start."
                 )
@@ -341,12 +386,23 @@ public actor Meter {
         let timeZone = timeZoneProvider()
         let day = Self.dayString(startedAt, timeZone: timeZone)
         let tomorrow = Self.startOfNextDay(after: startedAt, timeZone: timeZone)
-        let finalRules = rulesBox.get()
+        // Everything is re-read and re-decided below, inside the one
+        // lock acquisition that also makes the reservation: the
+        // question above may have been open while the pause switch
+        // was flipped, the limits changed, other calls used or
+        // reserved tokens, or this task was cancelled. No `await`
+        // sits between that check and the reservation, so a yes
+        // given while the question was up is not sent after any of
+        // those changed underneath it.
+        let wasCancelled = Task.isCancelled
 
-        enum Decision { case allow, waitAtLimit, waitBackgroundAtLimit, waitForCounts }
+        enum Decision { case allow, paused, cancelled, waitAtLimit, waitBackgroundAtLimit, waitForCounts }
         let decision: Decision = {
             ledger.lockNow()
             defer { ledger.unlock() }
+            if wasCancelled || Task.isCancelled { return .cancelled }
+            if pausedBox.get() { return .paused }
+            let finalRules = rulesBox.get()
             if finalRules.dailyLimit > 0 {
                 if !ledger.isTotalsLoadedLocked() {
                     // Unknown is not zero, but it is not unlimited
@@ -384,6 +440,10 @@ public actor Meter {
             return .allow
         }()
         switch decision {
+        case .paused:
+            throw ModelError.gateRefused(Self.pausedMessage)
+        case .cancelled:
+            throw CancellationError()
         case .allow:
             if !ledger.totals(forDay: day).loaded { recorder.kick() }
             return
@@ -456,5 +516,12 @@ public actor Meter {
     /// in-memory ledger still holds the counts in that case.
     public nonisolated func storedRows(fromDay: String, throughDay: String) async -> [UsageRow]? {
         await recorder.storedRows(fromDay: fromDay, throughDay: throughDay)
+    }
+
+    /// The whole usage table as CSV (ids and numbers only), after a
+    /// drain attempt on the worker. Nil when the usage file cannot
+    /// be opened.
+    public nonisolated func csvExport() async -> String? {
+        await recorder.csvExport()
     }
 }
