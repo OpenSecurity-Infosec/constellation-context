@@ -4,6 +4,7 @@ import ContextDomain
 /// does nothing). Later cards add one id here when their feature lands.
 enum SettingsShown {
     static let ids: Set<String> = [
+        "general.vimMode",
         "fontSize",
         "pinOnTop",
         "showMenuBarExtra",

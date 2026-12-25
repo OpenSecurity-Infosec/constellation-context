@@ -16,6 +16,7 @@ import Testing
         var seenDock: [Bool] = []
         var seenMenuBar: [Bool] = []
         var seenPins: [Bool] = []
+        var seenVim: [Bool] = []
         var seenLooks: [CGFloat] = []
         var seenClipboard: [Bool] = []
         var vaults: [URL] = []
@@ -35,7 +36,8 @@ import Testing
                     pinChanged: { [self] _ in seenPins.append(store.get().pinOnTop) },
                     lookChanged: { [self] in seenLooks.append(store.get().fontSize) },
                     clipboardChanged: { [self] in seenClipboard.append(store.get().clipboardHistory) },
-                    vaultChanged: { [self] in vaults.append($0) }
+                    vaultChanged: { [self] in vaults.append($0) },
+                    vimChanged: { [self] in seenVim.append($0) }
                 )
             )
         }
@@ -117,6 +119,19 @@ import Testing
         model.undoManager.redo()
         #expect(!model.settings.showInDock)
         #expect(recorder.saves.count == 3)
+    }
+
+    @Test func vimModeIsOffAndTellsTheOpenPages() {
+        let recorder = Recorder()
+        let model = recorder.model()
+        #expect(!model.settings.general.vimMode)
+        model.query = "vim"
+        #expect(model.results.map(\.id) == ["general.vimMode"])
+        model.setBool("general.vimMode", true)
+        #expect(recorder.saves.map(\.general.vimMode) == [true])
+        model.undoManager.undo()
+        #expect(recorder.saves.map(\.general.vimMode) == [true, false])
+        #expect(recorder.seenVim == [true, false])
     }
 
     @Test func unchangedValueDoesNotSaveOrPushUndo() {
