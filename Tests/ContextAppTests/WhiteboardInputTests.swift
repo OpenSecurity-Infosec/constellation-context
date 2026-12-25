@@ -5,6 +5,15 @@ import Testing
 import UniformTypeIdentifiers
 @testable import ContextApp
 
+/// Presses a tool as a click does. Not with `performClick`: its event loop can
+/// stop the main run loop, and then the whole test run ends early with no
+/// failure to show for it.
+@MainActor
+func press(_ tool: BoardTool, in container: WhiteboardContainerView) {
+    guard let button = container.bar.button(for: tool) else { return }
+    button.sendAction(button.action, to: button.target)
+}
+
 /// Real events, menus, pictures and VoiceOver on the board's view. The windows
 /// are never made key, so these also run on a locked screen.
 @MainActor
@@ -254,7 +263,7 @@ struct WhiteboardInputTests {
         var asked = 0
         view.pictureSource = WhiteboardPictureSource(
             choose: { _ in asked += 1; return URL(fileURLWithPath: "/made/up.png") }, read: { _ in data })
-        container.bar.button(for: .image)?.performClick(nil)
+        press(.image, in: container)
         #expect(await waitUntil { editor.visibleElements.count == 1 })
         #expect(editor.selectionBounds?.center == Point2D(x: 400, y: 300))
         #expect(editor.tool == .select)

@@ -15,8 +15,7 @@ struct WhiteboardTests {
     }
 
     /// Waits for a condition with a long limit; never a short fixed delay. Not
-    /// with a run loop: other tests would run inside it, and the whole test run
-    /// then ended early without saying so.
+    /// with a run loop: other tests would run inside it.
     func waitUntil(_ seconds: TimeInterval = 60, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
@@ -130,9 +129,9 @@ struct WhiteboardTests {
             #expect(entry.button.accessibilityLabel() == entry.title, "\(entry.title)")
         }
         // Pressing Rectangle picks the tool through the editor.
-        container.bar.button(for: .rectangle)?.performClick(nil)
+        press(.rectangle, in: container)
         #expect(editor.tool == .rectangle)
-        container.bar.button(for: .select)?.performClick(nil)
+        press(.select, in: container)
         #expect(editor.tool == .select)
     }
 
@@ -282,7 +281,7 @@ struct WhiteboardTests {
             }
         }
 
-        container.bar.button(for: .rectangle)?.performClick(nil)
+        press(.rectangle, in: container)
         post(mouseEvent(window, .leftMouseDown, at: NSPoint(x: 60, y: 60)))
         // The bar steps aside while drawing.
         #expect(await waitUntil { container.bar.alphaValue == 0 })
