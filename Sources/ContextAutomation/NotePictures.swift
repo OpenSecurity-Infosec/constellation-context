@@ -23,12 +23,12 @@ struct NotePictures {
     private static let extensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp", "svg"]
 
     /// `![[name|300]]`, `![alt](path "title")` and `![alt](<path>)`, outside
-    /// code. Those that begin within `characters` of the text.
-    static func embeds(in text: String, characters: Range<Int>) -> [Embed] {
+    /// code. Those that begin within `bytes`, UTF-8 offsets in the text.
+    static func embeds(in text: String, bytes: Range<Int>) -> [Embed] {
         guard let pattern = try? NSRegularExpression(
             pattern: #"!\[\[([^\]\n]+)\]\]|!\[[^\]\n]*\]\(\s*(<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)"#) else { return [] }
-        let start = text.index(text.startIndex, offsetBy: characters.lowerBound, limitedBy: text.endIndex) ?? text.endIndex
-        let end = text.index(start, offsetBy: characters.count, limitedBy: text.endIndex) ?? text.endIndex
+        let start = text.utf8.index(text.startIndex, offsetBy: bytes.lowerBound, limitedBy: text.endIndex) ?? text.endIndex
+        let end = text.utf8.index(start, offsetBy: bytes.count, limitedBy: text.endIndex) ?? text.endIndex
         var found: [Embed] = []
         var fence: String?
         text.enumerateSubstrings(in: text.startIndex..<end, options: [.byLines, .substringNotRequired]) { _, line, _, _ in
@@ -135,7 +135,7 @@ struct NotePictures {
         var blocks: [ToolReply.ContentBlock] = []
         var names: [String: String]?
         var tokens = budget, base64 = maker.limits.answerBase64, sent = 0
-        var isFull = false
+        var isFull = false, unchecked = false
         let deadline = ContinuousClock.now + .seconds(maker.limits.seconds)
         for (index, embed) in embeds.prefix(Self.mostEmbeds).enumerated() {
             try Task.checkCancellation()
@@ -165,7 +165,7 @@ struct NotePictures {
                     continue
                 }
                 do {
-                    let picture = try await maker.picture(
+                    let (picture, isChecked) = try await maker.picture(
                         of: allowed.file, label: "\(title):", marks: allowed.marks, size: app.size,
                         budget: tokens, maxBase64: maker.limits.pictureBase64, mayShrink: false)
                     try gate.confirm(allowed)
@@ -178,6 +178,7 @@ struct NotePictures {
                     tokens -= picture.tokens
                     base64 -= picture.base64Count
                     sent += 1
+                    if !isChecked { unchecked = true }
                     blocks += [.text(picture.label), .image(data: picture.data, mimeType: picture.mimeType)]
                 } catch let error as HandoverError {
                     try gate.confirm(allowed)
@@ -189,6 +190,7 @@ struct NotePictures {
                 blocks.append(gone)
             }
         }
+        if unchecked { blocks.append(.text(BlackOut.uncheckedPictures)) }
         if embeds.count > Self.mostEmbeds {
             blocks.append(.text("Pictures \(Self.mostEmbeds + 1) to \(embeds.count) were not looked at. Ask for them by path with read_file."))
         }

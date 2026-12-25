@@ -281,3 +281,64 @@ func linkedVault() throws -> ObsidianConnector {
         }
     }
 }
+
+/// Every copy of a project's context goes through `AssembledContext`.
+@Suite struct BlackedOutContextTests {
+    final class Kept: HarnessConnector, RouterSync, @unchecked Sendable {
+        let kind = HarnessKind.claudeCode
+        private let lock = NSLock()
+        private var kept: [String] = []
+        var texts: [String] { lock.withLock { kept } }
+        func deliver(_ context: AssembledContext) async throws { lock.withLock { kept.append(String(describing: context)) } }
+        func push(_ context: AssembledContext) async throws { lock.withLock { kept.append(String(describing: context)) } }
+    }
+
+    @Test func passwordsStayBehindOnEveryWayOut() async throws {
+        let token = "gh" + "p_" + "a8Kd03Lx92Mq5Vt71Zb64Nc08Rj35Hw29PfQ", password = "Zebra-41x-Lamp"
+        let ws = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: ws.vault.root) }
+        try ws.apply(.createProject(name: "Alpha"))
+        try ws.apply(.setHarness(project: "Alpha", .claudeCode, enabled: true))
+        try ws.apply(.setRouterSync(project: "Alpha", enabled: true))
+        let p = ws.project("Alpha")
+        let live = "Password: \(password)\n"
+        try live.write(to: p.contextFile, atomically: true, encoding: .utf8)
+        try "again \(password)\npassword: \(password)\n".write(to: p.docs.appendingPathComponent("\(token).md"), atomically: true, encoding: .utf8)
+        try Data([1]).write(to: p.docs.appendingPathComponent("\(token).png"))
+        try "private: \(token) #private\n".write(to: p.docs.appendingPathComponent("Mine.md"), atomically: true, encoding: .utf8)
+
+        let context = await ContextAssembler().assemble(p)
+        #expect(context.blackedOut == 2 && context.text.hasSuffix("\n2 passwords or keys were blacked out.\n"))
+        #expect(context.privateNotesLeftOut == 1)
+        #expect(context.text.hasPrefix("# Alpha\n\nPassword: [blacked out]\n"))
+        let kept = Kept()
+        let delivery = ContextDelivery(log: DeliveryLog(fileURL: ws.vault.state.appendingPathComponent("log")), harnesses: [.claudeCode: kept], router: kept)
+        try delivery.writeFile(context, for: p)
+        _ = await delivery.deliverBound(context, manifest: p.manifest())
+        let texts = kept.texts + [context.text, try String(contentsOf: p.output, encoding: .utf8)]
+        #expect(texts.count == 4)
+        #expect(context.sources == ["Live context", "[blacked out]", "[blacked out]"])
+        // A password alone in a sentence, with no label, can't be known.
+        for text in texts { #expect(!text.contains("a8Kd") && !text.contains("Password: Zebra") && !text.contains("password: Zebra")) }
+        #expect(try String(contentsOf: p.contextFile, encoding: .utf8) == live, "the person's own file is untouched")
+        // The same text again writes nothing, although the mark stands in it.
+        #expect(try !delivery.writeFile(await ContextAssembler().assemble(p), for: p))
+    }
+
+    @Test func namesAndWarningsAreCoveredToo() throws {
+        let token = "gh" + "p_" + "a8Kd03Lx92Mq5Vt71Zb64Nc08Rj35Hw29PfQ"
+        let context = AssembledContext(project: "Mill \(token)", text: "# a\n", sources: ["b \(token)", "Plain"], warnings: ["“\(token)” couldn't be read."], truncated: false)
+        #expect(!String(describing: context).contains("a8Kd"))
+        #expect(context.sources == ["b [blacked out]", "Plain"] && context.project == "Mill [blacked out]")
+        // The log of deliveries is a file that an AI may read.
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("log-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: log) }
+        ContextDelivery(log: DeliveryLog(fileURL: log)).recordClipboard(context)
+        #expect(try !String(contentsOf: log, encoding: .utf8).contains("a8Kd"))
+    }
+
+    @Test func nothingToHideAddsNothing() {
+        let context = AssembledContext(project: "a", text: "# a\n", sources: [], warnings: [], truncated: false)
+        #expect(context.text == "# a\n" && context.blackedOut == 0)
+    }
+}

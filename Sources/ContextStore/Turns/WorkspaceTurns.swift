@@ -5,8 +5,8 @@ import Foundation
 
 extension Workspace {
     /// Call through `apply(.agent(…))`, on the thread that stages typing.
-    func applyAgent(_ command: AgentCommand) throws -> AgentReply {
-        let files = TurnFiles(vault: vault)
+    func applyAgent(_ command: AgentCommand, patience: Duration) throws -> AgentReply {
+        let files = TurnFiles(vault: vault, patience: patience)
         switch command {
         case .edit(let request, let saving):
             try request.checkShape()
@@ -23,19 +23,48 @@ extension Workspace {
     }
 
     /// Call through `apply(.turn(…))`, on the thread that stages typing.
-    func applyTurn(_ command: TurnCommand) throws -> TurnReport {
-        let files = TurnFiles(vault: vault)
+    func applyTurn(_ command: TurnCommand, seen: [Int: AgentChange.State]?, patience: Duration) throws -> TurnReport {
+        let files = TurnFiles(vault: vault, patience: patience)
         return try files.locked {
+            if let seen { try check(command, against: seen, files) }
             switch command {
             case .keep(let id, let changes):
                 return try keep(id, changes, files)
             case .drop(let id, let changes):
                 return try drop(id, changes, files)
-            case .undo(let id):
-                return undo(try existing(id, files), by: .person, files)
+            case .undo(let id, let paths):
+                let turn = try existing(id, files)
+                if let paths {
+                    guard !paths.isEmpty else { throw AgentEditError.nothingChosen }
+                    guard paths.isSubset(of: Set(turn.paths)) else { throw AgentEditError.noSuchPath }
+                }
+                return undo(turn, by: .person, files, only: paths)
             case .settle(let conflict, let choice):
                 return try settle(conflict, choice, files)
             }
+        }
+    }
+
+    /// Every change the turn has in the notes this command touches must be one
+    /// the person saw, in the state they saw it in.
+    private func check(_ command: TurnCommand, against seen: [Int: AgentChange.State], _ files: TurnFiles) throws {
+        let turn: AgentTurn, paths: Set<String>
+        func touched(by ids: Set<Int>?) -> Set<String> {
+            Set(turn.changes.filter { ids?.contains($0.id) ?? true }.map(\.path))
+        }
+        switch command {
+        case .keep(let id, let changes), .drop(let id, let changes):
+            turn = try existing(id, files)
+            paths = touched(by: changes)
+        case .undo(let id, let some):
+            turn = try existing(id, files)
+            paths = some ?? touched(by: nil)
+        case .settle(let conflict, _):
+            turn = try existing(conflict.turn, files)
+            paths = [conflict.path]
+        }
+        guard turn.changes.allSatisfy({ !paths.contains($0.path) || seen[$0.id] == $0.state }) else {
+            throw AgentEditError.somethingNew
         }
     }
 
@@ -61,6 +90,7 @@ extension Workspace {
         }
         guard turn.agent == request.agent else { throw AgentEditError.turnTaken }
         turn.asked = turn.asked ?? request.asked
+        if turn.did == nil, let did = request.did.map({ CleanText.line($0, limit: 120) }), !did.isEmpty { turn.did = did }
 
         guard let note = turnNote(request.path, for: .agent) else { throw AgentEditError.noSuchNote }
         let ranges = try request.place(in: note.bytes)
@@ -123,10 +153,11 @@ extension Workspace {
         })
     }
 
-    private func undo(_ turn: AgentTurn, by asker: Asker, _ files: TurnFiles) -> TurnReport {
+    private func undo(_ turn: AgentTurn, by asker: Asker, _ files: TurnFiles, only paths: Set<String>? = nil) -> TurnReport {
         var turn = turn
         var report = TurnReport(turn: turn.id)
-        for path in turn.paths where turn.saves.contains(where: { $0.path == path }) || !turn.waiting(at: path).isEmpty {
+        for path in turn.paths where (paths?.contains(path) ?? true)
+            && (turn.saves.contains(where: { $0.path == path }) || !turn.waiting(at: path).isEmpty) {
             let before = turn
             let outcome = undo(at: path, of: &turn, by: asker, files)
             report.notes.append(note(path, outcome, from: before, to: turn))
@@ -202,7 +233,7 @@ extension Workspace {
         let (after, inverse) = TextMerge.apply(plan, to: note.bytes)
         let done = Set(plan.flatMap(\.changes))
         if plan.contains(where: \.conflicts) || done != ids {
-            let conflict = self.conflict(turn.id, .keep(ids), note, other: after)
+            let conflict = self.conflict(of: turn, .keep(ids), note, other: after)
             guard conflict == force else { return .conflict(conflict) }
         }
 
@@ -259,7 +290,7 @@ extension Workspace {
             bytes = TextMerge.apply(plan, to: bytes).text
         }
         if clashes, bytes != note.bytes {
-            let conflict = self.conflict(turn.id, .undo, note, other: bytes)
+            let conflict = self.conflict(of: turn, .undo, note, other: bytes)
             guard conflict == force else { return .conflict(conflict) }
         }
         let same = bytes == note.bytes
@@ -277,9 +308,14 @@ extension Workspace {
         return same ? .unchanged : .saved(version: NoteVersion.of(bytes))
     }
 
-    private func conflict(_ turn: String, _ action: TurnConflict.Action, _ note: TurnNote, other: [UInt8]) -> TurnConflict {
-        TurnConflict(
-            turn: turn, path: note.path, action: action, version: note.version,
+    /// The conflict carries the turn's own path for the note, not the
+    /// disk's spelling of it: after a case-only rename `note.path` differs
+    /// in case from every path the turn knows, and settling by the disk's
+    /// spelling would find none of the turn's waiting changes.
+    private func conflict(of turn: AgentTurn, _ action: TurnConflict.Action, _ note: TurnNote, other: [UInt8]) -> TurnConflict {
+        let path = turn.paths.first { $0.lowercased() == note.path.lowercased() } ?? note.path
+        return TurnConflict(
+            turn: turn.id, path: path, action: action, version: note.version,
             current: note.text, other: String(decoding: other, as: UTF8.self)
         )
     }
@@ -314,6 +350,14 @@ extension Workspace {
         return list
     }
 
+    /// Whether a screen may show what an AI changed in this note: not its name
+    /// and not its words when it is private, or gone and so can't be judged.
+    /// Reads the whole file, so call it off the main thread.
+    public func noteSight(_ path: String) -> NoteSight {
+        guard let url = resolve(path)?.url, let data = try? Data(contentsOf: url) else { return .gone }
+        return NotePrivacy.isPrivate(data: data) ? .hidden : .open
+    }
+
     /// The vault path of an open note, as turns name it. Nil until the note
     /// has a file.
     public func turnPath(of url: URL?) -> String? {
@@ -340,6 +384,14 @@ extension Workspace {
             }
         }.sorted { $0.range.location < $1.range.location }
     }
+}
+
+public enum NoteSight: Sendable {
+    case open
+    /// Private.
+    case hidden
+    /// Moved, removed or unreadable.
+    case gone
 }
 
 // MARK: - Turn bookkeeping

@@ -1,0 +1,354 @@
+import ContextStore
+import Foundation
+
+/// Everything the window shows, read and worked out off the main thread. It
+/// holds ready-made text only: the words, names and claims of a private or
+/// missing note never get this far.
+struct AIHistorySnapshot: Sendable {
+    /// Nil when only an entry was asked for.
+    var sections: [AIHistorySection]?
+    var detail: AIHistoryDetail?
+    var panels: [AIHistoryPanel] = []
+}
+
+struct AIHistoryRow: Identifiable, Equatable, Sendable {
+    var id: String
+    var isDamaged = false
+    var agent = ""
+    var started: Date?
+    var title = "Can't be read"
+    var subline = "This record is damaged."
+
+    var initial: String { isDamaged ? "!" : agent.first.map { String($0).uppercased() } ?? "?" }
+    var time: String { started?.formatted(date: .omitted, time: .shortened) ?? "" }
+    var spoken: String { isDamaged ? "\(title). \(subline)" : "\(time). \(title). \(subline)" }
+}
+
+struct AIHistorySection: Identifiable, Equatable, Sendable {
+    var id: String
+    var title: String
+    var rows: [AIHistoryRow]
+}
+
+/// The chosen entry.
+struct AIHistoryDetail: Equatable, Sendable {
+    var id: String
+    var isDamaged = false
+    var title = ""
+    /// "You asked Claude Code to …" and "Claude Code says: …". Both are the
+    /// AI's own claims. Nil when a note in the entry may not be shown.
+    var asked: String?
+    var says: String?
+    var changes: [AIHistoryChange] = []
+
+    /// What was on screen at a press, for the engine to check against.
+    /// A record that uses an id twice is damaged and never gets here.
+    var seen: [Int: AgentChange.State] { Dictionary(changes.map { ($0.id, $0.state) }) { first, _ in first } }
+    var waiting: Set<Int> { Set(changes.filter { $0.state == .waiting }.map(\.id)) }
+    var keptPaths: Set<String> { Set(changes.filter { $0.state == .kept }.map(\.path)) }
+
+    /// An undo also drops what waits in the same note, so its button says so.
+    func undoTitle(_ paths: Set<String>, start: String) -> String {
+        let waiting = changes.count { paths.contains($0.path) && $0.state == .waiting }
+        return waiting == 0 ? start : "\(start) and drop \(waiting) waiting"
+    }
+
+    /// Offered when there is more than one note to undo.
+    var undoAllTitle: String { undoTitle(keptPaths, start: "Undo all \(keptPaths.count) together") }
+
+    func undoNoteTitle(_ path: String) -> String {
+        let kept = changes.count { $0.path == path && $0.state == .kept }
+        return undoTitle([path], start: kept > 1 ? "Undo all \(kept)" : "Undo")
+    }
+}
+
+struct AIHistoryChange: Identifiable, Equatable, Sendable {
+    var id: Int
+    /// For commands. Never shown.
+    var path: String
+    var state: AgentChange.State
+    var sight: NoteSight
+    /// Safe to show whatever `sight` is.
+    var note: String
+    /// The first change of its note, and the first kept one: where the note's
+    /// name and its Undo go.
+    var isFirst: Bool
+    var isFirstKept: Bool
+    var words = AIHistoryWords()
+    var reason = ""
+}
+
+struct AIHistoryWords: Equatable, Sendable {
+    var old = "", new = ""
+    var oldStart = "", newStart = ""
+    /// Said when the two would look the same.
+    var hint: String?
+    var isCut: Bool { shown < total }
+    var shown = 0, total = 0
+}
+
+/// A conflict that waits for an answer.
+struct AIHistoryPanel: Identifiable, Equatable, Sendable {
+    struct Passage: Equatable, Sendable {
+        var current: String, other: String
+        var hint: String?
+    }
+
+    var conflict: TurnConflict
+    var sight: NoteSight
+    var note: String
+    var explanation = ""
+    var passages: [Passage] = []
+    var id: String { "\(conflict.turn)|\(conflict.path)" }
+}
+
+struct AIHistoryReader: Sendable {
+    enum Read: Equatable, Sendable { case list, turn(String), note(String) }
+
+    /// Called before each read from disk, on the thread that does it.
+    var willRead: @Sendable (Read) -> Void = { _ in }
+
+    /// `chosen` nil with `picksFirst` shows the newest entry.
+    func read(
+        _ workspace: Workspace, list: Bool, chosen: String?, picksFirst: Bool, conflicts: [TurnConflict]
+    ) -> AIHistorySnapshot {
+        var sights: [String: NoteSight] = [:]
+        func sight(_ path: String) -> NoteSight {
+            if let known = sights[path] { return known }
+            willRead(.note(path))
+            let sight = workspace.noteSight(path)
+            sights[path] = sight
+            return sight
+        }
+        func turn(_ id: String) -> AgentTurn? {
+            willRead(.turn(id))
+            return try? workspace.agentTurn(id)
+        }
+
+        var out = AIHistorySnapshot()
+        var chosen = chosen
+        if list {
+            willRead(.list)
+            let all = workspace.agentTurns()
+            out.sections = Self.sections(all, sight: sight)
+            if chosen == nil, picksFirst { chosen = all.turns.first?.id ?? all.damaged.first }
+            // Gone since: then nothing is chosen.
+            if let id = chosen, !all.turns.contains(where: { $0.id == id }), !all.damaged.contains(id) { chosen = nil }
+        }
+        var turns: [String: AgentTurn] = [:]
+        if let chosen {
+            if let found = turn(chosen) {
+                turns[chosen] = found
+                out.detail = Self.detail(found, sight: sight)
+            } else {
+                out.detail = AIHistoryDetail(id: chosen, isDamaged: true)
+            }
+        }
+        for conflict in conflicts {
+            if turns[conflict.turn] == nil { turns[conflict.turn] = turn(conflict.turn) }
+            guard let turn = turns[conflict.turn], Self.isOpen(conflict, in: turn) else { continue }
+            out.panels.append(Self.panel(conflict, in: turn, sight: sight(conflict.path)))
+        }
+        return out
+    }
+
+    // MARK: - The list
+
+    static func sections(_ list: AgentTurnList, sight: (String) -> NoteSight) -> [AIHistorySection] {
+        var out: [AIHistorySection] = []
+        for turn in list.turns {
+            let day = Calendar.current.startOfDay(for: turn.started)
+            let id = "day-\(day.timeIntervalSince1970)"
+            if out.last?.id != id { out.append(AIHistorySection(id: id, title: dayTitle(day), rows: [])) }
+            out[out.count - 1].rows.append(AIHistoryRow(
+                id: turn.id, agent: agentName(turn), started: turn.started, title: title(turn), subline: subline(turn, sight: sight)
+            ))
+        }
+        if !list.damaged.isEmpty {
+            out.append(AIHistorySection(id: "damaged", title: "Can't be read", rows: list.damaged.map { AIHistoryRow(id: $0, isDamaged: true) }))
+        }
+        return out
+    }
+
+    static func dayTitle(_ day: Date) -> String {
+        if Calendar.current.isDateInToday(day) { return "Today" }
+        if Calendar.current.isDateInYesterday(day) { return "Yesterday" }
+        let isThisYear = Calendar.current.isDate(day, equalTo: Date(), toGranularity: .year)
+        return day.formatted(isThisYear ? .dateTime.day().month(.wide) : .dateTime.day().month(.wide).year())
+    }
+
+    static func agentName(_ turn: AgentTurn) -> String {
+        let name = CleanText.line(turn.agent, limit: 64)
+        return name.isEmpty ? "An AI" : name
+    }
+
+    /// Our words, from the record alone. An AI that only asked has changed
+    /// nothing yet.
+    static func title(_ turn: AgentTurn) -> String {
+        func notes(_ states: Set<AgentChange.State>) -> Int {
+            Set(turn.changes.filter { states.contains($0.state) }.map(\.path)).count
+        }
+        func count(_ n: Int) -> String { n == 1 ? "1 note" : "\(n) notes" }
+        let changed = notes([.kept, .undone]), waiting = notes([.waiting])
+        if changed > 0 { return (turn.onlyAddsTags ? "Tagged " : "Changed ") + count(changed) }
+        if waiting > 0 { return (turn.onlyAddsTags ? "Wants to tag " : "Wants to change ") + count(waiting) }
+        return (turn.onlyAddsTags ? "Wanted to tag " : "Wanted to change ") + count(turn.paths.count)
+    }
+
+    static func subline(_ turn: AgentTurn, sight: (String) -> NoteSight) -> String {
+        let paths = turn.paths, count = turn.changes.count
+        return [
+            agentName(turn),
+            paths.count == 1 ? noteName(paths[0], sight(paths[0])) : "\(paths.count) notes",
+            count == 1 ? "1 change" : "\(count) changes",
+            stateText(turn.changes.map(\.state)),
+        ].joined(separator: " · ")
+    }
+
+    static func stateText(_ states: [AgentChange.State]) -> String {
+        let words: [(AgentChange.State, String, String)] = [
+            (.waiting, "Waiting for you", "waiting"), (.kept, "Kept", "kept"),
+            (.undone, "Undone", "undone"), (.dropped, "Dropped", "dropped"),
+        ]
+        if let first = states.first, states.allSatisfy({ $0 == first }), let word = words.first(where: { $0.0 == first }) { return word.1 }
+        return words.compactMap { state, _, word in
+            let n = states.count { $0 == state }
+            return n > 0 ? "\(n) \(word)" : nil
+        }.joined(separator: ", ")
+    }
+
+    static func noteName(_ path: String, _ sight: NoteSight) -> String {
+        switch sight {
+        case .open:
+            let file = path.split(separator: "/").last.map(String.init) ?? path
+            return CleanText.line(file.lowercased().hasSuffix(".md") ? String(file.dropLast(3)) : file, limit: 120)
+        case .hidden: return "A private note"
+        case .gone: return "A note that's gone"
+        }
+    }
+
+    // MARK: - One entry
+
+    static func detail(_ turn: AgentTurn, sight: (String) -> NoteSight) -> AIHistoryDetail {
+        let agent = agentName(turn)
+        var out = AIHistoryDetail(id: turn.id, title: title(turn))
+        // Either line could name what is in a note that may not be shown.
+        if turn.paths.allSatisfy({ sight($0) == .open }) {
+            let asked = CleanText.line(turn.asked ?? "", limit: 240), did = CleanText.line(turn.did ?? "", limit: 120)
+            if !asked.isEmpty { out.asked = "You asked \(agent) to “\(asked)”." }
+            if !did.isEmpty { out.says = "\(agent) says: “\(did)”" }
+        }
+        var named = Set<String>(), undoable = Set<String>()
+        for change in turn.changes {
+            let sight = sight(change.path)
+            var row = AIHistoryChange(
+                id: change.id, path: change.path, state: change.state, sight: sight, note: noteName(change.path, sight),
+                isFirst: named.insert(change.path).inserted,
+                isFirstKept: change.state == .kept && undoable.insert(change.path).inserted
+            )
+            if sight == .open {
+                row.words = words(old: change.find, new: change.replace)
+                row.reason = CleanText.line(change.why, limit: 240)
+            }
+            out.changes.append(row)
+        }
+        // Each note's changes together, in the order the notes were touched.
+        let order = Dictionary(turn.paths.enumerated().map { ($1, $0) }) { first, _ in first }
+        out.changes.sort { (order[$0.path] ?? 0, $0.id) < (order[$1.path] ?? 0, $1.id) }
+        return out
+    }
+
+    static let shownStart = 140
+
+    static func words(old: String, new: String) -> AIHistoryWords {
+        let pair = CleanText.visiblePair(old, new)
+        let oldStart = CleanText.cut(pair.a, limit: shownStart), newStart = CleanText.cut(pair.b, limit: shownStart)
+        return AIHistoryWords(
+            old: pair.a, new: pair.b,
+            oldStart: oldStart.isCut ? oldStart.text + "…" : pair.a, newStart: newStart.isCut ? newStart.text + "…" : pair.b,
+            hint: hint(pair), shown: oldStart.text.count + newStart.text.count, total: pair.a.count + pair.b.count
+        )
+    }
+
+    static func hint(_ pair: (a: String, b: String, looksSame: Bool)) -> String? {
+        guard pair.looksSame else { return nil }
+        return pair.a == pair.b
+            ? "These look the same. The letters are stored in another way."
+            : "These look almost the same, so spaces and hidden characters are marked."
+    }
+
+    // MARK: - Conflicts
+
+    /// Whether there is still something to answer: what it is about can have
+    /// been dropped or undone elsewhere.
+    static func isOpen(_ conflict: TurnConflict, in turn: AgentTurn) -> Bool {
+        switch conflict.action {
+        case .keep(let ids): ids.isSubset(of: Set(turn.waiting.map(\.id)))
+        case .undo: turn.changes.contains { $0.path == conflict.path && $0.state == .kept }
+        }
+    }
+
+    static let shownPassages = 20
+
+    static func panel(_ conflict: TurnConflict, in turn: AgentTurn, sight: NoteSight) -> AIHistoryPanel {
+        var out = AIHistoryPanel(conflict: conflict, sight: sight, note: noteName(conflict.path, sight))
+        if sight != .open { out.conflict.forgetWords() }
+        guard sight != .gone else { return out }
+        let waiting = turn.waiting.count { $0.path == conflict.path }
+        func changes(_ n: Int) -> String { n == 1 ? "1 waiting change" : "\(n) waiting changes" }
+        out.explanation = "Nothing was changed there. "
+        switch conflict.action {
+        case .keep(let ids):
+            out.explanation += "“Keep mine” leaves the note as it is and drops \(changes(ids.count)). “Use the other” saves the other version."
+        case .undo:
+            out.explanation += "“Keep mine” leaves the note as it is"
+                + (waiting > 0 ? ". “Use the other” takes the AI's words back. Both drop \(changes(waiting))." : ". “Use the other” takes the AI's words back.")
+        }
+        guard sight == .open, conflict.hasWords else {
+            out.explanation += " Your answer decides every place that differs."
+            return out
+        }
+        let places = places(conflict)
+        if places.count > 1 { out.explanation += " Your answer decides all \(places.count) places." }
+        out.passages = places.prefix(shownPassages).map { place in
+            let pair = CleanText.visiblePair(passage(conflict.current, place.current), passage(conflict.other, place.other))
+            return .init(current: pair.a, other: pair.b, hint: hint(pair))
+        }
+        if places.count > shownPassages { out.explanation += " The first \(shownPassages) are shown." }
+        return out
+    }
+
+    /// Where the versions differ. Differences close together on one line are
+    /// one place, or the same line would show twice.
+    static func places(_ conflict: TurnConflict) -> [(current: NSRange, other: NSRange)] {
+        let text = conflict.current as NSString
+        var out: [(current: NSRange, other: NSRange)] = []
+        for next in conflict.differences {
+            if let last = out.last {
+                let gap = NSRange(location: NSMaxRange(last.current), length: next.range.location - NSMaxRange(last.current))
+                let current = NSUnionRange(last.current, next.range), other = NSUnionRange(last.other, next.otherRange)
+                if gap.length <= 100, max(current.length, other.length) <= 300,
+                   text.rangeOfCharacter(from: .newlines, range: gap).location == NSNotFound {
+                    out[out.count - 1] = (current, other)
+                    continue
+                }
+            }
+            out.append((next.range, next.otherRange))
+        }
+        return out
+    }
+
+    /// The words that differ, with the rest of their lines around them.
+    static func passage(_ text: String, _ range: NSRange) -> String {
+        guard let range = Range(range, in: text) else { return "" }
+        let around = 100
+        let line = text.lineRange(for: range.lowerBound..<range.lowerBound).lowerBound
+        var end = text.lineRange(for: range.upperBound..<range.upperBound).upperBound
+        while end > range.upperBound, text[text.index(before: end)].isNewline { end = text.index(before: end) }
+        let from = text.index(range.lowerBound, offsetBy: -around, limitedBy: line) ?? line
+        let to = text.index(range.upperBound, offsetBy: around, limitedBy: end) ?? end
+        let middle = CleanText.cut(String(text[range]), limit: 400)
+        return (from > line ? "…" : "") + text[from..<range.lowerBound] + middle.text + (middle.isCut ? "…" : "")
+            + text[range.upperBound..<to] + (to < end ? "…" : "")
+    }
+}

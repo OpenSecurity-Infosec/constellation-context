@@ -33,7 +33,7 @@ import Testing
         // Made private first, so later events come after it.
         try vault.write("Public.md", "burstword #private\n")
         for number in 0..<3_000 { try vault.write("Folder \(number % 20)/n\(number).md", "burstword f\(number % 20)x\n") }
-        #expect(try await eventually(.seconds(180)) {
+        #expect(try await eventually {
             var count = 0
             for folder in 0..<20 { count += try await reader.person("f\(folder)x").count }
             return count == 3_000

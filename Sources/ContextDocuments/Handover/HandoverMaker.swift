@@ -5,6 +5,10 @@ import Foundation
 /// a budget. What the person left out is missing from the words and painted
 /// over in the pictures.
 ///
+/// Passwords, keys and tokens are blacked out in the words and painted over in
+/// pictures the same way. How many goes to `BlackOutTally.current`, and the
+/// caller says it: here nobody knows what else is in the answer.
+///
 /// The caller decides whether the file may be shared at all.
 public struct HandoverMaker: Sendable {
     public let registry: DocumentRegistry
@@ -37,20 +41,29 @@ public struct HandoverMaker: Sendable {
     }
 
     /// One picture on its own, for the pictures inside a note. Nil when it
-    /// doesn't fit in `budget`.
+    /// doesn't fit in `budget`. `isChecked` is false when Context has no
+    /// reader for this kind, so nobody looked for passwords in it.
     public func picture(
         of file: DocumentFile, label: String, marks: LeaveOut, size: PictureSize,
         budget: Int, maxBase64: Int, mayShrink: Bool
-    ) async throws -> HandoverPicture? {
+    ) async throws -> (picture: HandoverPicture?, isChecked: Bool) {
         let deadline = Deadline(seconds: limits.seconds, abandoned: abandoned)
         guard file.size <= limits.fileBytes else { throw HandoverError.tooLarge(megabytes: limits.fileBytes / 1_048_576) }
         guard file.kind == .image else { throw HandoverError.unreadable }
         do {
-            var cover: [PassageArea] = []
-            if !marks.ids.isEmpty {
-                cover = try await open(file, deadline).areasToCover(leaving: marks)
+            var cover: [PassageArea] = [], secrets: Set<Int> = [], isChecked = false
+            do {
+                let opened = try await open(file, deadline)
+                cover = try opened.areasToCover(leaving: marks)
                 guard cover.allSatisfy({ $0.page == 1 }) else { throw DocumentError.cannotCoverPicture }
-            }
+                if !opened.isNameOnly {
+                    let words = CoveredPassages(try opened.passagesForAI(leaving: marks))
+                    guard let areas = words.areasToCover, areas.allSatisfy({ $0.page == 1 }) else { throw HandoverError.secretNotPlaced }
+                    cover += areas
+                    secrets = words.secrets.reduce(into: []) { $0.formUnion($1) }
+                    isChecked = true
+                }
+            } catch where marks.ids.isEmpty { throw Self.unchecked(error) }
             let order = PictureDrawing.Order(
                 region: nil, cover: cover, size: size, budget: budget,
                 maxBase64: min(maxBase64, limits.pictureBase64), mayShrink: mayShrink)
@@ -59,8 +72,9 @@ public struct HandoverMaker: Sendable {
                 try autoreleasepool { try PictureDrawing.image(data, format: file.format, order: order, limits: limits) }
             }
             try file.checkUnchanged()
-            guard case .picture(let bytes, let type, let width, let height, let frames) = outcome else { return nil }
-            return HandoverPicture(data: bytes, mimeType: type, width: width, height: height, label: label + Self.first(of: frames))
+            guard case .picture(let bytes, let type, let width, let height, let frames) = outcome else { return (nil, isChecked) }
+            BlackOutTally.current?.add(secrets)
+            return (HandoverPicture(data: bytes, mimeType: type, width: width, height: height, label: label + Self.first(of: frames)), isChecked)
         } catch { throw Self.plain(error) }
     }
 
@@ -87,10 +101,22 @@ public struct HandoverMaker: Sendable {
         }
     }
 
+    /// The reader failed on a picture that would otherwise be sent. What is
+    /// wrong with the file, or with Context, is said as it is.
+    private static func unchecked(_ error: any Error) -> any Error {
+        switch plain(error) {
+        case is CancellationError: error
+        case HandoverError.unreadable, HandoverError.tookTooLong: HandoverError.wordsNotChecked
+        case let error: error
+        }
+    }
+
     // MARK: - Pictures and PDF pages
 
     private struct Words {
         var passages: [Passage] = []
+        /// The passwords and keys each passage held, by its id.
+        var secrets: [String: Set<Int>] = [:]
         /// Why there are none, for the AI.
         var problem: String?
     }
@@ -110,24 +136,37 @@ public struct HandoverMaker: Sendable {
             notes.append("The person left parts of this file out. They are not in the words and are painted over in pictures.")
         }
 
-        // Words are needed to find what to paint over, even if nobody asked.
+        // Words are needed to find what to paint over, even if nobody asked:
+        // what the person left out, and passwords nobody thought of.
         var words = Words()
         var cover: [PassageArea] = []
         var asked: Passage?
         var isPassage = false
         if case .passage = request.part { isPassage = true }
-        if wantsWords || isPassage || !marks.ids.isEmpty {
+        if wantsWords || isPassage || !marks.ids.isEmpty || wantsPicture {
             do {
                 let opened = try await open(file, deadline)
-                words.passages = try opened.passagesForAI(leaving: marks)
-                if opened.isNameOnly { words = Words(problem: "Context can't read the words in this kind of file yet.") }
+                let covered = CoveredPassages(try opened.passagesForAI(leaving: marks))
+                words.passages = covered.passages
+                words.secrets = Dictionary(zip(covered.passages.map(\.id), covered.secrets)) { $0.union($1) }
+                if opened.isNameOnly {
+                    words = Words(problem: "Context can't read the words in this kind of file yet.")
+                    if wantsPicture { notes.append(BlackOut.uncheckedPictures) }
+                }
                 do { cover = try opened.areasToCover(leaving: marks) } catch DocumentError.cannotCoverPicture {
                     if wantsPicture { notes.append(Self.cannotCover) }
                     (wantsPicture, wantsWords) = (false, true)
                 }
-            } catch where marks.ids.isEmpty && !isPassage && wantsPicture && !(error is CancellationError) {
-                // Nothing was left out, so the picture may still go.
-                words.problem = "The words couldn't be read. \((Self.plain(error) as? HandoverError)?.message ?? "")"
+                if let areas = covered.areasToCover { if !opened.isNameOnly { cover += areas } } else if wantsPicture {
+                    notes.append(Self.secretNotPlaced)
+                    (wantsPicture, wantsWords) = (false, true)
+                }
+            } catch where marks.ids.isEmpty && !isPassage && wantsPicture {
+                // The file itself may be the trouble, and that is said below.
+                let error = Self.unchecked(error)
+                guard error as? HandoverError == .wordsNotChecked || error as? HandoverError == .damaged else { throw error }
+                words.problem = HandoverError.wordsNotChecked.message
+                (wantsPicture, wantsWords) = (false, true)
             }
         }
         if case .passage(let id) = request.part {
@@ -172,11 +211,12 @@ public struct HandoverMaker: Sendable {
             try Task.checkCancellation()
             if deadline.hasPassed { (stopped, next) = ("Drawing took too long.", index); break }
             let isFirst = index == 0
+            let onPage = asked.map { [$0] } ?? words.passages.filter { Self.isOn($0, page: number, region: region, isPDF: file.kind == .pdf) }
+            func countSecrets() { for passage in onPage { BlackOutTally.current?.add(words.secrets[passage.id] ?? []) } }
             let place = file.kind == .pdf ? "Page \(number) of \(count)" : "The picture"
             var body = ""
             if wantsWords {
-                let found = asked.map { [$0] } ?? words.passages.filter { Self.isOn($0, page: number, region: region, isPDF: file.kind == .pdf) }
-                body = found.map(\.text).joined(separator: "\n")
+                body = onPage.map(\.text).joined(separator: "\n")
                 if let problem = words.problem {
                     body = isFirst ? problem : ""
                 } else if body.allSatisfy(\.isWhitespace) {
@@ -192,6 +232,7 @@ public struct HandoverMaker: Sendable {
             if !isFirst, textTokens(body) > room { (stopped, next) = (Self.budgetReason(request), index); break }
             guard wantsPicture else {
                 answer.add(isFirst ? Self.cut(body, to: room) : body)
+                countSecrets()
                 continue
             }
             guard answer.pictures < limits.pictures else {
@@ -216,12 +257,14 @@ public struct HandoverMaker: Sendable {
                 (stopped, next) = ("Drawing took too long.", index); break
             } catch HandoverError.damaged where file.kind == .pdf {
                 answer.add("\(place) can't be drawn. It may be damaged." + (body.isEmpty ? "" : "\n\n" + body))
+                countSecrets()
                 continue
             }
             switch outcome {
             case .overBudget where isFirst:
                 answer.add("\(place): max_tokens \(request.maxTokens) is too small for a readable picture. Ask again with a larger max_tokens, or for a smaller region.")
                 if !body.isEmpty { answer.add(body) }
+                countSecrets()
             case .overBudget: (stopped, next) = (Self.budgetReason(request), index)
             case .picture(let bytes, let type, let width, let height, let frames):
                 let what = region == nil ? "" : ", the part you asked for"
@@ -233,6 +276,7 @@ public struct HandoverMaker: Sendable {
                 }
                 answer.add(picture)
                 if !body.isEmpty { answer.add(body) }
+                countSecrets()
             }
             if stopped != nil { break }
         }
@@ -246,6 +290,9 @@ public struct HandoverMaker: Sendable {
 
     private static let cannotCover =
         "A part the person left out can't be painted over, so no picture can be sent. These are the words only."
+
+    private static let secretNotPlaced =
+        "A password or key in this file has no known place in the picture, so it can't be blacked out there and no picture can be sent. These are the words only."
 
     private static func budgetReason(_ request: HandoverRequest) -> String {
         "They don't fit in max_tokens \(request.maxTokens)."
@@ -284,18 +331,19 @@ public struct HandoverMaker: Sendable {
     ) async throws -> [Handover] {
         if case .region = request.part { throw HandoverError.noRegions }
         let opened = try await open(file, deadline)
-        let kept = try opened.passagesForAI(leaving: marks)
+        // Before the text is cut into pages, or half a key gets through.
+        let whole: Covered
+        if case .passage(let id) = request.part {
+            let covered = CoveredPassages(try opened.passagesForAI(leaving: marks))
+            guard let index = covered.passages.firstIndex(where: { $0.id == id }) else { throw HandoverError.noSuchPassage }
+            whole = covered.texts[index]
+        } else { whole = BlackOut.cover(try opened.textForAI(leaving: marks)) }
         var notes: [String] = []
         if !marks.ids.isEmpty { notes.append("The person left parts of this file out. They are not in the words.") }
         let forms = request.forms ?? [.words]
         if forms.contains(.picture) { notes.append("Context can't make a picture of this kind of file. These are the words.") }
 
-        var whole = try opened.textForAI(leaving: marks)
-        if case .passage(let id) = request.part {
-            guard let found = kept.first(where: { $0.id == id }) else { throw HandoverError.noSuchPassage }
-            whole = found.text
-        }
-        let texts = Self.textPages(whole)
+        let texts = whole.pages(characters: Self.pageCharacters)
         var pages = Array(1...texts.count)
         if case .pages(let list) = request.part { pages = list }
         if let wrong = pages.first(where: { $0 < 1 || $0 > texts.count }) { throw HandoverError.noSuchPage(wrong, of: texts.count) }
@@ -310,26 +358,17 @@ public struct HandoverMaker: Sendable {
             return answer.pieces
         }
         for (index, number) in pages.enumerated() {
-            let body = texts.count == 1 ? texts[0] : "Page \(number) of \(texts.count):\n\(texts[number - 1])"
+            let page = texts[number - 1]
+            let body = texts.count == 1 ? page.text : "Page \(number) of \(texts.count):\n\(page.text)"
             let room = answer.tokensLeft - 80
             if index > 0, textTokens(body) > room {
                 answer.add(Self.missing(Array(pages[index...]), of: texts.count, reason: Self.budgetReason(request), unit: "Page"))
                 break
             }
             answer.add(index == 0 ? Self.cut(body, to: room) : body)
+            BlackOutTally.current?.add(page.secrets)
         }
         return answer.pieces
-    }
-
-    static func textPages(_ text: String) -> [String] {
-        var pages: [String] = []
-        var rest = text[...]
-        repeat {
-            let page = rest.prefix(pageCharacters)
-            pages.append(String(page))
-            rest = rest[page.endIndex...]
-        } while !rest.isEmpty
-        return pages
     }
 
     // MARK: - Wording
@@ -352,7 +391,7 @@ public struct HandoverMaker: Sendable {
             guard bytes <= limit else { break }
             characters += 1
         }
-        return text.prefix(characters)
+        return BlackOut.withoutCutMark(text.prefix(characters))
             + "\n[Cut here: \(characters) of \(text.count) characters. Ask again with a larger max_tokens for the rest.]"
     }
 

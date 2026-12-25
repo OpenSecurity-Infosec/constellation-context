@@ -12,7 +12,7 @@ extension AgentEditRequest {
         guard !changes.isEmpty else { throw .noChanges }
         guard changes.count <= Self.maxChanges else { throw .tooManyChanges(changes.count) }
         // Scalars, because one Character can hold any number of accents.
-        let length = changes.reduce(asked?.unicodeScalars.count ?? 0) {
+        let length = changes.reduce((asked?.unicodeScalars.count ?? 0) + (did?.unicodeScalars.count ?? 0)) {
             $0 + $1.find.unicodeScalars.count + $1.replace.unicodeScalars.count + $1.why.unicodeScalars.count
         }
         guard length <= Self.maxCharacters else { throw .tooLong(length) }

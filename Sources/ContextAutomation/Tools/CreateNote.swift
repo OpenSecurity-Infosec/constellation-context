@@ -18,6 +18,10 @@ import Foundation
 /// of writing a second one. What remains if it dies mid-write of the note
 /// file itself: the atomic write either landed whole or not at all, and
 /// the intent lets the retry tell which.
+///
+/// Text with `BlackOut.mark` is refused. An AI that copies what it read would
+/// otherwise make a note that looks whole but has lost the password, and the
+/// person might then delete the original.
 public struct CreateNoteTool: ContextTool {
     public init() {}
 
@@ -64,6 +68,7 @@ public struct CreateNoteTool: ContextTool {
                 "Argument `text` is \(text.count) characters; the limit is \(Self.maxTextCharacters). "
                 + "Shorten the note or split it into two create_note calls.")
         }
+        guard !BlackOut.holdsMark(text) else { throw ToolError.message(BlackOut.markRefusal) }
         let key = try arguments.optionalString("key")
         if let key {
             guard !key.isEmpty, key.count <= Self.maxKeyCharacters else {
@@ -76,21 +81,22 @@ public struct CreateNoteTool: ContextTool {
         let workspace = context.workspace
         let result: (path: String, created: Bool)
         if let key {
-            result = try Self.createWithKey(key, text: text, workspace: workspace, now: context.now())
+            result = try await Self.createWithKey(key, text: text, workspace: workspace, now: context.now())
         } else {
             result = (try Self.createVerified(text: text, workspace: workspace), true)
         }
-        guard let link = NotePath.showURL(result.path) else {
+        let path = blackedOut(result.path)
+        guard let link = NotePath.showURL(path) else {
             throw ToolError.message("The note was saved but its link could not be built.")
         }
         let structured: JSONValue = .object([
-            "path": .string(result.path),
+            "path": .string(path),
             "open_url": .string(link.absoluteString),
             "created": .bool(result.created),
         ])
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let plain = (try? encoder.encode(structured)).map { String(decoding: $0, as: UTF8.self) } ?? result.path
+        let plain = (try? encoder.encode(structured)).map { String(decoding: $0, as: UTF8.self) } ?? path
         return ToolReply(content: [.text(plain)], structuredContent: structured)
     }
 
@@ -123,23 +129,27 @@ public struct CreateNoteTool: ContextTool {
 
     static func createWithKey(
         _ key: String, text: String, workspace: Workspace, now: Date
-    ) throws -> (path: String, created: Bool) {
-        let vault = workspace.vault
-        let keysURL = vault.state.appendingPathComponent("create-note-keys.json")
-        let lockURL = vault.state.appendingPathComponent("create-note.lock")
-        // Held for the whole sequence and never suspended across an await,
-        // so in-process callers cannot deadlock on the blocking flock.
-        let lock = try ExclusiveFileLock(url: lockURL)
-        _ = lock
+    ) async throws -> (path: String, created: Bool) {
+        let lockURL = workspace.vault.state.appendingPathComponent("create-note.lock")
+        // Held for the whole sequence, which never suspends.
+        let lock = try await ExclusiveFileLock.wait(for: lockURL)
+        return try withExtendedLifetime(lock) {
+            try createLocked(key, text: text, workspace: workspace, now: now)
+        }
+    }
 
-        var file = CreateNoteKeys.load(from: keysURL)
+    private static func createLocked(
+        _ key: String, text: String, workspace: Workspace, now: Date
+    ) throws -> (path: String, created: Bool) {
+        let keysURL = workspace.vault.state.appendingPathComponent("create-note-keys.json")
+        var file = try CreateNoteKeys.load(from: keysURL)
         let before = file.entries
         file.entries = file.entries.filter { now.timeIntervalSince($0.value.createdAt) <= keyLifetime }
         let keyHash = sha256Hex(key)
         let textHash = sha256Hex(text)
 
         if var entry = file.entries[keyHash] {
-            if let path = entry.path, workspace.locate(relativePath: path) != nil {
+            if let path = entry.path, try workspace.locate(relativePath: path) != nil || isOnDisk(path, in: workspace.vault) {
                 if file.entries != before { try file.save(to: keysURL) }
                 return (path, false)
             }
@@ -168,6 +178,15 @@ public struct CreateNoteTool: ContextTool {
         file.entries[keyHash] = CreateNoteKeys.Entry(path: path, textHash: textHash, createdAt: now)
         try file.save(to: keysURL)
         return (path, true)
+    }
+
+    /// For a note that could not be listed or read just now. It is gone only
+    /// when the disk says so.
+    private static func isOnDisk(_ path: String, in vault: BaseVault) throws -> Bool {
+        var info = stat()
+        if lstat(vault.url(forRelativePath: path).path, &info) == 0 { return true }
+        guard errno == ENOENT || errno == ENOTDIR else { throw CreateNoteKeys.unknown }
+        return false
     }
 
     /// A live Scratch note holding the hashed text, for adopting a note a
@@ -205,11 +224,19 @@ struct CreateNoteKeys: Codable, Equatable {
         var createdAt: Date
     }
 
-    static func load(from url: URL) -> CreateNoteKeys {
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder.createNoteKeys.decode(CreateNoteKeys.self, from: data)
-        else { return CreateNoteKeys() }
-        return decoded
+    static let unknown = ToolError.message(
+        "Could not check whether this key already made a note, so none was created. Try again in a moment.")
+
+    /// Throws when the ledger is there but can't be read: the key may have
+    /// made its note already, and guessing would make a second one.
+    static func load(from url: URL) throws -> CreateNoteKeys {
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch CocoaError.fileReadNoSuchFile {
+            return CreateNoteKeys()
+        } catch {
+            throw unknown
+        }
+        return (try? JSONDecoder.createNoteKeys.decode(CreateNoteKeys.self, from: data)) ?? CreateNoteKeys()
     }
 
     func save(to url: URL) throws {
@@ -239,30 +266,40 @@ extension JSONDecoder {
 
 /// An exclusive advisory lock on a file, held until deinit. Separate open
 /// descriptions contend even within one process, so this serializes both
-/// threads and processes. Acquisition gives up after the timeout (5
+/// threads and processes. Waiting gives up after the timeout (5
 /// seconds in production) with the busy error, so a process that hangs
 /// while holding the lock can never hang every caller behind it.
 final class ExclusiveFileLock {
     private let fd: Int32
 
-    init(url: URL, timeout: TimeInterval = 5) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        fd = open(url.path, O_CREAT | O_RDWR, 0o644)
-        guard fd >= 0 else {
-            throw ToolError.message("The note store is busy. Try again in a moment.")
-        }
-        let deadline = Date().addingTimeInterval(timeout)
-        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
-            if Date() >= deadline {
-                close(fd)
+    /// Suspends between tries, so waiting callers never use up Swift's
+    /// shared threads.
+    static func wait(for url: URL, timeout: TimeInterval = 5) async throws -> ExclusiveFileLock {
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        while true {
+            if let lock = try ExclusiveFileLock(ifFree: url) { return lock }
+            guard ContinuousClock.now < deadline else {
                 throw ToolError.message("The note store is busy. Try again in a moment.")
             }
-            Thread.sleep(forTimeInterval: 0.05)
+            try await Task.sleep(for: .milliseconds(50))
         }
     }
 
+    /// Nil while somebody else holds it.
+    init?(ifFree url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        fd = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
+        guard fd >= 0 else {
+            throw ToolError.message("The note store is busy. Try again in a moment.")
+        }
+        // `deinit` runs for a failed `init` too and closes the file. Closing it
+        // here as well could close a file another thread has just opened.
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return nil }
+    }
+
     deinit {
+        guard fd >= 0 else { return }
         flock(fd, LOCK_UN)
         close(fd)
     }

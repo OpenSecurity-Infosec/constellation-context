@@ -8,6 +8,10 @@ struct SettingsPanelView: View {
     @Bindable var model: SettingsPanelModel
     var aiLoadKey: (() -> String?)?
     var aiStoreKey: ((String) throws -> Void)?
+    /// Builds the Usage tab's model when that tab first shows.
+    /// Tests inject one backed by a temp meter; the default is only
+    /// called on screen, never while other tabs render.
+    var makeUsageModel: (@MainActor (SettingsPanelModel) -> UsageTabModel)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -136,7 +140,9 @@ struct SettingsPanelView: View {
         case .general:
             generalTab
         case .models:
-            AISettingsRow(model: model, loadKey: aiLoadKey, storeKey: aiStoreKey)
+            ModelsTabView(model: model, aiLoadKey: aiLoadKey, aiStoreKey: aiStoreKey)
+        case .usage:
+            UsageTabView(panel: model, makeModel: makeUsageModel)
         case .knowledge:
             VStack(alignment: .leading, spacing: 12) {
                 sectionCaption("Outside sources")

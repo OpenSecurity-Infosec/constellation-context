@@ -68,7 +68,11 @@ public struct ShowNoteTool: ContextTool {
             throw ToolError.message(NoteNotFound.message(path: path))
         }
         do {
-            try context.openLink(link)
+            try await context.openLink(link)
+        } catch AutomationError.openTookTooLong {
+            // It may still appear, so don't say that it failed.
+            throw ToolError.message(
+                "Context has not answered yet. The note may still open. Check before trying show_note again.")
         } catch {
             throw ToolError.message(
                 "The note could not be opened in Context. Open Context and try show_note again.")

@@ -597,11 +597,10 @@ private final class WriterLock: Sendable {
         try? FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
         descriptor = Darwin.open(database.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw IndexError.notWritable }
-        guard flock(descriptor, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0 else {
-            Darwin.close(descriptor)
-            throw IndexError.busy
-        }
+        // `deinit` runs for a failed `init` too and closes the file. Closing it
+        // here as well could close a file another thread has just opened.
+        guard flock(descriptor, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0 else { throw IndexError.busy }
     }
 
-    deinit { Darwin.close(descriptor) }
+    deinit { if descriptor >= 0 { Darwin.close(descriptor) } }
 }
