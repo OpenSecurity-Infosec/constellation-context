@@ -28,9 +28,12 @@ enum UsageFormatting {
         return text
     }
 
-    /// `$13.41` from millionths of a dollar.
+    /// `$13.41` from millionths of a dollar. A cost above zero but
+    /// under one cent reads "less than $0.01", never "$0.00"; only a
+    /// true zero cost reads "$0.00".
     static func dollars(micros: Int) -> String {
-        String(format: "$%.2f", Double(micros) / 1_000_000)
+        if micros > 0, micros < 10_000 { return "less than $0.01" }
+        return String(format: "$%.2f", Double(micros) / 1_000_000)
     }
 
     /// Cost words for one sum: `about $13.41`, or the unknown-price
@@ -48,7 +51,7 @@ enum UsageFormatting {
     static func jobTitle(raw: String) -> String {
         switch raw {
         case ModelJob.suggest.rawValue: "Suggest as I write"
-        case ModelJob.fillIn.rawValue: "Fill in after a call"
+        case ModelJob.fillIn.rawValue: "Write in a note"
         case ModelJob.livingNote.rawValue: "Notes that keep themselves current"
         case ModelJob.ask.rawValue: "Ask my notes"
         case ModelJob.read.rawValue: "Read pictures and scans"
@@ -64,7 +67,7 @@ enum UsageFormatting {
     static func recentTitle(jobRaw: String, outcome: String?) -> String {
         let base = switch jobRaw {
         case ModelJob.suggest.rawValue: "Suggested a line"
-        case ModelJob.fillIn.rawValue: "Filled in after a call"
+        case ModelJob.fillIn.rawValue: "Wrote in a note"
         case ModelJob.livingNote.rawValue: "Updated a note that keeps itself current"
         case ModelJob.ask.rawValue: "Answered a question"
         case ModelJob.read.rawValue: "Read for a question"
@@ -93,11 +96,43 @@ enum UsageFormatting {
     }
 
     /// Chart scale: at least the tallest day and the daily limit,
-    /// rounded up to a whole 10,000 step, never below 50,000.
+    /// rounded up to a whole 10,000 step, never below 50,000. Both
+    /// inputs are clamped first, so `Int.max` cannot overflow the
+    /// rounding multiplication.
     @MainActor
     static func chartMax(dayTokens: [Int], dailyLimit: Int) -> Int {
-        let needed = max(dayTokens.max() ?? 0, dailyLimit, SettingsPanelModel.dailyLimitStep)
+        let tallest = SettingsPanelModel.clampedTokenLimit(dayTokens.max() ?? 0)
+        let needed = max(tallest, SettingsPanelModel.clampedTokenLimit(dailyLimit), SettingsPanelModel.dailyLimitStep)
         let rounded = Int((Double(needed) / Double(SettingsPanelModel.dailyLimitStep)).rounded(.up)) * SettingsPanelModel.dailyLimitStep
         return max(rounded, 50_000)
+    }
+
+    /// The scale a limit drag runs on, frozen when the drag starts:
+    /// the chart scale plus one 10,000 step of headroom above the
+    /// line, so the line can also be dragged up. Freezing matters —
+    /// a scale recomputed from the limit being dragged would move
+    /// under the pointer and run away.
+    @MainActor
+    static func dragScale(dayTokens: [Int], dailyLimit: Int) -> Int {
+        chartMax(dayTokens: dayTokens, dailyLimit: dailyLimit) + SettingsPanelModel.dailyLimitStep
+    }
+
+    /// The daily limit at a drag height `y` points from the chart's
+    /// top, on a frozen scale: snapped to 10,000 steps and clamped
+    /// to `0...1,000,000,000`.
+    @MainActor
+    static func dailyLimit(atY y: Double, chartHeight: Double, scale: Int) -> Int {
+        guard chartHeight > 0, scale > 0 else { return 0 }
+        let fraction = min(max(1 - y / chartHeight, 0), 1)
+        return SettingsPanelModel.snappedDailyLimit(Int(fraction * Double(scale)))
+    }
+
+    /// The drag height of a limit line on a frozen scale; the
+    /// inverse of `dailyLimit(atY:chartHeight:scale:)`.
+    @MainActor
+    static func limitY(forLimit tokens: Int, chartHeight: Double, scale: Int) -> Double {
+        guard scale > 0 else { return chartHeight }
+        let clamped = SettingsPanelModel.clampedTokenLimit(scale)
+        return chartHeight * (1 - Double(SettingsPanelModel.clampedTokenLimit(tokens)) / Double(clamped))
     }
 }

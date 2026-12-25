@@ -211,18 +211,40 @@ final class SettingsPanelModel {
         commit("usage.dailyLimit", .number(Double(Self.snappedDailyLimit(tokens))))
     }
 
+    /// The largest daily limit or ask-before value the panel holds:
+    /// both clamp into `0...1,000,000,000` when typed, dragged or
+    /// loaded, so no arithmetic downstream can overflow on them.
+    static let tokenLimitCeiling = UsageRules.tokenLimitCeiling
+
+    /// Any token limit clamped into range, safe for `Int.max` and
+    /// negatives alike (the clamp happens before any arithmetic).
+    static func clampedTokenLimit(_ tokens: Int) -> Int {
+        min(max(tokens, 0), tokenLimitCeiling)
+    }
+
+    /// A slider/typed double clamped into range before it ever
+    /// becomes an `Int` (`Int(9.3e18)` would trap).
+    static func clampedTokenLimit(double value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        return Int(min(max(value.rounded(), 0), Double(tokenLimitCeiling)))
+    }
+
     func adjustDailyLimit(bySteps steps: Int) {
-        setDailyLimit(settings.usage.dailyLimit + steps * Self.dailyLimitStep)
+        // Double arithmetic, clamped after: `limit + steps * step`
+        // in `Int` could overflow for an extreme step count.
+        let moved = Double(Self.clampedTokenLimit(settings.usage.dailyLimit))
+            + Double(steps) * Double(Self.dailyLimitStep)
+        setDailyLimit(Self.clampedTokenLimit(double: moved))
     }
 
     static func snappedDailyLimit(_ tokens: Int) -> Int {
-        let clamped = max(0, tokens)
+        let clamped = clampedTokenLimit(tokens)
         return Int((Double(clamped) / Double(dailyLimitStep)).rounded()) * dailyLimitStep
     }
 
     /// 0 is "Never ask".
     func setAskOver(_ tokens: Int) {
-        commit("usage.askOver", .number(Double(max(0, tokens))))
+        commit("usage.askOver", .number(Double(Self.clampedTokenLimit(tokens))))
     }
 
     func setAtLimit(_ choice: AtLimit) {
@@ -314,8 +336,8 @@ final class SettingsPanelModel {
             case ("baseVaultPath", .text(let v)): current.baseVaultPath = v
             case ("aiModel", .text(let v)): current.aiModel = v
             case ("aiBaseURL", .text(let v)): current.aiBaseURL = v
-            case ("usage.dailyLimit", .number(let v)): current.usage.dailyLimit = max(0, Int(v.rounded()))
-            case ("usage.askOver", .number(let v)): current.usage.askOver = max(0, Int(v.rounded()))
+            case ("usage.dailyLimit", .number(let v)): current.usage.dailyLimit = Self.clampedTokenLimit(double: v)
+            case ("usage.askOver", .number(let v)): current.usage.askOver = Self.clampedTokenLimit(double: v)
             case ("usage.atLimit", .text(let v)): current.usage.atLimit = v.flatMap(AtLimit.init(rawValue:)) ?? .pauseBackground
             case ("usage.paused", .bool(let v)): current.usage.paused = v
             default: break

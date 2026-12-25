@@ -44,25 +44,27 @@ extension ContextWindowController {
         aiState = .thinking("\(action.title) with \(AIConfig.model.model)…")
         render(preservingFocus: true)
         let actions = AIActions(client: AIConfig.client)
-        // A job over the ask-before limit is asked here, at this window.
-        LargeJobConfirmation.shared.window = window
+        // A job over the ask-before limit is asked at this action's
+        // own window, carried by this task only.
+        let askWindow = LargeJobWindowBox(window)
         let sourceNoteID = noteID
         aiTask = Task { @MainActor [weak self] in
-            defer { LargeJobConfirmation.shared.window = nil }
-            do {
-                let proposal = try await actions.propose(action, note: text, projectContext: projectContext, noteID: sourceNoteID)
-                guard !Task.isCancelled, let self else { return }
-                self.aiState = proposal.isNoChange
-                    ? .failed("\(action.title): nothing to change.")
-                    : .ready(proposal, target)
-            } catch is CancellationError {
-                return
-            } catch let error as ModelError {
-                self?.aiState = .failed(error.message)
-            } catch {
-                self?.aiState = .failed("The AI request failed.")
+            await LargeJobWindow.$current.withValue(askWindow) {
+                do {
+                    let proposal = try await actions.propose(action, note: text, projectContext: projectContext, noteID: sourceNoteID)
+                    guard !Task.isCancelled, let self else { return }
+                    self.aiState = proposal.isNoChange
+                        ? .failed("\(action.title): nothing to change.")
+                        : .ready(proposal, target)
+                } catch is CancellationError {
+                    return
+                } catch let error as ModelError {
+                    self?.aiState = .failed(error.message)
+                } catch {
+                    self?.aiState = .failed("The AI request failed.")
+                }
+                self?.render(preservingFocus: true)
             }
-            self?.render(preservingFocus: true)
         }
     }
 

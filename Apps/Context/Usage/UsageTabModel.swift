@@ -27,6 +27,10 @@ final class UsageTabModel {
 
     @ObservationIgnored let panel: SettingsPanelModel
     @ObservationIgnored let meter: Meter
+    /// Batched refresh nudges from the meter wiring (settled call,
+    /// midnight, window showing). The view loads on each bump; the
+    /// refresher itself holds bumps to at most one a second.
+    @ObservationIgnored let refresher: UsageRefresher
     @ObservationIgnored private let nowProvider: @Sendable () -> Date
     @ObservationIgnored private let timeZoneProvider: @Sendable () -> TimeZone
     @ObservationIgnored private var loading = false
@@ -34,11 +38,13 @@ final class UsageTabModel {
     init(
         panel: SettingsPanelModel,
         meter: Meter,
+        refresher: UsageRefresher = .shared,
         now: @escaping @Sendable () -> Date = { Date() },
         timeZone: @escaping @Sendable () -> TimeZone = { TimeZone.current }
     ) {
         self.panel = panel
         self.meter = meter
+        self.refresher = refresher
         nowProvider = now
         timeZoneProvider = timeZone
     }
@@ -136,6 +142,13 @@ final class UsageTabModel {
         updateAttention()
     }
 
+    /// Re-reads the month (after a settled call, at midnight, when
+    /// the window shows again). A load already running stands in
+    /// for this one, so bursts settle into a single re-read.
+    func requestRefresh() async {
+        await load()
+    }
+
     func updateAttention() {
         UsageAttention.shared.update(todayTokens: todayTokens, dailyLimit: usage.dailyLimit)
     }
@@ -166,12 +179,16 @@ final class UsageTabModel {
         await meter.csvExport()
     }
 
-    /// Writes the CSV to `url`. False when the export is unavailable
-    /// or the write fails; the file is written atomically by the
-    /// caller-chosen save panel URL, never a fixed path.
+    /// Writes the CSV to `url`, off the main actor. False when the
+    /// export is unavailable or the write fails (the tab says so
+    /// plainly); the file is written atomically by the caller-chosen
+    /// save panel URL, never a fixed path.
     @discardableResult
     func exportCSV(to url: URL) async -> Bool {
         guard let csv = await csvExport() else { return false }
-        return (try? Data(csv.utf8).write(to: url, options: [.atomic])) != nil
+        let data = Data(csv.utf8)
+        return await Task.detached(priority: .utility) {
+            (try? data.write(to: url, options: [.atomic])) != nil
+        }.value
     }
 }

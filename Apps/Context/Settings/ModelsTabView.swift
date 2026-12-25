@@ -17,7 +17,7 @@ struct ModelsTabView: View {
     /// Jobs really called today: raw `ModelJob` name, displayed
     /// title, and what it is for.
     static let liveJobs: [(raw: String, title: String, detail: String)] = [
-        ("fillIn", "Fill in after a call", "For Summarize, Tidy and Compact"),
+        ("fillIn", "Write in a note", "For Summarize, Tidy and Compact"),
         ("read", "Read a note", "For Extract"),
         ("ask", "Ask my notes", "For the connection test above"),
     ]

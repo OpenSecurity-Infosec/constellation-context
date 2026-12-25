@@ -18,6 +18,10 @@ struct UsageTabView: View {
     @State private var askOverText = ""
     @State private var exportFailed = false
     @State private var draggingLimit = false
+    /// The drag scale frozen when a limit drag starts; nil between
+    /// drags. Recomputing it from the limit being dragged would
+    /// move the scale under the pointer and run away.
+    @State private var frozenDragScale: Int?
     @FocusState private var askFocused: Bool
     @FocusState private var chartFocused: Bool
 
@@ -39,6 +43,17 @@ struct UsageTabView: View {
             if usageModel?.state == .loading {
                 await usageModel?.load()
             }
+        }
+        .onChange(of: usageModel?.refresher.counter ?? 0) { _, _ in
+            // A call settled, midnight passed, or the window showed
+            // again (the refresher batches these to one a second).
+            Task { await usageModel?.requestRefresh() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            usageModel?.refresher.bump()
+        }
+        .onAppear {
+            usageModel?.refresher.bump()
         }
         .onChange(of: panel.settings.usage.dailyLimit) { _, _ in
             usageModel?.settingsChanged()
@@ -139,7 +154,12 @@ struct UsageTabView: View {
     @ViewBuilder
     private func chart(_ usage: UsageTabModel, _ summary: UsageMonthSummary) -> some View {
         let limit = usage.usage.dailyLimit
-        let maxValue = UsageFormatting.chartMax(dayTokens: summary.days.map(\.tokens), dailyLimit: limit)
+        // While dragging, the scale frozen at the drag's start
+        // stands (with its headroom above the line); between drags
+        // the chart scale with the same headroom, so the line sits
+        // where the drag will pick it up.
+        let maxValue = frozenDragScale
+            ?? UsageFormatting.dragScale(dayTokens: summary.days.map(\.tokens), dailyLimit: limit)
         VStack(alignment: .leading, spacing: 6) {
             Text(limit > 0 ? "daily limit, \(UsageFormatting.compact(limit))" : "No limit")
                 .font(.system(size: 13))
@@ -164,7 +184,7 @@ struct UsageTabView: View {
                     .frame(maxWidth: .infinity)
             }
             .frame(height: Self.chartHeight)
-            .gesture(limitDrag(usage, maxValue: maxValue))
+            .gesture(limitDrag(usage, summary: summary))
             .onTapGesture { chartFocused = true }
             .focusable()
             .focused($chartFocused)
@@ -207,15 +227,26 @@ struct UsageTabView: View {
             .accessibilityLabel("\(isToday ? "Today" : "Day"), \(dayLongLabel(dayTotal.day)), \(UsageFormatting.full(dayTotal.tokens)) tokens")
     }
 
-    private func limitDrag(_ usage: UsageTabModel, maxValue: Int) -> some Gesture {
+    private func limitDrag(_ usage: UsageTabModel, summary: UsageMonthSummary) -> some Gesture {
         DragGesture(minimumDistance: 1)
             .onChanged { value in
-                let fraction = min(max(1 - value.location.y / Self.chartHeight, 0), 1)
-                let tokens = SettingsPanelModel.snappedDailyLimit(Int(fraction * CGFloat(maxValue)))
                 if !draggingLimit {
+                    // Freeze the scale (with headroom above the
+                    // current line) before the first step, and keep
+                    // it for the whole drag.
+                    frozenDragScale = UsageFormatting.dragScale(
+                        dayTokens: summary.days.map(\.tokens),
+                        dailyLimit: usage.usage.dailyLimit
+                    )
                     panel.beginSlider("usage.dailyLimit")
                     draggingLimit = true
                 }
+                guard let scale = frozenDragScale else { return }
+                let tokens = UsageFormatting.dailyLimit(
+                    atY: Double(value.location.y),
+                    chartHeight: Double(Self.chartHeight),
+                    scale: scale
+                )
                 panel.updateSlider("usage.dailyLimit", Double(tokens))
                 usage.settingsChanged()
             }
@@ -223,6 +254,7 @@ struct UsageTabView: View {
                 if draggingLimit {
                     panel.endSlider("usage.dailyLimit")
                     draggingLimit = false
+                    frozenDragScale = nil
                     usage.settingsChanged()
                 }
             }
@@ -419,7 +451,7 @@ struct UsageTabView: View {
                     .accessibilityIdentifier("settings.usage.export")
                     .accessibilityLabel("Export usage as CSV")
                 if exportFailed {
-                    Text("Couldn't write that file.")
+                    Text("Couldn't write the CSV file.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
