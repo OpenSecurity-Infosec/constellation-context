@@ -54,6 +54,9 @@ public final class TablePaneModel: ObservableObject {
     @Published public private(set) var rowsVersion = 0
     @Published public private(set) var sort: TableSort?
     @Published public private(set) var filter: TableFilter?
+    /// Columns drawn in the fixed-width face: text with no spaces in it, such
+    /// as names, addresses and ids. Decided from the first page.
+    @Published public private(set) var monospacedColumns: Set<Int> = []
 
     public static let pageSize = 200
     /// Pages kept. Scrolling back further reads them again.
@@ -292,6 +295,7 @@ public final class TablePaneModel: ObservableObject {
         pages = [:]
         failedPages = [:]
         knownEnd = nil
+        monospacedColumns = []
         matching = nil
         errorMessage = nil
         notice = nil
@@ -327,6 +331,7 @@ public final class TablePaneModel: ObservableObject {
         guard token == generation else { return }
         loading[start] = nil
         pages[start] = page.rows
+        if start == 0 { monospacedColumns = Self.monospaced(page.rows, columns: columns) }
         if let problem = page.problem {
             errorMessage = problem.message
             knownEnd = start + page.rows.count
@@ -405,338 +410,24 @@ public final class TablePaneModel: ObservableObject {
         }
     }
 
+    /// A text column is fixed-width when nine in ten of its filled cells have
+    /// no space in them. Numbers and dates written with spaces stay in the
+    /// ordinary face.
+    static func monospaced(_ rows: [[TableCell]], columns: [ContextDocuments.TableColumn]) -> Set<Int> {
+        var found: Set<Int> = []
+        for (index, column) in columns.enumerated() where !column.isNumericType {
+            var filled = 0, tight = 0
+            for row in rows where row.indices.contains(index) {
+                guard case .text(let text) = row[index], !text.isEmpty else { continue }
+                filled += 1
+                if !text.contains(" ") { tight += 1 }
+            }
+            if filled > 0, tight * 10 >= filled * 9 { found.insert(index) }
+        }
+        return found
+    }
+
     static func message(for error: any Error) -> String {
         (error as? TableError)?.message ?? "Context can't read this table."
-    }
-}
-
-/// A SQLite or CSV/TSV file as one shared grid: its tables on the left, a
-/// filter line, sortable headers, and the rows. Read only.
-struct TablePane: View {
-    @ObservedObject var model: TablePaneModel
-    let title: String
-    @State private var showFilterEditor = false
-    @State private var filterColumn = ""
-    @State private var filterOperator: TableFilterOperator = .contains
-    @State private var filterValue = ""
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Text(TableNames.shown(title))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .accessibilityLabel("File \(TableNames.shown(title))")
-            HStack(spacing: 0) {
-                sidebar
-                Divider()
-                VStack(spacing: 0) {
-                    filterLine
-                    Divider()
-                    TableGrid(model: model)
-                        .accessibilityLabel(model.selectedInfo.map { "Table \($0.shownName)" } ?? "Table")
-                        .accessibilityIdentifier("tableGrid")
-                    if let message = model.errorMessage ?? model.notice {
-                        HStack(spacing: 10) {
-                            Text(message)
-                                .foregroundStyle(.secondary)
-                            if model.canRetry {
-                                Button("Try again") { Task { await model.retry() } }
-                                    .accessibilityIdentifier("tableRetry")
-                            }
-                            Spacer()
-                        }
-                        .font(.callout)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                    }
-                    Divider()
-                    HStack {
-                        Text(model.footerText)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(model.footerText)
-                        Spacer()
-                        Text("The AI reads the columns and 5 sample rows")
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.callout)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                }
-            }
-        }
-        .background(Color(nsColor: .windowBackgroundColor))
-        .task { await model.load() }
-        .onDisappear { Task { await model.close() } }
-        .onChange(of: model.selectedTable) {
-            showFilterEditor = false
-            filterColumn = ""
-        }
-    }
-
-    private var sidebar: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(spacing: 2) {
-                    ForEach(model.tables, id: \.name) { table in
-                        Button {
-                            Task { await model.selectTable(table.name) }
-                        } label: {
-                            HStack {
-                                Text(table.shownName)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(Self.shortCount(model.totals[table.name]))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .foregroundStyle(model.selectedTable == table.name
-                                             ? Color(nsColor: .alternateSelectedControlTextColor)
-                                             : Color.primary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(model.selectedTable == table.name
-                                        ? Color(nsColor: .selectedContentBackgroundColor)
-                                        : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .opacity(table.problem == nil ? 1 : 0.5)
-                        .accessibilityLabel("\(table.shownName), \(table.problem?.message ?? model.totals[table.name]?.words ?? "counting rows")")
-                        .accessibilityIdentifier("tableList-\(table.shownName)")
-                    }
-                }
-                .padding(8)
-            }
-            Divider()
-            HStack(spacing: 6) {
-                Image(systemName: "lock.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("Read only")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Read only")
-        }
-        .frame(width: 220)
-        .background(Color(nsColor: .controlBackgroundColor))
-    }
-
-    private static func shortCount(_ count: TableCount?) -> String {
-        switch count {
-        case .exact(let rows): rows.formatted()
-        case .moreThan(let rows) where rows > 0: "\(rows.formatted())+"
-        default: "—"
-        }
-    }
-
-    @ViewBuilder
-    private var filterLine: some View {
-        HStack(spacing: 10) {
-            if let filter = model.filter {
-                HStack(spacing: 6) {
-                    Text("\(TableNames.shown(filter.column)) \(filter.op.label) \(filter.value)")
-                    Button {
-                        Task { await model.applyFilter(nil) }
-                    } label: {
-                        Image(systemName: "xmark")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear filter")
-                    .accessibilityIdentifier("clearFilter")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.5)))
-            }
-            if showFilterEditor {
-                Picker("Column", selection: $filterColumn) {
-                    ForEach(model.columns, id: \.name) { Text($0.shownName).tag($0.name) }
-                }
-                .frame(width: 150)
-                .accessibilityIdentifier("tableFilterColumn")
-                Picker("Filter", selection: $filterOperator) {
-                    ForEach(TableFilterOperator.allCases, id: \.self) {
-                        Text($0.label).tag($0)
-                    }
-                }
-                .frame(width: 130)
-                .accessibilityIdentifier("tableFilterOperator")
-                TextField("Value", text: $filterValue)
-                    .frame(width: 170)
-                    .accessibilityIdentifier("tableFilterValue")
-                    .onSubmit { applyEditorFilter() }
-                Button("Filter") { applyEditorFilter() }
-                    .accessibilityIdentifier("tableFilterApply")
-                Button("Cancel") { showFilterEditor = false }
-            } else {
-                Button("+ filter") {
-                    if filterColumn.isEmpty { filterColumn = model.columns.first?.name ?? "" }
-                    showFilterEditor = true
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("addFilter")
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-    }
-
-    private func applyEditorFilter() {
-        let column = filterColumn.isEmpty ? (model.columns.first?.name ?? "") : filterColumn
-        guard !column.isEmpty else { return }
-        showFilterEditor = false
-        Task {
-            await model.applyFilter(TableFilter(column: column, op: filterOperator, value: filterValue))
-        }
-    }
-}
-
-/// The grid itself. `NSTableView` virtualises its rows, so a million-row
-/// table shows only the rows on screen; the model fetches a page of 200
-/// behind whichever row is asked for.
-private struct TableGrid: NSViewRepresentable {
-    @ObservedObject var model: TablePaneModel
-
-    func makeNSView(context: Context) -> NSScrollView {
-        // A bare NSTableView reports the height of every row as its ideal
-        // size, which pushes the title and footer out of the window, and
-        // draws no header. Inside a scroll view it takes the space it is
-        // given, virtualises its rows, and shows the header.
-        let tableView = TableGridView()
-        tableView.delegate = context.coordinator
-        tableView.dataSource = context.coordinator
-        tableView.allowsMultipleSelection = true
-        tableView.allowsColumnReordering = false
-        tableView.usesAlternatingRowBackgroundColors = true
-        tableView.selectionHighlightStyle = .regular
-        tableView.rowHeight = 24
-        let scrollView = NSScrollView()
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
-        scrollView.documentView = tableView
-        context.coordinator.tableView = tableView
-        return scrollView
-    }
-
-    func updateNSView(_ view: NSScrollView, context: Context) {
-        guard let tableView = view.documentView as? TableGridView else { return }
-        context.coordinator.model = model
-        context.coordinator.rebuildColumns(in: tableView)
-        tableView.reloadData()
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(model: model) }
-
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-        var model: TablePaneModel
-        weak var tableView: NSTableView?
-        private var shown: (table: String?, columns: [ContextDocuments.TableColumn]) = (nil, [])
-
-        init(model: TablePaneModel) { self.model = model }
-
-        /// A column is known by its place in the file, never by its place on
-        /// the screen or its name.
-        @MainActor private static func index(of column: NSTableColumn) -> Int? { Int(column.identifier.rawValue) }
-
-        @MainActor func rebuildColumns(in tableView: NSTableView) {
-            if shown.table != model.selectedTable || shown.columns != model.columns {
-                shown = (model.selectedTable, model.columns)
-                tableView.sortDescriptors = []
-                tableView.tableColumns.forEach { tableView.removeTableColumn($0) }
-                for (index, column) in model.columns.enumerated() {
-                    let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(String(index)))
-                    item.width = index == 0 ? 200 : 170
-                    item.minWidth = 80
-                    item.isEditable = false
-                    item.sortDescriptorPrototype = NSSortDescriptor(key: column.name, ascending: true)
-                    tableView.addTableColumn(item)
-                }
-            }
-            for item in tableView.tableColumns {
-                guard let index = Self.index(of: item), model.columns.indices.contains(index) else { continue }
-                let name = model.columns[index].name
-                // Largest first points down, as on the screen design.
-                let arrow = model.sort?.column == name ? (model.sort?.direction == .descending ? " ↓" : " ↑") : ""
-                item.title = model.columns[index].shownName + arrow
-            }
-        }
-
-        func numberOfRows(in tableView: NSTableView) -> Int {
-            let current = model
-            return MainActor.assumeIsolated { current.visibleRowCount }
-        }
-
-        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-            guard let tableColumn else { return nil }
-            guard let columnIndex = Self.index(of: tableColumn) else { return nil }
-            let cellView = NSTableCellView()
-            let field = NSTextField(labelWithString: "")
-            field.lineBreakMode = .byTruncatingTail
-            field.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-            let current = model
-            field.alignment = MainActor.assumeIsolated {
-                current.columns.indices.contains(columnIndex)
-                    && current.columns[columnIndex].isNumericType ? .right : .left
-            }
-            // Each cell is a line of its own that starts on the left, so
-            // characters that turn the direction stop at its edge.
-            field.baseWritingDirection = .leftToRight
-            field.identifier = NSUserInterfaceItemIdentifier("cell")
-            cellView.addSubview(field)
-            cellView.textField = field
-            field.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                field.leadingAnchor.constraint(equalTo: cellView.leadingAnchor, constant: 6),
-                field.trailingAnchor.constraint(equalTo: cellView.trailingAnchor, constant: -6),
-                field.centerYAnchor.constraint(equalTo: cellView.centerYAnchor)
-            ])
-            let cell = MainActor.assumeIsolated { current.cell(row: row, column: columnIndex) }
-            if let cell {
-                field.stringValue = cell.displayText
-                cellView.setAccessibilityLabel("\(shown.columns.indices.contains(columnIndex) ? shown.columns[columnIndex].shownName : ""): \(cell.displayText)")
-            } else {
-                MainActor.assumeIsolated { current.ensureRow(row) }
-            }
-            return cellView
-        }
-
-        func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
-            guard let descriptor = tableView.sortDescriptors.first, let key = descriptor.key else { return }
-            let direction: TableSortDirection = descriptor.ascending ? .ascending : .descending
-            Task { @MainActor [model] in await model.applySort(TableSort(column: key, direction: direction)) }
-        }
-
-        @MainActor func copySelection(_ tableView: NSTableView) {
-            model.copyRows(at: Array(tableView.selectedRowIndexes))
-        }
-    }
-}
-
-/// `⌘C` copies the selected rows. The pasteboard is the model's, injected
-/// by whoever owns the pane.
-private final class TableGridView: NSTableView {
-    @objc func copy(_ sender: Any?) {
-        (delegate as? TableGrid.Coordinator)?.copySelection(self)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "c" {
-            (delegate as? TableGrid.Coordinator)?.copySelection(self)
-            return
-        }
-        super.keyDown(with: event)
     }
 }
