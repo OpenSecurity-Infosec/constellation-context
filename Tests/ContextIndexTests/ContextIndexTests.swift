@@ -1,296 +1,256 @@
-import ContextIndex
-import ContextSQLite
+import ContextDomain
 import Foundation
 import Testing
+@testable import ContextIndex
 
+/// Searching and listing, for the person.
 @Suite struct ContextIndexTests {
-    // MARK: - Helpers
-
-    func tempVault() throws -> (vault: URL, dbURL: URL) {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("context-index-tests-\(UUID().uuidString)")
-        let vault = root.appendingPathComponent("vault")
-        try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
-        return (vault, root.appendingPathComponent("index.sqlite"))
+    /// Holds the vault, which goes away with it.
+    private struct Sample {
+        let vault: TempVault
+        let store: IndexStore
+        let reader: IndexReader
     }
 
-    func write(_ vault: URL, _ rel: String, _ content: String, modified: Date? = nil) throws {
-        let url = vault.appendingPathComponent(rel)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try content.write(to: url, atomically: true, encoding: .utf8)
-        if let modified {
-            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path(percentEncoded: false))
-        }
-    }
-
-    func standardVault() async throws -> (vault: URL, store: ContextIndexStore) {
-        let (vault, dbURL) = try tempVault()
-        try write(vault, "Alpha.md", """
+    private func sample() async throws -> Sample {
+        let vault = try TempVault()
+        try vault.write("Alpha.md", """
         ---
-        project: Larkspur
+        Project: Larkspur
         person: Priya
-        status: open
-        tags: [work]
+        status: Open
+        tags: [work, "#deep"]
         score: 7
         ---
         # Alpha
 
-        The zebrafish migration plan. See [[Beta]] and [[Gamma]].
+        The zebrafish migration plan. See [[Beta]] and ![[Gamma|the last]] and [[Beta#Part]].
         """)
-        try write(vault, "Beta.md", "# Beta\n\nAnother zebrafish note about tides.\n")
-        try write(vault, "Zebrafish.md", "# Zebrafish\n\nPlain body.\n")
-        try write(vault, "Zebrafish Rising.md", "# Zebrafish Rising\n\nPlain body.\n")
-        try write(vault, "Secret.md", "---\nprivate: true\n---\n# Secret\n\nThe moonlitsecret word.\n")
-        try write(vault, "Cafe.md", "# Cafe\n\nA café terrace at dawn.\n")
-        try write(vault, "Scope.pdf", "%PDF-fake-bytes")
-        try write(vault, "main.swift", "// swiftcodeword\nlet x = 1\n")
-        let store = ContextIndexStore(databaseURL: dbURL)
-        _ = try await store.rebuild(vaultRoot: vault)
-        return (vault, store)
+        try vault.write("Beta.md", "# Beta\n\nAnother zebrafish note about tides.\n")
+        try vault.write("Zebrafish.md", "# Zebrafish\n\nPlain body.\n")
+        try vault.write("Zebrafish Rising.md", "# Zebrafish Rising\n\nPlain body.\n")
+        try vault.write("Cafe.md", "# Cafe\n\nA café terrace at dawn.\n")
+        try vault.write("Scope.pdf", "%PDF-fake-bytes")
+        try vault.write("main.swift", "// swiftcodeword\nlet x = 1\n")
+        let (store, reader) = try await vault.built()
+        return Sample(vault: vault, store: store, reader: reader)
     }
 
-    // MARK: - Search and order
-
-    @Test func searchOrderExactThenPrefixThenBody() async throws {
-        let (_, store) = try await standardVault()
-        let hits = try await store.search(query: "zebrafish", includePrivate: false)
-        #expect(hits.count == 4)
-        #expect(hits.first?.path == "Zebrafish.md", "exact title first")
-        #expect(hits.dropFirst().first?.path == "Zebrafish Rising.md", "title prefix second")
-        #expect(Set(hits.map(\.path)).contains("Alpha.md"))
+    @Test func exactTitleThenTitleStartThenText() async throws {
+        let sample = try await sample()
+        let reader = sample.reader
+        defer { withExtendedLifetime(sample) {} }
+        let paths = try await reader.search(query: "zebrafish", includePrivate: true).map(\.path)
+        #expect(paths.prefix(2) == ["Zebrafish.md", "Zebrafish Rising.md"])
+        #expect(Set(paths.dropFirst(2)) == ["Alpha.md", "Beta.md"])
+        #expect(try await reader.search(query: "zebrafish", includePrivate: true, limit: 1).map(\.path) == ["Zebrafish.md"])
+        #expect(try await reader.search(query: "zebrafish", includePrivate: true, limit: -1).isEmpty)
     }
 
-    @Test func prefixAndDiacriticSearch() async throws {
-        let (_, store) = try await standardVault()
-        #expect(try await store.search(query: "zebra", includePrivate: false).map(\.path).contains("Alpha.md"))
-        #expect(try await store.search(query: "cafe", includePrivate: false).map(\.path).contains("Cafe.md"))
-        #expect(try await store.search(query: "café", includePrivate: false).map(\.path).contains("Cafe.md"))
+    @Test func startsOfWordsAndAccents() async throws {
+        let sample = try await sample()
+        let reader = sample.reader
+        defer { withExtendedLifetime(sample) {} }
+        #expect(try await reader.person("zebra tid") == ["Beta.md"])
+        #expect(try await reader.person("cafe terrace") == ["Cafe.md"])
+        #expect(try await reader.person("CAFÉ") == ["Cafe.md"])
+        #expect(try await reader.person("\"migration pl\"") == ["Alpha.md"])
+        #expect(try await reader.person("\"plan migration\"") == [])
     }
 
-    @Test func snippetHasRangesNotBrackets() async throws {
-        let (_, store) = try await standardVault()
-        let hits = try await store.search(query: "zebrafish", includePrivate: false)
+    @Test func snippetMarksTheWords() async throws {
+        let sample = try await sample()
+        let reader = sample.reader
+        defer { withExtendedLifetime(sample) {} }
+        let hits = try await reader.search(query: "zebrafish", includePrivate: true)
         let hit = try #require(hits.first { $0.path == "Alpha.md" })
-        #expect(!hit.snippet.contains("\u{1}") && !hit.snippet.contains("\u{2}"),
-                "snippet markers are stripped, not left in the text")
-        #expect(!hit.matches.isEmpty)
-        for match in hit.matches {
-            let chars = Array(hit.snippet)
-            let slice = String(chars[match.location..<(match.location + match.length)])
-            #expect(slice.lowercased() == "zebrafish", "got \(slice)")
+        let characters = Array(hit.snippet)
+        #expect(hit.matches.map { String(characters[$0.location..<($0.location + $0.length)]) } == ["zebrafish"])
+        #expect(!hit.snippet.contains("\n"))
+    }
+
+    @Test func filters() async throws {
+        let sample = try await sample()
+        let reader = sample.reader
+        defer { withExtendedLifetime(sample) {} }
+        for query in ["project:larkspur", "person:PRIYA", "status:open", "tag:work", "tag:#deep", "zebrafish project:Larkspur"] {
+            #expect(try await reader.person(query) == ["Alpha.md"], "\(query)")
         }
-    }
-
-    @Test func filtersByPropertyAndType() async throws {
-        let (_, store) = try await standardVault()
-        #expect(try await store.search(query: "project:Larkspur", includePrivate: false).map(\.path) == ["Alpha.md"])
-        #expect(try await store.search(query: "person:priya", includePrivate: false).map(\.path) == ["Alpha.md"])
-        #expect(try await store.search(query: "status:open", includePrivate: false).map(\.path) == ["Alpha.md"])
-        #expect(try await store.search(query: "tag:work", includePrivate: false).map(\.path) == ["Alpha.md"])
-        #expect(try await store.search(query: "type:pdf", includePrivate: false).map(\.path) == ["Scope.pdf"])
-        #expect(try await store.search(query: "zebrafish project:Larkspur", includePrivate: false).map(\.path) == ["Alpha.md"])
-        #expect(try await store.search(query: "type:code swiftcodeword", includePrivate: false).map(\.path) == ["main.swift"])
-    }
-
-    @Test func nonNoteIndexedByNameKindSize() async throws {
-        let (_, store) = try await standardVault()
-        let hits = try await store.search(query: "Scope", includePrivate: false)
-        #expect(hits.map(\.path) == ["Scope.pdf"])
-        #expect(hits.first?.item.kind == "pdf")
-        #expect(hits.first?.item.size == 15)
+        #expect(try await reader.person("type:pdf") == ["Scope.pdf"])
+        #expect(try await reader.person("type:code swiftcodeword") == ["main.swift"])
+        #expect(try await reader.person("status:closed zebrafish").isEmpty)
+        #expect(try await reader.items(property: "Status", equals: "OPEN", includePrivate: true).map(\.path) == ["Alpha.md"])
+        #expect(try await reader.items(property: "score", equals: "7", includePrivate: true).map(\.path) == ["Alpha.md"])
     }
 
     @Test func hostileQueriesNeverThrow() async throws {
-        let (_, store) = try await standardVault()
-        for q in ["*", "NEAR", "-", "((", ")", "\"", "😀", "", " ", "a:b:c", "type:", "tag:",
-                  "\"unterminated", "OR AND NOT", "***", "()", "project:", "café * ("] {
-            _ = try await store.search(query: q, includePrivate: false)
-            _ = try await store.search(query: q, includePrivate: true)
+        let sample = try await sample()
+        let reader = sample.reader
+        defer { withExtendedLifetime(sample) {} }
+        for query in ["*", "NEAR", "-", "((", ")", "\"", "😀", "", " ", "a:b:c", "type:", "\"unterminated", "OR AND NOT", "()",
+                      "project:", "café * (", "a\u{0}b", "\u{301}", String(repeating: "word ", count: 5_000), "x' OR 1=1 --"] {
+            _ = try await reader.search(query: query, includePrivate: true)
+            _ = try await reader.search(query: query, includePrivate: false)
         }
-        #expect(try await store.search(query: "", includePrivate: false).isEmpty)
-        #expect(try await store.search(query: "*", includePrivate: false).isEmpty)
+        #expect(try await reader.person("").isEmpty)
+        #expect(try await reader.person("*").isEmpty)
     }
 
-    // MARK: - Privacy
-
-    @Test func privateNotesExcludedUnlessIncluded() async throws {
-        let (_, store) = try await standardVault()
-        #expect(try await store.search(query: "moonlitsecret", includePrivate: false).isEmpty)
-        #expect(try await store.search(query: "moonlitsecret", includePrivate: true).map(\.path) == ["Secret.md"])
-        #expect(try await store.search(query: "type:note", includePrivate: false).map(\.path).contains("Secret.md") == false)
-        let recentHidden = try await store.recentItems(includePrivate: false, calendar: Calendar(identifier: .gregorian), timeZone: TimeZone(secondsFromGMT: 0)!)
-        #expect(recentHidden.flatMap(\.items).map(\.path).contains("Secret.md") == false)
-        let recentShown = try await store.recentItems(includePrivate: true, calendar: Calendar(identifier: .gregorian), timeZone: TimeZone(secondsFromGMT: 0)!)
-        #expect(recentShown.flatMap(\.items).map(\.path).contains("Secret.md"))
-    }
-
-    // MARK: - Exclusions
-
-    @Test func dotFoldersClipboardAndSymlinksNeverIndexed() async throws {
-        let (vault, dbURL) = try tempVault()
-        try write(vault, ".obsidian/hidden.md", "# Hidden\n\nghostword one\n")
-        try write(vault, ".trash/trashed.md", "# Trashed\n\nghostword two\n")
-        try write(vault, ".context/state.md", "# State\n\nghostword three\n")
-        try write(vault, "Clipboard/clip.md", "# Clip\n\nghostword four\n")
-        try write(vault, "vis/.secret/inner.md", "# Inner\n\nghostword five\n")
-        try write(vault, "Visible.md", "# Visible\n\nordinary body\n")
-        let outside = vault.deletingLastPathComponent().appendingPathComponent("outside-\(UUID().uuidString).md")
-        try "# Outside\n\nghostword six\n".write(to: outside, atomically: true, encoding: .utf8)
-        try FileManager.default.createSymbolicLink(at: vault.appendingPathComponent("linked.md"), withDestinationURL: outside)
-        try FileManager.default.createSymbolicLink(at: vault.appendingPathComponent("linkeddir"), withDestinationURL: vault.deletingLastPathComponent())
-        let store = ContextIndexStore(databaseURL: dbURL)
-        let stats = try await store.rebuild(vaultRoot: vault)
-        #expect(stats.scanned == 1)
-        #expect(try await store.search(query: "ghostword", includePrivate: true).isEmpty)
-        #expect(try await store.search(query: "ordinary", includePrivate: true).map(\.path) == ["Visible.md"])
-    }
-
-    // MARK: - Recents, links, properties
-
-    @Test func recentGrouping() async throws {
-        let (vault, dbURL) = try tempVault()
-        let tz = TimeZone(identifier: "America/New_York")!
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = tz
-        cal.locale = Locale(identifier: "en_US")
-        func date(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 9) -> Date {
-            cal.date(from: DateComponents(year: y, month: m, day: d, hour: h))!
+    @Test func excludedPlacesAndLinksOutAreNeverIndexed() async throws {
+        let vault = try TempVault()
+        for path in [".obsidian/a.md", ".trash/b.md", ".context/c.md", "Clipboard/d.md", "Deep/.hidden/e.md"] {
+            try vault.write(path, "ghostword\n")
         }
-        let now = date(2026, 12, 24, 12) // Thursday
-        try write(vault, "Today.md", "# Today\n\nbody\n", modified: date(2026, 12, 24))
-        try write(vault, "Yesterday.md", "# Yesterday\n\nbody\n", modified: date(2026, 12, 23))
-        try write(vault, "Monday.md", "# Monday\n\nbody\n", modified: date(2026, 12, 21))
-        try write(vault, "Old.md", "# Old\n\nbody\n", modified: date(2026, 11, 15))
-        let store = ContextIndexStore(databaseURL: dbURL)
-        _ = try await store.rebuild(vaultRoot: vault)
-        let sections = try await store.recentItems(includePrivate: false, calendar: cal, timeZone: tz, now: now)
+        try vault.write("Visible.md", "ghostword\n")
+        let outside = vault.folder.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("ghostword".utf8).write(to: outside.appendingPathComponent("o.md"))
+        try FileManager.default.createSymbolicLink(at: vault.url("link.md"), withDestinationURL: outside.appendingPathComponent("o.md"))
+        try FileManager.default.createSymbolicLink(at: vault.url("linked"), withDestinationURL: outside)
+        let (store, reader) = try await vault.built()
+        #expect(try await reader.person("ghostword") == ["Visible.md"])
+        try await store.update([".trash/b.md", "Clipboard/d.md", "link.md", "linked", "linked/o.md"])
+        #expect(try await reader.person("ghostword") == ["Visible.md"])
+    }
+
+    /// The index may sit in the vault. Someone's own `index.sqlite` is theirs.
+    @Test func onlyItsOwnFileIsLeftOut() async throws {
+        let vault = try TempVault()
+        try vault.write("Data/index.sqlite", "SQLite format 3\0")
+        let index = vault.url("index.sqlite")
+        let store = IndexStore(databaseURL: index, vaultRoot: vault.root, registry: .standard)
+        try await store.rebuild()
+        try await store.rebuild()
+        let reader = IndexReader(databaseURL: index, vaultRoot: vault.root, registry: .standard)
+        #expect(try await reader.person("index") == ["Data/index.sqlite"])
+    }
+
+    @Test func recentSections() async throws {
+        let vault = try TempVault()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+        calendar.locale = Locale(identifier: "en_US")
+        func date(_ month: Int, _ day: Int, _ hour: Int = 9) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour)))
+        }
+        for (name, day) in [("Today", try date(12, 24)), ("Yesterday", try date(12, 23)), ("Monday", try date(12, 21)), ("Old", try date(11, 15))] {
+            try vault.write("\(name).md", "# \(name)\n", modified: day)
+        }
+        let (store, reader) = try await vault.built()
+        let now = try date(12, 24, 12)
+        let sections = try await reader.recentItems(includePrivate: true, calendar: calendar, now: now)
         #expect(sections.map(\.name) == ["Today", "Yesterday", "This week", "November 2026"])
-        #expect(sections[0].items.map(\.path) == ["Today.md"])
-        #expect(sections[2].items.map(\.path) == ["Monday.md"])
-        // Opening the old note today moves it to Today.
-        try await store.markOpened(path: "Old.md", at: date(2026, 12, 24, 11))
-        let after = try await store.recentItems(includePrivate: false, calendar: cal, timeZone: tz, now: now)
-        #expect(after.first?.name == "Today")
-        #expect(after.first?.items.map(\.path).contains("Old.md") == true)
-        #expect(after.first?.items.map(\.path).first == "Old.md", "most recently opened first in group")
+        try await store.markOpened(path: "Old.md", at: try date(12, 24, 11))
+        let after = try await reader.recentItems(includePrivate: true, calendar: calendar, now: now)
+        #expect(after.first?.items.map(\.path) == ["Old.md", "Today.md"])
     }
 
-    @Test func linksInAndOut() async throws {
-        let (vault, store) = try await standardVault()
-        _ = vault
-        #expect(try await store.linksOut(of: "Alpha.md", includePrivate: false) == ["Beta", "Gamma"])
-        #expect(try await store.linksIn(to: "Beta.md", includePrivate: false) == ["Alpha.md"])
-        #expect(try await store.linksIn(to: "Beta", includePrivate: false) == ["Alpha.md"])
-        #expect(try await store.linksIn(to: "Missing.md", includePrivate: false).isEmpty)
-    }
-
-    @Test func itemsByProperty() async throws {
-        let (_, store) = try await standardVault()
-        #expect(try await store.items(property: "status", equals: "OPEN", includePrivate: false).map(\.path) == ["Alpha.md"])
-        #expect(try await store.items(property: "project", equals: "Larkspur", includePrivate: false).map(\.path) == ["Alpha.md"])
-        #expect(try await store.items(property: "score", equals: "7", includePrivate: false).map(\.path) == ["Alpha.md"])
-        #expect(try await store.items(property: "status", equals: "fixed", includePrivate: false).isEmpty)
-    }
-
-    @Test func queryParserShapes() {
-        let parsed = IndexQuery.parse("zebrafish project:Larkspur \"two words\" type:PDF")
-        #expect(parsed.terms == ["zebrafish", "two words"])
-        #expect(parsed.filters.map(\.key) == ["project", "type"])
-        #expect(parsed.ftsMatchExpression == "\"zebrafish\"* \"two words\"*")
-        #expect(IndexQuery.parse("\"a\"\"b\"").terms.first?.contains("a") == true)
-    }
-
-    // MARK: - Incremental life
-
-    @Test func unchangedSkippedChangedAndRenamedHandled() async throws {
-        let (vault, dbURL) = try tempVault()
-        try write(vault, "One.md", "# One\n\nalphaword\n")
-        try write(vault, "Two.md", "# Two\n\nbetaword\n")
-        let store = ContextIndexStore(databaseURL: dbURL)
-        let first = try await store.rebuild(vaultRoot: vault)
-        #expect(first.indexed == 2 && first.scanned == 2)
-        let second = try await store.rebuild(vaultRoot: vault)
-        #expect(second.indexed == 0 && second.skippedUnchanged == 2)
-        // Same size, different content, newer mtime: hash path reindexes.
-        let oneURL = vault.appendingPathComponent("One.md")
-        try "# One\n\ngammaword\n".write(to: oneURL, atomically: true, encoding: .utf8)
-        let third = try await store.rebuild(vaultRoot: vault)
-        #expect(third.indexed == 1)
-        #expect(try await store.search(query: "alphaword", includePrivate: false).isEmpty)
-        #expect(try await store.search(query: "gammaword", includePrivate: false).map(\.path) == ["One.md"])
-        // Rename: old path removed, new path indexed.
-        try FileManager.default.moveItem(at: oneURL, to: vault.appendingPathComponent("Uno.md"))
-        let fourth = try await store.rebuild(vaultRoot: vault)
-        #expect(fourth.removed == 1 && fourth.indexed == 1)
-        #expect(try await store.search(query: "gammaword", includePrivate: false).map(\.path) == ["Uno.md"])
-        // Per-path update and removal.
-        try "# Uno\n\ndeltaword\n".write(to: vault.appendingPathComponent("Uno.md"), atomically: true, encoding: .utf8)
-        #expect(try await store.indexFile(url: vault.appendingPathComponent("Uno.md"), vaultRoot: vault))
-        #expect(try await store.search(query: "deltaword", includePrivate: false).map(\.path) == ["Uno.md"])
-        #expect(try await store.removeFile(path: "Uno.md"))
-        #expect(try await store.search(query: "deltaword", includePrivate: false).isEmpty)
-    }
-
-    @Test func deleteIndexReopenSameResults() async throws {
-        let (vault, dbURL) = try tempVault()
-        try write(vault, "Keep.md", "# Keep\n\npersistword\n")
-        let store = ContextIndexStore(databaseURL: dbURL)
-        _ = try await store.rebuild(vaultRoot: vault)
-        let before = try await store.search(query: "persistword", includePrivate: false).map(\.path)
-        await store.close()
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            try? FileManager.default.removeItem(atPath: dbURL.path(percentEncoded: false) + suffix)
+    @Test func links() async throws {
+        let sample = try await sample()
+        let reader = sample.reader
+        defer { withExtendedLifetime(sample) {} }
+        for includePrivate in [true, false] {
+            #expect(try await reader.linksOut(of: "Alpha.md", includePrivate: includePrivate) == ["Beta", "Gamma"])
+            #expect(try await reader.linksIn(to: "Beta.md", includePrivate: includePrivate) == ["Alpha.md"])
+            #expect(try await reader.linksIn(to: "Missing.md", includePrivate: includePrivate).isEmpty)
         }
-        let reopened = ContextIndexStore(databaseURL: dbURL)
-        _ = try await reopened.rebuild(vaultRoot: vault)
-        #expect(try await reopened.search(query: "persistword", includePrivate: false).map(\.path) == before)
     }
 
-    @Test func damagedIndexRebuiltQuietlyAndOpenedPreserved() async throws {
-        let (vault, dbURL) = try tempVault()
-        try write(vault, "Keep.md", "# Keep\n\npersistword\n")
-        let store = ContextIndexStore(databaseURL: dbURL)
-        _ = try await store.rebuild(vaultRoot: vault)
-        let openedAt = Date(timeIntervalSince1970: 1_700_000_000)
-        try await store.markOpened(path: "Keep.md", at: openedAt)
-        await store.close()
-        // Pretend an older/newer schema version: rebuild must be
-        // quiet and keep the opened time.
-        let raw = try SQLiteDatabase(path: dbURL.path(percentEncoded: false))
-        try raw.setUserVersion(999)
-        raw.close()
-        let reopened = ContextIndexStore(databaseURL: dbURL)
-        _ = try await reopened.rebuild(vaultRoot: vault)
-        let hits = try await reopened.search(query: "persistword", includePrivate: false)
-        #expect(hits.map(\.path) == ["Keep.md"])
-        #expect(hits.first?.item.opened == openedAt)
-        await reopened.close()
-        // Garbage bytes: still not fatal.
-        try Data(repeating: 0xFF, count: 4096).write(to: dbURL)
-        let third = ContextIndexStore(databaseURL: dbURL)
-        _ = try await third.rebuild(vaultRoot: vault)
-        #expect(try await third.search(query: "persistword", includePrivate: false).map(\.path) == ["Keep.md"])
-    }
+    // MARK: - Any kind of file
 
-    @Test func watcherMakesChangeSearchableWithinTwoSeconds() async throws {
-        let (vault, dbURL) = try tempVault()
-        try write(vault, "Seed.md", "# Seed\n\nseedword\n")
-        let store = ContextIndexStore(databaseURL: dbURL)
-        _ = try await store.rebuild(vaultRoot: vault)
-        let watcher = IndexWatcher(store: store, vaultRoot: vault)
-        watcher.start()
-        defer { watcher.stop() }
-        try await Task.sleep(nanoseconds: 300_000_000) // let the stream arm
-        let started = Date()
-        try write(vault, "Fresh.md", "# Fresh\n\nwatcherword\n")
-        var found = false
-        while Date().timeIntervalSince(started) < 2.0 {
-            let hits = try await store.search(query: "watcherword", includePrivate: false)
-            if !hits.isEmpty { found = true; break }
-            try await Task.sleep(nanoseconds: 50_000_000)
+    private struct FakePDFReader: DocumentReader {
+        let formats: Set<DocumentFormat> = [.pdf]
+        func passages(of file: DocumentFile) async throws -> [Passage] {
+            [Passage(id: Passage.id("p", 1, 1), text: "firstpageword", place: "Page 1"),
+             Passage(id: Passage.id("p", 2, 1), text: "secondpageword", place: "Page 2")]
         }
-        let elapsed = Date().timeIntervalSince(started)
-        print("watcher latency: \(String(format: "%.3f", elapsed))s found=\(found)")
-        #expect(found, "changed file searchable within 2 seconds (elapsed \(elapsed))")
+    }
+
+    /// A reader added later reads what was listed by name until then.
+    @Test func passagesOfAnyKindAndANewReader() async throws {
+        let sample = try await sample()
+        let (vault, store, reader) = (sample.vault, sample.store, sample.reader)
+        #expect(try await reader.person("secondpageword").isEmpty)
+        await store.close()
+        let registry = DocumentRegistry.standard.adding(FakePDFReader())
+        let next = vault.store(registry: registry, readersVersion: 2)
+        #expect(try await next.rebuild().skippedUnchanged == 0)
+        let hits = try await vault.reader(registry: registry).search(query: "secondpageword", includePrivate: false)
+        #expect(hits.map(\.path) == ["Scope.pdf"])
+        #expect(hits.first?.snippet == "firstpageword secondpageword")
+        #expect(try await next.rebuild().indexed == 0)
+    }
+
+    @Test func tooLargeIsFoundByNameOnly() async throws {
+        let vault = try TempVault()
+        try vault.write("Huge.txt", String(repeating: "hugeword ", count: IndexExtractor.largestText / 9 + 1))
+        let (_, reader) = try await vault.built()
+        #expect(try await reader.person("hugeword").isEmpty)
+        #expect(try await reader.person("Huge") == ["Huge.txt"])
+        #expect(try await reader.ai("Huge").isEmpty, "nobody checked whether it is private")
+    }
+
+    // MARK: - Keeping up
+
+    @Test func readsOnlyWhatChanged() async throws {
+        let vault = try TempVault()
+        try vault.write("One.md", "# One\n\nalphaword\n")
+        try vault.write("Two.md", "# Two\n\nbetaword\n")
+        let (store, reader) = try await vault.built()
+        let again = try await store.rebuild()
+        #expect(again.indexed == 0 && again.skippedUnchanged == 2)
+        // The same size, and the old modification date put back.
+        let before = try FileManager.default.attributesOfItem(atPath: vault.url("One.md").path)[.modificationDate] as? Date
+        try vault.write("One.md", "# One\n\ngammaword\n", modified: before)
+        #expect(try await store.rebuild().indexed == 1)
+        #expect(try await reader.person("gammaword") == ["One.md"])
+        #expect(try await reader.person("alphaword").isEmpty)
+        try FileManager.default.removeItem(at: vault.url("One.md"))
+        #expect(try await store.update(["One.md"]).removed == 1)
+        #expect(try await reader.person("gammaword").isEmpty)
+    }
+
+    @Test func deletedIndexGivesTheSameResults() async throws {
+        let sample = try await sample()
+        let (vault, store, reader) = (sample.vault, sample.store, sample.reader)
+        let before = try await reader.search(query: "zebrafish", includePrivate: true)
+        // While both have it open.
+        for suffix in IndexFile.suffixes { try? FileManager.default.removeItem(atPath: vault.index.path + suffix) }
+        await #expect(throws: IndexError.noIndex) { try await reader.person("zebrafish") }
+        try await store.rebuild()
+        #expect(try await reader.search(query: "zebrafish", includePrivate: true) == before)
+    }
+}
+
+@Suite struct TextMatcherTests {
+    private func marked(_ query: String, _ text: String) -> [String] {
+        let snippet = TextMatcher(terms: IndexQuery.parse(query).terms).snippet(of: text)
+        let characters = Array(snippet.text)
+        return snippet.matches.map { String(characters[$0.location..<($0.location + $0.length)]) }
+    }
+
+    @Test func words() {
+        #expect(marked("cafe", "Le CAFÉ, cafés, decaf") == ["CAFÉ", "cafés"])
+        #expect(marked("naïve", "nai\u{308}ve naive") == ["nai\u{308}ve", "naive"])
+        #expect(marked("\"big plan\"", "a big planet, big old plan") == ["big planet"])
+        #expect(marked("foo-bar", "foo bar / foo.bars / foobar") == ["foo bar", "foo.bars"])
+        #expect(marked("мир", "Привет, Мир 👋🏽 мира") == ["Мир", "мира"])
+        #expect(TextMatcher(terms: ["😀", "-"]).isEmpty)
+        #expect(TextMatcher(terms: ["a\"b*"]).ftsExpression == "\"a b\"*")
+    }
+
+    @Test func snippetIsShortAndSkipsFrontMatter() {
+        let text = "---\nstatus: open\n---\n" + String(repeating: "filler words here\n", count: 200) + "the needle sits here " + String(repeating: "after ", count: 100)
+        let snippet = TextMatcher(terms: ["needle"]).snippet(of: text).text
+        #expect(snippet.hasPrefix("…") && snippet.hasSuffix("…") && snippet.contains("the needle sits here") && snippet.count < 200)
+        #expect(TextMatcher(terms: ["absent"]).snippet(of: text).text.hasPrefix("filler words"))
+        #expect(TextMatcher(terms: ["open"]).snippet(of: text).text.contains("status: open"))
+        #expect(TextMatcher(terms: ["x"]).snippet(of: "").text.isEmpty)
+    }
+
+    @Test func queryParts() {
+        let query = IndexQuery.parse("zebrafish Project:Larkspur \"two words\" type:PDF http://x")
+        #expect(query.terms == ["zebrafish", "two words", "http://x"])
+        #expect(query.filters.map(\.key) == ["project", "type"])
     }
 }

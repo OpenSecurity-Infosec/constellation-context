@@ -16,6 +16,8 @@ public actor IndexStore {
     private let folder: VaultFolder
     private let extractor: IndexExtractor
     private let readersVersion: Int
+    /// How long to wait for another writer before saying `.busy`.
+    private let patience: Duration
     private var open: (db: SQLiteDatabase, file: IndexFile.Identity, lock: WriterLock)?
     private var isClosed = false
     private var wasChecked = false
@@ -28,7 +30,12 @@ public actor IndexStore {
     ///   - readersVersion: raise it when a reader is added or improved.
     ///     Every file is then read again at the next `rebuild`.
     public init(databaseURL: URL, vaultRoot: URL, registry: DocumentRegistry, readersVersion: Int = 1) {
+        self.init(databaseURL: databaseURL, vaultRoot: vaultRoot, registry: registry, readersVersion: readersVersion, patience: .seconds(10))
+    }
+
+    init(databaseURL: URL, vaultRoot: URL, registry: DocumentRegistry, readersVersion: Int = 1, patience: Duration) {
         self.databaseURL = databaseURL
+        self.patience = patience
         self.readersVersion = readersVersion
         folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL)
         extractor = IndexExtractor(registry: registry)
@@ -60,7 +67,7 @@ public actor IndexStore {
             // Someone deleted the file. Ours is a ghost no one else can see.
             release()
         }
-        return try Self.patiently {
+        return try patiently {
             do {
                 let lock = try WriterLock(beside: databaseURL, exclusive: false)
                 let db = try prepared()
@@ -73,7 +80,7 @@ public actor IndexStore {
 
     /// Opened, with the right tables. Never touches a newer version.
     private func prepared() throws -> SQLiteDatabase {
-        let db = try SQLiteDatabase(path: databaseURL.path)
+        let db = try SQLiteDatabase(path: databaseURL.path, busyTimeoutMs: 500)
         do {
             guard try db.userVersion() <= IndexFile.schemaVersion else { throw IndexError.newerVersion }
             try db.pragma("journal_mode", value: "WAL")
@@ -93,19 +100,16 @@ public actor IndexStore {
     }
 
     /// Being busy passes. SQLite waits by itself for most locks, not for all.
-    private static func patiently<T>(_ body: () throws -> T) throws -> T {
-        var tries = 0
+    private func patiently<T>(_ body: () throws -> T) throws -> T {
+        let end = ContinuousClock.now.advanced(by: patience)
         while true {
-            do { return try body() } catch IndexError.busy where tries < 50 {
-                tries += 1
-                usleep(20_000)
-            }
+            do { return try body() } catch IndexError.busy where ContinuousClock.now < end { usleep(20_000) }
         }
     }
 
     private func write(_ body: (SQLiteDatabase) throws -> Void) throws {
         let db = try database()
-        try Self.patiently {
+        try patiently {
             do { try db.transaction(body) } catch { throw IndexFile.isDamage(error) ? error : IndexFile.translate(error) }
         }
     }
@@ -116,14 +120,14 @@ public actor IndexStore {
     /// damaged, and only while no other process is writing to it.
     private func replaceIfDamaged() throws {
         release()
-        try Self.patiently {
+        try patiently {
             let lock = try WriterLock(beside: databaseURL, exclusive: true)
             defer { withExtendedLifetime(lock) {} }
             let path = databaseURL.path
             guard FileManager.default.fileExists(atPath: path) else { return }
             var opened: [(path: String, opened: Double)] = []
             do {
-                let db = try SQLiteDatabase(path: path)
+                let db = try SQLiteDatabase(path: path, busyTimeoutMs: 500)
                 defer { db.close() }
                 guard try Self.isDamaged(db) else { return }
                 opened = IndexFile.openedTimes(db)
@@ -158,10 +162,13 @@ public actor IndexStore {
     ///
     /// Work is stored in small steps: a search can run at any moment, and
     /// after a crash the next scan goes on where this one stopped.
+    ///
+    /// - Parameter lookingForDamage: the first call always looks. Pass true
+    ///   after an `IndexReader` said `.damaged`.
     @discardableResult
-    public func rebuild() async throws -> IndexStats {
+    public func rebuild(lookingForDamage: Bool = false) async throws -> IndexStats {
         do {
-            if !wasChecked {
+            if lookingForDamage || !wasChecked {
                 let db = try database()
                 if try Self.isDamaged(db) { try replaceIfDamaged() }
                 wasChecked = true

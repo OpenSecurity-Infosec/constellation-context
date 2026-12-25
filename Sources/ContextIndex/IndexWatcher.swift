@@ -128,7 +128,11 @@ public final class IndexWatcher: Sendable {
                     continue
                 }
                 wait = .milliseconds(250)
-                if !stats.unsettled.isEmpty { shared.add { $0.paths.formUnion(stats.unsettled) } }
+                if !stats.unsettled.isEmpty {
+                    // Someone is still writing. Don't read it without a pause.
+                    wait = .seconds(2)
+                    shared.add { $0.paths.formUnion(stats.unsettled) }
+                }
             } catch {
                 guard !Task.isCancelled else { break }
                 let error = error as? IndexError ?? .busy

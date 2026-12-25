@@ -74,8 +74,9 @@ struct TextMatcher: Sendable {
             start = body
         }
         // Back to a word break, so the first word is whole.
-        var from = text.index(start, offsetBy: -40, limitedBy: text.startIndex) ?? text.startIndex
-        if from != text.startIndex {
+        let first = start < body ? text.startIndex : body
+        var from = text.index(start, offsetBy: -40, limitedBy: first) ?? first
+        if from != first {
             from = text[from..<start].firstIndex(where: \.isWhitespace) ?? start
         }
         var to = text.index(start, offsetBy: 120, limitedBy: text.endIndex) ?? text.endIndex
@@ -83,7 +84,7 @@ struct TextMatcher: Sendable {
 
         let words = text[from..<to].split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !words.isEmpty else { return ("", []) }
-        let snippet = (from > body ? "…" : "") + words + (to < text.endIndex ? "…" : "")
+        let snippet = (from > first ? "…" : "") + words + (to < text.endIndex ? "…" : "")
         let ranges = matches(in: snippet, most: 50).map { range in
             let lower = snippet.utf8.index(snippet.startIndex, offsetBy: range.lowerBound)
             let upper = snippet.utf8.index(snippet.startIndex, offsetBy: range.upperBound)
