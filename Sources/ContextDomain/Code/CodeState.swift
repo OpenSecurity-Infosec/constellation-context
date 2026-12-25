@@ -60,7 +60,13 @@ final class CodeStack: Sendable {
         case .code(let hole): hole.kind == .parameter || hole.kind == .arithmetic
         default: false
         }
-        endsWithLine = isShort || below?.endsWithLine == true
+        // A text that spans lines keeps the hole below it open too: a quote
+        // inside `${…}` may close on a later line.
+        if case .text(let text) = frame, text.spansLines {
+            endsWithLine = false
+        } else {
+            endsWithLine = isShort || below?.endsWithLine == true
+        }
     }
 }
 

@@ -127,6 +127,13 @@ import Testing
         Case("a=\"$(f \"$b\")\"\nif x", "if", .keyword),
         Case("a=\"$(case b in c) d;; esac)\"\nif x", "if", .keyword),
         Case("a=\"${b:-it's}\"\nif x", "if", .keyword),
+        Case("x=\"${A-\\\\$}\"\nif x", "if", .keyword),
+        Case("x=\"$(echo $)\"\nif x", "if", .keyword),
+        Case("x=\"${A-$\"hi\"}\"\nif x", "if", .keyword),
+        Case("__p9k_segment() {\n  local glyph=\"${PROMPT_CHAR-\\\\$}\"\n  echo -n \"$glyph\" # glyph\n}\nif x", "if", .keyword),
+        Case("__p9k_segment() {\n  local glyph=\"$(echo $)\"\n  echo -n \"$glyph\" # glyph\n}\nif x", "# glyph", .comment),
+        Case(": ${A:=\"\n\"}\nif x", "if", .keyword),
+        Case("x=\"$(awk '\nseen { print $0 }\n')\"\nif x", "if", .keyword),
         Case("echo done", "done", .plain),
         Case("a='b\nc'\nif x", "c'", .string),
     ])

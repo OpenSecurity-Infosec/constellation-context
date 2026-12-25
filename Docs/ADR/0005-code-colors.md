@@ -88,8 +88,12 @@ in neither? "Ends open" counts files that end inside something already closed.
 
 For shell there was no parser that gives places, so 17,206 beginnings of files
 were given to `bash -n`: we agreed each time on whether a quote or heredoc was
-open there. More than half of the files were first seen after the rules were
-written; the only change they led to was for a byte order mark.
+open there. An independent review sampled 300 whole shell files and found 2
+ending inside a string, both at a lone `$` just before the `}` closing a
+parameter expansion. That case is fixed; the same check over 772 shell files
+from bash-it and oh-my-zsh now finds none ending open. More than half of the
+files were first seen after the rules were written; the only change they led
+to was for a byte order mark.
 
 Known to be wrong:
 
@@ -107,7 +111,8 @@ Known to be wrong:
 
 Speed on Apple silicon, release build, processor time: a key, with the colors
 of the screen, takes at most 2.3 ms in a 1 MB file, in any language, on one
-line or many, whatever is typed. In a 20 MB file it takes at most 4.2 ms.
+line or many, whatever is typed. In a 20 MB file it takes at most 5.6 ms
+(independent review, per key: JSON 5.6 ms, YAML 5.1 ms, shell 4.8 ms).
 Opening or pasting 1 MB takes about 5 ms. An idle step takes under 1 ms. Checking
 1 MB of JSON takes about 20 ms and formatting it about 55 ms, so neither
 belongs on the main thread.

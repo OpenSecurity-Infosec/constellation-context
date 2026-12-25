@@ -223,7 +223,7 @@ struct CodeLexer {
                 return openHole(CodeHole(kind: .shell, closer: 96), from: offset, length: 1)
             case .shell where here == 36 && (unit(offset + 1) == 40 || unit(offset + 1) == 123):
                 take(.string, to: offset)
-                return readDollar()
+                return readDollar(hole: nil)
             default: break
             }
             offset += 1
@@ -577,7 +577,7 @@ struct CodeLexer {
         case 34:
             open(CodeText(quote: 34, hole: .shell, spansLines: true), length: 1)
         case 36:
-            readDollar()
+            readDollar(hole: hole)
         case 60 where isPlainCode && unit(at + 1) == 60:
             readHeredocStart()
         case 40 where isPlainCode && unit(at + 1) == 40 && !state.isAfterValue:
@@ -595,8 +595,9 @@ struct CodeLexer {
         }
     }
 
-    /// `$name`, `${…}`, `$(…)`, `$((…))` or `$'…'`.
-    private mutating func readDollar() {
+    /// `$name`, `${…}`, `$(…)`, `$((…))` or `$'…'`. `hole` is the hole this
+    /// `$` sits in, if any: a lone `$` just before its closer keeps the closer.
+    private mutating func readDollar(hole: CodeHole?) {
         let next = unit(at + 1)
         switch next {
         case 123:
@@ -611,10 +612,16 @@ struct CodeLexer {
         case 39:
             open(CodeText(quote: 39, spansLines: true), length: 2)
         case 34:
+            // `$"`: only the `$` is taken here too; the quote is read next.
             take(.plain, to: at + 1)
         default:
             state.isAfterValue = true
-            take(.plain, to: isWordStart(next) && next != 36 ? afterWord(at + 1) : min(end, at + (next > 32 && next < 128 ? 2 : 1)))
+            // A lone `$` at the end of a hole (`$}`, `$)`): take only the `$`
+            // and leave the closer for `readEdge`, or the hole never closes.
+            let atHoleEnd = hole.map { next == $0.closer } ?? false
+            take(.plain, to: isWordStart(next) && next != 36 ? afterWord(at + 1)
+                 : atHoleEnd ? at + 1
+                 : min(end, at + (next > 32 && next < 128 ? 2 : 1)))
         }
     }
 

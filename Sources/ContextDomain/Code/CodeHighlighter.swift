@@ -32,8 +32,9 @@ public struct CodeColors: Sendable {
 /// coloring, so all of them are fit for the main thread:
 ///
 /// 1. `edit` for each change of the text, then draw `colors(in:)` for the screen.
-/// 2. When idle, call `colorMore()` until it returns nil. Draw again when the
-///    range it returns touches the screen.
+///    The visible part is always colored first, by these two.
+/// 2. When idle, call `colorMore()` once per turn of the run loop, never in a
+///    loop to nil. Draw again when the range it returns touches the screen.
 public struct CodeHighlighter: Sendable {
     public struct Version: Hashable, Sendable {
         fileprivate let file = UUID()
@@ -86,8 +87,9 @@ public struct CodeHighlighter: Sendable {
         return color(from: first)
     }
 
-    /// Colors a little more of the file. Returns the part it read, or nil when
-    /// the whole file is done.
+    /// Colors a little more of the file: at most `unitsPerStep` units of work
+    /// per call. Returns the part it read, or nil when the whole file is done.
+    /// The editor calls it once per turn of the run loop.
     public mutating func colorMore() -> NSRange? {
         pending.first.map { color(from: $0) }
     }
