@@ -1,10 +1,62 @@
+import AppKit
 import ContextAI
 import ContextDomain
 import Foundation
 import Observation
 
-/// The settings panel's logic, apart from its views. Given the settings value
-/// and a save closure, so tests never touch the real settings file.
+/// The one place the panel reads and changes settings. The real store
+/// works on `ContextSettings.shared` and changes a single field at a time,
+/// so a value saved elsewhere since the panel opened is never overwritten.
+@MainActor
+protocol SettingsStore {
+    func get() -> ContextSettings
+    func update(_ mutate: (inout ContextSettings) -> Void)
+    func write()
+}
+
+/// The live store: `ContextSettings.shared` is the single source of truth.
+@MainActor
+final class SharedSettingsStore: SettingsStore {
+    func get() -> ContextSettings { ContextSettings.shared }
+
+    func update(_ mutate: (inout ContextSettings) -> Void) {
+        var current = ContextSettings.shared
+        mutate(&current)
+        ContextSettings.shared = current
+    }
+
+    func write() { ContextSettings.shared.save() }
+}
+
+/// A store kept in a box, for callers that still hand over a value and a
+/// save closure. `write` passes the box's current value to the closure.
+@MainActor
+final class BoxSettingsStore: SettingsStore {
+    var value: ContextSettings
+    private let onWrite: (ContextSettings) -> Void
+
+    init(value: ContextSettings, onWrite: @escaping (ContextSettings) -> Void) {
+        self.value = value
+        self.onWrite = onWrite
+    }
+
+    func get() -> ContextSettings { value }
+    func update(_ mutate: (inout ContextSettings) -> Void) { mutate(&value) }
+    func write() { onWrite(value) }
+}
+
+/// One registered undo (or redo) step, held as an `UndoManager` target.
+@MainActor
+final class SettingsUndoTarget: NSObject {
+    var action: (() -> Void)?
+
+    @objc func performAction() { action?() }
+}
+
+/// The settings panel's logic, apart from its views. Given a store, so
+/// tests never touch the real settings file. Every change updates the
+/// store first, then fires the live-app relayers (which read the store),
+/// then writes the file.
 @MainActor
 @Observable
 final class SettingsPanelModel {
@@ -14,14 +66,7 @@ final class SettingsPanelModel {
         case text(String?)
     }
 
-    struct Change {
-        var id: String
-        var before: Value
-        var after: Value
-    }
-
-    /// Live-app relays, called after a value changes. Defaults reach the
-    /// existing relayers other files use.
+    /// Live-app relays, called after the store holds the new value.
     struct Relayers {
         var dockChanged: () -> Void = { PlacementRelayer.dockChanged() }
         var menuBarChanged: () -> Void = { PlacementRelayer.menuBarChanged() }
@@ -31,34 +76,85 @@ final class SettingsPanelModel {
         var vaultChanged: (URL) -> Void = { VaultRelayer.baseVaultChanged($0) }
     }
 
+    /// What the panel shows. A cache of the store, refreshed on every
+    /// change and whenever the panel comes to the front.
     var settings: ContextSettings
     var selectedTab: SettingTab = .general
     var query = ""
     var highlightedID: String?
+    /// Text typed into the endpoint and model fields, committed on Return,
+    /// on losing focus, and when the window closes.
+    var endpointText: String
+    var modelNameText: String
+    /// One plain line when a typed endpoint is refused.
+    var endpointError: String?
     /// N1 does not expose whether the saved file could be read; pass true
     /// here once it does, and General shows one quiet line about it.
     let settingsFileUnreadable: Bool
 
-    private let save: @MainActor (ContextSettings) -> Void
+    @ObservationIgnored let store: any SettingsStore
+    /// The panel's one undo manager, handed to the window by its delegate.
+    /// Text fields being edited keep their own typing undo.
+    @ObservationIgnored let undoManager: UndoManager
+
     private let relayers: Relayers
-    private var undoStack: [Change] = []
-    private var redoStack: [Change] = []
     private var sliderStart: (id: String, before: Value)?
 
     init(
+        store: any SettingsStore,
+        relayers: Relayers = Relayers(),
+        undoManager: UndoManager = UndoManager(),
+        settingsFileUnreadable: Bool = false
+    ) {
+        self.store = store
+        self.relayers = relayers
+        self.undoManager = undoManager
+        self.settingsFileUnreadable = settingsFileUnreadable
+        let current = store.get()
+        settings = current
+        endpointText = Self.effectiveEndpoint(current)
+        modelNameText = Self.effectiveModel(current)
+    }
+
+    /// Compatibility: a settings value plus a save closure, kept in a box.
+    convenience init(
         settings: ContextSettings,
         save: @escaping @MainActor (ContextSettings) -> Void,
         relayers: Relayers = Relayers(),
         settingsFileUnreadable: Bool = false
     ) {
-        self.settings = settings
-        self.save = save
-        self.relayers = relayers
-        self.settingsFileUnreadable = settingsFileUnreadable
+        self.init(
+            store: BoxSettingsStore(value: settings, onWrite: save),
+            relayers: relayers,
+            settingsFileUnreadable: settingsFileUnreadable
+        )
     }
 
-    var canUndo: Bool { !undoStack.isEmpty }
-    var canRedo: Bool { !redoStack.isEmpty }
+    var canUndo: Bool { undoManager.canUndo }
+    var canRedo: Bool { undoManager.canRedo }
+
+    static func title(for id: String) -> String {
+        SettingsRegistry.info(id)?.title ?? id
+    }
+
+    static func effectiveEndpoint(_ settings: ContextSettings) -> String {
+        settings.aiBaseURL ?? ModelConfig.defaultBaseURL
+    }
+
+    static func effectiveModel(_ settings: ContextSettings) -> String {
+        settings.aiModel ?? ModelConfig.defaultModel
+    }
+
+    /// Re-reads the store, for when the panel comes to the front after a
+    /// value was saved elsewhere (the Inspector, a vault switch).
+    func refreshFromStore() {
+        settings = store.get()
+        endpointText = Self.effectiveEndpoint(settings)
+        modelNameText = Self.effectiveModel(settings)
+        endpointError = nil
+    }
+
+    // MARK: - Tabs and find
 
     /// Tabs with at least one shown setting.
     var visibleTabs: [SettingTab] {
@@ -113,64 +209,107 @@ final class SettingsPanelModel {
 
     func setAIModel(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
-        setText("aiModel", trimmed == ModelConfig.defaultModel || trimmed.isEmpty ? nil : trimmed)
+        commit("aiModel", .text(trimmed == ModelConfig.defaultModel || trimmed.isEmpty ? nil : trimmed))
     }
 
+    /// An endpoint that is not an http(s) URL is refused: the saved value
+    /// stays, the field goes back to it, and one plain line says so.
     func setAIBaseURL(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
-        setText("aiBaseURL", trimmed == ModelConfig.defaultBaseURL || trimmed.isEmpty ? nil : trimmed)
+        if trimmed.isEmpty || trimmed == ModelConfig.defaultBaseURL {
+            endpointError = nil
+            commit("aiBaseURL", .text(nil))
+            return
+        }
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host != nil
+        else {
+            endpointError = "That isn't an http(s) address, so the saved endpoint stays."
+            endpointText = Self.effectiveEndpoint(store.get())
+            return
+        }
+        endpointError = nil
+        commit("aiBaseURL", .text(trimmed))
     }
 
-    /// One slider drag is one undo step: updates apply live, and the step
-    /// (and the one save) happen when the drag ends.
+    /// Commits both AI fields, for focus loss and window close.
+    func commitAIFields() {
+        setAIBaseURL(endpointText)
+        setAIModel(modelNameText)
+    }
+
+    /// One slider drag is one undo step. Updates reach the store and the
+    /// relayers on every step; the file is written once, when it ends.
     func beginSlider(_ id: String) {
-        sliderStart = (id, currentValue(id))
+        sliderStart = (id, currentValue(store.get(), id))
     }
 
     func updateSlider(_ id: String, _ value: Double) {
-        apply(id, .number(value))
+        applyValue(id, .number(value), write: false)
     }
 
     func endSlider(_ id: String) {
         guard let start = sliderStart, start.id == id else { return }
         sliderStart = nil
-        let after = currentValue(id)
+        let after = currentValue(store.get(), id)
         guard after != start.before else { return }
-        undoStack.append(Change(id: id, before: start.before, after: after))
-        redoStack.removeAll()
-        save(settings)
+        store.write()
+        registerUndo(id: id, before: start.before, after: after)
     }
 
-    /// The vault folder moves the live store; not undoable.
+    /// The vault folder moves the live store; not undoable. The change
+    /// handler (`VaultRelayer`) saves the file itself.
     func setBaseVault(_ url: URL) {
-        settings.baseVaultPath = url.path
+        store.update { $0.baseVaultPath = url.path }
+        settings = store.get()
         relayers.vaultChanged(url)
     }
 
-    func undo() {
-        guard let change = undoStack.popLast() else { return }
-        apply(change.id, change.before)
-        redoStack.append(change)
-        save(settings)
-    }
-
-    func redo() {
-        guard let change = redoStack.popLast() else { return }
-        apply(change.id, change.after)
-        undoStack.append(change)
-        save(settings)
-    }
+    // MARK: - Applying values
 
     private func commit(_ id: String, _ value: Value) {
-        let before = currentValue(id)
+        let before = currentValue(store.get(), id)
         guard before != value else { return }
-        apply(id, value)
-        undoStack.append(Change(id: id, before: before, after: value))
-        redoStack.removeAll()
-        save(settings)
+        applyValue(id, value, write: true)
+        registerUndo(id: id, before: before, after: value)
     }
 
-    private func currentValue(_ id: String) -> Value {
+    /// Store first, then the relayers that read it, then the file.
+    private func applyValue(_ id: String, _ value: Value, write: Bool) {
+        store.update { current in
+            switch (id, value) {
+            case ("fontSize", .number(let v)): current.fontSize = CGFloat(v)
+            case ("pinOnTop", .bool(let v)): current.pinOnTop = v
+            case ("showMenuBarExtra", .bool(let v)): current.showMenuBarExtra = v
+            case ("showInDock", .bool(let v)): current.showInDock = v
+            case ("clipboardHistory", .bool(let v)): current.clipboardHistory = v
+            case ("baseVaultPath", .text(let v)): current.baseVaultPath = v
+            case ("aiModel", .text(let v)): current.aiModel = v
+            case ("aiBaseURL", .text(let v)): current.aiBaseURL = v
+            default: break
+            }
+        }
+        settings = store.get()
+        if id == "aiBaseURL" { endpointText = Self.effectiveEndpoint(settings) }
+        if id == "aiModel" { modelNameText = Self.effectiveModel(settings) }
+        relay(id, value)
+        if write { store.write() }
+    }
+
+    private func relay(_ id: String, _ value: Value) {
+        switch (id, value) {
+        case ("fontSize", .number): relayers.lookChanged()
+        case ("pinOnTop", .bool(let v)): relayers.pinChanged(v)
+        case ("showMenuBarExtra", .bool): relayers.menuBarChanged()
+        case ("showInDock", .bool): relayers.dockChanged()
+        case ("clipboardHistory", .bool): relayers.clipboardChanged()
+        default: break
+        }
+    }
+
+    private func currentValue(_ settings: ContextSettings, _ id: String) -> Value {
         switch id {
         case "fontSize": .number(Double(settings.fontSize))
         case "pinOnTop": .bool(settings.pinOnTop)
@@ -184,31 +323,61 @@ final class SettingsPanelModel {
         }
     }
 
-    private func apply(_ id: String, _ value: Value) {
-        switch (id, value) {
-        case ("fontSize", .number(let v)):
-            settings.fontSize = CGFloat(v)
-            relayers.lookChanged()
-        case ("pinOnTop", .bool(let v)):
-            settings.pinOnTop = v
-            relayers.pinChanged(v)
-        case ("showMenuBarExtra", .bool(let v)):
-            settings.showMenuBarExtra = v
-            relayers.menuBarChanged()
-        case ("showInDock", .bool(let v)):
-            settings.showInDock = v
-            relayers.dockChanged()
-        case ("clipboardHistory", .bool(let v)):
-            settings.clipboardHistory = v
-            relayers.clipboardChanged()
-        case ("baseVaultPath", .text(let v)):
-            settings.baseVaultPath = v
-        case ("aiModel", .text(let v)):
-            settings.aiModel = v
-        case ("aiBaseURL", .text(let v)):
-            settings.aiBaseURL = v
-        default:
-            break
+    // MARK: - Undo registration
+
+    private func registerUndo(id: String, before: Value, after: Value) {
+        undoManager.removeAllRedo()
+        let title = Self.title(for: id)
+        let target = SettingsUndoTarget()
+        target.action = { [weak self] in
+            guard let self else { return }
+            self.applyValue(id, before, write: true)
+            self.registerRedo(id: id, before: before, after: after)
         }
+        undoManager.beginUndoGrouping()
+        undoManager.registerUndo(
+            withTarget: target,
+            selector: #selector(SettingsUndoTarget.performAction),
+            object: nil
+        )
+        undoManager.setActionName(title)
+        undoManager.endUndoGrouping()
+    }
+
+    private func registerRedo(id: String, before: Value, after: Value) {
+        let title = Self.title(for: id)
+        let target = SettingsUndoTarget()
+        target.action = { [weak self] in
+            guard let self else { return }
+            self.applyValue(id, after, write: true)
+            self.registerUndoAfterRedo(id: id, before: before, after: after)
+        }
+        undoManager.beginUndoGrouping()
+        undoManager.registerUndo(
+            withTarget: target,
+            selector: #selector(SettingsUndoTarget.performAction),
+            object: nil
+        )
+        undoManager.setActionName(title)
+        undoManager.endUndoGrouping()
+    }
+
+    /// Re-registers the undo after a redo, without clearing the redo stack.
+    private func registerUndoAfterRedo(id: String, before: Value, after: Value) {
+        let title = Self.title(for: id)
+        let target = SettingsUndoTarget()
+        target.action = { [weak self] in
+            guard let self else { return }
+            self.applyValue(id, before, write: true)
+            self.registerRedo(id: id, before: before, after: after)
+        }
+        undoManager.beginUndoGrouping()
+        undoManager.registerUndo(
+            withTarget: target,
+            selector: #selector(SettingsUndoTarget.performAction),
+            object: nil
+        )
+        undoManager.setActionName(title)
+        undoManager.endUndoGrouping()
     }
 }

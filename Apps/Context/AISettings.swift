@@ -20,58 +20,78 @@ enum AIConfig {
     }
 }
 
-/// Endpoint, model and API key rows. Endpoint and model save at once through
-/// the panel model; the key stays in the Keychain, saved on Return.
+/// Endpoint, model and API key rows. Endpoint and model commit through the
+/// panel model on Return, on losing focus, and when the window closes; a
+/// value that is not an http(s) URL is refused with one plain line. The key
+/// stays in the Keychain, with a Save button only while something is typed.
 struct AISettingsRow: View {
-    var model: SettingsPanelModel
+    @Bindable var model: SettingsPanelModel
     private let loadKey: () -> String?
     private let storeKey: (String) throws -> Void
 
-    @State private var baseURL: String
-    @State private var modelName: String
     @State private var key = ""
     @State private var hasKey: Bool
     @State private var status: String?
+    @FocusState private var focused: Field?
+
+    private enum Field { case endpoint, model, key }
 
     init(
         model: SettingsPanelModel,
         loadKey: (() -> String?)? = nil,
         storeKey: ((String) throws -> Void)? = nil
     ) {
-        let effectiveLoadKey: () -> String? = loadKey ?? { KeychainSecretStore().secret(for: AIConfig.keyAccount) }
         self.model = model
+        let effectiveLoadKey: () -> String? = loadKey ?? { KeychainSecretStore().secret(for: AIConfig.keyAccount) }
         self.loadKey = effectiveLoadKey
         self.storeKey = storeKey ?? { try KeychainSecretStore().setSecret($0, for: AIConfig.keyAccount) }
-        _baseURL = State(initialValue: model.settings.aiBaseURL ?? ModelConfig.defaultBaseURL)
-        _modelName = State(initialValue: model.settings.aiModel ?? ModelConfig.defaultModel)
         _hasKey = State(initialValue: effectiveLoadKey() != nil)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Constellation Router · \(hostLabel)")
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+
             highlighted("aiBaseURL") {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Where models are reached")
-                    TextField("Endpoint", text: $baseURL)
-                        .onSubmit { model.setAIBaseURL(baseURL) }
+                    Text(SettingsPanelModel.title(for: "aiBaseURL"))
+                        .font(.system(size: 16))
+                    TextField("Endpoint", text: $model.endpointText)
+                        .focused($focused, equals: .endpoint)
+                        .onSubmit { model.setAIBaseURL(model.endpointText) }
                         .accessibilityIdentifier("settings.ai.endpoint")
                         .accessibilityLabel("Endpoint URL")
+                    if let endpointError = model.endpointError {
+                        Text(endpointError)
+                            .font(.system(size: 14))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             highlighted("aiModel") {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Model for AI actions")
-                    TextField("Model", text: $modelName)
-                        .onSubmit { model.setAIModel(modelName) }
+                    Text(SettingsPanelModel.title(for: "aiModel"))
+                        .font(.system(size: 16))
+                    TextField("Model", text: $model.modelNameText)
+                        .focused($focused, equals: .model)
+                        .onSubmit { model.setAIModel(model.modelNameText) }
                         .accessibilityIdentifier("settings.ai.model")
                         .accessibilityLabel("Model name")
                 }
             }
             HStack {
                 SecureField(hasKey ? "API key saved in Keychain" : "API key", text: $key)
+                    .focused($focused, equals: .key)
                     .onSubmit(saveKey)
                     .accessibilityIdentifier("settings.ai.key")
                     .accessibilityLabel("API key, saved in the Keychain")
+                if !key.isEmpty {
+                    Button("Save") { saveKey() }
+                        .accessibilityIdentifier("settings.ai.key.save")
+                        .accessibilityLabel("Save the API key in the Keychain")
+                }
             }
             HStack {
                 Button("Use opencode's CXN key") { importOpencode() }
@@ -86,13 +106,9 @@ struct AISettingsRow: View {
             Text(status ?? "AI actions send the current note to \(hostLabel). Nothing is sent until you run one.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .onChange(of: model.settings.aiBaseURL) { _, value in
-            let effective = value ?? ModelConfig.defaultBaseURL
-            if effective != baseURL { baseURL = effective }
-        }
-        .onChange(of: model.settings.aiModel) { _, value in
-            let effective = value ?? ModelConfig.defaultModel
-            if effective != modelName { modelName = effective }
+        .onChange(of: focused) { _, newValue in
+            if newValue != .endpoint { model.setAIBaseURL(model.endpointText) }
+            if newValue != .model { model.setAIModel(model.modelNameText) }
         }
     }
 
@@ -129,17 +145,15 @@ struct AISettingsRow: View {
             status = "No cxn-router key found in ~/.config/opencode/opencode.json."
             return
         }
-        if let url = provider.baseURL { baseURL = url }
-        model.setAIBaseURL(baseURL)
-        model.setAIModel(modelName)
+        if let url = provider.baseURL { model.endpointText = url }
+        model.commitAIFields()
         key = apiKey
         saveKey()
         status = "Using opencode's CXN router endpoint and key."
     }
 
     private func test() {
-        model.setAIBaseURL(baseURL)
-        model.setAIModel(modelName)
+        model.commitAIFields()
         status = "Testing \(AIConfig.model.model)…"
         Task {
             do {
