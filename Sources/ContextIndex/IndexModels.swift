@@ -10,19 +10,9 @@ public struct IndexedItem: Equatable, Sendable {
     /// Last time the person opened it.
     public var opened: Date?
     /// Private, or Context couldn't read it well enough to be sure it isn't.
-    public var isHiddenFromAI: Bool
-    public var size: Int64
+    public var isHiddenFromAI = false
+    public var size: Int64 = 0
 
-    public init(path: String, kind: String, title: String, modified: Date,
-                opened: Date? = nil, isHiddenFromAI: Bool = false, size: Int64 = 0) {
-        self.path = path
-        self.kind = kind
-        self.title = title
-        self.modified = modified
-        self.opened = opened
-        self.isHiddenFromAI = isHiddenFromAI
-        self.size = size
-    }
 
     /// Recency key used for ordering: last opened, else modified.
     public var recency: Date { opened ?? modified }
@@ -32,22 +22,13 @@ public struct IndexedItem: Equatable, Sendable {
 public struct SnippetMatch: Equatable, Sendable {
     public var location: Int
     public var length: Int
-    public init(location: Int, length: Int) {
-        self.location = location
-        self.length = length
-    }
 }
 
 public struct SearchHit: Equatable, Sendable {
     public var item: IndexedItem
     /// Empty when the hit came from filters only.
-    public var snippet: String
-    public var matches: [SnippetMatch]
-    public init(item: IndexedItem, snippet: String = "", matches: [SnippetMatch] = []) {
-        self.item = item
-        self.snippet = snippet
-        self.matches = matches
-    }
+    public var snippet = ""
+    public var matches: [SnippetMatch] = []
     public var path: String { item.path }
     public var title: String { item.title }
 }
@@ -55,10 +36,6 @@ public struct SearchHit: Equatable, Sendable {
 public struct RecentSection: Equatable, Sendable {
     public var name: String
     public var items: [IndexedItem]
-    public init(name: String, items: [IndexedItem]) {
-        self.name = name
-        self.items = items
-    }
 }
 
 public struct IndexStats: Equatable, Sendable {

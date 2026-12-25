@@ -157,7 +157,8 @@ public actor IndexStore {
             guard version <= IndexFile.schemaVersion else { throw IndexError.newerVersion }
             guard try db.quickCheckOK() else { return true }
             guard version == IndexFile.schemaVersion else { return false }
-            try db.execute("INSERT INTO item_fts(item_fts) VALUES('integrity-check')")
+            // With a 1, also that the search table says what the texts say.
+            try db.execute("INSERT INTO item_fts(item_fts, rank) VALUES('integrity-check', 1)")
             return false
         } catch where IndexFile.isDamage(error) { return true }
     }
