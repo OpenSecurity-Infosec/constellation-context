@@ -22,6 +22,7 @@ struct UsageTabView: View {
     /// drags. Recomputing it from the limit being dragged would
     /// move the scale under the pointer and run away.
     @State private var frozenDragScale: Int?
+    @State private var dragStartY = 0.0
     @FocusState private var askFocused: Bool
     @FocusState private var chartFocused: Bool
 
@@ -184,6 +185,7 @@ struct UsageTabView: View {
                     .frame(maxWidth: .infinity)
             }
             .frame(height: Self.chartHeight)
+            .contentShape(Rectangle())
             .gesture(limitDrag(usage, summary: summary))
             .onTapGesture { chartFocused = true }
             .focusable()
@@ -233,17 +235,24 @@ struct UsageTabView: View {
                 if !draggingLimit {
                     // Freeze the scale (with headroom above the
                     // current line) before the first step, and keep
-                    // it for the whole drag.
-                    frozenDragScale = UsageFormatting.dragScale(
+                    // it for the whole drag. Only a drag that starts
+                    // on the line moves it.
+                    let scale = UsageFormatting.dragScale(
                         dayTokens: summary.days.map(\.tokens),
                         dailyLimit: usage.usage.dailyLimit
                     )
+                    let line = UsageFormatting.limitY(
+                        forLimit: usage.usage.dailyLimit, chartHeight: Double(Self.chartHeight), scale: scale
+                    )
+                    guard abs(Double(value.startLocation.y) - line) <= 12 else { return }
+                    dragStartY = line
+                    frozenDragScale = scale
                     panel.beginSlider("usage.dailyLimit")
                     draggingLimit = true
                 }
                 guard let scale = frozenDragScale else { return }
                 let tokens = UsageFormatting.dailyLimit(
-                    atY: Double(value.location.y),
+                    atY: dragStartY + Double(value.translation.height),
                     chartHeight: Double(Self.chartHeight),
                     scale: scale
                 )

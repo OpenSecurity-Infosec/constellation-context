@@ -50,6 +50,17 @@ struct CanvasHeader: View {
             headerIcon("plus", label: "New Note", help: "New Note (⌘N)", id: "overlay.newNote", field: .newNote) { controller?.newNote() }
             headerIcon("magnifyingglass", label: "Search", help: "Search Notes (⌘F)", id: "overlay.search", field: .search) { controller?.openSearch() }
             headerText("More", help: "Note actions", id: "overlay.more", field: .more) { controller?.showMoreMenu() }
+                .overlay(alignment: .topTrailing) {
+                    // Today's token limit is reached; Usage says more.
+                    if UsageAttention.shared.isAtLimit {
+                        Circle()
+                            .fill(visible ? Color.ctxWarning : Color.clear)
+                            .frame(width: 5, height: 5)
+                            .offset(x: 4, y: 3)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .accessibilityValue(UsageAttention.shared.isAtLimit ? "Today's token limit is reached" : "")
         }
         .onChange(of: focused) { _, value in onKeyboardFocus(value != nil) }
         .padding(.horizontal, 12)

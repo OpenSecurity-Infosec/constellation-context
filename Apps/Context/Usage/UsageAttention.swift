@@ -2,10 +2,8 @@ import Foundation
 import Observation
 
 /// Whether today's token limit is reached, for the corner control's
-/// dot. `CanvasControls.swift` belongs to another card: the pilot
-/// draws the dot there — as a small badge on the "More" control in
-/// the top-right corner — whenever `isAtLimit` is true. This card
-/// only owns the value, watched by the Usage tab's model.
+/// dot: `CanvasHeader` draws it on "More" while `isAtLimit` is true.
+/// Kept right by `UsageMetering`, also when Usage was never opened.
 @MainActor
 @Observable
 final class UsageAttention {

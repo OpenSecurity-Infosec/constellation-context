@@ -108,23 +108,25 @@ enum UsageFormatting {
     }
 
     /// The scale a limit drag runs on, frozen when the drag starts:
-    /// the chart scale plus one 10,000 step of headroom above the
-    /// line, so the line can also be dragged up. Freezing matters —
+    /// the chart scale plus a quarter of headroom above the line
+    /// (whole 10,000 steps), so the line can also be dragged up. Freezing matters —
     /// a scale recomputed from the limit being dragged would move
     /// under the pointer and run away.
     @MainActor
     static func dragScale(dayTokens: [Int], dailyLimit: Int) -> Int {
-        chartMax(dayTokens: dayTokens, dailyLimit: dailyLimit) + SettingsPanelModel.dailyLimitStep
+        let top = chartMax(dayTokens: dayTokens, dailyLimit: dailyLimit), step = SettingsPanelModel.dailyLimitStep
+        return top + max(1, top / 4 / step) * step
     }
 
     /// The daily limit at a drag height `y` points from the chart's
-    /// top, on a frozen scale: snapped to 10,000 steps and clamped
-    /// to `0...1,000,000,000`.
+    /// top, on a frozen scale: snapped to 10,000 steps and never
+    /// below one. 0 means no limit at all, which pulling the line
+    /// down to the floor must not mean.
     @MainActor
     static func dailyLimit(atY y: Double, chartHeight: Double, scale: Int) -> Int {
         guard chartHeight > 0, scale > 0 else { return 0 }
         let fraction = min(max(1 - y / chartHeight, 0), 1)
-        return SettingsPanelModel.snappedDailyLimit(Int(fraction * Double(scale)))
+        return max(SettingsPanelModel.dailyLimitStep, SettingsPanelModel.snappedDailyLimit(Int(fraction * Double(scale))))
     }
 
     /// The drag height of a limit line on a frozen scale; the
