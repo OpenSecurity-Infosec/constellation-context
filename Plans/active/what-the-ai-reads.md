@@ -18,13 +18,13 @@ A side panel in the Library lists what an AI gets of the open file, part by part
 
 ## What is missing
 
-1. **The `NoteStore` hook, without which marks on Scratch notes must not ship.** `scan` has to leave companions out: look at the name first, and read the text only when the name without `.md` is itself a file beside it. A companion already in the index as a note has to leave the list. No test for this is written yet.
-2. The random test: marks, renames, outside saves and undo in any order, in which no left-out word comes out of `read_file`, `read_note`, `search_context` or `print_context`.
-3. `search_context` is not compared with the panel yet; only `read_file`, `read_note` and `print_context` are.
+1. ~~The `NoteStore` hook~~ Done on master (`NoteStore.couldBeCompanion`, `CompanionScanTests`, `IndexedCompanionsTests`), merged here.
+2. ~~The random test~~ `AIReadingRandomTests`: three seeds, 14 steps each (marks, whole-file switch, saves by another program, rename, undo, redo); no left-out word comes out of `read_file`, `read_note`, `search_context` or `print_context`, and kept words stay in `read_file`.
+3. ~~`search_context`~~ is compared in the same test, without an index (the file scan). With the index it is not compared.
 4. Not tested: linked vaults, "Show the Hidden Words" on a scan, text recognition that isn't ready, keyboard and VoiceOver in the panel, clicks in the real window.
 5. The panel and the page don't share the selection for notes, tables and Word files. No plan for it.
 6. ⌥⌘I is also the overlay's inspector. In the Library it opens this panel instead. Check that by hand.
-7. ADR-0003 is not updated: guarded save, the whole-file switch (`private: true`), companions that move with their file, `.trash/Companions/`, the kept ending, and who shows companions without a file.
+7. ~~ADR-0003~~ updated: guarded save, `private: true`, moving companions, `.trash/Companions/`, who shows companions.
 8. The full test suite was not run on this branch.
 
 ## Questions and the answers given
@@ -43,6 +43,11 @@ A side panel in the Library lists what an AI gets of the open file, part by part
 
 An `.excalidraw.md` board in a pad or project is only a name to `read_file`, but `read_note` gives its whole text. The panel says so.
 
-## Next step
+## Next step (updated 2026-12-25)
+
+The branch `land/what-the-ai-reads` has master merged in. The `AIGets.swift` popover (notes) and this panel (files) both work; a later card joins them behind the eye. Still open: 4, 5, 6, 8, and a pass by hand.
+
+Older text:
+
 
 Merge `sprint/next`, add the `NoteStore` hook with its test, then write the random test (2). It is the proof that matters most. Then the rest of the list, the full suite, and a pass by hand.
