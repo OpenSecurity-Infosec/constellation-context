@@ -111,7 +111,7 @@ import Testing
             let vault = try FinderVault(registry: .context)
             defer { vault.finish() }
             try vault.write("Projects/Larkspur/Larkspur kickoff.md", "# Larkspur kickoff\n\nwho owns the jump box? ask Tom\n", daysAgo: 1)
-            try vault.write("Projects/Larkspur/Statement of work.pdf", pdf: Self.pages(["Statement of work", "2. Scope\nThe web app and the portal.", "3. Access\nLarkspur will provide one jump box in the DMZ and two standard user accounts by January 8.\nTesting takes place between 8 PM and 6 AM Pacific. Payroll systems are out of scope.\nTom Reyes is the contact for access."] + (4...9).map { "Appendix \($0)" }), daysAgo: 1)
+            try vault.write("Projects/Larkspur/Statement of work.pdf", pdf: Self.pages(["Statement of work", "2. Scope\nThe web app and the portal.", "3. Access\nLarkspur will provide one jump box in the DMZ and two standard user accounts by January 8.\nTesting takes place between 8 PM and 6 AM Pacific. Payroll systems are out of scope.\nTom Reyes is the contact for access."] + (4...9).map { _ in "" }), daysAgo: 1)
             try vault.write("Projects/Larkspur/Larkspur network.md", "# Larkspur network\n\nVPN portal -> Jump box\n", daysAgo: 1)
             try vault.write("Projects/Larkspur/hosts.sqlite", "hosts: lk-jump-01\n", daysAgo: Double(back(to: 2)))
             try vault.write("Projects/Larkspur/VPN portal.png", "Connect through the jump host\n", daysAgo: Double(back(to: 3)))
