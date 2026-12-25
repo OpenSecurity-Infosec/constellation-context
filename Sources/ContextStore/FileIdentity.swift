@@ -8,6 +8,8 @@ public struct FileIdentity: Hashable, Sendable {
     let volume: dev_t
     let number: ino_t
 
+    init(volume: dev_t, number: ino_t) { (self.volume, self.number) = (volume, number) }
+
     /// Nil when there is no plain file at `url`.
     public init?(of url: URL) {
         var info = stat()
@@ -36,14 +38,22 @@ public struct FileIdentity: Hashable, Sendable {
 /// What tells that a file changed without reading it. The date alone doesn't:
 /// a program can set it back, and two saves can have the same.
 struct FileStamp: Equatable {
-    private var identity: FileIdentity
+    private(set) var identity: FileIdentity
     private(set) var size: off_t
     private var written: [Int], changed: [Int]
 
     init?(of url: URL) {
+        var isHidden = false
+        self.init(path: url.path, isHidden: &isHidden)
+    }
+
+    /// Nil when there is no plain file at `path`.
+    init?(path: String, isHidden: inout Bool) {
         var info = stat()
-        guard let identity = FileIdentity(of: url), stat(url.path, &info) == 0 else { return nil }
-        self.identity = identity
+        guard lstat(path, &info) == 0 else { return nil }
+        isHidden = info.st_flags & UInt32(UF_HIDDEN) != 0
+        guard info.st_mode & S_IFMT == S_IFREG else { return nil }
+        identity = FileIdentity(volume: info.st_dev, number: info.st_ino)
         size = info.st_size
         written = [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec]
         changed = [info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]

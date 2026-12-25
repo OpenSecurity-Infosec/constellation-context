@@ -28,7 +28,7 @@ public final class NoteStore: @unchecked Sendable {
     public let indexURL: URL
     public let options: Options
     private let lock = NSLock()
-    private var entries: [UUID: Entry] = [:]
+    private var entries = NoteTable()
     private var index = Index()
     private var outsideChanges: [UUID: OutsideChange] = [:]
     /// The files of notes that are no longer in the folder.
@@ -39,6 +39,8 @@ public final class NoteStore: @unchecked Sendable {
     var swap: @Sendable (URL, URL) -> Int32 = VaultFile.swap
     /// Called while long texts are joined, outside the lock. For tests.
     var whileJoining: (@Sendable () -> Void)?
+    /// Called between a scan's listing and what is done about it. For tests.
+    var whileScanning: (@Sendable () -> Void)?
     private var prepared: [UUID: Prepared] = [:]
     /// For a note whose file can't be written to: its copy, the note's text in
     /// it, and what the copy says.
@@ -67,7 +69,9 @@ public final class NoteStore: @unchecked Sendable {
     struct Entry {
         var note: ContextNote
         /// Nil until the note first has text; empty notes never litter disk.
-        var url: URL?
+        var url: URL? { didSet { path = url?.path } }
+        /// `url`'s path, which the note is found by.
+        private(set) var path: String?
         /// The file as we last read or wrote it, to spot external edits.
         var stamp: FileStamp?
         var dirty = false
@@ -81,6 +85,12 @@ public final class NoteStore: @unchecked Sendable {
         var behind = false
         var identity: FileIdentity?
         var doubt: Doubt?
+
+        init(note: ContextNote, url: URL? = nil) {
+            self.note = note
+            self.url = url
+            path = url?.path
+        }
     }
 
     /// A file that is suddenly empty or not text is probably being written.
@@ -141,8 +151,8 @@ public final class NoteStore: @unchecked Sendable {
         lock.withLock {
             loadIndex()
             takeUpDrafts()
-            scan()
         }
+        scan(isFirst: true)
     }
 
     public func rename(id: UUID, name: String) throws {
@@ -173,11 +183,7 @@ public final class NoteStore: @unchecked Sendable {
     // MARK: - Reads
 
     public var liveNotes: [ContextNote] {
-        lock.withLock {
-            entries.values.map(\.note)
-                .filter { !$0.isTrashed && !isExpired($0) }
-                .sorted { $0.updatedAt > $1.updatedAt }
-        }
+        lock.withLock { entries.liveNotes(at: Date()) }
     }
 
     public var voidNotes: [ContextNote] {
@@ -213,7 +219,7 @@ public final class NoteStore: @unchecked Sendable {
 
     /// Whether a file has to be looked at again after `moment`.
     public var isInDoubt: Bool {
-        lock.withLock { entries.values.contains { $0.doubt.map { !$0.isSettled } ?? false } }
+        lock.withLock { !entries.inDoubt.isEmpty }
     }
 
     /// Lets go of a note whose file went to another folder, with what was
@@ -302,7 +308,7 @@ public final class NoteStore: @unchecked Sendable {
     public func flush(certain: Bool = false) {
         prepare()
         lock.withLock {
-            for id in entries.keys where entries[id]?.dirty == true { write(id, certain: certain) }
+            for id in entries.dirty { write(id, certain: certain) }
         }
     }
 
@@ -383,10 +389,61 @@ public final class NoteStore: @unchecked Sendable {
     /// Picks up edits made by other apps (Obsidian, an editor, sync).
     /// A file changed on disk replaces the in-memory note unless that note
     /// has unsaved typing; then that is saved first, as `OutsideChange` says.
+    ///
+    /// It lists the whole folder and looks at each file's date, and takes a
+    /// while for thousands of them. For a note that is open there is `reload`.
     @discardableResult
     public func reloadFromDisk() -> Bool {
         prepare()
-        return lock.withLock { scan() }
+        return scan()
+    }
+
+    /// The same for the whole folder, away from the main thread. Notes with
+    /// unsaved typing are left to their next save. It may take as long as it
+    /// likes: whatever it found is looked at again, file by file, before it
+    /// counts, so nothing done in Context meanwhile is undone by it.
+    @discardableResult
+    public func reloadInBackground() async -> Bool {
+        await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .utility).async { done.resume(returning: self.scan(savesTyping: false)) }
+        }
+    }
+
+    /// Looks at one note's file, and no other: what `reloadFromDisk` does for
+    /// it. A file with another name now is followed, in this pad's folders.
+    @discardableResult
+    public func reload(id: UUID) -> Bool {
+        prepare(id)
+        return lock.withLock {
+            guard let url = entries[id]?.url else { return false }
+            if exists(url) { return take(id, savesTyping: true) }
+            if var entry = entries[id], let place = entry.identity?.location(in: vault), adopt(&entry, at: place) {
+                entries[id] = entry
+                take(id, savesTyping: true)
+                return true
+            }
+            return leave(id, savesTyping: true)
+        }
+    }
+
+    /// The note whose file is at `url`, in one of this pad's folders, with
+    /// what the file says now. Nil when there is no such file.
+    public func reload(at url: URL) -> UUID? {
+        guard let path = vault.relativePath(of: url) else { return nil }
+        let url = vault.url(forRelativePath: path)
+        if let id = lock.withLock({ entries.byPath[url.path] }) {
+            reload(id: id)
+            return fileURL(id: id)?.path == url.path ? id : nil
+        }
+        let parent = url.deletingLastPathComponent().path, isTrashed = parent == trashFolder.path
+        guard isTrashed || parent == folder.path, url.pathExtension.lowercased() == "md", let file = Found(url, isTrashed) else { return nil }
+        return lock.withLock {
+            if let id = add(file, isFirst: false) {
+                saveIndex()
+                return id
+            }
+            return entries.byPath[url.path]
+        }
     }
 
     // MARK: - Private
@@ -397,8 +454,8 @@ public final class NoteStore: @unchecked Sendable {
     private func prepare(_ id: UUID? = nil, text: String? = nil) {
         let work = lock.withLock {
             prepared = [:]
-            return entries.compactMap { key, entry -> (id: UUID, url: URL, base: String, mine: String)? in
-                guard id == nil || id == key, text != nil || entry.dirty, let url = entry.url, let stamp = FileStamp(of: url),
+            return (id.map { [$0] } ?? Array(entries.dirty)).compactMap { key -> (id: UUID, url: URL, base: String, mine: String)? in
+                guard let entry = entries[key], text != nil || entry.dirty, let url = entry.url, let stamp = FileStamp(of: url),
                       stamp != entry.stamp || entry.behind else { return nil }
                 let mine = text ?? entry.note.text
                 return entry.base.utf8.count + mine.utf8.count + Int(stamp.size) > 200_000 ? (key, url, entry.base, mine) : nil
@@ -685,115 +742,240 @@ public final class NoteStore: @unchecked Sendable {
         return false
     }
 
-    /// Reconciles memory with the Scratch and trash folders. Returns true
-    /// when anything changed.
-    @discardableResult
-    private func scan() -> Bool {
-        var changed = false
-        var seen = Set<UUID>()
-        var byPath: [String: UUID] = [:]
-        for (id, entry) in entries {
-            if let url = entry.url, let rel = vault.relativePath(of: url) { byPath[rel] = id }
+    // MARK: - The folder
+
+    /// A file no note is known for, as read away from the lock.
+    private struct Found {
+        var url: URL, isTrashed: Bool
+        var stamp: FileStamp?, identity: FileIdentity?
+        var data: Data, text: String
+
+        init?(_ url: URL, _ isTrashed: Bool) {
+            (self.url, self.isTrashed) = (url, isTrashed)
+            stamp = FileStamp(of: url)
+            identity = stamp?.identity
+            guard let data = try? Data(contentsOf: url), let text = NoteStore.decode(data) else { return nil }
+            (self.data, self.text) = (data, text)
         }
-        let listings = [(folder, false), (trashFolder, true)].map { dir, trashed in (dir: dir, files: Self.list(dir), trashed: trashed) }
-        let files = listings.map { ($0.files ?? [], $0.trashed) }
-        let listed = Set(files.flatMap(\.0).compactMap(vault.relativePath(of:)))
-        let anyCase = Set(listed.map { $0.lowercased() })
-        // A folder that can't be read says nothing about its files.
-        let unread = Set(listings.filter { $0.files == nil }.compactMap { vault.relativePath(of: $0.dir) })
-        func isUnread(_ path: String) -> Bool { unread.contains((path as NSString).deletingLastPathComponent) }
-        /// Whether the file is really gone, or has its name in other capitals.
-        /// A listing can miss one that is being replaced.
-        func isGone(_ path: String) -> Bool {
-            if isUnread(path) || listed.contains(path) { return false }
-            if anyCase.contains(path.lowercased()) { return true }
-            var info = stat()
-            return lstat(vault.url(forRelativePath: path).path, &info) != 0 && errno == ENOENT
-        }
-        // A file under a new name is the note whose file it was.
-        var missing: [FileIdentity: UUID] = [:]
-        for (rel, id) in byPath where !listed.contains(rel) && !isUnread(rel) {
-            if let identity = entries[id]?.identity { missing[identity] = id }
-        }
-        for (urls, trashed) in files {
-            for url in urls {
-                guard let rel = vault.relativePath(of: url) else { continue }
-                if byPath[rel] == nil, !missing.isEmpty, let id = FileIdentity(of: url).flatMap({ missing[$0] }),
-                   var entry = entries[id], adopt(&entry, at: url) {
-                    entries[id] = entry
-                    byPath[rel] = id
-                    changed = true
-                }
-                let stamp = FileStamp(of: url), diskDate = stamp?.date
-                if let id = byPath[rel], let entry = entries[id] {
-                    seen.insert(id)
-                    guard stamp == nil || stamp != entry.stamp else { continue }
-                    if entry.dirty {
-                        if let copy = write(id) { seen.insert(copy) }
-                        changed = true
-                        // What couldn't be saved stays; the file waits.
-                        guard entries[id]?.behind == true, entries[id]?.dirty == false else { continue }
-                    }
-                    let now = entry.dirty ? FileStamp(of: url) : stamp
-                    guard let data = try? Data(contentsOf: url), var latest = entries[id] else { continue }
-                    if !latest.behind, SHA256.hash(data: data) == latest.diskHash {
-                        // Another date, name or tag, and the same text.
-                        entries[id]?.stamp = now
-                        entries[id]?.identity = FileIdentity(of: url)
-                        entries[id]?.doubt = nil
-                        continue
-                    }
-                    let read = Self.decode(data)
-                    let isDoubtful = isInDoubt(&latest, data, read, now)
-                    entries[id]?.doubt = latest.doubt
-                    guard let text = read, !isDoubtful else { continue }
-                    // Bytes, because Swift calls both spellings of é equal.
-                    if !text.isSame(as: entry.note.text) {
-                        entries[id]?.note.text = text
-                        entries[id]?.note.updatedAt = now?.date ?? Date()
-                    }
-                    entries[id]?.settle(text, file: data, says: text, stamp: now)
-                    changed = true
+    }
+
+    private struct Listing {
+        var stamps: [String: FileStamp?] = [:]
+        var lowercased: Set<String> = []
+        /// A folder that can't be read says nothing about its files.
+        var unread: Set<String> = []
+
+        init(_ folders: [URL]) {
+            for folder in folders {
+                let path = folder.path
+                guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else {
+                    unread.insert(path)
                     continue
                 }
-                guard let data = try? Data(contentsOf: url), let text = Self.decode(data) else { continue }
-                let rec = index.notes[rel]
-                let id = rec?.id ?? UUID()
-                let created = rec?.createdAt ?? Self.creationDate(url) ?? diskDate ?? Date()
-                let note = ContextNote(
-                    id: id,
-                    text: text,
-                    createdAt: created,
-                    updatedAt: diskDate ?? created,
-                    trashedAt: trashed ? (rec?.trashedAt ?? diskDate ?? Date()) : nil,
-                    expiresAt: rec?.expiresAt
-                )
-                if rec == nil { index.notes[rel] = Index.Record(id: id, createdAt: created) }
-                // Not `url`: the spelling a listing gives a file behind a link
-                // (`/private/var`) is not under the vault once it is gone.
-                entries[id] = Entry(note: note, url: vault.url(forRelativePath: rel))
-                entries[id]?.settle(text, file: data, says: text, stamp: stamp)
-                seen.insert(id)
-                changed = true
+                for name in names where !name.hasPrefix(".") && name.lowercased().hasSuffix(".md") {
+                    let full = path + "/" + name
+                    var isHidden = false
+                    let stamp = FileStamp(path: full, isHidden: &isHidden)
+                    guard !isHidden else { continue }
+                    stamps[full] = .some(stamp)
+                    lowercased.insert(full.lowercased())
+                }
             }
         }
-        // Files deleted by another app disappear, unless we hold unsaved
-        // text for them — then the note is written back.
-        for (id, entry) in entries where !seen.contains(id) {
-            guard let path = entry.url.flatMap(vault.relativePath(of:)), isGone(path) else { continue }
-            if entry.dirty {
-                write(id)
-            } else {
-                departed[id] = entry.url.map { ($0, entry.identity) }
-                entries[id] = nil
+
+        /// Whether the file isn't there under this very name. True for one that
+        /// has its name in other capitals now; a listing can miss one that is
+        /// being replaced, so the rest is to be looked at.
+        func misses(_ path: String) -> Bool { stamps[path] == nil && !unread.contains((path as NSString).deletingLastPathComponent) }
+    }
+
+    /// Brings memory in step with the folder and its trash. True when anything
+    /// changed.
+    ///
+    /// The slow part, the listing with its dates and the reading of new files,
+    /// is done without the lock, so by the end it is old. It only says where to
+    /// look: under the lock, and never for long, each file it named is looked
+    /// at again and counts as it is then. A note made since the listing isn't
+    /// in it and is left alone; one that was saved, renamed or thrown away
+    /// since is found as Context left it.
+    private func scan(isFirst: Bool = false, savesTyping: Bool = true) -> Bool {
+        let known = lock.withLock { entries.byPath.map { (path: $0.key, id: $0.value, stamp: entries[$0.value]?.stamp) } }
+        let listing = Listing([folder, trashFolder])
+        whileScanning?()
+        var other: [UUID] = [], missing: [UUID] = [], paths = Set<String>(minimumCapacity: known.count)
+        for note in known {
+            paths.insert(note.path)
+            if let stamp = listing.stamps[note.path] {
+                if stamp == nil || stamp != note.stamp { other.append(note.id) }
+            } else if listing.misses(note.path) {
+                missing.append(note.id)
             }
-            changed = true
         }
-        let live = Set(entries.values.compactMap { $0.url.flatMap(vault.relativePath(of:)) })
-        let stale = index.notes.keys.filter { !live.contains($0) && isGone($0) }
-        for key in stale { index.notes[key] = nil }
-        if changed || !stale.isEmpty { saveIndex() }
+        var new = listing.stamps.compactMap { path, stamp in paths.contains(path) ? nil : (path: path, stamp: stamp) }
+        var changed = false
+        // A file under a new name is the note whose file it was.
+        if !missing.isEmpty, !new.isEmpty {
+            lock.withLock {
+                var ids: [FileIdentity: UUID] = [:]
+                for id in missing { if let identity = entries[id]?.identity { ids[identity] = id } }
+                new.removeAll { file in
+                    guard let identity = file.stamp?.identity, let id = ids[identity], var entry = entries[id],
+                          entries.byPath[file.path] == nil, FileIdentity(of: URL(fileURLWithPath: file.path)) == entry.identity,
+                          entry.path.map({ listing.misses($0) }) == true, adopt(&entry, at: URL(fileURLWithPath: file.path)) else { return false }
+                    entries[id] = entry
+                    missing.removeAll { $0 == id }
+                    other.append(id)
+                    changed = true
+                    return true
+                }
+            }
+        }
+        inTurns(other) { id in
+            if savesTyping || entries[id]?.dirty != true, take(id, savesTyping: savesTyping) { changed = true }
+        }
+        let trash = trashFolder.path + "/"
+        for start in stride(from: 0, to: new.count, by: 2000) {
+            let part = Array(new[start..<min(start + 2000, new.count)])
+            let read = Self.together(part.count) { Found(URL(fileURLWithPath: part[$0].path), part[$0].path.hasPrefix(trash)) }
+            inTurns(read) { file in
+                if let file, add(file, isFirst: isFirst) != nil { changed = true }
+            }
+        }
+        // Files deleted by another app disappear, unless we hold unsaved text
+        // for them: then the note is written back.
+        inTurns(missing) { id in
+            guard let path = entries[id]?.path, listing.misses(path) else { return }
+            let isRenamed = listing.lowercased.contains(path.lowercased())
+            guard isRenamed || !exists(URL(fileURLWithPath: path)) else { return }
+            if leave(id, savesTyping: savesTyping) { changed = true }
+        }
+        lock.withLock {
+            var isStale = false
+            if isFirst {
+                let root = vault.root.path + "/"
+                for key in index.notes.keys where entries.byPath[root + key] == nil && listing.misses(root + key) && !exists(URL(fileURLWithPath: root + key)) {
+                    index.notes[key] = nil
+                    isStale = true
+                }
+            }
+            if changed || isStale { saveIndex() }
+        }
         return changed
+    }
+
+    /// Does `work` for each under the lock, and lets others have it in
+    /// between: nobody waits for more than a few of them.
+    private func inTurns<Element>(_ all: [Element], _ work: (Element) -> Void) {
+        var next = 0
+        while next < all.count {
+            lock.withLock {
+                let end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 2_000_000
+                repeat {
+                    work(all[next])
+                    next += 1
+                } while next < all.count && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < end
+            }
+        }
+    }
+
+    /// Runs `work` on all cores and gives the results in order.
+    private static func together<Result>(_ count: Int, _ work: (Int) -> Result) -> [Result] {
+        guard count > 16 else { return (0..<count).map(work) }
+        return Array(unsafeUninitializedCapacity: count) { buffer, filled in
+            nonisolated(unsafe) let buffer = buffer, work = work
+            DispatchQueue.concurrentPerform(iterations: (count + 63) / 64) { part in
+                for i in part * 64..<min(count, part * 64 + 64) { (buffer.baseAddress! + i).initialize(to: work(i)) }
+            }
+            filled = count
+        }
+    }
+
+    private func exists(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 || errno != ENOENT && errno != ENOTDIR
+    }
+
+    /// A note for a file that has none. Nil when it has one by now, or is gone.
+    private func add(_ file: Found, isFirst: Bool) -> UUID? {
+        var file = file
+        guard entries.byPath[file.url.path] == nil else { return nil }
+        if !isFirst, file.stamp == nil || FileStamp(of: file.url) != file.stamp {
+            guard let now = Found(file.url, file.isTrashed) else { return nil }
+            file = now
+        }
+        guard let rel = relativePath(file.url) else { return nil }
+        let rec = index.notes[rel], id = rec.flatMap { entries[$0.id] == nil ? $0.id : nil } ?? UUID(), date = file.stamp?.date
+        let created = rec?.createdAt ?? Self.creationDate(file.url) ?? date ?? Date()
+        let note = ContextNote(
+            id: id,
+            text: file.text,
+            createdAt: created,
+            updatedAt: date ?? created,
+            trashedAt: file.isTrashed ? (rec?.trashedAt ?? date ?? Date()) : nil,
+            expiresAt: rec?.expiresAt
+        )
+        if rec?.id != id { index.notes[rel] = Index.Record(id: id, createdAt: created) }
+        var entry = Entry(note: note, url: file.url)
+        entry.settle(file.text, file: file.data, says: file.text, stamp: file.stamp, identity: file.identity)
+        entries[id] = entry
+        return id
+    }
+
+    /// `vault.relativePath`, quickly, for a file in one of this pad's folders.
+    private func relativePath(_ url: URL) -> String? {
+        let path = url.path, root = vault.root.path + "/"
+        return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : vault.relativePath(of: url)
+    }
+
+    /// Takes what a known note's file says now into the note, and the note's
+    /// unsaved typing into the file.
+    @discardableResult
+    private func take(_ id: UUID, savesTyping: Bool) -> Bool {
+        guard let entry = entries[id], let url = entry.url else { return false }
+        let stamp = FileStamp(of: url)
+        guard stamp == nil || stamp != entry.stamp else { return false }
+        var changed = false
+        if entry.dirty {
+            guard savesTyping else { return false }
+            write(id)
+            changed = true
+            // What couldn't be saved stays; the file waits.
+            guard entries[id]?.behind == true, entries[id]?.dirty == false else { return true }
+        }
+        let now = entry.dirty ? FileStamp(of: url) : stamp
+        guard let data = try? Data(contentsOf: url), var latest = entries[id] else { return changed }
+        if !latest.behind, SHA256.hash(data: data) == latest.diskHash {
+            // Another date, name or tag, and the same text.
+            entries[id]?.stamp = now
+            entries[id]?.identity = FileIdentity(of: url)
+            entries[id]?.doubt = nil
+            return changed
+        }
+        let read = Self.decode(data)
+        let isDoubtful = isInDoubt(&latest, data, read, now)
+        entries[id]?.doubt = latest.doubt
+        guard let text = read, !isDoubtful else { return changed }
+        // Bytes, because Swift calls both spellings of é equal.
+        if !text.isSame(as: entry.note.text) {
+            entries[id]?.note.text = text
+            entries[id]?.note.updatedAt = now?.date ?? Date()
+        }
+        entries[id]?.settle(text, file: data, says: text, stamp: now)
+        return true
+    }
+
+    /// A note whose file is gone from this pad goes too, or with unsaved
+    /// typing is written back.
+    private func leave(_ id: UUID, savesTyping: Bool) -> Bool {
+        guard let entry = entries[id] else { return false }
+        if entry.dirty {
+            if savesTyping { write(id) }
+            return savesTyping
+        }
+        departed[id] = entry.url.map { ($0, entry.identity) }
+        if let rel = entry.url.flatMap(relativePath), !(entry.url.map(exists) ?? false) { index.notes[rel] = nil }
+        entries[id] = nil
+        return true
     }
 
     /// Whether the words that would get lost are in a copy of this note
@@ -852,15 +1034,12 @@ public final class NoteStore: @unchecked Sendable {
     }
 
     private func loadIndex() {
-        guard let data = try? Data(contentsOf: indexURL),
-              let decoded = try? JSONDecoder.iso.decode(Index.self, from: data)
-        else { return }
+        guard let data = try? Data(contentsOf: indexURL), let decoded = NoteIndexFile.index(data) else { return }
         index = decoded
     }
 
     private func saveIndex() {
-        guard let data = try? JSONEncoder.iso.encode(index) else { return }
-        try? data.write(to: indexURL, options: .atomic)
+        try? NoteIndexFile.data(index).write(to: indexURL, options: .atomic)
     }
 
     static func markdownFiles(in folder: URL) -> [URL] { list(folder) ?? [] }
@@ -881,14 +1060,14 @@ private extension NoteStore.Entry {
     /// The file is known to hold `data`, which reads as `fileText`, and this
     /// note holds `text`. When they differ the stamp is forgotten, so the next
     /// reload picks the file up.
-    mutating func settle(_ text: String, file data: Data, says fileText: String, stamp: FileStamp?) {
+    mutating func settle(_ text: String, file data: Data, says fileText: String, stamp: FileStamp?, identity known: FileIdentity? = nil) {
         base = text
         diskHash = SHA256.hash(data: data)
         behind = !fileText.isSame(as: text)
         self.stamp = behind ? nil : stamp
         dirty = false
         doubt = nil
-        identity = url.flatMap(FileIdentity.init(of:)) ?? identity
+        identity = known ?? url.flatMap(FileIdentity.init(of:)) ?? identity
     }
 }
 
