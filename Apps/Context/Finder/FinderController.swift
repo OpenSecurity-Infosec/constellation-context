@@ -62,6 +62,9 @@ final class FinderController: NSObject, NSWindowDelegate {
         panel.delegate = self
         panel.onClose = { [weak self] in self?.close() }
         panel.onToggleForMyAIs = { [weak model] in model?.setForMyAIs(!(model?.forMyAIs ?? false)) }
+        panel.isComposing = { [weak self] in
+            (self?.view.field.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
+        }
         panel.onUndo = { [weak model] in
             guard let model, model.canUndoTrash else { return false }
             model.undoLastTrash()
@@ -154,6 +157,8 @@ final class FinderController: NSObject, NSWindowDelegate {
 private final class FinderPanel: NSPanel {
     var onClose: () -> Void = {}
     var onToggleForMyAIs: () -> Void = {}
+    /// An input method is composing in the field: its keys are its own.
+    var isComposing: () -> Bool = { false }
     var onUndo: () -> Bool = { false }
     /// Before any key or click does what it does.
     var onInput: () -> Void = {}
@@ -168,16 +173,19 @@ private final class FinderPanel: NSPanel {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.contains(.command) { onInput() }
         // ⌥⌘A: only files that are for the person's AIs. The cursor stays
-        // in the field, so nothing here takes the first responder.
+        // in the field, so nothing here takes the first responder. While an
+        // input method composes, the key stays the input method's.
         if event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .option],
            // Caps Lock makes it "A"; the key is still A on every layout.
            event.charactersIgnoringModifiers?.lowercased() == "a" {
+            guard !isComposing() else { return false }
+            onInput()
             // Holding the keys down must not flicker the filter on and off.
             if !event.isARepeat { onToggleForMyAIs() }
             return true
         }
+        if event.modifierFlags.contains(.command) { onInput() }
         if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command {
             switch event.charactersIgnoringModifiers {
             // Never on to the menu: there it is for the note on the page.

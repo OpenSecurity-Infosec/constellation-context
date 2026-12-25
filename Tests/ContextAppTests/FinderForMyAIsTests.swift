@@ -355,6 +355,19 @@ private final class SlowAISearch {
         #expect(try press([.command, .option, .capsLock], "Å", "A", 0))
         #expect(await finderWait { finder.model.shown?.forMyAIs == true })
 
+        // While an input method composes (Japanese), ⌥⌘A is not ours.
+        let editor = try #require(finder.view.field.currentEditor() as? NSTextView)
+        editor.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(editor.hasMarkedText())
+        let handled = try press([.command, .option], "å", "a", 0)
+        #expect(!handled, "the key goes to the input method")
+        #expect(finder.model.forMyAIs == true && editor.hasMarkedText())
+        editor.unmarkText()
+        #expect(try press([.command, .option], "å", "a", 0))
+        #expect(await finderWait { finder.model.shown?.forMyAIs == false })
+        #expect(try press([.command, .option], "å", "a", 0))
+        #expect(await finderWait { finder.model.shown?.forMyAIs == true })
+
         finder.view.field.stringValue = "quokka"
         finder.view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
         #expect(await finderWait { finder.model.shown?.text == "quokka" && finder.model.shown?.forMyAIs == true })
