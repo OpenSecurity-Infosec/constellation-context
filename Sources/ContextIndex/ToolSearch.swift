@@ -1,530 +1,317 @@
 import ContextDomain
+import ContextSQLite
 import ContextVault
 import Foundation
 
-/// One validated hit for the `search_context` tool: a file that may be
-/// shown to an AI, with a short passage round the match.
-public struct ToolSearchHit: Sendable, Equatable {
-    public var path: String
-    public var title: String
-    public var kind: String
-    public var modified: Date
-    public var snippet: String
-    /// Where the reader gives one: a heading in a note, "Page 3" in a PDF.
-    /// Nil when the file has no such place.
-    public var place: String?
-
-    public init(path: String, title: String, kind: String, modified: Date, snippet: String, place: String? = nil) {
-        (self.path, self.title, self.kind, self.modified, self.snippet, self.place) =
-            (path, title, kind, modified, snippet, place)
-    }
-}
-
-/// The validated hits of a tool search, best first.
+/// Search for an AI, with the index or without one. The answer is the same.
 ///
-/// `totalKnown` is true only when every candidate was validated, so
-/// `hits.count` is the exact number of matches that may be shown. When a
-/// cap or the deadline stopped the search, `truncated` is true instead:
-/// the answer must say that not everything was searched. Both flags are
-/// about the vault as a whole, never about any one file.
-public struct ToolSearchAnswer: Sendable, Equatable {
-    public var hits: [ToolSearchHit]
-    public var totalKnown: Bool
-    public var truncated: Bool
-
-    public init(hits: [ToolSearchHit], totalKnown: Bool, truncated: Bool) {
-        (self.hits, self.totalKnown, self.truncated) = (hits, totalKnown, truncated)
-    }
-}
-
-/// Answers, once per search and folder, whether a companion made for
-/// these exact bytes sits in the folder under another name while its
-/// file is gone (`CompanionStore.Lookup.movedFrom`). Built from the
-/// vault listing the search already took, so it costs one scan of a
-/// folder however many hits it holds, instead of one scan per hit.
-/// A folder that cannot be fully checked (too much to read, a note
-/// that will not read) is blocked, and its files are not shown.
-final class CompanionLookup: @unchecked Sendable {
-    private enum Built: Sendable {
-        case blocked
-        /// `(source_hash, its source file is gone)` per companion found.
-        /// An empty hash is a damaged companion, counted for its folder.
-        case entries([(hash: String, lost: Bool)])
-    }
-
-    private let lock = NSLock()
-    private let rootPath: String
-    private let pathsByFolder: [String: [String]]
-    private let existing: Set<String>
-    private var cache: [String: Built] = [:]
-
-    init(rootPath: String, paths: [String]) {
-        self.rootPath = rootPath
-        existing = Set(paths)
-        pathsByFolder = Dictionary(grouping: paths) {
-            ($0 as NSString).deletingLastPathComponent
-        }
-    }
-
-    func isClear(folder: String, hash: String) -> Bool {
-        let built = lock.withLock { () -> Built in
-            if let built = cache[folder] { return built }
-            let built = build(folder)
-            cache[folder] = built
-            return built
-        }
-        switch built {
-        case .blocked: return false
-        case .entries(let entries):
-            return !entries.contains { ($0.hash == hash || $0.hash.isEmpty) && $0.lost }
-        }
-    }
-
-    private func build(_ folder: String) -> Built {
-        var entries: [(hash: String, lost: Bool)] = []
-        var scannedBytes = 0
-        for path in pathsByFolder[folder] ?? []
-        where ["md", "markdown"].contains((path as NSString).pathExtension.lowercased()) {
-            let url = URL(fileURLWithPath: rootPath + "/" + path)
-            var info = stat()
-            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .blocked }
-            scannedBytes += Int(min(info.st_size, 65_536))
-            guard scannedBytes <= 64 * 1_048_576 else { return .blocked }
-            guard let handle = try? FileHandle(forReadingFrom: url),
-                  let head = try? handle.read(upToCount: 65_536) ?? Data()
-            else { return .blocked }
-            try? handle.close()
-            let text: String
-            if info.st_size <= 65_536 {
-                guard let whole = String(data: head, encoding: .utf8) else { return .blocked }
-                text = whole
-            } else {
-                text = String(decoding: head, as: UTF8.self)
-            }
-            guard Companion.isCompanion(text) else { continue }
-            guard info.st_size <= 5 * 1_048_576 else { return .blocked }
-            let document = MarkdownDocument(parsing: text)
-            let source = document.value(for: "source") ?? ""
-            let unescaped = source
-                .replacingOccurrences(of: "\\\"", with: "\"")
-                .replacingOccurrences(of: "\\\\", with: "\\")
-            func beside(_ name: String) -> String { folder.isEmpty ? name : folder + "/" + name }
-            let lost = !existing.contains(beside(source)) && !existing.contains(beside(unescaped))
-            entries.append((document.value(for: "source_hash") ?? "", lost))
-        }
-        return .entries(entries)
-    }
-}
-
-/// Search for the MCP tool: the index when it can be used, the files
-/// themselves when it cannot, with the same matching either way.
+/// 1. Find every file that could match: from the index for files that have not
+///    changed since, and from the files themselves for the rest.
+/// 2. Sort them: matches in the title or file name, then the newest, then by path.
+/// 3. From the top, ask the gate whether the file may be shown, read it again
+///    and match what may be shown. Stop once there are enough.
 ///
-/// The index path is only a candidate finder. Its query is built from the
-/// same words, with colons spaced out, so it can only
-/// widen the match (never a typed `type:` filter, never FTS5 syntax);
-/// every candidate is then read again from disk, checked the same way,
-/// and matched exactly, so the hits are the same as a direct search.
-/// Files the index has not seen, or has seen in another version, are
-/// found by listing the vault and comparing each file's stamp with the
-/// index, reading only those.
-///
-/// Privacy: `includePrivate: false` throughout. A file is shown only when
-/// a fresh read of it is not private (`NotePrivacy`), it is not a
-/// companion, its own companion (if any) is not private and is fully
-/// understood, and it passes the same size gates the index applies.
-/// Clipboard, `.trash`, dot-files and symlinks are never searched:
-/// `VaultFolder.list` does not follow links and `Root.isExcluded`
-/// refuses those places, and both are rechecked here.
-public enum ToolSearch {
-    /// At most this many index candidates are asked for. Reaching the cap
-    /// means there may be more, so the total is not known.
-    static let indexCandidateLimit = 200
-    /// Files read directly (changed since indexing, or no index at all).
-    static let directFileLimit = 2_000
-    /// Bytes read directly, in total.
-    static let directByteLimit = 64 * 1_048_576
-    /// Validated hits kept. Reaching it stops the search as truncated.
-    static let hitLimit = 512
+/// So private notes cost time and nothing else. They take no place in the
+/// answer, change no order and fill no limit.
+public struct ToolSearch: Sendable {
+    public struct Hit: Sendable, Equatable {
+        public var path: String
+        public var title: String
+        public var kind: String
+        public var modified: Date
+        /// The words round the match, longest first, so that an answer can be
+        /// made shorter without cutting one.
+        public var passages: [String]
+        /// A heading in a note, or the reader's own name for the place.
+        public var place: String?
+        /// One number for each password or key covered in it.
+        public var secrets: Set<Int>
+    }
 
-    public static func search(
-        query: String,
-        project: String? = nil,
-        vaultRoot: URL,
-        databaseURL: URL,
-        registry: DocumentRegistry = .standard,
-        deadline: ContinuousClock.Instant
-    ) async throws -> ToolSearchAnswer {
-        let tokens = IndexQuery.tokenize(query).filter { !$0.text.isEmpty }
-        let terms = tokens.map(\.text)
-        let matcher = TextMatcher(terms: terms)
-        guard !matcher.isEmpty else {
-            // No letter or digit to look for (punctuation only): no hits,
-            // on either path, by the same rule.
-            return ToolSearchAnswer(hits: [], totalKnown: true, truncated: false)
+    public struct Answer: Sendable, Equatable {
+        public var hits: [Hit] = []
+        /// There is at least one more that may be shown.
+        public var hasMore = false
+        /// Time ran out before every file was looked at.
+        public var isCutShort = false
+        public init() {}
+        /// Out of time with nothing to show.
+        public static var nothingYet: Answer { var answer = Answer(); answer.isCutShort = true; return answer }
+    }
+
+    /// A file that may be shown, and what the person left out of it.
+    public struct Allowed: Sendable {
+        let file: DocumentFile
+        let path: String
+        let marks: LeaveOut
+        let isStillAllowed: @Sendable () -> Bool
+
+        public init(file: DocumentFile, path: String, marks: LeaveOut, isStillAllowed: @escaping @Sendable () -> Bool) {
+            (self.file, self.path, self.marks, self.isStillAllowed) = (file, path, marks, isStillAllowed)
         }
-        let folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL)
-        var truncated = false
+    }
 
-        // MARK: Candidates
+    /// The one rule for what an AI may see. Nil for a no. `companionNames` is
+    /// for `CompanionStore`, which would read every note in a folder each time.
+    public typealias Gate = @Sendable (_ path: String, _ companionNames: @escaping @Sendable (URL) -> [String]?) -> Allowed?
 
-        var candidates: [String] = []
-        var indexedStamps: [String: String]?
-        var listingPaths: [String] = []
-        do {
-            let root = try folder.root()
-            let reader = IndexReader(databaseURL: databaseURL, vaultRoot: vaultRoot, registry: registry)
-            // A multi-word term stays a quoted phrase in the wide query:
-            // split into separate words it would stop matching when its
-            // last word is short ("a" must be a whole word for the index,
-            // but only a word start for a phrase). Colons are spaced out
-            // so a typed `type:` filter cannot narrow the candidates.
-            let wide = tokens.map { token -> String in
-                let spaced = token.text.replacingOccurrences(of: ":", with: " :")
-                return spaced.split(whereSeparator: { $0.isWhitespace }).count > 1
-                    ? "\"\(spaced)\""
-                    : spaced
-            }.joined(separator: " ")
-            let found = try await reader.search(query: wide, includePrivate: false, limit: indexCandidateLimit)
-            if found.count >= indexCandidateLimit { truncated = true }
-            candidates += found.map(\.path)
-            indexedStamps = try await reader.itemStamps()
-            // Files changed since they were indexed, or never indexed:
-            // the index cannot know whether they match now.
-            let listing = try VaultFolder.list("", in: root)
-            listingPaths = listing.files.map(\.path)
-            var directBytes = 0
-            var directCount = 0
-            for file in listing.files.sorted(by: { $0.path < $1.path }) {
-                guard indexedStamps?[file.path] != file.stamp.text else { continue }
-                guard project.map({ file.path.hasPrefix("Projects/\($0)/") }) ?? true else { continue }
-                directCount += 1
-                directBytes += Int(clamping: file.stamp.size)
-                guard directCount <= directFileLimit, directBytes <= directByteLimit,
-                      ContinuousClock.now < deadline
-                else { truncated = true; break }
-                candidates.append(file.path)
-            }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            // No usable index (missing, damaged, mid-build, locked, from a
-            // newer version, another vault): read the notes directly.
-            indexedStamps = nil
-            candidates = []
-            truncated = false
-            do {
-                let root = try folder.root()
-                let listing = try VaultFolder.list("", in: root)
-                listingPaths = listing.files.map(\.path)
-                var directBytes = 0
-                var directCount = 0
-                for file in listing.files.sorted(by: { $0.path < $1.path }) {
-                    guard project.map({ file.path.hasPrefix("Projects/\($0)/") }) ?? true else { continue }
-                    directCount += 1
-                    directBytes += Int(clamping: file.stamp.size)
-                    guard directCount <= directFileLimit, directBytes <= directByteLimit,
-                          ContinuousClock.now < deadline
-                    else { truncated = true; break }
-                    candidates.append(file.path)
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                // The vault itself cannot be listed. Say so by truncation:
-                // nothing was searched, and nothing about any file leaks.
-                return ToolSearchAnswer(hits: [], totalKnown: false, truncated: true)
-            }
+    let folder: VaultFolder
+    let databaseURL: URL
+    let registry: DocumentRegistry
+    let gate: Gate
+
+    public init(vaultRoot: URL, databaseURL: URL, registry: DocumentRegistry, gate: @escaping Gate) {
+        folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL)
+        (self.databaseURL, self.registry, self.gate) = (databaseURL, registry, gate)
+    }
+
+    private struct Candidate {
+        var isInTitle: Bool
+        let modified: Double
+        let path: String
+
+        func comes(before other: Candidate) -> Bool {
+            if isInTitle != other.isInTitle { return isInTitle }
+            if modified != other.modified { return modified > other.modified }
+            return path.utf8.lexicographicallyPrecedes(other.path.utf8)
         }
+    }
 
-        let root: VaultFolder.Root
-        do { root = try folder.root() } catch {
-            return ToolSearchAnswer(hits: [], totalKnown: false, truncated: true)
+    /// Waits for the disk, so call it off Swift's shared threads.
+    public func search(_ query: String, project: String? = nil, limit: Int, seconds: Double) async throws -> Answer {
+        let start = ContinuousClock.now, end = start + .seconds(seconds)
+        // What is found has to be read once more.
+        let endOfLooking = start + .seconds(seconds * 0.75)
+        let matcher = TextMatcher(terms: IndexQuery.tokenize(query).map(\.text))
+        var answer = Answer()
+        guard !matcher.isEmpty else { return answer }
+
+        let root = try folder.root()
+        let reader = IndexReader(databaseURL: databaseURL, vaultRoot: folder.url, registry: registry, timeLimit: .zero, busyTimeoutMs: 250)
+        let rows: [String: IndexReader.ToolRow]
+        do { rows = try await reader.toolRows(matcher, until: endOfLooking) } catch let error as CancellationError { throw error } catch {
+            rows = [:] // Missing, damaged, busy, of another vault: the files know.
         }
+        await reader.close()
 
-        // MARK: Validate every candidate from the file itself
-
-        let lookup = CompanionLookup(rootPath: root.path, paths: listingPaths)
-        var hits: [ToolSearchHit] = []
-        var seen = Set<String>()
-        for path in candidates where seen.insert(path).inserted {
+        var candidates: [Candidate] = []
+        var changed: [VaultFolder.File] = []
+        for file in try VaultFolder.list(project.map { "Projects/" + $0 } ?? "", in: root).files {
+            guard let row = rows[file.path], row.stamp == file.stamp.text else { changed.append(file); continue }
+            guard let isInTitle = row.isInTitle, !row.isHidden, !row.isCompanion else { continue }
+            candidates.append(Candidate(isInTitle: isInTitle, modified: file.stamp.modified, path: file.path))
+        }
+        let extractor = IndexExtractor(registry: registry)
+        for file in changed.sorted(by: { $0.stamp.modified > $1.stamp.modified }) {
             try Task.checkCancellation()
-            guard ContinuousClock.now < deadline else { truncated = true; break }
-            guard project.map({ path.hasPrefix("Projects/\($0)/") }) ?? true else { continue }
-            guard let hit = await validate(path, root: root, matcher: matcher, registry: registry, lookup: lookup) else { continue }
-            hits.append(hit)
-            if hits.count >= hitLimit { truncated = true; break }
+            guard ContinuousClock.now < endOfLooking else { answer.isCutShort = true; break }
+            if let found = try await look(at: file, root, matcher, extractor) { candidates.append(found) }
         }
+        // The best one is last.
+        candidates.sort { $1.comes(before: $0) }
 
-        let folded = matcher.foldedText
-        hits.sort {
-            let left = Self.titleRank($0.title, folded: folded)
-            let right = Self.titleRank($1.title, folded: folded)
-            if left != right { return left < right }
-            if $0.modified != $1.modified { return $0.modified > $1.modified }
-            return $0.path < $1.path
+        let companions = CompanionNames(rootPath: root.path, rows: rows)
+        while let next = candidates.popLast() {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < end else { answer.isCutShort = true; break }
+            guard let (hit, isInTitle) = try await show(next, root, matcher, companions) else { continue }
+            guard isInTitle == next.isInTitle else {
+                // The title is left out or covered, so it comes later.
+                let late = Candidate(isInTitle: isInTitle, modified: next.modified, path: next.path)
+                candidates.insert(late, at: candidates.firstIndex { !late.comes(before: $0) } ?? candidates.endIndex)
+                continue
+            }
+            guard answer.hits.count < limit else { answer.hasMore = true; break }
+            answer.hits.append(hit)
         }
-        return ToolSearchAnswer(hits: hits, totalKnown: !truncated, truncated: truncated)
+        return answer
     }
 
-    private static func titleRank(_ title: String, folded: String) -> Int {
-        let name = TextMatcher.folded(title)
-        if name == folded { return 0 }
-        if name.hasPrefix(folded) { return 1 }
-        return 2
-    }
+    // MARK: - A file the index doesn't know
 
-    // MARK: - One file, read again
-
-    /// Everything an AI may be shown about one file, from a fresh read, or
-    /// nil when the file must not be shown or does not match. The caller
-    /// (the tool) opens the file once more and checks it again before the
-    /// answer goes out.
-    private static func validate(
-        _ path: String, root: VaultFolder.Root, matcher: TextMatcher, registry: DocumentRegistry,
-        lookup: CompanionLookup
-    ) async -> ToolSearchHit? {
-        guard !root.isExcluded(path), let stamp = FileStamp.of(root.url(path)) else { return nil }
-        let url = root.url(path)
-        let format: DocumentFormat
-        do { format = try DocumentRecognizer.recognize(url).format } catch { return nil }
-        let isText = Self.isText(format)
-        guard stamp.size <= IndexExtractor.largestFile,
-              stamp.size <= IndexExtractor.largestText || !isText
-        else { return nil }
-
-        let opened: OpenedDocument
-        do { opened = try await registry.open(url) } catch { return nil }
-        guard FileStamp.of(url) == stamp, !opened.file.hash.isEmpty else { return nil }
-        var textData: Data?
-        if isText {
-            // The same gate the index and `read_note` apply, on these bytes.
-            guard let data = try? opened.file.data(limit: IndexExtractor.largestText),
-                  !NotePrivacy.isPrivate(data: data)
+    private func look(at file: VaultFolder.File, _ root: VaultFolder.Root, _ matcher: TextMatcher, _ extractor: IndexExtractor) async throws -> Candidate? {
+        let url = root.url(file.path)
+        guard file.stamp.size <= IndexExtractor.largestFile, let format = try? DocumentRecognizer.recognize(url).format else { return nil }
+        if IndexExtractor.isText(format) {
+            // Most files end here, for the price of one read.
+            guard file.stamp.size <= IndexExtractor.largestText, let data = try? Data(contentsOf: url), !NotePrivacy.isPrivate(data: data),
+                  matcher.allMatch(names: [IndexRecord.plainName(file.path), String(decoding: data, as: UTF8.self)], text: "")
             else { return nil }
-            textData = data
-        } else {
-            guard format != .unknown else { return nil }
         }
+        guard case .record(let record)? = try? await extractor.read(file.path, at: url),
+              !record.isHiddenFromAI, !record.isCompanion, record.answers(matcher, []) else { return nil }
+        return Candidate(isInTitle: matcher.allMatch(names: [record.title, IndexRecord.plainName(file.path)], text: ""),
+                         modified: record.stamp.modified, path: file.path)
+    }
 
-        // The companion's marks, and whether the companion itself may be
-        // shared. Anything unclear stops the file from being shown.
-        // `CompanionStore.find` scans the whole folder when there is no
-        // companion beside the file, which is fine for a person's search
-        // but far too slow per hit in a folder of thousands. So it is
-        // used only when a companion really sits beside the file (the
-        // common case it parses exactly); otherwise the per-search
-        // `CompanionLookup` answers the moved-companion question from
-        // one scan of the folder.
-        let store = CompanionStore(base: BaseVault(root: URL(fileURLWithPath: root.path)), linkedFolders: [])
-        guard let companionPlace = try? store.location(for: url) else { return nil }
-        let companionData = Self.companionBytes(at: companionPlace)
-        if let companionData, NotePrivacy.isPrivate(data: companionData) { return nil }
-        var marks = LeaveOut.nothing
-        let siblingText = companionData.flatMap { String(data: $0, encoding: .utf8) }
-        if companionData != nil, siblingText == nil { return nil }
-        if let siblingText, Companion.isCompanion(siblingText) {
-            do {
-                switch try store.find(for: url, fileHash: opened.file.hash) {
-                case .found(let companion):
-                    guard !NotePrivacy.isPrivate(data: Data(companion.document.text.utf8)) else { return nil }
-                    if !companion.leaveOut.isEmpty {
-                        marks = LeaveOut(ids: companion.leaveOut, sourceHash: companion.sourceHash)
-                    }
-                case .none, .nameTaken:
-                    break
-                case .movedFrom, .notFullyChecked:
-                    return nil
-                }
-            } catch { return nil }
-        } else {
-            let folder = (path as NSString).deletingLastPathComponent
-            guard lookup.isClear(folder: folder, hash: opened.file.hash) else { return nil }
+    // MARK: - What may be shown
+
+    /// From a fresh read. The words are what `read_file` would hand over, and
+    /// they are matched after passwords are covered: an AI must not be able to
+    /// guess one letter by letter.
+    private func show(
+        _ candidate: Candidate, _ root: VaultFolder.Root, _ matcher: TextMatcher, _ companions: CompanionNames
+    ) async throws -> (Hit, isInTitle: Bool)? {
+        guard let allowed = gate(candidate.path, { companions.names(in: $0) }),
+              let opened = try? await registry.open(allowed.file.url), opened.file.hash == allowed.file.hash,
+              // A Word file can say it is private in its text.
+              IndexExtractor.isText(allowed.file.format) || !NotePrivacy.isPrivate(text: opened.passagesForPerson.map(\.text).joined(separator: "\n")),
+              let kept = try? opened.passagesForAI(leaving: allowed.marks)
+        else { return nil }
+        let text = CoveredText(opened.isNameOnly ? [] : kept)
+
+        let name = BlackOut.cover(IndexRecord.plainName(allowed.path)).text
+        var title = name
+        // With parts left out, the title may be one of them.
+        if allowed.file.format == .markdown, allowed.marks.ids.isEmpty {
+            let own = MarkdownDocument(parsing: text.text).title
+            if !own.isEmpty { title = String(own.prefix(300)) }
         }
+        guard matcher.allMatch(names: [title, name], text: text.text), allowed.isStillAllowed() else { return nil }
+        let (passages, place, secrets) = text.passages(matcher, hasHeadings: allowed.file.kind == .note)
+        let hit = Hit(
+            path: allowed.path, title: title, kind: allowed.file.kind.rawValue, modified: Date(timeIntervalSince1970: candidate.modified),
+            passages: passages, place: place == title ? nil : place, secrets: secrets)
+        return (hit, matcher.allMatch(names: [title, name], text: ""))
+    }
+}
 
-        let passages: [Passage]
-        do { passages = try opened.passagesForAI(leaving: marks) } catch { return nil }
-        // As one text, with each passage's span, so a match can be placed.
-        var text = ""
-        var spans: [(Range<Int>, String)] = []
-        for passage in passages {
+/// The notes in a folder that could be companions, found once for a whole
+/// search. The index knows for the notes that have not changed.
+private final class CompanionNames: @unchecked Sendable {
+    private let rootPath: String
+    private let rows: [String: IndexReader.ToolRow]
+    private let lock = NSLock()
+    private var known: [String: [String]] = [:]
+
+    init(rootPath: String, rows: [String: IndexReader.ToolRow]) { (self.rootPath, self.rows) = (rootPath, rows) }
+
+    func names(in folder: URL) -> [String]? {
+        lock.withLock {
+            let path = folder.path
+            if let names = known[path] { return names }
+            guard let all = try? FileManager.default.contentsOfDirectory(atPath: path) else { return nil }
+            let inside = path == rootPath ? "" : path.hasPrefix(rootPath + "/") ? path.dropFirst(rootPath.count + 1) + "/" : nil
+            let names = all.filter { name in
+                guard name.lowercased().hasSuffix(".md") else { return false }
+                let file = path + "/" + name
+                if let inside, let row = rows[inside + name], row.wasRead, !row.isCompanion,
+                   VaultFolder.info(file).map({ FileStamp($0).text }) == row.stamp { return false }
+                // One that can't be read could be anything.
+                guard let handle = FileHandle(forReadingAtPath: file), let head = try? handle.read(upToCount: 65_536) else { return true }
+                let text = String(decoding: head, as: UTF8.self).lowercased()
+                return text.contains("source_hash") || text.contains("leave_out")
+            }
+            known[path] = names
+            return names
+        }
+    }
+}
+
+/// The passages of a file as one text, with passwords and keys covered.
+private struct CoveredText {
+    var text = ""
+    /// Where each passage begins, as UTF-8 offsets like all the others here.
+    private var places: [(start: Int, name: String)] = []
+    private var marks: [(range: Range<Int>, secret: Int)] = []
+
+    init(_ passages: [Passage]) {
+        let covered = CoveredPassages(passages)
+        for (passage, (new, spots)) in zip(passages, zip(covered.passages, covered.texts.map(\.spots))) {
             if !text.isEmpty, text.utf8.last != UInt8(ascii: "\n") { text += "\n" }
             let start = text.utf8.count
-            text += passage.text
-            spans.append((start..<text.utf8.count, passage.place))
-        }
-        if opened.isNameOnly {
-            // No reader for this format: the index searches only its name,
-            // so its placeholder line must not become searchable text here.
-            text = ""
-            spans = []
-        }
-        if format == .markdown || format == .excalidrawMarkdown {
-            // A companion note is never a hit itself.
-            guard !Companion.isCompanion(text), !Companion.isCompanion(textData.map { String(decoding: $0, as: UTF8.self) } ?? text)
-            else { return nil }
-        }
-
-        var title = IndexRecord.plainName(path)
-        if format == .markdown {
-            let searched = textData.map { String(decoding: $0, as: UTF8.self) } ?? text
-            let document = MarkdownDocument(parsing: searched)
-            if !document.title.isEmpty {
-                title = String(document.title.prefix(300))
+            places.append((start, passage.place))
+            let bytes = Array(passage.text.utf8)
+            marks += spots.map {
+                (start + $0.covered.lowerBound..<start + $0.covered.upperBound, bytes[$0.source].hashValue)
             }
+            text += new.text
         }
-
-        let plainName = IndexRecord.plainName(path)
-        guard matcher.allMatch(names: [title, plainName], text: text) else { return nil }
-
-        let snippet = Self.snippet(of: text, matcher: matcher)
-        let place: String?
-        if format == .markdown || format == .excalidrawMarkdown {
-            place = Self.heading(in: text, matcher: matcher)
-        } else if let range = matcher.matches(in: text, most: 1).first {
-            place = spans.first { $0.0.lowerBound <= range.lowerBound && range.lowerBound < $0.0.upperBound }?.1
-                ?? spans.first?.1
-        } else {
-            place = nil
-        }
-        let shownPlace = place.flatMap { $0.isEmpty || $0 == title ? nil : $0 }
-        return ToolSearchHit(
-            path: path, title: title, kind: Self.kind(of: format, at: url).rawValue,
-            modified: Date(timeIntervalSince1970: stamp.modified),
-            snippet: snippet.text, place: shownPlace)
+        text.makeContiguousUTF8()
     }
 
-    /// Bytes of the companion beside a file, for the privacy check. Nil
-    /// when there is none. A companion that is there but cannot be read
-    /// as a small regular file counts as private (fail closed), which the
-    /// caller sees as empty data that `NotePrivacy` refuses... except
-    /// empty data is not private, so unreadable is returned as one NUL
-    /// byte, which `NotePrivacy` does refuse.
-    private static func companionBytes(at url: URL) -> Data? {
-        var info = stat()
-        guard lstat(url.path, &info) == 0 else {
-            return (errno == ENOENT || errno == ENOTDIR) ? nil : Data([0])
+    /// The words round the first match, or the beginning if only the name matched.
+    func passages(_ matcher: TextMatcher, hasHeadings: Bool) -> (passages: [String], place: String?, secrets: Set<Int>) {
+        let body = TextMatcher.bodyStart(of: text)
+        let bodyOffset = text.utf8.distance(from: text.startIndex, to: body)
+        var found = matcher.matches(in: String(text[body...]), most: 1).first.map { $0.lowerBound + bodyOffset..<$0.upperBound + bodyOffset }
+        let isInBody = found != nil
+        found = found ?? matcher.matches(in: text, most: 1).first
+        let first = found == nil || isInBody ? bodyOffset : 0
+        // A match in a mark takes in the whole mark.
+        let match = found.map { found in marks.first { $0.range.overlaps(found) }?.range ?? found } ?? bodyOffset..<bodyOffset
+        // Nobody reads a word of a thousand letters.
+        guard match.count <= 400 else { return ([""], nil, []) }
+
+        let ranges = [(100, 160), (50, 80), (20, 40)].map { window(match, from: first, before: $0.0, after: $0.1) }
+        let shown = ranges.map { range -> String in
+            let words = text[index(range.lowerBound)..<index(range.upperBound)].split { $0.isWhitespace || $0.unicodeScalars.contains { $0.properties.generalCategory == .control } }
+            guard !words.isEmpty else { return "" }
+            let isCutBefore = text[index(first)..<index(range.lowerBound)].contains { !$0.isWhitespace }
+            let isCutAfter = text[index(range.upperBound)...].contains { !$0.isWhitespace }
+            return (isCutBefore ? "…" : "") + words.joined(separator: " ") + (isCutAfter ? "…" : "")
         }
-        switch info.st_mode & S_IFMT {
-        case S_IFDIR: return nil
-        case S_IFREG:
-            guard info.st_size <= 5 * 1_048_576, let data = try? Data(contentsOf: url) else { return Data([0]) }
-            return data
-        default: return Data([0])
-        }
+        let place = found.flatMap { found in hasHeadings ? heading(before: found.lowerBound) : places.last { $0.start <= found.lowerBound }?.name }
+        return (shown, place, Set(marks.filter { $0.range.overlaps(ranges[0]) }.map(\.secret)))
     }
 
-    private static func kind(of format: DocumentFormat, at url: URL) -> DocumentKind {
-        guard format == .unknown else { return format.kind }
-        return switch url.pathExtension.lowercased() {
-        case "md", "markdown": .note
-        case "txt": .text
-        default: .other
-        }
+    private func index(_ offset: Int) -> String.Index { text.utf8.index(text.startIndex, offsetBy: offset) }
+
+    /// About that many characters on each side, cut between words and never
+    /// inside the match or a mark.
+    private func window(_ match: Range<Int>, from first: Int, before: Int, after: Int) -> Range<Int> {
+        let lower = index(match.lowerBound), upper = index(match.upperBound), beginning = index(first)
+        var from = text.index(lower, offsetBy: -before, limitedBy: beginning) ?? beginning
+        while from > beginning, from < lower, !isBorder(from) { from = text.index(after: from) }
+        var to = text.index(upper, offsetBy: after, limitedBy: text.endIndex) ?? text.endIndex
+        while to > upper, to < text.endIndex, !isBorder(to) { to = text.index(before: to) }
+        return text.utf8.distance(from: text.startIndex, to: min(from, lower))..<text.utf8.distance(from: text.startIndex, to: max(to, upper))
     }
 
-    private static func isText(_ format: DocumentFormat) -> Bool {
-        switch format {
-        case .markdown, .plainText, .sourceCode, .csv, .tsv, .excalidraw, .excalidrawMarkdown: true
-        case .png, .jpeg, .gif, .webp, .heic, .tiff, .pdf, .docx, .sqlite, .unknown: false
-        }
+    /// At a space, or next to a Chinese or Japanese character, which are
+    /// written without them.
+    private func isBorder(_ at: String.Index) -> Bool {
+        let offset = text.utf8.distance(from: text.startIndex, to: at)
+        guard !marks.contains(where: { $0.range.lowerBound < offset && offset < $0.range.upperBound }) else { return false }
+        return [text[text.index(before: at)], text[at]].contains { $0.isWhitespace || $0.unicodeScalars.contains { (0x2E80..<0xAC00).contains($0.value) } }
     }
 
-    // MARK: - Snippet and place
-
-    /// About 20 to 40 words round the first match (title-only matches get
-    /// the start of the text), on one line.
-    private static func snippet(of text: String, matcher: TextMatcher) -> (text: String, matchAt: Int?) {
-        var searchText = text
-        searchText.makeContiguousUTF8()
-        let body = Self.bodyStart(of: searchText)
-        let bodyOffset = searchText.utf8.distance(from: searchText.startIndex, to: body)
-        let match = matcher.matches(in: String(searchText[body...]), most: 1).first
-        let center: String.Index
-        if let match {
-            center = searchText.utf8.index(
-                searchText.startIndex,
-                offsetBy: bodyOffset + match.lowerBound + (match.upperBound - match.lowerBound) / 2,
-                limitedBy: searchText.endIndex) ?? searchText.endIndex
-        } else if let match = matcher.matches(in: searchText, most: 1).first {
-            center = searchText.utf8.index(
-                searchText.startIndex, offsetBy: match.lowerBound,
-                limitedBy: searchText.endIndex) ?? searchText.endIndex
-        } else {
-            center = body
-        }
-        // Grow by words: up to 14 before the match, 21 after, and never
-        // more than about 600 characters either way (a CJK run has no
-        // spaces, so words alone would take the whole file).
-        var from = center
-        var remaining = 14
-        var cursor = center
-        while remaining > 0, let gap = searchText[searchText.startIndex..<cursor].lastIndex(where: \.isWhitespace) {
-            from = searchText.index(after: gap)
-            cursor = gap
-            remaining -= 1
-            if searchText.utf8.distance(from: from, to: center) > 600 { break }
-        }
-        var to = center
-        remaining = 21
-        cursor = center
-        while remaining > 0, let gap = searchText[cursor..<searchText.endIndex].firstIndex(where: \.isWhitespace) {
-            to = gap
-            cursor = searchText.index(after: gap)
-            remaining -= 1
-            if searchText.utf8.distance(from: center, to: to) > 600 { break }
-        }
-        let words = searchText[from..<to].split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let clipped = String(words.split(separator: " ").prefix(40).joined(separator: " "))
-        guard !clipped.isEmpty else { return ("", nil) }
-        let hasBefore = searchText[..<from].contains { $0.isLetter || $0.isNumber }
-        let hasAfter = searchText[to...].contains { $0.isLetter || $0.isNumber }
-        return ((hasBefore ? "…" : "") + clipped + (hasAfter ? "…" : ""), nil)
-    }
-
-    private static func bodyStart(of text: String) -> String.Index {
-        guard text.hasPrefix("---\n") || text.hasPrefix("---\r\n"),
-              let fence = text.range(of: #"\r?\n(---|\.\.\.)[ \t]*(\r?\n|$)"#, options: .regularExpression)
-        else { return text.startIndex }
-        return fence.upperBound
-    }
-
-    /// The last Markdown heading at or before the first match, flattened
-    /// and cut down. Nil when the match is above any heading.
-    private static func heading(in text: String, matcher: TextMatcher) -> String? {
-        var cut = text.endIndex
-        if let match = matcher.matches(in: text, most: 1).first {
-            cut = text.utf8.index(text.startIndex, offsetBy: match.lowerBound, limitedBy: text.endIndex) ?? text.endIndex
-        }
-        var found: String?
-        var at = text.startIndex
-        while at < cut {
-            let lineEnd = text[at...].firstIndex(where: \.isNewline) ?? text.endIndex
-            let line = text[at..<lineEnd]
-            let trimmed = line.drop(while: { $0 == " " })
-            let hashes = trimmed.prefix(while: { $0 == "#" })
-            if (1...6).contains(hashes.count), trimmed.dropFirst(hashes.count).first == " " {
-                let title = trimmed.dropFirst(hashes.count)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: " #\t"))
-                    .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                if !title.isEmpty { found = String(title.prefix(120)) }
-            }
-            at = lineEnd < cut ? text.index(after: lineEnd) : cut
-        }
-        return found
+    /// The last heading at or above the match.
+    private func heading(before offset: Int) -> String? {
+        let end = text[index(offset)...].firstIndex(where: \.isNewline) ?? text.endIndex
+        return text[..<end].split(whereSeparator: \.isNewline).last { line in
+            let hashes = line.prefix { $0 == "#" }.count
+            return (1...6).contains(hashes) && line.dropFirst(hashes).first == " "
+        }.map { String($0.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces).prefix(120)) }
     }
 }
 
 extension IndexReader {
-    /// Every indexed file's stamp, for comparing with the vault as it is.
-    func itemStamps() async throws -> [String: String] {
-        try await call { call in
-            try read(call) { db in
-                var stamps: [String: String] = [:]
-                for row in try db.query("SELECT path, stamp FROM item") {
-                    if let path = row.text(at: 0) { stamps[path] = row.text(at: 1) ?? "" }
-                }
-                return stamps
+    /// What the index knows about one file, for `ToolSearch`.
+    struct ToolRow: Sendable {
+        let stamp: String
+        let isHidden: Bool
+        let isCompanion: Bool
+        let wasRead: Bool
+        /// Nil when it doesn't match, true when the title or name does alone.
+        let isInTitle: Bool?
+    }
+
+    /// Every file, by path. All from one moment.
+    func toolRows(_ matcher: TextMatcher, until end: ContinuousClock.Instant) async throws -> [String: ToolRow] {
+        try await call { call in try read(call) { db in try db.withTimeLimit(ContinuousClock.now.duration(to: end)) { db in
+            func ids(_ expression: String) throws -> Set<Int64> {
+                Set(try db.query("SELECT rowid FROM item_fts WHERE item_fts MATCH ?", bindings: [.text(expression)]).compactMap { $0.int(at: 0) })
             }
-        }
+            let anywhere = try ids(matcher.ftsExpression), inTitle = try ids(matcher.ftsTitleExpression)
+            var rows: [String: ToolRow] = [:]
+            for row in try db.query("SELECT path, id, stamp, hidden, companion, hash <> '' FROM item") {
+                guard let path = row.text(at: 0), let id = row.int(at: 1) else { continue }
+                rows[path] = ToolRow(
+                    stamp: row.text(at: 2) ?? "", isHidden: row.int(at: 3) != 0, isCompanion: row.int(at: 4) != 0, wasRead: row.int(at: 5) != 0,
+                    isInTitle: anywhere.contains(id) || inTitle.contains(id) ? inTitle.contains(id) : nil)
+            }
+            return rows
+        } } }
     }
 }

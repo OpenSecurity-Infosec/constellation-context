@@ -33,9 +33,11 @@ struct VaultFolder: Sendable {
         /// Never indexed: dot-files and dot-folders (`.obsidian`, `.trash`,
         /// `.context`), Clipboard, and the index itself.
         func isExcluded(_ relative: String) -> Bool {
-            ownFiles.contains(relative) || relative.split(separator: "/").contains {
-                $0.hasPrefix(".") || $0.lowercased() == "clipboard"
-            }
+            ownFiles.contains(relative) || relative.split(separator: "/").contains { Self.isExcluded(name: $0) }
+        }
+
+        static func isExcluded(name: some StringProtocol) -> Bool {
+            name.hasPrefix(".") || (name.utf8.count == 9 && name.lowercased() == "clipboard")
         }
     }
 
@@ -104,10 +106,10 @@ struct VaultFolder: Sendable {
                 out.unlisted.append(folder)
                 continue
             }
-            for name in names {
+            for name in names where !Root.isExcluded(name: name) {
                 let path = folder.isEmpty ? name : folder + "/" + name
-                guard !root.isExcluded(path) else { continue }
-                guard let info = info(root.url(path).path) else {
+                guard !root.ownFiles.contains(path) else { continue }
+                guard let info = info(root.path + "/" + path) else {
                     if errno != ENOENT { out.unlisted.append(path) }
                     continue
                 }

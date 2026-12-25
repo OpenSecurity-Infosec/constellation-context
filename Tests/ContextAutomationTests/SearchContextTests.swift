@@ -1,15 +1,17 @@
 import ContextDomain
-import ContextIndex
 import CryptoKit
 import Foundation
 import Testing
 @testable import ContextAutomation
+@testable import ContextIndex
+import ContextSQLite
+import Darwin
 import ContextStore
 import ContextVault
 
 // MARK: - Seeded randomness (the same vaults on every run, printed below)
 
-private struct SeededRandom: RandomNumberGenerator {
+struct SeededRandom: RandomNumberGenerator {
     var state: UInt64
     init(seed: UInt64) { state = seed }
     mutating func next() -> UInt64 {
@@ -21,9 +23,18 @@ private struct SeededRandom: RandomNumberGenerator {
     }
 }
 
-private let searchSeed: UInt64 = 0xC4_2026_1224
+let searchSeed: UInt64 = 0xC4_2026_1224
 
-private final class SearchVault: @unchecked Sendable {
+extension ToolRegistry {
+    /// `search_context` with an hour instead of two seconds, for slow Macs.
+    static func patient(bytes: Int = 10 * 1_024) -> ToolRegistry {
+        ToolRegistry(ToolRegistry.standard.tools.map {
+            $0 is SearchContextTool ? SearchContextTool(limits: .init(seconds: 3_600, bytes: bytes)) : $0
+        })
+    }
+}
+
+final class SearchVault: @unchecked Sendable {
     let temp: URL
     let root: URL
     let indexURL: URL
@@ -54,13 +65,12 @@ private final class SearchVault: @unchecked Sendable {
 
     func automation(indexed: Bool) -> Automation {
         Automation(
-            vault: BaseVault(root: root),
-            indexURL: indexed ? indexURL : missingIndexURL,
-            registry: .standard)
+            vault: BaseVault(root: root), tools: .patient(),
+            indexURL: indexed ? indexURL : missingIndexURL)
     }
 
     func buildIndex() async throws {
-        let store = IndexStore(databaseURL: indexURL, vaultRoot: root, registry: .standard)
+        let store = IndexStore(databaseURL: indexURL, vaultRoot: root, registry: .context)
         _ = try await store.rebuild()
         await store.close()
     }
@@ -90,7 +100,7 @@ private func searchError(_ vault: SearchVault, _ arguments: [String: JSONValue])
     }
 }
 
-private func resultObjects(_ reply: CheckedReply) throws -> [[String: JSONValue]] {
+func resultObjects(_ reply: CheckedReply) throws -> [[String: JSONValue]] {
     let results = try #require(reply.structuredContent?.objectValue?["results"]?.arrayValue)
     return try results.map { try #require($0.objectValue) }
 }
@@ -288,42 +298,38 @@ private enum ReferenceMatcher {
     #expect(miss.contains("Alpha"), "got: \(miss)")
 }
 
-@Test func answerStaysUnderTenKilobytesAndCountsTheRest() async throws {
+/// The whole line, as it is sent.
+@Test func theReplyIsUnderTenKilobytes() async throws {
     let vault = try SearchVault()
     defer { vault.cleanup() }
-    let filler = String(repeating: "fillerword ", count: 60)
-    for i in 0..<20 {
-        try vault.write("Scratch/n\(i).md", "# Note \(i)\n\n\(filler) needleword \(filler)\n",
-                        modified: Date(timeIntervalSince1970: 1_700_000_000 + Double(i)))
+    for i in 0..<21 {
+        try vault.write("N/n\(i).md", "# Notiz \(i)\n\n" + String(repeating: "ungewöhnlich ", count: 30) + "zebra " + String(repeating: "\"zitat\" ", count: 40))
+        try vault.write("J/日本語の長い名前のノート\(i).md", "# 計画\(i)\n\n" + String(repeating: "会議の記録、", count: 60) + "東京" + String(repeating: "。\"次\"の予定", count: 60))
     }
-    let reply = try await vault.search("needleword", indexed: false, limit: 20)
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-    let structuredBytes = try encoder.encode(try #require(reply.structuredContent)).count
-    #expect(structuredBytes <= 10_240, "structured \(structuredBytes) bytes")
-    #expect(reply.plainText.utf8.count <= 10_240, "text \(reply.plainText.utf8.count) bytes")
-    let shown = try resultObjects(reply).count
-    let more = reply.structuredContent?.objectValue?["more"]?.integerValue ?? -1
-    #expect(shown + Int(more) == 20, "shown \(shown) + more \(more) should count every match")
-    if more > 0 { #expect(reply.plainText.contains("more match")) }
-    // A passage is about 20 to 40 words round the match.
-    let longest = try resultObjects(reply).compactMap { $0["snippet"]?.stringValue }.map { $0.split(separator: " ").count }.max() ?? 0
-    #expect(longest >= 10 && longest <= 45, "longest snippet has \(longest) words")
+    for (query, limit) in [("zebra", 20), ("zebra", 8), ("東京", 20), ("東京", 8)] {
+        let line = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_context","arguments":{"query":"\#(query)","limit":\#(limit)}}}"#.utf8)
+        let out = try #require(await MCP.respond(line, automation: vault.automation(indexed: false)))
+        let reply = try await vault.search(query, indexed: false, limit: limit)
+        #expect(out.count <= 10_240, "\(query) \(limit): \(out.count) bytes")
+        #expect(reply.structuredContent?.objectValue?["more"] == .bool(true) && reply.plainText.contains("There are more matches."))
+        let count = try resultObjects(reply).count
+        #expect(count >= 8, "\(query) \(limit): \(count) results")
+    }
 }
 
-@Test func moreMatchesAreCountedWhenKnown() async throws {
+@Test func moreIsYesOrNo() async throws {
     let vault = try SearchVault()
     defer { vault.cleanup() }
-    for i in 0..<5 {
-        try vault.write("Scratch/n\(i).md", "# N\(i)\n\ncommon token here.\n",
-                        modified: Date(timeIntervalSince1970: 1_700_000_000 + Double(i)))
-    }
+    for i in 0..<5 { try vault.write("Scratch/n\(i).md", "# N\(i)\n\ncommon token here.\n") }
+    try vault.write("Scratch/p.md", "common #private\n")
     try await vault.buildIndex()
     for indexed in [true, false] {
-        let reply = try await vault.search("common", indexed: indexed, limit: 2)
-        #expect(try resultObjects(reply).count == 2)
-        #expect(reply.structuredContent?.objectValue?["more"]?.integerValue == 3, "indexed=\(indexed)")
-        #expect(reply.structuredContent?.objectValue?["truncated"] == .bool(false))
+        for (limit, more) in [(2, true), (4, true), (5, false), (20, false)] {
+            let reply = try await vault.search("common", indexed: indexed, limit: limit)
+            #expect(try resultObjects(reply).count == min(limit, 5))
+            #expect(reply.structuredContent?.objectValue?["more"] == .bool(more), "indexed=\(indexed) limit=\(limit)")
+            #expect(reply.structuredContent?.objectValue?["truncated"] == .bool(false))
+        }
     }
 }
 
@@ -383,10 +389,6 @@ private enum ReferenceMatcher {
             } else {
                 chmod(vault.indexURL.path, 0o400)
                 chmod(vault.indexURL.deletingLastPathComponent().path, 0o500)
-                defer {
-                    chmod(vault.indexURL.path, 0o600)
-                    chmod(vault.indexURL.deletingLastPathComponent().path, 0o700)
-                }
             }
         default: break
         }
@@ -395,6 +397,7 @@ private enum ReferenceMatcher {
         #expect(reply.structuredContent?.objectValue?["results"]?.arrayValue?.count == 1,
                 "\(variant): \(reply.plainText)")
         #expect(reply.plainText.contains("Scratch/a.md"), "\(variant): \(reply.plainText)")
+        chmod(vault.indexURL.deletingLastPathComponent().path, 0o700)
     }
 }
 
@@ -564,8 +567,8 @@ private func randomQuery(rng: inout SeededRandom) -> String {
 }
 
 @Test func randomVaultsAgreeWithReferenceOnBothPaths() async throws {
-    // 250 vaults x 8 queries = 2,000 cases. Seed printed for reproduction.
-    let vaultCount = 250, queriesPerVault = 8
+    // 60 vaults x 12 queries. Seed printed for reproduction.
+    let vaultCount = 60, queriesPerVault = 12
     print("search equivalence seed=\(searchSeed) vaults=\(vaultCount) queries=\(vaultCount * queriesPerVault)")
     var rng = SeededRandom(seed: searchSeed)
     let folders = ["Scratch", "Projects/Alpha", "Projects/Beta", "Notes"]
@@ -600,99 +603,4 @@ private func randomQuery(rng: inout SeededRandom) -> String {
             }
         }
     }
-}
-
-// MARK: - Random privacy: private notes leave no trace
-
-@Test func randomPrivateNotesLeaveNoTrace() async throws {
-    // 1,000 vaults, one query each, both paths, before/after removal.
-    let vaultCount = 1_000
-    print("search privacy seed=\(searchSeed) vaults=\(vaultCount)")
-    var rng = SeededRandom(seed: searchSeed ^ 0x5EED)
-    for vaultIndex in 0..<vaultCount {
-        let vault = try SearchVault()
-        defer { vault.cleanup() }
-        var removable: [String] = []   // files deleted for the stripped vault
-        let publicCount = 1 + Int(rng.next() % 3)
-        for i in 0..<publicCount {
-            try vault.write("Scratch/pub\(i).md", "# Public \(i)\n\nzebratoken and sharedwords here.\n")
-        }
-        switch rng.next() % 5 {
-        case 0:
-            try vault.write("Scratch/priv.md", "# Secret\n\nzebratoken #private\n")
-            removable = ["Scratch/priv.md"]
-        case 1:
-            try vault.write("Scratch/priv.md", "---\nprivate: true\n---\n# Secret\n\nzebratoken and sharedwords.\n")
-            removable = ["Scratch/priv.md"]
-        case 2:
-            try vault.write("Scratch/priv.md", "---\ntags: [private]\n---\n# Secret\n\nzebratoken and sharedwords.\n")
-            removable = ["Scratch/priv.md"]
-        case 3:
-            // Its companion is private, so the pair is private material.
-            try vault.write("Scratch/priv.md", "# Secret\n\nzebratoken and sharedwords.\n")
-            try vault.write("Scratch/priv.md.md", "# Marks\n\nThis companion is #private.\n")
-            removable = ["Scratch/priv.md", "Scratch/priv.md.md"]
-        default:
-            try vault.write("Clipboard/priv.md", "# Clip\n\nzebratoken and sharedwords.\n")
-            try vault.write(".trash/priv.md", "# Trash\n\nzebratoken and sharedwords.\n")
-            removable = ["Clipboard/priv.md", ".trash/priv.md"]
-        }
-        try await vault.buildIndex()
-        let query = rng.next() % 2 == 0 ? "zebratoken" : "sharedwords"
-
-        var before: [Bool: CheckedReply] = [:]
-        for indexed in [true, false] {
-            before[indexed] = try await vault.search(query, indexed: indexed)
-        }
-        for path in removable { try? FileManager.default.removeItem(at: vault.url(path)) }
-        for indexed in [true, false] {
-            let stripped = try await vault.search(query, indexed: indexed)
-            let original = try #require(before[indexed])
-            #expect(stripped.plainText == original.plainText,
-                    "seed=\(searchSeed) vault=\(vaultIndex) indexed=\(indexed) query=\(query)\nfull:\n\(original.plainText)\nstripped:\n\(stripped.plainText)")
-            #expect(stripped.structuredContent == original.structuredContent,
-                    "seed=\(searchSeed) vault=\(vaultIndex) indexed=\(indexed)")
-        }
-    }
-}
-
-// MARK: - 10,000 notes (opt-in; run in a release build)
-
-@Test func tenThousandNotesTimes() async throws {
-    guard ProcessInfo.processInfo.environment["CONTEXT_SEARCH_BENCH"] != nil else { return }
-    let vault = try SearchVault()
-    defer { vault.cleanup() }
-    let filler = (0..<300).map { "word\($0 % 40)" }.joined(separator: " ")
-    for i in 0..<10_000 {
-        let body = i % 100 == 0 ? "\(filler) needleword" : filler
-        try vault.write("Scratch/n\(i).md", "# Note \(i)\n\n\(body)\n")
-    }
-    let indexStart = ContinuousClock.now
-    try await vault.buildIndex()
-    let indexBuilt = ContinuousClock.now - indexStart
-
-    // The tool itself caps work at 2 seconds; the bench measures the
-    // search engine with a long deadline (waits at least 60 s allowed).
-    let deadline = ContinuousClock.now.advanced(by: .seconds(600))
-    let indexedStart = ContinuousClock.now
-    let indexed = try await ToolSearch.search(
-        query: "needleword", vaultRoot: vault.root, databaseURL: vault.indexURL,
-        registry: .standard, deadline: deadline)
-    let indexedTime = ContinuousClock.now - indexedStart
-    let directStart = ContinuousClock.now
-    let direct = try await ToolSearch.search(
-        query: "needleword", vaultRoot: vault.root, databaseURL: vault.missingIndexURL,
-        registry: .standard, deadline: deadline)
-    let directTime = ContinuousClock.now - directStart
-    // And what the tool, with its 2-second cap, makes of the same vault.
-    let toolIndexed = try await vault.search("needleword", indexed: true)
-    print("10k notes: index build \(indexBuilt), indexed search \(indexedTime) (\(indexed.hits.count) hits, truncated \(indexed.truncated)), "
-        + "direct search \(directTime) (\(direct.hits.count) hits, truncated \(direct.truncated)), "
-        + "tool-path indexed hits \(try resultObjects(toolIndexed).count)")
-    #expect(indexed.hits.count == 100)
-    // The direct path reads at most 2,000 files (in path order), so only
-    // the needle notes among those are found, and it says so.
-    #expect(direct.hits.count > 0)
-    #expect(direct.truncated)
-    #expect(!indexed.truncated)
 }

@@ -51,7 +51,8 @@ private final class Vault {
         let process = Process(), input = Pipe()
         let output = root.appendingPathComponent(".out-\(UUID().uuidString)"), error = root.appendingPathComponent(".err-\(UUID().uuidString)")
         for file in [output, error] { FileManager.default.createFile(atPath: file.path, contents: nil) }
-        process.environment = ["CONTEXTCTL_INDEX_URL": root.appendingPathComponent(".context/absent-index.sqlite").path]
+        // Foundation then looks for Application Support here, not at the person's.
+        process.environment = ["CFFIXED_USER_HOME": root.appendingPathComponent(".context").path]
         process.executableURL = Bundle(for: Vault.self).bundleURL.deletingLastPathComponent().appendingPathComponent("contextctl")
         process.arguments = ["--vault", root.path] + arguments
         process.standardInput = input
