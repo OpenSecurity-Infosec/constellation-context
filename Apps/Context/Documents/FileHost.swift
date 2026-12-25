@@ -444,9 +444,16 @@ final class FileHost {
         let old = kept.first { $0.url == url && $0.version == found.version }?.editor
         kept.removeAll { $0.url == url }
         let workspace = place?.workspace
+        // Writes already refuse hidden places (BoardCommand.boardURL); the
+        // board must not offer editing there either, trash included.
+        let relative = url.flatMap { workspace?.vault.relativePath(of: $0) }
+        let inHidden = relative?.split(separator: "/").contains { $0.hasPrefix(".") } == true
+        let found = inHidden
+            ? FoundBoard(file: found.file, version: found.version, size: found.size, onlyToLook: BoardDisk.inHiddenFolder)
+            : found
         let board = OpenBoard(
             found, editor: old,
-            at: workspace.map { BoardPlace(path: url.flatMap($0.vault.relativePath) ?? "", version: found.version, workspace: $0, disk: disk) },
+            at: inHidden ? nil : workspace.map { BoardPlace(path: url.flatMap($0.vault.relativePath) ?? "", version: found.version, workspace: $0, disk: disk) },
             pasteboard: pasteboard())
         if let camera { (board.camera, board.isNew) = (camera, false) }
         board.place?.onSaved = { [weak self, weak board] in

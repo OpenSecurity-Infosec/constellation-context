@@ -145,6 +145,23 @@ extension FileDesk {
         #expect(try Data(contentsOf: desk.url(path)) == SampleBoards.plain)
     }
 
+    @Test func aBoardInAHiddenFolderCanOnlyBeLookedAt() async throws {
+        let desk = try desk { root in
+            try SampleFiles.write(SampleBoards.plain, ".trash/Net.excalidraw", in: root)
+        }
+        defer { desk.end() }
+        let view = try await desk.openBoard(".trash/Net.excalidraw")
+        #expect(desk.board?.onlyToLook == BoardDisk.inHiddenFolder)
+        #expect(desk.board?.container.statusLabel.stringValue == BoardDisk.inHiddenFolder
+            && desk.board?.container.statusLabel.isHidden == false)
+        let revision = view.editor.revision
+        desk.drawBox()
+        view.send(.key(.selectAll))
+        view.delete(nil)
+        #expect(view.editor.revision == revision && !desk.model.file.mustSettle)
+        #expect(try Data(contentsOf: desk.url(".trash/Net.excalidraw")) == SampleBoards.plain)
+    }
+
     // MARK: - Leaving
 
     /// Drawn, still being drawn, and typed: at once another file, another

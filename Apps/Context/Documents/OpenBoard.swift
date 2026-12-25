@@ -24,6 +24,7 @@ actor BoardDisk {
 
     static let locked = "This file is locked, so the board can only be looked at."
     static let inLinkedVault = "Boards in linked vaults can only be looked at for now."
+    static let inHiddenFolder = "This board is in a hidden folder, so it can only be looked at."
 
     func load(_ url: URL) throws -> (data: Data, version: String) { try Self.read(url) }
 
