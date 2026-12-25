@@ -4,6 +4,7 @@ import ContextDomain
 /// does nothing). Later cards add one id here when their feature lands.
 enum SettingsShown {
     static let ids: Set<String> = [
+        "general.vimMode",
         "fontSize",
         "pinOnTop",
         "showMenuBarExtra",
@@ -16,6 +17,8 @@ enum SettingsShown {
         "usage.askOver",
         "usage.atLimit",
         "usage.paused",
+        "ais.known",
+        "ais.trustedEditsSaveRightAway",
     ]
 
     /// Linked vaults live outside `ContextSettings`, so they are a custom

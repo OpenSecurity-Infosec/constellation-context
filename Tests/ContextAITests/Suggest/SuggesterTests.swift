@@ -3,7 +3,7 @@ import AppKit
 import Foundation
 import Testing
 
-@Suite @MainActor struct SuggesterTests {
+@Suite(.timeLimit(.minutes(120))) @MainActor struct SuggesterTests {
     // MARK: Asking and showing
     @Test func asksAfterTheWait() async {
         let d = Desk(); d.write("Done."); await d.pass(699)
@@ -121,6 +121,29 @@ import Testing
         #expect(e.s.nextModel()); await e.pass(1); #expect(e.s.shown?.model == "m2")
         #expect(!e.s.nextModel(), "there is only one")
     }
+    /// A model that takes its time to end a cancelled request.
+    @Test func neverTwoRequestsToOneModel() async {
+        let d = Desk(models: 2, delay: 1000); for m in d.models { m.endsLateBy = 1500 }
+        d.write("Done."); d.s.askByHand(); await d.pass(1); d.s.nextModel(); await d.pass(1)
+        #expect(d.models.map(\.calls.count) == [1, 1])
+        d.write("Done. So."); d.s.askByHand(); d.s.nextModel(); await d.pass(1) // Has to wait,
+        d.write("Done. So it is."); d.s.askByHand(); d.s.nextModel(); await d.pass(1000) // and isn't sent when it is outdated.
+        #expect(d.models.map(\.calls.count) == [1, 1]); #expect(d.models.map(\.mostOpen) == [1, 1])
+        await d.pass(2500)
+        #expect(d.models.map(\.calls.count) == [2, 2]); #expect(d.models.map(\.mostOpen) == [1, 1])
+        #expect(d.models.allSatisfy { $0.calls.last?.page == "Done. So it is." })
+    }
+    @Test func aWaitingRequestGivesUpAfterTwoSeconds() async {
+        let d = Desk(delay: 1000); d.model.endsLateBy = 5000
+        d.write("Done."); d.s.askByHand(); await d.pass(1); d.write("Done. So."); d.s.askByHand(); await d.pass(9000)
+        #expect(d.model.calls.count == 1); #expect(d.shown == nil)
+        d.write("Done. So it is."); await d.pass(1700); #expect(d.shown != nil)
+    }
+    @Test func closingForgetsAWaitingRequest() async {
+        let d = Desk(delay: 1000); d.model.endsLateBy = 500
+        d.write("Done."); d.s.askByHand(); await d.pass(1); d.write("Done. So."); d.s.askByHand(); d.s.close(); await d.pass(9000)
+        #expect(d.model.calls.count == 1)
+    }
     @Test func everyModelWhenSet() async {
         var set = SuggestSettings(); set.asksEveryModel = true
         let d = Desk(models: 2, settings: set); d.models[1].delay = 100
@@ -144,10 +167,10 @@ import Testing
         let d = Desk(); d.write("Done."); await d.pass(700); d.mayRead.on = false; d.s.privacyMayHaveChanged(); #expect(d.shown == nil)
     }
     @Test func privateWhileTheMeterDecides() async {
-        let held = Held(); let d = Desk(gate: { _, _, _, _ in try await held.wait(); return nil })
+        let d = Desk(holdsGate: true)
         d.write("Done."); d.s.askByHand()
-        while held.count == 0 { await Task.yield() }
-        d.mayRead.on = false; held.releaseAll(); await d.settle()
+        await d.settle(); #expect(d.gateHeld.count == 1)
+        d.mayRead.on = false; d.gateHeld.releaseAll(); await d.settle()
         #expect(d.model.calls.isEmpty); #expect(d.usage.first?.use.total == 0); #expect(d.s.notice == nil)
     }
     @Test func closeForgetsTheText() async {

@@ -1,5 +1,16 @@
 import Foundation
 
+/// What a file is for the person's AIs, decided from its path and front
+/// matter alone. The first match wins, in the order `skill`, `prompt`,
+/// `voice`, `pack`, `rules`: a `SKILL.md` with `type: prompt` is a skill,
+/// and an `AGENTS.md` with `type: voice` is a voice note.
+public enum AIFileKind: String, CaseIterable, Equatable, Sendable {
+    case skill, prompt, voice, pack, rules
+
+    /// All five, for the finder's "For my AIs" filter.
+    public static var all: Set<AIFileKind> { Set(allCases) }
+}
+
 /// One indexed file. `path` is vault-relative, slash-separated.
 public struct IndexedItem: Equatable, Sendable {
     public var path: String
@@ -12,10 +23,14 @@ public struct IndexedItem: Equatable, Sendable {
     /// Private, or Context couldn't read it well enough to be sure it isn't.
     public var isHiddenFromAI = false
     public var size: Int64 = 0
+    /// What the file is for the person's AIs, if anything. Set from the
+    /// path and front matter when the file is read; `nil` for ordinary files.
+    public var aiKind: AIFileKind?
 
-    public init(path: String, kind: String, title: String, modified: Date, opened: Date? = nil, isHiddenFromAI: Bool = false, size: Int64 = 0) {
+    public init(path: String, kind: String, title: String, modified: Date, opened: Date? = nil, isHiddenFromAI: Bool = false, size: Int64 = 0, aiKind: AIFileKind? = nil) {
         (self.path, self.kind, self.title, self.modified) = (path, kind, title, modified)
         (self.opened, self.isHiddenFromAI, self.size) = (opened, isHiddenFromAI, size)
+        self.aiKind = aiKind
     }
 
     /// Recency key used for ordering: last opened, else modified.
@@ -37,6 +52,8 @@ public struct SearchHit: Equatable, Sendable {
     public var matches: [SnippetMatch] = []
     public var path: String { item.path }
     public var title: String { item.title }
+    /// What the file is for the person's AIs, if anything.
+    public var aiKind: AIFileKind? { item.aiKind }
 
     public init(item: IndexedItem, snippet: String = "", matches: [SnippetMatch] = []) {
         (self.item, self.snippet, self.matches) = (item, snippet, matches)

@@ -1,7 +1,9 @@
 import ContextDomain
 import ContextSQLite
 import ContextVault
+import Dispatch
 import Foundation
+import Synchronization
 
 /// Search for an AI, with the index or without one. The answer is the same.
 ///
@@ -11,8 +13,16 @@ import Foundation
 /// 3. From the top, ask the gate whether the file may be shown, read it again
 ///    and match what may be shown. Stop once there are enough.
 ///
+/// Files that take long to read (pictures, PDFs, Word, SQLite) come last, are
+/// read once, and are given up when their time is over. Every hit still gets
+/// its own place in the order.
+///
 /// So private notes cost time and nothing else. They take no place in the
-/// answer, change no order and fill no limit.
+/// answer, change no order and fill no limit. The gate is asked before a slow
+/// file is read, so one the person made private can't cut the answer short.
+/// A slow file that says it is private in its own words can, because nobody
+/// knows before it is read. It looks the same as any other slow file, whatever
+/// is searched for.
 public struct ToolSearch: Sendable {
     public struct Hit: Sendable, Equatable {
         public var path: String
@@ -26,6 +36,10 @@ public struct ToolSearch: Sendable {
         public var place: String?
         /// One number for each password or key covered in it.
         public var secrets: Set<Int>
+        /// What the file is for the person's AIs, if anything. When it is
+        /// set, `kind` says the same thing in the existing `kind` field, so
+        /// answers for vaults without these kinds are unchanged.
+        public var aiKind: AIFileKind? = nil
     }
 
     public struct Answer: Sendable, Equatable {
@@ -78,7 +92,11 @@ public struct ToolSearch: Sendable {
     }
 
     /// Waits for the disk, so call it off Swift's shared threads.
-    public func search(_ query: String, project: String? = nil, limit: Int, seconds: Double) async throws -> Answer {
+    /// - Parameter ready: gets the answer so far with every new hit, for a
+    ///   caller that can't wait for a disk or a reader that hangs.
+    public func search(
+        _ query: String, project: String? = nil, limit: Int, seconds: Double, ready: @Sendable (Answer) -> Void = { _ in }
+    ) async throws -> Answer {
         let start = ContinuousClock.now, end = start + .seconds(seconds)
         // What is found has to be read once more.
         let endOfLooking = start + .seconds(seconds * 0.75)
@@ -107,24 +125,84 @@ public struct ToolSearch: Sendable {
             guard ContinuousClock.now < endOfLooking else { answer.isCutShort = true; break }
             if let found = try await look(at: file, root, matcher, extractor) { candidates.append(found) }
         }
-        // The best one is last.
-        candidates.sort { $1.comes(before: $0) }
+        candidates.sort { $0.comes(before: $1) }
 
         let companions = CompanionNames(rootPath: root.path, rows: rows)
-        while let next = candidates.popLast() {
+        var found: [(place: Candidate, hit: Hit)] = []
+        /// Nothing after the first one too many changes the answer.
+        func isNeeded(_ next: Candidate) -> Bool { found.count <= limit || next.comes(before: found[limit].place) }
+        func add(_ next: Candidate, until end: ContinuousClock.Instant) async throws {
+            guard let (hit, isInTitle) = try await show(next, root, matcher, companions, until: end) else { return }
+            // The title may be left out or covered, and then it comes later.
+            let place = Candidate(isInTitle: isInTitle, modified: next.modified, path: next.path)
+            found.insert((place, hit), at: found.firstIndex { place.comes(before: $0.place) } ?? found.endIndex)
+            answer.hits = found.prefix(limit).map(\.hit)
+            answer.hasMore = found.count > limit
+            var soFar = answer
+            soFar.isCutShort = true
+            ready(soFar)
+        }
+
+        var slow: [(needsHelper: Bool, file: Candidate)] = []
+        for next in candidates where isNeeded(next) {
             try Task.checkCancellation()
             guard ContinuousClock.now < end else { answer.isCutShort = true; break }
-            guard let (hit, isInTitle) = try await show(next, root, matcher, companions) else { continue }
-            guard isInTitle == next.isInTitle else {
-                // The title is left out or covered, so it comes later.
-                let late = Candidate(isInTitle: isInTitle, modified: next.modified, path: next.path)
-                candidates.insert(late, at: candidates.firstIndex { !late.comes(before: $0) } ?? candidates.endIndex)
-                continue
-            }
-            guard answer.hits.count < limit else { answer.hasMore = true; break }
-            answer.hits.append(hit)
+            guard let format = try? DocumentRecognizer.recognize(root.url(next.path)).format else { continue }
+            guard IndexExtractor.isText(format) else { slow.append((format != .docx && format != .sqlite, next)); continue }
+            do { try await add(next, until: end) } catch is TimeIsUp { answer.isCutShort = true }
+        }
+        slow = slow.filter { !$0.needsHelper } + slow.filter(\.needsHelper)
+        for (number, next) in slow.enumerated() where isNeeded(next.file) {
+            try Task.checkCancellation()
+            let now = ContinuousClock.now
+            guard now < end else { answer.isCutShort = true; break }
+            // One that hangs leaves some time for the next.
+            let share = number == slow.count - 1 ? end : now + (end - now) * 2 / 3
+            do { try await add(next.file, until: share) } catch is TimeIsUp { answer.isCutShort = true }
         }
         return answer
+    }
+
+    private struct TimeIsUp: Error {}
+    private final class Race<T: Sendable>: Sendable {
+        let box = Mutex<CheckedContinuation<T, any Error>?>(nil)
+        let timer = Mutex<Task<Void, Never>?>(nil)
+        init(_ continuation: CheckedContinuation<T, any Error>) { box.withLock { $0 = continuation } }
+        func take() -> CheckedContinuation<T, any Error>? { box.withLock { let taken = $0; $0 = nil; return taken } }
+    }
+
+    /// Throws `TimeIsUp` at `end`, even when the work cannot stop: it is told
+    /// to stop (which kills a helper) and given up. A reader that ignores
+    /// cancellation keeps running on its own thread after this returns.
+    private static func limited<T: Sendable>(until end: ContinuousClock.Instant, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        do {
+            let value = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, any Error>) in
+                let race = Race<T>(continuation)
+                // Its own threads: a reader that blocks one must not block the
+                // search, which resumes on the caller's executor instead.
+                let worker = Task(executorPreference: ReadThread()) {
+                    let result: Result<T, any Error>
+                    do { result = .success(try await work()) } catch { result = .failure(error) }
+                    if let taken = race.take() {
+                        race.timer.withLock { $0 }?.cancel()
+                        taken.resume(with: result)
+                    }
+                }
+                let timer = Task {
+                    try? await Task.sleep(until: end, clock: .continuous)
+                    worker.cancel()
+                    if let taken = race.take() { taken.resume(throwing: TimeIsUp()) }
+                }
+                race.timer.withLock { $0 = timer }
+            }
+            try Task.checkCancellation()
+            return value
+        } catch is TimeIsUp {
+            throw TimeIsUp()
+        } catch {
+            if ContinuousClock.now >= end { throw TimeIsUp() }
+            throw error
+        }
     }
 
     // MARK: - A file the index doesn't know
@@ -132,12 +210,15 @@ public struct ToolSearch: Sendable {
     private func look(at file: VaultFolder.File, _ root: VaultFolder.Root, _ matcher: TextMatcher, _ extractor: IndexExtractor) async throws -> Candidate? {
         let url = root.url(file.path)
         guard file.stamp.size <= IndexExtractor.largestFile, let format = try? DocumentRecognizer.recognize(url).format else { return nil }
-        if IndexExtractor.isText(format) {
-            // Most files end here, for the price of one read.
-            guard file.stamp.size <= IndexExtractor.largestText, let data = try? Data(contentsOf: url), !NotePrivacy.isPrivate(data: data),
-                  matcher.allMatch(names: [IndexRecord.plainName(file.path), String(decoding: data, as: UTF8.self)], text: "")
-            else { return nil }
+        guard IndexExtractor.isText(format) else {
+            // `show` reads it, once and last. Its name is its title.
+            guard format != .unknown else { return nil }
+            return Candidate(isInTitle: matcher.allMatch(names: [IndexRecord.plainName(file.path)], text: ""), modified: file.stamp.modified, path: file.path)
         }
+        // Most files end here, for the price of one read.
+        guard file.stamp.size <= IndexExtractor.largestText, let data = try? Data(contentsOf: url), !NotePrivacy.isPrivate(data: data),
+              matcher.allMatch(names: [IndexRecord.plainName(file.path), String(decoding: data, as: UTF8.self)], text: "")
+        else { return nil }
         guard case .record(let record)? = try? await extractor.read(file.path, at: url),
               !record.isHiddenFromAI, !record.isCompanion, record.answers(matcher, []) else { return nil }
         return Candidate(isInTitle: matcher.allMatch(names: [record.title, IndexRecord.plainName(file.path)], text: ""),
@@ -150,29 +231,75 @@ public struct ToolSearch: Sendable {
     /// they are matched after passwords are covered: an AI must not be able to
     /// guess one letter by letter.
     private func show(
-        _ candidate: Candidate, _ root: VaultFolder.Root, _ matcher: TextMatcher, _ companions: CompanionNames
+        _ candidate: Candidate, _ root: VaultFolder.Root, _ matcher: TextMatcher, _ companions: CompanionNames,
+        until end: ContinuousClock.Instant
     ) async throws -> (Hit, isInTitle: Bool)? {
-        guard let allowed = gate(candidate.path, { companions.names(in: $0) }),
-              let opened = try? await registry.open(allowed.file.url), opened.file.hash == allowed.file.hash,
-              // A Word file can say it is private in its text.
-              IndexExtractor.isText(allowed.file.format) || !NotePrivacy.isPrivate(text: opened.passagesForPerson.map(\.text).joined(separator: "\n")),
+        guard let allowed = gate(candidate.path, { companions.names(in: $0) }) else { return nil }
+        let opened: OpenedDocument
+        do { opened = try await Self.limited(until: end) { [registry] in try await registry.open(allowed.file.url) } } catch {
+            try Task.checkCancellation()
+            guard error is TimeIsUp else { return nil }
+            throw error
+        }
+        guard opened.file.hash == allowed.file.hash,
+              IndexExtractor.isText(allowed.file.format) || Self.answers(opened, matcher),
               let kept = try? opened.passagesForAI(leaving: allowed.marks)
         else { return nil }
         let text = CoveredText(opened.isNameOnly ? [] : kept)
 
         let name = BlackOut.cover(IndexRecord.plainName(allowed.path)).text
         var title = name
-        // With parts left out, the title may be one of them.
-        if allowed.file.format == .markdown, allowed.marks.ids.isEmpty {
-            let own = MarkdownDocument(parsing: text.text).title
-            if !own.isEmpty { title = String(own.prefix(300)) }
+        // From this read and not from the index, which may be behind.
+        let aiKind: AIFileKind?
+        if allowed.marks.ids.isEmpty {
+            let own = Self.markdown(allowed.file, text)
+            aiKind = IndexExtractor.aiKind(path: allowed.path, document: own)
+            if allowed.file.format == .markdown, let own, !own.title.isEmpty { title = String(own.title.prefix(300)) }
+        } else {
+            // The title may be one of the parts left out, and so may the kind.
+            aiKind = IndexExtractor.aiKind(path: allowed.path, of: allowed.file.format == .markdown ? opened.passagesForPerson : [], kept: kept)
         }
+        if aiKind == .skill, let folder = IndexExtractor.skillFolder(allowed.path) { title = BlackOut.cover(folder).text }
         guard matcher.allMatch(names: [title, name], text: text.text), allowed.isStillAllowed() else { return nil }
         let (passages, place, secrets) = text.passages(matcher, hasHeadings: allowed.file.kind == .note)
         let hit = Hit(
-            path: allowed.path, title: title, kind: allowed.file.kind.rawValue, modified: Date(timeIntervalSince1970: candidate.modified),
-            passages: passages, place: place == title ? nil : place, secrets: secrets)
+            path: allowed.path, title: title, kind: aiKind?.rawValue ?? allowed.file.kind.rawValue, modified: Date(timeIntervalSince1970: candidate.modified),
+            passages: passages, place: place == title ? nil : place, secrets: secrets, aiKind: aiKind)
         return (hit, matcher.allMatch(names: [title, name], text: ""))
+    }
+
+    /// Nil for a file that has no front matter. Nothing reads a whiteboard's
+    /// text yet, so that comes from its bytes.
+    private static func markdown(_ file: DocumentFile, _ text: CoveredText) -> MarkdownDocument? {
+        switch file.format {
+        case .markdown: MarkdownDocument(parsing: text.text)
+        case .excalidrawMarkdown:
+            (try? file.data(limit: IndexExtractor.largestText)).flatMap { String(data: $0, encoding: .utf8) }.map(MarkdownDocument.init(parsing:))
+        default: nil
+        }
+    }
+}
+
+extension ToolSearch {
+    /// Whether the index would have it as a match: a Word file can say it is
+    /// private in its text, and the words of a mark are not the file's.
+    private static func answers(_ opened: OpenedDocument, _ matcher: TextMatcher) -> Bool {
+        let texts = opened.passagesForPerson.map(\.text)
+        guard !NotePrivacy.isPrivate(text: texts.joined(separator: "\n")) else { return false }
+        var size = 0
+        let body = opened.isNameOnly ? "" : texts.prefix { size += $0.utf8.count; return size <= IndexExtractor.mostText }.joined(separator: "\n")
+        return matcher.allMatch(names: [IndexRecord.plainName(opened.file.name)], text: body)
+    }
+}
+
+/// Threads for one timed read, so a reader that blocks a thread blocks
+/// nothing the search still needs.
+private final class ReadThread: TaskExecutor {
+    private let queue = DispatchQueue(label: "context.search.read", qos: .userInitiated, attributes: .concurrent)
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
     }
 }
 

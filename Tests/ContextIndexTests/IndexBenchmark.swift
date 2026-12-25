@@ -74,5 +74,17 @@ struct IndexBenchmark {
             line("per letter", times.map(\.ms))
             for letters in 1...5 { line("\(letters) letters", times.filter { $0.letters == letters }.map(\.ms)) }
         }
+        // The new AI-kind filter with an empty query, beside the recent
+        // list it replaces for that job. Twenty calls each, so the CPU
+        // time is above the noise.
+        try await time("20x recent list") {
+            for _ in 0..<20 { _ = try await reader.recentItems(includePrivate: true, limit: 200, calendar: Calendar(identifier: .gregorian)) }
+        }
+        try await time("20x AI kinds, empty query") {
+            for _ in 0..<20 { _ = try await reader.aiItems(includePrivate: true, limit: 200) }
+        }
+        try await time("20x AI kinds, one word") {
+            for _ in 0..<20 { _ = try await reader.search(query: "warm", includePrivate: true, aiKinds: [.prompt]) }
+        }
     }
 }

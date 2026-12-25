@@ -76,6 +76,53 @@ import Testing
         try snap(controller.window, "07-overlay-markdown")
     }
 
+    @Test(.enabled(if: dir != nil)) func vimModes() throws {
+        let controller = ContextWindowController(workspace: tempWorkspace(), live: false)
+        let window = controller.window
+        defer { window.orderOut(nil) }
+        window.setFrame(NSRect(x: 80, y: 80, width: 640, height: 460), display: true)
+        window.makeKeyAndOrderFront(nil)
+        controller.appendToCurrent("Sample kickoff\nthree of us on the call\nweb app and portal, **not** payroll\nsend the report to “Robin, not the board”\n\nwho owns the build box? 👍 ask")
+        controller.render()
+        pump(0.2)
+        let tv = try #require(ContextTextView.active)
+        window.makeFirstResponder(tv)
+        tv.setVim(on: true)
+        // A window of a test never gets the keyboard, so say that it did.
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        func press(_ keys: String) { for key in VimEditor.keys(keys) { VimPage.event(key, in: window).map(tv.keyDown) } }
+        for (look, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
+            window.appearance = NSAppearance(named: look)
+            press("<Esc>gg0i")
+            try snap(window, "20-vim-insert-\(name)")
+            press("<Esc>3G0ci")
+            try snap(window, "21-vim-normal-\(name)")
+            press("<Esc>gg04l")
+            try snap(window, "22-vim-normal-title-\(name)")
+            press("4G0fRvt”o")
+            try snap(window, "23-vim-visual-\(name)")
+            press("<Esc>3GVj")
+            try snap(window, "24-vim-visual-line-\(name)")
+            press("<Esc>5G")
+            try snap(window, "25-vim-empty-line-\(name)")
+            press("Go<CR><Esc>")
+            try snap(window, "29-vim-end-\(name)")
+            press("uggP3G$")
+            try snap(window, "30-vim-line-end-\(name)")
+            press("uG$F👍qa/build")
+            try snap(window, "26-vim-search-recording-\(name)")
+            press("<Esc>qR")
+            try snap(window, "27-vim-replace-\(name)")
+            press("<Esc>")
+            tv.vimStatus.message = "The macro took too long and was stopped"
+            controller.aiState = .failed("Sample answer")
+            controller.render()
+            try snap(window, "28-vim-message-and-card-\(name)")
+            controller.aiState = .idle
+            controller.render()
+        }
+    }
+
     @Test(.enabled(if: dir != nil)) func libraryStates() throws {
         let workspace = tempWorkspace()
         _ = try workspace.apply(.createNote(.scratch, text: "Q4 planning notes\nconfirm scope\nrisks and owners"))

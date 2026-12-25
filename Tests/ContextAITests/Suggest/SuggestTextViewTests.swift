@@ -6,7 +6,7 @@ import Testing
 /// Random editing in a real text view in an off-screen window, wired as
 /// the app will wire it. What must be on screen is worked out here from
 /// the view and the requests alone.
-@Suite @MainActor struct SuggestTextViewTests {
+@Suite(.timeLimit(.minutes(120))) @MainActor struct SuggestTextViewTests {
     @MainActor final class Editor: NSObject, NSTextViewDelegate {
         let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         let history: UndoManager

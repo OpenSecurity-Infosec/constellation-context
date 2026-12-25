@@ -1,3 +1,4 @@
+import ContextDomain
 import Foundation
 
 extension AgentEditRequest {
@@ -26,14 +27,20 @@ extension AgentEditRequest {
     ///
     /// With an old `base` only its hash is known, so "unchanged since" means
     /// that the exact words to replace are still there, once.
+    ///
+    /// Words that reach into a password or key are not there: `read_note`
+    /// hides those, and counting them would let an AI guess one by letters.
     func place(in bytes: [UInt8]) throws(AgentEditError) -> [Range<Int>] {
         let version = NoteVersion.of(bytes)
+        let covered = BlackOut.cover(String(decoding: bytes, as: UTF8.self))
         var placed: [Range<Int>] = []
         for (i, change) in changes.enumerated() {
             let find = Array(change.find.utf8)
-            let matches = TextSearch.matches(of: find, in: bytes)
+            let matches = TextSearch.matches(of: find, in: bytes).filter { start in
+                !covered.spots.contains { $0.source.overlaps(start..<(start + find.count)) }
+            }
             guard let start = matches.first else {
-                let nearest = TextSearch.nearest(to: change.find, in: String(decoding: bytes, as: UTF8.self))
+                let nearest = TextSearch.nearest(to: change.find, in: covered.text)
                 if base == version { throw .notFound(change: i, nearest: nearest) }
                 throw .stale(change: i, passage: nearest, version: version)
             }
@@ -45,5 +52,29 @@ extension AgentEditRequest {
             placed.append(range)
         }
         return placed
+    }
+}
+
+extension BlackOut {
+    /// Whether every secret `before` hides is still hidden after `edits`, or
+    /// gone altogether. Changing the word "Password" beside one would show it
+    /// to the next AI that reads the note.
+    static func staysHidden(from before: [UInt8], by edits: [ByteEdit], to after: [UInt8]) -> Bool {
+        let spots = cover(String(decoding: before, as: UTF8.self)).spots.map(\.source)
+        guard !spots.isEmpty else { return true }
+        let hidden = cover(String(decoding: after, as: UTF8.self)).spots.map(\.source)
+        return spots.allSatisfy { spot in
+            var shift = 0
+            for edit in edits {
+                if edit.range.lowerBound <= spot.lowerBound, edit.range.upperBound >= spot.upperBound { return true }
+                if edit.range.upperBound <= spot.lowerBound {
+                    shift += edit.replacement.count - edit.range.count
+                } else if edit.range.lowerBound < spot.upperBound {
+                    return false
+                }
+            }
+            let moved = (spot.lowerBound + shift)..<(spot.upperBound + shift)
+            return hidden.contains { $0.lowerBound <= moved.lowerBound && $0.upperBound >= moved.upperBound }
+        }
     }
 }
