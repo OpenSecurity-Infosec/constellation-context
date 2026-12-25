@@ -5,10 +5,35 @@ import ContextVault
 @main struct ContextCLI {
     static func main() async {
         var args = Array(CommandLine.arguments.dropFirst())
-        var root = BaseVault.defaultRoot
-        if args.first == "--vault", args.count >= 2 {
-            root = URL(fileURLWithPath: args[1]); args.removeFirst(2)
+        var explicitVault: String?
+        var rest: [String] = []
+        var index = args.startIndex
+        while index < args.endIndex {
+            if args[index] == "--vault" {
+                guard index + 1 < args.endIndex else {
+                    fail("contextctl: --vault needs a path. Usage: contextctl [--vault PATH] list-projects | print-context PROJECT | add-document PROJECT FILE | mcp")
+                }
+                explicitVault = args[index + 1]
+                index += 2
+            } else {
+                rest = Array(args[index...])
+                break
+            }
         }
+        args = rest
+
+        let root: URL
+        do {
+            root = try VaultChoice.resolve(
+                explicit: explicitVault,
+                settingsURL: VaultChoice.settingsURL,
+                defaultRoot: BaseVault.defaultRoot)
+        } catch let error as ToolError {
+            fail("contextctl: \(error.message)")
+        } catch {
+            fail("contextctl: the vault could not be opened.")
+        }
+
         let automation = Automation(vault: BaseVault(root: root))
         if args == ["mcp"] {
             while let line = readLine() {
@@ -30,9 +55,16 @@ import ContextVault
             default: throw AutomationError.unknownOperation
             }
             print(try await automation.execute(name, arguments: parameters))
+        } catch let error as ToolError {
+            fail("contextctl: \(error.message)")
         } catch {
             FileHandle.standardError.write(Data("contextctl: operation failed. Usage: contextctl [--vault PATH] list-projects | print-context PROJECT | add-document PROJECT FILE | mcp\nContext printing requires all linked references to be available.\n".utf8))
             exit(1)
         }
+    }
+
+    private static func fail(_ message: String) -> Never {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+        exit(1)
     }
 }

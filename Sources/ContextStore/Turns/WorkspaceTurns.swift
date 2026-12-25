@@ -1,0 +1,393 @@
+import ContextVault
+import Foundation
+
+// MARK: - Commands
+
+extension Workspace {
+    /// Call through `apply(.agent(…))`, on the thread that stages typing.
+    func applyAgent(_ command: AgentCommand) throws -> AgentReply {
+        let files = TurnFiles(vault: vault)
+        switch command {
+        case .edit(let request, let saving):
+            try request.checkShape()
+            return try files.locked { try edit(request, saving: saving, files) }
+        case .undo(let id, let agent):
+            return try files.locked {
+                guard TurnFiles.isValid(id: id) else { throw AgentEditError.badTurnID }
+                // Why it can't be had is none of the AI's business.
+                guard let turn = try? existing(id, files), turn.agent == agent else { throw AgentEditError.noSuchTurn }
+                let report = undo(turn, by: .agent, files)
+                return AgentReply(turn: id, notes: report.notes.map { .init(path: $0.path, outcome: .init($0.outcome)) })
+            }
+        }
+    }
+
+    /// Call through `apply(.turn(…))`, on the thread that stages typing.
+    func applyTurn(_ command: TurnCommand) throws -> TurnReport {
+        let files = TurnFiles(vault: vault)
+        return try files.locked {
+            switch command {
+            case .keep(let id, let changes):
+                return try keep(id, changes, files)
+            case .drop(let id, let changes):
+                return try drop(id, changes, files)
+            case .undo(let id):
+                return undo(try existing(id, files), by: .person, files)
+            case .settle(let conflict, let choice):
+                return try settle(conflict, choice, files)
+            }
+        }
+    }
+
+    private enum Asker { case person, agent }
+
+    /// The note as this asker may know it: for an AI a private one is missing.
+    private func turnNote(_ path: String, for asker: Asker) -> TurnNote? {
+        guard let note = turnNote(path), asker == .person || !NotePrivacy.isPrivate(data: Data(note.bytes)) else { return nil }
+        return note
+    }
+
+    private func edit(_ request: AgentEditRequest, saving: AgentEditSaving, _ files: TurnFiles) throws -> AgentReply {
+        // To the second, which is what the file keeps.
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        var turn: AgentTurn
+        do {
+            turn = try existing(request.turn, files)
+        } catch AgentEditError.noSuchTurn {
+            turn = AgentTurn(id: request.turn, agent: request.agent, asked: request.asked, started: now)
+        } catch {
+            // Damaged. To an AI that is the same as someone else's.
+            throw AgentEditError.turnTaken
+        }
+        guard turn.agent == request.agent else { throw AgentEditError.turnTaken }
+        turn.asked = turn.asked ?? request.asked
+
+        guard let note = turnNote(request.path, for: .agent) else { throw AgentEditError.noSuchNote }
+        let ranges = try request.place(in: note.bytes)
+        let key = turn.remember(note.bytes)
+
+        // Move what already waits here onto the same text, so the new
+        // changes can be checked against it and kept together with it.
+        for placed in turn.placeWaiting(at: note.path, in: note.bytes) {
+            if let i = ranges.firstIndex(where: { $0.overlaps(placed.range) }) {
+                throw AgentEditError.alreadyWaiting(change: i, waiting: placed.changes[0])
+            }
+            if !placed.conflicts { turn.move(placed, to: key) }
+        }
+        let first = (turn.changes.map(\.id).max() ?? -1) + 1
+        for (i, change) in request.changes.enumerated() {
+            turn.changes.append(AgentChange(
+                id: first + i, path: note.path, find: change.find, replace: change.replace, why: change.why,
+                state: .waiting, spot: TextSpot(text: key, start: ranges[i].lowerBound, length: ranges[i].count)
+            ))
+        }
+        let added = Array(first..<(first + ranges.count))
+        let outcome: AgentReply.Outcome
+        switch saving {
+        case .hold:
+            try files.save(turn)
+            outcome = .waiting(version: note.version)
+        case .rightAway:
+            let result = keep(Set(added), at: note.path, of: &turn, files)
+            outcome = .init(result)
+            if result == .readOnly { throw AgentEditError.readOnly }
+            // It was to be saved or refused, never left waiting.
+            guard case .saved = result else {
+                turn.changes.removeAll { added.contains($0.id) }
+                try files.save(turn)
+                throw AgentEditError.couldNotSave
+            }
+        }
+        return AgentReply(turn: turn.id, added: added, notes: [.init(path: note.path, outcome: outcome)])
+    }
+
+    private func keep(_ id: String, _ changes: Set<Int>?, _ files: TurnFiles) throws -> TurnReport {
+        var turn = try existing(id, files)
+        let chosen = try turn.waiting(changes)
+        var report = TurnReport(turn: id)
+        for path in turn.paths(of: chosen) {
+            let outcome = keep(chosen.intersection(turn.waiting(at: path)), at: path, of: &turn, files)
+            report.notes.append(.init(path: path, outcome: outcome, stillWaiting: turn.waiting(at: path)))
+        }
+        return report
+    }
+
+    private func drop(_ id: String, _ changes: Set<Int>?, _ files: TurnFiles) throws -> TurnReport {
+        var turn = try existing(id, files)
+        let chosen = try turn.waiting(changes)
+        let before = turn
+        turn.set(.dropped, chosen)
+        try files.save(turn)
+        return TurnReport(turn: id, notes: turn.paths(of: chosen).map {
+            note($0, .unchanged, from: before, to: turn)
+        })
+    }
+
+    private func undo(_ turn: AgentTurn, by asker: Asker, _ files: TurnFiles) -> TurnReport {
+        var turn = turn
+        var report = TurnReport(turn: turn.id)
+        for path in turn.paths where turn.saves.contains(where: { $0.path == path }) || !turn.waiting(at: path).isEmpty {
+            let before = turn
+            let outcome = undo(at: path, of: &turn, by: asker, files)
+            report.notes.append(note(path, outcome, from: before, to: turn))
+        }
+        return report
+    }
+
+    private func settle(_ conflict: TurnConflict, _ choice: TurnChoice, _ files: TurnFiles) throws -> TurnReport {
+        var turn = try existing(conflict.turn, files)
+        let before = turn
+        let path = conflict.path
+        if case .keep(let ids) = conflict.action {
+            // The value comes back from outside; its changes must be this note's.
+            if let stranger = try turn.waiting(ids).subtracting(turn.waiting(at: path)).min() {
+                throw AgentEditError.noSuchChange(stranger)
+            }
+        }
+        let outcome: TurnOutcome
+        switch (conflict.action, choice) {
+        case (.keep(let ids), .current):
+            turn.set(.dropped, ids)
+            try files.save(turn)
+            outcome = .unchanged
+        case (.undo, .current):
+            // Settled: the note stays, and nothing more of the turn is wanted.
+            turn.set(.dropped, Set(turn.waiting(at: path)))
+            try files.save(turn)
+            outcome = .unchanged
+        case (.keep(let ids), .other):
+            outcome = keep(ids, at: path, of: &turn, files, force: conflict)
+        case (.undo, .other):
+            outcome = undo(at: path, of: &turn, by: .person, files, force: conflict)
+        }
+        return TurnReport(turn: turn.id, notes: [note(path, outcome, from: before, to: turn)])
+    }
+
+    private func note(_ path: String, _ outcome: TurnOutcome, from before: AgentTurn, to after: AgentTurn) -> TurnReport.Note {
+        let dropped = Set(after.changes.filter { $0.state == .dropped }.map(\.id))
+        return .init(
+            path: path, outcome: outcome,
+            dropped: before.waiting(at: path).filter(dropped.contains), stillWaiting: after.waiting(at: path)
+        )
+    }
+
+    private func existing(_ id: String, _ files: TurnFiles) throws -> AgentTurn {
+        guard let turn = try files.load(id) else { throw AgentEditError.noSuchTurn }
+        return recovered(turn)
+    }
+
+    /// `keep` records a save before it writes the note. If the note still has
+    /// the bytes from before, the write never happened (a crash) or was taken
+    /// back by hand; either way the changes are waiting.
+    private func recovered(_ turn: AgentTurn) -> AgentTurn {
+        var turn = turn
+        for save in turn.lastSaves where noteFile(save.path, has: save.before, size: save.beforeSize) {
+            turn.saves.removeAll { $0 == save }
+            turn.set(.waiting, Set(save.changes))
+        }
+        return turn
+    }
+
+    // MARK: One note
+
+    /// `force` is the conflict the person has seen and answered. It counts
+    /// only while the two versions are still the ones they were shown.
+    private func keep(
+        _ ids: Set<Int>, at path: String, of turn: inout AgentTurn, _ files: TurnFiles, force: TurnConflict? = nil
+    ) -> TurnOutcome {
+        guard let note = turnNote(path) else { return .missing }
+        if note.isReadOnly { return .readOnly }
+        let all = turn.placeWaiting(at: path, in: note.bytes)
+        let plan = turn.placeWaiting(at: path, in: note.bytes, only: ids)
+        let (after, inverse) = TextMerge.apply(plan, to: note.bytes)
+        let done = Set(plan.flatMap(\.changes))
+        if plan.contains(where: \.conflicts) || done != ids {
+            let conflict = self.conflict(turn.id, .keep(ids), note, other: after)
+            guard conflict == force else { return .conflict(conflict) }
+        }
+
+        let before = turn
+        let key = turn.remember(after)
+        turn.saves.append(TurnSave(
+            path: path, changes: done.sorted(),
+            before: NoteVersion.fullHash(note.bytes), beforeSize: note.bytes.count,
+            inverse: inverse.map {
+                .init(
+                    spot: TextSpot(text: key, start: $0.range.lowerBound, length: $0.range.count),
+                    original: Data($0.replacement), changes: $0.changes
+                )
+            }
+        ))
+        turn.set(.kept, done)
+        // What still waits here now waits in the new text.
+        for var rest in all where !rest.conflicts && done.isDisjoint(with: rest.changes) {
+            guard !plan.contains(where: { $0.range.overlaps(rest.range) }) else { continue }
+            let shift = plan.filter { $0.range.upperBound <= rest.range.lowerBound }
+                .reduce(0) { $0 + $1.replacement.count - $1.range.count }
+            rest.range = (rest.range.lowerBound + shift)..<(rest.range.upperBound + shift)
+            turn.move(rest, to: key)
+        }
+        // The record goes first: a crash in between then leaves a save that
+        // `recovered` sees through, never a change that can't be taken back.
+        guard (try? files.save(turn)) != nil else {
+            turn = before
+            return .notSaved
+        }
+        if after == note.bytes { return .unchanged }
+        guard write(after, to: note) else {
+            turn = before
+            try? files.save(turn)
+            return .notSaved
+        }
+        return .saved(version: NoteVersion.of(after))
+    }
+
+    private func undo(
+        at path: String, of turn: inout AgentTurn, by asker: Asker, _ files: TurnFiles, force: TurnConflict? = nil
+    ) -> TurnOutcome {
+        let before = turn
+        let saves = turn.saves.filter { $0.path == path }
+        guard let note = turnNote(path, for: asker) else { return .missing }
+        var bytes = note.bytes
+        var clashes = false
+        for save in saves.reversed() {
+            let edits = save.inverse.map {
+                ByteEdit(range: $0.spot.range, replacement: Array($0.original), changes: $0.changes)
+            }
+            let plan = TextMerge.rebase(edits, from: turn.text(save.inverse[0].spot.text), to: bytes)
+            clashes = clashes || plan.contains(where: \.conflicts)
+            bytes = TextMerge.apply(plan, to: bytes).text
+        }
+        if clashes, bytes != note.bytes {
+            let conflict = self.conflict(turn.id, .undo, note, other: bytes)
+            guard conflict == force else { return .conflict(conflict) }
+        }
+        let same = bytes == note.bytes
+        if !same, note.isReadOnly { return .readOnly }
+        // The note goes first here. If the record can't follow, the turn can
+        // still be undone, and doing that again finds nothing left to do.
+        if !same, !write(bytes, to: note) { return .notSaved }
+        turn.saves.removeAll { $0.path == path }
+        turn.set(.undone, Set(saves.flatMap(\.changes)))
+        turn.set(.dropped, Set(turn.waiting(at: path)))
+        if (try? files.save(turn)) == nil {
+            turn = before
+            if same { return .notSaved }
+        }
+        return same ? .unchanged : .saved(version: NoteVersion.of(bytes))
+    }
+
+    private func conflict(_ turn: String, _ action: TurnConflict.Action, _ note: TurnNote, other: [UInt8]) -> TurnConflict {
+        TurnConflict(
+            turn: turn, path: note.path, action: action, version: note.version,
+            current: note.text, other: String(decoding: other, as: UTF8.self)
+        )
+    }
+}
+
+private extension AgentReply.Outcome {
+    init(_ outcome: TurnOutcome) {
+        self = switch outcome {
+        case .saved(let version): .saved(version: version)
+        case .unchanged: .unchanged
+        case .conflict: .needsPerson
+        case .missing: .missing
+        case .readOnly: .readOnly
+        case .notSaved: .notSaved
+        }
+    }
+}
+
+// MARK: - For the editor
+
+extension Workspace {
+    /// One turn, for the person.
+    public func agentTurn(_ id: String) throws -> AgentTurn? {
+        try TurnFiles(vault: vault).load(id).map(recovered)
+    }
+
+    /// Every turn on record. For the person's own screens: it
+    /// shows all AIs' work, so never answer an AI with it.
+    public func agentTurns() -> AgentTurnList {
+        var list = TurnFiles(vault: vault).all()
+        list.turns = list.turns.map(recovered)
+        return list
+    }
+
+    /// The vault path of an open note, as turns name it. Nil until the note
+    /// has a file.
+    public func turnPath(of url: URL?) -> String? {
+        guard let path = url.flatMap(vault.relativePath(of:)) else { return nil }
+        return resolve(path)?.path
+    }
+
+    /// Waiting changes for one note, placed in `text`, which is what the
+    /// editor shows and may be ahead of the file. Reads no disk, so it can
+    /// follow typing. In the order they appear.
+    public static func agentMarks(for path: String, in text: String, turns: [AgentTurn]) -> [AgentMark] {
+        var text = text
+        text.makeContiguousUTF8()
+        let bytes = Array(text.utf8)
+        return turns.flatMap { turn in
+            turn.placeWaiting(at: path, in: bytes, joined: false).map { placed in
+                AgentMark(
+                    turn: turn.id, agent: turn.agent, change: placed.changes[0],
+                    why: turn.changes.first { $0.id == placed.changes[0] }?.why ?? "",
+                    range: utf16Range(placed.range, in: text),
+                    replacement: String(decoding: placed.replacement, as: UTF8.self),
+                    isConflicted: placed.conflicts
+                )
+            }
+        }.sorted { $0.range.location < $1.range.location }
+    }
+}
+
+// MARK: - Turn bookkeeping
+
+extension AgentTurn {
+    /// Where the waiting changes to a note belong in its current text. Any
+    /// that can't go in beside the others are left out. `joined: false` gives
+    /// every change by itself, even when two met the same edit.
+    func placeWaiting(at path: String, in bytes: [UInt8], only ids: Set<Int>? = nil, joined: Bool = true) -> [ByteEdit] {
+        let here = waiting.filter { $0.path == path && ids?.contains($0.id) != false }
+        var out: [ByteEdit] = []
+        for (key, group) in Dictionary(grouping: here, by: \.spot.text).sorted(by: { $0.key < $1.key }) {
+            let edits = group.map(edit).sorted { $0.range.lowerBound < $1.range.lowerBound }
+            let base = text(key)
+            for edit in TextMerge.rebase(edits, from: base, to: bytes, joined: joined) where !joined || !out.contains(where: { meets($0.range, edit.range) }) { out.append(edit) }
+        }
+        return out.sorted { $0.range.lowerBound < $1.range.lowerBound }
+    }
+
+    private func meets(_ a: Range<Int>, _ b: Range<Int>) -> Bool {
+        a.lowerBound == b.lowerBound || a.overlaps(b)
+            || a.isEmpty && b.contains(a.lowerBound) || b.isEmpty && a.contains(b.lowerBound)
+    }
+
+    /// The given changes, or all; each must be waiting.
+    fileprivate func waiting(_ ids: Set<Int>?) throws(AgentEditError) -> Set<Int> {
+        let open = Set(waiting.map(\.id))
+        guard let ids else { return open }
+        guard !ids.isEmpty else { throw .nothingChosen }
+        if let stranger = ids.subtracting(open).min() { throw .noSuchChange(stranger) }
+        return ids
+    }
+
+    fileprivate func waiting(at path: String) -> [Int] {
+        waiting.filter { $0.path == path }.map(\.id)
+    }
+
+    fileprivate func paths(of ids: Set<Int>) -> [String] {
+        paths.filter { path in changes.contains { $0.path == path && ids.contains($0.id) } }
+    }
+
+    fileprivate mutating func set(_ state: AgentChange.State, _ ids: Set<Int>) {
+        for i in changes.indices where ids.contains(changes[i].id) { changes[i].state = state }
+    }
+
+    fileprivate mutating func move(_ placed: ByteEdit, to key: String) {
+        for i in changes.indices where placed.changes.contains(changes[i].id) {
+            changes[i].spot = TextSpot(text: key, start: placed.range.lowerBound, length: placed.range.count)
+        }
+    }
+}
