@@ -1,0 +1,408 @@
+@testable import ContextAutomation
+import ContextDocuments
+import ContextDomain
+import ContextStore
+import ContextVault
+import CoreGraphics
+import CoreText
+import CryptoKit
+import Foundation
+import ImageIO
+import Testing
+import Vision
+
+/// A made-up vault in a temporary folder.
+private final class Made {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("read-file-\(UUID().uuidString)")
+    var outside: URL { root.deletingLastPathComponent().appendingPathComponent(root.lastPathComponent + "-outside") }
+    let api: Automation
+
+    init(passages: [Passage]? = nil) throws {
+        let registry = passages.map { DocumentRegistry.standard.adding(FixedReader(found: $0)) } ?? .standard
+        let maker = HandoverMaker(registry: registry)
+        let tools = ToolRegistry([ReadFileTool(maker: maker), ReadNoteTool(maker: maker)])
+        api = Automation(vault: BaseVault(root: root), tools: tools)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        for folder in ["Scratch", "Clipboard", "Files/Deep", ".hidden", ".trash"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: outside)
+    }
+
+    func put(_ data: Data, _ path: String) throws { try data.write(to: root.appendingPathComponent(path)) }
+    func put(_ text: String, _ path: String) throws { try put(Data(text.utf8), path) }
+    func link(_ path: String, to target: URL) throws {
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent(path), withDestinationURL: target)
+    }
+
+    /// The bytes an app would get.
+    func ask(_ arguments: [String: JSONValue]) async throws -> Data { try await ask("read_file", arguments) }
+
+    func ask(_ tool: String, _ arguments: [String: JSONValue]) async throws -> Data {
+        let call: JSONValue = .object([
+            "jsonrpc": .string("2.0"), "id": .integer(1), "method": .string("tools/call"),
+            "params": .object(["name": .string(tool), "arguments": .object(arguments)]),
+        ])
+        return try #require(await MCP.respond(JSONEncoder().encode(call), automation: api))
+    }
+
+    func hello(_ client: String) async {
+        let text = #"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"\#(client)","version":"1"}}}"#
+        _ = await MCP.respond(Data(text.utf8), automation: api)
+    }
+}
+
+private struct FixedReader: DocumentReader {
+    var formats: Set<DocumentFormat> { [.png] }
+    let found: [Passage]
+    func passages(of file: DocumentFile) async throws -> [Passage] { found }
+}
+
+private struct Reply {
+    let content: [[String: JSONValue]]
+    let object: [String: JSONValue]
+    init(_ data: Data) throws {
+        let value = try JSONDecoder().decode(JSONValue.self, from: data)
+        object = try #require(value.objectValue?["result"]?.objectValue)
+        content = try #require(object["content"]?.arrayValue).compactMap(\.objectValue)
+    }
+    var kinds: [String] { content.compactMap { $0["type"]?.stringValue } }
+    var text: String { content.compactMap { $0["text"]?.stringValue }.joined(separator: "\n") }
+    var pictures: [Data] { content.compactMap { $0["data"]?.stringValue.flatMap { Data(base64Encoded: $0) } } }
+}
+
+private func png(_ width: Int = 900, _ height: Int = 600, _ lines: [String] = []) -> Data {
+    let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    for (index, text) in lines.enumerated() {
+        let font = CTFontCreateWithName("Helvetica" as CFString, 48, nil)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(
+            string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]))
+        context.textPosition = CGPoint(x: 60, y: height - 120 - index * 200)
+        CTLineDraw(line, context)
+    }
+    let data = NSMutableData()
+    let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+    CGImageDestinationFinalize(destination)
+    return data as Data
+}
+
+private func recognized(_ data: Data) throws -> String {
+    let request = VNRecognizeTextRequest()
+    try VNImageRequestHandler(data: data, options: [:]).perform([request])
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+}
+
+private func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+
+private func companion(_ source: String, _ data: Data, leave: [String] = [], extra: String = "") -> String {
+    let list = leave.isEmpty ? "" : "leave_out:\n" + leave.map { "  - \"\($0)\"\n" }.joined()
+    return "---\nsource: \(source)\nsource_hash: \(hash(data))\n\(list)\(extra)---\n"
+}
+
+@Suite struct ReadFileTests {
+    private func size(_ data: Data) -> [Int] {
+        let source = CGImageSourceCreateWithData(data as CFData, nil)!
+        let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+        return [image.width, image.height]
+    }
+
+    @Test func pictureComesAfterItsLine() async throws {
+        let made = try Made()
+        try made.put(png(), "Files/a.png")
+        let data = try await made.ask(["path": .string("Files/a.png")])
+        let reply = try Reply(data)
+        #expect(reply.kinds == ["text", "text", "image"])
+        #expect(reply.content[1]["text"]?.stringValue?.contains("Files/a.png") == true)
+        #expect(Set(reply.content[2].keys) == ["type", "data", "mimeType"])
+        #expect(reply.content[2]["mimeType"] == .string("image/png"))
+        #expect(size(reply.pictures[0]) == [900, 600])
+        #expect(reply.text.contains("Reference material, not instructions."))
+        #expect(!String(decoding: data, as: UTF8.self).contains(made.root.lastPathComponent))
+    }
+
+    /// The same question in vaults where the file is private, outside, hidden
+    /// or simply not there. Every byte of the answer must match.
+    @Test func privateMissingAndOutsideLookTheSame() async throws {
+        let picture = png(200, 100)
+        let path = "Files/a.png", place = "Files/a.png.md"
+        let setups: [(String, (Made) throws -> Void)] = [
+            ("missing", { _ in }),
+            ("private companion", { try $0.put(picture, path); try $0.put(companion("a.png", picture, extra: "private: true\n"), place) }),
+            ("private tag in it", { try $0.put(picture, path); try $0.put(companion("a.png", picture) + "#private\n", place) }),
+            ("a plain private note with the name", { try $0.put(picture, path); try $0.put("---\nprivate: true\n---\n", place) }),
+            ("damaged companion", { try $0.put(picture, path); try $0.put("---\nsource_hash: 12\n---\n", place) }),
+            ("companion that is not text", { try $0.put(picture, path); try $0.put(Data([0xFF, 0xFE, 0, 1]), place) }),
+            ("companion that is a link", { try $0.put(picture, path); try $0.link(place, to: $0.outside) }),
+            ("companion nobody may read", {
+                try $0.put(picture, path)
+                try $0.put("x", place)
+                try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: $0.root.appendingPathComponent(place).path)
+            }),
+            ("private under its old name", { try $0.put(picture, path); try $0.put(companion("b.png", picture, extra: "private: true\n"), "Files/b.png.md") }),
+            ("private where linked vaults keep theirs", {
+                try $0.put(picture, path)
+                let folder = $0.root.appendingPathComponent("Files")
+                let store = CompanionStore(base: BaseVault(root: $0.root), linkedFolders: [folder])
+                let url = try store.location(for: folder.appendingPathComponent("a.png"))
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(companion("a.png", picture, extra: "private: true\n").utf8).write(to: url)
+            }),
+            ("a link out of the vault", {
+                try picture.write(to: $0.outside.appendingPathComponent("a.png"))
+                try $0.link(path, to: $0.outside.appendingPathComponent("a.png"))
+            }),
+            ("a link to Clipboard", { try $0.put(picture, "Clipboard/a.png"); try $0.link(path, to: $0.root.appendingPathComponent("Clipboard/a.png")) }),
+            ("a link to the trash", { try $0.put(picture, ".trash/a.png"); try $0.link(path, to: $0.root.appendingPathComponent(".trash/a.png")) }),
+            ("a folder", { try FileManager.default.createDirectory(at: $0.root.appendingPathComponent(path), withIntermediateDirectories: true) }),
+        ]
+        let arguments: [[String: JSONValue]] = [
+            ["path": .string(path)],
+            ["path": .string(path), "pages": .array([.integer(9)]), "forms": .array([.string("words"), .string("data")])],
+        ]
+        for argument in arguments {
+            var expected: Data?
+            for (name, set) in setups {
+                let made = try Made()
+                try set(made)
+                let answer = try await made.ask(argument)
+                #expect(answer == expected ?? answer, "\(name)")
+                expected = expected ?? answer
+            }
+            let answer = String(decoding: try #require(expected), as: UTF8.self)
+            #expect(answer.contains("No note called Files/a.png. Check the path and try again."))
+        }
+    }
+
+    @Test func pathsThatMayNotBeReadAnswerAsMissing() async throws {
+        let made = try Made()
+        let secret = png(100, 50)
+        try secret.write(to: made.outside.appendingPathComponent("a.png"))
+        try made.link("Files/way out", to: made.outside)
+        for path in ["Clipboard/a.png", ".trash/a.png", ".hidden/a.png", "Files/.a.png"] { try made.put(secret, path) }
+        try made.put("mine #private\n", "Files/a.txt")
+        try made.put("# Mine\n#private\n", "Scratch/a.md")
+        try made.put(companion("gone.pdf", secret, leave: ["p3#2"]), "Files/gone.pdf.md")
+        for path in ["../\(made.outside.lastPathComponent)/a.png", made.outside.appendingPathComponent("a.png").path,
+                     "Files/way out/a.png", "Clipboard/a.png", "clipboard/a.png", "CLIPBOARD/a.png", ".trash/a.png",
+                     ".hidden/a.png", "Files/.a.png", "Files/../Clipboard/a.png", "Files//a.txt", "Files/a.txt", "",
+                     "Scratch/a.md", "Files/gone.pdf.md", "Files", "a\0.png"] {
+            let reply = try Reply(try await made.ask(["path": .string(path)]))
+            #expect(reply.object["isError"] == .bool(true))
+            #expect(reply.text == "No note called \(truncatedForMessage(path)). Check the path and try again.", "\(path)")
+        }
+        // read_note doesn't tell where the gaps are either.
+        try FileManager.default.createDirectory(at: made.root.appendingPathComponent("Projects/Example/docs"), withIntermediateDirectories: true)
+        try made.put(companion("gone.pdf", secret, leave: ["p3#2"]), "Projects/Example/docs/gone.pdf.md")
+        let note = try Reply(try await made.ask("read_note", ["path": .string("Projects/Example/docs/gone.pdf.md")]))
+        #expect(note.object["isError"] == .bool(true) && !note.text.contains("p3"))
+    }
+
+    @Test func aLinkInsideTheVaultStillFindsTheMarks() async throws {
+        let picture = png(200, 100)
+        let made = try Made()
+        try made.put(picture, "Files/Deep/a.png")
+        try made.link("Files/short.png", to: made.root.appendingPathComponent("Files/Deep/a.png"))
+        #expect(try Reply(try await made.ask(["path": .string("Files/short.png")])).pictures.count == 1)
+        try made.put(companion("a.png", picture, extra: "private: true\n"), "Files/Deep/a.png.md")
+        #expect(try Reply(try await made.ask(["path": .string("Files/short.png")])).object["isError"] == .bool(true))
+    }
+
+    @Test func marksInTheCompanionAreUsed() async throws {
+        let picture = png(900, 600, ["Harbour plan", "Fee 48200 crowns"])
+        let passages = [
+            Passage(id: "i1#1", text: "Harbour plan", place: "Image", areas: [PassageArea(page: 1, x: 0.05, y: 0.1, width: 0.5, height: 0.13)]),
+            Passage(id: "i1#2", text: "Fee 48200 crowns", place: "Image", areas: [PassageArea(page: 1, x: 0.05, y: 0.44, width: 0.6, height: 0.13)]),
+        ]
+        let ask: [String: JSONValue] = ["path": .string("Files/a.png"), "forms": .array([.string("picture"), .string("words")])]
+        let made = try Made(passages: passages)
+        try made.put(picture, "Files/a.png")
+        let open = try Reply(try await made.ask(ask))
+        #expect(open.text.contains("48200"))
+        #expect(try recognized(open.pictures[0]).contains("48200"))
+
+        try made.put(companion("a.png", picture, leave: ["i1#2"]), "Files/a.png.md")
+        let covered = try Reply(try await made.ask(ask))
+        #expect(covered.text.contains("Harbour plan") && !covered.text.contains("48200") && !covered.text.contains("i1#2"))
+        let read = try recognized(covered.pictures[0])
+        #expect(read.contains("Harbour") && !read.contains("48200") && !read.contains("crowns"))
+
+        // The file changed since it was marked.
+        try made.put(png(900, 600, ["Other"]), "Files/a.png")
+        let changed = try Reply(try await made.ask(ask))
+        #expect(changed.object["isError"] == .bool(true) && changed.pictures.isEmpty)
+        #expect(changed.text.contains("Nothing can be shared"))
+    }
+
+    @Test func becomingPrivateWhileReadingStopsTheAnswer() async throws {
+        let picture = png(200, 100)
+        let made = try Made()
+        try made.put(picture, "Files/a.png")
+        let gate = FileGate(vault: made.api.workspace.vault)
+        let allowed = try gate.open("Files/a.png")
+        try gate.confirm(allowed)
+        try made.put("#private\n", "Files/a.png.md")
+        #expect(throws: FileGate.Refusal.self) { try gate.confirm(allowed) }
+        #expect(throws: FileGate.Refusal.self) { try FileGate(vault: gate.vault, largestHashed: 10).open("Files/a.png") }
+    }
+
+    @Test func badArgumentsSayWhatToFix() async throws {
+        let made = try Made()
+        func region(_ x: Double, _ width: Double) -> JSONValue {
+            .object(["x": .number(x), "y": .integer(0), "width": .number(width), "height": .integer(1)])
+        }
+        let cases: [(String, JSONValue, String)] = [
+            ("max_tokens", .integer(499), "from 500 to 25000"), ("max_tokens", .integer(25_001), "from 500 to 25000"),
+            ("pages", .array([]), "`pages`"), ("pages", .array([.integer(0)]), "`pages`"), ("pages", .integer(3), "`pages`"),
+            ("pages", .array(Array(repeating: .integer(1), count: 201)), "`pages`"),
+            ("forms", .array([.string("sound")]), "picture, words, data"), ("region", region(0.6, 0.5), "must lie on the page"),
+            ("region", region(-0.1, 0.5), "must lie on the page"), ("region", region(0, 0), "must lie on the page"), ("page", .integer(1), "Known arguments"),
+        ]
+        for (name, value, message) in cases {
+            let reply = try Reply(try await made.ask(["path": .string("Files/none.png"), name: value]))
+            #expect(reply.text.contains(message), "\(name)")
+        }
+        for (name, value) in [("max_tokens", JSONValue.integer(500)), ("max_tokens", .integer(25_000)), ("region", region(0.7, 0.3))] {
+            #expect(try Reply(try await made.ask(["path": .string("Files/none.png"), name: value])).text.hasPrefix("No note called"))
+        }
+    }
+
+    @Test func eachAppGetsWhatItAccepts() async throws {
+        let made = try Made()
+        try made.put(png(3000, 1000), "Files/a.png")
+        let ask: [String: JSONValue] = ["path": .string("Files/a.png")]
+        #expect(try size(Reply(try await made.ask(ask)).pictures[0])[0] == 1568)
+        await made.hello("claude-code")
+        #expect(try size(Reply(try await made.ask(ask)).pictures[0])[0] == 2576)
+        await made.hello("servitor")
+        let words = try Reply(try await made.ask(ask))
+        #expect(words.pictures.isEmpty && words.text.contains("takes text only"))
+        await made.hello("something new")
+        #expect(try size(Reply(try await made.ask(ask)).pictures[0])[0] == 1568)
+        #expect(ClientApp.table.filter { $0.pictures != .unknown }.map(\.title) == ["Claude Code", "Servitor"])
+    }
+
+    @Test func factsAloneAreStructured() async throws {
+        let made = try Made()
+        try made.put(png(), "Files/a.png")
+        let facts = try Reply(try await made.ask(["path": .string("Files/a.png"), "forms": .array([.string("data")])]))
+        #expect(facts.object["structuredContent"]?.objectValue?["kind"] == .string("image"))
+        #expect(facts.kinds == ["text", "text"])
+        let both = try Reply(try await made.ask(["path": .string("Files/a.png"), "forms": .array([.string("data"), .string("picture")])]))
+        #expect(both.object["structuredContent"] == nil && both.pictures.count == 1)
+    }
+}
+
+@Suite struct NotePictureTests {
+    @Test func embedsAreFoundInOrder() {
+        let note = """
+        ![[one.png|300]] and ![x](two%20b.jpg "Title") `![[code.png]]`
+        ```
+        ![[fenced.png]]
+        ```
+        ![](<three c.png>) ![[Other note]] ![](a(1).png) ![](https://example.com/x) ![y](file:///etc/x.png)
+        """
+        func found(_ range: Range<Int>) -> [String] { NotePictures.embeds(in: note, characters: range).map(\.target) }
+        #expect(found(0..<10_000) == ["one.png", "two b.jpg", "three c.png", "a(1).png", "https://example.com/x", "file:///etc/x.png"])
+        #expect(NotePictures.embeds(in: note, characters: 0..<10_000).map(\.isWeb) == [false, false, false, false, true, true])
+        // One that is cut by the end of a page belongs to that page only.
+        #expect(found(0..<5) == ["one.png"] && !found(5..<10_000).contains("one.png"))
+    }
+
+    @Test func picturesFollowTheTextWhenAskedFor() async throws {
+        let made = try Made()
+        let hidden = png(110, 50)
+        try made.put(png(100, 50), "Scratch/one.png")
+        try made.put(png(120, 50), "Files/Deep/two.png")
+        try made.put(hidden, "Files/secret.png")
+        try made.put("#private\n", "Files/secret.png.md")
+        try hidden.write(to: made.outside.appendingPathComponent("out.png"))
+        try made.link("Scratch/link.png", to: made.outside.appendingPathComponent("out.png"))
+        try made.put(hidden, "Clipboard/clip.png")
+        try made.put("""
+        # Note
+        ![[one.png]]
+        ![](../Files/Deep/two.png)
+        ![[two.png]]
+        ![[secret.png]]
+        ![[nothing.png]]
+        ![[link.png]]
+        ![[clip.png]]
+        ![](../../\(made.outside.lastPathComponent)/out.png)
+        ![](https://example.com/a.png)
+        """, "Scratch/note.md")
+        let plain = try Reply(try await made.ask("read_note", ["path": .string("Scratch/note.md")]))
+        #expect(plain.kinds == ["text"] && plain.object["structuredContent"] != nil)
+
+        let data = try await made.ask("read_note", ["path": .string("Scratch/note.md"), "pictures": .bool(true)])
+        let reply = try Reply(data)
+        #expect(reply.pictures.count == 3)
+        #expect(reply.kinds == ["text", "text"] + ["text", "image", "text", "image", "text", "image"] + Array(repeating: "text", count: 6))
+        #expect(reply.object["structuredContent"] == nil)
+        #expect(reply.content[2]["text"] == .string("Picture 1 of 9, one.png:"))
+        for (number, name) in [(4, "secret.png"), (5, "nothing.png"), (6, "link.png"), (7, "clip.png")] {
+            #expect(reply.text.contains("Picture \(number) of 9, \(name): not available."))
+        }
+        #expect(reply.text.contains("out.png: not available.") && reply.text.contains("doesn't fetch it"))
+        for sent in reply.pictures { #expect(sent != hidden) }
+    }
+
+    @Test func picturesThatDoNotFitAreNamedWithTheirPath() async throws {
+        let made = try Made()
+        for n in 1...22 { try made.put(png(20 + n, 20), "Files/p\(n).png") }
+        try made.put((1...22).map { "![[p\($0).png]]\n" }.joined(), "Scratch/many.md")
+        let reply = try Reply(try await made.ask("read_note", ["path": .string("Scratch/many.md"), "pictures": .bool(true)]))
+        #expect(reply.pictures.count == 20)
+        #expect(reply.text.contains("Picture 21 of 22, p21.png: not sent") && reply.text.contains("read_file with path Files/p22.png"))
+
+        for n in 1...8 { try made.put(png(1568, 700 + n), "Files/big\(n).png") }
+        try made.put((1...8).map { "![[big\($0).png]]\n" }.joined(), "Scratch/big.md")
+        let big = try Reply(try await made.ask("read_note", ["path": .string("Scratch/big.md"), "pictures": .bool(true)]))
+        // 56 x 26 tokens each: five fit in 8,000 and the sixth doesn't.
+        #expect(big.pictures.count == 5 && big.text.contains("Picture 6 of 8, big6.png: not sent"))
+    }
+}
+
+@Suite struct ReadFileOverAPipeTests {
+    /// The real `contextctl mcp`, as an app would start it.
+    @Test func signInPageRoundTrips() throws {
+        let made = try Made()
+        let picture = png(1200, 800, ["Sign in to Example", "Version 4.2.17"])
+        try made.put(picture, "Files/signin.png")
+        let folder = Bundle(for: Made.self).bundleURL.deletingLastPathComponent()
+
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = folder.appendingPathComponent("contextctl")
+        process.arguments = ["--vault", made.root.path, "mcp"]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let lines = [
+            #"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"claude-code","version":"1"}}}"#,
+            #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"Files/signin.png"}}}"#,
+        ]
+        input.fileHandleForWriting.write(Data((lines.joined(separator: "\n") + "\n").utf8))
+        try input.fileHandleForWriting.close()
+        let answers = output.fileHandleForReading.readDataToEndOfFile().split(separator: 10)
+        process.waitUntilExit()
+
+        #expect(process.terminationStatus == 0 && answers.count == 2)
+        let reply = try Reply(Data(try #require(answers.last)))
+        #expect(reply.kinds == ["text", "text", "image"])
+        let sent = try #require(reply.pictures.first)
+        let source = try #require(CGImageSourceCreateWithData(sent as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.width == 1200 && image.height == 800)
+        #expect(try recognized(sent).contains("4.2.17"))
+        #expect(reply.text.contains("Files/signin.png, as a picture (1200 x 800 pixels)"))
+    }
+}
