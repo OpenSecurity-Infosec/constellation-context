@@ -64,6 +64,8 @@ public final class WhiteboardDocument {
     public var onStateChange: ((State) -> Void)?
     /// The board now holds what somebody else saved; show it.
     public var onJoin: ((EditOutcome) -> Void)?
+    /// Gets ready to draw the shapes that a join is about to bring.
+    public var beforeJoin: (([CanvasElement]) async -> Void)?
 
     public var isDirty: Bool { editor.revision != savedRevision }
     /// Somebody may have saved over the file since it was last looked at.
@@ -102,7 +104,7 @@ public final class WhiteboardDocument {
 
     public static func open(load: @escaping Load, save: @escaping Save, saveCopy: @escaping SaveCopy) async throws -> WhiteboardDocument {
         let file = try await load()
-        return WhiteboardDocument(editor: BoardEditor(file: try BoardFile(file.data)), expectedVersion: file.version,
+        return WhiteboardDocument(editor: BoardEditor(file: try await read(file.data)), expectedVersion: file.version,
                                   save: save, load: load, saveCopy: saveCopy)
     }
 
@@ -244,7 +246,7 @@ public final class WhiteboardDocument {
                 // A file that is gone can only be answered with a copy.
                 guard let newest = try? await load() else { return .mismatch }
                 if newest.version == expectedVersion { return .saved }
-                guard join(newest) else { return .mismatch }
+                guard await join(newest) else { return .mismatch }
                 let revision = editor.revision
                 guard let data = try? await Self.encoded(editor.file) else { return .mismatch }
                 if data == newest.data {
@@ -262,7 +264,7 @@ public final class WhiteboardDocument {
                 return .saved
             } catch is WhiteboardSaveConflict {
                 guard let newest = try? await load() else { return .mismatch }
-                guard join(newest) else { return .mismatch }
+                guard await join(newest) else { return .mismatch }
             } catch {
                 return .failed
             }
@@ -270,11 +272,24 @@ public final class WhiteboardDocument {
         return .failed
     }
 
-    private func join(_ newest: (data: Data, version: String)) -> Bool {
-        guard let outcome = try? editor.applyRemote(data: newest.data) else { return false }
-        expectedVersion = newest.version
-        onJoin?(outcome)
-        return true
+    /// The work is done away from the main thread, on the board as it was then.
+    /// When the person changed it meanwhile, once more with what it is now.
+    private func join(_ newest: (data: Data, version: String)) async -> Bool {
+        let joiner = BoardJoiner()
+        defer { Task { await joiner.letGo() } }
+        guard (try? await joiner.read(newest.data)) != nil else { return false }
+        while true {
+            guard let joined = try? await joiner.join(editor.snapshot()) else { return false }
+            await beforeJoin?(joined.newShapes)
+            guard let outcome = editor.take(joined) else { continue }
+            expectedVersion = newest.version
+            onJoin?(outcome)
+            return true
+        }
+    }
+
+    private nonisolated static func read(_ data: Data) async throws -> BoardFile {
+        try await Task.detached(priority: .userInitiated) { try BoardFile(data) }.value
     }
 
     /// Away from the main thread: a large board takes a while.

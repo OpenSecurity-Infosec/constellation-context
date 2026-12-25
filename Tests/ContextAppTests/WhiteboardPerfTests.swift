@@ -73,4 +73,70 @@ struct WhiteboardPerfTests {
         editor.handle(.key(.zoomFit))
         report("pan with the whole board in view", try pan(view, frames: 20))
     }
+
+    /// The longest the main thread is held while another program's copy of a
+    /// large board is joined into the open one, and is saved.
+    @Test func aJoinOfFiveThousandShapesLeavesTheMainThreadFree() async throws {
+        for (what, changesAll) in [("a few changed on each side", false), ("all drawn anew outside", true)] {
+            let view = try makeBoard()
+            let editor = view.editor
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            if changesAll { view.send(.key(.zoomFit)) }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let other = BoardEditor(file: try BoardFile(editor.file.encoded()))
+            if changesAll { other.handle(.key(.selectAll)) } else { other.setSelection(["s1", "s2"]) }
+            other.moveSelection(by: Point2D(x: 5, y: 5))
+            if changesAll { other.setSelectionStrokeWidth(4) }
+            let theirs = try other.file.encoded()
+            var (disk, version) = (theirs, "1")
+            let document = WhiteboardDocument(
+                editor: editor, expectedVersion: "0",
+                save: { data, expected in
+                    guard expected == version else { throw WhiteboardSaveConflict() }
+                    (disk, version) = (data, version + "1")
+                    return version
+                },
+                load: { (disk, version) }, saveCopy: { _ in throw CocoaError(.featureUnsupported) }, delay: .milliseconds(1))
+            var taking = 0.0
+            document.beforeJoin = { await view.painter.prepare($0) }
+            document.onJoin = { outcome in taking = self.milliseconds { view.boardChanged(outcome) } }
+            func draw(_ x: Double) {
+                editor.handle(.key(.tool(.rectangle)))
+                editor.handle(.pointer(EditorPointer(phase: .down, point: Point2D(x: x, y: -200))))
+                editor.handle(.pointer(EditorPointer(phase: .up, point: Point2D(x: x + 50, y: -150))))
+                document.markChanged()
+            }
+            // Counted in time on the processor between two turns of the main
+            // thread, so that other programs do not count.
+            var (longest, isDone) = (0.0, false)
+            let watch = Task {
+                var last = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                while !isDone {
+                    await Task.yield()
+                    let now = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                    longest = max(longest, Double(now - last) / 1e6)
+                    last = now
+                }
+            }
+            draw(0)
+            let start = ContinuousClock.now
+            async let saved = document.saveNow()
+            // And they draw on while it is joined.
+            try await Task.sleep(for: .milliseconds(60))
+            draw(100)
+            #expect(await saved)
+            #expect(await document.close())
+            isDone = true
+            await watch.value
+            let drawing = milliseconds { view.cacheDisplay(in: view.bounds, to: rep) }
+            // What any change costs, with as many shapes in view.
+            draw(200)
+            let usual = milliseconds { view.cacheDisplay(in: view.bounds, to: rep) }
+            #expect(await document.close())
+            #expect(try BoardFile(disk).board.elements.count == 5003)
+            #expect(try editor.file.encoded() == disk)
+            print(String(format: "WhiteboardPerf: join of 5,000 shapes, %@: main thread held %.1f ms at most (telling the view %.1f ms), drawing it afterwards %.1f ms (after any edit %.1f ms), %@ in all",
+                         what, longest, taking, drawing, usual, "\(ContinuousClock.now - start)"))
+        }
+    }
 }
