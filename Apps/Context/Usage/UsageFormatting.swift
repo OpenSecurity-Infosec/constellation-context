@@ -160,4 +160,14 @@ enum UsageFormatting {
         let clamped = SettingsPanelModel.clampedTokenLimit(scale)
         return chartHeight * (1 - Double(SettingsPanelModel.clampedTokenLimit(tokens)) / Double(clamped))
     }
+
+    /// Whether a drag that starts `startY` points from the chart's
+    /// top picks up the limit. With a limit it must start within 12
+    /// points of the line; with no limit there is no line to find,
+    /// so a drag anywhere on the chart sets one.
+    @MainActor
+    static func dragStartsLimit(startY: Double, limit: Int, chartHeight: Double, scale: Int) -> Bool {
+        guard limit > 0 else { return true }
+        return abs(startY - limitY(forLimit: limit, chartHeight: chartHeight, scale: scale)) <= 12
+    }
 }

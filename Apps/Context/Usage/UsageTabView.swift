@@ -169,7 +169,7 @@ struct UsageTabView: View {
                             .padding(.top, 4)
                             .accessibilityIdentifier("settings.usage.atLimitLine")
                     }
-                    chart(usage, summary)
+                    highlighted("usage.dailyLimit") { chart(usage, summary) }
                         .padding(.top, 69)
                 } else {
                     Text("Nothing used this month yet.")
@@ -226,7 +226,7 @@ struct UsageTabView: View {
                     .frame(height: 1)
                     .frame(maxWidth: .infinity)
                     .offset(y: Self.chartHeight)
-                Text(limit > 0 ? "daily limit, \(UsageFormatting.compact(limit))" : "No limit")
+                Text(limit > 0 ? "daily limit, \(UsageFormatting.compact(limit))" : "No limit, drag here to set one")
                     .font(.system(size: 13))
                     .foregroundStyle(limit > 0 ? Color.ctx(.live) : Color.ctx(.secondary))
                     .frame(height: 20)
@@ -237,19 +237,23 @@ struct UsageTabView: View {
             .frame(height: Self.chartHeight, alignment: .topLeading)
             .contentShape(Rectangle())
             .gesture(limitDrag(usage, summary: summary))
+            .onTapGesture(count: 2) { usage.clearDailyLimit() }
             .onTapGesture { chartFocused = true }
             .focusable()
             .focused($chartFocused)
             .onKeyPress(.upArrow) { usage.adjustDailyLimit(bySteps: 1); return .handled }
             .onKeyPress(.rightArrow) { usage.adjustDailyLimit(bySteps: 1); return .handled }
             .onKeyPress(.downArrow) { usage.adjustDailyLimit(bySteps: -1); return .handled }
+            .onKeyPress(.delete) { usage.clearDailyLimit(); return .handled }
+            .onKeyPress(.deleteForward) { usage.clearDailyLimit(); return .handled }
             .onKeyPress(.leftArrow) { usage.adjustDailyLimit(bySteps: -1); return .handled }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Daily limit, \(limit > 0 ? UsageFormatting.full(limit) + " tokens" : "no limit")")
             .accessibilityAdjustableAction { direction in
                 usage.adjustDailyLimit(bySteps: direction == .increment ? 1 : -1)
             }
-            .help("Drag the limit line, or use the arrow keys. Steps of 10,000 tokens.")
+            .accessibilityAction(named: "Remove the limit") { usage.clearDailyLimit() }
+            .help("Drag the limit line, or drag on the chart to set one. Double-click, or press Delete, for no limit. Arrow keys move it in steps of 10,000 tokens.")
             .accessibilityIdentifier("settings.usage.chart")
 
             GeometryReader { proxy in
@@ -299,8 +303,11 @@ struct UsageTabView: View {
                     let line = UsageFormatting.limitY(
                         forLimit: usage.usage.dailyLimit, chartHeight: Double(Self.chartHeight), scale: scale
                     )
-                    guard abs(Double(value.startLocation.y) - line) <= 12 else { return }
-                    dragStartY = line
+                    guard UsageFormatting.dragStartsLimit(
+                        startY: Double(value.startLocation.y), limit: usage.usage.dailyLimit,
+                        chartHeight: Double(Self.chartHeight), scale: scale
+                    ) else { return }
+                    dragStartY = usage.usage.dailyLimit > 0 ? line : Double(value.startLocation.y)
                     frozenDragScale = scale
                     panel.beginSlider("usage.dailyLimit")
                     draggingLimit = true

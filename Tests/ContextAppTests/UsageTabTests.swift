@@ -420,6 +420,23 @@ final class UsageConfirmBox: @unchecked Sendable {
         #expect(UsageFormatting.chartMax(dayTokens: [-5], dailyLimit: -5) == 50_000)
     }
 
+    @Test func withNoLimitADragAnywhereSetsOneAndTheLimitCanBeCleared() {
+        let scale = UsageFormatting.dragScale(dayTokens: [86_000], dailyLimit: 0)
+        // No line to grab: a drag from the middle starts.
+        #expect(UsageFormatting.dragStartsLimit(startY: 75, limit: 0, chartHeight: 150, scale: scale))
+        // With a limit only a drag near the line starts.
+        let lineY = UsageFormatting.limitY(forLimit: 50_000, chartHeight: 150, scale: scale)
+        #expect(UsageFormatting.dragStartsLimit(startY: lineY + 5, limit: 50_000, chartHeight: 150, scale: scale))
+        #expect(!UsageFormatting.dragStartsLimit(startY: lineY - 40, limit: 50_000, chartHeight: 150, scale: scale))
+        // A drag from a click's height gives a real limit, never 0.
+        #expect(UsageFormatting.dailyLimit(atY: 75, chartHeight: 150, scale: scale) > 0)
+        // And one call takes the limit away.
+        let model = UsageTabHarness().usageModel()
+        model.setDailyLimit(120_000)
+        model.clearDailyLimit()
+        #expect(model.usage.dailyLimit == 0)
+    }
+
     @Test func dragScaleIsFrozenWithHeadroomAndRoundTrips() {
         // The brief's numbers: 250k limit, tallest day 86k, chart
         // 150 points tall. The frozen scale carries a fifth of
