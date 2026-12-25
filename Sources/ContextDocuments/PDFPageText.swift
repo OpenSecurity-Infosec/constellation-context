@@ -27,6 +27,8 @@ struct PDFPageText {
         var isHidden = false
         /// The pixels can't settle whether it can be seen.
         var needsVision = false
+        /// Hebrew, Arabic and the scripts between them.
+        var isRightToLeft: Bool { text.unicodeScalars.contains { (0x590...0x8FF).contains($0.value) } }
     }
 
     private let page: PDFPage
@@ -130,11 +132,15 @@ struct PDFPageText {
             func isSameRow(_ other: CGRect) -> Bool {
                 min(rect.maxY, other.maxY) - max(rect.minY, other.minY) > 0.5 * min(rect.height, other.height)
             }
+            /// From the word before to this one, in the direction it is read.
+            func distance(from last: CGRect) -> CGFloat {
+                word.isRightToLeft && rect.minX < last.minX ? last.minX - rect.maxX : rect.minX - last.maxX
+            }
             // The latest few only: text jumps between columns, not further.
             let at = all.indices.suffix(4).last { index in
                 let last = all[index].lines[all[index].lines.count - 1], row = all[index].row
                 if isSameRow(last) {
-                    let gap = rect.minX - last.maxX, size = max(rect.height, last.height)
+                    let gap = distance(from: last), size = max(rect.height, last.height)
                     if gap > -size, gap <= 2 * size { return true }
                     // Further apart it is a cell of a table, or the next
                     // column if there is a long line before it.
@@ -152,8 +158,7 @@ struct PDFPageText {
             let end = all[at].lines.count - 1
             if isSameRow(all[at].lines[end]) {
                 all[at].row = all[at].row.union(rect)
-                let gap = rect.minX - all[at].lines[end].maxX
-                if gap <= 2 * rect.height { all[at].lines[end] = all[at].lines[end].union(rect) } else { all[at].lines.append(rect) }
+                if distance(from: all[at].lines[end]) <= 2 * rect.height { all[at].lines[end] = all[at].lines[end].union(rect) } else { all[at].lines.append(rect) }
             } else {
                 all[at].row = rect
                 all[at].lines.append(rect)
@@ -180,7 +185,10 @@ struct PDFPageText {
                 hasLostWords = true
                 continue
             }
-            words.append(Word(text: String(piece), area: PDFReader.displayArea(rect, on: page, number: number), rect: rect))
+            // Some fonts have "ffi" as one character. Nobody types that.
+            let isJoined = piece.unicodeScalars.contains { (0xFB00...0xFB06).contains($0.value) }
+            let word = isJoined ? String(piece).precomposedStringWithCompatibilityMapping : String(piece)
+            words.append(Word(text: word, area: PDFReader.displayArea(rect, on: page, number: number), rect: rect))
         }
     }
 

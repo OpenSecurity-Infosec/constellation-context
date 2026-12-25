@@ -55,7 +55,10 @@ public struct PDFReader: DocumentReader {
     }
 
     static func picture(_ data: Data, page number: Int, longSide: Int) throws -> Data {
-        let page = try page(number, of: open(data))
+        let document = try open(data)
+        // A page doesn't keep its document, and draws badly without it.
+        defer { withExtendedLifetime(document) {} }
+        let page = try page(number, of: document)
         let links = page.annotations.prefix(5_000).compactMap { note -> PagePicture.Link? in
             guard note.type == "Link", let url = note.url, PagePicture.Link.isAllowed(url),
                   let area = displayArea(note.bounds, on: page, number: number) else { return nil }

@@ -36,6 +36,24 @@ import Testing
         #expect(first.passagesForPerson.first?.areas.isEmpty == false)
     }
 
+    /// Text from right to left keeps its lines, and "ffi" as one character
+    /// can be searched for.
+    @Test func otherScriptsAndJoinedLettersReadAsALine() throws {
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let consumer = try #require(CGDataConsumer(data: data))
+        let context = try #require(CGContext(consumer: consumer, mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        for (index, (text, font)) in [("The first office file", "Hoefler Text"), ("שלום עולם מהנמל", "Arial Hebrew"), ("مرحبا بالعالم من الميناء", "Geeza Pro")].enumerated() {
+            let line = NSAttributedString(string: text, attributes: [.font: try #require(NSFont(name: font, size: 22)), .ligature: 2])
+            context.textPosition = CGPoint(x: 72, y: 700 - 70 * index)
+            CTLineDraw(CTLineCreateWithAttributedString(line), context)
+        }
+        context.endPDFPage()
+        context.closePDF()
+        #expect(try Fixtures.read(data as Data).map(\.text) == ["The first office file", "שלום עולם מהנמל", "مرحبا بالعالم من الميناء"])
+    }
+
     @Test func fileBytesAndDatesUnchanged() async throws {
         let url = try tempPDF(Fixtures.manualPDF(pages: [normalPage]), "unchanged")
         defer { try? FileManager.default.removeItem(at: url) }
