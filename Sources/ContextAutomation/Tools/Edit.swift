@@ -81,10 +81,17 @@ public struct EditTool: ContextTool {
             throw ToolError.message(AgentEditError.busy.message)
         } catch is FileGate.Refusal { throw Self.notFound(path) }
 
+        // The gate may have taken a while on a large note: the level counts
+        // again now, at the moment the change is made.
+        let now = context.levels.grant(for: agent)
+        guard now.level != .reads else {
+            throw ToolError.message(LevelRefusal.message(for: context.agent))
+        }
+
         let reply: AgentReply
         do {
             guard case .agent(let answer) = try context.workspace.apply(
-                .agent(.edit(request, saving: grant.savesRightAway ? .rightAway : .hold))
+                .agent(.edit(request, saving: now.savesRightAway ? .rightAway : .hold))
             ) else { throw AgentEditError.couldNotSave }
             reply = answer
         } catch let error as AgentEditError { throw ToolError.message(Self.message(error, path: path)) }

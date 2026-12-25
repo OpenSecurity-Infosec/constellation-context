@@ -38,10 +38,16 @@ public struct UndoTool: ContextTool {
         }
         try arguments.rejectedUnknownArguments(["turn"])
         let turn = try arguments.requiredString("turn")
+        // The level counts again now, in case it was lowered since this call
+        // began; a writes undo must not run as one after a drop to suggests.
+        let levelNow = context.levels.grant(for: agent).level
+        guard levelNow != .reads else {
+            throw ToolError.message(LevelRefusal.message(for: context.agent))
+        }
         let reply: AgentReply
         do {
             guard case .agent(let answer) = try context.workspace.apply(
-                .agent(level == .writes ? .undo(turn: turn, agent: agent) : .withdraw(turn: turn, agent: agent))
+                .agent(levelNow == .writes ? .undo(turn: turn, agent: agent) : .withdraw(turn: turn, agent: agent))
             ) else { throw AgentEditError.couldNotSave }
             reply = answer
         } catch AgentEditError.noSuchTurn {
