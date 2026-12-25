@@ -1,5 +1,6 @@
 import ContextDomain
 import Foundation
+import Synchronization
 import Testing
 @testable import ContextIndex
 
@@ -145,6 +146,45 @@ import Testing
         #expect(after.first?.items.map(\.path) == ["Old.md", "Today.md"])
     }
 
+    /// One or two letters: names by how they start, the text by whole words.
+    @Test(arguments: [true, false]) func shortWords(includePrivate: Bool) async throws {
+        let vault = try TempVault()
+        try vault.write("Qipan.md", "# Something\n\ntext\n")
+        try vault.write("b.md", "# Qigong\n\ntext\n")
+        try vault.write("c.md", "# Other\n\nmy qi is low\n")
+        try vault.write("d.md", "# Other\n\nqibla only\n")
+        try vault.write("e.md", "# Other\n\n東京都 計画\n")
+        let (_, reader) = try await vault.built()
+        let hits = try await reader.search(query: "qi", includePrivate: includePrivate)
+        #expect(Set(hits.map(\.path)) == ["Qipan.md", "b.md", "c.md"] && hits.first?.path == "b.md")
+        #expect(hits.first { $0.path == "c.md" }?.matches.count == 1)
+        #expect(try await reader.search(query: "東京", includePrivate: includePrivate).map(\.path) == ["e.md"])
+        #expect(try await reader.search(query: "qi low", includePrivate: includePrivate).map(\.path) == ["c.md"])
+    }
+
+    /// Stopped by cancelling the task. Without that it would never end.
+    @Test(.timeLimit(.minutes(5))) func aQueryNoLongerWantedStops() async throws {
+        let vault = try TempVault()
+        try vault.write("a.md", "aword\n")
+        let (_, reader) = try await vault.built()
+        let isRunning = Mutex(false)
+        let endless = Task {
+            try await reader.call { call in
+                try await reader.read(call) { db in
+                    isRunning.withLock { $0 = true }
+                    return try db.query("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n").count
+                }
+            }
+        }
+        #expect(try await eventually { isRunning.withLock { $0 } })
+        // A search that waits for its turn is cancelled first and stops nothing.
+        let next = Task { try await reader.person("aword") }
+        try await Task.sleep(for: .milliseconds(100))
+        endless.cancel()
+        await #expect(throws: CancellationError.self) { try await endless.value }
+        #expect(try await next.value == ["a.md"])
+    }
+
     @Test func links() async throws {
         let sample = try await sample()
         let reader = sample.reader
@@ -236,7 +276,8 @@ import Testing
         #expect(marked("foo-bar", "foo bar / foo.bars / foobar") == ["foo bar", "foo.bars"])
         #expect(marked("мир", "Привет, Мир 👋🏽 мира") == ["Мир", "мира"])
         #expect(TextMatcher(terms: ["😀", "-"]).isEmpty)
-        #expect(TextMatcher(terms: ["a\"b*"]).ftsExpression == "\"a b\"*")
+        #expect(TextMatcher(terms: ["abc\"b*", "xy"]).ftsExpression == "\"abc b\"* AND ({title name} : \"xy\"* OR \"xy\")")
+        #expect(TextMatcher.folded("  Zoë’s: Café! ") == "zoe s cafe")
     }
 
     @Test func snippetIsShortAndSkipsFrontMatter() {

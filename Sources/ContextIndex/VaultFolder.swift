@@ -19,7 +19,7 @@ struct VaultFolder: Sendable {
         let ownFiles: Set<String>
 
         /// Which vault an index belongs to, without storing its path.
-        var key: String { SHA256.hash(data: Data(path.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined() }
+        var key: String { VaultFolder.digest(path) }
 
         /// Volume and folder number. An empty folder left behind where a
         /// drive was mounted has another one.
@@ -51,6 +51,13 @@ struct VaultFolder: Sendable {
     }
 
     // MARK: - Root
+
+    /// The folder the person chose, as it is written, wherever it leads now.
+    var configured: String { Self.digest(url.standardizedFileURL.path) }
+
+    private static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
 
     func root() throws -> Root {
         guard let path = Self.realPath(url), let info = Self.info(path), info.st_mode & S_IFMT == S_IFDIR else {

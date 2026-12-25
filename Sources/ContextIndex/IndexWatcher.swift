@@ -106,6 +106,9 @@ public final class IndexWatcher: Sendable {
         var stream = EventStream(vaultRoot, shared)
         shared.wake.yield()
         var wait = Duration.milliseconds(250)
+        /// Asks again for files that could not be read.
+        var retry: Task<Void, Never>?
+        defer { retry?.cancel() }
         for await _ in shared.signals {
             // Changes come in bursts. Then, or after a failure, a longer wait.
             try? await Task.sleep(for: wait)
@@ -128,6 +131,13 @@ public final class IndexWatcher: Sendable {
                     continue
                 }
                 wait = .milliseconds(250)
+                retry?.cancel()
+                if let time = stats.retryIn {
+                    retry = Task {
+                        guard (try? await Task.sleep(for: time)) != nil else { return }
+                        shared.add { $0.paths.formUnion(stats.unread) }
+                    }
+                }
                 if !stats.unsettled.isEmpty {
                     // Someone is still writing. Don't read it without a pause.
                     wait = .seconds(2)

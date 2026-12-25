@@ -5,20 +5,23 @@ import Foundation
 /// The index file: its tables, which version it is, and what an SQLite error
 /// says about it.
 enum IndexFile {
-    static let schemaVersion: Int32 = 2
+    static let schemaVersion: Int32 = 3
 
     /// The database and the files SQLite keeps beside it.
     static let suffixes = ["", "-wal", "-shm", "-journal", ".lock"]
 
-    // The plan's tables, plus `hidden`, `companion`, `stamp` and `size`.
-    // `body` comes last, so ranking never reads past it. `prop.fold` is the
-    // text as it is compared, so a filter is one index lookup.
+    // The plan's tables, plus `hidden`, `companion`, `stamp` and `size`. The
+    // text has a table of its own, so ranking thousands of files doesn't read
+    // it. `prop.fold` and `title_fold` are the text as it is compared.
+    // `secure-delete` takes words out of the search table at once; without
+    // it, they stay in the file until SQLite tidies up.
     private static let tables = """
     CREATE TABLE item(
       id INTEGER PRIMARY KEY,
       path TEXT NOT NULL UNIQUE,
       kind TEXT NOT NULL,
       title TEXT NOT NULL,
+      title_fold TEXT NOT NULL,
       modified REAL NOT NULL,
       opened REAL,
       size INTEGER NOT NULL,
@@ -26,8 +29,11 @@ enum IndexFile {
       companion INTEGER NOT NULL,
       companion_of TEXT NOT NULL,
       stamp TEXT NOT NULL,
-      hash TEXT NOT NULL,
-      body TEXT NOT NULL
+      hash TEXT NOT NULL
+    );
+    CREATE TABLE item_text(
+      id INTEGER PRIMARY KEY REFERENCES item(id) ON DELETE CASCADE,
+      title TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL
     );
     CREATE INDEX item_recent ON item(coalesce(opened, modified) DESC);
     CREATE INDEX item_companion ON item(companion_of) WHERE companion = 1;
@@ -44,30 +50,31 @@ enum IndexFile {
     CREATE INDEX link_source ON link(source);
     CREATE INDEX link_target ON link(target);
     CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    -- Last-opened times of files that have no row yet.
-    CREATE TABLE kept_opened(path TEXT PRIMARY KEY, opened REAL NOT NULL);
+    -- Last-opened times of files that have no row now, for each vault.
+    CREATE TABLE kept_opened(vault TEXT NOT NULL, path TEXT NOT NULL, opened REAL NOT NULL, PRIMARY KEY(vault, path));
     CREATE VIRTUAL TABLE item_fts USING fts5(
-      title, body, content='item', content_rowid='id',
+      title, name, body, content='item_text', content_rowid='id',
       prefix='2 3', tokenize="unicode61 remove_diacritics 2"
     );
-    CREATE TRIGGER item_ai AFTER INSERT ON item BEGIN
-      INSERT INTO item_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
+    INSERT INTO item_fts(item_fts, rank) VALUES('secure-delete', 1);
+    CREATE TRIGGER text_ai AFTER INSERT ON item_text BEGIN
+      INSERT INTO item_fts(rowid, title, name, body) VALUES (new.id, new.title, new.name, new.body);
     END;
-    CREATE TRIGGER item_ad AFTER DELETE ON item BEGIN
-      INSERT INTO item_fts(item_fts, rowid, title, body)
-      VALUES ('delete', old.id, old.title, old.body);
+    CREATE TRIGGER text_ad AFTER DELETE ON item_text BEGIN
+      INSERT INTO item_fts(item_fts, rowid, title, name, body)
+      VALUES ('delete', old.id, old.title, old.name, old.body);
     END;
-    CREATE TRIGGER item_au AFTER UPDATE OF title, body ON item BEGIN
-      INSERT INTO item_fts(item_fts, rowid, title, body)
-      VALUES ('delete', old.id, old.title, old.body);
-      INSERT INTO item_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
+    CREATE TRIGGER text_au AFTER UPDATE ON item_text BEGIN
+      INSERT INTO item_fts(item_fts, rowid, title, name, body)
+      VALUES ('delete', old.id, old.title, old.name, old.body);
+      INSERT INTO item_fts(rowid, title, name, body) VALUES (new.id, new.title, new.name, new.body);
     END;
     """
 
     /// Empties the file and makes the tables. Call it inside a transaction,
     /// so another process sees the old index or the new one, never neither.
-    static func makeTables(_ db: SQLiteDatabase, keepingOpened: Bool = true) throws {
-        let opened = keepingOpened ? openedTimes(db) : []
+    static func makeTables(_ db: SQLiteDatabase) throws {
+        let opened = openedTimes(db)
         // The search table goes first, because it owns some of the others,
         // and `item` last, because the others refer to it.
         let search = try db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL%'")
@@ -86,20 +93,29 @@ enum IndexFile {
     // MARK: - Last-opened times
 
     /// The only thing the notes themselves don't hold. Whatever can be read.
-    static func openedTimes(_ db: SQLiteDatabase) -> [(path: String, opened: Double)] {
+    struct Opened {
+        /// `VaultFolder.Root.key`. Empty when it isn't known; the next vault
+        /// that is scanned takes those.
+        var vault: String
+        var path: String
+        var time: Double
+    }
+
+    static func openedTimes(_ db: SQLiteDatabase) -> [Opened] {
+        let vault = (try? meta(.vault, db)) ?? ""
+        let waiting = (try? db.query("SELECT path, opened, vault FROM kept_opened")) ?? []
         let rows = (try? db.query("SELECT path, opened FROM item WHERE opened IS NOT NULL")) ?? []
-        let waiting = (try? db.query("SELECT path, opened FROM kept_opened")) ?? []
-        return (rows + waiting).compactMap { row in
-            guard let path = row.text(at: 0), let opened = row.double(at: 1) else { return nil }
-            return (path, opened)
+        return (waiting + rows).compactMap { row in
+            guard let path = row.text(at: 0), let time = row.double(at: 1) else { return nil }
+            return Opened(vault: row.text(at: 2) ?? vault, path: path, time: time)
         }
     }
 
-    static func keep(_ times: [(path: String, opened: Double)], _ db: SQLiteDatabase) throws {
-        for time in times {
+    static func keep(_ times: [Opened], _ db: SQLiteDatabase) throws {
+        for opened in times {
             try db.execute(
-                "INSERT INTO kept_opened(path, opened) VALUES(?, ?) ON CONFLICT(path) DO UPDATE SET opened = excluded.opened",
-                bindings: [.text(time.path), .double(time.opened)])
+                "INSERT INTO kept_opened(vault, path, opened) VALUES(?, ?, ?) ON CONFLICT(vault, path) DO UPDATE SET opened = excluded.opened",
+                bindings: [.text(opened.vault), .text(opened.path), .double(opened.time)])
         }
     }
 
@@ -110,6 +126,8 @@ enum IndexFile {
         case vault
         /// `VaultFolder.Root.identity`
         case folder
+        /// `VaultFolder.configured`
+        case configured
         /// What the rows were made with. See `IndexExtractor.version`.
         case contents
         /// Set once a full scan has finished.

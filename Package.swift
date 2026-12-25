@@ -32,8 +32,6 @@ let package = Package(
         .target(name: "ContextAI"),
         .target(name: "ContextExport", dependencies: ["ContextDomain"]),
         .target(name: "ContextIndex", dependencies: ["ContextDomain", "ContextSQLite", "ContextVault"]),
-        // A second process for the index tests, and the 10,000-note benchmark.
-        .executableTarget(name: "index-probe", dependencies: ["ContextIndex"], path: "Tests/IndexProbe"),
         .target(name: "ContextSQLite", linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(
             name: "ContextApp",
@@ -50,6 +48,6 @@ let package = Package(
         // Readers that need PDFKit, Vision, ImageIO, AppKit or SQLite (ADR-0003).
         .target(name: "ContextDocuments", dependencies: ["ContextDomain"]),
         .testTarget(name: "ContextDocumentsTests", dependencies: ["ContextDocuments", "ContextDomain"]),
-        .testTarget(name: "ContextIndexTests", dependencies: ["ContextIndex", "ContextDomain", "ContextSQLite", "ContextVault", "index-probe"], path: "Tests/ContextIndexTests"),
+        .testTarget(name: "ContextIndexTests", dependencies: ["ContextIndex", "ContextDomain", "ContextSQLite", "ContextVault"], path: "Tests/ContextIndexTests"),
     ]
 )

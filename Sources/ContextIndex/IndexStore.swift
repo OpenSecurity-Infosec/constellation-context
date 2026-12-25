@@ -20,7 +20,11 @@ public actor IndexStore {
     private let patience: Duration
     private var open: (db: SQLiteDatabase, file: IndexFile.Identity, lock: WriterLock)?
     private var isClosed = false
-    private var wasChecked = false
+    /// Files whose last read failed, and when to try again.
+    private var failures: [String: (stamp: String, tries: Int, next: ContinuousClock.Instant)] = [:]
+    /// Text was replaced or removed and may still be in the `-wal` file. True
+    /// at the start, because the last run may have ended before it was gone.
+    private var hasLeftovers = true
 
     private let queue = DispatchSerialQueue(label: "context.index.store", qos: .utility)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
@@ -42,9 +46,10 @@ public actor IndexStore {
     }
 
     /// In the app's own folder, outside every synced one.
-    public static func defaultDatabaseURL(fileManager: FileManager = .default) -> URL {
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fileManager.temporaryDirectory
-        return base.appendingPathComponent("ConstellationContext/index.sqlite")
+    public static func defaultDatabaseURL() -> URL {
+        let files = FileManager.default
+        return (files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? files.temporaryDirectory)
+            .appendingPathComponent("ConstellationContext/index.sqlite")
     }
 
     /// For good: anything still running stops instead of opening it again.
@@ -86,6 +91,8 @@ public actor IndexStore {
             try db.pragma("journal_mode", value: "WAL")
             try db.pragma("synchronous", value: "NORMAL")
             try db.pragma("foreign_keys", value: "ON")
+            // Deleted text is overwritten, not just marked as free space.
+            try db.pragma("secure_delete", value: "ON")
             try db.pragma("cache_size", value: "-32768")
             try db.pragma("temp_store", value: "MEMORY")
             // An older index is not worth converting: it can be read again.
@@ -125,7 +132,7 @@ public actor IndexStore {
             defer { withExtendedLifetime(lock) {} }
             let path = databaseURL.path
             guard FileManager.default.fileExists(atPath: path) else { return }
-            var opened: [(path: String, opened: Double)] = []
+            var opened: [IndexFile.Opened] = []
             do {
                 let db = try SQLiteDatabase(path: path, busyTimeoutMs: 500)
                 defer { db.close() }
@@ -158,21 +165,17 @@ public actor IndexStore {
     // MARK: - Indexing
 
     /// Makes the index match the vault. Reads only files that changed, so it
-    /// is cheap to run at every launch. Replaces a damaged index first.
+    /// is cheap to run at every launch. An index found to be damaged is replaced.
     ///
     /// Work is stored in small steps: a search can run at any moment, and
     /// after a crash the next scan goes on where this one stopped.
     ///
-    /// - Parameter lookingForDamage: the first call always looks. Pass true
-    ///   after an `IndexReader` said `.damaged`.
+    /// - Parameter lookingForDamage: checks the whole file first, which takes
+    ///   a while. Pass true after an `IndexReader` said `.damaged`.
     @discardableResult
     public func rebuild(lookingForDamage: Bool = false) async throws -> IndexStats {
         do {
-            if lookingForDamage || !wasChecked {
-                let db = try database()
-                if try Self.isDamaged(db) { try replaceIfDamaged() }
-                wasChecked = true
-            }
+            if lookingForDamage, try Self.isDamaged(try database()) { try replaceIfDamaged() }
             return try await scan()
         } catch where IndexFile.isDamage(error) {
             try replaceIfDamaged()
@@ -183,6 +186,7 @@ public actor IndexStore {
     private func scan() async throws -> IndexStats {
         let root = try folder.root()
         let listing = try VaultFolder.list("", in: root)
+        failures = [:]
         try claim(root, isEmpty: listing.files.isEmpty && listing.unlisted.isEmpty)
         let stored = try storedRows(in: "")
         let gone = Self.missing(from: listing, stored)
@@ -225,7 +229,9 @@ public actor IndexStore {
             try write { db in
                 let time = date.timeIntervalSince1970
                 let known = try db.query("UPDATE item SET opened = ? WHERE path = ? RETURNING id", bindings: [.double(time), .text(path)])
-                if known.isEmpty { try IndexFile.keep([(path, time)], db) }
+                if known.isEmpty {
+                    try IndexFile.keep([IndexFile.Opened(vault: try IndexFile.meta(.vault, db) ?? "", path: path, time: time)], db)
+                }
             }
         } catch { throw IndexFile.translate(error) }
     }
@@ -233,21 +239,29 @@ public actor IndexStore {
     /// Makes sure the rows are of this vault and made by these readers.
     private func claim(_ root: VaultFolder.Root, isEmpty: Bool) throws {
         let contents = "\(IndexExtractor.version).\(readersVersion)"
+        let configured = folder.configured
         let identity = root.identity
         try write { db in
             let vault = try IndexFile.meta(.vault, db)
-            if vault == root.key {
-                // Nothing there, in a folder that isn't the one we know: most
-                // likely a drive that is not mounted. A vault the person
-                // really emptied is still the same folder.
-                if isEmpty, try IndexFile.meta(.folder, db) != identity,
-                   try !db.query("SELECT 1 FROM item LIMIT 1").isEmpty { throw IndexError.vaultUnavailable }
-                if try IndexFile.meta(.contents, db) != contents { try db.execute("UPDATE item SET stamp = '', hash = ''") }
-            } else if vault != nil {
-                // The last-opened times belong to the other vault's files too.
-                try IndexFile.makeTables(db, keepingOpened: false)
+            let isSameFolder = try IndexFile.meta(.folder, db) == identity
+            let isSameChoice = try IndexFile.meta(.configured, db) == configured
+            if vault == nil || vault == root.key || isSameFolder || isSameChoice {
+                // Nothing there, in a folder that isn't the one we know: a
+                // drive that is not mounted, or a link that leads elsewhere
+                // now. A vault the person really emptied is the same folder.
+                if isEmpty, !isSameFolder, try !db.query("SELECT 1 FROM item LIMIT 1").isEmpty { throw IndexError.vaultUnavailable }
+                if vault != nil, try IndexFile.meta(.contents, db) != contents { try db.execute("UPDATE item SET stamp = '', hash = ''") }
+                // Rows may go, but not when their files were opened.
+                if vault != nil, !isSameFolder { try IndexFile.keep(IndexFile.openedTimes(db), db) }
+                if vault != root.key {
+                    try db.execute("UPDATE OR REPLACE kept_opened SET vault = ? WHERE vault = ?", bindings: [.text(root.key), .text(vault ?? "")])
+                }
+            } else {
+                // Another vault. The times are kept for when this one is back.
+                try IndexFile.makeTables(db)
             }
             try IndexFile.setMeta(.vault, root.key, db)
+            try IndexFile.setMeta(.configured, configured, db)
             try IndexFile.setMeta(.contents, contents, db)
         }
     }
@@ -380,8 +394,13 @@ public actor IndexStore {
         var stats = IndexStats()
         stats.scanned = files.count
         stats.removed = try remove(gone, root)
+        if stats.removed > 0 { hasLeftovers = true }
 
-        var todo: [VaultFolder.File] = files.filter { stored[$0.path]?.stamp != $0.stamp.text }
+        let now = ContinuousClock.now
+        var todo: [VaultFolder.File] = files.filter { file in
+            if let failure = failures[file.path], failure.stamp == file.stamp.text, now < failure.next { return false }
+            return stored[file.path]?.stamp != file.stamp.text
+        }
         stats.skippedUnchanged = files.count - todo.count
         // A file that changes while it is read gets two more tries.
         for _ in 0..<3 where !todo.isEmpty {
@@ -399,6 +418,8 @@ public actor IndexStore {
                     case .changed: again.append(file.path)
                     case .record(let record):
                         let row = stored[file.path]
+                        note(record)
+                        if row != nil { hasLeftovers = true }
                         let isSame = row.map { !$0.hash.isEmpty && $0.hash == record.hash && $0.kind == record.kind } ?? false
                         step.append(isSame ? .touch(VaultFolder.File(path: file.path, stamp: record.stamp)) : .store(record))
                         bytes += record.body.utf8.count
@@ -419,7 +440,38 @@ public actor IndexStore {
             todo = again.compactMap { path in FileStamp.of(root.url(path)).map { VaultFolder.File(path: path, stamp: $0) } }
         }
         stats.unsettled = todo.isEmpty ? [] : stats.unsettled
+        for path in gone { failures[path] = nil }
+        stats.unread = failures.keys.sorted()
+        stats.retryIn = failures.values.map(\.next).min().map { max(.zero, $0 - .now) }
+        try clearLeftovers()
         return stats
+    }
+
+    /// Two seconds after the first failure, then twice as long each time, up
+    /// to ten minutes. A file that changed starts afresh.
+    private func note(_ record: IndexRecord) {
+        guard !record.wasRead else {
+            failures[record.path] = nil
+            return
+        }
+        let before = failures[record.path]
+        let tries = before?.stamp == record.stamp.text ? (before?.tries ?? 0) + 1 : 1
+        failures[record.path] = (record.stamp.text, tries, .now + .seconds(min(600, 1 << min(tries, 10))))
+    }
+
+    /// For tests: as after many failures.
+    func postponeRetries() {
+        for path in failures.keys { failures[path]?.next = .now + .seconds(600) }
+    }
+
+    /// Empties the `-wal` file, where old text stays until SQLite writes over
+    /// it. A search that is running holds it back; then the next change, or
+    /// the next launch, does it.
+    private func clearLeftovers() throws {
+        guard hasLeftovers else { return }
+        do {
+            hasLeftovers = try database().query("PRAGMA wal_checkpoint(TRUNCATE)").first?.int(at: 0) != 0
+        } catch SQLiteError.busy {}
     }
 
     private func read(
@@ -465,22 +517,31 @@ public actor IndexStore {
     private static func insert(_ record: IndexRecord, _ db: SQLiteDatabase) throws {
         let row = try db.query(
             """
-            INSERT INTO item(path, kind, title, modified, size, hidden, companion, companion_of, stamp, hash, body, opened)
-            VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, (SELECT opened FROM kept_opened WHERE path = ?1))
+            INSERT INTO item(path, kind, title, modified, size, hidden, companion, companion_of, stamp, hash, title_fold, opened)
+            VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+              (SELECT opened FROM kept_opened WHERE path = ?1 AND vault = (SELECT value FROM meta WHERE key = 'vault')))
             ON CONFLICT(path) DO UPDATE SET
               kind = excluded.kind, title = excluded.title, modified = excluded.modified, size = excluded.size,
               hidden = excluded.hidden, companion = excluded.companion, companion_of = excluded.companion_of,
-              stamp = excluded.stamp, hash = excluded.hash, body = excluded.body,
+              stamp = excluded.stamp, hash = excluded.hash, title_fold = excluded.title_fold,
               opened = coalesce(item.opened, excluded.opened)
             RETURNING id
             """,
             bindings: [
                 .text(record.path), .text(record.kind), .text(record.title), .double(record.stamp.modified),
                 .int(record.stamp.size), .int(record.isHiddenFromAI ? 1 : 0), .int(record.isCompanion ? 1 : 0),
-                .text(record.companionOf), .text(record.stamp.text), .text(record.hash), .text(record.body),
+                .text(record.companionOf), .text(record.wasRead ? record.stamp.text : ""), .text(record.hash),
+                .text(TextMatcher.folded(record.title)),
             ])
         guard let id = row.first?[0] else { return }
-        try db.execute("DELETE FROM kept_opened WHERE path = ?", bindings: [.text(record.path)])
+        try db.execute(
+            """
+            INSERT INTO item_text(id, title, name, body) VALUES(?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET title = excluded.title, name = excluded.name, body = excluded.body
+            """,
+            bindings: [id, .text(record.title), .text(IndexRecord.plainName(record.path)), .text(record.body)])
+        try db.execute(
+            "DELETE FROM kept_opened WHERE path = ? AND vault = (SELECT value FROM meta WHERE key = 'vault')", bindings: [.text(record.path)])
         try db.execute("DELETE FROM prop WHERE item = ?", bindings: [id])
         try db.execute("DELETE FROM link WHERE source = ?", bindings: [id])
         for prop in record.props {

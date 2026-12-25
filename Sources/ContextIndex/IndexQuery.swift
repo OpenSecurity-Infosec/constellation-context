@@ -2,32 +2,23 @@ import Foundation
 
 /// A parsed finder query: free words plus typed filters (`type:`,
 /// `project:`, `person:`, `status:`, `tag:`). Nothing typed here can fail.
-public struct IndexQuery: Equatable, Sendable {
-    public struct Filter: Equatable, Sendable {
+struct IndexQuery: Equatable, Sendable {
+    struct Filter: Equatable, Sendable {
         /// A lowercased property name, or `type`.
-        public var key: String
-        public var value: String
-        public init(key: String, value: String) {
-            self.key = key
-            self.value = value
-        }
+        var key: String
+        var value: String
     }
 
     /// Words to look for. A quoted phrase is one term.
-    public var terms: [String]
-    public var filters: [Filter]
+    var terms: [String]
+    var filters: [Filter]
 
-    public init(terms: [String], filters: [Filter]) {
-        self.terms = terms
-        self.filters = filters
-    }
-
-    public static let filterKeys: Set<String> = ["type", "project", "person", "status", "tag"]
+    static let filterKeys: Set<String> = ["type", "project", "person", "status", "tag"]
     /// More words than anyone types. Keeps a pasted page from becoming a
     /// query SQLite refuses.
     static let mostTokens = 32
 
-    public static func parse(_ text: String) -> IndexQuery {
+    static func parse(_ text: String) -> IndexQuery {
         var query = IndexQuery(terms: [], filters: [])
         for token in tokenize(text) where !token.isEmpty {
             if let colon = token.firstIndex(of: ":") {

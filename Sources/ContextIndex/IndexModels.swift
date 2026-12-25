@@ -72,7 +72,12 @@ public struct IndexStats: Equatable, Sendable {
     public var unsettled: [String] = []
     /// Folders that could not be listed. Their rows were left alone.
     public var unlisted: [String] = []
-    public init() {}
+    /// Files that could not be read, now or lately. They are hidden from an AI
+    /// until they can. `update` leaves them alone until `retryIn` has passed;
+    /// `rebuild` always tries again.
+    public var unread: [String] = []
+    public var retryIn: Duration?
+    init() {}
 }
 
 /// Why the index can't answer or can't be written. Carries no paths and no

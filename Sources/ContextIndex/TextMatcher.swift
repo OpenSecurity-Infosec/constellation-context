@@ -4,11 +4,17 @@ import Foundation
 /// (FTS5 `unicode61 remove_diacritics 2`): words are runs of letters and
 /// digits, case and accents don't count, and the last word of each term
 /// matches the start of a word.
+///
+/// One or two letters match the start of words in titles and file names only.
+/// In the text they must be a whole word: half of all notes have a word that
+/// starts with them, so finding those is slow and says nothing.
 struct TextMatcher: Sendable {
     /// Each term as its words, written as typed.
     private let phrases: [[String]]
     /// The same, folded, as UTF-8.
     private let needles: [[[UInt8]]]
+    /// Terms that must be a whole word in the text.
+    private let isShort: [Bool]
 
     init(terms: [String]) {
         var left = IndexQuery.mostTokens
@@ -23,6 +29,8 @@ struct TextMatcher: Sendable {
         }
         var folder = Folder()
         needles = phrases.map { $0.map { word in Array(word.utf8).withUnsafeBufferPointer { folder.fold($0, 0..<$0.count) } } }
+        // Two characters can be a whole word in Chinese or Japanese.
+        isShort = phrases.map { $0.count == 1 && $0[0].unicodeScalars.count <= 2 && $0[0].unicodeScalars.allSatisfy { $0.value < 0x2E80 } }
     }
 
     /// Nothing typed has a letter or a digit in it.
@@ -31,17 +39,32 @@ struct TextMatcher: Sendable {
     /// Only quoted runs of letters and digits, so what the person typed is
     /// never read as FTS5 syntax.
     var ftsExpression: String {
-        phrases.map { "\"\($0.joined(separator: " "))\"*" }.joined(separator: " ")
+        zip(phrases, isShort).map { words, isShort in
+            let phrase = "\"\(words.joined(separator: " "))\""
+            return isShort ? "({title name} : \(phrase)* OR \(phrase))" : "\(phrase)*"
+        }.joined(separator: " AND ")
     }
 
-    /// The typed words, for comparing with a title.
-    var plainText: String { phrases.joined().joined(separator: " ") }
+    /// The typed words as `folded` writes a title.
+    var foldedText: String { needles.joined().map { String(decoding: $0, as: UTF8.self) }.joined(separator: " ") }
 
-    /// True when every term is somewhere in `texts`.
-    func allMatch(in texts: [String]) -> Bool {
+    /// Only the words, in lowercase and without accents. Stored with each
+    /// title, so comparing titles costs nothing per row.
+    static func folded(_ title: String) -> String {
+        var folder = Folder()
+        var words: [String] = []
+        eachWord(in: title) { bytes, range in
+            words.append(String(decoding: folder.fold(bytes, range), as: UTF8.self))
+            return true
+        }
+        return words.joined(separator: " ")
+    }
+
+    /// True when every term is in one of the names or in the text.
+    func allMatch(names: [String], text: String) -> Bool {
         var missing = Set(needles.indices)
-        for text in texts where !missing.isEmpty {
-            scan(text) { phrase, _ in
+        for (part, isText) in names.map({ ($0, false) }) + [(text, true)] where !missing.isEmpty {
+            scan(part, isText: isText) { phrase, _ in
                 missing.remove(phrase)
                 return !missing.isEmpty
             }
@@ -51,7 +74,7 @@ struct TextMatcher: Sendable {
 
     private func matches(in text: String, most: Int) -> [Range<Int>] {
         var found: [Range<Int>] = []
-        scan(text) { _, range in
+        scan(text, isText: true) { _, range in
             if found.last.map({ $0.upperBound <= range.lowerBound }) ?? true { found.append(range) }
             return found.count < most
         }
@@ -106,7 +129,7 @@ struct TextMatcher: Sendable {
     // MARK: - Scanning
 
     /// Reports each match as a range of UTF-8 offsets until told to stop.
-    private func scan(_ text: String, _ onMatch: (_ phrase: Int, _ range: Range<Int>) -> Bool) {
+    private func scan(_ text: String, isText: Bool, _ onMatch: (_ phrase: Int, _ range: Range<Int>) -> Bool) {
         guard !needles.isEmpty else { return }
         var firstBytes = [Bool](repeating: false, count: 256)
         for needle in needles { firstBytes[Int(needle[0].first ?? 0)] = true }
@@ -118,6 +141,7 @@ struct TextMatcher: Sendable {
             guard first >= 0x80 || firstBytes[Int(Folder.lower(first))] else { return true }
             let word = folder.fold(bytes, range)
             for (index, needle) in needles.enumerated() {
+                if isText, isShort[index], word != needle[0] { continue }
                 guard let end = Self.end(of: needle, at: range, word, in: bytes, &folder) else { continue }
                 if !onMatch(index, range.lowerBound..<end) { return false }
             }

@@ -1,6 +1,8 @@
+import ContextDomain
 import ContextSQLite
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 @testable import ContextIndex
 
@@ -195,6 +197,167 @@ import Testing
         #expect(try await otherReader.person("commonword").isEmpty)
         await #expect(throws: IndexError.otherVault) { try await reader.person("commonword") }
         await #expect(throws: IndexError.otherVault) { try await store.update(["Folder 0/note 0.md"]) }
+    }
+
+    /// The chosen folder is a link, and now leads somewhere empty.
+    @Test func aLinkToAnEmptyFolderWipesNothing() async throws {
+        let vault = try words(3)
+        let link = vault.folder.appendingPathComponent("link"), empty = vault.folder.appendingPathComponent("empty")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: vault.root)
+        let store = IndexStore(databaseURL: vault.index, vaultRoot: link, registry: .standard)
+        let reader = IndexReader(databaseURL: vault.index, vaultRoot: link, registry: .standard)
+        try await store.rebuild()
+        let time = Date(timeIntervalSince1970: 1_700_000_000)
+        try await store.markOpened(path: "Folder 0/note 0.md", at: time)
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: empty)
+        await #expect(throws: IndexError.vaultUnavailable) { try await store.rebuild() }
+        await #expect(throws: (any Error).self) { try await store.update(["Folder 0/note 0.md"]) }
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: vault.root)
+        #expect(try await store.rebuild().indexed == 0)
+        #expect(try await reader.search(query: "\"note 0\"", includePrivate: true).first?.item.opened == time)
+    }
+
+    @Test func openedTimesOutliveEveryRebuildAndMove() async throws {
+        let vault = try words(2)
+        let time = Date(timeIntervalSince1970: 1_700_000_000)
+        let (store, _) = try await vault.built()
+        try await store.markOpened(path: "Folder 0/note 0.md", at: time)
+        func opened(_ root: URL, readersVersion: Int = 1) async throws -> Date? {
+            let store = IndexStore(databaseURL: vault.index, vaultRoot: root, registry: .standard, readersVersion: readersVersion)
+            try await store.rebuild()
+            await store.close()
+            return try await IndexReader(databaseURL: vault.index, vaultRoot: root, registry: .standard)
+                .search(query: "\"note 0\"", includePrivate: true).first?.item.opened
+        }
+        await store.close()
+        #expect(try await opened(vault.root, readersVersion: 2) == time)
+        // The same folder, written another way.
+        #expect(try await opened(URL(fileURLWithPath: vault.root.path.uppercased().replacing(vault.folder.path.uppercased(), with: vault.folder.path))) == time)
+        // Moved.
+        let moved = vault.folder.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: vault.root, to: moved)
+        #expect(try await opened(moved) == time)
+        // Another vault for a while.
+        let other = vault.folder.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: other.appendingPathComponent("Folder 0"), withIntermediateDirectories: true)
+        try Data("# Note 0\n".utf8).write(to: other.appendingPathComponent("Folder 0/note 0.md"))
+        #expect(try await opened(other) == nil)
+        #expect(try await opened(moved) == time)
+        // The same chosen folder with other contents for a while.
+        let link = vault.folder.appendingPathComponent("link"), third = vault.folder.appendingPathComponent("third")
+        try FileManager.default.createDirectory(at: third, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: third.appendingPathComponent("x.md"))
+        for (target, expected) in [(moved, time), (third, nil), (moved, time)] {
+            try? FileManager.default.removeItem(at: link)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+            #expect(try await opened(link) == expected)
+        }
+    }
+
+    // MARK: - Reading and forgetting
+
+    /// Fails while told to, and counts how often it was asked.
+    private final class Flaky: DocumentReader {
+        let formats: Set<DocumentFormat> = [.markdown]
+        let state = Mutex((fails: true, reads: 0))
+        func passages(of file: DocumentFile) async throws -> [Passage] {
+            if state.withLock({ $0.reads += 1; return $0.fails }) { throw DocumentError.unreadable }
+            return try await TextDocumentReader().passages(of: file)
+        }
+    }
+
+    @Test func aFailedReadIsTriedAgain() async throws {
+        let vault = try TempVault()
+        try vault.write("a.md", "flakyword\n")
+        let flaky = Flaky()
+        let store = vault.store(registry: DocumentRegistry([flaky]))
+        let stats = try await store.rebuild()
+        #expect(stats.unread == ["a.md"] && stats.retryIn != nil)
+        try await store.rebuild()
+        #expect(flaky.state.withLock { $0.reads } == 2, "a full scan always tries")
+        flaky.state.withLock { $0.fails = false }
+        try await store.rebuild()
+        #expect(try await vault.reader().ai("flakyword") == ["a.md"], "the file itself never changed")
+        #expect(try await store.rebuild().unread.isEmpty)
+        #expect(flaky.state.withLock { $0.reads } == 3)
+    }
+
+    /// Without a scan and without the file changing.
+    @Test func theWatcherTriesAFailedReadAgain() async throws {
+        let vault = try TempVault()
+        try vault.write("a.md", "flakyword\n")
+        let flaky = Flaky()
+        let watcher = IndexWatcher(store: vault.store(registry: DocumentRegistry([flaky])), vaultRoot: vault.root)
+        watcher.start()
+        #expect(try await eventually { flaky.state.withLock { $0.reads } > 0 })
+        flaky.state.withLock { $0.fails = false }
+        #expect(try await eventually { (try? await vault.reader().ai("flakyword")) == ["a.md"] })
+        await watcher.stop()
+    }
+
+    @Test func anEventDoesNotReadAFailingFileAgainAtOnce() async throws {
+        let vault = try TempVault()
+        try vault.write("a.md", "flakyword\n")
+        let flaky = Flaky()
+        let store = vault.store(registry: DocumentRegistry([flaky]))
+        // Many failures in a row, so the next try is minutes away.
+        for _ in 0..<2 { try await store.rebuild() }
+        await store.postponeRetries()
+        for _ in 0..<5 { #expect(try await store.update(["a.md"]).unread == ["a.md"]) }
+        #expect(flaky.state.withLock { $0.reads } == 2)
+        try vault.write("a.md", "flakyword again\n")
+        try await store.update(["a.md"])
+        #expect(flaky.state.withLock { $0.reads } == 3, "a file that changed is read at once")
+    }
+
+    private func bytesHold(_ word: String, _ vault: TempVault) -> Bool {
+        ["", "-wal"].contains { ((try? Data(contentsOf: URL(fileURLWithPath: vault.index.path + $0)))?.range(of: Data(word.utf8))) != nil }
+    }
+
+    @Test func removedTextIsGoneFromTheFile() async throws {
+        let vault = try TempVault()
+        for number in 0..<300 { try vault.write("n\(number).md", "common words number\(number)\n") }
+        try vault.write("Deleted.md", "xylophonequartz\n")
+        try vault.write("Edited.md", "marimbavortex\n")
+        let (store, _) = try await vault.built()
+        #expect(bytesHold("xylophonequartz", vault) && bytesHold("marimbavortex", vault))
+        try FileManager.default.removeItem(at: vault.url("Deleted.md"))
+        try await store.update(["Deleted.md"])
+        #expect(!bytesHold("xylophonequartz", vault))
+        try vault.write("Edited.md", "something else\n")
+        try await store.update(["Edited.md"])
+        #expect(!bytesHold("marimbavortex", vault))
+        // Private: the person still finds it, so it stays, but only once.
+        try vault.write("n1.md", "common words number1 #private\n")
+        try await store.update(["n1.md"])
+        let wal = try FileManager.default.attributesOfItem(atPath: vault.index.path + "-wal")[.size] as? Int
+        #expect(wal == 0)
+    }
+
+    /// Damage in the search table that a scan doesn't meet.
+    @Test func theWholeFileIsCheckedOnlyWhenAsked() async throws {
+        let vault = try words(30)
+        let (store, reader) = try await vault.built()
+        await store.close()
+        await reader.close()
+        // Only the search table writes a word with a "0" before it. What
+        // follows says which notes have it.
+        var bytes = try Data(contentsOf: vault.index)
+        let word = try #require(bytes.range(of: Data("0commonword".utf8)))
+        bytes.replaceSubrange(word.upperBound..<(word.upperBound + 60), with: Data(repeating: 0xFF, count: 60))
+        let handle = try FileHandle(forWritingTo: vault.index)
+        try handle.write(contentsOf: bytes)
+        try handle.close()
+        let file = IndexFile.Identity(vault.index.path)
+        let next = vault.store()
+        try await next.rebuild()
+        #expect(IndexFile.Identity(vault.index.path) == file)
+        await #expect(throws: IndexError.damaged) { try await reader.person("commonword") }
+        try await next.rebuild(lookingForDamage: true)
+        #expect(try await reader.person("commonword").count == 30)
     }
 
     // MARK: - Moves

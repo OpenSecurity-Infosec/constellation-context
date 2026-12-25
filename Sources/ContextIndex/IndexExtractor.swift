@@ -9,6 +9,10 @@ struct IndexRecord: Sendable {
     var title: String
     var body = ""
     var stamp: FileStamp
+    /// False when reading failed, which may pass: a drive that was busy, a
+    /// file still arriving. Then the file must be read again although it
+    /// has not changed.
+    var wasRead = true
     /// SHA-256 of the bytes. Empty when the file could not be read.
     var hash = ""
     /// Never shown to an AI: private, or not readable enough to be sure.
@@ -28,7 +32,7 @@ struct IndexRecord: Sendable {
     /// Does this file still answer `query`? For a file that changed after it
     /// was indexed, or of which an AI may only see a part.
     func answers(_ matcher: TextMatcher, _ filters: [IndexQuery.Filter]) -> Bool {
-        guard matcher.allMatch(in: [title, body]) else { return false }
+        guard matcher.allMatch(names: [title, Self.plainName(path)], text: body) else { return false }
         return filters.allSatisfy { filter in
             let value = IndexExtractor.filterValue(filter)
             if filter.key == "type" { return kind == value }
@@ -61,9 +65,10 @@ struct IndexExtractor: Sendable {
 
     func read(_ path: String, at url: URL) async throws -> Result {
         guard let stamp = FileStamp.of(url) else { return .gone }
-        let format = (try? DocumentRecognizer.recognize(url))?.format ?? .unknown
-        var record = IndexRecord(path: path, kind: Self.kind(of: format, at: url).rawValue, title: IndexRecord.plainName(path), stamp: stamp)
+        var record = IndexRecord(path: path, kind: Self.kind(of: .unknown, at: url).rawValue, title: IndexRecord.plainName(path), stamp: stamp)
         do {
+            let format = try DocumentRecognizer.recognize(url).format
+            record.kind = Self.kind(of: format, at: url).rawValue
             guard stamp.size <= Self.largestFile, stamp.size <= Self.largestText || !Self.isText(format) else {
                 record.isHiddenFromAI = true
                 return .record(record)
@@ -79,7 +84,11 @@ struct IndexExtractor: Sendable {
         } catch DocumentError.notFound, DocumentError.symlink, DocumentError.folder, DocumentError.notAFile {
             return .gone
         } catch {
-            // No permission, not text after all, or a reader that gave up.
+            switch error {
+            // These bytes give the same answer every time.
+            case DocumentError.notText, DocumentError.tooLarge, DocumentError.invalidPassages: break
+            default: record.wasRead = false
+            }
             record.body = ""
             record.hash = ""
             record.isHiddenFromAI = true
