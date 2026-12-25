@@ -625,22 +625,22 @@ private final class ReadLog: @unchecked Sendable {
     }
 
     /// Presses until it has an effect: focus moves a moment after it is asked to.
-    func press(_ key: String, _ code: UInt16, in window: NSWindow, until done: () -> Bool) async throws {
+    /// `crossing` moves the focus first. That press is lost while the other side
+    /// isn't on screen yet, so it is repeated too; the key must be one that does
+    /// nothing on the side it comes from.
+    func press(_ key: String, _ code: UInt16, crossing: (key: String, code: UInt16)? = nil, in window: NSWindow, until done: () -> Bool) async throws {
         let end = ContinuousClock.now + .seconds(300)
         var tries = 0
         while !done(), ContinuousClock.now < end || tries < 100 {
             tries += 1
+            if let crossing {
+                try press(crossing.key, crossing.code, in: window)
+                try await Task.sleep(for: .milliseconds(300))
+            }
             try press(key, code, in: window)
             try await Task.sleep(for: .milliseconds(200))
         }
         #expect(done(), "key \(code) had no effect")
-    }
-
-    /// Presses a key that moves the focus, until it has moved. The first press
-    /// is lost when the other side isn't on screen yet.
-    func cross(_ key: String, _ code: UInt16, in window: NSWindow) async throws {
-        let before = window.firstResponder
-        try await press(key, code, in: window) { window.firstResponder !== before }
     }
 
     @Test func theKeysReachTheListTheChangesAndUndo() async throws {
@@ -657,8 +657,7 @@ private final class ReadLog: @unchecked Sendable {
         await until("its words") { model.detail?.id == "t-1" }
 
         // Right goes to the changes; Down then moves there, not in the list.
-        try await cross("\u{F703}", 124, in: window)
-        try await press("\u{F701}", 125, in: window) { model.selectedChange != nil }
+        try await press("\u{F701}", 125, crossing: ("\u{F703}", 124), in: window) { model.selectedChange != nil }
         #expect(model.selectedID == "t-1")
         let kept = try #require(model.selectedChange)
         try press("\r", 36, in: window)
@@ -679,11 +678,10 @@ private final class ReadLog: @unchecked Sendable {
         await ready(model)
 
         // Left goes back to the list.
-        try await cross("\u{F702}", 123, in: window)
-        try await press("\u{F700}", 126, in: window) { model.selectedID == "t-2" }
+        try await press("\u{F700}", 126, crossing: ("\u{F702}", 123), in: window) { model.selectedID == "t-2" }
         await until("its words") { model.detail?.id == "t-2" }
-        try await cross("\t", 48, in: window)
-        try await press("\u{F701}", 125, in: window) { model.selectedChange != nil }
+        try await press("\u{F700}", 126, crossing: ("\t", 48), in: window) { model.selectedChange != nil }
+        #expect(model.selectedID == "t-2")
         let dropped = try #require(model.selectedChange)
         try press("\u{7F}", 51, in: window)
         await until("Delete dropped it") { b.states("t-2")[dropped] == .dropped }
