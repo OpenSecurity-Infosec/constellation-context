@@ -101,7 +101,16 @@ private struct TurnModel {
         case 75..<85:
             if try !states(turn).isEmpty { try bench.run(.drop(turn: turn)) }
         default:
-            if try !states(turn).isEmpty { try carryOut(.undo(turn: turn), turn) }
+            guard try !states(turn).isEmpty else { return }
+            // Half the time, undo only some of the turn's notes.
+            let touched = try bench.ws.agentTurn(turn)?.paths ?? []
+            if Bool.random(using: &random), !touched.isEmpty {
+                var subset = Set(touched.filter { _ in Bool.random(using: &random) })
+                if subset.isEmpty, let first = touched.first { subset = [first] }
+                try carryOut(.undo(turn: turn, paths: subset), turn)
+            } else {
+                try carryOut(.undo(turn: turn), turn)
+            }
         }
     }
 
@@ -133,7 +142,8 @@ private struct TurnModel {
     /// answers each conflict one way or the other.
     mutating func carryOut(_ command: TurnCommand, _ turn: String, always choice: TurnChoice? = nil) throws {
         let before = try states(turn)
-        let report = try bench.run(command)
+        // As a screen does: with exactly what it showed.
+        let report = try bench.run(command, seen: before)
         let after = try states(turn)
         let mine = changes.indices.filter { changes[$0].turn == turn }
         for i in mine where before[changes[i].id] == .waiting && after[changes[i].id] == .kept { save(i) }

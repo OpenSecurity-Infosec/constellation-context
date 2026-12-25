@@ -44,13 +44,17 @@ public enum TurnCommand: Equatable, Sendable {
     case keep(turn: String, changes: Set<Int>? = nil)
     /// Discard waiting changes. No note is touched.
     case drop(turn: String, changes: Set<Int>? = nil)
-    /// Take back everything the turn saved. In each note where that is done,
-    /// what still waits is dropped; where it isn't, it goes on waiting.
+    /// Take back what the turn saved. With `paths` nil, everything it
+    /// saved; with a set, only those notes — the turn's other notes stay
+    /// exactly as they are. An empty set, or a path this turn never
+    /// touched, is refused (`nothingChosen`, `noSuchPath`). In each note
+    /// where that is done, what still waits is dropped; where it isn't,
+    /// it goes on waiting.
     ///
     /// When turns that replaced the same words are undone in another order
     /// than they were kept, the text can end up different from where it
     /// started. Each such step is a conflict the person answers first.
-    case undo(turn: String)
+    case undo(turn: String, paths: Set<String>? = nil)
     /// The person's answer to a conflict.
     case settle(TurnConflict, TurnChoice)
 }
@@ -98,6 +102,8 @@ public enum TurnChoice: Equatable, Sendable {
 
 /// Two versions of a note where a keep or an undo met the person's own
 /// edit. Both hold the person's edits elsewhere in the note.
+///
+/// Two are equal when their texts are, also after `forgetWords`.
 public struct TurnConflict: Equatable, Sendable {
     public enum Action: Equatable, Sendable {
         case keep(Set<Int>)
@@ -109,6 +115,8 @@ public struct TurnConflict: Equatable, Sendable {
         public var range: NSRange
         public var current: String
         public var other: String
+        /// UTF-16 range in the conflict's `other`.
+        public var otherRange: NSRange
     }
 
     public var turn: String
@@ -118,18 +126,48 @@ public struct TurnConflict: Equatable, Sendable {
     /// the note has moved on.
     public var version: String
     /// The note as it is.
-    public var current: String
+    public private(set) var current: String
     /// The note as it would be with the change kept or taken back.
-    public var other: String
+    public private(set) var other: String
+    public private(set) var hasWords = true
+    /// Full hashes of both texts, which is what an answer is checked by.
+    private let digest: [String]
+
+    init(turn: String, path: String, action: Action, version: String, current: String, other: String) {
+        self.turn = turn
+        self.path = path
+        self.action = action
+        self.version = version
+        self.current = current
+        self.other = other
+        digest = [NoteVersion.fullHash(current.utf8), NoteVersion.fullHash(other.utf8)]
+    }
+
+    public static func == (a: Self, b: Self) -> Bool {
+        a.turn == b.turn && a.path == b.path && a.action == b.action && a.version == b.version && a.digest == b.digest
+    }
+
+    /// Lets go of both texts, for a note whose words may not be shown. It can
+    /// still be answered.
+    public mutating func forgetWords() {
+        current = ""
+        other = ""
+        hasWords = false
+    }
 
     /// Each place where the two versions differ, top to bottom.
     public var differences: [Difference] {
+        // Bridged text has no fast UTF-8 view, and every range walks it.
+        var current = current, other = other
+        current.makeContiguousUTF8()
+        other.makeContiguousUTF8()
         let old = Array(current.utf8), new = Array(other.utf8)
         return ByteDiff.hunks(from: old, to: new).map { hunk in
             Difference(
                 range: utf16Range(hunk.old, in: current),
                 current: String(decoding: old[hunk.old], as: UTF8.self),
-                other: String(decoding: new[hunk.new], as: UTF8.self)
+                other: String(decoding: new[hunk.new], as: UTF8.self),
+                otherRange: utf16Range(hunk.new, in: other)
             )
         }
     }
