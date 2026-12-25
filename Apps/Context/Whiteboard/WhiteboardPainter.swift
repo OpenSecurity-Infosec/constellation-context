@@ -217,7 +217,11 @@ final class WhiteboardPainter {
                 path.addLines(between: part.points.map { CGPoint(x: $0.x, y: $0.y) })
                 if part.closed { path.closeSubpath() }
             }
-            return path
+            // One that cannot change, with its box known, is quicker to draw
+            // the first time.
+            let done = path.copy() ?? path
+            _ = done.boundingBoxOfPath
+            return done
         }
         func area(_ polygons: [[Point2D]]) -> CGPath { path(polygons.map { DrawnPath(points: $0, closed: true) }) }
         return Paths(

@@ -76,6 +76,7 @@ struct WhiteboardPerfTests {
 
     /// The longest the main thread is held while another program's copy of a
     /// large board is joined into the open one, and is saved.
+    /// Run it by itself: other tests share the main thread, and would count.
     @Test func aJoinOfFiveThousandShapesLeavesTheMainThreadFree() async throws {
         for (what, changesAll) in [("a few changed on each side", false), ("all drawn anew outside", true)] {
             let view = try makeBoard()
