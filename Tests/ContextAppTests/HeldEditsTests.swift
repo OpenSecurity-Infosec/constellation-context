@@ -27,14 +27,11 @@ import Testing
     /// No chip lies on a line of the text, or on another chip.
     func expectRoom(_ tv: ContextTextView, _ comment: Comment = "") {
         var lines: [NSRect] = []
-        // Lay the whole page out, then place the chips again. Beyond the part
-        // in view TextKit only guesses where paragraphs are, and two of them
-        // may lie on each other until it has laid them all out.
-        for _ in 0..<3 {
-            if let layout = tv.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
-            tv.needsLayout = true
-            tv.layoutSubtreeIfNeeded()
-        }
+        // TextKit lays out what it hasn't yet, as scrolling would, and moves
+        // paragraphs it had guessed at. No layout is asked of the view: the
+        // chips find their own way on the turns of the run loop.
+        if let layout = tv.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
+        for _ in 0..<5 { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
         tv.textLayoutManager?.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
             for line in fragment.textLineFragments where line.characterRange.length > 0 {
                 lines.append(line.typographicBounds.offsetBy(dx: fragment.layoutFragmentFrame.minX + tv.textContainerOrigin.x, dy: fragment.layoutFragmentFrame.minY + tv.textContainerOrigin.y))

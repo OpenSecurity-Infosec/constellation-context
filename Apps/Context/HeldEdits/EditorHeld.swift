@@ -50,10 +50,30 @@ final class EditorHeld: NSObject {
             clip.postsBoundsChangedNotifications = true
             NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: clip)
         }
+        // TextKit moves paragraphs it had only guessed at when it lays them
+        // out, and tells the view nothing, so a chip put by their old places
+        // can end up on text. Each turn of the run loop, just before the
+        // screen is drawn, the chips are looked at again. That is a handful of
+        // frames, and it only goes on while something is held.
+        let watcher = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_999_000) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.settle() }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), watcher, .commonModes)
+        self.watcher = watcher
+    }
+
+    private var watcher: CFRunLoopObserver?
+
+    /// Puts the chips again if the paragraphs are no longer where they were.
+    private func settle() {
+        guard !marks.isEmpty, view.window != nil else { return }
+        placeChips()
     }
 
     /// Nothing is held any more.
     func end() {
+        if let watcher { CFRunLoopRemoveObserver(CFRunLoopGetMain(), watcher, .commonModes) }
+        watcher = nil
         view.textContentStorage?.delegate = nil
         view.textLayoutManager?.delegate = nil
         chips.values.forEach { $0.removeFromSuperview() }
