@@ -274,12 +274,29 @@ import Testing
         try Data().write(to: foreign.appendingPathComponent("lock"))
         CopyFolder.cleanUpStale()
         func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
-        #expect(exists(used.url))
+        withExtendedLifetime(used) { #expect(exists(used.url)) }
         #expect(!exists(abandoned))
         #expect(exists(starting))
         #expect(exists(foreign))
         try FileManager.default.removeItem(at: starting)
         try FileManager.default.removeItem(at: foreign)
+    }
+
+    /// One program opens a database while another tidies up.
+    @Test func tidyingUpNeverTakesACopyBeingMade() {
+        let bad = Mutex((lost: 0, failed: 0))
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in
+            for _ in 0..<400 {
+                CopyFolder.cleanUpStale()
+                guard let folder = try? CopyFolder() else {
+                    bad.withLock { $0.failed += 1 }
+                    continue
+                }
+                let isThere = access(folder.url.appendingPathComponent("lock").path, F_OK) == 0
+                withExtendedLifetime(folder) { if !isThere { bad.withLock { $0.lost += 1 } } }
+            }
+        }
+        #expect(bad.withLock { $0 } == (0, 0))
     }
 
     /// 2 GB is 2 GB: a file of exactly that size opens. The file is almost all

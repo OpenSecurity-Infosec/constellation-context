@@ -368,14 +368,23 @@ final class CopyFolder: Sendable {
         // Only a real folder of our own, never a link someone put there.
         guard lstat(base.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(),
               chmod(base.path, 0o700) == 0 else { throw TableError.copyFailed }
-        url = base.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        guard mkdir(url.path, 0o700) == 0 else { throw TableError.copyFailed }
-        let descriptor = open(url.appendingPathComponent("lock").path, O_RDWR | O_CREAT | O_EXCL | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else {
-            rmdir(url.path)
-            throw TableError.copyFailed
+        // Making a file and locking it are two steps for the system. Between
+        // them another program tidying up can take the folder for a leftover,
+        // so the lock counts only if its file is still there afterwards.
+        for _ in 0..<20 {
+            let folder = base.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            guard mkdir(folder.path, 0o700) == 0 else { throw TableError.copyFailed }
+            let descriptor = open(folder.appendingPathComponent("lock").path,
+                                  O_RDWR | O_CREAT | O_EXCL | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, 0o600)
+            if descriptor >= 0, fstat(descriptor, &info) == 0, info.st_nlink > 0 {
+                url = folder
+                lock = Mutex(descriptor)
+                return
+            }
+            if descriptor >= 0 { Darwin.close(descriptor) }
+            try? FileManager.default.removeItem(at: folder)
         }
-        lock = Mutex(descriptor)
+        throw TableError.copyFailed
     }
 
     deinit { remove() }

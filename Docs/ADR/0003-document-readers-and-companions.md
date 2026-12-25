@@ -63,6 +63,33 @@ What the person wrote about the file.
 
 `Plan.excalidraw.md` can be an Obsidian drawing or the companion of `Plan.excalidraw`. With `source_hash` in the front matter it is a companion; otherwise it is a drawing.
 
+### Tables
+
+SQLite and CSV/TSV files open as a `TableFile`: tables, columns, pages of rows, counts. The table pane and the text for an AI both use it.
+
+**A database is read from a private copy.** SQLite never opens the original.
+
+- With a rollback journal, the copy is made under a shared lock at SQLite's own lock bytes, taken only if it is free and held for that one copy. It writes nothing to the original. The lock belongs to the open file (`F_OFD_SETLK`), so it is safe with several copies at once. With a `-wal`, or where the lock isn't available, the database and its sidecars must have the same size, date and inode before and after.
+- After 20 tries Context says the database is being changed by another program. A journal left by a crash is played back in the copy. One that names a second database is refused, because playing it back could delete a file outside the copy.
+- The limit is 2 GB. Free space is checked first, and a clone is used where the disk can make one. The copy is removed on close and when nothing holds it; one left by a crash is removed the next time a database is opened.
+- **Known limit:** when a program closes any handle of a file, macOS drops the locks SQLite holds on that file in the same program. So don't open a database in the pane that Context itself has open for writing, such as the search index or the usage meter.
+
+**Formulas in the file are a stranger's code.** Views and generated columns can call functions and never end. SQLite looks at the time limit and at a cancel only between steps, not inside one function and not while compiling. So:
+
+- an authorizer allows only SELECT over the file's own tables and views;
+- functions are on a list, without those that can take the square of their input (`instr`, `replace`, `trim` with two arguments) or make large values (`zeroblob`, `randomblob`);
+- values in formulas are at most 50,000 bytes and patterns 100;
+- before a view runs, `EXPLAIN` lists what it calls, and one round may cost at most about half a second;
+- before a view is compiled, its size with all views inside it written out is estimated from its text, and a view that would grow too large is refused.
+
+A refused function, a time limit and an unsupported feature each have their own sentence. "Damaged" is said only when SQLite says so, and only when the damaged page is reached. Virtual tables such as rtree and full-text search are named but not shown.
+
+**SQLite's defensive mode is not set.** `sqlite3_db_config` takes variable arguments, which Swift can't call without a small C target. Defensive mode stops SQL from damaging a file through the schema or shadow tables. Here the file is a throwaway copy, `query_only` is on and the authorizer refuses every write, so it would add a second lock on a closed door. If Context ever runs SQL that a stranger wrote whole, add the C target first.
+
+**CSV** is read once to find its rows, and one handle stays open. Every call checks size, date and inode, and says "This file changed" when they differ. A quote that is never closed is plain text. The first row is the header when its cells are all different, not empty and not numbers.
+
+**An AI gets** at most 20 tables, 60 columns, 5 sample rows, 200 characters a cell, 100 a name and about 40 KB in all, with a last line that says what was left out.
+
 ### How to add a file kind
 
 See the comment on `DocumentReader` in `Sources/ContextDomain/Documents/DocumentReader.swift`. In short: one new file, list the formats, number passages by position, give areas for anything that can be shown as a picture, prove the file is unchanged, and add one line to the list of readers.
@@ -89,3 +116,5 @@ See the comment on `DocumentReader` in `Sources/ContextDomain/Documents/Document
 - `DocumentRecognizerTests`: a PDF named `scope.txt` is a PDF, bytes win over names, characters cut at byte 4096, and damaged zips.
 - `DocumentReaderTests`: bytes and modification date unchanged for every format, typed errors, stable ids, and marks applied or refused.
 - `CompanionTests`: round trips, normal notes left alone, damaged companions refused, and nothing created in a linked vault.
+- `TableFileTests`, `CSVTableTests`, `TablePaneModelTests`: crash journals, busy writers, damaged files, hostile views, 500 CSV files with the answers of Python's `csv` stored beside them, and late or failing answers in the pane.
+- `TableProofTests` (by hand, `CONTEXT_TABLE_PROOF=1`, release): the time limit and cancel for every allowed function, thousands of copies against a busy writer, and large files.

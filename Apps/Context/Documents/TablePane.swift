@@ -490,6 +490,9 @@ struct TablePane: View {
                                 Text(Self.shortCount(model.totals[table.name]))
                                     .foregroundStyle(.secondary)
                             }
+                            .foregroundStyle(model.selectedTable == table.name
+                                             ? Color(nsColor: .alternateSelectedControlTextColor)
+                                             : Color.primary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(model.selectedTable == table.name

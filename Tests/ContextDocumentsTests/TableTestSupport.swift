@@ -47,6 +47,14 @@ final class OtherProgram: @unchecked Sendable {
         try process.run()
     }
 
+    /// Returns at once.
+    func start(_ sql: String) { input.fileHandleForWriting.write(Data("\(sql)\n".utf8)) }
+
+    func kill() {
+        process.terminate()
+        _ = output.fileHandleForReading.readDataToEndOfFile()
+    }
+
     /// Returns when the statements are done.
     func run(_ sql: String) {
         let done = "done-\(UUID().uuidString)"
@@ -61,6 +69,8 @@ final class OtherProgram: @unchecked Sendable {
 
     func stop() {
         try? input.fileHandleForWriting.close()
-        process.waitUntilExit()
+        // Its output ends when it does. `waitUntilExit` can miss the end when
+        // the machine is busy, and then waits for ever.
+        _ = output.fileHandleForReading.readDataToEndOfFile()
     }
 }

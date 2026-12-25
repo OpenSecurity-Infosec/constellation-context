@@ -12,9 +12,9 @@ import Foundation
 /// of a name the longest formula that name could stand for, in the views it
 /// reads or in the SELECT itself. A UNION copies its reader once per arm.
 struct SQLiteViewSizes {
-    /// In words of SQL. Our own query uses every column about eight times, and
-    /// SQLite takes about a second for a million words.
-    static let largest = 50_000.0
+    /// In words of SQL. The estimate is far too large for most views; of 599
+    /// made-up ones just under it, none took more than 0.4 seconds.
+    static let largest = 200_000.0
     private static let longestText = 100_000
     private static let deepest = 40
 
