@@ -124,10 +124,10 @@ import Testing
             == ["https://example.com/café/menu"])
     }
 
-    @Test func linksCarryRawDisplayAndShortenedFlag() {
+    @Test func linksCarryRawDisplayAndShortenedFlag() throws {
         let long = "https://example.com/docs/2024/09/very-long-article-slug-about-notes"
         let links = LinkShrink.links(in: "x \(long) y https://example.com/a z")
-        #expect(links.count == 2)
+        try #require(links.count == 2)
         #expect(links[0].raw == long)
         #expect(links[0].display == LinkShrink.shortened(long))
         #expect(links[0].isShortened)

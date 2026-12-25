@@ -28,6 +28,16 @@ public struct Companion: Equatable, Sendable {
         return !marks(in: header).isEmpty || !marks(in: topOutsideCode(text)).isEmpty
     }
 
+    /// True when the text opens front matter (`---` on the first line) that
+    /// does not close within it. If this is only the head of a note, its
+    /// marks may stand further on.
+    static func hasUnclosedFrontMatter(_ head: String) -> Bool {
+        func fence(_ line: Substring) -> String { String(line).trimmingCharacters(in: CharacterSet(charactersIn: "\r")) }
+        let lines = head.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.first.map({ fence($0) == "---" }) == true else { return false }
+        return !lines.dropFirst().contains { fence($0) == "---" || fence($0) == "..." }
+    }
+
     // MARK: - Telling a companion from a note
 
     /// Front matter only a companion has. `source` is not one of them:

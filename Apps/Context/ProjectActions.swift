@@ -178,7 +178,10 @@ extension ContextWindowController {
                     title: url.deletingPathExtension().lastPathComponent
                 )))
             } else {
-                apply(.addDocument(project: name, file: url))
+                do { try workspace.apply(.addDocument(project: name, file: url)) } catch WorkspaceError.leftOutForAI {
+                    alert("“\(url.lastPathComponent)” was not added. Parts of it, or all of it, are kept from AIs, and a copy would lose that.")
+                } catch {}
+                openNotes.followAll(asStep: false)
             }
         }
         projectChanged()
@@ -234,11 +237,20 @@ extension ContextWindowController {
         let text = note.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         flushNow()
-        let store = workspace.store(for: .project(name))
-        let contextID = store.liveNotes.first?.id ?? store.create().id
-        if apply(.append(.project(name), id: contextID, text: "\n" + text)) == nil {
-            apply(.setText(.project(name), id: contextID, text: text))
+        let from = (pad: pad, id: noteID), workspace = workspace
+        Task { @MainActor in
+            // The project's context goes to AIs, and there nothing would say
+            // any more that these words are private.
+            guard await !Self.isPrivateNow(from.pad, from.id, in: workspace) else {
+                alert("This note, or a part of it, is kept from AIs. A project's context goes to AIs, so nothing was sent.")
+                return
+            }
+            let store = workspace.store(for: .project(name))
+            let contextID = store.liveNotes.first?.id ?? store.create().id
+            if apply(.append(.project(name), id: contextID, text: "\n" + text)) == nil {
+                apply(.setText(.project(name), id: contextID, text: text))
+            }
+            projects.refreshSoon(workspace.project(name), workspace: workspace)
         }
-        projects.refreshSoon(workspace.project(name), workspace: workspace)
     }
 }

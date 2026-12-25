@@ -12,6 +12,8 @@ struct FileGate {
     /// See `CompanionStore.companionNames`.
     var companionNames: (@Sendable (URL) -> [String]?)?
 
+    private var companions: CompanionRule { CompanionRule(vault: vault, companionNames: companionNames) }
+
     /// A file that may be shared.
     struct Allowed {
         let file: DocumentFile
@@ -28,7 +30,6 @@ struct FileGate {
     }
 
     static let largestText = 20 * 1_048_576
-    private static let largestCompanion = 5 * 1_048_576
 
     // MARK: - Where
 
@@ -67,12 +68,12 @@ struct FileGate {
         guard let (url, path) = locate(path) else { throw Refusal.notFound }
         // Private first, then size, and only then the hash, which reads all
         // of it. An answer that takes longer would tell the file is there.
-        guard try companionPlaces(url).allSatisfy(mayBeShared) else { throw Refusal.notFound }
+        guard companions.noneIsPrivate(for: url) else { throw Refusal.notFound }
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw Refusal.notFound }
         guard let format = try? DocumentRecognizer.recognize(url).format,
               size <= Self.largestText || !Self.isText(format, name: url.lastPathComponent) else { throw Refusal.notFound }
         guard size <= largestFile else {
-            guard format != .unknown, isKnownPublic(url) else { throw Refusal.notFound }
+            guard format != .unknown, companions.isKnownPublic(url) else { throw Refusal.notFound }
             throw Refusal.failed(.tooLarge(megabytes: largestFile / 1_048_576))
         }
         let file: DocumentFile
@@ -80,23 +81,6 @@ struct FileGate {
             throw Refusal.failed(.changedWhileReading)
         } catch is CancellationError { throw CancellationError() } catch { throw Refusal.notFound }
         return Allowed(file: file, path: path, marks: try marks(for: file))
-    }
-
-    /// Whether this file's companion files let it be shown whole: none may be
-    /// private, none damaged or unclear, and none may leave parts out. This is
-    /// the `marks(for:)` verdict for callers that already hold the file's
-    /// bytes and hash, such as `read_note`, which pages notes of any size.
-    func companionAllowsWhole(_ file: URL, hash: String) -> Bool {
-        guard let places = try? companionPlaces(file), places.allSatisfy(mayBeShared) else { return false }
-        for store in stores(for: file) {
-            switch try? store.find(for: file, fileHash: hash) {
-            case .none?, .nameTaken?: break
-            case .found(let companion):
-                guard Self.isPublic(companion), companion.leaveOut.isEmpty else { return false }
-            case .movedFrom?, .notFullyChecked?, nil: return false
-            }
-        }
-        return true
     }
 
     /// Call it when the answer is ready. The person may have made the file
@@ -108,62 +92,11 @@ struct FileGate {
 
     private func marks(for file: DocumentFile) throws -> LeaveOut {
         try checkOwnText(file)
-        guard try companionPlaces(file.url).allSatisfy(mayBeShared) else { throw Refusal.notFound }
-        var found: [Companion] = []
-        for store in stores(for: file.url) {
-            let lookup: CompanionStore.Lookup
-            // A companion that can't be read may say "private".
-            do { lookup = try store.find(for: file.url, fileHash: file.hash) } catch { throw Refusal.notFound }
-            switch lookup {
-            case .none, .nameTaken: break
-            case .found(let companion):
-                guard Self.isPublic(companion) else { throw Refusal.notFound }
-                found.append(companion)
-            case .movedFrom(let companions):
-                guard companions.allSatisfy(Self.isPublic) else { throw Refusal.notFound }
-                throw Refusal.failed(.marksUnclear)
-            // One of the notes that couldn't be checked may say "private".
-            case .notFullyChecked: throw Refusal.notFound
-            }
-        }
-        let marked = found.filter { !$0.leaveOut.isEmpty }
-        guard let first = marked.first else { return .nothing }
-        guard marked.allSatisfy({ $0.sourceHash == file.hash }) else { throw Refusal.failed(.marksUnclear) }
-        return LeaveOut(ids: marked.flatMap(\.leaveOut), sourceHash: first.sourceHash)
-    }
-
-    /// For a file too large to read, that isn't text. Whatever can't be judged
-    /// from a few small reads counts as private.
-    private func isKnownPublic(_ file: URL) -> Bool {
-        guard let places = try? companionPlaces(file) else { return false }
-        // Its own companion must be sound. No file has this hash.
-        for store in stores(for: file) {
-            switch try? store.find(for: file, fileHash: String(repeating: "0", count: 64)) {
-            case .none?, .nameTaken?, .found?: break
-            case .movedFrom?, .notFullyChecked?, nil: return false
-            }
-        }
-        // Without a hash, a companion left over from another name could be
-        // this file's.
-        return Set(places.map { $0.deletingLastPathComponent() }).allSatisfy { folder in
-            holdsNoStrayCompanion(folder, home: file.deletingLastPathComponent())
-        }
-    }
-
-    private func holdsNoStrayCompanion(_ folder: URL, home: URL) -> Bool {
-        let names: [String]
-        do { names = try FileManager.default.contentsOfDirectory(atPath: folder.path) } catch CocoaError.fileReadNoSuchFile {
-            return true
-        } catch { return false }
-        let strays = names.filter {
-            $0.lowercased().hasSuffix(".md") && !FileManager.default.fileExists(atPath: home.appendingPathComponent(String($0.dropLast(3))).path)
-        }
-        guard strays.count <= 2_000 else { return false }
-        return strays.allSatisfy { name in
-            guard let handle = try? FileHandle(forReadingFrom: folder.appendingPathComponent(name)) else { return false }
-            defer { try? handle.close() }
-            guard let head = try? handle.read(upToCount: 65_536) ?? Data() else { return false }
-            return !Companion.isCompanion(String(decoding: head, as: UTF8.self))
+        switch companions.verdict(for: file.url, hash: file.hash) {
+        case .whole: return .nothing
+        case .parts(let ids, let hash): return LeaveOut(ids: ids, sourceHash: hash)
+        case .unclear: throw Refusal.failed(.marksUnclear)
+        case .hidden: throw Refusal.notFound
         }
     }
 
@@ -183,38 +116,5 @@ struct FileGate {
         guard let data = try? file.data(limit: Self.largestText), !NotePrivacy.isPrivate(data: data),
               let text = NoteFileText.decode(data), !Companion.isCompanion(text)
         else { throw Refusal.notFound }
-    }
-
-    /// A companion sits beside its file, or under `Companions` when the
-    /// folder belongs to a linked vault. Nothing tells `contextctl` which
-    /// folders are linked, so look in both places.
-    private func stores(for file: URL) -> [CompanionStore] {
-        [[], [file.deletingLastPathComponent()]].map {
-            var store = CompanionStore(base: vault, linkedFolders: $0)
-            store.companionNames = companionNames
-            return store
-        }
-    }
-
-    private func companionPlaces(_ file: URL) throws -> [URL] {
-        do { return try stores(for: file).map { try $0.location(for: file) } } catch { throw Refusal.notFound }
-    }
-
-    /// Any note with the companion's name counts, even one the person wrote
-    /// by hand with nothing in it but "private".
-    private func mayBeShared(_ companion: URL) -> Bool {
-        var info = stat()
-        guard lstat(companion.path, &info) == 0 else { return errno == ENOENT || errno == ENOTDIR }
-        switch info.st_mode & S_IFMT {
-        case S_IFDIR: return true
-        case S_IFREG:
-            guard info.st_size <= Self.largestCompanion, let data = try? Data(contentsOf: companion) else { return false }
-            return !NotePrivacy.isPrivate(data: data)
-        default: return false
-        }
-    }
-
-    private static func isPublic(_ companion: Companion) -> Bool {
-        !NotePrivacy.isPrivate(data: Data(companion.document.text.utf8))
     }
 }

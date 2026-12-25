@@ -43,7 +43,7 @@ import Testing
         #expect(try await file.tables() == [TableInfo(name: "hosts")])
         #expect(try await file.shape(of: "hosts").columns.map(\.name) == ["name", "system", "ports", "note", "memo"])
         let page = try await file.page(table: "hosts", offset: 0, sort: TableSort(column: "ports", direction: .descending))
-        #expect(page.rows.map { $0[0] } == [.text("lk-b"), .text("lk-a"), .text("lk-c")])
+        try #require(page.rows.map { $0[0] } == [.text("lk-b"), .text("lk-a"), .text("lk-c")])
         #expect(page.rows[1][3] == .blob(byteCount: 4))
         #expect(page.rows[1][4].displayText.hasSuffix("… (truncated)"))
         #expect(try await file.count(table: "hosts", filter: TableFilter(column: "system", op: .contains, value: "windows")) == .exact(2))
@@ -209,19 +209,16 @@ import Testing
 
     // MARK: - Copies
 
-    private func copies() -> Set<String> {
-        Set((try? FileManager.default.contentsOfDirectory(atPath: CopyFolder.base().path)) ?? [])
-    }
-
     @Test func copiesGoAwayOnEveryWayOut() async throws {
         let folder = try TableFolder()
         let url = try make(folder, ["CREATE TABLE t(a)"])
-        let seen = Mutex<Set<String>>([])
+        let seen = Mutex<[URL]>([])
         var copy = SQLiteCopy()
         copy.tries = 4
+        copy.madeFolder = { made in seen.withLock { $0.append(made) } }
 
         // Cancelled during a retry.
-        copy.beforeCopy = { [copies] in seen.withLock { $0.formUnion(copies()) }; utimes(url.path, nil); withUnsafeCurrentTask { $0?.cancel() } }
+        copy.beforeCopy = { utimes(url.path, nil); withUnsafeCurrentTask { $0?.cancel() } }
         copy.canClone = false
         let retrying = copy
         let task = Task { try await SQLiteTableFile.open(url, timeLimit: Self.patient, copy: retrying) }
@@ -246,13 +243,12 @@ import Testing
         // Refused after copying.
         let broken = folder.write("broken.db", Data(SQLiteTableFile.magic) + Data(repeating: 7, count: 8_000))
         var refused = SQLiteCopy()
-        refused.beforeCopy = { [copies] in seen.withLock { $0.formUnion(copies()) } }
+        refused.madeFolder = copy.madeFolder
         #expect(await error { try await SQLiteTableFile.open(broken, timeLimit: Self.patient, copy: refused) } != nil)
 
-        // Other tests have copies too, for a while.
         let ours = seen.withLock { $0 }
-        #expect(!ours.isEmpty)
-        try await wait { copies().isDisjoint(with: ours) }
+        #expect(ours.count == 2)
+        try await wait { !ours.contains { FileManager.default.fileExists(atPath: $0.path) } }
     }
 
     private func wait(_ condition: () -> Bool) async throws {

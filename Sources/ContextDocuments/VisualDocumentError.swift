@@ -17,6 +17,8 @@ public enum VisualDocumentError: String, Error, Codable, Sendable {
     case tooMuchMemory
     /// macOS hasn't prepared text recognition for the helper yet.
     case visionNotReady
+    /// It works, but not on this picture.
+    case visionFailed
     /// The app was moved or changed and its helper is not where it belongs.
     case helperMissing
     /// The helper stopped, or its answer made no sense.
@@ -33,6 +35,7 @@ public enum VisualDocumentError: String, Error, Codable, Sendable {
         case .tookTooLong: "This file took too long to read, so Context stopped."
         case .tooMuchMemory: "This file needs too much memory, so Context stopped reading it."
         case .visionNotReady: "Text recognition isn't ready on this Mac yet. Try again in a few minutes."
+        case .visionFailed: "macOS couldn't look for text in this picture."
         case .helperMissing: "Context can't read this file because part of the app is missing. Install Context again."
         case .helperFailed: "Something in this file stopped Context from reading it."
         }

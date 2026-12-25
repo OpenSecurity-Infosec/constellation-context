@@ -478,6 +478,8 @@ struct SQLiteCopy: Sendable {
     }
     /// For tests: runs after the first list, before the copy.
     var beforeCopy: @Sendable () -> Void = {}
+    /// For tests: where the copy will be.
+    var madeFolder: @Sendable (URL) -> Void = { _ in }
 
     /// Free space to leave for SQLite's own small files.
     static let spare: Int64 = 16 * 1_048_576
@@ -486,6 +488,7 @@ struct SQLiteCopy: Sendable {
 
     func make(of url: URL) async throws -> CopyFolder {
         let folder = try CopyFolder()
+        madeFolder(folder.url)
         for _ in 0..<tries {
             try TableError.checkCancelled()
             if try attempt(url, into: folder) { return folder }

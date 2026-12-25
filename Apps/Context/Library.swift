@@ -769,6 +769,8 @@ final class LibraryModel {
                 try ws.apply(.addDocument(project: project, file: ws.project(from).docs.appendingPathComponent(file)))
             }
             status = "Added to \(project)."
+        } catch WorkspaceError.leftOutForAI {
+            status = "Not added to \(project): parts of it, or all of it, are kept from AIs."
         } catch {
             status = "Couldn't add it to \(project)."
         }

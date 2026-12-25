@@ -107,7 +107,7 @@ struct RoundTripTests {
         let elements = try #require(try tree(file.encoded())["elements"]?.arrayValue)
 
         let bound = try #require(elements[0]["boundElements"]?.arrayValue)
-        #expect(bound.map { $0["id"]?.stringValue } == ["label", "arrow", nil])
+        try #require(bound.map { $0["id"]?.stringValue } == ["label", "arrow", nil])
         #expect(bound[1]["futureSide"] == .string("left"))
         #expect(bound[2]["future"] == .string("entry"))
         #expect(elements[1]["startBinding"]?["elementId"] == .string("next"))

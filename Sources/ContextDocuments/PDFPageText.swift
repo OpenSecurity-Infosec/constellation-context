@@ -88,13 +88,14 @@ struct PDFPageText {
         var words = words
         var blocks: [RecognizedBlock] = []
         let needsVision = needsVision
+        var isBlind = recognizer == nil
         if needsVision, let recognizer {
             guard let image = sheet.makeImage() else { throw VisualDocumentError.damaged }
-            blocks = try recognizer.recognizeText(in: image)
-            for at in words.indices where words[at].needsVision { words[at].isHidden = !Self.isRead(words[at], in: blocks) }
+            do { blocks = try recognizer.recognizeText(in: image) } catch VisualDocumentError.visionFailed { isBlind = true }
+            for at in words.indices where !isBlind && words[at].needsVision { words[at].isHidden = !Self.isRead(words[at], in: blocks) }
         }
         // Without Vision nobody knows whether these can be seen.
-        words.removeAll { recognizer == nil && $0.needsVision }
+        words.removeAll { isBlind && $0.needsVision }
         let seen = words.filter { !$0.isHidden }
         let known = seen + notes.filter { !$0.isHidden }
         blocks.removeAll { Self.isKnown($0, from: known) }
@@ -121,7 +122,7 @@ struct PDFPageText {
             found.append(passage("u", 0, "\(place) has words that Context couldn't place on the page. It left them out.",
                                  [PassageArea(page: number, x: 0, y: 0, width: 1, height: 1)]))
         }
-        if needsVision, recognizer == nil {
+        if needsVision, isBlind {
             found.append(passage("u", 1, "\(place) has pictures or drawings, and Context couldn't check them for words. If there are any, they are missing here.",
                                  [PassageArea(page: number, x: 0, y: 0, width: 1, height: 1)]))
         }

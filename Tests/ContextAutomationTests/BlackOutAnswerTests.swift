@@ -148,7 +148,7 @@ private func leaks(_ text: String) -> [String] {
             let index = try #require(lines.firstIndex { $0.0 == name })
             var text = String(decoding: answers[index + 1], as: UTF8.self)
             // On a busy Mac a search may run out of its two seconds and say so.
-            for _ in 0..<60 where text.contains("Not everything was searched") {
+            for _ in 0..<5 where !text.contains("blacked out.") {
                 try await Task.sleep(for: .seconds(1))
                 let again = try await vault.pipe(["mcp"], [hello, lines[index].1]).output.split(separator: 10)
                 text = String(decoding: try #require(again.last), as: UTF8.self)
@@ -172,7 +172,7 @@ private func leaks(_ text: String) -> [String] {
             #expect(!text.isEmpty && leaks(text).isEmpty, "\(arguments): \(text)")
         }
         // The names are still JSON.
-        let names = try await vault.pipe(["list-projects"]).output.split(separator: 10)[0]
+        let names = try #require(try await vault.pipe(["list-projects"]).output.split(separator: 10).first)
         #expect(try JSONDecoder().decode([String].self, from: names).sorted() == ["Mill \(BlackOut.mark)", "Plain"])
     }
 

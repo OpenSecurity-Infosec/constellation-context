@@ -83,6 +83,7 @@ public struct ReadNoteTool: ContextTool {
         case .document(let project, let fileName):
             file = workspace.project(project).docs.appendingPathComponent(fileName)
         }
+        let companionNames = await context.companionNames(beside: file)
         // Read once, check those bytes, answer from those bytes.
         // Private answers exactly as if the note did not exist; whatever
         // the check cannot read is private, and so is whatever cannot be
@@ -94,7 +95,7 @@ public struct ReadNoteTool: ContextTool {
               !Companion.isCompanion(text),
               // A companion file beside the note can mark it private or leave
               // parts out, as `FileGate` judges for every other tool.
-              FileGate(vault: workspace.vault).companionAllowsWhole(file, hash: sha256Hex(data)) else { throw notFound() }
+              CompanionRule(vault: workspace.vault, companionNames: companionNames).verdict(for: file, bytes: data) == .whole else { throw notFound() }
 
         let version = String(sha256Hex(data).prefix(16))
         let covered = BlackOut.cover(text)
@@ -124,16 +125,17 @@ public struct ReadNoteTool: ContextTool {
         guard wantsPictures else { return reply }
         // From the real text, or a picture named after a key is never found.
         let embeds = NotePictures.embeds(in: text, bytes: pages[page - 1].source)
-        let pictures = NotePictures(gate: FileGate(vault: workspace.vault, largestFile: maker.limits.fileBytes), maker: maker, app: context.app)
+        let pictures = NotePictures(gate: FileGate(vault: workspace.vault, largestFile: maker.limits.fileBytes, companionNames: companionNames), maker: maker, app: context.app)
         reply.content += try await pictures.blocks(for: embeds, notePath: canonical)
         // An app may show the model `structuredContent` in place of the
         // blocks, and the pictures would be lost. Say the rest in text.
         reply.structuredContent = nil
         reply.content.insert(.text("\(flattened(canonical)), page \(page) of \(pages.count), version \(version)."), at: 0)
         // Pictures take a while, and the note may have become private.
+        let namesNow = await context.companionNames(beside: file)
         guard let now = try? Data(contentsOf: file), !NotePrivacy.isPrivate(data: now),
               let nowText = NoteFileText.decode(now), !Companion.isCompanion(nowText),
-              FileGate(vault: workspace.vault).companionAllowsWhole(file, hash: sha256Hex(now)) else { throw notFound() }
+              CompanionRule(vault: workspace.vault, companionNames: namesNow).verdict(for: file, bytes: now) == .whole else { throw notFound() }
         return reply
     }
 }

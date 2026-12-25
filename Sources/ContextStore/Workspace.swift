@@ -64,6 +64,9 @@ public enum WorkspaceError: Error, Equatable, Sendable {
     case changedSince
     /// The file is locked, or a link to a place outside the vault.
     case notWritable
+    /// Its companion makes the file private or leaves parts of it out for AIs.
+    /// A copy has another name and no companion, so it would lose that.
+    case leftOutForAI
 }
 
 /// The base vault's pads and the single place commands are applied.
@@ -185,6 +188,10 @@ public final class Workspace: @unchecked Sendable {
             let draft = p.docs.appendingPathComponent(".\(UUID().uuidString).context-copy")
             defer { try? FileManager.default.removeItem(at: draft) }
             try FileManager.default.copyItem(at: file, to: draft)
+            if (try? draft.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+                guard let hash = try? DocumentFile(reading: draft).hash, CompanionRule(vault: vault).verdict(for: file, hash: hash) == .whole
+                else { throw WorkspaceError.leftOutForAI }
+            }
             _ = try VaultFile.move(draft, stem: stem, ext: ext, to: p.docs)
             return .project(name)
         case .writeDocument(let name, let fileName, let text, let base):

@@ -36,16 +36,19 @@ The name `word/document.xml` is often past the first 4096 bytes. `ZipDirectory` 
 **A separate process opens them.** PDFKit, Vision and ImageIO can't be interrupted inside a page, so in the app a hostile file could take the processor or the memory and never give them back. `Contents/Helpers/context-reader` does this work, for the app, `contextctl` and the MCP server alike. `ReaderHelper` starts one for each job, at most three at a time.
 
 - It gets the open file on standard input and the job as arguments, never a path. It answers with JSON, or raw pixels, on standard output.
-- `ReaderJail` forbids everything that isn't listed. The document is mapped first, then the jail closes, and from then on the helper can read only macOS's own folders, itself, and `~/Library/Caches/context-reader`, where Vision keeps its prepared models. It can't write anything, there either. The network, other programs and their arguments, the pasteboard, the Keychain, Apple events and Launch Services are out of reach.
+- `ReaderJail` forbids everything that isn't listed. The document is mapped first, then the jail closes, and from then on the helper can read only macOS's own folders, itself, and its own folder in `~/Library/Caches/context-reader`, where Vision keeps its prepared models. It can't write anything, there either. The network, other programs and their arguments, the pasteboard, the Keychain, Apple events and Launch Services are out of reach.
 - Three services remain, because Vision and HEIC pictures don't work without them: the Neural Engine (`com.apple.appleneuralengine`), the video decoder (`com.apple.coremedia.videodecoder`), and the drivers of the graphics processor and the Neural Engine. A fault in one of these could still be used from inside. None of them opens a file by name for the helper.
 - It is killed when the caller cancels, after 30 seconds without a finished page, after 15 minutes, above 1.5 GB of memory, or above 64 MB of answer. It ends by itself when its caller is gone.
 - An answer without its last line is an error, so a helper that dies never looks like a file with less text.
 - A PDF of more than 5,000 pages is refused with a sentence. PDFKit finds a page by counting from the first, so the time grows with the square of the number of pages.
 
-**Vision has to be prepared.** After an install or a macOS update, the first use takes macOS one to two minutes, and the work is lost if the process is killed. It is therefore a job of its own, `context-reader prepare`. It opens no file, so it is the only one that may write to the models' folder, and it goes on when nobody waits for it any more.
+**Vision has to be prepared.** After an install or a macOS update, the first use takes macOS one to four minutes, and the work is lost if the process is killed. It is therefore a job of its own, `context-reader prepare`. It opens no file, so it is the only one that may write to the models' folder, and it goes on when nobody waits for it any more.
 
-- macOS prepares for one program at a time, for the whole Mac, about half a minute for each model, and it finishes a job even when the program that asked is gone. So starting several, or ending one early, only makes the line longer. A lock lets one run at a time, for at most 30 minutes.
+- macOS prepares for one program at a time, for the whole Mac, about half a minute for each model, and it finishes a job even when the program that asked is gone. So starting several, or ending one early, only makes the line longer. A lock lets one run at a time, for at most 30 minutes. Whoever waits for the lock leaves with its caller.
 - Whoever opens a file waits for three minutes, or until cancelled, and then gets a sentence. `read_file` doesn't wait: it says at once that pictures are still being prepared, and to try again in a few minutes.
+- Only the version of the helper that prepared a set of models can use it, and Vision keeps one set for each cache folder. While all versions shared a folder, each one that prepared broke the others: the installed app lost pictures whenever a build was tested. So each version has a folder named after the hash of its bytes, and sets that as its home folder for Vision. The next preparation removes the folders of versions that are gone, and the parts macOS leaves when it is stopped.
+- `ready` in that folder says which writings worked. If Vision fails or finds nothing in a file, the helper tries its own samples of these. If they fail too, the models are gone (`visionNotReady`): they are prepared once more and the file is read once more. If they work, it is this picture (`visionFailed`). After that a PDF is read without Vision.
+- **Not working: pictures with Chinese, Japanese, Korean or Thai.** For these Vision asks the service `com.apple.bsd.dirhelper` where the person's cache folder is, and gives up without an answer. The jail forbids it. Such a picture, even with only a few such words in it, ends with a sentence, and a PDF page with a `u` passage.
 - If Vision doesn't work at all on a Mac, a PDF is read without it. Each page with something to check gets a `u` passage that says so. The next try is an hour later.
 
 **What becomes a passage.** What the picture shows, the person must be able to mark. What nobody can see is left out unless the person puts it back.
@@ -128,12 +131,14 @@ See the comment on `DocumentReader` in `Sources/ContextDomain/Documents/Document
 
 ## Consequences
 
-- Everything that lists, searches or assembles notes must skip companions with `Companion.isCompanion`. `ContextAssembler` includes every file in `docs/` today, so it would send a companion's text and ignore its marks. It must use `OpenedDocument` before marking is offered to anyone.
+- Everything that lists, searches or assembles notes must skip companions with `Companion.isCompanion`.
+- What a companion says about AIs is judged in one place, `CompanionRule` in `ContextVault`: the file may go whole, without the marked parts, or not at all (private, damaged, unreadable, or marks for another version of the file). `FileGate`, `ContextAssembler`, `read_note`, `show_note`, `Workspace`'s `.addDocument` and the app's AI actions ask it. Anything new that hands a file to an AI must too. Notes from a linked vault that a project refers to are judged by their own text only.
+- A file kept from AIs, whole or in parts, can't be added to a project, because the copy would have no companion.
 - A move to another folder, a renamed or moved folder, and a rename together with an edit still separate a file from its companion, and the file then looks unmarked. A move inside Context must move the companion too. Finding the rest needs an index of companions.
 - A copy of a marked file, with the original still there, has no marks.
 - `source_hash` covers the file, not the reader. If a reader starts splitting text differently, or Vision finds different words after a macOS update, an old id can name different text. The hash in a mark catches that, and the person marks again. For marks without one, a reader that changes how it numbers passages must use a new part letter, so old marks fail instead of moving.
 - Opening a file reads all of it once to hash it.
-- The first picture or scan after an install waits a minute or two for Vision. The app can call `ReaderHelper.prepare()` early.
+- The first picture or scan after an install waits up to a few minutes for Vision. The app can call `ReaderHelper.prepare()` early.
 - The helper must be built, copied and signed with the app. Without it, PDFs and pictures open with a sentence and no text.
 - Selecting and copying text, and links inside a PDF, don't work in the pane.
 - `ContextVault` does not depend on `ContextDomain`, so the rule for a valid passage id is written in both.
