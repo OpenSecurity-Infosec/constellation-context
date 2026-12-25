@@ -386,48 +386,40 @@ private func scratchFiles(in root: URL) -> [URL] {
     #expect(zero.contains("`page` must be a positive integer"))
 }
 
-@Test func injectedPrivacyCheckerHidesANote() async throws {
+@Test func frontMatterPrivateNoteHidesInReadAndShow() async throws {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent("note-tools-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
-    let api = Automation(
-        vault: BaseVault(root: root),
-        isPrivate: { data in String(decoding: data, as: UTF8.self).contains("HIDDEN_BODY") })
+    let recorder = Recorder()
+    let api = Automation(vault: BaseVault(root: root), openLink: { recorder.record($0) })
 
     let created = try structured(try await api.call("create_note", arguments: [
-        "text": .string("# Hidden\n\nHIDDEN_BODY\n"),
+        "text": .string("---\nprivate: true\n---\n# Hidden\n\nHIDDEN_BODY\n"),
     ]))
     let path = try #require(created["path"]?.stringValue)
 
-    let message = await errorMessage(api, "read_note", ["path": .string(path)])
-    #expect(message == "No note called \(path). Check the path and try again.")
-    #expect(!message.contains("HIDDEN_BODY"))
+    let readMessage = await errorMessage(api, "read_note", ["path": .string(path)])
+    #expect(readMessage == "No note called \(path). Check the path and try again.")
+    #expect(!readMessage.contains("HIDDEN_BODY"))
+
+    let showMessage = await errorMessage(api, "show_note", ["path": .string(path)])
+    #expect(showMessage == readMessage)
+    #expect(recorder.count == 0)
 }
 
-private final class DataBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private(set) var data: Data?
-    func record(_ data: Data) { lock.withLock { self.data = data } }
-}
-
-@Test func readNoteChecksTheVeryBytesItAnswersFrom() async throws {
+@Test func readNoteAnswersFromTheFileBytes() async throws {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent("note-tools-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
-    let seen = DataBox()
-    let api = Automation(
-        vault: BaseVault(root: root),
-        isPrivate: { data in seen.record(data); return false })
+    let api = Automation(vault: BaseVault(root: root))
 
     let text = "# Once\n\nRead once, answered from those bytes.\n"
     let created = try structured(try await api.call("create_note", arguments: ["text": .string(text)]))
     let path = try #require(created["path"]?.stringValue)
-    seen.record(Data()) // clear anything create may have checked
 
     let read = try structured(try await api.call("read_note", arguments: ["path": .string(path)]))
     #expect(read["text"] == .string(text))
     let fileBytes = try Data(contentsOf: root.appendingPathComponent(path))
-    #expect(seen.data == fileBytes)
     #expect(read["version"] == .string(String(sha256Hex(fileBytes).prefix(16))))
 }
 

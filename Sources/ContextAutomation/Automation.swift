@@ -10,19 +10,16 @@ public struct Automation: Sendable {
     public let workspace: Workspace
     public let registry: ToolRegistry
     let linkOpener: LinkOpener?
-    let privacyChecker: NotePrivacyChecker?
     let clock: (@Sendable () -> Date)?
 
     public init(
         vault: BaseVault,
         openLink: LinkOpener? = nil,
-        isPrivate: NotePrivacyChecker? = nil,
         now: (@Sendable () -> Date)? = nil
     ) {
         workspace = Workspace(vault: vault)
         registry = .standard
         linkOpener = openLink
-        privacyChecker = isPrivate
         clock = now
     }
 
@@ -31,13 +28,11 @@ public struct Automation: Sendable {
         vault: BaseVault,
         tools: ToolRegistry,
         openLink: LinkOpener? = nil,
-        isPrivate: NotePrivacyChecker? = nil,
         now: (@Sendable () -> Date)? = nil
     ) {
         workspace = Workspace(vault: vault)
         registry = tools
         linkOpener = openLink
-        privacyChecker = isPrivate
         clock = now
     }
 
@@ -45,18 +40,16 @@ public struct Automation: Sendable {
         workspace: Workspace,
         tools: ToolRegistry = .standard,
         openLink: LinkOpener? = nil,
-        isPrivate: NotePrivacyChecker? = nil,
         now: (@Sendable () -> Date)? = nil
     ) {
         self.workspace = workspace
         self.registry = tools
         linkOpener = openLink
-        privacyChecker = isPrivate
         clock = now
     }
 
     public var toolContext: ToolContext {
-        ToolContext(workspace: workspace, openLink: linkOpener, isPrivate: privacyChecker, now: clock)
+        ToolContext(workspace: workspace, openLink: linkOpener, now: clock)
     }
 
     /// Opens a link with `/usr/bin/open`, giving up after the timeout so a

@@ -72,7 +72,7 @@ public struct ReadNoteTool: ContextTool {
         // the check cannot read is private, and so is whatever cannot be
         // read here.
         guard let data = try? Data(contentsOf: file),
-              !context.isPrivate(data),
+              !NotePrivacy.isPrivate(data: data),
               let text = NoteFileText.decode(data) else { throw notFound() }
 
         let version = String(sha256Hex(data).prefix(16))

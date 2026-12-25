@@ -49,13 +49,9 @@ public struct ContextAssembler: Sendable {
     /// Upper bound on assembled characters. The live context always fits
     /// first; documents fill what is left in order.
     public var budget: Int
-    /// True when bytes must be treated as private. Defaults to the
-    /// shared `NotePrivacy` check; unreadable bytes are private there.
-    public var isPrivate: @Sendable (Data) -> Bool
 
-    public init(budget: Int = 60_000, isPrivate: @escaping @Sendable (Data) -> Bool = NotePrivacy.isPrivate(data:)) {
+    public init(budget: Int = 60_000) {
         self.budget = budget
-        self.isPrivate = isPrivate
     }
 
     static let textExtensions: Set<String> = ["md", "markdown", "txt"]
@@ -73,7 +69,7 @@ public struct ContextAssembler: Sendable {
         // the text decoded from them.
         var live = ""
         var liveLeftOut = false
-        if let data = try? Data(contentsOf: project.contextFile), !isPrivate(data),
+        if let data = try? Data(contentsOf: project.contextFile), !NotePrivacy.isPrivate(data: data),
            let text = Self.decode(data) {
             live = MarkdownDocument(parsing: text).body.trimmingCharacters(in: .whitespacesAndNewlines)
         } else {
@@ -88,7 +84,7 @@ public struct ContextAssembler: Sendable {
                 sections.append((title, "_Attached file: \(url.lastPathComponent) (not text, not included)._"))
                 continue
             }
-            guard let data = try? Data(contentsOf: url), !isPrivate(data),
+            guard let data = try? Data(contentsOf: url), !NotePrivacy.isPrivate(data: data),
                   let text = Self.decode(data) else {
                 privateLeftOut += 1
                 continue
@@ -104,7 +100,7 @@ public struct ContextAssembler: Sendable {
             do {
                 let note = try await connector.read(reference.ref)
                 // The linked note's own text decides (D37).
-                if isPrivate(Data(note.document.text.utf8)) {
+                if NotePrivacy.isPrivate(data: Data(note.document.text.utf8)) {
                     privateLeftOut += 1
                     continue
                 }

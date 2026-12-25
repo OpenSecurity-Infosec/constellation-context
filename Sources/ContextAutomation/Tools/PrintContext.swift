@@ -43,7 +43,7 @@ public struct PrintContextTool: ContextTool {
         let project = try arguments.requiredString("project")
         let name = try existingProjectName(project, workspace: context.workspace)
         let files = context.workspace.project(name)
-        let assembled = await ContextAssembler(isPrivate: context.isPrivate).assemble(files)
+        let assembled = await ContextAssembler().assemble(files)
         // Never silently return an incomplete context pack — but a
         // private note left out is not incompleteness an AI caller
         // may hear about (D37), and it must not make the call fail.

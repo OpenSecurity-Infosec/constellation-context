@@ -1,5 +1,6 @@
 import ContextDomain
 import ContextStore
+import ContextVault
 import Foundation
 
 /// The one not-found answer the note tools give. A private note, the
@@ -59,7 +60,7 @@ public struct ShowNoteTool: ContextTool {
         }
         // Private (or unreadable) answers exactly like missing, and
         // the opener is never called.
-        guard let data = try? Data(contentsOf: file), !context.isPrivate(data) else {
+        guard let data = try? Data(contentsOf: file), !NotePrivacy.isPrivate(data: data) else {
             throw ToolError.message(NoteNotFound.message(path: path))
         }
         let canonical = workspace.vault.relativePath(of: file) ?? path
