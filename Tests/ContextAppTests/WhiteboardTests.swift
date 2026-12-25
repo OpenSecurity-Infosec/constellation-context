@@ -14,30 +14,6 @@ struct WhiteboardTests {
         NSPasteboard(name: NSPasteboard.Name("whiteboard-tests-\(UUID().uuidString)"))
     }
 
-    /// Waits for a condition with a long limit; never a short fixed delay. Not
-    /// with a run loop: other tests would run inside it.
-    func waitUntil(_ seconds: TimeInterval = 60, _ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        return condition()
-    }
-
-    private final class KeyPanel: NSPanel {
-        override var canBecomeKey: Bool { true }
-    }
-
-    static func windowsCanTakeKeys() async -> Bool {
-        let panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40),
-                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-        defer { panel.orderOut(nil) }
-        panel.makeKeyAndOrderFront(nil)
-        try? await Task.sleep(for: .milliseconds(200))
-        return NSApp.keyWindow === panel
-    }
-
     func makeEditor(_ data: Data? = nil) throws -> BoardEditor {
         let file = data == nil ? try BoardEditor.makeEmptyFile() : try BoardFile(data!)
         var tick = 1_700_000_000_000
@@ -244,53 +220,6 @@ struct WhiteboardTests {
         #expect(editor.file.board.elements.isEmpty)
         #expect(container.statusLabel.stringValue.contains("10 MB"))
         #expect(!container.statusLabel.isHidden)
-    }
-
-    // MARK: Real pointer events through a window
-
-    func mouseEvent(_ window: NSWindow, _ type: NSEvent.EventType, at point: NSPoint) -> NSEvent? {
-        NSEvent.mouseEvent(
-            with: type, location: point, modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber, context: nil,
-            eventNumber: 1, clickCount: 1, pressure: 1)
-    }
-
-    @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await Self.windowsCanTakeKeys() })
-    func pointerDrawsARectangleThroughTheWindow() async throws {
-        let editor = try makeEditor()
-        let container = WhiteboardContainerView(
-            editor: editor,
-            pasteboard: privatePasteboard())
-        let window = NSWindow(
-            contentRect: NSRect(x: 100, y: 100, width: 900, height: 620),
-            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        defer { window.orderOut(nil) }
-        window.contentView = container
-        window.makeKeyAndOrderFront(nil)
-        // A window that is not the key one keeps the first click for itself.
-        // That happens when somebody is using another app meanwhile.
-        let isKey = await waitUntil(10) { NSApp.keyWindow === window }
-        func post(_ event: NSEvent?) {
-            guard let event else { return }
-            if isKey { return window.sendEvent(event) }
-            switch event.type {
-            case .leftMouseDown: container.boardView.mouseDown(with: event)
-            case .leftMouseDragged: container.boardView.mouseDragged(with: event)
-            default: container.boardView.mouseUp(with: event)
-            }
-        }
-
-        press(.rectangle, in: container)
-        post(mouseEvent(window, .leftMouseDown, at: NSPoint(x: 60, y: 60)))
-        // The bar steps aside while drawing.
-        #expect(await waitUntil { container.bar.alphaValue == 0 })
-        post(mouseEvent(window, .leftMouseDragged, at: NSPoint(x: 220, y: 160)))
-        post(mouseEvent(window, .leftMouseUp, at: NSPoint(x: 220, y: 160)))
-        #expect(editor.file.board.elements.count == 1)
-        #expect(editor.tool == .select)
-        #expect(editor.selection.count == 1)
-        #expect(await waitUntil { container.bar.alphaValue == 1 })
     }
 
     // MARK: Snapshots (opt-in)

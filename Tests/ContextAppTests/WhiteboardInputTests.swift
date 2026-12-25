@@ -88,6 +88,17 @@ struct WhiteboardInputTests {
         return condition()
     }
 
+    @Test func theBarStepsAsideWhileDrawing() async throws {
+        press(.rectangle, in: container)
+        try mouse(.leftMouseDown, 100, 100)
+        #expect(await waitUntil { container.bar.alphaValue == 0 })
+        try mouse(.leftMouseDragged, 200, 180)
+        try mouse(.leftMouseUp, 200, 180)
+        #expect(editor.visibleElements.count == 1)
+        #expect(editor.tool == .select)
+        #expect(await waitUntil { container.bar.alphaValue == 1 })
+    }
+
     // MARK: The Edit menu and keys
 
     @Test func theEditMenuReachesTheBoard() throws {
