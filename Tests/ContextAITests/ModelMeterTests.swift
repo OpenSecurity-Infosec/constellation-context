@@ -135,7 +135,7 @@ final class ChunkTransport: ModelTransport, @unchecked Sendable {
                     continuation.yield(chunk)
                 }
                 if hangs {
-                    try? await Task.sleep(for: .seconds(60))
+                    try? await Task.sleep(for: .seconds(86_400))
                     continuation.finish()
                     return
                 }
@@ -155,10 +155,15 @@ final class ChunkTransport: ModelTransport, @unchecked Sendable {
     }
 }
 
-func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
+/// Waits for a condition, never for a time. Gives up only after five minutes
+/// and a thousand looks: on a busy Mac minutes can pass before the work waited
+/// for gets a turn, and then the looks are as rare as its turns.
+func eventually(_ condition: @Sendable () -> Bool) async -> Bool {
+    let end = ContinuousClock.now + .seconds(300)
+    var looks = 0
+    while ContinuousClock.now < end || looks < 1_000 {
         if condition() { return true }
+        looks += 1
         try? await Task.sleep(for: .milliseconds(10))
     }
     return condition()
@@ -383,13 +388,13 @@ func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> B
 
     @Test func cancelledCallReportsCancelledEstimate() async throws {
         let fake = CountingTransport()
-        fake.delay = .seconds(60)
+        fake.delay = .seconds(86_400)
         let use = RecordedUse()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
         let task = Task {
             try await client.complete(job: .suggest, system: "prompt text here", user: "")
         }
-        try await Task.sleep(for: .milliseconds(100))
+        #expect(await eventually { fake.calls == 1 })
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(fake.calls == 1)
@@ -404,7 +409,7 @@ func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> B
 
     @Test func deadlineThrowsTimedOutAndReportsFailed() async {
         let fake = CountingTransport()
-        fake.delay = .seconds(60)
+        fake.delay = .seconds(86_400)
         let use = RecordedUse()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
         await #expect(throws: ModelError.timedOut) {
@@ -472,11 +477,11 @@ final class SeenGate: @unchecked Sendable {
 
     @Test func completeCancelReleasesAfterSink() async throws {
         let fake = CountingTransport()
-        fake.delay = .seconds(60)
+        fake.delay = .seconds(86_400)
         let order = OrderRecorder()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: order.sink, gate: order.gate)
         let task = Task { try await client.complete(job: .suggest, system: "prompt", user: "") }
-        try await Task.sleep(for: .milliseconds(100))
+        #expect(await eventually { fake.calls == 1 })
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(order.events == ["sink", "release"])
@@ -484,7 +489,7 @@ final class SeenGate: @unchecked Sendable {
 
     @Test func completeTimeoutReleasesAfterSink() async {
         let fake = CountingTransport()
-        fake.delay = .seconds(60)
+        fake.delay = .seconds(86_400)
         let order = OrderRecorder()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: order.sink, gate: order.gate)
         await #expect(throws: ModelError.timedOut) {
@@ -500,7 +505,7 @@ final class SeenGate: @unchecked Sendable {
         let entered = Counter()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _, _ in
             entered.bump()
-            try? await Task.sleep(for: .seconds(60))
+            try? await Task.sleep(for: .seconds(86_400))
             return releases.release
         })
         let task = Task { try await client.complete(job: .ask, system: "", user: "") }
@@ -556,22 +561,30 @@ final class SeenGate: @unchecked Sendable {
                 for try await _ in client.completeStreaming(job: .suggest, system: "prompt", user: "") {}
             } catch {}
         }
-        try await Task.sleep(for: .milliseconds(150))
+        #expect(await eventually { fake.streamCalls == 1 })
         consumer.cancel()
         _ = await consumer.value
         #expect(await eventually { order.events == ["sink", "release"] })
     }
 
     @Test func streamingTimeoutReleasesAfterSink() async {
-        let fake = ChunkTransport()
-        fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n".utf8)]
-        fake.hangsAfterChunks = true
-        let order = OrderRecorder()
-        let client = ModelClient(apiKey: "k", transport: fake, usageSink: order.sink, gate: order.gate)
-        await #expect(throws: ModelError.timedOut) {
-            for try await _ in client.completeStreaming(job: .suggest, system: "", user: "", timeout: 0.05) {}
+        // On a busy Mac a short time can run out before the request starts,
+        // which is another case with no sink. Then allow more time.
+        for timeout in [0.05, 1, 60] {
+            let fake = ChunkTransport()
+            fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n".utf8)]
+            fake.hangsAfterChunks = true
+            let order = OrderRecorder()
+            let client = ModelClient(apiKey: "k", transport: fake, usageSink: order.sink, gate: order.gate)
+            await #expect(throws: ModelError.timedOut) {
+                for try await _ in client.completeStreaming(job: .suggest, system: "", user: "", timeout: timeout) {}
+            }
+            #expect(await eventually { order.events.last == "release" })
+            if fake.streamCalls == 0 { continue }
+            #expect(order.events == ["sink", "release"])
+            return
         }
-        #expect(await eventually { order.events == ["sink", "release"] })
+        Issue.record("the request never started within a minute")
     }
 
     @Test func streamingCancelBeforeTransportReleasesWithoutSink() async throws {
@@ -581,7 +594,7 @@ final class SeenGate: @unchecked Sendable {
         let entered = Counter()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _, _ in
             entered.bump()
-            try? await Task.sleep(for: .seconds(60))
+            try? await Task.sleep(for: .seconds(86_400))
             return releases.release
         })
         let consumer = Task {
@@ -1084,7 +1097,7 @@ final class FlagBox_forStreaming: @unchecked Sendable {
                 if case .delta = event { sawDelta.set() }
             }
         }
-        #expect(await eventually(timeout: .seconds(60)) { sawDelta.isSet })
+        #expect(await eventually { sawDelta.isSet })
         task.cancel()
         _ = try? await task.value
         #expect(await eventually { use.records.count == 1 })

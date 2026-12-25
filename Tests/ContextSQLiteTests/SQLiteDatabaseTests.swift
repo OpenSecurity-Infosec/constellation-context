@@ -321,16 +321,14 @@ import Testing
     @Test func waitingForAnotherConnectionRespectsTheTimeLimit() throws {
         try withDatabaseFile { path in
             let holder = try SQLiteDatabase(path: path)
-            let other = try SQLiteDatabase(path: path)
+            // Its normal wait is a day, so an answer at all is the proof.
+            let other = try SQLiteDatabase(path: path, busyTimeoutMs: 86_400_000)
             try holder.transaction { _ in
-                let took = ContinuousClock().measure {
-                    #expect(throws: SQLiteError.timedOut) {
-                        try other.withTimeLimit(.milliseconds(50)) { try $0.execute("CREATE TABLE t(id INTEGER)") }
-                    }
+                #expect(throws: SQLiteError.timedOut) {
+                    try other.withTimeLimit(.milliseconds(50)) { try $0.execute("CREATE TABLE t(id INTEGER)") }
                 }
-                #expect(took < .seconds(3))
             }
-            #expect(try other.pragma("busy_timeout") == .int(5_000), "the normal wait is back")
+            #expect(try other.pragma("busy_timeout") == .int(86_400_000), "the normal wait is back")
         }
     }
 
