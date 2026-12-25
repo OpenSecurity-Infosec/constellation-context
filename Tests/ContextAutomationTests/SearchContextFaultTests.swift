@@ -1,3 +1,4 @@
+import ContextDocuments
 import ContextDomain
 import ContextSQLite
 import ContextStore
@@ -388,10 +389,171 @@ private func snippets(_ r: CheckedReply) -> [String] {
     }
 }
 
+/// A script in the place of `context-reader`. It says a picture's own bytes as
+/// its words, and hangs on one that says so until `.fast` is there.
+private final class StandIn {
+    let v: V
+    private var program: URL { v.temp.appendingPathComponent("context-reader") }
+    var registry: DocumentRegistry { .standard.adding(ImageReader(helper: ReaderHelper(executable: program))) }
+
+    init(_ v: V) throws {
+        self.v = v
+        try Data(#"""
+            #!/bin/sh
+            text=$(tail -c +9)
+            case "$text" in *hang*) if [ ! -e "$0.fast" ]; then echo $$ >> "$0.hung"; exec sleep 100000; fi ;; esac
+            echo '{"page":{"_0":[{"id":"i1#1","text":"'"$text"'","place":"Image","areas":[]}]}}'
+            echo '{"done":{}}'
+            """#.utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+    }
+
+    /// Helpers that were started and hung.
+    var hung: [pid_t] {
+        ((try? String(contentsOf: URL(fileURLWithPath: program.path + ".hung"), encoding: .utf8)) ?? "").split(separator: "\n").compactMap { pid_t($0) }
+    }
+
+    func picture(_ path: String, _ words: String, at time: Double) throws {
+        try v.put(path, Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + Data(words.utf8), at: time)
+    }
+
+    func buildWithoutHanging() async throws {
+        let fast = URL(fileURLWithPath: program.path + ".fast")
+        try Data().write(to: fast)
+        let store = IndexStore(databaseURL: v.index, vaultRoot: v.root, registry: registry)
+        _ = try await store.rebuild(); await store.close()
+        try FileManager.default.removeItem(at: fast)
+    }
+
+    /// Long enough for the notes on a busy Mac.
+    func ask(_ query: String = "zebra", seconds: Double = 15, indexed: Bool = false, limit: Int = 8) async throws -> CheckedReply {
+        try await Automation(
+            vault: BaseVault(root: v.root), tools: ToolRegistry([SearchContextTool(limits: .init(seconds: seconds))]),
+            indexURL: indexed ? v.index : v.absent, registry: registry
+        ).call("search_context", arguments: ["query": .string(query), "limit": .integer(Int64(limit))])
+    }
+}
+
+private func isCutShort(_ r: CheckedReply) -> Bool { r.structuredContent?.objectValue?["truncated"] == .bool(true) }
+
+/// Pictures that take forever to read.
+@Suite(.serialized) struct SlowPictureTests {
+    private func vault() throws -> StandIn {
+        let v = try V()
+        for i in 1...3 { try v.put("N/n\(i).md", "# Note\n\nzebra \(i)\n", at: 1_700_000_000 + Double(i) * 10) }
+        return try StandIn(v)
+    }
+
+    @Test(arguments: [true, false], [1_600_000_000.0, 1_800_000_000]) func hidesNothingElse(indexed: Bool, at time: Double) async throws {
+        let made = try vault()
+        try made.picture("N/slow.png", "zebra hang", at: time)
+        // Between two notes, and it is read although another one hangs.
+        try made.picture("N/quick.png", "zebra words", at: 1_700_000_015)
+        if indexed { try await made.buildWithoutHanging() }
+        let r = try await made.ask(indexed: indexed)
+        #expect(paths(r) == ["N/n3.md", "N/n2.md", "N/quick.png", "N/n1.md"], "\(r.plainText)")
+        #expect(isCutShort(r) && r.plainText.contains("Not everything was searched") && !r.plainText.contains("Nothing found"))
+        #expect(made.hung.count == 1, "read once")
+        // Killed, and its number given back.
+        for id in made.hung {
+            var tries = 0
+            while kill(id, 0) == 0, tries < 3_000 { tries += 1; try await Task.sleep(for: .milliseconds(10)) }
+            #expect(kill(id, 0) != 0 && errno == ESRCH)
+        }
+    }
+
+    @Test func isNotReadWhenThereIsEnough() async throws {
+        let made = try vault()
+        try made.picture("N/slow.png", "zebra hang", at: 1_600_000_000)
+        let r = try await made.ask(seconds: 3_600, limit: 2)
+        #expect(paths(r) == ["N/n3.md", "N/n2.md"] && !isCutShort(r) && made.hung.isEmpty)
+        #expect(r.structuredContent?.objectValue?["more"] == .bool(true))
+    }
+
+    /// One the person made private is never read, so it changes nothing. That
+    /// it is slow would be news to an AI.
+    @Test(arguments: [true, false]) func aPrivateOneLeavesNoTrace(indexed: Bool) async throws {
+        let made = try vault()
+        if indexed { try await made.buildWithoutHanging() }
+        let without = try await made.ask(seconds: 3_600, indexed: indexed)
+        try made.picture("N/zebra.png", "zebra hang", at: 1_800_000_000)
+        try made.v.put("N/zebra.png.md", "---\nprivate: true\n---\n")
+        #expect(try await made.ask(seconds: 3_600, indexed: indexed) == without)
+        // Says so itself, which takes a read.
+        try made.picture("N/own.png", "zebra #private", at: 1_800_000_000)
+        #expect(try await made.ask(seconds: 3_600, indexed: indexed) == without)
+        #expect(made.hung.isEmpty && !isCutShort(without) && paths(without).count == 3)
+    }
+
+    /// Which of the slow ones is private can't be told, nor what they say.
+    @Test func slowOnesAllLookTheSame() async throws {
+        var answers: [CheckedReply] = []
+        for words in ["zebra hang", "hang #private", "hang"] {
+            let made = try vault()
+            try made.picture("N/slow.png", words, at: 1_800_000_000)
+            answers.append(try await made.ask(seconds: 10))
+        }
+        #expect(answers[0] == answers[1] && answers[1] == answers[2] && isCutShort(answers[0]) && paths(answers[0]).count == 3)
+    }
+
+    /// A reader that can't be stopped: what was found before it is handed over.
+    @Test func aReaderThatCannotBeStoppedKeepsNothingBack() async throws {
+        let made = try vault()
+        try made.picture("N/slow.png", "zebra", at: 1_800_000_000)
+        let slow = SlowReader([.png])
+        defer { slow.go.signal() }
+        let api = Automation(vault: BaseVault(root: made.v.root), tools: ToolRegistry([SearchContextTool(limits: .init(seconds: 15))]), indexURL: made.v.absent, registry: .standard.adding(slow))
+        let r = try await api.call("search_context", arguments: ["query": .string("zebra")])
+        #expect(paths(r) == ["N/n3.md", "N/n2.md", "N/n1.md"] && isCutShort(r), "\(r.plainText)")
+    }
+
+    /// The search itself, with no outer timer to save it, gives up a reader
+    /// that cannot stop at the deadline and keeps what it had.
+    @Test func anUnstoppableReaderIsGivenUpAtTheDeadline() async throws {
+        let made = try vault()
+        try made.picture("N/slow.png", "zebra", at: 1_800_000_000)
+        let slow = SlowReader([.png])
+        defer { slow.go.signal() }
+        let root = made.v.root
+        let search = ToolSearch(vaultRoot: root, databaseURL: made.v.absent, registry: .standard.adding(slow)) { path, companionNames in
+            let gate = FileGate(vault: BaseVault(root: root), companionNames: companionNames)
+            guard let allowed = try? gate.open(path) else { return nil }
+            return ToolSearch.Allowed(file: allowed.file, path: allowed.path, marks: allowed.marks) { (try? gate.confirm(allowed)) != nil }
+        }
+        let result = Mutex<ToolSearch.Answer?>(nil)
+        _ = Task { if let answer = try? await search.search("zebra", limit: 8, seconds: 3) { result.withLock { $0 = answer } } }
+        var tries = 0
+        while result.withLock({ $0 }) == nil, tries < 5_000 { tries += 1; try await Task.sleep(for: .milliseconds(5)) }
+        let answer = try #require(result.withLock { $0 })
+        #expect(answer.hits.map(\.path) == ["N/n3.md", "N/n2.md", "N/n1.md"] && answer.isCutShort, "\(answer.hits.map(\.path))")
+        slow.go.signal() // Let the abandoned reader thread go.
+    }
+
+    /// A note made private while a slow file is being read must not be handed
+    /// over with the hits found before it.
+    @Test func madePrivateWhileASlowFileIsReadIsNotHandedOver() async throws {
+        let made = try vault()
+        try made.picture("N/slow.png", "zebra", at: 1_800_000_000)
+        let slow = SlowReader([.png])
+        defer { slow.go.signal() }
+        let api = Automation(vault: BaseVault(root: made.v.root), tools: ToolRegistry([SearchContextTool(limits: .init(seconds: 6))]),
+                             indexURL: made.v.absent, registry: .standard.adding(slow))
+        let task = Task { try await api.call("search_context", arguments: ["query": .string("zebra")]) }
+        var tries = 0
+        while slow.thread.withLock({ $0 }).isEmpty, tries < 5_000 { tries += 1; try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!slow.thread.withLock { $0 }.isEmpty, "the slow reader was never started")
+        // The notes have been found and handed to `ready` by now.
+        try made.v.put("N/n3.md", "# Note\n\nzebra 3 #private\n")
+        let r = try await task.value
+        #expect(paths(r) == ["N/n2.md", "N/n1.md"] && isCutShort(r), "\(r.plainText)")
+    }
+}
+
 private final class SlowReader: DocumentReader, @unchecked Sendable {
     let go = DispatchSemaphore(value: 0)
     let thread = Mutex("")
-    var formats: Set<DocumentFormat> { [.plainText] }
+    let formats: Set<DocumentFormat>
+    init(_ formats: Set<DocumentFormat> = [.plainText]) { self.formats = formats }
     func passages(of file: DocumentFile) async throws -> [Passage] {
         thread.withLock { $0 = String(cString: __dispatch_queue_get_label(nil)) }
         wait()

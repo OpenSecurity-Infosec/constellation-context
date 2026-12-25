@@ -148,7 +148,7 @@ private func leaks(_ text: String) -> [String] {
             let index = try #require(lines.firstIndex { $0.0 == name })
             var text = String(decoding: answers[index + 1], as: UTF8.self)
             // On a busy Mac a search may run out of its two seconds and say so.
-            for _ in 0..<60 where text.contains("Not everything was searched") {
+            for _ in 0..<5 where !text.contains("blacked out.") {
                 try await Task.sleep(for: .seconds(1))
                 let again = try await vault.pipe(["mcp"], [hello, lines[index].1]).output.split(separator: 10)
                 text = String(decoding: try #require(again.last), as: UTF8.self)
