@@ -45,7 +45,7 @@ struct ObsidianDrawing: Sendable {
     func json() throws -> [UInt8] {
         guard isCompressed else { return block }
         do {
-            let units = try LZString.decompressFromBase64(block, maximumUnits: BoardFile.maximumBytes)
+            let units = try LZString.decompressFromBase64(block, maximumBytes: BoardFile.maximumBytes)
             guard let text = String(validating: units, as: UTF16.self) else {
                 throw BoardFileError.damagedCompressedDrawing
             }

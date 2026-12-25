@@ -12,6 +12,24 @@ public enum JSONValue: Codable, Hashable, Sendable {
     case array([JSONValue])
     case object([String: JSONValue])
 
+    /// Text is compared byte for byte. Swift counts `é` in one code point and
+    /// in two as equal, and a change from one to the other would not be saved.
+    public static func == (first: JSONValue, second: JSONValue) -> Bool {
+        switch (first, second) {
+        case (.null, .null): return true
+        case (.bool(let first), .bool(let second)): return first == second
+        case (.number(let first), .number(let second)): return first == second
+        case (.string(let first), .string(let second)): return ExactText(first) == ExactText(second)
+        case (.array(let first), .array(let second)): return first == second
+        case (.object(let first), .object(let second)):
+            return first.count == second.count && first.allSatisfy { key, value in
+                guard let index = second.index(forKey: key) else { return false }
+                return ExactText(second[index].key) == ExactText(key) && second[index].value == value
+            }
+        default: return false
+        }
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() {
@@ -986,8 +1004,9 @@ public struct ShapeElement: Codable, Equatable, Hashable, Sendable, Identifiable
     public var customData: [String: JSONValue]
 
     public var shapeKind: ShapeKind
-    public var fillStyle: ShapeFillStyle
-    public var strokeStyle: StrokeStyle
+    /// A style we do not know waits in `extraFields` until one is chosen here.
+    public var fillStyle: ShapeFillStyle { didSet { extraFields["fillStyle"] = nil } }
+    public var strokeStyle: StrokeStyle { didSet { extraFields["strokeStyle"] = nil } }
     public var cornerRadius: Double
     /// Optional extra control points in local space (lines, polygons, custom shapes).
     public var points: [Point2D]
@@ -1101,12 +1120,13 @@ public struct ArrowElement: Codable, Equatable, Hashable, Sendable, Identifiable
     /// Points in local space relative to `(x, y)`. A simple arrow has two points
     /// (start and end); routed arrows may carry more.
     public var points: [Point2D]
-    public var strokeStyle: StrokeStyle
+    /// A style we do not know waits in `extraFields` until one is chosen here.
+    public var strokeStyle: StrokeStyle { didSet { extraFields["strokeStyle"] = nil } }
     public var elbowed: Bool
     public var startBinding: ArrowBinding?
     public var endBinding: ArrowBinding?
-    public var arrowheadStartStyle: ArrowheadStyle
-    public var arrowheadEndStyle: ArrowheadStyle
+    public var arrowheadStartStyle: ArrowheadStyle { didSet { extraFields["startArrowhead"] = nil } }
+    public var arrowheadEndStyle: ArrowheadStyle { didSet { extraFields["endArrowhead"] = nil } }
     public var roundness: Roundness?
     public var frameId: String?
     public var boundElements: [BoundElementRef]?

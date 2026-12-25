@@ -11,7 +11,8 @@ struct RoundTripTests {
         #expect(try BoardFile(fixture.data).encoded() == fixture.data)
     }
 
-    /// Every shape in every file is moved, which writes each one out again.
+    /// Every shape in every file is moved, which writes each one out again. Old
+    /// files also get the indexes they lack, as Excalidraw would give them.
     @Test(arguments: Fixture.all) func movingAShapeChangesOnlyItsPosition(_ fixture: Fixture) throws {
         var file = try BoardFile(fixture.data)
         var expected = try tree(fixture.data)
@@ -23,7 +24,7 @@ struct RoundTripTests {
         expected.set("elements", .array(elements))
 
         let saved = try file.encoded()
-        #expect(try tree(saved) == expected)
+        #expect(try withoutNewIndexes(tree(saved), expected) == expected)
         #expect(try BoardFile(saved).kind == file.kind)
         #expect(file.kind == (fixture.name.hasSuffix(".md") ? .obsidianMarkdown : .excalidraw))
         if file.kind == .obsidianMarkdown {
@@ -40,7 +41,13 @@ struct RoundTripTests {
         file.board.appState["viewBackgroundColor"] = "#123456"
         var again = try BoardFile(file.encoded())
         again.board.appState = try BoardFile(fixture.data).board.appState
-        #expect(try again.encoded() == fixture.data)
+        let result = try again.encoded()
+        let original = try json(fixture.data)
+        if original.contains(/"index": *"/) {
+            #expect(result == fixture.data)
+        } else {
+            #expect(try json(result).replacing(/,\s*"index": *"[0-9A-Za-z]+"/, with: "") == original)
+        }
     }
 
     @Test(arguments: ["made-unknown-fields.excalidraw", "made-obsidian-unknown-fields.excalidraw.md"])
@@ -127,7 +134,12 @@ struct RoundTripTests {
         ]
         let saved = try file.encoded()
         let after = try #require(try tree(saved)["elements"]?.arrayValue)
-        #expect(Array(after.prefix(before.count - 1)) == before.dropFirst().reversed())
+        func withoutIndex(_ shape: LosslessJSON) -> LosslessJSON {
+            var shape = shape
+            shape.set("index", nil)
+            return shape
+        }
+        #expect(after.prefix(before.count - 1).map(withoutIndex) == before.dropFirst().reversed().map(withoutIndex))
         #expect(after[before.count - 1]["opacity"] == .number("29"))
         #expect(after[before.count - 1]["seed"] == .number("4294967295"))
         #expect(after.last?["text"] == .string("Hi \"there\"\n\u{1} ✏️"))

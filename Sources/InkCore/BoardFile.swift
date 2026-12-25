@@ -5,6 +5,8 @@ public enum BoardFileError: Error, Equatable {
     case tooLarge
     /// Nested too deeply or holding too many values.
     case tooComplex
+    /// More than `BoardFile.maximumShapes`.
+    case tooManyShapes
     case malformedJSON(offset: Int)
     /// Markdown without an Excalidraw drawing block in it.
     case noDrawingBlock
@@ -24,6 +26,23 @@ public enum BoardFileError: Error, Equatable {
 /// opened as. Everything the edit did not touch keeps its value, its order and
 /// its digits, and a file with no edits comes back byte for byte. This type
 /// never reads or writes the disk.
+///
+/// The board in memory has its ids and indexes repaired: every shape has an id
+/// of its own, and an `index` that follows the order of the array (see
+/// `BoardOrder` and `renamedShapes`). A save after an edit writes the repairs.
+///
+/// Rules for editors, and for people who share a board:
+/// - Delete a shape by setting `isDeleted`, and leave it in the array. A shape
+///   taken out of the array comes back with the next merge.
+/// - Raise `version` and pick a new `versionNonce` on every shape you change,
+///   or a merge will not see the change. After adding or reordering shapes call
+///   `updateIndexes()`, and do the same for the shapes it returns.
+/// - `merge` joins shapes only. The images in `files` must be sent another way.
+/// - An arrow or a text can point at a shape that is deleted or not there, for
+///   example when somebody else deleted it. Look the shape up, and draw the
+///   arrow or the text without it when it is missing.
+/// - Keep positions and sizes within `maximumCoordinate` while editing.
+///   `encoded()` and `merge` refuse a board with anything further away.
 public struct BoardFile: Sendable {
     public enum Kind: Equatable, Sendable {
         case excalidraw
@@ -32,15 +51,22 @@ public struct BoardFile: Sendable {
 
     /// Check a file's size against this before reading it into memory.
     public static let maximumBytes = 100_000_000
+    /// Deleted ones count too. Excalidraw is slow long before this many.
+    public static let maximumShapes = 100_000
     /// Excalidraw itself stops drawing long before this many pixels.
-    static let maximumCoordinate = 1e7
+    public static let maximumCoordinate = 1e7
 
     public var kind: Kind { container == nil ? .excalidraw : .obsidianMarkdown }
     public var board: BoardDocument
+    /// The new ids of shapes that had the id of an earlier shape, or none, when
+    /// the file was opened. Arrows and texts still point at the earlier shape.
+    public let renamedShapes: [String]
 
     private let container: ObsidianDrawing?
     private let layout: Layout
+    private let wordsInFile: [ExactText: ExactText]
     private var source: Data
+    /// What `source` holds, with repaired ids and indexes.
     private var root: LosslessJSON
     /// `board` as it was read from `root`.
     private var opened: BoardDocument
@@ -48,75 +74,163 @@ public struct BoardFile: Sendable {
     public init(_ data: Data) throws {
         guard data.count <= Self.maximumBytes else { throw BoardFileError.tooLarge }
         let bytes = [UInt8](data)
-        let first = bytes.first { ![0x20, 0x09, 0x0A, 0x0D, 0xEF, 0xBB, 0xBF].contains($0) }
-        let isJSON = first == UInt8(ascii: "{") || first == UInt8(ascii: "[")
-        container = isJSON ? nil : try ObsidianDrawing(bytes)
+        container = Self.isJSON(bytes) ? nil : try ObsidianDrawing(bytes)
         let json = try container?.json() ?? bytes
         layout = Layout(json)
-        root = try LosslessJSON(parsing: Array(json[layout.body]))
+        let written = try LosslessJSON(parsing: Array(json[layout.body]))
+        // Before the repair, so that a file with a broken shape is refused.
+        opened = try Self.board(from: written)
+        root = Self.repaired(written)
+        let ids = (root["elements"]?.arrayValue ?? []).map { $0["id"]?.stringValue ?? "" }
+        renamedShapes = zip(ids, written["elements"]?.arrayValue ?? [])
+            .filter { id, shape in shape["id"]?.stringValue.map(ExactText.init) != ExactText(id) }.map(\.0)
+        if root != written { opened = try Self.board(from: root) }
         source = data
-        opened = try Self.board(from: root)
         board = opened
+        wordsInFile = Self.words(opened)
     }
 
-    /// The bytes to save.
+    /// The bytes to save. Throws when this type could not open them again.
     public func encoded() throws -> Data {
-        if board == opened { return source }
-        return Data(try bytes(for: currentRoot()))
+        let next = try currentRoot()
+        if next == root { return source }
+        _ = try Self.board(from: next)
+        return try bytes(for: next)
     }
 
     /// Text shapes whose words changed since the file was opened, or that were
-    /// added. Obsidian's plugin reads words from the `## Text Elements` list in
-    /// the Markdown, which `encoded()` leaves alone, and may put the old words
-    /// back. Always empty for `.excalidraw`.
+    /// added, here or by a merge. Obsidian's plugin reads words from the
+    /// `## Text Elements` list in the Markdown, which `encoded()` leaves alone,
+    /// and may put the old words back. Always empty for `.excalidraw`.
     public var textMissingFromMarkdown: [String] {
         guard container != nil else { return [] }
-        func words(_ board: BoardDocument) -> [String: String] {
-            var result: [String: String] = [:]
-            for case .text(let text) in board.elements where !text.isDeleted {
-                result[text.id] = text.originalText ?? text.text
-            }
-            return result
+        return Self.words(board).filter { wordsInFile[$0.key] != $0.value }.map(\.key.text).sorted()
+    }
+
+    /// Makes every shape's `index` follow the order of `board.elements`, and
+    /// changes as few as it can. Returns the ids of the shapes that got another
+    /// index, which need a new `version` for other people to see it.
+    @discardableResult
+    public mutating func updateIndexes() -> [String] {
+        let indexes = BoardOrder.indexes(for: board.elements.map { ($0.id, $0.index) })
+        var changed: [String] = []
+        for position in board.elements.indices where board.elements[position].index != indexes[position] {
+            board.elements[position].index = indexes[position]
+            changed.append(board.elements[position].id)
         }
-        let before = words(opened)
-        return words(board).filter { before[$0.key] != $0.value }.keys.sorted()
+        return changed
     }
 
     // MARK: - Sharing
 
     /// Every shape, deleted ones too, as it would be saved. This is what to
-    /// send to other people on the same board.
+    /// send to other people on the same board, with `data(for:)`.
     public func elements() throws -> [LosslessJSON] {
         try currentRoot()["elements"]?.arrayValue ?? []
     }
 
+    /// Shapes as a message to send: a JSON list.
+    public static func data(for shapes: [LosslessJSON]) throws -> Data {
+        guard shapes.count <= maximumShapes else { throw BoardFileError.tooManyShapes }
+        let list = LosslessJSON.array(shapes)
+        var values = 0
+        try list.checkSize(values: &values)
+        let bytes = list.encoded()
+        guard bytes.count <= maximumBytes else { throw BoardFileError.tooLarge }
+        return Data(bytes)
+    }
+
+    /// Reads a message that `data(for:)` made. It has the same limits as a
+    /// file. Each shape is checked later, by `merge`.
+    public static func shapes(from data: Data) throws -> [LosslessJSON] {
+        guard data.count <= maximumBytes else { throw BoardFileError.tooLarge }
+        guard let shapes = try LosslessJSON(parsing: [UInt8](data), maximumItems: maximumShapes).arrayValue else {
+            throw BoardFileError.notADrawing("The message is not a list of shapes.")
+        }
+        return shapes
+    }
+
     /// Takes in shapes from someone else. See `BoardMerge` for the rule.
-    public mutating func merge(_ incoming: [LosslessJSON]) throws {
-        let local = try elements()
-        let merged = BoardMerge.merge(BoardMerge.indexed(local), incoming)
-        guard merged != local else { return }
+    ///
+    /// Returns the ids of the shapes it left out: ones with no type, no usable
+    /// index, or something `encoded()` would refuse. A shape without an id is
+    /// left out as an empty string. When it throws, the board is as it was.
+    @discardableResult
+    public mutating func merge(_ incoming: [LosslessJSON]) throws -> [String] {
         var next = try currentRoot()
+        let local = next["elements"]?.arrayValue ?? []
+        var skipped: [String] = []
+        let usable = incoming.filter { shape in
+            if Self.canBeMerged(shape) { return true }
+            skipped.append(shape["id"]?.stringValue ?? "")
+            return false
+        }
+        let merged = BoardMerge.merge(local, usable)
+        guard merged != local else { return skipped }
         next.set("elements", .array(merged))
-        let document = try Self.board(from: next)
-        source = Data(try bytes(for: next))
+        var document = try Self.board(from: next)
+        document.id = board.id
+        document.title = board.title
+        document.createdAt = board.createdAt
+        document.modifiedAt = board.modifiedAt
+        source = try bytes(for: next)
         root = next
         opened = document
         board = document
+        return skipped
+    }
+
+    private static func canBeMerged(_ shape: LosslessJSON) -> Bool {
+        guard let id = shape["id"]?.stringValue, !id.isEmpty,
+              let index = shape["index"]?.stringValue, FractionalIndex.isValid(index),
+              case .object(let fields) = shape.jsonValue, let element = try? ExcalidrawCodec.decodeElement(fields)
+        else { return false }
+        var values = 0
+        // Two levels down, as in a file.
+        return isInRange(element) && (try? shape.checkSize(depth: 2, values: &values)) != nil
     }
 
     // MARK: - Private
 
+    /// Markdown can start with `[[a link]]` or `{{a template}}`.
+    private static func isJSON(_ bytes: [UInt8]) -> Bool {
+        let start = bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0
+        let text = bytes[start...].lazy.filter { ![0x20, 0x09, 0x0A, 0x0D].contains($0) }.prefix(2)
+        return text.first == UInt8(ascii: "{") && [nil, UInt8(ascii: "\""), UInt8(ascii: "}")].contains(text.dropFirst().first)
+    }
+
+    private static func words(_ board: BoardDocument) -> [ExactText: ExactText] {
+        var result: [ExactText: ExactText] = [:]
+        for case .text(let text) in board.elements where !text.isDeleted {
+            result[ExactText(text.id)] = ExactText(text.originalText ?? text.text)
+        }
+        return result
+    }
+
+    private static func repaired(_ root: LosslessJSON) -> LosslessJSON {
+        var root = root
+        root.set("elements", root["elements"].map { .array(BoardOrder.repaired($0.arrayValue ?? [])) })
+        return root
+    }
+
+    /// `root` with the edits in `board`. Equal to `root` when there are none.
     private func currentRoot() throws -> LosslessJSON {
-        if board == opened { return root }
-        return try root.applying(
+        let edited = try root.applying(
             from: .object(ExcalidrawCodec.encodeJSONObject(opened)),
             to: .object(ExcalidrawCodec.encodeJSONObject(board))
         )
+        return Self.repaired(edited)
     }
 
-    private func bytes(for root: LosslessJSON) throws -> [UInt8] {
+    private func bytes(for root: LosslessJSON) throws -> Data {
+        var values = 0
+        try root.checkSize(values: &values)
         let json = layout.write(root)
-        return try container?.replacing(json: json) ?? json
+        // For a packed drawing this is the size once it is unpacked.
+        guard json.count <= Self.maximumBytes else { throw BoardFileError.tooLarge }
+        let bytes = try container?.replacing(json: json) ?? json
+        guard bytes.count <= Self.maximumBytes else { throw BoardFileError.tooLarge }
+        return Data(bytes)
     }
 
     private static func board(from root: LosslessJSON) throws -> BoardDocument {
@@ -126,28 +240,31 @@ public struct BoardFile: Sendable {
         guard fields["type"]?.stringValue == "excalidraw" else {
             throw BoardFileError.notADrawing("The type is not excalidraw.")
         }
+        guard fields["elements"]?.arrayValue?.count ?? 0 <= maximumShapes else { throw BoardFileError.tooManyShapes }
         let document: BoardDocument
         do {
             document = try ExcalidrawCodec.decode(root: fields)
         } catch let error as ExcalidrawCodecError {
             throw BoardFileError.notADrawing(error.errorDescription ?? "")
         }
-        // Drawing code turns sizes into step counts. A size like 1e300 would
-        // stop the app or never finish.
-        for (index, element) in document.elements.enumerated() {
-            var numbers = [element.x, element.y, element.width, element.height, element.angle, element.strokeWidth]
-            switch element {
-            case .stroke(let stroke): numbers += stroke.points.flatMap { [$0.x, $0.y] }
-            case .shape(let shape): numbers += shape.points.flatMap { [$0.x, $0.y] }
-            case .arrow(let arrow): numbers += arrow.points.flatMap { [$0.x, $0.y] }
-            case .text(let text): numbers += [text.fontSize, text.lineHeight ?? 0]
-            default: break
-            }
-            guard numbers.allSatisfy({ abs($0) <= maximumCoordinate }) else {
-                throw BoardFileError.shapeOutOfRange(element: index)
-            }
+        if let index = document.elements.firstIndex(where: { !isInRange($0) }) {
+            throw BoardFileError.shapeOutOfRange(element: index)
         }
         return document
+    }
+
+    /// Drawing code turns sizes into step counts. A size like 1e300 would stop
+    /// the app or never finish.
+    private static func isInRange(_ element: CanvasElement) -> Bool {
+        var numbers = [element.x, element.y, element.width, element.height, element.angle, element.strokeWidth]
+        switch element {
+        case .stroke(let stroke): numbers += stroke.points.flatMap { [$0.x, $0.y] }
+        case .shape(let shape): numbers += shape.points.flatMap { [$0.x, $0.y] }
+        case .arrow(let arrow): numbers += arrow.points.flatMap { [$0.x, $0.y] }
+        case .text(let text): numbers += [text.fontSize, text.lineHeight ?? 0]
+        default: break
+        }
+        return numbers.allSatisfy { abs($0) <= maximumCoordinate }
     }
 }
 
@@ -157,6 +274,7 @@ private struct Layout: Sendable {
     private let before: [UInt8]
     private let after: [UInt8]
     private let indent: String
+    private let newLine: String
 
     init(_ json: [UInt8]) {
         func isSpace(_ byte: UInt8) -> Bool { [0x20, 0x09, 0x0A, 0x0D].contains(byte) }
@@ -171,20 +289,24 @@ private struct Layout: Sendable {
         // The white space after the opening brace is one level of indent.
         var cursor = start + 1
         var sawNewLine = false
+        var sawReturn = false
         var spaces: [UInt8] = []
         while cursor < end, isSpace(json[cursor]) {
             if json[cursor] == 0x0A {
                 sawNewLine = true
                 spaces = []
-            } else if json[cursor] != 0x0D {
+            } else if json[cursor] == 0x0D {
+                sawReturn = true
+            } else {
                 spaces.append(json[cursor])
             }
             cursor += 1
         }
         indent = sawNewLine ? String(decoding: spaces, as: UTF8.self) : ""
+        newLine = sawReturn ? "\r\n" : "\n"
     }
 
     func write(_ root: LosslessJSON) -> [UInt8] {
-        before + root.encoded(indent: indent) + after
+        before + root.encoded(indent: indent, newLine: newLine) + after
     }
 }

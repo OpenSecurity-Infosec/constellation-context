@@ -28,6 +28,25 @@ func tree(_ data: Data) throws -> LosslessJSON {
     return try LosslessJSON(parsing: json)
 }
 
+/// The text of the JSON in a file.
+func json(_ data: Data) throws -> String {
+    let bytes = [UInt8](data)
+    return String(decoding: bytes.first == UInt8(ascii: "{") ? bytes : try ObsidianDrawing(bytes).json(), as: UTF8.self)
+}
+
+/// `saved` without the indexes that `original` does not have. Every shape in
+/// `saved` must have one.
+func withoutNewIndexes(_ saved: LosslessJSON, _ original: LosslessJSON) throws -> LosslessJSON {
+    var saved = saved
+    var shapes = try #require(saved["elements"]?.arrayValue)
+    for (position, before) in try #require(original["elements"]?.arrayValue).enumerated() where position < shapes.count {
+        #expect(shapes[position]["index"]?.stringValue?.isEmpty == false)
+        if before["index"]?.stringValue == nil { shapes[position].set("index", before["index"]) }
+    }
+    saved.set("elements", .array(shapes))
+    return saved
+}
+
 /// The Markdown around the drawing, cut at the fences by hand.
 func surroundings(_ data: Data) throws -> [String] {
     let text = String(decoding: data, as: UTF8.self)

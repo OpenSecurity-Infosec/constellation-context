@@ -101,10 +101,12 @@ enum LZString {
 
     // MARK: Decompress
 
-    /// Ignores line breaks and spaces, which the plugin puts in between.
-    static func decompressFromBase64(_ bytes: some Sequence<UInt8>, maximumUnits: Int) throws -> [UInt16] {
+    /// Ignores line breaks and spaces, which the plugin puts in between. The
+    /// limit is for the text as UTF-8, which is what the caller will hold.
+    static func decompressFromBase64(_ bytes: some Sequence<UInt8>, maximumBytes: Int) throws -> [UInt16] {
         var reader = try BitReader(bytes)
         var out: [UInt16] = []
+        var bytes = 0
         /// Every known run is a range of the output. 0, 1 and 2 are commands.
         var runs: [Range<Int>] = [0..<0, 0..<0, 0..<0]
         var width = 3
@@ -117,9 +119,15 @@ enum LZString {
                 width += 1
             }
         }
+        func append(_ unit: UInt16) throws {
+            // Half of a pair counts for two of its four bytes.
+            bytes += unit < 0x80 ? 1 : unit < 0x800 || UTF16.isSurrogate(unit) ? 2 : 3
+            guard bytes <= maximumBytes else { throw Failure.tooLarge }
+            out.append(unit)
+        }
 
         guard let first = try reader.unit(command: reader.read(2)) else { return [] }
-        out.append(first)
+        try append(first)
         runs.append(0..<1)
         var previous = 0..<1
 
@@ -130,20 +138,17 @@ enum LZString {
             if code == 2 { return out }
             if code < 2 {
                 guard let unit = try reader.unit(command: code) else { throw Failure.damaged }
-                out.append(unit)
+                try append(unit)
                 runs.append(start..<start + 1)
                 countDown()
             } else if code < runs.count {
-                guard start + runs[code].count <= maximumUnits else { throw Failure.tooLarge }
-                out.append(contentsOf: out[runs[code]])
+                for position in runs[code] { try append(out[position]) }
             } else if code == runs.count {
-                guard start + previous.count < maximumUnits else { throw Failure.tooLarge }
-                out.append(contentsOf: out[previous])
-                out.append(out[previous.lowerBound])
+                for position in previous { try append(out[position]) }
+                try append(out[previous.lowerBound])
             } else {
                 throw Failure.damaged
             }
-            guard out.count <= maximumUnits else { throw Failure.tooLarge }
             // The previous run plus the first unit of this one, side by side.
             runs.append(previous.lowerBound..<previous.upperBound + 1)
             countDown()

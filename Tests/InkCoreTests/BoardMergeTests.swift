@@ -21,7 +21,7 @@ struct BoardMergeTests {
     /// Few ids, versions, nonces and indexes, so ties of every kind happen.
     private func randomShape(_ random: inout SeededGenerator) -> LosslessJSON {
         shape(
-            ["a", "b", "c", "d", "é", "✏️", nil].randomElement(using: &random) ?? nil,
+            ["a", "b", "c", "\u{E9}", "e\u{301}", "✏️", nil].randomElement(using: &random) ?? nil,
             version: [nil, 1, 2, 3].randomElement(using: &random) ?? nil,
             nonce: [nil, 0, 5, 2_147_483_647].randomElement(using: &random) ?? nil,
             index: [nil, .null, .string("a0"), .string("a1"), .string("a1V"), .string("Zz")].randomElement(using: &random) ?? nil,
@@ -70,12 +70,6 @@ struct BoardMergeTests {
         }
     }
 
-    @Test func madeIndexesSortAsText() {
-        #expect([0, 9, 61, 62, 3905, 3906].map(BoardMerge.index) == ["a0", "a9", "az", "b00", "bzz", "c000"])
-        let keys = (0..<5000).map(BoardMerge.index)
-        #expect(keys == keys.sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) })
-    }
-
     @Test func mergingIntoAFileKeepsItsFieldsAndUnsavedEdits() throws {
         var file = try BoardFile(try Fixture.named("made-unknown-fields.excalidraw").data)
         file.board.elements[0].x = 77
@@ -96,18 +90,20 @@ struct BoardMergeTests {
         let order = try BoardFile(fixture.data).board.elements.map(\.id)
         #expect(try tree(fixture.data)["elements"]?.arrayValue?.first?["index"] == nil)
         var mine = try BoardFile(fixture.data), theirs = try BoardFile(fixture.data)
-        try mine.merge([])
-        #expect(mine.board.elements.map(\.id) == order)
         try theirs.merge(mine.elements())
         try mine.merge(theirs.elements())
         #expect(try mine.encoded() == theirs.encoded())
         #expect(theirs.board.elements.map(\.id) == order)
     }
 
-    @Test func aBadIncomingShapeLeavesTheBoardAlone() throws {
+    @Test func aRefusedMergeLeavesTheBoardAlone() throws {
         let data = try Fixture.named("made-every-shape.excalidraw").data
         var file = try BoardFile(data)
-        #expect(throws: BoardFileError.self) { try file.merge([.object([.init(key: "id", value: .string("x"))])]) }
+        file.board.elements[2].x = 2e7
+        let before = file.board
+        #expect(throws: BoardFileError.shapeOutOfRange(element: 2)) { try file.merge([shape("guest", index: .string("z"  + String(repeating: "0", count: 26)))]) }
+        #expect(file.board == before)
+        file.board.elements[2].x = try BoardFile(data).board.elements[2].x
         #expect(try file.encoded() == data)
     }
 }

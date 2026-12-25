@@ -29,15 +29,15 @@ struct DamagedFileTests {
     }
 
     @Test func deepNestingIsRefused() {
-        let deep = String(repeating: "[", count: 200_000)
+        let deep = "{\"a\":" + String(repeating: "[", count: 200_000)
         #expect(throws: BoardFileError.tooComplex) { try BoardFile(Data(deep.utf8)) }
     }
 
     @Test func aSmallBlockThatUnpacksToAHugeOneIsRefused() throws {
         let packed = LZString.compressToBase64(String(repeating: "a", count: 100_000))
         #expect(packed.count < 1_000)
-        #expect(throws: LZString.Failure.tooLarge) { try LZString.decompressFromBase64(packed, maximumUnits: 50_000) }
-        #expect(try LZString.decompressFromBase64(packed, maximumUnits: 100_000).count == 100_000)
+        #expect(throws: LZString.Failure.tooLarge) { try LZString.decompressFromBase64(packed, maximumBytes: 50_000) }
+        #expect(try LZString.decompressFromBase64(packed, maximumBytes: 100_000).count == 100_000)
     }
 
     /// Cuts and flips in every file: an error or a board, never a crash.
@@ -104,6 +104,6 @@ struct DamagedFileTests {
         ("日本語 ✏️ é", "qemhpzR5UQBI8OSPB/EJdA=="),
     ]) func packingMatchesLZString(_ text: String, _ packed: String) throws {
         #expect(String(decoding: LZString.compressToBase64(text), as: UTF8.self) == packed)
-        #expect(try LZString.decompressFromBase64(packed.utf8, maximumUnits: 100) == Array(text.utf16))
+        #expect(try LZString.decompressFromBase64(packed.utf8, maximumBytes: 100) == Array(text.utf16))
     }
 }

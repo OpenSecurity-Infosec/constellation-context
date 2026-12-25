@@ -15,6 +15,12 @@ InkDraw describes parts of its code as ports of these MIT-licensed projects:
 - perfect-freehand, copyright (c) 2021 Stephen Ruiz Ltd, https://github.com/steveruizok/perfect-freehand
 - rough.js, copyright (c) 2019 Preet Shihn, https://github.com/rough-stuff/rough
 
+## @excalidraw/fractional-indexing
+
+- Source: https://github.com/excalidraw/excalidraw, folder `packages/fractional-indexing`, version 3.3.0, commit `c2afe49b0c37eef1983e65fc6a4a15d873a1fd0c`
+- Licence: CC0-1.0, by arv@rocicorp.dev
+- Where: `Sources/InkCore/FractionalIndex.swift` is a Swift port.
+
 ## lz-string
 
 - Source: https://github.com/pieroxy/lz-string, version 1.5.0

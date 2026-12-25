@@ -343,8 +343,8 @@ public enum ExcalidrawCodec {
             updated: shape.updated,
             index: shape.index
         )
-        dict["fillStyle"] = .string(shape.fillStyle.rawValue)
-        dict["strokeStyle"] = .string(shape.strokeStyle.rawValue)
+        dict["fillStyle"] = shape.extraFields["fillStyle"] ?? .string(shape.fillStyle.rawValue)
+        dict["strokeStyle"] = shape.extraFields["strokeStyle"] ?? .string(shape.strokeStyle.rawValue)
         dict["roundness"] = encodeRoundness(shape.roundness)
         if shape.shapeKind == .line || isTriangle {
             let points: [Point2D]
@@ -395,7 +395,7 @@ public enum ExcalidrawCodec {
             updated: arrow.updated,
             index: arrow.index
         )
-        dict["strokeStyle"] = .string(arrow.strokeStyle.rawValue)
+        dict["strokeStyle"] = arrow.extraFields["strokeStyle"] ?? .string(arrow.strokeStyle.rawValue)
         dict["fillStyle"] = arrow.extraFields["fillStyle"] ?? .string(ShapeFillStyle.hachure.rawValue)
         dict["roundness"] = encodeRoundness(arrow.roundness)
         dict["elbowed"] = .bool(arrow.elbowed)
@@ -404,12 +404,10 @@ public enum ExcalidrawCodec {
                 ? arrow.points
                 : [Point2D(x: 0, y: 0), Point2D(x: arrow.width, y: arrow.height)]
         )
-        dict["startArrowhead"] = arrow.arrowheadStartStyle == .none
-            ? .null
-            : .string(arrow.arrowheadStartStyle.rawValue)
-        dict["endArrowhead"] = arrow.arrowheadEndStyle == .none
-            ? .null
-            : .string(arrow.arrowheadEndStyle.rawValue)
+        dict["startArrowhead"] = arrow.extraFields["startArrowhead"]
+            ?? (arrow.arrowheadStartStyle == .none ? .null : .string(arrow.arrowheadStartStyle.rawValue))
+        dict["endArrowhead"] = arrow.extraFields["endArrowhead"]
+            ?? (arrow.arrowheadEndStyle == .none ? .null : .string(arrow.arrowheadEndStyle.rawValue))
         dict["startBinding"] = encodeBinding(arrow.startBinding)
         dict["endBinding"] = encodeBinding(arrow.endBinding)
         dict["lastCommittedPoint"] = arrow.extraFields["lastCommittedPoint"] ?? .null
@@ -634,7 +632,7 @@ public enum ExcalidrawCodec {
 
     private static func decodeSeed(_ values: [String: JSONValue]) -> UInt32 {
         guard let raw = values["seed"]?.numberValue else { return 1 }
-        return UInt32(max(0, min(raw, Double(UInt32.max))))
+        return UInt32(clamping: Int(clamped: raw))
     }
 
     private static func decodeOptionalString(_ value: JSONValue?) -> String? {
@@ -679,6 +677,16 @@ public enum ExcalidrawCodec {
             gap: object["gap"]?.numberValue ?? 0,
             fixedPoint: fixedPoint
         )
+    }
+
+    /// Leaves a style name in the extra fields when we have no case for it.
+    private static func keepOnlyUnknown<Style: RawRepresentable>(
+        _: Style.Type, _ key: String, in extra: inout [String: JSONValue]
+    ) where Style.RawValue == String {
+        guard let name = extra[key]?.stringValue, Style(rawValue: name) == nil else {
+            extra.removeValue(forKey: key)
+            return
+        }
     }
 
     private static func decodeArrowhead(_ value: JSONValue?) -> ArrowheadStyle {
@@ -780,9 +788,11 @@ public enum ExcalidrawCodec {
         let common = decodeCommon(object)
         let values = common.values
         var extra = decodeExtra(values)
-        for key in ["fillStyle", "strokeStyle", "roundness", "points"] {
+        for key in ["roundness", "points"] {
             extra.removeValue(forKey: key)
         }
+        keepOnlyUnknown(ShapeFillStyle.self, "fillStyle", in: &extra)
+        keepOnlyUnknown(StrokeStyle.self, "strokeStyle", in: &extra)
         if extra["lastCommittedPoint"] == .null {
             extra.removeValue(forKey: "lastCommittedPoint")
         }
@@ -851,9 +861,12 @@ public enum ExcalidrawCodec {
         let common = decodeCommon(object)
         let values = common.values
         var extra = decodeExtra(values)
-        for key in ["strokeStyle", "roundness", "elbowed", "points", "startArrowhead", "endArrowhead", "startBinding", "endBinding"] {
+        for key in ["roundness", "elbowed", "points", "startBinding", "endBinding"] {
             extra.removeValue(forKey: key)
         }
+        keepOnlyUnknown(StrokeStyle.self, "strokeStyle", in: &extra)
+        keepOnlyUnknown(ArrowheadStyle.self, "startArrowhead", in: &extra)
+        keepOnlyUnknown(ArrowheadStyle.self, "endArrowhead", in: &extra)
         if extra["lastCommittedPoint"] == .null {
             extra.removeValue(forKey: "lastCommittedPoint")
         }
