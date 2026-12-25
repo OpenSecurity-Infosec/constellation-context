@@ -1,5 +1,5 @@
 import AppKit
-import InkCore
+@testable import InkCore
 import Testing
 @testable import ContextApp
 
@@ -42,6 +42,16 @@ struct WhiteboardDocumentTests {
             return version
         }
 
+        var beside: Disk?
+        var copyFails = false
+
+        func saveCopy(_ data: Data) async throws -> WhiteboardDocument.Place {
+            if copyFails { throw Broken() }
+            let new = Disk(data)
+            beside = new
+            return .init(version: new.version, save: new.save, load: { (new.data, new.version) })
+        }
+
         func write(_ data: Data) {
             self.data = data
             number += 1
@@ -58,7 +68,7 @@ struct WhiteboardDocumentTests {
         let editor = try editor ?? makeEditor()
         let disk = Disk(try editor.file.encoded())
         return (editor, disk, WhiteboardDocument(
-            editor: editor, expectedVersion: disk.version, save: disk.save, load: { (disk.data, disk.version) },
+            editor: editor, expectedVersion: disk.version, save: disk.save, load: { (disk.data, disk.version) }, saveCopy: disk.saveCopy,
             delay: .milliseconds(5), pauses: [.milliseconds(5), .milliseconds(20)]))
     }
 
@@ -212,6 +222,107 @@ struct WhiteboardDocumentTests {
         #expect(editor.visibleElements.count == 4)
     }
 
+    /// A file with a shape from some later Excalidraw, and one that is broken.
+    func strange(_ y: Int, version: Int = 1, more: String = "") -> Data {
+        Data(#"""
+        {"type":"excalidraw","version":2,"elements":[
+        {"id":"low","type":"rectangle","x":0,"y":0,"width":90,"height":50,"index":"a0","version":1},
+        {"id":"wide","type":"rectangle","x":"wide","y":\#(y),"width":10,"height":10,"index":"a1","version":\#(version),"versionNonce":4,"boundElements":[{"id":"later","type":"arrow"}]},
+        {"id":"later","type":"hologram","x":5,"y":{"from":\#(y)},"depth":1e3,"index":"a2","version":\#(version),"versionNonce":5,"startBinding":{"elementId":"low"}}\#(more)
+        ],"appState":{},"files":{}}
+        """#.utf8)
+    }
+
+    func raw(_ data: Data, _ id: String) throws -> LosslessJSON? {
+        try LosslessJSON(parsing: [UInt8](data))["elements"]?.arrayValue?.first { $0["id"]?.stringValue == id }
+    }
+
+    /// Join after join, shapes this version cannot read stay as they were
+    /// written, at their place, on whichever side they are.
+    @Test func shapesThatCannotBeReadAreKeptThroughEveryJoin() async throws {
+        for isGone in [false, true] {
+            let (editor, disk, document) = try open(makeEditor(strange(7)))
+            for round in 0..<4 {
+                // Somebody else saves, with or without the strange shapes.
+                let other = try makeEditor(isGone ? nil : disk.data)
+                draw(other, Double(300 + round * 100))
+                disk.write(try other.file.encoded())
+                draw(editor, Double(-300 - round * 100))
+                #expect(await document.saveNow())
+                #expect(document.state == .saved)
+                for id in ["wide", "later"] { #expect(try raw(disk.data, id) == raw(strange(7), id)) }
+                #expect(try editor.file.encoded() == disk.data)
+                let ids = editor.file.board.elements.map(\.id)
+                #expect(ids.filter { ["low", "wide", "later"].contains($0) } == ["low", "wide", "later"])
+                editor.handle(.key(.selectAll))
+                #expect(!editor.selection.contains("wide") && !editor.selection.contains("later"))
+            }
+            // A newer one from the disk is taken as it is there.
+            disk.write(strange(9, version: 2))
+            draw(editor, 0)
+            #expect(await document.saveNow())
+            for id in ["wide", "later"] { #expect(try raw(disk.data, id) == raw(strange(9, version: 2), id)) }
+        }
+    }
+
+    @Test func aFileThatIsNoBoardAnyMoreEndsInACopy() async throws {
+        let (editor, disk, document) = try open()
+        let container = WhiteboardContainerView(
+            document: document, pasteboard: NSPasteboard(name: NSPasteboard.Name("whiteboard-copy-\(UUID().uuidString)")))
+        disk.write(Data("Not a board".utf8))
+        draw(editor, 0)
+        container.boardView.applyOutcome(EditOutcome())
+        #expect(await waitUntil { document.state == .stuck })
+        #expect(container.statusLabel.stringValue == WhiteboardDocument.stuckSentence)
+        #expect(!container.copyButton.isHidden)
+        // It has stopped trying, and nothing was written over.
+        let tries = disk.tries
+        #expect(tries == 3)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(disk.tries == tries)
+        #expect(disk.data == Data("Not a board".utf8))
+        #expect(await !container.close())
+        #expect(document.state == .stuck)
+
+        disk.copyFails = true
+        #expect(await !document.saveCopy())
+        #expect(document.state == .stuck && document.isDirty)
+        disk.copyFails = false
+        container.copyButton.sendAction(container.copyButton.action, to: container.copyButton.target)
+        #expect(await waitUntil { document.state == .saved })
+        #expect(container.copyButton.isHidden && container.statusLabel.isHidden)
+        #expect(await container.close())
+        #expect(disk.beside?.shapes == 1)
+        // From here on the copy is the board.
+        draw(editor, 200)
+        #expect(await document.saveNow())
+        #expect(disk.beside?.shapes == 2)
+        #expect(disk.data == Data("Not a board".utf8))
+    }
+
+    @Test func aFileThatIsWholeAgainIsJoined() async throws {
+        let (editor, disk, document) = try open()
+        let whole = disk.data
+        disk.write(whole.prefix(20))
+        draw(editor, 0)
+        #expect(await !document.saveNow())
+        #expect(document.state == .failed)
+        disk.write(whole)
+        #expect(await waitUntil { document.state == .saved })
+        #expect(disk.shapes == 1)
+    }
+
+    @Test func closingWithoutSavingStopsTrying() async throws {
+        let (editor, disk, document) = try open()
+        disk.failures = .max
+        draw(editor, 0)
+        #expect(await !document.close())
+        await document.closeWithoutSaving()
+        let tries = disk.tries
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(disk.tries == tries)
+    }
+
     @Test func theOwnerSeesThatTheBoardIsNotSaved() async throws {
         let (editor, disk, document) = try open()
         let container = WhiteboardContainerView(
@@ -235,7 +346,7 @@ struct WhiteboardDocumentTests {
     @Test func openingReadsTheVersionWithTheFile() async throws {
         let (_, disk, _) = try open()
         disk.number = 7
-        let document = try await WhiteboardDocument.open(load: { (disk.data, disk.version) }, save: disk.save)
+        let document = try await WhiteboardDocument.open(load: { (disk.data, disk.version) }, save: disk.save, saveCopy: disk.saveCopy)
         #expect(document.expectedVersion == "v7")
         draw(document.editor, 0)
         #expect(await document.close())
@@ -250,7 +361,7 @@ struct WhiteboardDocumentTests {
             let (editor, disk, document) = try open()
             let second = try makeEditor(disk.data)
             let other = WhiteboardDocument(
-                editor: second, expectedVersion: disk.version, save: disk.save, load: { (disk.data, disk.version) },
+                editor: second, expectedVersion: disk.version, save: disk.save, load: { (disk.data, disk.version) }, saveCopy: disk.saveCopy,
                 delay: .milliseconds(3), pauses: [.milliseconds(3)])
             var random = UInt64(seed)
             func next(_ limit: UInt64) -> UInt64 {

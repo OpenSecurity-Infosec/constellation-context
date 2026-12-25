@@ -8,14 +8,17 @@ public final class WhiteboardContainerView: NSView {
     public let boardView: WhiteboardView
     public let bar = WhiteboardBarView()
     public let statusLabel = NSTextField(labelWithString: "")
+    /// Only there while the board cannot be saved in its own file.
+    public let copyButton = NSButton(title: "Save a Copy", target: nil, action: nil)
     public let document: WhiteboardDocument?
 
     /// Where Tab goes after the last tool. The window's own order when nil.
     public var viewAfterBoard: NSView? {
-        didSet { bar.toolButtons.last?.button.nextKeyView = viewAfterBoard }
+        didSet { copyButton.nextKeyView = viewAfterBoard }
     }
 
     private var refusal: String?
+    private var trouble: String?
 
     public init(editor: BoardEditor, pasteboard: NSPasteboard, document: WhiteboardDocument? = nil) {
         boardView = WhiteboardView(editor: editor, pasteboard: pasteboard)
@@ -28,13 +31,18 @@ public final class WhiteboardContainerView: NSView {
         statusLabel.maximumNumberOfLines = 2
         statusLabel.lineBreakMode = .byWordWrapping
         statusLabel.isHidden = true
-        [boardView, bar, statusLabel].forEach(addSubview)
+        copyButton.isHidden = true
+        copyButton.bezelStyle = .push
+        copyButton.target = self
+        copyButton.action = #selector(saveCopy)
+        [boardView, bar, statusLabel, copyButton].forEach(addSubview)
 
         var previous: NSView = boardView
         for entry in bar.toolButtons {
             previous.nextKeyView = entry.button
             previous = entry.button
         }
+        previous.nextKeyView = copyButton
         bar.onToolSelected = { [weak self] tool in
             guard let self else { return }
             // A text being typed is kept before the tool changes.
@@ -71,11 +79,21 @@ public final class WhiteboardContainerView: NSView {
         bar.update(tool: boardView.editor.tool, interacting: boardView.editor.isInteracting)
     }
 
+    @objc private func saveCopy() {
+        boardView.finishEditing()
+        Task { await document?.saveCopy() }
+    }
+
     private func showStatus() {
-        let sentence = refusal ?? (document?.state == .failed ? WhiteboardDocument.saveFailureSentence : nil)
         // A new try does not take the sentence away before it has worked.
-        if sentence == nil, document?.state == .saving, !statusLabel.isHidden,
-           statusLabel.stringValue == WhiteboardDocument.saveFailureSentence { return }
+        switch document?.state {
+        case .failed: trouble = WhiteboardDocument.saveFailureSentence
+        case .stuck: trouble = WhiteboardDocument.stuckSentence
+        case .saved, nil: trouble = nil
+        case .unsaved, .saving: break
+        }
+        copyButton.isHidden = trouble != WhiteboardDocument.stuckSentence
+        let sentence = refusal ?? trouble
         statusLabel.isHidden = sentence == nil
         guard let sentence, statusLabel.stringValue != sentence || refusal != nil else { return }
         statusLabel.stringValue = sentence
@@ -102,5 +120,7 @@ public final class WhiteboardContainerView: NSView {
         let words = statusLabel.sizeThatFits(NSSize(width: limit, height: 60))
         let width = min(words.width + 20, limit)
         statusLabel.frame = NSRect(x: (bounds.width - width) / 2, y: bar.frame.maxY + 8, width: width, height: words.height + 8)
+        copyButton.sizeToFit()
+        copyButton.setFrameOrigin(NSPoint(x: ((bounds.width - copyButton.frame.width) / 2).rounded(), y: statusLabel.frame.maxY + 6))
     }
 }

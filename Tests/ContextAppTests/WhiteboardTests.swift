@@ -267,7 +267,7 @@ struct WhiteboardTests {
     }
 
     @Test(.enabled(if: snapshotDir != nil))
-    func snapshots() throws {
+    func snapshots() async throws {
         let empty = WhiteboardContainerView(
             editor: try makeEditor(),
             pasteboard: privatePasteboard())
@@ -295,5 +295,17 @@ struct WhiteboardTests {
         container.appearance = NSAppearance(named: .darkAqua)
         container.boardView.needsDisplay = true
         try snapshot(container, name: "04-screen-dark")
+
+        struct Broken: Error {}
+        let document = WhiteboardDocument(
+            editor: editor, expectedVersion: "", save: { _, _ in throw WhiteboardSaveConflict() },
+            load: { (Data("Not a board".utf8), "") }, saveCopy: { _ in throw Broken() })
+        let stuck = WhiteboardContainerView(document: document, pasteboard: privatePasteboard())
+        stuck.frame = NSRect(x: 0, y: 0, width: 1000, height: 680)
+        stuck.appearance = NSAppearance(named: .darkAqua)
+        draw(editor, tool: .rectangle, from: Point2D(x: 40, y: 300), to: Point2D(x: 200, y: 400))
+        for _ in 0..<3 { _ = await document.saveNow() }
+        #expect(document.state == .stuck)
+        try snapshot(stuck, name: "06-not-saved-dark")
     }
 }

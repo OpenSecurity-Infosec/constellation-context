@@ -283,24 +283,22 @@ public final class WhiteboardView: NSView {
 
     // MARK: - Clipboard
 
-    static let shapesType = NSPasteboard.PasteboardType("com.excalidraw.json")
-
     private func writeCopy(_ data: Data) {
         pasteboard.clearContents()
-        pasteboard.setData(data, forType: Self.shapesType)
+        pasteboard.setData(data, forType: WhiteboardClipboard.shapes)
         pasteboard.setString(String(decoding: data, as: UTF8.self), forType: .string)
     }
 
-    /// Shapes from Excalidraw or Context, or else a picture. Excalidraw puts
-    /// its shapes on the clipboard as text.
+    /// Shapes from Excalidraw or Context, or else a picture.
     @objc public func paste(_ sender: Any?) {
         guard !editor.isInteracting else { return }
-        let shapes = pasteboard.data(forType: Self.shapesType)
-            ?? pasteboard.string(forType: .string).flatMap { $0.contains("\"excalidraw") ? Data($0.utf8) : nil }
-        if let shapes {
+        var refused: EditOutcome?
+        for shapes in WhiteboardClipboard.candidates(on: pasteboard) {
             let outcome = editor.pastePayload(shapes)
-            if outcome != EditOutcome() { return applyOutcome(outcome) }
+            if !outcome.changedIDs.isEmpty { return applyOutcome(outcome) }
+            if outcome != EditOutcome() { refused = refused ?? outcome }
         }
+        if let refused { return applyOutcome(refused) }
         // PNG first: a TIFF is only a larger copy of the same picture.
         if let picture = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) { insertPicture(picture, at: middle) }
     }
@@ -366,7 +364,7 @@ extension WhiteboardView: NSMenuItemValidation {
         case #selector(redo(_:)): return editor.canRedo
         case #selector(copy(_:)), #selector(cut(_:)), #selector(delete(_:)): return !editor.selection.isEmpty
         case #selector(selectAll(_:)): return !editor.visibleElements.isEmpty
-        case #selector(paste(_:)): return pasteboard.availableType(from: [Self.shapesType, .string, .png, .tiff]) != nil
+        case #selector(paste(_:)): return pasteboard.availableType(from: WhiteboardClipboard.types + [.png, .tiff]) != nil
         default: return true
         }
     }

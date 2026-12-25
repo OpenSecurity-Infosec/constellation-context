@@ -90,7 +90,7 @@ public struct BoardFile: Sendable {
     /// Shapes in the file with a field of the wrong type, such as a word for a
     /// position. They are `.unknown` in `board`, so they are not drawn, and are
     /// saved as they were, apart from a repaired `id` or `index`.
-    public let unreadableShapes: [String]
+    public private(set) var unreadableShapes: [String]
 
     private let container: ObsidianDrawing?
     private let layout: Layout
@@ -120,7 +120,7 @@ public struct BoardFile: Sendable {
             .filter { !$0.isEmpty }.map(ExactText.init).filter { !seen.insert($0).inserted })
         shapesWithUnclearReferences = zip(ids, shapes)
             .filter { !repeated.isDisjoint(with: BoardOrder.references(in: $1)) }.map(\.0)
-        unreadableShapes = zip(ids, shapes).filter { !ShapeFields.areReadable($1.jsonValue) }.map(\.0)
+        unreadableShapes = Self.unreadable(shapes)
         if root != written { opened = try Self.board(from: root) }
         source = data
         board = opened
@@ -194,11 +194,24 @@ public struct BoardFile: Sendable {
     /// left out as an empty string. When it throws, the board is as it was.
     @discardableResult
     public mutating func merge(_ incoming: [LosslessJSON]) throws -> [String] {
+        try merge(incoming, keepingUnreadable: false)
+    }
+
+    /// Takes in all of another copy of this board. Unlike shapes from a message,
+    /// those that this version cannot read are kept as they are: they were in a
+    /// file that opened. The same rule decides between two copies of one.
+    public mutating func join(_ other: BoardFile) throws {
+        try merge(other.elements(), keepingUnreadable: true)
+        board.files.merge(other.board.files) { mine, _ in mine }
+    }
+
+    @discardableResult
+    private mutating func merge(_ incoming: [LosslessJSON], keepingUnreadable: Bool) throws -> [String] {
         var next = try currentRoot()
         let local = next["elements"]?.arrayValue ?? []
         var skipped: [String] = []
         let usable = incoming.filter { shape in
-            if Self.canBeMerged(shape) { return true }
+            if keepingUnreadable || Self.canBeMerged(shape) { return true }
             skipped.append(shape["id"]?.stringValue ?? "")
             return false
         }
@@ -214,6 +227,7 @@ public struct BoardFile: Sendable {
         root = next
         opened = document
         board = document
+        unreadableShapes = Self.unreadable(merged)
         return skipped
     }
 
@@ -229,6 +243,10 @@ public struct BoardFile: Sendable {
     }
 
     // MARK: - Private
+
+    private static func unreadable(_ shapes: [LosslessJSON]) -> [String] {
+        shapes.filter { !ShapeFields.areReadable($0.jsonValue) }.map { $0["id"]?.stringValue ?? "" }
+    }
 
     /// Markdown can start with `[[a link]]` or `{{a template}}`.
     private static func isJSON(_ bytes: [UInt8]) -> Bool {

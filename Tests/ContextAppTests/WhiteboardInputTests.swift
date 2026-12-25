@@ -212,6 +212,84 @@ struct WhiteboardInputTests {
         #expect(!view.isEditingText)
     }
 
+    // MARK: The clipboard
+
+    /// Bytes laid out as the browsers' own source does it.
+    func packed(_ type: String, _ value: String, for flavour: NSPasteboard.PasteboardType) -> Data {
+        var data = Data()
+        func number(_ value: Int, _ size: Int = 4) { for byte in 0..<size { data.append(UInt8(truncatingIfNeeded: value >> (8 * byte))) } }
+        func bigEndian(_ value: Int) { for byte in 0..<4 { data.append(UInt8(truncatingIfNeeded: value >> (24 - 8 * byte))) } }
+        func wide(_ text: String) -> Data { text.data(using: .utf16LittleEndian) ?? Data() }
+        let pairs = [("text/odd", "odd"), (type, value)]
+        switch flavour {
+        case WhiteboardClipboard.chromium:
+            number(0)
+            number(pairs.count)
+            for text in pairs.flatMap({ [$0.0, $0.1] }) {
+                number(text.utf16.count)
+                data.append(wide(text))
+                if text.utf16.count % 2 == 1 { data.append(contentsOf: [0, 0]) }
+            }
+            let size = data.count - 4
+            for byte in 0..<4 { data[byte] = UInt8(truncatingIfNeeded: size >> (8 * byte)) }
+        case WhiteboardClipboard.webKit:
+            func text(_ text: String) {
+                number(text.utf16.count)
+                let isNarrow = text.unicodeScalars.allSatisfy { $0.value < 256 }
+                data.append(isNarrow ? 1 : 0)
+                data.append(isNarrow ? text.data(using: .isoLatin1) ?? Data() : wide(text))
+            }
+            number(1)
+            text("https://example.com")
+            number(pairs.count, 8)
+            for (type, value) in pairs { text(type); text(value) }
+            number(pairs.count, 8)
+            for (type, _) in pairs { text(type) }
+        default:
+            for (type, value) in pairs {
+                bigEndian(1)
+                for text in [type, value] { bigEndian(wide(text).count); data.append(wide(text)) }
+            }
+            bigEndian(0)
+        }
+        return data
+    }
+
+    @Test(arguments: ["Lobby", "Zürich", "東京"])
+    func shapesArePastedFromEveryBrowsersOwnType(name: String) throws {
+        let json = #"{"type":"excalidraw/clipboard","elements":[{"id":"x","type":"rectangle","x":0,"y":0,"width":90,"height":50,"index":"a0"},{"id":"f","type":"frame","name":"\#(name)","x":0,"y":90,"width":90,"height":50,"index":"a1"}],"files":{}}"#
+        let type = "application/vnd.excalidraw.clipboard+json"
+        let web = NSPasteboard.PasteboardType("org.w3.web-custom-format.type-0")
+        var forms: [[NSPasteboard.PasteboardType: Data]] = [WhiteboardClipboard.chromium, WhiteboardClipboard.webKit, WhiteboardClipboard.firefox]
+            .map { [$0: packed(type, json, for: $0)] }
+        forms.append([WhiteboardClipboard.webFormats: Data(#"{"\#(type)":"\#(web.rawValue)"}"#.utf8), web: Data(json.utf8)])
+        for direct in [type, "excalidraw/clipboard", "public.utf8-plain-text"] { forms.append([.init(direct): Data(json.utf8)]) }
+        for form in forms {
+            pasteboard.clearContents()
+            for (type, data) in form { #expect(pasteboard.setData(data, forType: type)) }
+            #expect(view.canPerform(#selector(WhiteboardView.paste(_:))))
+            let before = editor.visibleElements.count
+            view.paste(nil)
+            #expect(editor.visibleElements.count == before + 2, "\(form.keys)")
+            guard case .frame(let frame)? = editor.visibleElements.last(where: { $0.kind == .frame }) else { Issue.record("no frame"); continue }
+            #expect(frame.name == name)
+        }
+        // Cut short anywhere, it is refused or left alone, and never crashes.
+        let whole = editor.visibleElements.count
+        for flavour in [WhiteboardClipboard.chromium, WhiteboardClipboard.webKit, WhiteboardClipboard.firefox] {
+            let data = packed(type, json, for: flavour)
+            for count in stride(from: 0, to: data.count - 60, by: 7) {
+                pasteboard.clearContents()
+                pasteboard.setData(data.prefix(count), forType: flavour)
+                _ = WhiteboardClipboard.candidates(on: pasteboard)
+            }
+            pasteboard.clearContents()
+            pasteboard.setData(Data(repeating: 0xFF, count: 64), forType: flavour)
+            view.paste(nil)
+        }
+        #expect(editor.visibleElements.count == whole)
+    }
+
     // MARK: Pictures
 
     @Test func aTIFFIsPastedAsAPNG() throws {

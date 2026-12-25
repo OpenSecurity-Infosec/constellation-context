@@ -106,8 +106,6 @@ extension BoardEditor {
 
     // MARK: - Taking in somebody else's changes
 
-    public enum JoinError: Error { case shapesLeftOut }
-
     /// Joins this board with another copy of it: the newest file on disk, or
     /// what somebody else sent. The other copy is the base, so everything in it
     /// that is not a shape stays as it is there. A running gesture or an open
@@ -115,16 +113,12 @@ extension BoardEditor {
     @discardableResult
     public func applyRemote(data: Data) throws -> EditOutcome {
         var next = try BoardFile(data)
-        let skipped = try next.merge(file.elements())
-        guard Set(skipped).subtracting(unreadable).isEmpty else { throw JoinError.shapesLeftOut }
-        next.board.files.merge(file.board.files) { theirs, _ in theirs }
+        try next.join(file)
 
         let before = scene
         file = next
         joins += 1
-        unreadable = Set(next.unreadableShapes.filter { id in
-            next.board.elements.first { $0.id == id }?.kind == .unknown
-        })
+        unreadable = Set(next.unreadableShapes)
         boardChanged()
         var outcome = EditOutcome()
         var changes: [String: CanvasElement] = [:]
