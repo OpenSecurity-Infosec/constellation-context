@@ -47,8 +47,13 @@ public struct WordReader: DocumentReader {
         }
         let numbering = parts["word/numbering.xml"].flatMap { try? NumberingParser.parse($0) } ?? [:]
         let headingStyles = parts["word/styles.xml"].flatMap { try? StylesParser.parse($0) } ?? [:]
-        let footnotes = parts["word/footnotes.xml"].flatMap { try? SimpleTextParser.footnotes($0) } ?? [:]
-        let endnotes = parts["word/endnotes.xml"].flatMap { try? SimpleTextParser.footnotes($0) } ?? [:]
+        // Footnotes are content: a part that will not parse fails the read
+        // instead of losing them quietly. Numbering and styles only affect
+        // presentation, so those fall back to bullets and plain paragraphs.
+        let footnotes: [String: String]
+        if let data = parts["word/footnotes.xml"] { footnotes = try SimpleTextParser.footnotes(data) } else { footnotes = [:] }
+        let endnotes: [String: String]
+        if let data = parts["word/endnotes.xml"] { endnotes = try SimpleTextParser.footnotes(data) } else { endnotes = [:] }
 
         let body = try BodyParser.parse(
             document, footnotes: footnotes, endnotes: endnotes,
