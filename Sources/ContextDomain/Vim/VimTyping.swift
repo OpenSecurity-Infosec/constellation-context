@@ -49,6 +49,11 @@ struct VimTypedSpan: Sendable {
         range = start..<(max(range.upperBound, change.upperBound) + count - change.count)
     }
 
+    /// Whether `change` takes a line break in front of the typed text.
+    func removesBreak(_ change: Range<Int>) -> Bool {
+        change.upperBound >= range.lowerBound && leading.suffix(max(range.lowerBound - change.lowerBound, 0)).contains(10)
+    }
+
     private static func characters(_ units: ArraySlice<UInt16>, _ length: Int) -> Int {
         String(decoding: units, as: UTF16.self).count + length - units.count
     }
@@ -65,8 +70,9 @@ struct VimTyping: Sendable {
     /// How many more times Esc puts the text in (`3i`).
     var repeats: Int
     var span: VimTypedSpan
-    /// Where it began. Like a mark, typing before it doesn't move it.
-    var origin: VimMark
+    /// Where it began, and Ctrl-u stops. Erasing before it doesn't move it,
+    /// but joining its line to the one above does.
+    var origin: Int
     /// The same since the macro being recorded was last brought up to date.
     var unrecorded: VimTypedSpan
     /// Where the cursor is if only typing moved it.
@@ -110,7 +116,7 @@ extension VimMachine {
         state.mode = replacing ? .replace : .insert
         state.column = nil
         let span = VimTypedSpan(at: cursor, in: text)
-        state.typing = VimTyping(change: change, repeats: repeats, span: span, origin: mark(cursor), unrecorded: span, cursor: cursor)
+        state.typing = VimTyping(change: change, repeats: repeats, span: span, origin: cursor, unrecorded: span, cursor: cursor)
         guard let replay else { return }
         self.replay = nil
         apply(replay)
@@ -251,8 +257,8 @@ extension VimMachine {
     /// there before needs another press.
     private var eraseLimit: Int {
         let line = text.lineStart(cursor)
-        guard let origin = state.typing?.origin, origin.line == line, line + origin.column < cursor else { return line }
-        return text.snap(line + origin.column)
+        guard let origin = state.typing?.origin, origin >= line, origin < cursor else { return line }
+        return text.snap(origin)
     }
 
     /// Ctrl-w: to the start of the word before the cursor.
@@ -299,19 +305,19 @@ extension VimMachine {
     func freshTyping() -> VimTyping {
         let span = VimTypedSpan(at: cursor, in: text)
         let change = VimChange(command: VimCommand(name: state.mode == .replace ? "R" : "i"))
-        return VimTyping(change: change, repeats: 0, span: span, origin: mark(cursor), unrecorded: span, cursor: cursor, moved: true)
+        return VimTyping(change: change, repeats: 0, span: span, origin: cursor, unrecorded: span, cursor: cursor, moved: true)
     }
 
     /// The cursor was moved in the middle of typing. As in Vim, `.` repeats
     /// only what is typed from here on.
     mutating func continueTyping(at offset: Int) {
         guard var typing = state.typing else { return }
-        if !typing.span.typed(in: text).isEmpty {
-            keepChange(typing)
-        }
+        let line = text.lineStart(offset), hasTyped = !typing.span.typed(in: text).isEmpty
+        if hasTyped { keepChange(typing) }
+        // Further right, Ctrl-u still stops where the first typing began.
+        if !hasTyped || !(line...offset).contains(typing.origin) { typing.origin = offset }
         typing.change = VimChange(command: VimCommand(name: state.mode == .replace ? "R" : "i"))
         typing.span = VimTypedSpan(at: offset, in: text)
-        typing.origin = mark(offset)
         typing.unrecorded = typing.span
         typing.cursor = offset
         typing.repeats = 0
@@ -363,6 +369,11 @@ extension VimMachine {
 
 extension VimTyping {
     mutating func note(_ change: Range<Int>, count: Int) {
+        if change.upperBound < min(origin, span.range.lowerBound) {
+            origin += count - change.count
+        } else if change.lowerBound < origin, span.removesBreak(change) {
+            origin = change.lowerBound
+        }
         span.note(change, count: count)
         unrecorded.note(change, count: count)
         if change.upperBound <= cursor {

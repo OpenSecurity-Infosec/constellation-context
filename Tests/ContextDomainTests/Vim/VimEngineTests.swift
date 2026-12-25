@@ -17,6 +17,11 @@ private func check(_ cases: [(String, String, String)]) {
     }
 }
 
+/// What this thread has used, whatever else the Mac is doing.
+private func processorSeconds() -> Double {
+    Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000
+}
+
 @Suite struct VimGeneratedTests {
     /// About a thousand cases with the real Vim's answers, for every row of
     /// the key table.
@@ -147,8 +152,8 @@ private func check(_ cases: [(String, String, String)]) {
         check([("a\n|", ">>", "a\n|"), ("a\n|", "<lt><lt>", "a\n|"), ("a\n|", "V>", "a\n|")])
     }
 
-    @Test(.timeLimit(.minutes(1))) func hugeCounts() {
-        let start = Date()
+    @Test func hugeCounts() {
+        let start = processorSeconds()
         check([
             ("ab|cd", "99999999999999999999x", "a|b"), ("a|b\nc", "99999999>>", "  |ab\n  c"),
             ("|abc", "x9999999999999p", "|bc"), ("|abc", "9999999999999ix<Esc>", "|xabc"), ("a|bc", "99999999999999J", "|abc"),
@@ -158,7 +163,7 @@ private func check(_ cases: [(String, String, String)]) {
         var editor = VimEditor("|x")
         editor.press("qqyyP@qq@q")
         #expect(editor.problem == nil)
-        #expect(Date().timeIntervalSince(start) < 30)
+        #expect(processorSeconds() - start < 30)
     }
 
     @Test func joinOnTheLastLine() {
@@ -241,6 +246,15 @@ private func check(_ cases: [(String, String, String)]) {
         editor.press("yiwi<C-r>")
         #expect(editor.engine.pendingKeys == "^R" && editor.effect.action == .pending)
         #expect(editor.text == "one")
+    }
+
+    /// Ctrl-u takes what was typed, and not the line it was typed on.
+    @Test func erasingWhileTyping() {
+        check([
+            ("one\ntwo thr|ee", "ix<C-u><Esc>", "one\ntwo th|ree"), ("one\ntw|o", "o<BS>x<C-u><Esc>", "one\ntw|o"),
+            ("one\n|two", "i<BS>x<C-u><Esc>", "on|etwo"), ("one tw|o", "i<C-w><Esc>", "one| o"), ("one tw|o", "iab cd<C-w><Esc>", "one twab| o"),
+            ("one tw|o", "iab<Left><C-u><Esc>", "one t|wbo"), ("one tw|o", "i<C-u><Esc>", "|o"),
+        ])
     }
 
     @Test func windowsLineBreaks() {
@@ -541,12 +555,12 @@ private func check(_ cases: [(String, String, String)]) {
         let note = NSMutableString(string: String(repeating: line, count: 1_000_000 / line.utf16.count))
         var engine = VimEngine()
         var selection = NSRange(location: note.length / 2, length: 0)
-        let start = Date()
+        let start = processorSeconds()
         for key in VimEditor.keys("G<C-u>}gg<C-d>jk$/zzzz<CR>*#G") {
             selection = engine.handle(key, in: note, selection: selection).selection ?? selection
         }
-        // Far above what it takes, for a busy machine and a debug build. The
+        // Far above what it takes, as this is a debug build. The
         // first engine took minutes. `VimFuzz.swift speed` measures.
-        #expect(Date().timeIntervalSince(start) < 20)
+        #expect(processorSeconds() - start < 20)
     }
 }

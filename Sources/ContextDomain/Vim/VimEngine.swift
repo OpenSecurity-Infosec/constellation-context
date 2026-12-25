@@ -64,7 +64,7 @@ import Foundation
 /// has an empty last line, which can be clicked and typed on, so `G` and `j`
 /// go there. (Vim opens such a *file* without that line. Everything here
 /// matches Vim with the shown lines in its buffer.) `\r\n` is one break, and
-/// new lines in such a note get `\r\n` too.
+/// new lines in such a note get `\r\n` too. A `\r` alone is no break.
 ///
 /// # Different from Vim on purpose
 ///
