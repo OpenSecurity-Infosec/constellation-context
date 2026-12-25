@@ -1,0 +1,86 @@
+import ContextDomain
+import Foundation
+
+/// The Keys column, the find field and the per-job model rows: the parts of
+/// the panel model the canvas pages added. Every change goes through the
+/// store and the relayers like the rest, and is one undo step.
+extension SettingsPanelModel {
+    // MARK: Keys
+
+    var keyState: KeyState { KeyState(settings) }
+
+    func chord(_ slot: KeySlot) -> KeyChord { keyState.chord(slot) }
+
+    var keysAreDefault: Bool { keyState.isDefault }
+
+    /// Saves `chord` for `slot` when it is allowed. A refused key changes
+    /// nothing and leaves one plain sentence in `keyError`.
+    @discardableResult
+    func setKey(_ slot: KeySlot, _ chord: KeyChord) -> Bool {
+        let before = KeyState(store.get())
+        guard chord != before.chord(slot) else {
+            keyError = nil
+            return true
+        }
+        if let refusal = KeyBindings.refusal(for: chord, slot: slot, state: before, menu: menuKeysProvider()) {
+            keyError = refusal
+            return false
+        }
+        keyError = nil
+        var after = before
+        after.set(chord, for: slot)
+        changeKeys(to: after, actionName: slot.title)
+        return true
+    }
+
+    /// Every key back as shipped, as one undo step.
+    func resetAllKeys() {
+        keyError = nil
+        var after = KeyState(store.get())
+        after.resetAll()
+        changeKeys(to: after, actionName: "Reset all keys")
+    }
+
+    private func changeKeys(to after: KeyState, actionName: String) {
+        let before = KeyState(store.get())
+        guard after != before else { return }
+        store.update { after.write(to: &$0) }
+        settings = store.get()
+        store.write()
+        relayers.keysChanged()
+        undoManager.registerUndo(withTarget: self) { model in
+            MainActor.assumeIsolated { model.changeKeys(to: before, actionName: actionName) }
+        }
+        undoManager.setActionName(actionName)
+    }
+
+    // MARK: Find
+
+    /// Draws the find field. Typing seeds it.
+    func beginFind(seed: String = "") {
+        finding = true
+        query += seed
+    }
+
+    func endFind() {
+        finding = false
+        query = ""
+    }
+
+    // MARK: Models
+
+    /// What a job really uses now: the person's choice, or the job's own.
+    func resolvedJob(_ job: String) -> ResolvedModel? { settings.models.resolved(job) }
+
+    func setJobModel(_ job: String, _ model: String?) {
+        setText(SettingsContributions.jobID(job, "model"), model)
+    }
+
+    func setJobThinking(_ job: String, _ thinking: Thinking) {
+        setText(SettingsContributions.jobID(job, "thinking"), thinking.rawValue)
+    }
+
+    func setJobMaxTokens(_ job: String, _ tokens: Int) {
+        setNumber(SettingsContributions.jobID(job, "maxTokens"), Double(tokens))
+    }
+}
