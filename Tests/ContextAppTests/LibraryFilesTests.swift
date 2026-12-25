@@ -559,10 +559,14 @@ enum SampleFiles {
 
     /// However late the pane takes the keyboard, and only when it wasn't the person.
     @Test func theListGetsTheKeysBackWhateverTime() async throws {
+        // An empty table refuses the keyboard.
+        final class List: NSTableView { override var acceptsFirstResponder: Bool { true } }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let list = NSTableView(frame: NSRect(x: 0, y: 0, width: 100, height: 200)), field = NSTextView(frame: NSRect(x: 100, y: 0, width: 100, height: 200))
-        for view in [list, field] { window.contentView?.addSubview(view) }
+        let list = List(frame: NSRect(x: 0, y: 0, width: 100, height: 200)), field = NSTextView(frame: NSRect(x: 100, y: 0, width: 100, height: 200))
+        let scroll = NSScrollView(frame: list.frame)
+        scroll.documentView = list
+        for view in [scroll, field] { window.contentView?.addSubview(view) }
         window.makeFirstResponder(field)
         #expect(KeyKeeper(window: window) == nil)
         window.makeFirstResponder(list)
