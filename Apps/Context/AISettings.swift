@@ -93,7 +93,7 @@ struct AISettingsRow: View {
         status = "Testing \(AIConfig.model.model)…"
         Task {
             do {
-                _ = try await AIConfig.client.complete(system: "Reply with the single word: ok", user: "ping")
+                _ = try await AIConfig.client.complete(job: .ask, system: "Reply with the single word: ok", user: "ping", timeout: 30)
                 status = "\(AIConfig.model.model) answered."
             } catch let error as ModelError {
                 status = error.message

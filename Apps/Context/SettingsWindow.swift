@@ -15,6 +15,8 @@ final class SettingsWindowController {
             backing: .buffered, defer: false
         )
         window.title = "Context Settings"
+        // Shared and shown again later, so closing must not free it.
+        window.isReleasedWhenClosed = false
         window.center()
         window.contentView = NSHostingView(rootView: SettingsView())
     }

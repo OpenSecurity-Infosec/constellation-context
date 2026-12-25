@@ -27,6 +27,7 @@ final class VoidWindowController {
     func show() {
         render()
         NSApp.activate(ignoringOtherApps: true)
+        WindowKeeper.keep(self, whileOpen: window)
         window.makeKeyAndOrderFront(nil)
     }
 

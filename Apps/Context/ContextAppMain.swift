@@ -148,7 +148,8 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         main?.noteMenuItems(for: .menuBar).forEach(menu.addItem)
     }
 
-    private func buildMenu() -> NSMenu {
+    /// Internal (not private) so EditMenuTests can build the real menu.
+    func buildMenu() -> NSMenu {
         let menu = NSMenu()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About Context", action: #selector(showAbout(_:)), keyEquivalent: "")
@@ -176,6 +177,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         shot.keyEquivalentModifierMask = [.option, .shift]
         file.addItem(shot)
         let fileItem = NSMenuItem(); fileItem.submenu = file; menu.addItem(fileItem)
+        let editItem = NSMenuItem(); editItem.submenu = EditMenu.make(); menu.addItem(editItem)
         // Note actions live here and in the canvas's right-click menu, so
         // the canvas itself shows no controls. Rebuilt on open.
         let note = NSMenu(title: "Note")
@@ -199,7 +201,9 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         share.addItem(withTitle: "Send to Bear", action: #selector(sendToBear(_:)), keyEquivalent: "")
         let shareItem = NSMenuItem(); shareItem.submenu = share; menu.addItem(shareItem)
         let window = NSMenu(title: "Window")
-        window.addItem(withTitle: "Toggle Context", action: #selector(toggleWindow(_:)), keyEquivalent: "a")
+        // No key equivalent: ⌘A is Select All (Edit menu). The global
+        // ⌥A hotkey (ContextHotKeys) still toggles the window.
+        window.addItem(withTitle: "Toggle Context", action: #selector(toggleWindow(_:)), keyEquivalent: "")
         let library = NSMenuItem(title: "Library", action: #selector(openLibrary(_:)), keyEquivalent: "l")
         library.keyEquivalentModifierMask = [.command, .shift]
         window.addItem(library)
