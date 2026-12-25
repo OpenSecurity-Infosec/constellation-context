@@ -38,8 +38,7 @@ public enum NotesJSONMigration {
                 continue
             }
             let folder = note.isTrashed ? vault.trash : vault.scratch
-            let url = NoteFileName.available(stem: NoteFileName.timestamp(note.createdAt), in: folder)
-            try note.text.write(to: url, atomically: true, encoding: .utf8)
+            let url = try VaultFile.create(Data(note.text.utf8), stem: NoteFileName.timestamp(note.createdAt), in: folder)
             try? fm.setAttributes(
                 [.creationDate: note.createdAt, .modificationDate: note.updatedAt],
                 ofItemAtPath: url.path

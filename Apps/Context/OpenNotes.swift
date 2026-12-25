@@ -587,7 +587,7 @@ final class OpenNotes: NSObject {
         case .linked: workspace().vault.scratch
         }
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-        return files.filter { $0.lastPathComponent.contains("(conflict)") }.compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+        return files.filter { $0.lastPathComponent.hasPrefix(name(of: id) + " (conflict)") }.compactMap { try? String(contentsOf: $0, encoding: .utf8) }
     }
 
     private func name(of id: LibraryItemID) -> String {

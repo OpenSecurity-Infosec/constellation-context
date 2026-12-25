@@ -17,11 +17,14 @@ enum LineMerge {
         if b == old { return (mine, false) }
 
         let edits = ByteDiff.hunks(from: old, to: a, by: .lines).map { (old: $0.old, text: a[$0.new]) }
-        var all = edits, clash = false
+        var all = edits, clash = false, first = 0
         for hunk in ByteDiff.hunks(from: old, to: b, by: .lines) {
+            // Both are in order, so what ends above this one is done with.
+            while first < edits.count, edits[first].old.upperBound < hunk.old.lowerBound { first += 1 }
+            let near = edits[first...].prefix { $0.old.lowerBound <= hunk.old.upperBound }
             let text = b[hunk.new]
-            if edits.contains(where: { $0.old == hunk.old && $0.text.elementsEqual(text) }) { continue }
-            if edits.contains(where: { meet($0.old, hunk.old) }) {
+            if near.contains(where: { $0.old == hunk.old && $0.text.elementsEqual(text) }) { continue }
+            if near.contains(where: { meet($0.old, hunk.old) }) {
                 clash = true
                 continue
             }

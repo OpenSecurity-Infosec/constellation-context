@@ -11,9 +11,9 @@ import Testing
 
     @Test(arguments: [
         // Each side its own key; the file's order and odd spelling stay.
-        ("---\na: 1\nb: 2\n---\nx\n", "---\na: 9\nb: 2\n---\nx\n", "---\nz:  [q]\nb: 3\na: 1\n# note\n---\nx\n", "---\nz:  [q]\nb: 3\na: 9\n# note\n---\nx\n"),
-        // The same key: the file's.
-        ("---\na: 1\n---\n", "---\na: 2\n---\n", "---\na: 3\n---\n", "---\na: 3\n---\n"),
+        ("---\na: 1\nb: 2\n---\nx\n", "---\na: 9\nb: 2\n---\nx\n", "---\nz:  [q]\nb: 3\na: 1\n# note\n---\nx\n", "---\nz:  [q]\nb: 3\na: 9\n---\nx\n"),
+        // The same key: the person's.
+        ("---\na: 1\n---\n", "---\na: 2\n---\n", "---\na: 3\n---\n", "---\na: 2\n---\n"),
         // Added, with its list, behind the key it follows; and taken out.
         ("---\na: 1\nb: 2\nc: 3\n---\n", "---\na: 1\ntags:\n  - x\n- y\nc: 3\n---\n", "---\na: 1\nb: 2\nc: 4\n---\n", "---\na: 1\ntags:\n  - x\n- y\nc: 4\n---\n"),
         // A header on one side only, or gone.
@@ -88,6 +88,31 @@ import Testing
         store.reloadFromDisk()
         #expect(store.note(id: id)?.text == "")
         #expect(!store.isInDoubt)
+    }
+
+    /// The person is typing in a note whose file was emptied, and stays empty.
+    @Test(arguments: [("", " typed"), ("---\nprivate: true\ntags: [a]\n---\n", " typed"), ("", " typed #private")])
+    func emptiedForGoodWhileTyping(header: String, typed: String) throws {
+        let store = NoteStore(vault: tempVault()), clock = Clock()
+        defer { try? FileManager.default.removeItem(at: store.vault.root) }
+        store.now = { clock.now }
+        let id = store.create(text: header + "one\ntwo\n").id
+        let url = try #require(store.fileURL(id: id))
+        let mine = header + "one\(typed)\ntwo\n"
+        store.stage(id: id, text: mine)
+        try Data().write(to: url)
+        store.reloadFromDisk()
+        #expect(store.note(id: id)?.text == mine)
+        #expect(store.isUnsaved(id: id))
+        #expect(read(url) == "")
+        clock.now += NoteStore.moment
+        for _ in 0..<3 { store.reloadFromDisk(); store.flush() }
+        let text = try #require(store.note(id: id)?.text)
+        #expect(text.hasSuffix("one\(typed)\ntwo\n"))
+        #expect(read(url) == text)
+        #expect(NotePrivacy.isPrivate(text: text) == NotePrivacy.isPrivate(text: mine))
+        #expect(!store.isUnsaved(id: id) && !store.isInDoubt)
+        #expect(store.allNotes.count == 1, "no copy")
     }
 
     @Test func aCommandAndTheLastChanceDoNotWait() throws {

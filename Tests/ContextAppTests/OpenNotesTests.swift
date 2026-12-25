@@ -238,6 +238,56 @@ import Testing
         }
     }
 
+    // MARK: - The mouse
+
+    @Test(arguments: [false, true]) func anOutsideChangeWaitsForTheMouse(isDrag: Bool) throws {
+        let desk = try Desk("one\ntwo\nthree\n")
+        defer { desk.close() }
+        let tv = try desk.overlayView(), notes = desk.controller.openNotes
+        func hold(_ on: Bool) { if isDrag { tv.isMouseDragging = on } else { tv.isMouseSelecting = on } }
+        hold(true)
+        tv.setSelectedRange(NSRange(location: 4, length: 3))
+        try desk.saveOutside("zero\none\ntwo\nthree\n")
+        notes.checkFiles()
+        #expect(tv.string == "one\ntwo\nthree\n")
+        #expect(tv.selectedRange() == NSRange(location: 4, length: 3))
+        if isDrag {
+            // A drop is two edits; nothing may come between them.
+            for (range, text) in [(NSRange(location: 4, length: 4), ""), (NSRange(location: 0, length: 0), "two\n")] {
+                #expect(tv.shouldChangeText(in: range, replacementString: text))
+                tv.textStorage?.replaceCharacters(in: range, with: text)
+                tv.didChangeText()
+            }
+            #expect(tv.string == "two\none\nthree\n")
+        }
+        hold(false)
+        let expected = isDrag ? "zero\ntwo\none\nthree\n" : "zero\none\ntwo\nthree\n"
+        #expect(tv.string.split(separator: "\n").sorted() == expected.split(separator: "\n").sorted())
+        #expect(tv.string.hasSuffix("one\nthree\n") || !isDrag)
+        if !isDrag { #expect(tv.selectedRange() == NSRange(location: 9, length: 3)) }
+        notes.save()
+        #expect(try desk.file() == tv.string)
+        tv.undoManager?.undo()
+        #expect(tv.string.contains("zero\n"))
+    }
+
+    @Test func aViewThatGoesWithTheMouseDownLosesNothing() throws {
+        let desk = try Desk("one\ntwo\n")
+        defer { desk.close() }
+        let tv = try desk.libraryView(), notes = desk.controller.openNotes
+        tv.isMouseDragging = true
+        try desk.saveOutside("zero\none\ntwo\n")
+        notes.checkFiles()
+        #expect(tv.shouldChangeText(in: NSRange(location: 7, length: 0), replacementString: " dropped"))
+        tv.textStorage?.replaceCharacters(in: NSRange(location: 7, length: 0), with: " dropped")
+        tv.didChangeText()
+        desk.model.editor.detach(tv)
+        tv.isMouseDragging = false
+        notes.save()
+        #expect(try desk.file() == "zero\none\ntwo dropped\n")
+        #expect(desk.workspace.store(for: .scratch).liveNotes.count == 1)
+    }
+
     // MARK: - Input methods
 
     @Test func composingIsNotInterrupted() throws {

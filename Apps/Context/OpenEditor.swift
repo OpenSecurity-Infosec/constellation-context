@@ -26,7 +26,7 @@ final class OpenEditor {
     /// The file is locked, so what is typed stays in memory; or no longer is.
     var onLocked: ((Bool) -> Void)?
 
-    /// A change is waiting for the input method, and is an undo step.
+    /// A change is waiting for the input method or the mouse, and is an undo step.
     private var waitingIsStep = false
 
     init(notes: OpenNotes) {
@@ -34,18 +34,26 @@ final class OpenEditor {
         notes.register(self)
     }
 
-    var isComposing: Bool { view?.hasMarkedText() ?? false }
+    /// Text from elsewhere has to wait: an input method is composing, or the
+    /// mouse is selecting or dragging text on the page.
+    private var isBusy: Bool { view.map { $0.hasMarkedText() || $0.isMouseBusy } ?? false }
 
     func attach(_ view: ContextTextView) {
         self.view = view
         view.load(text)
         view.willEdit = { [weak self] in self?.follow() }
         view.onChange = { [weak self] in self?.typed($0) }
+        view.onMouseUp = { [weak self] in
+            guard let self else { return }
+            follow(asStep: waitingIsStep)
+            if !isBusy { waitingIsStep = false }
+        }
     }
 
     func detach(_ view: ContextTextView) {
         guard self.view === view else { return }
         commitComposition()
+        view.releaseMouse()
         self.view = nil
     }
 
@@ -53,12 +61,14 @@ final class OpenEditor {
     /// leaving the note; nothing else may interrupt it.
     func commitComposition() {
         if let view, view.hasMarkedText() { view.unmarkText() }
+        view?.handOnWaitingEdit()
     }
 
     /// Opens a note, or with the one already open brings it up to date.
     func show(_ next: LibraryItemID?) {
         guard next != note else { return follow() }
         commitComposition()
+        view?.releaseMouse()
         notes.saveWhatWaits()
         note = next
         next.map(notes.open)
@@ -77,7 +87,7 @@ final class OpenEditor {
     /// gone leaves the page as it is: typing on brings the note back.
     func follow(asStep: Bool = false) {
         guard let note, let record = notes.text(of: note), !TextEdit.same(record, text) else { return }
-        if isComposing {
+        if isBusy {
             waitingIsStep = waitingIsStep || asStep
             return
         }

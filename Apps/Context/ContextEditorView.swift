@@ -369,6 +369,15 @@ final class ContextTextView: NSTextView {
     /// handed on, since handing it on can change it.
     private var editDepth = 0
     private var hasTokenUnderCaret = false
+    /// The mouse is selecting on this page, or dragging text from it. Nothing
+    /// from elsewhere is put in meanwhile, and a drop is handed on when it is
+    /// over, because it is made of more than one edit.
+    var isMouseSelecting = false { didSet { mouseChanged() } }
+    var isMouseDragging = false { didSet { mouseChanged() } }
+    var isMouseBusy: Bool { isMouseSelecting || isMouseDragging }
+    private var editWaits = false
+    /// The mouse is done here; what waited can go in.
+    var onMouseUp: (() -> Void)?
     var onCaret: ((Int) -> Void)?
     var onIndent: ((ChecklistItem.IndentDirection) -> Void)?
     var onOpenURL: ((URL) -> Void)?
@@ -512,9 +521,28 @@ final class ContextTextView: NSTextView {
         refreshStyling()
         // Also when nothing changed: an outside change may have waited for
         // the input method to finish.
-        onChange?(new)
+        if isMouseBusy { editWaits = true } else { onChange?(new) }
         onCaret?(selectedRange().location)
         checkSlashTrigger()
+    }
+
+    private func mouseChanged() {
+        guard !isMouseBusy else { return }
+        handOnWaitingEdit()
+        onMouseUp?()
+    }
+
+    func handOnWaitingEdit() {
+        guard editWaits else { return }
+        editWaits = false
+        onChange?(page)
+    }
+
+    /// For leaving the note, whatever the mouse is doing.
+    func releaseMouse() {
+        guard isMouseBusy else { return }
+        isMouseSelecting = false
+        isMouseDragging = false
     }
 
     private func edit(_ body: () -> Void) {
@@ -848,7 +876,20 @@ final class ContextTextView: NSTextView {
                 }
             }
         }
+        // Comes back when the button is up, or a drag has begun.
+        isMouseSelecting = true
         super.mouseDown(with: event)
+        isMouseSelecting = false
+    }
+
+    override func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+        isMouseDragging = true
+        super.draggingSession(session, willBeginAt: screenPoint)
+    }
+
+    override func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        super.draggingSession(session, endedAt: screenPoint, operation: operation)
+        isMouseDragging = false
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

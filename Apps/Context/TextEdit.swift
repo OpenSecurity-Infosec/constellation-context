@@ -27,9 +27,16 @@ struct TextEdit: Equatable {
     }
 
     func applied(to text: String) -> String {
-        var units = Array(text.utf16)
-        for change in changes.reversed() { units.replaceSubrange(change.at..<change.end, with: change.new) }
-        return String(decoding: units, as: UTF16.self)
+        let units = Array(text.utf16)
+        var out: [UInt16] = [], at = 0
+        out.reserveCapacity(units.count + changes.reduce(0) { $0 + max(0, $1.growth) })
+        for change in changes {
+            out += units[at..<change.at]
+            out += change.new
+            at = change.end
+        }
+        out += units[at...]
+        return String(decoding: out, as: UTF16.self)
     }
 
     // MARK: - Difference
