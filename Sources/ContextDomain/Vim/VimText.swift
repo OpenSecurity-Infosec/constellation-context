@@ -423,8 +423,18 @@ final class VimText {
             include(end..<(end + 1))
         }
         // The same text again is no change.
-        if middle.count == tail - head, middle.indices.allSatisfy({ middle[$0] == base.character(at: head + $0) }) { return nil }
+        if middle.count == tail - head, isUnchanged { return nil }
         return VimEdit(range: NSRange(head..<tail), replacement: String(decoding: middle, as: UTF16.self))
+    }
+
+    private var isUnchanged: Bool {
+        var part = [UInt16](repeating: 0, count: Self.windowSize)
+        for start in stride(from: 0, to: middle.count, by: part.count) {
+            let count = min(part.count, middle.count - start)
+            base.getCharacters(&part, range: NSRange(location: head + start, length: count))
+            if part[..<count] != middle[start..<(start + count)] { return false }
+        }
+        return true
     }
 
     /// Line breaks in the text as it was.

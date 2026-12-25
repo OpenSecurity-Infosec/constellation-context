@@ -383,20 +383,24 @@ extension VimMachine {
     // MARK: Finding a character
 
     private mutating func find(_ find: VimFind, times: Int, skipsAdjacent: Bool = false) -> Bool {
-        var at = cursor
-        var mayStop = !skipsAdjacent
+        guard let first = find.target.first else { return false }
+        let start = text.lineStart(cursor)
+        var at = cursor, skips = skipsAdjacent
         for _ in 0..<times {
-            while true {
+            // Over the character itself, then straight through the units.
+            for _ in 0..<(skips ? 2 : 1) {
+                guard find.forward ? !text.isLineEnd(at) : at > start else { return false }
+                at = find.forward ? text.next(at) : text.previous(at)
+            }
+            skips = false
+            while text.unit(at) != first || text.snap(at) != at || !matches(find.target, at) {
                 if find.forward {
-                    if text.isLineEnd(at) { return false }
-                    at = text.next(at)
-                    if text.isLineEnd(at) { return false }
+                    guard at < text.length, text.unit(at) != 10 else { return false }
+                    at += 1
                 } else {
-                    if at == text.lineStart(at) { return false }
-                    at = text.previous(at)
+                    guard at > start else { return false }
+                    at -= 1
                 }
-                if mayStop, character(at, is: find.target) { break }
-                mayStop = true
             }
         }
         if find.till { at = find.forward ? text.previous(at) : text.next(at) }
@@ -404,7 +408,7 @@ extension VimMachine {
         return true
     }
 
-    private func character(_ offset: Int, is target: [UInt16]) -> Bool {
+    private func matches(_ target: [UInt16], _ offset: Int) -> Bool {
         // `fe` finds an e with an accent added to it, as in Vim.
         target.indices.allSatisfy { text.unit(offset + $0) == target[$0] }
     }

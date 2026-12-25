@@ -136,8 +136,9 @@ extension VimMachine {
     }
 
     private func contents(_ target: VimTarget) -> VimRegister {
-        var string = text.string(target.range)
-        if string.utf16.contains(13) { string = string.replacingOccurrences(of: "\r\n", with: "\n") }
+        let units = text.units(target.range)
+        var string = String(decoding: units, as: UTF16.self)
+        if units.contains(13) { string = string.replacingOccurrences(of: "\r\n", with: "\n") }
         // From the start of one line to the start of another is whole lines
         // too, even where the motion itself isn't adjusted.
         let isLines = !target.selected && !target.inclusive && !target.range.isEmpty
@@ -260,19 +261,37 @@ extension VimMachine {
     static func recased(_ units: [UInt16], _ operation: VimOperator) -> [UInt16] {
         var result: [UInt16] = []
         result.reserveCapacity(units.count)
-        for scalar in String(decoding: units, as: UTF16.self).unicodeScalars {
-            let upper = scalar.properties.uppercaseMapping, lower = scalar.properties.lowercaseMapping
-            let mapped: String
-            switch operation {
-            case .uppercase: mapped = upper
-            case .lowercase: mapped = lower
-            default: mapped = scalar.properties.isLowercase ? upper : lower
+        var known: [UInt32: [UInt16]] = [:]
+        var at = 0
+        while at < units.count {
+            let unit = units[at]
+            at += 1
+            if unit < 128 {
+                let changes = (65...90).contains(unit) && operation != .uppercase || (97...122).contains(unit) && operation != .lowercase
+                result.append(changes ? unit ^ 32 : unit)
+                continue
             }
-            // One letter for one, as Vim: `ß` stays as it is.
-            let single = mapped.unicodeScalars.count == 1 ? mapped.unicodeScalars.first ?? scalar : scalar
-            result.append(contentsOf: String(single).utf16)
+            var value = UInt32(unit)
+            if unit & 0xFC00 == 0xD800, at < units.count, units[at] & 0xFC00 == 0xDC00 {
+                value = 0x10000 + (value - 0xD800) << 10 + (UInt32(units[at]) - 0xDC00)
+                at += 1
+            }
+            let mapped = known[value] ?? recased(UnicodeScalar(value) ?? "\u{FFFD}", operation)
+            known[value] = mapped
+            result += mapped
         }
         return result
+    }
+
+    private static func recased(_ scalar: UnicodeScalar, _ operation: VimOperator) -> [UInt16] {
+        let mapped: String
+        switch operation {
+        case .uppercase: mapped = scalar.properties.uppercaseMapping
+        case .lowercase: mapped = scalar.properties.lowercaseMapping
+        default: mapped = scalar.properties.isLowercase ? scalar.properties.uppercaseMapping : scalar.properties.lowercaseMapping
+        }
+        // One letter for one, as Vim: `ß` stays as it is.
+        return Array((mapped.unicodeScalars.count == 1 ? mapped : String(scalar)).utf16)
     }
 
     mutating func swapCase(_ command: VimCommand) {

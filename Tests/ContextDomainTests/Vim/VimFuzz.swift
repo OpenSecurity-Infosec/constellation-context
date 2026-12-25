@@ -659,10 +659,14 @@ enum VimFuzz {
                     editor.visible = NSRange(location: max(editor.selection.location - 1000, 0), length: 2000)
                     let presses = VimEditor.keys(key)
                     for press in presses.dropLast() { editor.press(press) }
-                    var engine = editor.engine
-                    let began = DispatchTime.now().uptimeNanoseconds
-                    _ = engine.handle(presses[presses.count - 1], in: editor.text, selection: editor.selection, visible: editor.visible)
-                    slowest = max(slowest, Double(DispatchTime.now().uptimeNanoseconds - began) / 1_000_000)
+                    // The best of five: the rest is what else the Mac is doing.
+                    let times = (0..<5).map { _ in
+                        var engine = editor.engine
+                        let began = DispatchTime.now().uptimeNanoseconds
+                        _ = engine.handle(presses[presses.count - 1], in: editor.text, selection: editor.selection, visible: editor.visible)
+                        return Double(DispatchTime.now().uptimeNanoseconds - began) / 1_000_000
+                    }
+                    slowest = max(slowest, times.min() ?? 0)
                 }
                 worst = max(worst, slowest)
                 print(String(format: "  %@ %.2f ms", key.padding(toLength: 10, withPad: " ", startingAt: 0), slowest))

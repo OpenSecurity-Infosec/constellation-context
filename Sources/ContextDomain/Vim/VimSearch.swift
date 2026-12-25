@@ -31,8 +31,8 @@ extension VimMachine {
             if command.name == "N" { forward.toggle() }
         }
         guard let search = state.lastSearch else { return false }
-        if command.name != "*", command.name != "#" { markJump() }
         guard let found = find(search, forward: forward, from: cursor, times: times) else { return false }
+        if command.name != "*", command.name != "#" { markJump() }
         cursor = found
         return true
     }
@@ -130,8 +130,8 @@ extension VimMachine {
     }
 
     private func isWholeWord(_ range: Range<Int>) -> Bool {
-        let start = text.lineStart(range.lowerBound)
-        if range.lowerBound > start, text.kind(text.previous(range.lowerBound)) == text.kind(range.lowerBound) { return false }
+        let before = text.unit(range.lowerBound - 1)
+        if before != 0, before != 10, text.kind(text.previous(range.lowerBound)) == text.kind(range.lowerBound) { return false }
         return text.isLineEnd(range.upperBound) || text.kind(range.upperBound) != text.kind(text.previous(range.upperBound))
     }
 }
