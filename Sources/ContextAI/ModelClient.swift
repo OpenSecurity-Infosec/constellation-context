@@ -86,11 +86,11 @@ public enum ModelError: Error, Equatable, Sendable {
         case .waitsUntil(let date):
             "Waiting until \(date.formatted(date: .abbreviated, time: .shortened)): today's token limit is reached."
         case .backgroundWaitsUntilTomorrow:
-            "Work you start yourself still runs. Background work waits until tomorrow."
+            "Today's token limit is reached. Background work waits until tomorrow. Work you start yourself still runs."
         case .tooLargeNeedsApproval:
-            "This job is larger than your limit for one run, so it didn't start. Background work never asks first."
+            "This job is larger than your limit for one run, so it didn't start."
         case .usageStoreUnavailable:
-            "Context can't read its usage counts yet, so background work is waiting. Foreground work still runs."
+            "Context can't read its usage counts yet, so background work is waiting. Work you start yourself still runs."
         case .unreachable(let host):
             "Couldn't reach \(host.isEmpty ? "the model endpoint" : host). Check your connection."
         case .answered(let status):
@@ -540,7 +540,7 @@ public struct ModelClient: Sendable {
                     continuation.finish(throwing: ModelError.timedOut)
                 } catch {
                     if reachedTransport {
-                        report(.failed, ModelError.use(forFailure: error, fallback: fallbackUse()))
+                        report(.failed, ModelError.use(forFailure: error, fallback: fallbackUse(reservedFloor: true)))
                     }
                     gateRelease.call()
                     continuation.finish(throwing: error)

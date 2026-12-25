@@ -1034,7 +1034,7 @@ func pendingSidefiles(for path: String) -> [String] {
     let directory = (path as NSString).deletingLastPathComponent
     let base = (path as NSString).lastPathComponent
     let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
-    return names.filter { $0.hasPrefix(base + ".pending") && $0.hasSuffix(".json") }
+    return names.filter { $0.hasPrefix(base + ".pending-") && $0.hasSuffix(".json") }
         .map { (directory as NSString).appendingPathComponent($0) }.sorted()
 }
 
@@ -1186,7 +1186,7 @@ final class FakeScheduler: @unchecked Sendable {
         let json = """
         [{"callID":"\(callID)","at":"2026-12-24T12:00:00.000Z","day":"2026-12-24","job":"futureJob","model":"m","tokensIn":40,"tokensCached":0,"tokensOut":2,"tokensThinking":0,"estimated":false,"outcome":"completed","mergedCallIDs":["\(callID)"]}]
         """
-        try Data(json.utf8).write(to: URL(fileURLWithPath: path + ".pending.json"))
+        try Data(json.utf8).write(to: URL(fileURLWithPath: path + ".pending-TESTSESSION.json"))
         let recorder = UsageRecorder(path: path)
         #expect(await eventually { recorder.isPersistent })
         #expect(await eventually { (try? UsageStore(path: path).rows().count) == 1 })
@@ -1199,7 +1199,7 @@ final class FakeScheduler: @unchecked Sendable {
     @Test func unreadableSidefileIsNotSetAsideAsCorrupt() async throws {
         let path = tempUsagePath()
         _ = try UsageStore(path: path)
-        let sidefile = path + ".pending.json"
+        let sidefile = path + ".pending-TESTSESSION.json"
         try FileManager.default.createDirectory(atPath: sidefile, withIntermediateDirectories: true)
         let recorder = UsageRecorder(path: path)
         #expect(await eventually { recorder.isPersistent })
@@ -1210,7 +1210,7 @@ final class FakeScheduler: @unchecked Sendable {
     @Test func corruptSidefileIsSetAside() async throws {
         let path = tempUsagePath()
         _ = try UsageStore(path: path)
-        let sidefile = path + ".pending.json"
+        let sidefile = path + ".pending-TESTSESSION.json"
         try Data("not json".utf8).write(to: URL(fileURLWithPath: sidefile))
         let recorder = UsageRecorder(path: path)
         #expect(await eventually { recorder.isPersistent })
@@ -1249,26 +1249,22 @@ final class FakeScheduler: @unchecked Sendable {
             _ = try await harness.client(transport: fake).complete(job: .livingNote, system: "", user: "", maxOutputTokens: 10)
             Issue.record("expected hold")
         } catch let error as ModelError {
-            #expect(error.message == "Work you start yourself still runs. Background work waits until tomorrow.")
+            #expect(error.message == "Today's token limit is reached. Background work waits until tomorrow. Work you start yourself still runs.")
         }
-        #expect(ModelError.tooLargeNeedsApproval(estimate: 2000).message == "This job is larger than your limit for one run, so it didn't start. Background work never asks first.")
-        #expect(ModelError.tooLargeNeedsApproval(estimate: 2000).message.contains("Background work never asks first."))
+        #expect(ModelError.tooLargeNeedsApproval(estimate: 2000).message == "This job is larger than your limit for one run, so it didn't start.")
+        #expect(ModelError.usageStoreUnavailable.message.contains("Work you start yourself still runs."))
     }
 
     @Test func quitBudgetLogicWithFakeClock() {
-        let t0 = noon
         #expect(UsageRecorder.sidefileReserve(total: 1) == 0.25)
         #expect(UsageRecorder.drainBudget(total: 1, sidefileReserve: 0.25) == 0.75)
-        #expect(abs(UsageRecorder.remainingBudget(deadline: t0.addingTimeInterval(1), now: t0.addingTimeInterval(0.8)) - 0.2) < 0.001)
-        #expect(UsageRecorder.remainingBudget(deadline: t0.addingTimeInterval(1), now: t0.addingTimeInterval(2)) == 0)
         #expect(UsageRecorder.drainBudget(total: 0.2, sidefileReserve: UsageRecorder.sidefileReserve(total: 0.2)) > 0)
     }
 
     @Test func quitWith2000RowsWritesSidefileInsideBudget() async throws {
         let path = tempUsagePath()
         try Data("not a database".utf8).write(to: URL(fileURLWithPath: path))
-        let clock = FakeClock(noon)
-        let recorder = UsageRecorder(path: path, now: { clock.now })
+        let recorder = UsageRecorder(path: path)
         for _ in 0..<2000 {
             recorder.enqueue(record(.ask, "m", input: 1, output: 0, cost: 1), at: Date(), day: "2026-12-24")
         }
@@ -1307,16 +1303,41 @@ final class FakeScheduler: @unchecked Sendable {
         #expect(try UsageStore(path: path).rowCount() == 1)
     }
 
-    @Test func gateRefusedNumberUsesThousandsSeparator() async throws {
+    @Test func gateRefusedUsesLargeJobSentence() async throws {
         let harness = makeHarness(rules: makeRules(askOver: 100), at: noon, calendar: calendar, confirm: ConfirmBox(false))
         let fake = CountingTransport()
         do {
             _ = try await harness.client(transport: fake).complete(job: .ask, system: "", user: "", maxOutputTokens: 2000)
             Issue.record("expected gateRefused")
         } catch let error as ModelError {
-            #expect(error.message.contains("2,000"))
+            #expect(error.message == "This job is larger than your limit for one run, so it didn't start.")
         }
         #expect(fake.calls == 0)
+    }
+
+    @Test func readOnlyFileRetriesBackOffInsteadOfReopeningTightly() async throws {
+        let path = tempUsagePath()
+        _ = try UsageStore(path: path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: path)
+        let scheduler = FakeScheduler()
+        let recorder = UsageRecorder(path: path, scheduleRetryAfter: scheduler.schedule)
+        recorder.enqueue(record(.ask, "m", input: 10, output: 0, cost: 1), at: Date(), day: "2026-12-24")
+        #expect(await eventually { !scheduler.delays.isEmpty })
+        // The file opens but refuses writes: each retry must wait
+        // longer, not reopen at the first (0.05 s) step again.
+        for expected in 2...4 {
+            scheduler.fireNext()
+            #expect(await eventually { scheduler.delays.count >= expected })
+        }
+        let delays = scheduler.delays
+        #expect(delays.count >= 4)
+        #expect(zip(delays, delays.dropFirst()).allSatisfy { $0.0 < $0.1 })
+        #expect((delays.last ?? 0) >= 0.5)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+        scheduler.fireNext()
+        #expect(await eventually { recorder.flush() })
+        #expect(try UsageStore(path: path).rowCount() == 1)
     }
 }
 

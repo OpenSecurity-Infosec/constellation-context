@@ -66,7 +66,6 @@ public final class UsageRecorder: @unchecked Sendable {
     /// One side-file name per session, so sessions never overwrite
     /// each other's unwritten rows.
     private let sessionID = UUID()
-    private let nowProvider: @Sendable () -> Date
     private let scheduleAfter: ScheduleAfter
     private let queue = DispatchQueue(label: "context.meter.usage-writer", qos: .default)
     private let lock = NSLock()
@@ -94,11 +93,9 @@ public final class UsageRecorder: @unchecked Sendable {
     /// private in-memory store (tests).
     public init(
         path: String?,
-        now: @escaping @Sendable () -> Date = { Date() },
         scheduleRetryAfter: ScheduleAfter? = nil
     ) {
         self.path = path
-        nowProvider = now
         if let scheduleRetryAfter {
             self.scheduleAfter = scheduleRetryAfter
         } else {
@@ -186,40 +183,30 @@ public final class UsageRecorder: @unchecked Sendable {
         max(0, total - sidefileReserve)
     }
 
-    static func remainingBudget(deadline: Date, now: Date) -> TimeInterval {
-        max(0, deadline.timeIntervalSince(now))
-    }
-
     @discardableResult
     public func flush(maxWait: Duration = .seconds(1)) -> Bool {
         let total = Double(maxWait.components.seconds) + Double(maxWait.components.attoseconds) / 1e18
-        let deadline = nowProvider().addingTimeInterval(total)
         let waitBudget = Self.drainBudget(total: total, sidefileReserve: Self.sidefileReserve(total: total))
         let done = DispatchSemaphore(value: 0)
         queue.async { [weak self] in
             self?.drainAttempt()
             done.signal()
         }
-        let drainedByWorker = done.wait(timeout: .now() + waitBudget) == .success
+        _ = done.wait(timeout: .now() + waitBudget) == .success
         lock.lock()
-        let drained = drainedByWorker && retained.isEmpty && storeOpen && persistenceReady
+        var drained = retained.isEmpty && storeOpen && persistenceReady
         lock.unlock()
-        if drained {
-            // Every row is on disk; a side file from an earlier
-            // timed-out flush this session is stale, not pending.
-            removeSessionSidefile()
-            return true
+        if !drained {
+            // Inside the reserved slice of the total budget.
+            writeSidefile()
+            lock.lock()
+            drained = retained.isEmpty && storeOpen && persistenceReady
+            lock.unlock()
         }
-        // Inside the reserved slice of the budget: the side
-        // file is written before the deadline the caller
-        // measured (see `remainingBudget`).
-        _ = Self.remainingBudget(deadline: deadline, now: nowProvider())
-        writeSidefile()
-        lock.lock()
-        let drainedLate = retained.isEmpty && storeOpen && persistenceReady
-        lock.unlock()
-        if drainedLate { removeSessionSidefile() }
-        return drainedLate
+        // Every row is on disk; a side file from an earlier
+        // timed-out flush this session is stale, not pending.
+        if drained { removeSessionSidefile() }
+        return drained
     }
 
     /// Quit path: queues reservation rows for calls still running,
@@ -282,7 +269,7 @@ public final class UsageRecorder: @unchecked Sendable {
     }
 
     /// Every pending side file next to the usage file: this
-    /// session's predecessors, including the legacy unsuffixed name.
+    /// session's predecessors (per-session names only).
     private var pendingSidefilePaths: [String] {
         guard let path else { return [] }
         let url = URL(fileURLWithPath: path)
@@ -290,7 +277,7 @@ public final class UsageRecorder: @unchecked Sendable {
         let base = url.lastPathComponent
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
         return names
-            .filter { $0.hasPrefix(base + ".pending") && $0.hasSuffix(".json") }
+            .filter { $0.hasPrefix(base + ".pending-") && $0.hasSuffix(".json") }
             .sorted()
             .map { (directory as NSString).appendingPathComponent($0) }
     }
@@ -456,6 +443,8 @@ public final class UsageRecorder: @unchecked Sendable {
                     // the count already, so it cannot double-count.
                     removeRetained(row)
                     currentLedger()?.notePersisted(callID: row.record.callID, total: row.total, day: row.day)
+                    backoffStep = 0
+                    damagedBackoffStep = 0
                     lock.lock()
                     let mark = markedOutcomes.removeValue(forKey: row.record.callID)
                     lock.unlock()
@@ -480,6 +469,9 @@ public final class UsageRecorder: @unchecked Sendable {
             }
             removeRetained(row)
             currentLedger()?.notePersisted(callID: row.record.callID, total: row.total, day: row.day)
+            // A landed write is the only thing that clears back-off.
+            backoffStep = 0
+            damagedBackoffStep = 0
             lock.lock()
             let mark = markedOutcomes.removeValue(forKey: row.record.callID)
             lock.unlock()
@@ -546,8 +538,9 @@ public final class UsageRecorder: @unchecked Sendable {
             storeOpen = true
             persistenceReady = true
             lock.unlock()
-            backoffStep = 0
-            damagedBackoffStep = 0
+            // Back-off is NOT reset here: a file that opens but
+            // refuses writes would reopen in a tight loop. It resets
+            // only after a successful write in `drainAttempt`.
             return true
         } catch {
             store?.close()

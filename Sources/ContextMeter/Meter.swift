@@ -170,7 +170,15 @@ final class MeterLedger: @unchecked Sendable {
     func notePersisted(callID: UUID, total: Int, day: String) {
         lock.lock()
         defer { lock.unlock() }
-        guard let actual = unpersisted.removeValue(forKey: callID) else { return }
+        guard let actual = unpersisted.removeValue(forKey: callID) else {
+            // Stored before its call was released: settle the pending
+            // actual straight into the base, or a reopen would load it
+            // there while `settle` also adds it as unpersisted.
+            if pendingActuals.removeValue(forKey: callID) != nil {
+                storedBaseByDay[day, default: 0] += total
+            }
+            return
+        }
         unpersistedByDay[actual.day, default: 0] -= actual.total
         if unpersistedByDay[actual.day] == 0 { unpersistedByDay[actual.day] = nil }
         storedBaseByDay[day, default: 0] += total
@@ -323,7 +331,7 @@ public actor Meter {
             }
             guard await confirm(estimate) else {
                 throw ModelError.gateRefused(
-                    "That call is estimated at \(estimate.formatted(.number)) tokens, over your ask-before limit, so it was not sent."
+                    "This job is larger than your limit for one run, so it didn't start."
                 )
             }
         }

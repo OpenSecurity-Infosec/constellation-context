@@ -748,7 +748,9 @@ final class SeenGate: @unchecked Sendable {
         #expect(deltas == ["partial"])
         #expect(use.records.count == 1)
         #expect(use.records.first?.outcome == .failed)
-        #expect(use.records.first?.use.output == 2)  // "partial" is 7 chars
+        // Last catch floors to the reserved estimate, never the
+        // 2-token "partial" text estimate over the reservation.
+        #expect(use.records.first?.use.output == ModelClient.uncappedOutputAllowance)
         #expect(use.records.first?.use.estimated == true)
     }
 
@@ -1089,6 +1091,21 @@ final class FlagBox_forStreaming: @unchecked Sendable {
         // Reserved 4 prompt tokens + 4000, not the 1-token word estimate.
         #expect(use.records.first?.use.total == 4004)
         #expect(use.records.first?.outcome == .cancelled)
+    }
+
+    @Test func streamingLostConnectionAfterWordStoresReservedEstimate() async throws {
+        let fake = ChunkTransport()
+        fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"word\"}}]}\n\n".utf8)]
+        fake.streamFailure = URLError(.networkConnectionLost)
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        await #expect(throws: URLError.self) {
+            for try await _ in client.completeStreaming(job: .ask, system: "prompt text here", user: "", maxOutputTokens: 4000) {}
+        }
+        #expect(await eventually { use.records.count == 1 })
+        // Reserved 4 prompt tokens + 4000, not the 1-token word estimate.
+        #expect(use.records.first?.use.total == 4004)
+        #expect(use.records.first?.outcome == .failed)
     }
 
     @Test func modelNameCappedByUTF8BytesAndStripsDirectionOverrides() {
