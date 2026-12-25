@@ -155,7 +155,7 @@ final class UsageConfirmBox: @unchecked Sendable {
         harness.panelModel.setAskOver(5_000)
         harness.panelModel.setAtLimit(.warnOnly)
         harness.panelModel.setPaused(true)
-        let saved = harness.saves.last!
+        let saved = try #require(harness.saves.last)
         let file = harness.directory.appendingPathComponent("settings.json")
         try saved.save(to: file)
 
@@ -663,9 +663,9 @@ final class UsageConfirmBox: @unchecked Sendable {
         _ = await waiting.value
     }
 
-    @Test func returnAndEscPressCancelRunIsPlain() {
+    @Test func returnAndEscPressCancelRunIsPlain() throws {
         let alert = LargeJobConfirmation.makeAlert(message: "Run it?")
-        #expect(alert.buttons.map(\.title) == ["Cancel", "Run"])
+        try #require(alert.buttons.map(\.title) == ["Cancel", "Run"])
         #expect(alert.buttons[0].keyEquivalent == "\u{1b}")
         #expect(alert.buttons[1].keyEquivalent.isEmpty)
         // Return (36), keypad Enter (76) and Esc (53) press Cancel

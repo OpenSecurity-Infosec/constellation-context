@@ -29,15 +29,15 @@ import Testing
         #expect(out.first??.value == 30000)
     }
 
-    @Test func unknownPairYieldsNil() {
+    @Test func unknownPairYieldsNil() throws {
         let out = engine().evaluate(note: "10 XYZ in USD")
-        #expect(out.count == 1)
+        try #require(out.count == 1)
         #expect(out[0] == nil)
     }
 
-    @Test func offlineEngineSkipsCurrency() {
+    @Test func offlineEngineSkipsCurrency() throws {
         let out = MathEngine().evaluate(note: "10 USD in EUR")
-        #expect(out.count == 1)
+        try #require(out.count == 1)
         #expect(out[0] == nil)
     }
 

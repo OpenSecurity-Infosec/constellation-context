@@ -514,7 +514,7 @@ private let readsOnly = "This AI (helper) may read notes but not change them. No
             try run.input.close()
             let answers = run.output.readDataToEndOfFile().split(separator: 10).map { Data($0) }
             try await run.process.ended()
-            #expect(answers.count == lines.count)
+            try #require(answers.count == lines.count)
             return answers
         }
         let edit = editing("Scratch/Note.md", NoteVersion.of(Data("one two three".utf8)), [("two", "2")], turn: "t-pipe", did: "Shortens")

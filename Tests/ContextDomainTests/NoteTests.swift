@@ -54,9 +54,9 @@ import Testing
         #expect(s.lines == 2)
     }
 
-    @Test func breakdownRows() {
+    @Test func breakdownRows() throws {
         let rows = NoteStats.breakdown(for: "one two\n// skip\n\nthree")
-        #expect(rows.count == 4)
+        try #require(rows.count == 4)
         #expect(rows[0] == NoteStats.LineRow(words: 2, characters: 7, ignored: false))
         #expect(rows[1].ignored && rows[2].ignored)
         #expect(rows[3] == NoteStats.LineRow(words: 1, characters: 5, ignored: false))
