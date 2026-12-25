@@ -40,6 +40,7 @@ public final class TablePaneModel: ObservableObject {
     @Published public private(set) var selectedTable: String?
     @Published public private(set) var columns: [ContextDocuments.TableColumn] = []
     @Published public private(set) var matchingCount: Int64?
+    @Published public private(set) var totalCount: Int64?
     @Published public private(set) var errorMessage: String?
     @Published public private(set) var rowsVersion = 0
     @Published public private(set) var sort: TableSort?
@@ -71,6 +72,9 @@ public final class TablePaneModel: ObservableObject {
     }
 
     public var footerText: String {
+        if filter != nil, let totalCount {
+            return "\(loadedRowCount) of \(totalCount.formatted()) rows"
+        }
         if let matchingCount {
             return "\(loadedRowCount) of \(matchingCount.formatted()) rows"
         }
@@ -99,6 +103,7 @@ public final class TablePaneModel: ObservableObject {
         guard let info = tables.first(where: { $0.name == name }) else { columns = []; return }
         columns = info.columns
         matchingCount = info.rowCount
+        totalCount = info.rowCount
         rowsVersion += 1
         await loadPage(containing: 0)
         if matchingCount == nil, let name = selectedTable {
@@ -373,21 +378,33 @@ struct TablePane: View {
 private struct TableGrid: NSViewRepresentable {
     @ObservedObject var model: TablePaneModel
 
-    func makeNSView(context: Context) -> TableGridView {
-        let view = TableGridView()
-        view.delegate = context.coordinator
-        view.dataSource = context.coordinator
-        view.allowsMultipleSelection = true
-        view.usesAlternatingRowBackgroundColors = true
-        view.selectionHighlightStyle = .regular
-        context.coordinator.tableView = view
-        return view
+    func makeNSView(context: Context) -> NSScrollView {
+        // A bare NSTableView reports the height of every row as its ideal
+        // size, which pushes the title and footer out of the window, and
+        // draws no header. Inside a scroll view it takes the space it is
+        // given, virtualises its rows, and shows the header.
+        let tableView = TableGridView()
+        tableView.delegate = context.coordinator
+        tableView.dataSource = context.coordinator
+        tableView.allowsMultipleSelection = true
+        tableView.usesAlternatingRowBackgroundColors = true
+        tableView.selectionHighlightStyle = .regular
+        tableView.rowHeight = 24
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.documentView = tableView
+        context.coordinator.tableView = tableView
+        return scrollView
     }
 
-    func updateNSView(_ view: TableGridView, context: Context) {
+    func updateNSView(_ view: NSScrollView, context: Context) {
+        guard let tableView = view.documentView as? TableGridView else { return }
         context.coordinator.model = model
-        context.coordinator.rebuildColumns(in: view)
-        view.reloadData()
+        context.coordinator.rebuildColumns(in: tableView)
+        tableView.reloadData()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
@@ -407,16 +424,22 @@ private struct TableGrid: NSViewRepresentable {
                 for column in tableView.tableColumns {
                     let name = column.identifier.rawValue
                     let sorted = sort?.column == name
-                    column.headerCell.title = name + (sorted ? (sort?.direction == .ascending ? " ↓" : " ↑") : "")
+                    // NSTableColumn.title drives the header cell; setting
+                    // headerCell.title alone is overwritten on layout.
+                    column.title = columnNames.contains(name)
+                        ? name + (sorted ? (sort?.direction == .ascending ? " ↓" : " ↑") : "")
+                        : name
                 }
                 return
             }
             columnNames = wanted
             let columns = MainActor.assumeIsolated { current.columns }
             tableView.tableColumns.forEach { tableView.removeTableColumn($0) }
+            let currentSort = MainActor.assumeIsolated { current.sort }
             for (index, column) in columns.enumerated() {
                 let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.name))
-                item.title = column.name
+                let sorted = currentSort?.column == column.name
+                item.title = column.name + (sorted ? (currentSort?.direction == .ascending ? " ↓" : " ↑") : "")
                 item.width = index == 0 ? 200 : 170
                 item.minWidth = 80
                 item.isEditable = false

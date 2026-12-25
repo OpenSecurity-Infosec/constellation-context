@@ -11,10 +11,15 @@ enum CSVEncoding: Equatable {
     case latin1
 
     var isUTF16: Bool { self == .utf16Little || self == .utf16Big }
-    var bomLength: Int {
+    /// Bytes a mark occupies when one is actually present at the start of
+    /// `bytes`. UTF-8 files usually have none.
+    func bomLength(in bytes: [UInt8]) -> Int {
         switch self {
-        case .utf8: return 3
-        case .utf16Little, .utf16Big: return 2
+        case .utf8: return bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0
+        case .utf16Little:
+            return bytes.starts(with: [0xFF, 0xFE]) ? 2 : 0
+        case .utf16Big:
+            return bytes.starts(with: [0xFE, 0xFF]) ? 2 : 0
         case .latin1: return 0
         }
     }
@@ -23,7 +28,7 @@ enum CSVEncoding: Equatable {
         let bytes = [UInt8](data)
         switch self {
         case .utf8:
-            let body = bytes.dropFirst(min(bomLength, bytes.count))
+            let body = bytes.dropFirst(min(bomLength(in: bytes), bytes.count))
             if let text = String(validating: Array(body), as: UTF8.self) { return text }
             return String(decoding: bytes, as: UTF8.self)
         case .latin1:
@@ -31,7 +36,7 @@ enum CSVEncoding: Equatable {
         case .utf16Little, .utf16Big:
             let big = self == .utf16Big
             var units: [UInt16] = []
-            var index = min(bomLength, bytes.count)
+            var index = min(bomLength(in: bytes), bytes.count)
             while index + 1 < bytes.count + 1, index + 1 < bytes.count {
                 let first = UInt16(bytes[index]), second = UInt16(bytes[index + 1])
                 units.append(big ? first << 8 | second : second << 8 | first)
@@ -133,6 +138,9 @@ private struct RowStartScanner {
     private var atFieldStart = true
     private var quotePending = false
     private var skipNextLineFeed = false
+    /// A `\r` was seen; the next row starts after its `\n` when there is
+    /// one (CRLF), otherwise right after the `\r`.
+    private var pendingCarriageReturn = false
 
     mutating func feed(_ units: [UInt32], byteOffsetOfFirstUnit: Int, unitBytes: Int) {
         var index = 0
@@ -143,6 +151,15 @@ private struct RowStartScanner {
                 quotePending = false
                 if unit == 34 { index += 1; continue }
                 inQuotes = false
+            }
+            if pendingCarriageReturn {
+                pendingCarriageReturn = false
+                if unit == 10 {
+                    starts.append(offset(after: index))
+                    index += 1
+                    continue
+                }
+                starts.append(offset(after: index - 1))
             }
             if skipNextLineFeed {
                 skipNextLineFeed = false
@@ -169,9 +186,8 @@ private struct RowStartScanner {
                 starts.append(offset(after: index))
                 atFieldStart = true
             } else if unit == 13 {
-                starts.append(offset(after: index))
+                pendingCarriageReturn = true
                 atFieldStart = true
-                skipNextLineFeed = true
             } else {
                 atFieldStart = false
             }
@@ -182,6 +198,10 @@ private struct RowStartScanner {
     /// Drops a trailing start produced by a final line break: the file does
     /// not end with an extra empty row.
     mutating func finish(fileSize: Int) {
+        if pendingCarriageReturn {
+            pendingCarriageReturn = false
+            starts.append(fileSize)
+        }
         if let last = starts.last, last >= fileSize { starts.removeLast() }
     }
 }
@@ -268,7 +288,7 @@ public actor CSVTableFile: TableFile {
         // The scanner records the byte after each line break. Its first
         // "start" is the file's first row, which begins after any mark.
         var starts = scanner.starts
-        let bodyStart = encoding.bomLength
+        let bodyStart = encoding.bomLength(in: [UInt8](head))
         if starts.first != bodyStart {
             starts.insert(bodyStart, at: 0)
         }
@@ -399,9 +419,9 @@ public actor CSVTableFile: TableFile {
         let deadline = ContinuousClock.now.advanced(by: timeLimitValue)
         var scanned = 0
         for dataIndex in 0..<dataRowCount {
+            if let scanBudget, scanned >= scanBudget { throw TableError.timedOut }
             if scanned % 1_024 == 0 {
                 try TableError.checkCancelled()
-                if let scanBudget, scanned >= scanBudget { throw TableError.timedOut }
                 if scanBudget == nil, ContinuousClock.now > deadline { throw TableError.timedOut }
             }
             currentIndex = dataIndex

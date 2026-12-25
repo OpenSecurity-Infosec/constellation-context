@@ -47,7 +47,7 @@ public actor SQLiteTableFile: TableFile {
 
     private static let activeFolders = Mutex<Set<String>>([])
 
-    static func baseFolder() -> URL {
+    public static func baseFolder() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("ContextTableCopies", isDirectory: true)
     }
 
@@ -141,8 +141,10 @@ public actor SQLiteTableFile: TableFile {
         register(folder)
 
         let sources = [url] + sidecars
-        let names = ["db"] + sidecars.map { $0.lastPathComponent }
-        let destinations = zip(sources, names).map { folder.appendingPathComponent($0.1) }
+        // SQLite only recognises sidecars named after the database file, so
+        // the copies are "db", "db-wal" and "db-journal".
+        let names = ["db"] + sidecars.map { $0.path.hasSuffix("-wal") ? "db-wal" : "db-journal" }
+        let destinations = names.map { folder.appendingPathComponent($0) }
         var copied = false
         for _ in 0..<10 {
             try TableError.checkCancelled()
@@ -263,8 +265,11 @@ public actor SQLiteTableFile: TableFile {
             let type = row.text(at: 1) ?? ""
             let sql = row.text(at: 2) ?? ""
             guard !sql.uppercased().hasPrefix("CREATE VIRTUAL TABLE") else { continue }
-            let (columns, tooWide) = try columns(table: name)
-            let count = try? matchingCountSync(table: name, filter: nil)
+            // A hostile view can make even asking its columns fail (its
+            // stored functions are refused). List it with no columns; paging
+            // it will fail the same way, per table, not for the whole file.
+            let (columns, tooWide) = (try? columns(table: name)) ?? ([], false)
+            let count = try? countSync(table: name, columns: columns, filter: nil)
             result.append(TableInfo(name: name, columns: columns, rowCount: count,
                                     isView: type == "view", isTooWide: tooWide))
         }
@@ -315,7 +320,10 @@ public actor SQLiteTableFile: TableFile {
     }
 
     private func matchingCountSync(table: String, filter: TableFilter?) throws -> Int64 {
-        let columns = try columnsOrThrow(table: table)
+        try countSync(table: table, columns: try columnsOrThrow(table: table), filter: filter)
+    }
+
+    private func countSync(table: String, columns: [TableColumn], filter: TableFilter?) throws -> Int64 {
         let clause = try filterClause(filter, columns: columns)
         let rows = try query("SELECT count(*) FROM \(table.sqlQuotedIdentifier)\(clause.sql)", bindings: clause.bindings)
         return rows.first?.int(at: 0) ?? 0
@@ -325,7 +333,7 @@ public actor SQLiteTableFile: TableFile {
         let columns = try columnsOrThrow(table: table)
         let clause = try filterClause(filter, columns: columns)
         var expressions: [String] = []
-        for (index, column) in columns.enumerated() {
+        for column in columns {
             let quoted = column.name.sqlQuotedIdentifier
             expressions.append("typeof(\(quoted))")
             expressions.append("CASE WHEN typeof(\(quoted)) = 'blob' THEN NULL ELSE substr(CAST(\(quoted) AS TEXT), 1, \(TableCell.displayLimit + 1)) END")
@@ -338,8 +346,8 @@ public actor SQLiteTableFile: TableFile {
             }
             sql += " ORDER BY \(sort.column.sqlQuotedIdentifier) \(sort.direction == .ascending ? "ASC" : "DESC")"
         }
-        sql += " LIMIT ?2 OFFSET ?3"
         var bindings = clause.bindings
+        sql += " LIMIT ?\(bindings.count + 1) OFFSET ?\(bindings.count + 2)"
         bindings.append(.int(Int64(max(0, min(limit, 10_000)))))
         bindings.append(.int(Int64(max(0, offset))))
         let rows = try query(sql, bindings: bindings)

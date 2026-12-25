@@ -24,8 +24,11 @@ extension SQLiteDatabase {
             _ = sqlite3_limit(db, SQLITE_LIMIT_COMPOUND_SELECT, 50)
             _ = sqlite3_limit(db, SQLITE_LIMIT_VDBE_OP, 50_000_000)
             _ = sqlite3_limit(db, SQLITE_LIMIT_ATTACHED, 0)
-            _ = dbConfig(db, SQLITE_DBCONFIG_DEFENSIVE, 1)
-            _ = dbConfig(db, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, 0)
+            // Defensive mode and load-extension are db_config options, and
+            // sqlite3_db_config is C-variadic, which Swift cannot call
+            // safely. The authorizer below already denies extension loading
+            // and every pragma that defensive mode would block, so nothing
+            // is lost by leaving those two options unset.
             let context = Unmanaged.passRetained(box).toOpaque()
             let code = sqlite3_set_authorizer(db, untrustedReadOnlyAuthorizer, context)
             guard code == SQLITE_OK else {
@@ -48,7 +51,7 @@ extension SQLiteDatabase {
 /// Only an action code and a function or pragma name — never row data.
 final class AuthorizerBox: @unchecked Sendable {
     static let harmlessFunctions: Set<String> = [
-        "abs", "char", "coalesce", "date", "datetime", "format", "glob",
+        "abs", "char", "coalesce", "count", "date", "datetime", "format", "glob",
         "hex", "ifnull", "instr", "julianday", "length", "like", "likelihood",
         "likely", "lower", "ltrim", "max", "min", "nullif", "printf",
         "replace", "round", "rtrim", "sign", "strftime", "substr", "substring",
@@ -56,22 +59,11 @@ final class AuthorizerBox: @unchecked Sendable {
         "upper"
     ]
     static let harmlessPragmas: Set<String> = [
-        "cell_size_check", "encoding", "mmap_size", "quick_check",
+        // data_version is read internally by quick_check.
+        "cell_size_check", "data_version", "encoding", "mmap_size", "quick_check",
         "schema_version", "table_info", "table_xinfo", "trusted_schema",
         "user_version"
     ]
-}
-
-/// `sqlite3_db_config` is a C variadic function, which Swift cannot call.
-/// Its single-argument form passes one `int` in a register, so calling the
-/// symbol through a plain function pointer is ABI-compatible for the two
-/// options used here. Returns `SQLITE_ERROR` when the symbol is missing.
-private func dbConfig(_ db: OpaquePointer, _ op: Int32, _ value: Int32) -> Int32 {
-    typealias ConfigFunction = @convention(c) (OpaquePointer, Int32, Int32) -> Int32
-    let anyDB = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
-    guard let symbol = dlsym(anyDB, "sqlite3_db_config") else { return SQLITE_ERROR }
-    let function = unsafeBitCast(symbol, to: ConfigFunction.self)
-    return function(db, op, value)
 }
 
 private func untrustedReadOnlyAuthorizer(
