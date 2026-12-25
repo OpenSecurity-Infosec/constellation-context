@@ -1,5 +1,6 @@
 import ContextDomain
 import ContextVault
+import CryptoKit
 import Foundation
 
 /// One pad's notes as Markdown files in the base vault (ADR-0001).
@@ -29,6 +30,22 @@ public final class NoteStore: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [UUID: Entry] = [:]
     private var index = Index()
+    private var outsideChanges: [UUID: OutsideChange] = [:]
+
+    /// What a save did about a file that another app had changed since the
+    /// store last read or wrote it.
+    public enum OutsideChange: Equatable, Sendable {
+        /// Different lines were changed, so the file now has both edits. The
+        /// note's text here is still only the person's until `reloadFromDisk`.
+        case merged
+        /// The same lines were changed. The note has the person's text, and
+        /// the other version is a note of its own in the same folder. Its id
+        /// is nil when that version isn't readable as text.
+        case keptBoth(copy: UUID?)
+        /// The file is locked. It was left alone, and the text stays unsaved
+        /// until a later save finds it unlocked.
+        case readOnly
+    }
 
     struct Entry {
         var note: ContextNote
@@ -37,6 +54,14 @@ public final class NoteStore: @unchecked Sendable {
         /// Modification date we last read or wrote, to spot external edits.
         var diskDate: Date?
         var dirty = false
+        /// The note's text when it was last in step with the file: what the
+        /// person's typing since then is an edit of. Shares the note's
+        /// storage until they type.
+        var base = ""
+        /// Hash of the file's bytes as last read or written.
+        var diskHash: SHA256Digest?
+        /// The file also has an outside edit this text doesn't show yet.
+        var behind = false
     }
 
     struct Index: Codable {
@@ -130,6 +155,12 @@ public final class NoteStore: @unchecked Sendable {
         lock.withLock { entries[id]?.url }
     }
 
+    /// The outside change the last saves of this note met, once: asking
+    /// clears it.
+    public func takeOutsideChange(id: UUID) -> OutsideChange? {
+        lock.withLock { outsideChanges.removeValue(forKey: id) }
+    }
+
     // MARK: - Writes
 
     @discardableResult
@@ -177,7 +208,8 @@ public final class NoteStore: @unchecked Sendable {
         }
     }
 
-    /// Writes staged changes to disk. Safe to call redundantly.
+    /// Writes staged changes to disk. Safe to call redundantly. A note that
+    /// could not be saved stays staged.
     public func flush() {
         lock.withLock {
             for id in entries.keys where entries[id]?.dirty == true { write(id) }
@@ -259,8 +291,7 @@ public final class NoteStore: @unchecked Sendable {
 
     /// Picks up edits made by other apps (Obsidian, an editor, sync).
     /// A file changed on disk replaces the in-memory note unless that note
-    /// has unsaved typing; then ours is written and the disk version is
-    /// kept beside it as a conflict copy, so nothing is lost.
+    /// has unsaved typing; then that is saved first, as `OutsideChange` says.
     @discardableResult
     public func reloadFromDisk() -> Bool {
         lock.withLock { scan() }
@@ -285,13 +316,15 @@ public final class NoteStore: @unchecked Sendable {
         entries[id] = nil
     }
 
-    private func write(_ id: UUID) {
-        guard var entry = entries[id] else { return }
+    /// Returns the copy it had to make of an outside version, if any.
+    @discardableResult
+    private func write(_ id: UUID) -> UUID? {
+        guard var entry = entries[id] else { return nil }
         entry.dirty = false
         if entry.url == nil {
             guard !entry.note.text.isEmpty else {
                 entries[id] = entry
-                return
+                return nil
             }
             let target = entry.note.isTrashed ? trashFolder : folder
             let stem = options.singleNoteStem ?? NoteFileName.timestamp(entry.note.createdAt)
@@ -302,11 +335,90 @@ public final class NoteStore: @unchecked Sendable {
                 saveIndex()
             }
         }
+        var copy: UUID?
         if let url = entry.url {
-            try? entry.note.text.write(to: url, atomically: true, encoding: .utf8)
-            entry.diskDate = Self.modificationDate(url)
+            let outcome = save(&entry, to: url)
+            copy = outcome.copy
+            if outsideChanges[id] == .readOnly { outsideChanges[id] = nil }
+            // Nothing that comes after a copy matters more than the copy.
+            if let change = outcome.change {
+                if case .keptBoth = change { outsideChanges[id] = change }
+                if outsideChanges[id] == nil { outsideChanges[id] = change }
+            }
         }
         entries[id] = entry
+        return copy
+    }
+
+    /// Writes the note over the file only if the file is still the one last
+    /// seen. Otherwise the outside edit is merged in, or kept as a copy.
+    ///
+    /// What remains: another app that saves between the last read here and
+    /// the rename that ends the atomic write (well under a millisecond for a
+    /// normal note) is still overwritten. macOS has no compare-and-swap for
+    /// files.
+    private func save(_ entry: inout Entry, to url: URL) -> (change: OutsideChange?, copy: UUID?) {
+        let mine = entry.note.text
+        var kept: (change: OutsideChange, copy: UUID?)?
+        // Stays staged unless a write below succeeds.
+        entry.dirty = true
+        if FileManager.default.isReadOnlyFile(at: url) { return (.readOnly, nil) }
+        // Merging takes time, so the file is read again before the write and
+        // the work redone if it moved. A file that never rests waits for the
+        // next save.
+        for _ in 0..<4 {
+            let data: Data
+            do {
+                data = try Data(contentsOf: url)
+            } catch CocoaError.fileReadNoSuchFile {
+                // Deleted elsewhere: the text goes back.
+                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                put(mine, over: nil, at: url, &entry)
+                return (kept?.change, kept?.copy)
+            } catch {
+                return (kept?.change, kept?.copy)
+            }
+            let hash = SHA256.hash(data: data)
+            let isNew = hash != entry.diskHash
+            if !isNew, !entry.behind {
+                put(mine, over: data, at: url, &entry)
+                return (kept?.change, kept?.copy)
+            }
+            let theirs = Self.decode(data)
+            let merged = theirs.flatMap { LineMerge.merge(base: entry.base, mine: mine, theirs: $0) }
+            if merged == nil {
+                guard let copy = keepCopy(of: data, text: theirs, against: mine, beside: url, trashedAt: entry.note.trashedAt) else {
+                    return (kept?.change, kept?.copy)
+                }
+                kept = (.keptBoth(copy: copy.id), copy.id)
+                // The person's version stays the newer of the two.
+                entry.note.updatedAt = Date()
+            }
+            guard (try? Data(contentsOf: url)) == data else { continue }
+            if let merged, let theirs, merged.utf8.elementsEqual(theirs.utf8) {
+                entry.settle(mine, file: data, says: theirs, date: Self.freshDate(url))
+            } else {
+                put(merged ?? mine, over: data, at: url, &entry)
+            }
+            if kept == nil, isNew, !entry.dirty { return (.merged, nil) }
+            break
+        }
+        return (kept?.change, kept?.copy)
+    }
+
+    /// The write itself. Keeps a byte order mark the file starts with, which
+    /// is not part of the note's text.
+    private func put(_ text: String, over old: Data?, at url: URL, _ entry: inout Entry) {
+        let full = old?.starts(with: Self.byteOrderMark) == true ? "\u{FEFF}" + text : text
+        guard (try? full.write(to: url, atomically: true, encoding: .utf8)) != nil else { return }
+        entry.settle(entry.note.text, file: Data(full.utf8), says: text, date: Self.freshDate(url))
+    }
+
+    private static let byteOrderMark: [UInt8] = [0xEF, 0xBB, 0xBF]
+
+    /// The file's text without a byte order mark, or nil if it isn't UTF-8.
+    static func decode(_ data: Data) -> String? {
+        String(validating: data.starts(with: byteOrderMark) ? data.dropFirst(3) : data, as: UTF8.self)
     }
 
     private func move(_ id: UUID, from url: URL, to folder: URL) {
@@ -354,21 +466,23 @@ public final class NoteStore: @unchecked Sendable {
                 if let id = byPath[rel], let entry = entries[id] {
                     seen.insert(id)
                     guard diskDate != entry.diskDate else { continue }
-                    guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
                     if entry.dirty {
-                        keepConflictCopy(of: text, beside: url)
-                        write(id)
-                    } else if text != entry.note.text {
-                        entries[id]?.note.text = text
-                        entries[id]?.note.updatedAt = diskDate ?? Date()
-                        entries[id]?.diskDate = diskDate
-                    } else {
-                        entries[id]?.diskDate = diskDate
+                        if let copy = write(id) { seen.insert(copy) }
+                        changed = true
+                        guard entries[id]?.behind == true else { continue }
                     }
+                    guard let data = try? Data(contentsOf: url), let text = Self.decode(data) else { continue }
+                    let date = entry.dirty ? Self.freshDate(url) : diskDate
+                    // Bytes, because Swift calls both spellings of é equal.
+                    if !text.utf8.elementsEqual(entry.note.text.utf8) {
+                        entries[id]?.note.text = text
+                        entries[id]?.note.updatedAt = date ?? Date()
+                    }
+                    entries[id]?.settle(text, file: data, says: text, date: date)
                     changed = true
                     continue
                 }
-                guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+                guard let data = try? Data(contentsOf: url), let text = Self.decode(data) else { continue }
                 let rec = index.notes[rel]
                 let id = rec?.id ?? UUID()
                 let created = rec?.createdAt ?? Self.creationDate(url) ?? diskDate ?? Date()
@@ -381,7 +495,8 @@ public final class NoteStore: @unchecked Sendable {
                     expiresAt: rec?.expiresAt
                 )
                 if rec == nil { index.notes[rel] = Index.Record(id: id, createdAt: created) }
-                entries[id] = Entry(note: note, url: url, diskDate: diskDate)
+                entries[id] = Entry(note: note, url: url)
+                entries[id]?.settle(text, file: data, says: text, date: diskDate)
                 seen.insert(id)
                 changed = true
             }
@@ -390,7 +505,6 @@ public final class NoteStore: @unchecked Sendable {
         // text for them — then the note is written back.
         for (id, entry) in entries where entry.url != nil && !seen.contains(id) {
             if entry.dirty {
-                entries[id]?.url = nil
                 write(id)
             } else {
                 entries[id] = nil
@@ -404,10 +518,42 @@ public final class NoteStore: @unchecked Sendable {
         return changed
     }
 
-    private func keepConflictCopy(of text: String, beside url: URL) {
+    /// Saves an outside version as a note beside `url`, byte for byte, except
+    /// that it is marked private when only `mine` was. Nil when it could not
+    /// be saved; then the original must be left alone.
+    private func keepCopy(
+        of outside: Data, text outsideText: String?, against mine: String, beside url: URL, trashedAt: Date?
+    ) -> (id: UUID?, url: URL)? {
+        var data = outside, text = outsideText
+        if let plain = outsideText, !NotePrivacy.isPrivate(data: outside), NotePrivacy.isPrivate(text: mine) {
+            let marked = NotePrivacy.marking(plain)
+            text = marked
+            data = Data((outside.starts(with: Self.byteOrderMark) ? Self.byteOrderMark : []) + Array(marked.utf8))
+        }
         let stem = url.deletingPathExtension().lastPathComponent + " (conflict)"
-        let dest = NoteFileName.available(stem: stem, in: url.deletingLastPathComponent())
-        try? text.write(to: dest, atomically: true, encoding: .utf8)
+        let date = Self.freshDate(url) ?? Date()
+        for _ in 0..<4 {
+            let dest = NoteFileName.available(stem: stem, in: url.deletingLastPathComponent())
+            do {
+                try data.write(to: dest, options: .withoutOverwriting)
+            } catch CocoaError.fileWriteFileExists {
+                continue
+            } catch {
+                return nil
+            }
+            // Dated when that version was made, so it sorts below the note.
+            try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: dest.path)
+            guard let text else { return (nil, dest) }
+            let note = ContextNote(text: text, createdAt: date, updatedAt: date, trashedAt: trashedAt)
+            entries[note.id] = Entry(note: note, url: dest)
+            entries[note.id]?.settle(text, file: data, says: text, date: Self.freshDate(dest))
+            record(note.id) {
+                $0.createdAt = date
+                $0.trashedAt = trashedAt
+            }
+            return (note.id, dest)
+        }
+        return nil
     }
 
     private func loadIndex() {
@@ -435,8 +581,27 @@ public final class NoteStore: @unchecked Sendable {
         try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
+    /// The date as it is now. A URL remembers the first answer it gave, which
+    /// after a write is the date from before it.
+    private static func freshDate(_ url: URL) -> Date? {
+        modificationDate(URL(fileURLWithPath: url.path))
+    }
+
     static func creationDate(_ url: URL) -> Date? {
         try? url.resourceValues(forKeys: [.creationDateKey]).creationDate
+    }
+}
+
+private extension NoteStore.Entry {
+    /// The file is known to hold `data`, which reads as `fileText`, and this
+    /// note holds `text`. When they differ the date is forgotten, so the next
+    /// reload picks the file up.
+    mutating func settle(_ text: String, file data: Data, says fileText: String, date: Date?) {
+        base = text
+        diskHash = SHA256.hash(data: data)
+        behind = !fileText.utf8.elementsEqual(text.utf8)
+        diskDate = behind ? nil : date
+        dirty = false
     }
 }
 

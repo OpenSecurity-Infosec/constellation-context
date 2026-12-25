@@ -1,87 +1,78 @@
 import ContextDomain
-import ContextVault
 import SwiftUI
 
-/// Settings: text size, float-on-top, menu bar extra.
+/// Settings: one panel driven by `SettingsRegistry`, filtered to the
+/// settings whose features work today (`SettingsShown`).
 @MainActor
 final class SettingsWindowController {
-    static let shared = SettingsWindowController()
-    private let window: NSWindow
+    static let shared = SettingsWindowController(
+        model: SettingsPanelModel(store: SharedSettingsStore())
+    )
+    let window: NSWindow
+    let model: SettingsPanelModel
+    private let delegate: SettingsWindowDelegate
 
-    private init() {
+    init(model: SettingsPanelModel) {
+        self.model = model
+        delegate = SettingsWindowDelegate(model: model)
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 820),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 640),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered, defer: false
         )
+        // Closed windows are reopened by `show()`, so closing must not
+        // release this one.
+        window.isReleasedWhenClosed = false
         window.title = "Context Settings"
         window.center()
-        window.contentView = NSHostingView(rootView: SettingsView())
+        window.delegate = delegate
+        // The traffic lights are always visible (titled, closable, never hidden).
+        window.contentView = NSHostingView(rootView: SettingsPanelView(model: model))
     }
 
     func show() {
+        show(settingID: nil)
+    }
+
+    /// Opens the panel, going to `settingID`'s tab and marking its row when
+    /// it is shown. The ⌘K finder (a later card) opens settings through here.
+    func show(settingID: String?) {
+        // Values may have been saved elsewhere since the panel last showed.
+        model.refreshFromStore()
+        if let settingID {
+            model.reveal(settingID)
+        }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
 }
 
-private struct SettingsView: View {
-    @State private var fontSize: Double = Double(ContextSettings.shared.fontSize)
-    @State private var pinOnTop: Bool = ContextSettings.shared.pinOnTop
-    @State private var showMenuBar: Bool = ContextSettings.shared.showMenuBarExtra
-    @State private var showInDock: Bool = ContextSettings.shared.showInDock
+/// Gives the panel window the model's one undo manager, so the Edit menu's
+/// Undo/Redo (⌘Z/⇧⌘Z) apply to setting changes. A text field being edited
+/// keeps its own typing undo. Closing commits any typed AI fields.
+@MainActor
+final class SettingsWindowDelegate: NSObject, NSWindowDelegate {
+    private let model: SettingsPanelModel
+    private var returningTextUndo = false
 
-    var body: some View {
-        Form {
-            Section("Placement") {
-                Toggle("Show in Dock", isOn: $showInDock)
-                    .accessibilityIdentifier("settings.showInDock")
-                    .onChange(of: showInDock) {
-                        ContextSettings.shared.showInDock = showInDock
-                        ContextSettings.shared.save()
-                        PlacementRelayer.dockChanged()
-                    }
-                Toggle("Show menu bar icon", isOn: $showMenuBar)
-                    .accessibilityIdentifier("settings.showMenuBar")
-                    .onChange(of: showMenuBar) {
-                        ContextSettings.shared.showMenuBarExtra = showMenuBar
-                        ContextSettings.shared.save()
-                        PlacementRelayer.menuBarChanged()
-                    }
-                Toggle("Pin above other windows", isOn: $pinOnTop)
-                    .accessibilityIdentifier("settings.pinOnTop")
-                    .onChange(of: pinOnTop) {
-                        ContextSettings.shared.pinOnTop = pinOnTop
-                        ContextSettings.shared.save()
-                        PinRelayer.pinOnTop = pinOnTop
-                    }
+    init(model: SettingsPanelModel) {
+        self.model = model
+    }
+
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
+        // While a field editor is first responder, typing undo is its own.
+        if !returningTextUndo, let textView = window.firstResponder as? NSTextView {
+            returningTextUndo = true
+            defer { returningTextUndo = false }
+            if let manager = textView.undoManager, manager !== model.undoManager {
+                return manager
             }
-            Section("Appearance") {
-                Slider(value: $fontSize, in: 11...22, step: 1) {
-                    Text("Text size: \(Int(fontSize))")
-                }
-                .accessibilityIdentifier("settings.textSize")
-                .onChange(of: fontSize) {
-                    ContextSettings.shared.fontSize = CGFloat(fontSize)
-                    ContextSettings.shared.save()
-                    ThemeRelayer.lookChanged()
-                }
-            }
-            Section("Vaults") {
-                BaseVaultSettingsRow()
-                LinkedVaultsSection()
-            }
-            Section("Clipboard") {
-                ClipboardSettingsRow()
-            }
-            Section("AI") {
-                AISettingsRow()
-            }
-            Text("Toggle with ⌥A from anywhere. Notes are Markdown files in your base vault, on this Mac.")
-                .font(.caption).foregroundStyle(.secondary)
         }
-        .formStyle(.grouped)
-        .padding(20)
+        return model.undoManager
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        model.commitAIFields()
     }
 }
 
@@ -106,60 +97,6 @@ enum PinRelayer {
 @MainActor
 enum ThemeRelayer {
     nonisolated(unsafe) static var lookChanged: () -> Void = {}
-}
-
-/// Base vault location (ADR-0002). Context's own notes live here as
-/// Markdown; the folder opens in Obsidian as-is.
-private struct BaseVaultSettingsRow: View {
-    @State private var path: String = (ContextSettings.shared.baseVaultPath.map { URL(fileURLWithPath: $0) }
-        ?? BaseVault.defaultRoot).path
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Base vault")
-                Spacer()
-                Button("Reveal") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                }
-                .accessibilityIdentifier("settings.baseVault.reveal")
-                Button("Change…") {
-                    let panel = NSOpenPanel()
-                    panel.canChooseFiles = false
-                    panel.canChooseDirectories = true
-                    panel.canCreateDirectories = true
-                    panel.message = "Choose a folder for Context's notes"
-                    guard panel.runModal() == .OK, let url = panel.url else { return }
-                    path = url.path
-                    VaultRelayer.baseVaultChanged(url)
-                }
-                .accessibilityIdentifier("settings.baseVault.change")
-            }
-            Text(path)
-                .font(.caption).foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .lineLimit(1).truncationMode(.middle)
-        }
-    }
-}
-
-/// Clipboard history on/off. Concealed copies (passwords) are never kept.
-private struct ClipboardSettingsRow: View {
-    @State private var enabled: Bool = ContextSettings.shared.clipboardHistory
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Toggle("Keep clipboard history", isOn: $enabled)
-                .onChange(of: enabled) {
-                    ContextSettings.shared.clipboardHistory = enabled
-                    ContextSettings.shared.save()
-                    ClipboardRelayer.changed()
-                }
-                .accessibilityIdentifier("settings.clipboardHistory")
-            Text("Copies become editable notes in the Clipboard pad. Password-manager copies are skipped; untouched entries leave after 30 days.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
 }
 
 @MainActor

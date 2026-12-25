@@ -146,9 +146,11 @@ struct LinkedVaultsSection: View {
                 Spacer()
                 Button("Link Obsidian…") { model.linkObsidian() }
                     .accessibilityIdentifier("settings.linked.obsidian")
+                    .accessibilityLabel("Link an Obsidian vault")
                 Button("Link Anytype…") { model.linkAnytype() }
                     .disabled(model.busy)
                     .accessibilityIdentifier("settings.linked.anytype")
+                    .accessibilityLabel("Link an Anytype space")
             }
             if model.vaults.isEmpty {
                 Text("None. Linked vaults are sources Context can read, edit, and attach to projects.")
@@ -165,6 +167,7 @@ struct LinkedVaultsSection: View {
                     Button("Unlink") { model.unlink(vault) }
                         .font(.caption)
                         .accessibilityIdentifier("settings.linked.unlink.\(vault.id)")
+                        .accessibilityLabel("Unlink \(vault.name)")
                 }
             }
             switch model.step {
@@ -179,13 +182,18 @@ struct LinkedVaultsSection: View {
                             .frame(width: 80)
                             .onSubmit { model.submitCode() }
                             .accessibilityIdentifier("settings.linked.anytype.code")
+                            .accessibilityLabel("Anytype linking code")
                         Button("Link") { model.submitCode() }.disabled(model.busy || model.code.count < 4)
+                            .accessibilityLabel("Link with this code")
                         Button("Cancel") { model.cancel() }
+                            .accessibilityLabel("Cancel linking")
                     }
                     HStack {
                         SecureField("Or paste an API key from Anytype → Settings → API Keys", text: $model.pastedKey)
                             .onSubmit { model.submitPastedKey() }
+                            .accessibilityLabel("Anytype API key")
                         Button("Use Key") { model.submitPastedKey() }.disabled(model.pastedKey.isEmpty)
+                            .accessibilityLabel("Use this Anytype API key")
                     }
                     .font(.caption)
                 }
@@ -195,8 +203,10 @@ struct LinkedVaultsSection: View {
                     ForEach(spaces, id: \.id) { space in
                         Button(space.name) { model.link(space: space) }
                             .disabled(model.vaults.contains { $0.spaceID == space.id })
+                            .accessibilityLabel("Link \(space.name)")
                     }
                     Button("Cancel") { model.cancel() }.font(.caption)
+                        .accessibilityLabel("Cancel linking")
                 }
             }
             if let message = model.message {

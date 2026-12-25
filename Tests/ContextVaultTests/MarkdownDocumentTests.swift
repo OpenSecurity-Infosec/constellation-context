@@ -85,6 +85,23 @@ import Testing
 }
 
 @Suite struct BaseVaultTests {
+    /// Obsidian writes a bare `aliases:` for an empty property.
+    @Test(arguments: ["---\naliases:\n---\nBody", "---\naliases:\ntags: [a]\n---\n", "---\r\ntags: [a]\r\naliases:\r\n---\r\n"])
+    func aKeyWithNothingAfterItIsEmpty(text: String) {
+        let doc = MarkdownDocument(parsing: text)
+        #expect(doc.keys.contains("aliases"))
+        #expect(doc.value(for: "aliases") == "")
+        #expect(doc.list(for: "aliases") == [])
+        #expect(doc.text == text)
+    }
+
+    @Test func quotesAndBackslashesReadBackAsWritten() {
+        let value = #"She said "C:\temp" twice: \\"#
+        var doc = MarkdownDocument(body: "")
+        doc.setValue(value, for: "note")
+        #expect(doc.value(for: "note") == value)
+    }
+
     @Test func ensureCreatesObsidianCompatibleLayout() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-vault-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
