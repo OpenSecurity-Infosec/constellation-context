@@ -1,13 +1,26 @@
 import ContextStore
 import Foundation
 
+/// Opens a `context://show` link. The production opener runs
+/// `/usr/bin/open` under a timeout; tests inject a recorder.
+public typealias LinkOpener = @Sendable (URL) throws -> Void
+
 /// What a tool may reach: the shared workspace. Tools go through
-/// `Workspace.apply` like every other mutation path.
+/// `Workspace.apply` like every other mutation path. Privacy is the
+/// shared `NotePrivacy.isPrivate(data:)` on the bytes read, once.
 public struct ToolContext: Sendable {
     public let workspace: Workspace
+    public let openLink: LinkOpener
+    public let now: @Sendable () -> Date
 
-    public init(workspace: Workspace) {
+    public init(
+        workspace: Workspace,
+        openLink: LinkOpener? = nil,
+        now: (@Sendable () -> Date)? = nil
+    ) {
         self.workspace = workspace
+        self.openLink = openLink ?? Automation.openWithSystem
+        self.now = now ?? { Date() }
     }
 }
 
@@ -62,6 +75,9 @@ public struct ToolRegistry: Sendable {
         ListProjectsTool(),
         PrintContextTool(),
         AddDocumentTool(),
+        CreateNoteTool(),
+        ShowNoteTool(),
+        ReadNoteTool(),
     ])
 
     /// A copy with one more tool (used by tests to register a test tool).

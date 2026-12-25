@@ -29,18 +29,20 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | C15 Vim engine (no editor yet) | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/vim-mode` `b4f99fb` | 397 tests, 130 cases from real Vim | Not connected to the editor |
 | C16 Open any file: contract | landed | Opus 5.6 Low, reviewed by Ember 1.1 | `2da1d6a` | 531 tests on Matt's Mac | Nothing in the app uses it yet. A marked file moved to another folder, renamed and edited, or copied is not recognised, so its marks are not applied |
 | C22 SQLite index | review said no, being redone | Opus 5.6 Low takes over | `feat/sqlite-index` | | Opening it a second time deleted the index, and changes were lost |
-| C22a Privacy check and SQLite wrapper | building | Opus 5.6 Low | `feat/privacy-and-sqlite` | | Lands before the index. M2, C3 and A2 wait on it |
-| W1 Whiteboard file format | in review | Opus 5.6 Low | `feat/ink-core` `48dfe5a` | 409 tests, 23 drawings round-trip | Not in the app. Not run on cortex02 |
+| C22a Privacy check and SQLite wrapper | landed | Opus 5.6 Low, reviewed by the pilot | `feat/privacy-and-sqlite` `27b0fe6` | 621 tests on `master` | Nothing calls them yet: C3, A2, C22 and M2 do next. A reader in a separate process isn't tested |
+| W1 Whiteboard file format | reviewed, fixes under way | Opus 5.6 Low, reviewed by Opus 5.6 | `feat/ink-core` `48dfe5a` | 409 tests, 23 drawings round-trip | Review found 14 items, 4 serious. Not in the app. Not run on cortex02 |
 | N2 Settings panel | landed | Ember 1.1 High, reviewed by the pilot | see git log | 583 tests on Matt's Mac, pictures compared with the screens | Shows General, Models and Knowledge only (D36). An unreadable settings file is not yet mentioned in the panel |
 | C2 A link that opens one note | landed | Ember 1.1 High, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac | Opening a real link with the app running and quit still needs a check |
-| C3 Tools to create, read and show notes | reviewed, fixes under way | Ember 1.1 High, reviewed by the pilot | `feat/note-tools` `6753bcb` | 585 tests, a full session by hand over a pipe | No real MCP client, and no real link opened yet |
-| C13 Hidden controls, new-note button | building | Ember 1.1 High | `feat/near-mouse-controls` | | |
-| A2 AI edits: the engine, no editor or tool | reviewed, fixes under way | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `caec51f` | 496 tests, 560 random steps by the reviewer | No editor, no tool |
+| C3 Tools to create, read and show notes | landed | Ember 1.1 High, reviewed by the pilot | `feat/note-tools` `e530cbd` | 653 tests on `master`, a session by hand over a pipe | No real MCP client yet, and no real link opened. The project file goes stale when a note is made private in another app, until Context next refreshes it |
+| C13 Hidden controls, new-note button | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/near-mouse-controls` `15acf3c` | 591 tests, pictures compared with the screen | Not tried in the installed app |
+| A2 AI edits: the engine, no editor or tool | second review | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `98b150a` | 665 tests | No editor, no tool, not tried in the app |
+| A1 Pictures, pages and crops for an AI | building | Opus 5.6 Low | `feat/handover` | | Which apps really take pictures needs a test with each app |
+| M2 Usage table, meter and limits | building | Ember 1.1 High | `feat/usage-meter` | | Owns `Sources/ContextAI`, `AISettings.swift` |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
 | C18 Images and PDFs | building | Ember 1.1 High | `feat/pdf-image-readers` | | |
 | C19 Word files | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/word-reader` `99a213f` | 548 tests | No file saved by Microsoft Word tried |
 
-Next: C4 after C3 and C22. M2 after M1 and C22's SQLite wrapper. C17 after C15 is in the editor. C20 after C22. Connecting the file panes to the Library after C2, C18 and C19. C23 after C22. A2 in the editor after C15.
+Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 after C22. Connecting the file panes to the Library after C2, C18 and C19. C23 after C22. A2 in the editor after C15.
 
 ## Who owns shared files
 
@@ -48,9 +50,9 @@ Next: C4 after C3 and C22. M2 after M1 and C22's SQLite wrapper. C17 after C15 i
 | --- | --- |
 | `Apps/Context/ContextEditorView.swift` | C13 (header and footer only). C15 takes the text view next, then Z1 |
 | `Apps/Context/ContextAppMain.swift` | nobody (`Library.swift` too). `ContextWindowController.swift`: C13 |
-| `Sources/ContextAutomation/*`, `Sources/ContextHarness/*` | C3 |
+| `Sources/ContextAutomation/*` | A1, then C4. `Sources/ContextHarness/*`: nobody |
 | `Sources/ContextDomain/ContextSettings.swift` | nobody |
-| `Apps/Context/SettingsWindow.swift`, `AISettings.swift`, `LinkedVaultsSettings.swift`, `Settings/*` | nobody |
+| `Apps/Context/SettingsWindow.swift`, `LinkedVaultsSettings.swift`, `Settings/*` | nobody. `AISettings.swift` and `Sources/ContextAI/*`: M2 |
 | `Sources/ContextStore/Workspace.swift` | A2 (its own cases in `apply` only) |
 | `Sources/ContextStore/NoteStore.swift` | nobody |
 | `Package.swift` | C16, C22 and W1 each add targets. The pilot settles clashes |
@@ -70,6 +72,7 @@ These are defaults Matt can change.
 | D32 to D35 | Dec 24, 2026 | About other repositories. Recorded in the private plan. |
 | D36 | Dec 24, 2026 | The settings panel shows a setting only when something in the app uses it. Each card adds its own settings to the shown list, so there is never a switch that does nothing. |
 | D37 | Dec 24, 2026 | Private notes are left out of everything assembled for an AI: `print_context`, copy as context, and the project file that Claude Code reads. |
+| D38 | Dec 24, 2026 | Pictures and pages go to an AI through a new tool, `read_file`. `read_note` stays text, with the note's own pictures only when asked for. |
 
 ## Problems
 

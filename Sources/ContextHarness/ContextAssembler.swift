@@ -9,21 +9,42 @@ public struct AssembledContext: Equatable, Sendable {
     /// Titles of what went in, in order.
     public var sources: [String]
     /// Things that could not be included, in words a person can act on.
+    /// A private note appears here only as a count, never by title.
     public var warnings: [String]
     public var truncated: Bool
+    /// How many private notes were left out. They never enter `text`
+    /// (D37): not the kept-current file, not clipboard copies, not
+    /// harness or router delivery, not `print_context`.
+    public var privateNotesLeftOut: Int
 
-    public init(project: String, text: String, sources: [String], warnings: [String], truncated: Bool) {
+    public init(project: String, text: String, sources: [String], warnings: [String], truncated: Bool, privateNotesLeftOut: Int = 0) {
         self.project = project
         self.text = text
         self.sources = sources
         self.warnings = warnings
         self.truncated = truncated
+        self.privateNotesLeftOut = privateNotesLeftOut
+    }
+
+    /// The count-only warning for private notes left out, if any.
+    public var privateLeftOutWarning: String? {
+        guard privateNotesLeftOut > 0 else { return nil }
+        return privateNotesLeftOut == 1
+            ? "1 private note left out."
+            : "\(privateNotesLeftOut) private notes left out."
     }
 }
 
 /// Builds one Markdown prompt from a project's live context, its `docs/`
 /// files, and its linked-vault references. Frontmatter is dropped (it is
 /// metadata, not context); bodies are included verbatim.
+///
+/// Privacy (D37): the check runs here, on the very bytes about to be
+/// included, before the budget — for the live context, each text
+/// document, and each linked-vault note (whose own text decides). A
+/// private or unreadable text source never enters the output; only a
+/// count in `warnings` says something was left out. Non-text documents
+/// contribute only their file name as an attachment placeholder.
 public struct ContextAssembler: Sendable {
     /// Upper bound on assembled characters. The live context always fits
     /// first; documents fill what is left in order.
@@ -32,6 +53,9 @@ public struct ContextAssembler: Sendable {
     public init(budget: Int = 60_000) {
         self.budget = budget
     }
+
+    /// Something to tell the person; nothing is missing from the pack.
+    public static let emptyLiveContext = "The live context is empty."
 
     static let textExtensions: Set<String> = ["md", "markdown", "txt"]
 
@@ -42,11 +66,22 @@ public struct ContextAssembler: Sendable {
         var sources: [String] = []
         var warnings: [String] = []
         var sections: [(title: String, body: String)] = []
+        var privateLeftOut = 0
 
-        let live = (try? String(contentsOf: project.contextFile, encoding: .utf8)).map {
-            MarkdownDocument(parsing: $0).body.trimmingCharacters(in: .whitespacesAndNewlines)
-        } ?? ""
-        if live.isEmpty { warnings.append("The live context is empty.") }
+        // The live context: read once, check those bytes, include only
+        // the text decoded from them.
+        var live = ""
+        var liveLeftOut = false
+        if !FileManager.default.fileExists(atPath: project.contextFile.path) {
+            // Nothing written yet: empty, not private.
+        } else if let data = try? Data(contentsOf: project.contextFile), !NotePrivacy.isPrivate(data: data),
+                  let text = Self.decode(data) {
+            live = MarkdownDocument(parsing: text).body.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            privateLeftOut += 1
+            liveLeftOut = true
+        }
+        if live.isEmpty, !liveLeftOut { warnings.append(Self.emptyLiveContext) }
 
         for url in project.documents() {
             let title = url.deletingPathExtension().lastPathComponent
@@ -54,8 +89,9 @@ public struct ContextAssembler: Sendable {
                 sections.append((title, "_Attached file: \(url.lastPathComponent) (not text, not included)._"))
                 continue
             }
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else {
-                warnings.append("Couldn't read \(url.lastPathComponent).")
+            guard let data = try? Data(contentsOf: url), !NotePrivacy.isPrivate(data: data),
+                  let text = Self.decode(data) else {
+                privateLeftOut += 1
                 continue
             }
             sections.append((title, MarkdownDocument(parsing: text).body))
@@ -68,6 +104,11 @@ public struct ContextAssembler: Sendable {
             }
             do {
                 let note = try await connector.read(reference.ref)
+                // The linked note's own text decides (D37).
+                if NotePrivacy.isPrivate(data: Data(note.document.text.utf8)) {
+                    privateLeftOut += 1
+                    continue
+                }
                 sections.append(("\(note.title) (\(connector.displayName))", note.document.body))
             } catch let error as VaultError {
                 warnings.append("“\(reference.title)”: \(error.message)")
@@ -77,7 +118,7 @@ public struct ContextAssembler: Sendable {
         }
 
         var text = "# \(project.name)\n\n" + (live.isEmpty ? "" : live + "\n")
-        sources.append("Live context")
+        if !liveLeftOut { sources.append("Live context") }
         var truncated = false
         for section in sections {
             let block = "\n---\n\n## \(section.title)\n\n" + section.body.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
@@ -89,6 +130,12 @@ public struct ContextAssembler: Sendable {
             text += block
             sources.append(section.title)
         }
-        return AssembledContext(project: project.name, text: text, sources: sources, warnings: warnings, truncated: truncated)
+        var assembled = AssembledContext(project: project.name, text: text, sources: sources, warnings: warnings, truncated: truncated, privateNotesLeftOut: privateLeftOut)
+        if let warning = assembled.privateLeftOutWarning { assembled.warnings.append(warning) }
+        return assembled
+    }
+
+    private static func decode(_ data: Data) -> String? {
+        String(validating: data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data, as: UTF8.self)
     }
 }
