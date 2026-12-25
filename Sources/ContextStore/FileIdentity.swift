@@ -8,6 +8,8 @@ public struct FileIdentity: Hashable, Sendable {
     let volume: dev_t
     let number: ino_t
 
+    init(volume: dev_t, number: ino_t) { (self.volume, self.number) = (volume, number) }
+
     /// Nil when there is no plain file at `url`.
     public init?(of url: URL) {
         var info = stat()
@@ -36,20 +38,41 @@ public struct FileIdentity: Hashable, Sendable {
 /// What tells that a file changed without reading it. The date alone doesn't:
 /// a program can set it back, and two saves can have the same.
 struct FileStamp: Equatable {
-    private var identity: FileIdentity
+    private(set) var identity: FileIdentity
     private(set) var size: off_t
-    private var written: [Int], changed: [Int]
+    /// In nanoseconds since 1970.
+    private var written: Int, changed: Int
 
     init?(of url: URL) {
-        var info = stat()
-        guard let identity = FileIdentity(of: url), stat(url.path, &info) == 0 else { return nil }
-        self.identity = identity
-        size = info.st_size
-        written = [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec]
-        changed = [info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
+        var isHidden = false
+        self.init(path: url.path, isHidden: &isHidden)
     }
 
-    var date: Date { Date(timeIntervalSince1970: Double(written[0]) + Double(written[1]) / 1e9) }
+    /// Nil when there is no plain file at `path`.
+    init?(path: String, isHidden: inout Bool) {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        isHidden = info.st_flags & UInt32(UF_HIDDEN) != 0
+        guard info.st_mode & S_IFMT == S_IFREG else { return nil }
+        identity = FileIdentity(volume: info.st_dev, number: info.st_ino)
+        size = info.st_size
+        written = Self.nanoseconds(info.st_mtimespec)
+        changed = Self.nanoseconds(info.st_ctimespec)
+    }
+
+    init(_ identity: FileIdentity, size: off_t, written: timespec, changed: timespec) {
+        (self.identity, self.size) = (identity, size)
+        self.written = Self.nanoseconds(written)
+        self.changed = Self.nanoseconds(changed)
+    }
+
+    /// A date too far off, which only a damaged file has, counts as the furthest.
+    private static func nanoseconds(_ time: timespec) -> Int {
+        let (seconds, isOver) = time.tv_sec.multipliedReportingOverflow(by: 1_000_000_000)
+        return isOver ? (time.tv_sec < 0 ? .min : .max) : seconds &+ time.tv_nsec
+    }
+
+    var date: Date { Date(timeIntervalSince1970: Double(written / 1_000_000_000) + Double(written % 1_000_000_000) / 1e9) }
 
     /// The same file with the same text in it, though its name or its
     /// attributes may have changed.

@@ -68,7 +68,7 @@ final class ContextWindowController {
         self.index = index
         for p in [Pad.scratch, .clipboard] { self.workspace.store(for: p).collectGarbage() }
         let scratch = self.workspace.store(for: .scratch)
-        let first = scratch.liveNotes.first ?? scratch.create()
+        let first = scratch.newestNote ?? scratch.create()
         noteID = first.id
         window = ContextPanel(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
@@ -113,6 +113,11 @@ final class ContextWindowController {
             self?.refreshProjectFile()
             if self?.index != nil { self?.notices.remember() }
         }
+        openNotes.onPadChanged = { [weak self] pad in
+            guard let self else { return }
+            if pad == self.pad { self.render(preservingFocus: true) }
+            self.library.model?.padChanged(pad)
+        }
         projects.registry = { [weak self] in self?.libraryRegistry }
         render()
         applyLook()
@@ -155,7 +160,7 @@ final class ContextWindowController {
         library.model?.vaultSwitched()
         commandTimers.removeAll()
         pad = .scratch
-        noteID = store.liveNotes.first?.id ?? store.create().id
+        noteID = store.newestNote?.id ?? store.create().id
         afterNavigate()
         startIndex()
     }
@@ -209,8 +214,7 @@ final class ContextWindowController {
     func switchPad(_ next: Pad) {
         flushNow()
         pad = next
-        store.reloadFromDisk()
-        noteID = store.liveNotes.first?.id ?? store.create().id
+        noteID = store.newestNote?.id ?? store.create().id
         afterNavigate()
         refreshProjectFile()
         show()
@@ -266,7 +270,7 @@ final class ContextWindowController {
         refreshProjectFile()
         openNotes.checkFiles()
         if openNotes.text(of: openID) == nil {
-            noteID = store.liveNotes.first?.id ?? store.create().id
+            noteID = store.newestNote?.id ?? store.create().id
         }
         render(preservingFocus: true)
         NSApp.activate(ignoringOtherApps: true)
@@ -439,7 +443,7 @@ final class ContextWindowController {
     /// The overlay goes on to another note if this one is on its page.
     func trash(_ pad: Pad, id: UUID) {
         apply(.trash(pad, id: id))
-        if pad == self.pad, id == noteID { noteID = store.liveNotes.first?.id ?? store.create().id }
+        if pad == self.pad, id == noteID { noteID = store.newestNote?.id ?? store.create().id }
         render()
     }
 
@@ -785,7 +789,7 @@ final class ContextWindowController {
 
     func render(preservingFocus: Bool = false) {
         editor.show(openID)
-        let live = store.liveNotes
+        let place = store.place(of: noteID)
         let view = ContextEditorRoot(
             controller: self,
             chrome: chrome,
@@ -795,8 +799,8 @@ final class ContextWindowController {
             project: cachedProjectInfo,
             inspectorOpen: inspectorOpen,
             aiState: aiState,
-            liveCount: live.count,
-            noteIndex: live.firstIndex(where: { $0.id == noteID }) ?? 0
+            liveCount: place?.count ?? 1,
+            noteIndex: place?.index ?? 0
 
         )
         if let hosting {
