@@ -101,8 +101,14 @@ extension TokenUse {
 }
 
 /// English-text estimate: one token per 4 characters, rounded up.
-/// A call that reached the transport never reports 0.
+/// A call that reached the transport never reports 0, except a call
+/// the server clearly did not run (`notRun`).
 extension TokenUse {
+    /// Zero tokens, marked estimated, for a call the server clearly
+    /// did not run (a rejecting status or an unreachable host). Such
+    /// a call must not eat the daily limit.
+    static let notRun = TokenUse(estimated: true)
+
     static func estimated(inputText: String, outputText: String) -> TokenUse {
         let inputTokens = (inputText.count + 3) / 4
         let outputTokens = (outputText.count + 3) / 4
@@ -156,62 +162,11 @@ public typealias UsageSink = @Sendable (UsageRecord) -> Void
 /// throwing (for example `ModelError.gateRefused`). Card M2 puts the
 /// meter gate here. `estimatedTokens` is the prompt estimate plus the
 /// output cap when one is set, for reserving budget. A nil gate does
-/// nothing.
-public typealias ModelGate = @Sendable (_ job: ModelJob, _ model: String, _ estimatedTokens: Int) async throws -> Void
-
-/// Rewrites JSON number tokens that overflow Double (for example
-/// `1e999` in a usage object) to `0`, outside string literals only.
-/// `JSONSerialization` rejects a whole document over one such
-/// number; replaced, the document parses and the token guards in
-/// `TokenUse` treat the value as absent.
-enum JSONNumberSanitizer {
-    static func sanitized(_ data: Data) -> Data {
-        let bytes = [UInt8](data)
-        var out: [UInt8] = []
-        out.reserveCapacity(bytes.count)
-        var index = 0
-        var inString = false
-        var escaped = false
-        while index < bytes.count {
-            let byte = bytes[index]
-            if inString {
-                out.append(byte)
-                if escaped {
-                    escaped = false
-                } else if byte == 0x5C {
-                    escaped = true
-                } else if byte == 0x22 {
-                    inString = false
-                }
-                index += 1
-                continue
-            }
-            if byte == 0x22 {
-                inString = true
-                out.append(byte)
-                index += 1
-                continue
-            }
-            if byte == 0x2D || (0x30...0x39).contains(byte) {
-                var end = index + 1
-                while end < bytes.count && ([0x2D, 0x2B, 0x2E, 0x65, 0x45].contains(bytes[end]) || (0x30...0x39).contains(bytes[end])) {
-                    end += 1
-                }
-                let token = String(decoding: bytes[index..<end], as: UTF8.self)
-                if let value = Double(token), value.isFinite {
-                    out.append(contentsOf: bytes[index..<end])
-                } else {
-                    out.append(contentsOf: "0".utf8)
-                }
-                index = end
-                continue
-            }
-            out.append(byte)
-            index += 1
-        }
-        return Data(out)
-    }
-}
+/// nothing. When the gate passes it may return a release closure
+/// (for example to give back a reservation); the client calls that
+/// closure exactly once for every passed gate, after the usage sink
+/// when a record exists. Returning nil means nothing to release.
+public typealias ModelGate = @Sendable (_ job: ModelJob, _ model: String, _ estimatedTokens: Int) async throws -> (@Sendable () -> Void)?
 
 /// One event from a streaming completion: text so far as deltas, then
 /// exactly one completed reply carrying the final usage.

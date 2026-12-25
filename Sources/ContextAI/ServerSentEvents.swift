@@ -5,6 +5,7 @@ enum ServerSentEvent: Equatable {
     case delta(String)
     case usage(TokenUse)
     case model(String)
+    case finishReason
     case done
     case serverError
 }
@@ -51,7 +52,7 @@ struct ServerSentEventParser {
         if payload.hasPrefix(" ") { payload = payload.dropFirst() }
         if payload.isEmpty { return [] }
         if payload == "[DONE]" { return [.done] }
-        guard let json = (try? JSONSerialization.jsonObject(with: JSONNumberSanitizer.sanitized(Data(payload.utf8)))) as? [String: Any] else {
+        guard let json = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any] else {
             return []
         }
         if let error = json["error"], !(error is NSNull) {
@@ -64,10 +65,21 @@ struct ServerSentEventParser {
         if let delta = textDelta(in: json), !delta.isEmpty {
             events.append(.delta(delta))
         }
+        if hasFinishReason(in: json) {
+            events.append(.finishReason)
+        }
         if let usageObject = json["usage"] as? [String: Any], let use = TokenUse(json: usageObject) {
             events.append(.usage(use))
         }
         return events
+    }
+
+    /// True when `choices[0].finish_reason` is present and non-null.
+    private static func hasFinishReason(in json: [String: Any]) -> Bool {
+        guard let choices = json["choices"] as? [[String: Any]], let choice = choices.first,
+              let reason = choice["finish_reason"], !(reason is NSNull)
+        else { return false }
+        return true
     }
 
     /// `choices[0]` delta text, in the shapes streaming APIs send:

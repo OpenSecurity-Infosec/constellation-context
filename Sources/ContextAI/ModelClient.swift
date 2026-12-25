@@ -64,6 +64,10 @@ public enum ModelError: Error, Equatable, Sendable {
 }
 
 extension ModelError {
+    /// Statuses where the server clearly did not run the call, so it
+    /// must not eat the daily limit: the recorded use is zero tokens.
+    static let didNotRunStatuses: Set<Int> = [400, 401, 403, 404, 413, 422, 429]
+
     /// The error for a non-success HTTP status, or nil for 2xx.
     /// Messages name the status only -- never a key or a reply body.
     static func forStatus(_ status: Int) -> ModelError? {
@@ -73,6 +77,47 @@ extension ModelError {
         case 429: .rateLimited
         default: .unavailable("The model endpoint answered \(status). Try again or check Settings → AI.")
         }
+    }
+
+    /// Whether this error means the server clearly did not run the
+    /// call: a rejecting status, or the host could not be reached.
+    /// Timeouts, 5xx and broken replies are not in this set and keep
+    /// their estimated use.
+    var serverDidNotRun: Bool {
+        switch self {
+        case .unauthorized, .rateLimited:
+            return true
+        case .unavailable(let why):
+            if why.hasPrefix("Couldn't reach") { return true }
+            if let status = Self.answeredStatus(in: why) {
+                return Self.didNotRunStatuses.contains(status)
+            }
+            return false
+        default:
+            return false
+        }
+    }
+
+    private static func answeredStatus(in message: String) -> Int? {
+        guard let range = message.range(of: "answered ") else { return nil }
+        let digits = message[range.upperBound...].prefix(while: { $0.isNumber })
+        return Int(digits)
+    }
+
+    /// The use to record for a failure: zero when the server clearly
+    /// did not run the call, otherwise the caller's estimate (or a
+    /// usage object already seen).
+    static func use(forFailure error: Error, fallback: TokenUse) -> TokenUse {
+        if let modelError = error as? ModelError, modelError.serverDidNotRun {
+            return .notRun
+        }
+        if let urlError = error as? URLError, urlError.code != .cancelled {
+            // A transport that surfaces URLError directly (rather
+            // than the URLSession transport's message) still means
+            // an unreachable host -- unless it timed out.
+            return urlError.code == .timedOut ? fallback : .notRun
+        }
+        return fallback
     }
 }
 
@@ -134,6 +179,8 @@ public struct URLSessionModelTransport: ModelTransport {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
+        } catch let error as URLError where error.code == .timedOut {
+            throw ModelError.timedOut
         } catch {
             throw ModelError.unavailable("Couldn't reach \(url.host ?? "the model endpoint"). Check your connection.")
         }
@@ -168,6 +215,8 @@ public struct URLSessionModelTransport: ModelTransport {
                     continuation.finish(throwing: CancellationError())
                 } catch let error as URLError where error.code == .cancelled {
                     continuation.finish(throwing: CancellationError())
+                } catch let error as URLError where error.code == .timedOut {
+                    continuation.finish(throwing: ModelError.timedOut)
                 } catch {
                     continuation.finish(throwing: ModelError.unavailable("Couldn't reach \(url.host ?? "the model endpoint"). Check your connection."))
                 }
@@ -220,8 +269,12 @@ public struct ModelClient: Sendable {
     ) async throws -> ModelReply {
         guard let apiKey, !apiKey.isEmpty else { throw ModelError.missingKey }
         let estimate = Self.estimatedTokens(system: system, user: user, cap: effectiveCap(maxOutputTokens))
+        let gateRelease = GateRelease()
+        // Released exactly once whatever happens next; the defer runs
+        // after any sink report inside this function.
+        defer { gateRelease.call() }
         if let gate {
-            try await gate(job, config.model, estimate)
+            gateRelease.install(try await gate(job, config.model, estimate))
         }
         try Task.checkCancellation()
         let spent = OnceFlag()
@@ -238,10 +291,14 @@ public struct ModelClient: Sendable {
         }
         let url = config.baseURL.appendingPathComponent("chat/completions")
         let headers = ["Authorization": "Bearer \(apiKey)", "Content-Type": "application/json"]
+        var httpStatus: Int?
+        var responseData: Data?
         do {
             let (status, data) = try await withDeadline(timeout) {
                 try await transport.post(url, headers: headers, body: body, timeout: timeout)
             }
+            httpStatus = status
+            responseData = data
             if let error = ModelError.forStatus(status) { throw error }
             let reply = try Self.reply(from: data, fallbackModel: config.model, system: system, user: user)
             report(.completed, reply.use, model: reply.model)
@@ -253,7 +310,20 @@ public struct ModelClient: Sendable {
             report(.failed, .estimated(inputText: system + user, outputText: ""))
             throw ModelError.timedOut
         } catch {
-            report(.failed, .estimated(inputText: system + user, outputText: ""))
+            let fallback = TokenUse.estimated(inputText: system + user, outputText: "")
+            var failureUse: TokenUse
+            if let httpStatus, ModelError.didNotRunStatuses.contains(httpStatus) {
+                failureUse = .notRun
+            } else if let httpStatus, (200..<300).contains(httpStatus),
+                      case .badResponse = error as? ModelError,
+                      let data = responseData, let usageUse = Self.usage(from: data) {
+                // A 200 whose reply cannot be read still carries
+                // its usage object when the server sent one.
+                failureUse = usageUse
+            } else {
+                failureUse = ModelError.use(forFailure: error, fallback: fallback)
+            }
+            report(.failed, failureUse)
             throw error
         }
     }
@@ -267,7 +337,8 @@ public struct ModelClient: Sendable {
     /// the sink as cancelled with an estimated use. Production starts
     /// when the stream is created. The gate runs before the transport;
     /// a refusal throws from the stream and reaches neither transport
-    /// nor sink.
+    /// nor sink. A stream that ends cleanly after a non-null
+    /// `finish_reason` chunk, with no `[DONE]`, is also complete.
     public func completeStreaming(
         job: ModelJob, system: String, user: String,
         maxOutputTokens: Int? = nil, timeout: TimeInterval = 120
@@ -299,11 +370,17 @@ public struct ModelClient: Sendable {
                 var use: TokenUse?
                 var model = config.model
                 var sawDone = false
+                var sawFinishReason = false
                 var reachedTransport = false
+                let gateRelease = GateRelease()
+                func fallbackUse() -> TokenUse {
+                    if let use, use.total > 0 { return use }
+                    return .estimated(inputText: system + user, outputText: text)
+                }
                 do {
                     guard let apiKey, !apiKey.isEmpty else { throw ModelError.missingKey }
                     if let gate {
-                        try await gate(job, config.model, estimate)
+                        gateRelease.install(try await gate(job, config.model, estimate))
                     }
                     try Task.checkCancellation()
                     let body = try makeBody(system: system, user: user, stream: true, cap: cap)
@@ -325,6 +402,11 @@ public struct ModelClient: Sendable {
                                 use = chunkUse
                             case .model(let chunkModel):
                                 model = chunkModel
+                            case .finishReason:
+                                // Complete once the stream ends, but
+                                // keep reading: usage may arrive on
+                                // this chunk or a later one.
+                                sawFinishReason = true
                             case .done:
                                 sawDone = true
                             case .serverError:
@@ -346,6 +428,8 @@ public struct ModelClient: Sendable {
                                 use = chunkUse
                             case .model(let chunkModel):
                                 model = chunkModel
+                            case .finishReason:
+                                sawFinishReason = true
                             case .done:
                                 sawDone = true
                             case .serverError:
@@ -353,7 +437,7 @@ public struct ModelClient: Sendable {
                             }
                         }
                     }
-                    guard sawDone else {
+                    guard sawDone || sawFinishReason else {
                         throw ModelError.badResponse("The model's reply ended before it was complete.")
                     }
                     let finalUse: TokenUse = (use?.total ?? 0) > 0
@@ -362,29 +446,34 @@ public struct ModelClient: Sendable {
                     if reachedTransport {
                         report(.completed, finalUse, model: model)
                     }
+                    gateRelease.call()
                     continuation.yield(.completed(ModelReply(text: text, model: model, use: finalUse)))
                     continuation.finish()
                 } catch is CancellationError {
                     if timedOut.get() {
                         if reachedTransport {
-                            report(.failed, use ?? .estimated(inputText: system + user, outputText: text))
+                            report(.failed, fallbackUse())
                         }
+                        gateRelease.call()
                         continuation.finish(throwing: ModelError.timedOut)
                     } else {
                         if reachedTransport {
-                            report(.cancelled, use ?? .estimated(inputText: system + user, outputText: text))
+                            report(.cancelled, fallbackUse())
                         }
+                        gateRelease.call()
                         continuation.finish(throwing: CancellationError())
                     }
                 } catch is DeadlineExceeded {
                     if reachedTransport {
-                        report(.failed, use ?? .estimated(inputText: system + user, outputText: text))
+                        report(.failed, fallbackUse())
                     }
+                    gateRelease.call()
                     continuation.finish(throwing: ModelError.timedOut)
                 } catch {
                     if reachedTransport {
-                        report(.failed, use ?? .estimated(inputText: system + user, outputText: text))
+                        report(.failed, ModelError.use(forFailure: error, fallback: fallbackUse()))
                     }
+                    gateRelease.call()
                     continuation.finish(throwing: error)
                 }
             }
@@ -396,14 +485,6 @@ public struct ModelClient: Sendable {
                 producer.cancel()
             }
         }
-    }
-
-    /// Alias for `completeStreaming`.
-    public func stream(
-        job: ModelJob, system: String, user: String,
-        maxOutputTokens: Int? = nil, timeout: TimeInterval = 120
-    ) -> AsyncThrowingStream<ModelStreamEvent, Error> {
-        completeStreaming(job: job, system: system, user: user, maxOutputTokens: maxOutputTokens, timeout: timeout)
     }
 
     private func effectiveCap(_ override: Int?) -> Int? {
@@ -437,8 +518,18 @@ public struct ModelClient: Sendable {
     /// A non-streaming reply: text, serving model and token use. With
     /// no usable usage object the counts are estimated from the
     /// prompt and reply text.
+    /// The usage object in a reply body, when it parses and both
+    /// counts are usable.
+    static func usage(from data: Data) -> TokenUse? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let usageObject = json["usage"] as? [String: Any],
+              let use = TokenUse(json: usageObject), use.total > 0
+        else { return nil }
+        return use
+    }
+
     static func reply(from data: Data, fallbackModel: String, system: String, user: String) throws -> ModelReply {
-        guard let json = try? JSONSerialization.jsonObject(with: JSONNumberSanitizer.sanitized(data)) as? [String: Any] else {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ModelError.badResponse("The model's reply wasn't in the expected format.")
         }
         let text = try text(from: json)
@@ -455,7 +546,7 @@ public struct ModelClient: Sendable {
 
     /// `choices[0].message.content`, as a string or an array of text parts.
     static func text(from data: Data) throws -> String {
-        guard let json = try? JSONSerialization.jsonObject(with: JSONNumberSanitizer.sanitized(data)) as? [String: Any] else {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ModelError.badResponse("The model's reply wasn't in the expected format.")
         }
         return try text(from: json)
@@ -489,6 +580,33 @@ private final class OnceFlag: @unchecked Sendable {
         if claimed { return false }
         claimed = true
         return true
+    }
+}
+
+/// Holds a gate's release closure and invokes it at most once, so
+/// every passed gate is released exactly once however the call ends.
+private final class GateRelease: @unchecked Sendable {
+    private let lock = NSLock()
+    private var release: (@Sendable () -> Void)?
+    private var claimed = false
+
+    func install(_ release: (@Sendable () -> Void)?) {
+        guard let release else { return }
+        lock.lock()
+        self.release = release
+        lock.unlock()
+    }
+
+    func call() {
+        lock.lock()
+        guard !claimed, let release else {
+            lock.unlock()
+            return
+        }
+        claimed = true
+        self.release = nil
+        lock.unlock()
+        release()
     }
 }
 

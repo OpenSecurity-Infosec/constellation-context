@@ -38,16 +38,14 @@ public enum AIAction: Equatable, Hashable, Sendable {
         }
     }
 
-    /// The meter job this action runs as. The draft job list has no
-    /// generic "edit" job: tidy is the foreground in-note rewrite
-    /// (`fillIn`), extract reads a note (`read`), and compact is
-    /// background upkeep of a project's live context (`livingNote`).
+    /// The meter job this action runs as. All four are started by a
+    /// person who is waiting, so none is a background job: summarize,
+    /// tidy and compact are foreground rewrites (`fillIn`), and
+    /// extract reads a note (`read`).
     var job: ModelJob {
         switch self {
-        case .summarize: .summarize
-        case .tidy: .fillIn
+        case .summarize, .tidy, .compact: .fillIn
         case .extract: .read
-        case .compact: .livingNote
         }
     }
 

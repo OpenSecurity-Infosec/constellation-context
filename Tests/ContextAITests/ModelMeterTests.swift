@@ -23,6 +23,36 @@ final class RecordedUse: @unchecked Sendable {
     }
 }
 
+/// Records sink and release calls in one ordered log.
+final class OrderRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+
+    var events: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func append(_ event: String) {
+        lock.lock()
+        storage.append(event)
+        lock.unlock()
+    }
+
+    var sink: UsageSink {
+        { [self] _ in append("sink") }
+    }
+
+    var release: @Sendable () -> Void {
+        { [self] in append("release") }
+    }
+
+    var gate: ModelGate {
+        { _, _, _ in self.release }
+    }
+}
+
 final class CountingTransport: ModelTransport, @unchecked Sendable {
     var status = 200
     var payload = #"{"choices":[{"message":{"content":"ok"}}]}"#
@@ -172,7 +202,7 @@ func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () -> Bo
     @Test func badUsageNumbersAreIgnoredNotTrusted() async throws {
         for payload in [
             #"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":-5,"completion_tokens":"many","cost":-1.5}}"#,
-            #"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1e30,"completion_tokens":1e30,"cost":1e999}}"#,
+            #"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1e30,"completion_tokens":1e30,"cost":1e30}}"#,
             #"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":true,"completion_tokens":7,"cost":"0.01"}}"#,
             #"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10}}"#,
         ] {
@@ -184,6 +214,42 @@ func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () -> Bo
             #expect(reply.use.total > 0)
             #expect(reply.use.costMicros == nil)
         }
+    }
+
+    @Test func unparseableOverflowReplyIsBadResponse() async {
+        // `1e999` overflows Double; JSONSerialization rejects the
+        // whole document, so the reply is simply badResponse and the
+        // sink keeps the prompt estimate.
+        let fake = CountingTransport()
+        fake.payload = #"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":3,"cost":1e999}}"#
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        do {
+            _ = try await client.complete(job: .ask, system: "some prompt text", user: "")
+            Issue.record("expected a throw")
+        } catch let error as ModelError {
+            #expect(error == .badResponse("The model's reply wasn't in the expected format."))
+        } catch {
+            Issue.record("unexpected error type: \(error)")
+        }
+        #expect(use.records.count == 1)
+        #expect(use.records.first?.outcome == .failed)
+        #expect(use.records.first?.use.estimated == true)
+        #expect((use.records.first?.use.total ?? 0) > 0)
+        #expect(use.records.first?.use.costMicros == nil)
+    }
+
+    @Test func broken200ReplyUsesItsUsageObject() async {
+        let fake = CountingTransport()
+        fake.payload = #"{"usage":{"prompt_tokens":9,"completion_tokens":4,"cost":0.001}}"#
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        await #expect(throws: ModelError.self) {
+            try await client.complete(job: .ask, system: "prompt", user: "")
+        }
+        #expect(use.records.count == 1)
+        #expect(use.records.first?.outcome == .failed)
+        #expect(use.records.first?.use == TokenUse(input: 9, output: 4, costMicros: 1000))
     }
 
     @Test func absentPriceIsNilNeverZero() async throws {
@@ -255,10 +321,13 @@ func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () -> Bo
         fake.status = 502
         let use = RecordedUse()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
-        await #expect(throws: ModelError.self) { try await client.complete(job: .ask, system: "", user: "") }
+        await #expect(throws: ModelError.self) { try await client.complete(job: .ask, system: "prompt text", user: "") }
         #expect(fake.calls == 1)
         #expect(use.records.count == 1)
         #expect(use.records.first?.outcome == .failed)
+        // 5xx keeps the estimate; it is not a not-run call.
+        #expect(use.records.first?.use.estimated == true)
+        #expect((use.records.first?.use.total ?? 0) > 0)
     }
 
     @Test func transportThrowingReportsFailed() async {
@@ -276,7 +345,10 @@ func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () -> Bo
         let fake = CountingTransport()
         let use = RecordedUse()
         let gateCalls = Counter()
-        let client = ModelClient(apiKey: nil, transport: fake, usageSink: use.sink, gate: { _, _, _ in gateCalls.bump() })
+        let client = ModelClient(apiKey: nil, transport: fake, usageSink: use.sink, gate: { _, _, _ in
+            gateCalls.bump()
+            return nil as (@Sendable () -> Void)?
+        })
         await #expect(throws: ModelError.missingKey) { try await client.complete(job: .ask, system: "", user: "") }
         #expect(fake.calls == 0)
         #expect(use.records.isEmpty)
@@ -301,6 +373,7 @@ func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () -> Bo
         let seen = SeenGate()
         let client = ModelClient(apiKey: "k", transport: fake, gate: { job, model, estimate in
             seen.record(job: job, model: model, estimate: estimate)
+            return nil as (@Sendable () -> Void)?
         })
         _ = try await client.complete(job: .ask, system: "abcd", user: "efgh", maxOutputTokens: 10)
         #expect(seen.job == .ask)
@@ -337,6 +410,8 @@ func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () -> Bo
         #expect(fake.calls == 1)
         #expect(use.records.count == 1)
         #expect(use.records.first?.outcome == .failed)
+        #expect(use.records.first?.use.estimated == true)
+        #expect((use.records.first?.use.total ?? 0) > 0)
     }
 }
 
@@ -345,6 +420,7 @@ final class Counter: @unchecked Sendable {
     private var storage = 0
     var value: Int { lock.lock(); defer { lock.unlock() }; return storage }
     func bump() { lock.lock(); storage += 1; lock.unlock() }
+    var release: @Sendable () -> Void { { self.bump() } }
 }
 
 final class SeenGate: @unchecked Sendable {
@@ -359,6 +435,232 @@ final class SeenGate: @unchecked Sendable {
         self.model = model
         self.estimate = estimate
         lock.unlock()
+    }
+}
+
+// MARK: - Gate release pairing
+
+@Suite struct GateReleaseTests {
+    @Test func completeSuccessReleasesAfterSink() async throws {
+        let fake = CountingTransport()
+        let order = OrderRecorder()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: order.sink, gate: order.gate)
+        _ = try await client.complete(job: .ask, system: "", user: "")
+        #expect(order.events == ["sink", "release"])
+    }
+
+    @Test func completeFailureReleasesAfterSink() async {
+        let fake = CountingTransport()
+        fake.status = 502
+        let order = OrderRecorder()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: order.sink, gate: order.gate)
+        await #expect(throws: ModelError.self) { try await client.complete(job: .ask, system: "", user: "") }
+        #expect(order.events == ["sink", "release"])
+    }
+
+    @Test func completeCancelReleasesAfterSink() async throws {
+        let fake = CountingTransport()
+        fake.delay = .seconds(60)
+        let order = OrderRecorder()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: order.sink, gate: order.gate)
+        let task = Task { try await client.complete(job: .suggest, system: "prompt", user: "") }
+        try await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(order.events == ["sink", "release"])
+    }
+
+    @Test func completeTimeoutReleasesAfterSink() async {
+        let fake = CountingTransport()
+        fake.delay = .seconds(60)
+        let order = OrderRecorder()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: order.sink, gate: order.gate)
+        await #expect(throws: ModelError.timedOut) {
+            try await client.complete(job: .ask, system: "prompt", user: "", timeout: 0.05)
+        }
+        #expect(order.events == ["sink", "release"])
+    }
+
+    @Test func completeCancelBeforeTransportReleasesWithoutSink() async throws {
+        let fake = CountingTransport()
+        let use = RecordedUse()
+        let releases = Counter()
+        let entered = Counter()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _ in
+            entered.bump()
+            try? await Task.sleep(for: .seconds(60))
+            return releases.release
+        })
+        let task = Task { try await client.complete(job: .ask, system: "", user: "") }
+        #expect(await eventually { entered.value == 1 })
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(releases.value == 1)
+        #expect(use.records.isEmpty)
+        #expect(fake.calls == 0)
+    }
+
+    @Test func gateReturningNilReleasesNothing() async throws {
+        let fake = CountingTransport()
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _ in nil })
+        _ = try await client.complete(job: .ask, system: "", user: "")
+        #expect(use.records.count == 1)
+        #expect(fake.calls == 1)
+    }
+
+    @Test func streamingSuccessReleasesAfterSink() async throws {
+        let fake = ChunkTransport()
+        fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n".utf8)]
+        let order = OrderRecorder()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: order.sink, gate: order.gate)
+        var final: ModelReply?
+        for try await event in client.completeStreaming(job: .suggest, system: "", user: "") {
+            if case .completed(let reply) = event { final = reply }
+        }
+        #expect(final?.text == "hi")
+        #expect(order.events == ["sink", "release"])
+    }
+
+    @Test func streamingFailureReleasesAfterSink() async {
+        let fake = ChunkTransport()
+        fake.chunks = [Data("data: {\"error\":{\"message\":\"boom\"}}\n".utf8)]
+        let order = OrderRecorder()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: order.sink, gate: order.gate)
+        await #expect(throws: ModelError.self) {
+            for try await _ in client.completeStreaming(job: .suggest, system: "", user: "") {}
+        }
+        #expect(order.events == ["sink", "release"])
+    }
+
+    @Test func streamingCancelReleasesAfterSink() async throws {
+        let fake = ChunkTransport()
+        fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n".utf8)]
+        fake.hangsAfterChunks = true
+        let order = OrderRecorder()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: order.sink, gate: order.gate)
+        let consumer = Task {
+            do {
+                for try await _ in client.completeStreaming(job: .suggest, system: "prompt", user: "") {}
+            } catch {}
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        consumer.cancel()
+        _ = await consumer.value
+        #expect(await eventually { order.events == ["sink", "release"] })
+    }
+
+    @Test func streamingTimeoutReleasesAfterSink() async {
+        let fake = ChunkTransport()
+        fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n".utf8)]
+        fake.hangsAfterChunks = true
+        let order = OrderRecorder()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: order.sink, gate: order.gate)
+        await #expect(throws: ModelError.timedOut) {
+            for try await _ in client.completeStreaming(job: .suggest, system: "", user: "", timeout: 0.05) {}
+        }
+        #expect(await eventually { order.events == ["sink", "release"] })
+    }
+
+    @Test func streamingCancelBeforeTransportReleasesWithoutSink() async throws {
+        let fake = ChunkTransport()
+        let use = RecordedUse()
+        let releases = Counter()
+        let entered = Counter()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _ in
+            entered.bump()
+            try? await Task.sleep(for: .seconds(60))
+            return releases.release
+        })
+        let consumer = Task {
+            do {
+                for try await _ in client.completeStreaming(job: .ask, system: "", user: "") {}
+                return "finished"
+            } catch {
+                return "\(type(of: error))"
+            }
+        }
+        #expect(await eventually { entered.value == 1 })
+        consumer.cancel()
+        _ = await consumer.value
+        #expect(await eventually { releases.value == 1 })
+        #expect(use.records.isEmpty)
+        #expect(fake.streamCalls == 0)
+    }
+}
+
+// MARK: - Calls the server did not run
+
+@Suite struct DidNotRunTests {
+    @Test func rejectingStatusesRecordZeroEstimated() async {
+        for status in [400, 401, 403, 404, 413, 422, 429] {
+            let fake = CountingTransport()
+            fake.status = status
+            let use = RecordedUse()
+            let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+            await #expect(throws: ModelError.self) {
+                try await client.complete(job: .ask, system: "prompt text here", user: "")
+            }
+            #expect(use.records.count == 1, "status \(status)")
+            #expect(use.records.first?.outcome == .failed, "status \(status)")
+            #expect(use.records.first?.use == TokenUse.notRun, "status \(status)")
+            #expect(use.records.first?.use.total == 0, "status \(status)")
+            #expect(use.records.first?.use.estimated == true, "status \(status)")
+            #expect(use.records.first?.use.costMicros == nil, "status \(status)")
+        }
+    }
+
+    @Test func unreachableHostRecordsZeroEstimated() async {
+        for failure: Error in [
+            ModelError.unavailable("Couldn't reach example.invalid. Check your connection."),
+            URLError(.cannotConnectToHost),
+        ] {
+            let fake = CountingTransport()
+            fake.failure = failure
+            let use = RecordedUse()
+            let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+            await #expect(throws: Error.self) {
+                try await client.complete(job: .ask, system: "prompt text here", user: "")
+            }
+            #expect(use.records.first?.use == TokenUse.notRun)
+            #expect(use.records.first?.outcome == .failed)
+        }
+    }
+
+    @Test func streamingRejectingStatusRecordsZeroEstimated() async {
+        let fake = ChunkTransport()
+        fake.streamFailure = ModelError.unauthorized
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        await #expect(throws: ModelError.unauthorized) {
+            for try await _ in client.completeStreaming(job: .suggest, system: "prompt", user: "") {}
+        }
+        #expect(use.records.first?.use == TokenUse.notRun)
+        #expect(use.records.first?.outcome == .failed)
+    }
+
+    @Test func streamingUnreachableRecordsZeroEstimated() async {
+        let fake = ChunkTransport()
+        fake.streamFailure = ModelError.unavailable("Couldn't reach example.invalid. Check your connection.")
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        await #expect(throws: ModelError.self) {
+            for try await _ in client.completeStreaming(job: .suggest, system: "prompt", user: "") {}
+        }
+        #expect(use.records.first?.use == TokenUse.notRun)
+    }
+
+    @Test func streaming5xxKeepsTheEstimate() async {
+        let fake = ChunkTransport()
+        fake.streamFailure = ModelError.unavailable("The model endpoint answered 502. Try again or check Settings → AI.")
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        await #expect(throws: ModelError.self) {
+            for try await _ in client.completeStreaming(job: .suggest, system: "prompt text", user: "") {}
+        }
+        #expect(use.records.first?.outcome == .failed)
+        #expect(use.records.first?.use.estimated == true)
+        #expect((use.records.first?.use.total ?? 0) > 0)
     }
 }
 
@@ -412,7 +714,7 @@ final class SeenGate: @unchecked Sendable {
         fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"12345678\"}}]}\n\ndata: [DONE]\n".utf8)]
         let use = RecordedUse()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
-        let (_, final) = try await collect(client.stream(job: .suggest, system: "abcd", user: ""))
+        let (_, final) = try await collect(client.completeStreaming(job: .suggest, system: "abcd", user: ""))
         #expect(final?.use.estimated == true)
         #expect(final?.use.input == 1)
         #expect(final?.use.output == 2)
@@ -537,12 +839,60 @@ final class SeenGate: @unchecked Sendable {
         #expect(use.records.first?.outcome == .completed)
     }
 
+    @Test func finishReasonWithoutDoneCompletesWithUsageOnTheSameChunk() async throws {
+        let fake = ChunkTransport()
+        fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}\n".utf8)]
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        let (deltas, final) = try await collect(client.completeStreaming(job: .suggest, system: "", user: ""))
+        #expect(deltas == ["hi"])
+        #expect(final?.text == "hi")
+        #expect(final?.use == TokenUse(input: 7, output: 3))
+        #expect(use.records.first?.outcome == .completed)
+        #expect(use.records.first?.use == final?.use)
+    }
+
+    @Test func finishReasonWithoutDoneCompletesWithUsageOnALaterChunk() async throws {
+        let fake = ChunkTransport()
+        fake.chunks = [
+            Data("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n".utf8),
+            Data("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":4}}\n".utf8),
+        ]
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        let (_, final) = try await collect(client.completeStreaming(job: .suggest, system: "", user: ""))
+        #expect(final?.text == "hi")
+        #expect(final?.use == TokenUse(input: 11, output: 4))
+        #expect(use.records.first?.outcome == .completed)
+    }
+
+    @Test func finishReasonWithoutDoneAndWithoutUsageIsEstimated() async throws {
+        let fake = ChunkTransport()
+        fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"12345678\"},\"finish_reason\":\"length\"}]}\n".utf8)]
+        let client = ModelClient(apiKey: "k", transport: fake)
+        let (_, final) = try await collect(client.completeStreaming(job: .suggest, system: "abcd", user: ""))
+        #expect(final?.use.estimated == true)
+        #expect(final?.use.output == 2)
+    }
+
+    @Test func nullFinishReasonWithoutDoneStillFails() async {
+        let fake = ChunkTransport()
+        fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n".utf8)]
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        await #expect(throws: ModelError.badResponse("The model's reply ended before it was complete.")) {
+            _ = try await collect(client.completeStreaming(job: .suggest, system: "", user: ""))
+        }
+        #expect(use.records.first?.outcome == .failed)
+    }
+
     @Test func parserBuffersSplitLinesAndFlushesTheLastOne() {
         var parser = ServerSentEventParser()
         #expect(parser.feed(Data("data: {\"choices\":".utf8)).isEmpty)
         #expect(parser.feed(Data("[{\"delta\":{\"content\":\"x\"}}]}\n".utf8)) == [.delta("x")])
         #expect(parser.feed(Data("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2}}".utf8)).isEmpty)
         #expect(parser.finish() == [.usage(TokenUse(input: 1, output: 2))])
+        #expect(parser.feed(Data("data: {\"choices\":[{\"delta\":{\"content\":\"y\"},\"finish_reason\":\"stop\"}]}\n".utf8)) == [.delta("y"), .finishReason])
     }
 }
 
@@ -557,12 +907,19 @@ final class CollectedDeltas: @unchecked Sendable {
 // MARK: - AIActions jobs
 
 @Suite struct AIActionJobTests {
+    @Test func noActionMapsToABackgroundJob() {
+        let actions: [AIAction] = [.summarize, .tidy, .extract(project: "P"), .compact]
+        for action in actions {
+            #expect(!action.job.isBackground, "\(action) must not be a background job")
+        }
+    }
+
     @Test func eachActionRunsAsItsJob() async throws {
         let cases: [(AIAction, ModelJob)] = [
-            (.summarize, .summarize),
+            (.summarize, .fillIn),
             (.tidy, .fillIn),
             (.extract(project: "P"), .read),
-            (.compact, .livingNote),
+            (.compact, .fillIn),
         ]
         for (action, job) in cases {
             let fake = FakeModel()
