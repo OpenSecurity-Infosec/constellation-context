@@ -6,7 +6,9 @@ if [[ -z "${DEVELOPER_DIR:-}" && -d /Library/Developer/CommandLineTools ]]; then
   export DEVELOPER_DIR=/Library/Developer/CommandLineTools
 fi
 config="${1:-debug}"
-swift build -c "$config" --product Context --product contextctl >&2
+# One product per call: SwiftPM takes a single --product.
+swift build -c "$config" --product Context >&2
+swift build -c "$config" --product contextctl >&2
 bin="$root/.build/${config}/Context"
 if [[ ! -x "$bin" ]]; then
   bin="$(find .build -path "*${config}/Context" -type f -perm -111 ! -path "*.app/*" | head -n 1)"

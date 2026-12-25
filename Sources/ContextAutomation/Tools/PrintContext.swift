@@ -46,8 +46,11 @@ public struct PrintContextTool: ContextTool {
         let assembled = await ContextAssembler().assemble(files)
         // Never silently return an incomplete context pack — but a
         // private note left out is not incompleteness an AI caller
-        // may hear about (D37), and it must not make the call fail.
-        let blocking = assembled.warnings.filter { $0 != assembled.privateLeftOutWarning }
+        // may hear about (D37), and it must not make the call fail. An
+        // empty live context passes too: if only that one failed, the
+        // difference would tell a private context from an empty one.
+        let harmless = [ContextAssembler.emptyLiveContext, assembled.privateLeftOutWarning]
+        let blocking = assembled.warnings.filter { !harmless.contains($0) }
         guard blocking.isEmpty else {
             throw ToolError.message(
                 "Context for project \(truncatedForMessage(name)) could not be completed "

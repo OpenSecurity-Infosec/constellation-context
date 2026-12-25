@@ -472,6 +472,11 @@ private func scratchFiles(in root: URL) -> [URL] {
     let quietText = try await api.execute("print_context", arguments: ["project": "Quiet"])
     #expect(quietText.contains("QUIET_DOC_BODY"))
     #expect(!quietText.contains("PRIVATE_LIVE_BODY"))
+
+    // An empty live context answers the same way, so a private one can't be
+    // told from it.
+    try "".write(to: quiet.contextFile, atomically: true, encoding: .utf8)
+    #expect(try await api.execute("print_context", arguments: ["project": "Quiet"]) == quietText)
 }
 
 @Test func closestNamesComparisonIsCapped() {

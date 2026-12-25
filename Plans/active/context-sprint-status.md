@@ -33,9 +33,9 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | W1 Whiteboard file format | reviewed, fixes under way | Opus 5.6 Low, reviewed by Opus 5.6 | `feat/ink-core` `48dfe5a` | 409 tests, 23 drawings round-trip | Review found 14 items, 4 serious. Not in the app. Not run on cortex02 |
 | N2 Settings panel | landed | Ember 1.1 High, reviewed by the pilot | see git log | 583 tests on Matt's Mac, pictures compared with the screens | Shows General, Models and Knowledge only (D36). An unreadable settings file is not yet mentioned in the panel |
 | C2 A link that opens one note | landed | Ember 1.1 High, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac | Opening a real link with the app running and quit still needs a check |
-| C3 Tools to create, read and show notes | reviewed, fixes under way | Ember 1.1 High, reviewed by the pilot | `feat/note-tools` `6753bcb` | 585 tests, a full session by hand over a pipe | No real MCP client, and no real link opened yet |
+| C3 Tools to create, read and show notes | landed | Ember 1.1 High, reviewed by the pilot | `feat/note-tools` `e530cbd` | 653 tests on `master`, a session by hand over a pipe | No real MCP client yet, and no real link opened. The project file goes stale when a note is made private in another app, until Context next refreshes it |
 | C13 Hidden controls, new-note button | building | Ember 1.1 High | `feat/near-mouse-controls` | | |
-| A2 AI edits: the engine, no editor or tool | fixes done, joining the shared privacy check | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `7db42c2` | 609 tests | No editor, no tool, not tried in the app |
+| A2 AI edits: the engine, no editor or tool | second review | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/agent-turns` `98b150a` | 665 tests | No editor, no tool, not tried in the app |
 | M2 Usage table, meter and limits | building | Ember 1.1 High | `feat/usage-meter` | | Owns `Sources/ContextAI`, `AISettings.swift` |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
 | C18 Images and PDFs | building | Ember 1.1 High | `feat/pdf-image-readers` | | |
@@ -49,7 +49,7 @@ Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 afte
 | --- | --- |
 | `Apps/Context/ContextEditorView.swift` | C13 (header and footer only). C15 takes the text view next, then Z1 |
 | `Apps/Context/ContextAppMain.swift` | nobody (`Library.swift` too). `ContextWindowController.swift`: C13 |
-| `Sources/ContextAutomation/*`, `Sources/ContextHarness/*` | C3 |
+| `Sources/ContextAutomation/*`, `Sources/ContextHarness/*` | free, next is C4 |
 | `Sources/ContextDomain/ContextSettings.swift` | nobody |
 | `Apps/Context/SettingsWindow.swift`, `AISettings.swift`, `LinkedVaultsSettings.swift`, `Settings/*` | nobody |
 | `Sources/ContextStore/Workspace.swift` | A2 (its own cases in `apply` only) |

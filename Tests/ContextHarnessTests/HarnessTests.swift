@@ -89,6 +89,17 @@ func linkedVault() throws -> ObsidianConnector {
         #expect(out.warnings.contains { $0.contains("no longer exists") })
     }
 
+    /// A project nobody has written in is empty, not "1 private note left out".
+    @Test func missingLiveContextIsEmptyNotPrivate() async throws {
+        let ws = makeWorkspace()
+        try ws.apply(.createProject(name: "New"))
+        let p = ws.project("New")
+        try? FileManager.default.removeItem(at: p.contextFile)
+        let out = await ContextAssembler().assemble(p)
+        #expect(out.privateNotesLeftOut == 0)
+        #expect(out.warnings == [ContextAssembler.emptyLiveContext])
+    }
+
     @Test func privateLiveDocsAndLinkedNotesNeverEnterAndCountOnlyInWarnings() async throws {
         let ws = makeWorkspace()
         try ws.apply(.createProject(name: "Alpha"))

@@ -54,6 +54,9 @@ public struct ContextAssembler: Sendable {
         self.budget = budget
     }
 
+    /// Something to tell the person; nothing is missing from the pack.
+    public static let emptyLiveContext = "The live context is empty."
+
     static let textExtensions: Set<String> = ["md", "markdown", "txt"]
 
     public func assemble(
@@ -69,14 +72,16 @@ public struct ContextAssembler: Sendable {
         // the text decoded from them.
         var live = ""
         var liveLeftOut = false
-        if let data = try? Data(contentsOf: project.contextFile), !NotePrivacy.isPrivate(data: data),
-           let text = Self.decode(data) {
+        if !FileManager.default.fileExists(atPath: project.contextFile.path) {
+            // Nothing written yet: empty, not private.
+        } else if let data = try? Data(contentsOf: project.contextFile), !NotePrivacy.isPrivate(data: data),
+                  let text = Self.decode(data) {
             live = MarkdownDocument(parsing: text).body.trimmingCharacters(in: .whitespacesAndNewlines)
         } else {
             privateLeftOut += 1
             liveLeftOut = true
         }
-        if live.isEmpty, !liveLeftOut { warnings.append("The live context is empty.") }
+        if live.isEmpty, !liveLeftOut { warnings.append(Self.emptyLiveContext) }
 
         for url in project.documents() {
             let title = url.deletingPathExtension().lastPathComponent
@@ -112,10 +117,6 @@ public struct ContextAssembler: Sendable {
             }
         }
 
-        if privateLeftOut > 0 {
-            warnings.append(privateLeftOut == 1 ? "1 private note left out." : "\(privateLeftOut) private notes left out.")
-        }
-
         var text = "# \(project.name)\n\n" + (live.isEmpty ? "" : live + "\n")
         if !liveLeftOut { sources.append("Live context") }
         var truncated = false
@@ -129,7 +130,9 @@ public struct ContextAssembler: Sendable {
             text += block
             sources.append(section.title)
         }
-        return AssembledContext(project: project.name, text: text, sources: sources, warnings: warnings, truncated: truncated, privateNotesLeftOut: privateLeftOut)
+        var assembled = AssembledContext(project: project.name, text: text, sources: sources, warnings: warnings, truncated: truncated, privateNotesLeftOut: privateLeftOut)
+        if let warning = assembled.privateLeftOutWarning { assembled.warnings.append(warning) }
+        return assembled
     }
 
     private static func decode(_ data: Data) -> String? {
