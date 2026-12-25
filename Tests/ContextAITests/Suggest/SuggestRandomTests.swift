@@ -4,7 +4,7 @@ import Testing
 
 /// Random editing in a text view this file models by itself. It knows
 /// nothing of how the suggester works, only what it must never do.
-@Suite @MainActor struct SuggestRandomTests {
+@Suite(.timeLimit(.minutes(120))) @MainActor struct SuggestRandomTests {
     struct Random { // SplitMix64
         var state: UInt64
         mutating func below(_ n: Int) -> Int {
@@ -84,17 +84,21 @@ import Testing
             if n % 100 == 0 { print("suggest-random seeds from \(seed)") }
             let d = Desk(models: 2, delay: 150), v = TextView(d)
             let replies = ["and all llamas sleep", "Then we left.", "so it goes on and on", "wörter 🎉 später"]
-            var asks: [(before: String, line: String, reply: String, byHand: Bool)] = []
+            var asks: [(before: String, line: String, reply: String)] = []
             var alone: [(String, String)] = [] // Asked by itself in this note.
-            var byHand = false, step = 0, act = ""
+            var pressed: (String, String)? // Where the key was pressed and is still owed a request.
+            var step = 0, act = ""
             func fail(_ what: String) { failures += 1; Issue.record("seed \(seed) step \(step) \(act): \(what)") }
             for (m, model) in d.models.enumerated() {
+                model.endsLateBy = [0, 80, 600][n % 3]
                 model.reply = { replies[($0 + m) % replies.count] }
                 model.onCall = { [weak d, weak v] in
                     guard let d, let v, let call = d.models[m].calls.last else { return }
                     if !d.mayRead.on { fail("asked about a private note") }
                     if v.marked != nil || v.selection.length > 0 { fail("asked while composing or selecting") }
+                    let byHand = pressed.map { $0 == (v.before, v.line) } == true
                     if m == 0 {
+                        pressed = nil
                         if call.page != v.before { fail("sent another page than the one before the cursor") }
                         if !byHand {
                             if !v.line.isEmpty { fail("asked by itself in the middle of a line") }
@@ -103,7 +107,7 @@ import Testing
                             alone.append((v.before, v.line))
                         }
                     }
-                    asks.append((call.page, m == 0 ? v.line : asks.last?.line ?? "", call.reply, m > 0 || byHand))
+                    asks.append((call.page, m == 0 ? v.line : asks.last?.line ?? "", call.reply))
                 }
             }
             v.tell()
@@ -135,12 +139,13 @@ import Testing
                 default:
                     act = "command"
                     switch r.below(4) {
-                    case 0: byHand = true; d.s.askByHand(); await d.settle(); byHand = false
+                    case 0: if d.mayRead.on, v.marked == nil, v.selection.length == 0 { pressed = (v.before, v.line) }; d.s.askByHand()
                     case 1: d.s.nextModel()
                     case 2: d.s.previousModel()
                     default: d.s.clear(); if d.shown != nil { fail("shown after Esc") }
                     }
                 }
+                if let place = pressed, place != (v.before, v.line) { pressed = nil }
                 for wait in [0, [0, 0, 100, 400, 900][r.below(5)]] {
                     if wait > 0 { await d.pass(wait) }
                     guard let offer = d.shown else { continue }
