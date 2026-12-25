@@ -21,7 +21,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | P5 Read the router's existing work | landed | Sonnet 5.6 | report only | Code read, nothing run | |
 | P3 Newest Context code | landed | Pilot | `sephiroth-latest` | Full suite on the base | |
 | P4 Contracts | landed | Pilot | D26 to D35 | | |
-| O1 Storage interface (another repo) | building | Opus 5.6 Low | own branch there | | |
+| O1 Storage interface (another repo) | ready, needs a thread in that project | Opus 5.6 Low | | | |
 | C1 Copy, paste, undo | building | Ember 1.1 High | `fix/edit-menu` | | |
 | A0 MCP server repair | building | Ember 1.1 High | `fix/mcp-server` | | |
 | M1 Usage on every model call | building | Ember 1.1 High | `feat/model-usage` | | |
