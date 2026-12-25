@@ -5,11 +5,13 @@ import Testing
 final class FakeModel: ModelTransport, @unchecked Sendable {
     var status = 200
     var reply: Any = "ok"
+    private(set) var postCalls = 0
     private(set) var lastURL: URL?
     private(set) var lastHeaders: [String: String] = [:]
     private(set) var lastBody: [String: Any] = [:]
 
     func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
+        postCalls += 1
         lastURL = url
         lastHeaders = headers
         lastBody = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
@@ -24,7 +26,7 @@ final class FakeModel: ModelTransport, @unchecked Sendable {
     @Test func sendsAnOpenAICompatibleRequest() async throws {
         let fake = FakeModel()
         let client = ModelClient(apiKey: "k", transport: fake)
-        #expect(try await client.complete(system: "sys", user: "hello") == "ok")
+        #expect(try await client.complete(job: .ask, system: "sys", user: "hello").text == "ok")
         #expect(fake.lastURL?.absoluteString == "https://infer.cxn.sh/v1/chat/completions")
         #expect(fake.lastHeaders["Authorization"] == "Bearer k")
         #expect(fake.lastBody["model"] as? String == "gpt-6.1-terra")
@@ -34,19 +36,19 @@ final class FakeModel: ModelTransport, @unchecked Sendable {
 
     @Test func mapsFailures() async {
         let fake = FakeModel()
-        await #expect(throws: ModelError.missingKey) { try await ModelClient(apiKey: nil, transport: fake).complete(system: "", user: "") }
+        await #expect(throws: ModelError.missingKey) { try await ModelClient(apiKey: nil, transport: fake).complete(job: .ask, system: "", user: "") }
         fake.status = 401
-        await #expect(throws: ModelError.unauthorized) { try await ModelClient(apiKey: "k", transport: fake).complete(system: "", user: "") }
+        await #expect(throws: ModelError.unauthorized) { try await ModelClient(apiKey: "k", transport: fake).complete(job: .ask, system: "", user: "") }
         fake.status = 429
-        await #expect(throws: ModelError.rateLimited) { try await ModelClient(apiKey: "k", transport: fake).complete(system: "", user: "") }
+        await #expect(throws: ModelError.rateLimited) { try await ModelClient(apiKey: "k", transport: fake).complete(job: .ask, system: "", user: "") }
         fake.status = 502
-        await #expect(throws: ModelError.self) { try await ModelClient(apiKey: "k", transport: fake).complete(system: "", user: "") }
+        await #expect(throws: ModelError.self) { try await ModelClient(apiKey: "k", transport: fake).complete(job: .ask, system: "", user: "") }
     }
 
     @Test func readsTextPartsReplies() async throws {
         let fake = FakeModel()
         fake.reply = [["type": "text", "text": "a"], ["type": "text", "text": "b"]]
-        #expect(try await ModelClient(apiKey: "k", transport: fake).complete(system: "", user: "") == "ab")
+        #expect(try await ModelClient(apiKey: "k", transport: fake).complete(job: .ask, system: "", user: "").text == "ab")
         #expect(throws: ModelError.self) { try ModelClient.text(from: Data("{}".utf8)) }
     }
 }
@@ -103,8 +105,8 @@ final class FakeModel: ModelTransport, @unchecked Sendable {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["CONTEXT_LIVE_AI_KEY"] != nil))
     func realEndpointAnswers() async throws {
         let key = ProcessInfo.processInfo.environment["CONTEXT_LIVE_AI_KEY"]
-        let reply = try await ModelClient(apiKey: key).complete(system: "Reply with the single word: pong", user: "ping")
-        #expect(reply.lowercased().contains("pong"))
+        let reply = try await ModelClient(apiKey: key).complete(job: .ask, system: "Reply with the single word: pong", user: "ping")
+        #expect(reply.text.lowercased().contains("pong"))
     }
 }
 

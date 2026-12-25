@@ -1,14 +1,33 @@
 import Foundation
 
+/// Which JSON field carries the output cap for a model. The CXN
+/// router forwards one spelling per model and rejects requests that
+/// send both: catalog models advertise `max_completion_tokens`, older
+/// ones take `max_tokens`. The default is the newer spelling.
+public enum OutputCapField: String, Equatable, Sendable {
+    case maxCompletionTokens = "max_completion_tokens"
+    case maxTokens = "max_tokens"
+}
+
 /// Where AI requests go. Default: the CXN router's OpenAI-compatible
 /// endpoint with `gpt-6.1-terra`, as in the local opencode config.
 public struct ModelConfig: Equatable, Sendable {
     public var baseURL: URL
     public var model: String
+    public var outputCapField: OutputCapField
+    /// Output cap used when a call does not name one. Nil means no cap
+    /// is sent, matching the pre-meter behaviour of whole-note actions.
+    public var maxOutputTokens: Int?
 
-    public init(baseURL: URL, model: String) {
+    public init(
+        baseURL: URL, model: String,
+        outputCapField: OutputCapField = .maxCompletionTokens,
+        maxOutputTokens: Int? = nil
+    ) {
         self.baseURL = baseURL
         self.model = model
+        self.outputCapField = outputCapField
+        self.maxOutputTokens = maxOutputTokens
     }
 
     public static let defaultBaseURL = "https://infer.cxn.sh/v1"
@@ -26,6 +45,9 @@ public enum ModelError: Error, Equatable, Sendable {
     case missingKey
     case unauthorized
     case rateLimited
+    case timedOut
+    /// The gate refused the call before anything was sent.
+    case gateRefused(String)
     case unavailable(String)
     case badResponse(String)
 
@@ -34,23 +56,77 @@ public enum ModelError: Error, Equatable, Sendable {
         case .missingKey: "Add an API key in Settings → AI."
         case .unauthorized: "The model endpoint rejected the API key. Check Settings → AI."
         case .rateLimited: "The model endpoint is busy. Try again in a moment."
+        case .timedOut: "The model request timed out. Try again in a moment."
+        case .gateRefused(let why): why
         case .unavailable(let why), .badResponse(let why): why
+        }
+    }
+}
+
+extension ModelError {
+    /// The error for a non-success HTTP status, or nil for 2xx.
+    /// Messages name the status only -- never a key or a reply body.
+    static func forStatus(_ status: Int) -> ModelError? {
+        switch status {
+        case 200..<300: nil
+        case 401, 403: .unauthorized
+        case 429: .rateLimited
+        default: .unavailable("The model endpoint answered \(status). Try again or check Settings → AI.")
         }
     }
 }
 
 public protocol ModelTransport: Sendable {
     func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data)
+
+    /// Streaming counterpart of `post`: yields raw chunks as they
+    /// arrive. The timeout bounds the whole request. The default
+    /// implementation previews transports that only implement `post`
+    /// by wrapping their single reply as one SSE event plus `[DONE]`,
+    /// so existing fakes keep working unchanged.
+    func stream(_ url: URL, headers: [String: String], body: Data, timeout: TimeInterval) -> AsyncThrowingStream<Data, Error>
+
+    /// `post` with a request timeout. The default ignores the timeout
+    /// (the client still enforces a wall-clock deadline itself); the
+    /// URLSession transport overrides it.
+    func post(_ url: URL, headers: [String: String], body: Data, timeout: TimeInterval) async throws -> (status: Int, data: Data)
+}
+
+extension ModelTransport {
+    public func post(_ url: URL, headers: [String: String], body: Data, timeout: TimeInterval) async throws -> (status: Int, data: Data) {
+        try await post(url, headers: headers, body: body)
+    }
+
+    public func stream(_ url: URL, headers: [String: String], body: Data, timeout: TimeInterval) -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let (status, data) = try await post(url, headers: headers, body: body)
+                    if let error = ModelError.forStatus(status) {
+                        continuation.finish(throwing: error)
+                        return
+                    }
+                    let json = String(decoding: data, as: UTF8.self)
+                    continuation.yield(Data("data: \(json)\n\ndata: [DONE]\n\n".utf8))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }
 
 public struct URLSessionModelTransport: ModelTransport {
     public init() {}
 
     public func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
-        var request = URLRequest(url: url, timeoutInterval: 120)
-        request.httpMethod = "POST"
-        request.httpBody = body
-        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        try await post(url, headers: headers, body: body, timeout: 120)
+    }
+
+    public func post(_ url: URL, headers: [String: String], body: Data, timeout: TimeInterval) async throws -> (status: Int, data: Data) {
+        var request = Self.makeRequest(url: url, headers: headers, body: body, timeout: timeout)
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
@@ -62,50 +138,331 @@ public struct URLSessionModelTransport: ModelTransport {
             throw ModelError.unavailable("Couldn't reach \(url.host ?? "the model endpoint"). Check your connection.")
         }
     }
+
+    public func stream(_ url: URL, headers: [String: String], body: Data, timeout: TimeInterval) -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                let request = Self.makeRequest(url: url, headers: headers, body: body, timeout: timeout)
+                do {
+                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    if let error = ModelError.forStatus(status) {
+                        // Drain the error body so the connection can be
+                        // reused; its contents never reach an error.
+                        for try await _ in bytes {}
+                        continuation.finish(throwing: error)
+                        return
+                    }
+                    var buffer = Data()
+                    buffer.reserveCapacity(8192)
+                    for try await byte in bytes {
+                        buffer.append(byte)
+                        if byte == 0x0A || buffer.count >= 8192 {
+                            continuation.yield(buffer)
+                            buffer.removeAll(keepingCapacity: true)
+                        }
+                    }
+                    if !buffer.isEmpty { continuation.yield(buffer) }
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish(throwing: CancellationError())
+                } catch let error as URLError where error.code == .cancelled {
+                    continuation.finish(throwing: CancellationError())
+                } catch {
+                    continuation.finish(throwing: ModelError.unavailable("Couldn't reach \(url.host ?? "the model endpoint"). Check your connection."))
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private static func makeRequest(url: URL, headers: [String: String], body: Data, timeout: TimeInterval) -> URLRequest {
+        var request = URLRequest(url: url, timeoutInterval: timeout > 0 ? timeout : 120)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        return request
+    }
 }
 
-/// Minimal OpenAI-compatible chat completion client: one system and one
-/// user message in, the assistant's text out. No streaming in the MVP.
+/// Minimal OpenAI-compatible chat completion client. Every call names
+/// its `ModelJob`; there is no default, so the compiler finds every
+/// caller. Every reply carries a `TokenUse`, and `usageSink` is
+/// called exactly once per request that reached the transport.
 public struct ModelClient: Sendable {
     public var config: ModelConfig
     public var apiKey: String?
     public var transport: any ModelTransport
+    public var usageSink: UsageSink?
+    public var gate: ModelGate?
 
-    public init(config: ModelConfig = .standard, apiKey: String?, transport: any ModelTransport = URLSessionModelTransport()) {
+    public init(
+        config: ModelConfig = .standard, apiKey: String?,
+        transport: any ModelTransport = URLSessionModelTransport(),
+        usageSink: UsageSink? = nil, gate: ModelGate? = nil
+    ) {
         self.config = config
         self.apiKey = apiKey
         self.transport = transport
+        self.usageSink = usageSink
+        self.gate = gate
     }
 
-    public func complete(system: String, user: String) async throws -> String {
+    /// One non-streaming completion. `maxOutputTokens` overrides the
+    /// config cap for this call; a nil value uses the config cap, and
+    /// no cap is sent when both are nil. A non-positive cap is treated
+    /// as no cap. `timeout` is a wall-clock deadline in seconds; 0 or
+    /// negative means no client deadline (the transport default
+    /// applies).
+    public func complete(
+        job: ModelJob, system: String, user: String,
+        maxOutputTokens: Int? = nil, timeout: TimeInterval = 120
+    ) async throws -> ModelReply {
         guard let apiKey, !apiKey.isEmpty else { throw ModelError.missingKey }
-        let body = try JSONSerialization.data(withJSONObject: [
+        let estimate = Self.estimatedTokens(system: system, user: user, cap: effectiveCap(maxOutputTokens))
+        if let gate {
+            try await gate(job, config.model, estimate)
+        }
+        try Task.checkCancellation()
+        let spent = OnceFlag()
+        func report(_ outcome: ModelOutcome, _ use: TokenUse, model: String? = nil) {
+            guard spent.claim() else { return }
+            usageSink?(UsageRecord(job: job, model: model ?? config.model, use: use, outcome: outcome))
+        }
+        let body: Data
+        do {
+            body = try makeBody(system: system, user: user, stream: false, cap: effectiveCap(maxOutputTokens))
+        } catch {
+            // A body that cannot be built never reached the transport.
+            throw ModelError.badResponse("The request couldn't be prepared.")
+        }
+        let url = config.baseURL.appendingPathComponent("chat/completions")
+        let headers = ["Authorization": "Bearer \(apiKey)", "Content-Type": "application/json"]
+        do {
+            let (status, data) = try await withDeadline(timeout) {
+                try await transport.post(url, headers: headers, body: body, timeout: timeout)
+            }
+            if let error = ModelError.forStatus(status) { throw error }
+            let reply = try Self.reply(from: data, fallbackModel: config.model, system: system, user: user)
+            report(.completed, reply.use, model: reply.model)
+            return reply
+        } catch is CancellationError {
+            report(.cancelled, .estimated(inputText: system + user, outputText: ""))
+            throw CancellationError()
+        } catch is DeadlineExceeded {
+            report(.failed, .estimated(inputText: system + user, outputText: ""))
+            throw ModelError.timedOut
+        } catch {
+            report(.failed, .estimated(inputText: system + user, outputText: ""))
+            throw error
+        }
+    }
+
+    /// Streaming completion: yields `.delta` text events, then one
+    /// `.completed` reply with the final usage. Sending
+    /// `"stream_options": {"include_usage": true}` makes the endpoint
+    /// put counts in a last chunk whose `choices` list is empty.
+    /// Cancelling the consuming task (or breaking out of the loop)
+    /// cancels the request; a reply cut short that way is reported to
+    /// the sink as cancelled with an estimated use. Production starts
+    /// when the stream is created. The gate runs before the transport;
+    /// a refusal throws from the stream and reaches neither transport
+    /// nor sink.
+    public func completeStreaming(
+        job: ModelJob, system: String, user: String,
+        maxOutputTokens: Int? = nil, timeout: TimeInterval = 120
+    ) -> AsyncThrowingStream<ModelStreamEvent, Error> {
+        let config = self.config
+        let transport = self.transport
+        let sink = usageSink
+        let gate = self.gate
+        let apiKey = self.apiKey
+        let cap = effectiveCap(maxOutputTokens)
+        let estimate = Self.estimatedTokens(system: system, user: user, cap: cap)
+        let spent = OnceFlag()
+        func report(_ outcome: ModelOutcome, _ use: TokenUse, model: String? = nil) {
+            guard spent.claim() else { return }
+            sink?(UsageRecord(job: job, model: model ?? config.model, use: use, outcome: outcome))
+        }
+        return AsyncThrowingStream { continuation in
+            let taskBox = ProducerTaskBox()
+            let timedOut = SharedFlag()
+            let producer = Task {
+                let watchdog: Task<Void, Never>? = timeout > 0 ? Task {
+                    try? await Task.sleep(for: .seconds(min(timeout, 3600)))
+                    guard !Task.isCancelled else { return }
+                    timedOut.set()
+                    taskBox.producer?.cancel()
+                } : nil
+                defer { watchdog?.cancel() }
+                var text = ""
+                var use: TokenUse?
+                var model = config.model
+                var sawDone = false
+                var reachedTransport = false
+                do {
+                    guard let apiKey, !apiKey.isEmpty else { throw ModelError.missingKey }
+                    if let gate {
+                        try await gate(job, config.model, estimate)
+                    }
+                    try Task.checkCancellation()
+                    let body = try makeBody(system: system, user: user, stream: true, cap: cap)
+                    let url = config.baseURL.appendingPathComponent("chat/completions")
+                    let stream = transport.stream(url, headers: [
+                        "Authorization": "Bearer \(apiKey)",
+                        "Content-Type": "application/json",
+                    ], body: body, timeout: timeout)
+                    reachedTransport = true
+                    var parser = ServerSentEventParser()
+                    for try await chunk in stream {
+                        try Task.checkCancellation()
+                        for event in parser.feed(chunk) {
+                            switch event {
+                            case .delta(let delta):
+                                text += delta
+                                continuation.yield(.delta(delta))
+                            case .usage(let chunkUse):
+                                use = chunkUse
+                            case .model(let chunkModel):
+                                model = chunkModel
+                            case .done:
+                                sawDone = true
+                            case .serverError:
+                                throw ModelError.unavailable("The model endpoint reported an error during streaming.")
+                            }
+                            if sawDone { break }
+                        }
+                        if sawDone { break }
+                    }
+                    if !sawDone {
+                        if timedOut.get() { throw DeadlineExceeded() }
+                        try Task.checkCancellation()
+                        for event in parser.finish() {
+                            switch event {
+                            case .delta(let delta):
+                                text += delta
+                                continuation.yield(.delta(delta))
+                            case .usage(let chunkUse):
+                                use = chunkUse
+                            case .model(let chunkModel):
+                                model = chunkModel
+                            case .done:
+                                sawDone = true
+                            case .serverError:
+                                throw ModelError.unavailable("The model endpoint reported an error during streaming.")
+                            }
+                        }
+                    }
+                    guard sawDone else {
+                        throw ModelError.badResponse("The model's reply ended before it was complete.")
+                    }
+                    let finalUse: TokenUse = (use?.total ?? 0) > 0
+                        ? (use ?? .estimated(inputText: system + user, outputText: text))
+                        : .estimated(inputText: system + user, outputText: text)
+                    if reachedTransport {
+                        report(.completed, finalUse, model: model)
+                    }
+                    continuation.yield(.completed(ModelReply(text: text, model: model, use: finalUse)))
+                    continuation.finish()
+                } catch is CancellationError {
+                    if timedOut.get() {
+                        if reachedTransport {
+                            report(.failed, use ?? .estimated(inputText: system + user, outputText: text))
+                        }
+                        continuation.finish(throwing: ModelError.timedOut)
+                    } else {
+                        if reachedTransport {
+                            report(.cancelled, use ?? .estimated(inputText: system + user, outputText: text))
+                        }
+                        continuation.finish(throwing: CancellationError())
+                    }
+                } catch is DeadlineExceeded {
+                    if reachedTransport {
+                        report(.failed, use ?? .estimated(inputText: system + user, outputText: text))
+                    }
+                    continuation.finish(throwing: ModelError.timedOut)
+                } catch {
+                    if reachedTransport {
+                        report(.failed, use ?? .estimated(inputText: system + user, outputText: text))
+                    }
+                    continuation.finish(throwing: error)
+                }
+            }
+            taskBox.producer = producer
+            continuation.onTermination = { _ in
+                // The consumer went away (cancelled task or a broken
+                // loop). Cancelling the producer ends its transport
+                // iteration and lands in the cancelled report above.
+                producer.cancel()
+            }
+        }
+    }
+
+    /// Alias for `completeStreaming`.
+    public func stream(
+        job: ModelJob, system: String, user: String,
+        maxOutputTokens: Int? = nil, timeout: TimeInterval = 120
+    ) -> AsyncThrowingStream<ModelStreamEvent, Error> {
+        completeStreaming(job: job, system: system, user: user, maxOutputTokens: maxOutputTokens, timeout: timeout)
+    }
+
+    private func effectiveCap(_ override: Int?) -> Int? {
+        let cap = override ?? config.maxOutputTokens
+        guard let cap, cap > 0 else { return nil }
+        return cap
+    }
+
+    private func makeBody(system: String, user: String, stream: Bool, cap: Int?) throws -> Data {
+        var object: [String: Any] = [
             "model": config.model,
-            "stream": false,
+            "stream": stream,
             "messages": [
                 ["role": "system", "content": system],
                 ["role": "user", "content": user],
             ],
-        ])
-        let url = config.baseURL.appendingPathComponent("chat/completions")
-        let (status, data) = try await transport.post(url, headers: [
-            "Authorization": "Bearer \(apiKey)",
-            "Content-Type": "application/json",
-        ], body: body)
-        switch status {
-        case 200..<300: break
-        case 401, 403: throw ModelError.unauthorized
-        case 429: throw ModelError.rateLimited
-        default:
-            throw ModelError.unavailable("The model endpoint answered \(status). Try again or check Settings → AI.")
+        ]
+        if let cap {
+            object[config.outputCapField.rawValue] = cap
         }
-        return try Self.text(from: data)
+        if stream {
+            object["stream_options"] = ["include_usage": true]
+        }
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+
+    private static func estimatedTokens(system: String, user: String, cap: Int?) -> Int {
+        (system.count + user.count + 3) / 4 + (cap ?? 0)
+    }
+
+    /// A non-streaming reply: text, serving model and token use. With
+    /// no usable usage object the counts are estimated from the
+    /// prompt and reply text.
+    static func reply(from data: Data, fallbackModel: String, system: String, user: String) throws -> ModelReply {
+        guard let json = try? JSONSerialization.jsonObject(with: JSONNumberSanitizer.sanitized(data)) as? [String: Any] else {
+            throw ModelError.badResponse("The model's reply wasn't in the expected format.")
+        }
+        let text = try text(from: json)
+        let model = (json["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackModel
+        var use: TokenUse?
+        if let usageObject = json["usage"] as? [String: Any] {
+            use = TokenUse(json: usageObject)
+        }
+        let finalUse: TokenUse = (use?.total ?? 0) > 0
+            ? (use ?? .estimated(inputText: system + user, outputText: text))
+            : .estimated(inputText: system + user, outputText: text)
+        return ModelReply(text: text, model: model, use: finalUse)
     }
 
     /// `choices[0].message.content`, as a string or an array of text parts.
     static func text(from data: Data) throws -> String {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = json["choices"] as? [[String: Any]],
+        guard let json = try? JSONSerialization.jsonObject(with: JSONNumberSanitizer.sanitized(data)) as? [String: Any] else {
+            throw ModelError.badResponse("The model's reply wasn't in the expected format.")
+        }
+        return try text(from: json)
+    }
+
+    static func text(from json: [String: Any]) throws -> String {
+        guard let choices = json["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any]
         else { throw ModelError.badResponse("The model's reply wasn't in the expected format.") }
         if let s = message["content"] as? String { return s }
@@ -113,5 +470,77 @@ public struct ModelClient: Sendable {
             return parts.compactMap { $0["text"] as? String }.joined()
         }
         throw ModelError.badResponse("The model's reply had no text.")
+    }
+}
+
+// MARK: - Internal helpers
+
+private struct DeadlineExceeded: Error, Sendable {}
+
+/// Claims a single report, so a racing deadline, cancellation and
+/// completion cannot report twice.
+private final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
+    }
+}
+
+private final class SharedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    func set() {
+        lock.lock()
+        value = true
+        lock.unlock()
+    }
+
+    func get() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
+private final class ProducerTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Task<Void, Never>?
+
+    var producer: Task<Void, Never>? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+        set {
+            lock.lock()
+            stored = newValue
+            lock.unlock()
+        }
+    }
+}
+
+/// Races an operation against a wall-clock deadline. The deadline
+/// throws `DeadlineExceeded` and cancels the operation; a timeout of
+/// 0 or less means no deadline. Cancelling the caller cancels the
+/// operation and surfaces `CancellationError`.
+private func withDeadline<T: Sendable>(_ timeout: TimeInterval, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+    guard timeout > 0 else { return try await operation() }
+    return try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask { try await operation() }
+        group.addTask {
+            try await Task.sleep(for: .seconds(min(timeout, 3600)))
+            throw DeadlineExceeded()
+        }
+        defer { group.cancelAll() }
+        guard let first = try await group.next() else { throw CancellationError() }
+        return first
     }
 }

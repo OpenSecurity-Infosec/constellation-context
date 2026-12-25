@@ -38,6 +38,19 @@ public enum AIAction: Equatable, Hashable, Sendable {
         }
     }
 
+    /// The meter job this action runs as. The draft job list has no
+    /// generic "edit" job: tidy is the foreground in-note rewrite
+    /// (`fillIn`), extract reads a note (`read`), and compact is
+    /// background upkeep of a project's live context (`livingNote`).
+    var job: ModelJob {
+        switch self {
+        case .summarize: .summarize
+        case .tidy: .fillIn
+        case .extract: .read
+        case .compact: .livingNote
+        }
+    }
+
     func user(note: String, projectContext: String?) -> String {
         switch self {
         case .extract:
@@ -74,7 +87,7 @@ public struct AIActions: Sendable {
     /// For `.extract`, `original` and `proposed` are the project's live
     /// context before and after; otherwise they are the note itself.
     public func propose(_ action: AIAction, note: String, projectContext: String? = nil) async throws -> Proposal {
-        let reply = Self.clean(try await client.complete(system: action.system, user: action.user(note: note, projectContext: projectContext)))
+        let reply = Self.clean(try await client.complete(job: action.job, system: action.system, user: action.user(note: note, projectContext: projectContext)).text)
         switch action {
         case .summarize:
             guard !reply.isEmpty else { return Proposal(action: action, original: note, proposed: note) }
