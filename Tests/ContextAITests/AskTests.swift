@@ -179,7 +179,9 @@ import Testing
     @Test func aNoteThatCannotHoldChangesIsNotOfferedThem() async throws {
         let (asker, fake) = asker("ANSWER\nok")
         _ = try await asker.ask(AskRequest(question: "q", subject: AskSubject(kind: .note, text: "x"), canChange: false))
-        #expect(!(fake.messages.first?["content"] ?? "").contains("CHANGE:"))
+        let system = fake.messages.first?["content"] ?? ""
+        #expect(system.contains("ANSWER"))
+        #expect(system.contains("CHANGE") == false)
     }
 
     @Test func theJobIsTheAskJobAndAnAnswerStreamsIn() async throws {

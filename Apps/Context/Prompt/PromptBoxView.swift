@@ -50,7 +50,7 @@ struct PromptBoxView: View {
         .accessibilityElement(children: .contain)
     }
 
-    private var radius: CGFloat { isPill ? CtxMetrics.pillHeight / 2 : CtxMetrics.popoverRadius }
+    private var radius: CGFloat { isPill ? (box.fieldHeight + 26) / 2 : CtxMetrics.popoverRadius }
 
     @ViewBuilder
     private var surface: some View {

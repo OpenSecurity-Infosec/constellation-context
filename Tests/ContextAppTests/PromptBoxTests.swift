@@ -4,6 +4,7 @@ import ContextAI
 import ContextDomain
 @testable import ContextStore
 import ContextVault
+import CryptoKit
 import Foundation
 import Testing
 
@@ -256,6 +257,7 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         let desk = try Desk("Notes for Marsh\nthe jump box moves\n")
         defer { desk.close() }
         _ = try desk.workspace.apply(.createProject(name: "Marsh"))
+        _ = try desk.workspace.apply(.createNote(.project("Marsh"), text: "Notes for Marsh\nthe jump box moves\n"))
         _ = try desk.workspace.apply(.createNote(.project("Marsh"), text: "A second note about the VPN renewal\n"))
         let tap = AskTap(reply: "ANSWER\nOk.")
         desk.controller.aiClient = { ModelClient(apiKey: "made-up", transport: tap) }
@@ -502,14 +504,17 @@ final class AskTap: ModelTransport, @unchecked Sendable {
     }
 
     @Test func aNoteWithPartsLeftOutSendsNothing() async throws {
-        let (desk, _, tap) = try make("a note\n")
+        let page = "a note\n"
+        let (desk, _, tap) = try make(page)
         defer { desk.close() }
-        // A companion note of a file that sits beside it, with a part left out.
-        try desk.saveOutside("the file\n", to: desk.vault.scratch.appendingPathComponent("Sample"))
-        try desk.saveOutside("---\nsource: Sample\nsource_hash: 0000\nleave_out:\n  - \"abc\"\n---\nMine.\n")
+        let hash = SHA256.hash(data: Data(page.utf8)).map { String(format: "%02x", $0) }.joined()
+        // The note's companion, beside its file, keeps a part from AIs.
+        let place = URL(fileURLWithPath: desk.url.path + ".md")
+        try desk.saveOutside("---\nsource: \(desk.url.lastPathComponent)\nsource_hash: \(hash)\nleave_out: [p1]\n---\n", to: place)
         ask("what?", in: desk)
         await until("refused") { !desk.controller.prompt.isWorking }
         #expect(tap.sent.isEmpty)
+        #expect(desk.controller.prompt.outcome == .failed(AIActionError.privateNote.message, needsSettings: false))
     }
 
     @Test func passwordsAreBlackedOutInWhatIsSent() async throws {

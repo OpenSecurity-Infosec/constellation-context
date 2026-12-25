@@ -73,7 +73,7 @@ import Testing
         box.send()
         try picture(window, "\(tag)-4-working")
         tap.release()
-        for _ in 0..<4000 where box.isWorking { desk.pump(0.02) }
+        for _ in 0..<4000 where box.isWorking { try? await Task.sleep(for: .milliseconds(20)) }
         try picture(window, "\(tag)-5-answer")
 
         box.close()
@@ -85,7 +85,7 @@ import Testing
         box.send()
         for _ in 0..<4000 {
             if case .held = box.outcome { break }
-            desk.pump(0.02)
+            try? await Task.sleep(for: .milliseconds(20))
         }
         await desk.settleHeld()
         try picture(window, "\(tag)-6-held")
@@ -115,7 +115,7 @@ import Testing
         desk.controller.prompt.field.string = "what is the login?"
         desk.controller.prompt.words = "what is the login?"
         desk.controller.prompt.send()
-        for _ in 0..<4000 where desk.controller.prompt.isWorking { desk.pump(0.02) }
+        for _ in 0..<4000 where desk.controller.prompt.isWorking { try? await Task.sleep(for: .milliseconds(20)) }
         try picture(window, "navy-1180x760-7-private")
         #expect(tap.sent.isEmpty)
     }

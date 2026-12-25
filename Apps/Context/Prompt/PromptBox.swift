@@ -481,6 +481,8 @@ final class PromptBox: ObservableObject {
 
     /// The answer so far, while it comes.
     private func streamed(_ text: String) {
+        // A piece that arrives after the answer is whole, or after Stop, is old.
+        guard task != nil else { return }
         switch outcome {
         case .working, .answer(_, isStreaming: true): outcome = .answer(text, isStreaming: true)
         default: break
