@@ -59,11 +59,14 @@ public struct AskRequest: Sendable {
     }
 
     var system: String {
-        var text = """
+        var text = canChange ? """
         You help a person work on their notes. Reply in exactly one of two ways. The first line of your reply is \
         ANSWER or CHANGE, alone on the line.
 
         ANSWER: the lines after it are your answer in short, plain Markdown, for the person to read.
+        """ : """
+        You help a person work on their notes. The first line of your reply is ANSWER, alone on the line. The \
+        lines after it are your answer in short, plain Markdown, for the person to read.
         """
         if canChange {
             text += """

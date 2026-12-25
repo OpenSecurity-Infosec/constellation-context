@@ -6,12 +6,13 @@ import ContextStore
 extension ContextWindowController {
     func installPrompt() {
         guard let container = window.contentView else { return }
+        let first = workspace
         prompt.install(in: container, environment: PromptEnvironment(
             editor: editor,
-            workspace: { [unowned self] in workspace },
-            note: { [unowned self] in (pad, noteID) },
-            client: { [unowned self] in aiClient() },
-            flush: { [unowned self] in flushNow() },
+            workspace: { [weak self] in self?.workspace ?? first },
+            note: { [weak self] in self.map { ($0.pad, $0.noteID) } },
+            client: { [weak self] in self?.aiClient() ?? AIConfig.client },
+            flush: { [weak self] in self?.flushNow() },
             openSettings: { SettingsWindowController.shared.show(settingID: "aiModel") }))
     }
 

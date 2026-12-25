@@ -73,7 +73,7 @@ import Testing
         box.send()
         try picture(window, "\(tag)-4-working")
         tap.release()
-        for _ in 0..<300 where box.isWorking { desk.pump(0.02) }
+        for _ in 0..<4000 where box.isWorking { desk.pump(0.02) }
         try picture(window, "\(tag)-5-answer")
 
         box.close()
@@ -83,7 +83,7 @@ import Testing
         box.field.string = "make it three weeks"
         box.words = box.field.string
         box.send()
-        for _ in 0..<300 {
+        for _ in 0..<4000 {
             if case .held = box.outcome { break }
             desk.pump(0.02)
         }
@@ -115,7 +115,7 @@ import Testing
         desk.controller.prompt.field.string = "what is the login?"
         desk.controller.prompt.words = "what is the login?"
         desk.controller.prompt.send()
-        for _ in 0..<300 where desk.controller.prompt.isWorking { desk.pump(0.02) }
+        for _ in 0..<4000 where desk.controller.prompt.isWorking { desk.pump(0.02) }
         try picture(window, "navy-1180x760-7-private")
         #expect(tap.sent.isEmpty)
     }

@@ -46,6 +46,7 @@ struct PromptBoxView: View {
                 .allowsHitTesting(false)
         }
         .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .padding(.horizontal, 1)
         .accessibilityElement(children: .contain)
     }
 
