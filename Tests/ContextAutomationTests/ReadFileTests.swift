@@ -463,7 +463,10 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
     /// The real `contextctl mcp`, as an app would start it.
     @Test func signInPageRoundTrips() async throws {
         // After a new build the tool only says that pictures aren't ready yet.
-        try await ReaderHelper().prepare()
+        // On a busy Mac getting them ready takes longer than one call waits.
+        for attempt in 1...8 {
+            do { try await ReaderHelper().prepare(); break } catch VisualDocumentError.visionNotReady where attempt < 8 {}
+        }
         let made = try Made()
         let picture = png(1200, 800, ["Sign in to Example", "Version 4.2.17"])
         try made.put(picture, "Files/signin.png")
