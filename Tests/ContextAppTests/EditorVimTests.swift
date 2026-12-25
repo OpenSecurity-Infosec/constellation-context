@@ -129,6 +129,472 @@ extension VimKeyEvent.Key: Hashable {
         #expect(count > 900)
         #expect(problems.isEmpty, "\(problems.count) of \(count):\n\(problems.prefix(12).joined(separator: "\n"))")
     }
+
+    /// Longer stretches of everyday editing, with undo, redo and repeats.
+    @Test(arguments: [1, 2, 3] as [UInt64]) func longerSessionsToo(seed: UInt64) async {
+        let page = VimPage()
+        defer { page.close() }
+        var dice = TextEditTests.Dice(state: seed), problems: [String] = []
+        for _ in 0..<120 {
+            await Task.yield()
+            let text = VimKeys.text(&dice)
+            let keys = (0..<12).map { _ in VimKeys.command(&dice) }.joined()
+            if let problem = compare(text, keys, on: page) { problems.append(problem) }
+        }
+        #expect(problems.isEmpty, "seed \(seed), \(problems.count):\n\(problems.prefix(6).joined(separator: "\n"))")
+    }
+
+    // MARK: - Around the page
+
+    /// The overlay with Vim on, and keys that go through its window.
+    func desk(_ text: String) throws -> (desk: Desk, tv: ContextTextView, board: NSPasteboard) {
+        let desk = try Desk(text)
+        let tv = try desk.overlayView()
+        tv.setVim(on: true)
+        let board = NSPasteboard(name: NSPasteboard.Name("context-vim-\(UUID().uuidString)"))
+        tv.vim?.pasteboard = board
+        desk.pump(0.1)
+        return (desk, tv, board)
+    }
+
+    func send(_ keys: String, to desk: Desk, pause: TimeInterval = 0.02) {
+        let window = desk.controller.window
+        for key in VimEditor.keys(keys) {
+            VimPage.event(key, in: window).map(window.sendEvent)
+            desk.pump(pause)
+        }
+    }
+
+    @Test func offIsTheEditorAsItWas() throws {
+        let desk = try Desk("one two\n")
+        defer { desk.close() }
+        for tv in [try desk.overlayView(), try desk.libraryView()] {
+            #expect(tv.vim == nil && tv.vimStatus.mode == nil)
+            #expect(!tv.subviews.contains { $0 is VimCursorView })
+            tv.setSelectedRange(NSRange(location: 0, length: 0))
+            desk.type("dw", into: tv)
+            #expect(tv.string.hasPrefix("dw"))
+        }
+        // The library's letters came in at the top too.
+        #expect(try desk.overlayView().string == "dwdwone two\n")
+        send("<Esc>", to: desk)
+        #expect(!desk.controller.window.isVisible)
+    }
+
+    @Test func escLeavesInsertModeBeforeItLeavesAnythingElse() throws {
+        let (desk, tv, _) = try desk("one two")
+        defer { desk.close() }
+        let controller = desk.controller, window = controller.window
+        #expect(tv.vim?.engine.mode == .insert)
+        controller.aiState = .failed("Sample")
+        controller.render()
+        desk.pump(0.2)
+        send("!<Esc>", to: desk)
+        #expect(tv.string == "one two!" && tv.vim?.engine.mode == .normal)
+        #expect(controller.aiState != .idle && window.isVisible)
+        // Something half typed goes first as well.
+        send("2d<Esc>", to: desk)
+        #expect(controller.aiState != .idle && window.isVisible)
+        send("<Esc>", to: desk, pause: 0.1)
+        #expect(controller.aiState == .idle && window.isVisible)
+        send("v<Esc>", to: desk)
+        #expect(window.isVisible)
+        send("<Esc>", to: desk)
+        #expect(!window.isVisible)
+        // It opens ready to type.
+        #expect(tv.vim?.engine.mode == .insert)
+        window.orderFront(nil)
+        send("a", to: desk)
+        #expect(tv.string == "one two" + "a" + "!" || tv.string == "one twoa!" || tv.string == "one two!a", "\(tv.string)")
+    }
+
+    @Test func theSlashListComesBeforeVim() throws {
+        let (desk, tv, _) = try desk("one\n")
+        defer { desk.close() }
+        send("::tod<Esc>", to: desk, pause: 0.05)
+        #expect(tv.vim?.engine.mode == .insert, "the list is closed first")
+        send("<CR>::tod", to: desk, pause: 0.05)
+        #expect(tv.string == "one\n::tod\n::tod")
+        send("<CR>", to: desk, pause: 0.05)
+        #expect(tv.string.hasPrefix("one\n::tod\n20"), "Return took today's date")
+        #expect(tv.vim?.engine.mode == .insert)
+        send(" ::to<C-[>", to: desk, pause: 0.05)
+        #expect(tv.vim?.engine.mode == .normal)
+        // The list went with insert mode, and doesn't open in normal mode.
+        let text = tv.string
+        send("<CR>", to: desk, pause: 0.05)
+        #expect(tv.string == text)
+        send("x<CR>", to: desk, pause: 0.05)
+        #expect((tv.string as NSString).length == (text as NSString).length - 1)
+    }
+
+    @Test func undoIsOneHistory() throws {
+        let (desk, tv, _) = try desk("one two three\n")
+        defer { desk.close() }
+        func type(_ keys: String) { for key in VimEditor.keys(keys) { VimPage.event(key, in: tv.window).map(tv.keyDown) } }
+        type("<Esc>ggdwcwnew words<Left><Left>!<CR>x<Esc>")
+        #expect(tv.string == "new wor!\nxds three\n" && tv.stepCount == 2)
+        tv.undoManager?.undo()
+        #expect(tv.string == "two three\n" && tv.selectedRange().location == 0)
+        type("u")
+        #expect(tv.string == "one two three\n")
+        type("<C-r>")
+        tv.undoManager?.redo()
+        #expect(tv.string == "new wor!\nxds three\n")
+        type("9u")
+        #expect(tv.string == "one two three\n")
+
+        // What another program writes meanwhile is nobody's step, and one
+        // stay in insert mode is still one.
+        type("A four")
+        try desk.saveOutside("zero\n" + (try desk.file()) + "end\n")
+        desk.controller.openNotes.checkFiles()
+        type(" five<Esc>")
+        #expect(tv.string == "zero\none two three four five\nend\n" && tv.stepCount == 1, "\(tv.string) \(tv.stepCount)")
+        type("u")
+        #expect(tv.string == "zero\none two three\nend\n")
+        type("<C-r>.")
+        #expect(tv.string == "zero\none two three four five four five\nend\n")
+        desk.controller.flushNow()
+        #expect(try desk.file() == tv.string)
+    }
+
+    /// A command and an AI's edit are steps of their own, also while typing.
+    @Test func commandsWhileTypingAreTheirOwnStep() throws {
+        let (desk, tv, _) = try desk("one\n")
+        defer { desk.close() }
+        desk.type("before ::today", into: tv)
+        desk.controller.runSlashCommand(name: "today", tokenRange: (tv.string as NSString).range(of: "::today"))
+        #expect(!tv.string.contains("::"))
+        desk.type(" after", into: tv)
+        #expect(tv.stepCount == 3)
+        tv.undoManager?.undo()
+        tv.undoManager?.undo()
+        #expect(tv.string == "one\nbefore ::today")
+        tv.undoManager?.undo()
+        #expect(tv.string == "one\n")
+    }
+
+    @Test func onlyTwoRegistersReachTheClipboard() throws {
+        let (desk, tv, board) = try desk("one two\nthree\n")
+        defer { desk.close(); board.releaseGlobally() }
+        func type(_ keys: String) { for key in VimEditor.keys(keys) { VimPage.event(key, in: tv.window).map(tv.keyDown) } }
+        board.clearContents()
+        let count = board.changeCount
+        type("<Esc>ggdwxyyp\"ayw\"addcwx<Esc>u.")
+        #expect(board.changeCount == count)
+        type("gg\"+yy")
+        #expect(board.changeCount != count && board.string(forType: .string) == (tv.string as NSString).substring(with: (tv.string as NSString).lineRange(for: NSRange(location: 0, length: 0))))
+        board.clearContents()
+        board.setString("from\r\nelsewhere", forType: .string)
+        type("G\"+P")
+        #expect(tv.string.hasSuffix("from\nelsewhere"))
+        type("i<C-r>*")
+        #expect(tv.string.components(separatedBy: "elsewhere").count == 3)
+    }
+
+    /// An input method has Esc to itself. macOS's own guesses don't.
+    @Test func escWhileComposing() throws {
+        let (desk, tv, _) = try desk("one ")
+        defer { desk.close() }
+        let vim = try #require(tv.vim), escape = try #require(VimPage.event(.escape, in: tv.window))
+        tv.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0), replacementRange: tv.selectedRange())
+        #expect(!vim.takes(escape))
+        tv.insertText("日本", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(vim.engine.mode == .insert && tv.string == "one 日本")
+        tv.setMarkedText("guess", selectedRange: NSRange(), replacementRange: tv.selectedRange())
+        tv.keyDown(with: escape)
+        #expect(vim.engine.mode == .normal && tv.string == "one 日本" && !tv.hasMarkedText())
+        #expect(desk.controller.openText == "one 日本")
+        tv.keyDown(with: try #require(VimPage.event(VimKeyEvent(character: "."), in: tv.window)))
+        #expect(tv.string == "one 日日本本")
+    }
+
+    @Test func theMouseSelects() throws {
+        let page = VimPage("one two\nthree")
+        defer { page.close() }
+        page.press("<Esc>")
+        page.tv.setSelectedRange(NSRange(location: 7, length: 0))
+        #expect(page.marked == "one tw|o\nthree", "a block sits on a letter")
+        page.tv.setSelectedRange(NSRange(location: 4, length: 3))
+        #expect(page.mode == .visual)
+        page.press("d")
+        #expect(page.marked == "one| \nthree" && page.mode == .normal)
+        page.press("3<Esc>")
+        page.tv.selectAll(nil)
+        #expect(page.mode == .visual)
+        page.press("y<Esc>P")
+        #expect(page.tv.string == "one \nthreeone \nthree")
+    }
+
+    @Test func aPageThatTakesNoEditsStaysAsItIs() {
+        let page = VimPage("one two")
+        defer { page.close() }
+        page.press("<Esc>0")
+        page.tv.isEditable = false
+        page.press("dwxcw")
+        #expect(page.marked == "|one two" && page.mode == .normal && page.tv.stepCount == 0)
+        page.tv.isEditable = true
+        page.press("x")
+        #expect(page.marked == "|ne two" && page.tv.stepCount == 1)
+    }
+
+    @Test func theLineSaysWhatVimIsDoing() {
+        let page = VimPage("one two")
+        defer { page.close() }
+        let status = page.tv.vimStatus
+        #expect(status.word == "INSERT")
+        page.press("<Esc>2d")
+        #expect(status.word == "NORMAL" && status.pending == "2d")
+        page.press("<Esc>V")
+        #expect(status.word == "VISUAL LINE" && status.pending.isEmpty)
+        page.press("<Esc>/tw")
+        #expect(status.pending == "/tw")
+        page.press("<CR>qa")
+        #expect(status.recording == "a")
+        page.tv.setVim(on: false)
+        #expect(status.mode == nil && status.pending.isEmpty && status.recording == nil)
+        #expect(!page.tv.subviews.contains { $0 is VimCursorView } && page.tv.insertionPointColor != .clear)
+    }
+
+    @Test func theSwitchReachesOpenPages() throws {
+        let desk = try Desk("one")
+        defer { desk.close(); VimSwitch.isOn = false }
+        let overlay = try desk.overlayView(), library = try desk.libraryView()
+        VimSwitch.isOn = true
+        #expect(overlay.vim?.engine.mode == .insert && library.vim?.engine.mode == .insert)
+        VimSwitch.isOn = false
+        #expect(overlay.vim == nil && library.vim == nil)
+    }
+
+    /// The editor's older tests again, with Vim on. Its insert mode has to be
+    /// the editor they describe.
+    @Test func theOlderTestsWithVimOn() async throws {
+        VimSwitch.isOn = true
+        defer { VimSwitch.isOn = false }
+        let typing = EditorTypingTests()
+        try typing.typingASentenceReadsBackInOrder()
+        try typing.typingSurvivesTimerRendersBetweenKeys()
+        try typing.typingInTheMiddleKeepsTheCaretThere()
+        try typing.savedFileMatchesWhatWasTyped()
+        try typing.markedTextIsNeverCommitted()
+        try typing.committedCompositionIsSaved()
+        try typing.editsFromElsewhereShowUpAndNoteSwitchesLoadTheRightText()
+        try await EverythingAtOnceTests().nothingAnyoneWroteIsEverLost(seed: 4)
+    }
+
+    // MARK: - Everything at once
+
+    /// Vim's keys mixed with typing, clicks, drags, an input method, macOS's
+    /// predictions, ⌘Z, paste, other programs, an AI and other notes, in both
+    /// windows. `CONTEXT_SEEDS=10` runs ten; each is 3,500 events.
+    @Test(arguments: EverythingAtOnceTests.seeds) func nothingComesApart(seed: UInt64) async throws {
+        var dice = TextEditTests.Dice(state: seed &* 7919)
+        func chance(_ one: Int) -> Bool { Int.random(in: 0..<one, using: &dice) == 0 }
+        let desk = try Desk("Vim\n" + (0..<6).map { "para \($0) alpha (bravo) \"x y\"\n" }.joined())
+        defer { desk.close() }
+        let board = NSPasteboard(name: NSPasteboard.Name("context-vim-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let notes = desk.controller.openNotes
+        guard case .note(let other)? = desk.controller.apply(.createNote(.scratch, text: "Other\nnote here\n")) else { throw WorkspaceError.noSuchNote }
+        let overlay = try desk.overlayView(), library = try desk.libraryView()
+        for tv in [overlay, library] {
+            tv.setVim(on: true)
+            tv.vim?.pasteboard = board
+        }
+        desk.controller.showForTests(desk.note)
+
+        var log: [String] = [], counts: [String: Int] = [:]
+        for step in 0..<3500 {
+            let tv = chance(3) ? library : overlay
+            var name = "", isShared = true
+            let vim = try #require(tv.vim)
+            switch Int.random(in: 0..<100, using: &dice) {
+            case 0..<62:
+                name = VimKeys.key(&dice, in: vim.engine)
+                for key in VimEditor.keys(name) { VimPage.event(key, in: tv.window).map(tv.keyDown) }
+            case 62..<69:
+                name = "click"
+                let length = (tv.string as NSString).length, at = Int.random(in: 0...length, using: &dice)
+                let end = chance(2) ? at : min(length, at + Int.random(in: 0...9, using: &dice))
+                let text = tv.string as NSString
+                let start = at < length ? text.rangeOfComposedCharacterSequence(at: at).location : at
+                let stop = end < length ? text.rangeOfComposedCharacterSequence(at: end).location : end
+                tv.setSelectedRange(NSRange(location: start, length: max(0, stop - start)))
+            case 69..<74:
+                name = "compose"
+                guard vim.engine.mode.isTyping else { break }
+                tv.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0), replacementRange: tv.selectedRange())
+                // Esc is the input method's now, and an outside change waits.
+                if chance(2) { VimPage.event(.escape, in: tv.window).map { #expect(!vim.takes($0)) } }
+                if chance(2) { try desk.saveOutside(try desk.file() + "during \(step)\n") }
+                notes.checkFiles()
+                switch Int.random(in: 0..<3, using: &dice) {
+                case 0: tv.insertText("日本", replacementRange: NSRange(location: NSNotFound, length: 0))
+                case 1: tv.unmarkText()
+                default: tv.setMarkedText("", selectedRange: NSRange(), replacementRange: NSRange(location: NSNotFound, length: 0))
+                }
+            case 74..<77:
+                name = "prediction"
+                guard vim.engine.mode.isTyping else { break }
+                tv.setMarkedText("guess", selectedRange: NSRange(), replacementRange: tv.selectedRange())
+                VimPage.event(chance(2) ? .escape : VimKeyEvent(character: "x"), in: tv.window).map(tv.keyDown)
+                if tv.hasMarkedText() { tv.unmarkText() }
+            case 77..<83:
+                name = "undo"
+                chance(3) ? tv.undoManager?.redo() : tv.undoManager?.undo()
+            case 83..<85:
+                name = "paste"
+                board.clearContents()
+                board.setString(chance(2) ? "pasted" : "whole line\n", forType: .string)
+                tv.paste(from: board)
+            case 85..<92:
+                name = "outside"
+                var text = try desk.file()
+                if chance(2), let word = text.range(of: "alpha") { text.replaceSubrange(word, with: "omega") } else { text = "out \(step)\n" + text + "end \(step)\n" }
+                try desk.saveOutside(text)
+                notes.checkFiles()
+            case 92..<94:
+                name = "AI"
+                notes.beforeChange()
+                if try desk.file().components(separatedBy: "para 3").count == 2 {
+                    let turn = try desk.suggest(find: "para 3", replace: chance(2) ? "para 3 kept" : "PARA para 3")
+                    try desk.workspace.apply(.turn(.keep(turn: turn)))
+                }
+                notes.afterChange()
+            case 94..<96:
+                name = "other note"
+                desk.controller.showForTests(other)
+                if !chance(3) { overlay.keyDown(with: try #require(VimPage.event(VimKeyEvent(character: "o"), in: overlay.window))) }
+                #expect(overlay.vim?.engine.mode == .insert)
+                desk.controller.showForTests(desk.note)
+                #expect(overlay.vim?.engine.mode == .insert)
+            case 96:
+                name = "off and on"
+                tv.setVim(on: false)
+                desk.type("off", into: tv)
+                tv.setVim(on: true)
+                tv.vim?.pasteboard = board
+            default:
+                name = "save"
+                notes.save()
+                desk.time.pass(1)
+                isShared = false
+            }
+            counts[name.count > 4 || !isShared ? name : "key", default: 0] += 1
+            log.append(name)
+            let place = "seed \(seed) step \(step) \(log.suffix(12))"
+            for view in [overlay, library] {
+                let text = view.string as NSString, selection = view.selectedRange()
+                try #require(TextEdit.same(view.page, view.string), "\(place)")
+                try #require(NSMaxRange(selection) <= text.length, "\(place)")
+                let engine = try #require(view.vim?.engine)
+                #expect(!view.hasMarkedText())
+                if engine.mode == .normal {
+                    #expect(selection.length == 0, "\(place)")
+                    // On a character, never behind the last one of its line.
+                    if selection.location > 0, selection.location == text.length || text.character(at: selection.location) == 10 {
+                        #expect(text.character(at: selection.location - 1) == 10, "\(place)")
+                    }
+                }
+                if engine.mode.isVisual { #expect(NSLocationInRange(engine.cursor, NSRange(location: selection.location, length: selection.length + 1)), "\(place)") }
+                if !EditorVimTests.isSplit(text, selection.location) {} else { Issue.record("half a character, \(place)") }
+            }
+            if step % 50 == 49 {
+                notes.followAll(asStep: false)
+                try #require(TextEdit.same(overlay.string, library.string), "\(place)")
+                #expect(overlay.string == desk.controller.openText)
+                expectFullStyling(of: overlay, place)
+                await Task.yield()
+            }
+            if step % 400 == 399 {
+                // The page stays small, and every step leads back and forth.
+                while overlay.undoManager?.canRedo == true { overlay.undoManager?.redo() }
+                let full = overlay.string
+                var count = 0
+                while overlay.undoManager?.canUndo == true, count < 600 { overlay.undoManager?.undo(); count += 1 }
+                while overlay.undoManager?.canRedo == true { overlay.undoManager?.redo() }
+                if count < 600 { #expect(TextEdit.same(overlay.string, full), "\(place)") }
+                desk.controller.onTextChangeForTests(overlay, "Vim\n" + (0..<6).map { "para \($0) alpha (bravo) \"x y\"\n" }.joined())
+            }
+        }
+        print("Vim on the page, seed \(seed): \(log.count) events, \(counts["key"] ?? 0) keys")
+    }
+
+    static func isSplit(_ text: NSString, _ offset: Int) -> Bool {
+        guard offset > 0, offset < text.length, text.character(at: offset - 1) != 10 else { return false }
+        return text.rangeOfComposedCharacterSequence(at: offset).location != offset
+    }
+
+    /// Styling only the lines that changed gives what styling all of them does.
+    func expectFullStyling(of tv: ContextTextView, _ place: String) {
+        guard let storage = tv.textStorage else { return }
+        let mine = NSAttributedString(attributedString: storage)
+        tv.refreshStyling()
+        #expect(mine.isEqual(to: storage), "\(place)")
+    }
+}
+
+extension ContextWindowController {
+    func showForTests(_ id: UUID) {
+        guard noteID != id, let url = store.fileURL(id: id), let path = workspace.vault.relativePath(of: url) else { return }
+        #expect(showNote(path: path) && noteID == id)
+    }
+
+    func onTextChangeForTests(_ tv: ContextTextView, _ text: String) {
+        let all = NSRange(location: 0, length: (tv.string as NSString).length)
+        guard tv.shouldChangeText(in: all, replacementString: text) else { return }
+        tv.replaceCharacters(in: all, with: text)
+        tv.didChangeText()
+    }
+}
+
+/// Keys as people type them, by chance.
+enum VimKeys {
+    static func pick<T>(_ items: [T], _ dice: inout TextEditTests.Dice) -> T { items[Int.random(in: 0..<items.count, using: &dice)] }
+
+    static func text(_ dice: inout TextEditTests.Dice) -> String {
+        let words = ["one", "two", "(a b)", "\"q r\"", "é", "e\u{301}t", "日本", "😀", "x.", "- [ ] do", "**b**", "[x]", "foo_bar", "  ", "`c`"]
+        let lines = (0..<Int.random(in: 1...6, using: &dice)).map { _ in
+            (0..<Int.random(in: 0...5, using: &dice)).map { _ in pick(words, &dice) }.joined(separator: " ")
+        }
+        return "|" + lines.joined(separator: "\n")
+    }
+
+    static func motion(_ dice: inout TextEditTests.Dice) -> String {
+        pick(["", "", "", "2", "3"], &dice) + pick(["h", "j", "k", "l", "w", "b", "e", "W", "0", "$", "^", "gg", "G", "fo", "t ", ";", "}", "{", "%", ")"], &dice)
+    }
+
+    static func object(_ dice: inout TextEditTests.Dice) -> String {
+        pick(["iw", "aw", "i\"", "a\"", "i(", "a(", "ip", "ap", "is", "il"], &dice)
+    }
+
+    static func command(_ dice: inout TextEditTests.Dice) -> String {
+        let typed = pick(["new", "a b", "é", "日本", "x<CR>y", "abc<BS>", "one two<C-w>", ""], &dice)
+        switch Int.random(in: 0..<20, using: &dice) {
+        case 0..<5: return motion(&dice)
+        case 5: return pick(["d", "y", "gU", ">"], &dice) + motion(&dice) + "<Esc>"
+        case 6: return "d" + object(&dice) + "<Esc>"
+        case 7: return "<Esc>c" + object(&dice) + "<Esc>"
+        case 8, 9: return pick(["i", "a", "A", "I", "o", "O", "cw", "cc", "s", "C", "3i"], &dice) + typed + "<Esc>"
+        case 10: return "<Esc>" + pick(["x", "X", "dd", "D", "J", "~", "rx", "yyp", "P", "p", "2dd"], &dice)
+        case 11, 12: return "<Esc>" + pick(["v", "V"], &dice) + motion(&dice) + pick(["d", "y", "u", "~", "c\(typed)<Esc>", "<Esc>", "J", ">", "p"], &dice)
+        case 13, 14: return "<Esc>."
+        case 15, 16: return "<Esc>" + pick(["u", "u", "2u"], &dice)
+        case 17: return "<Esc><C-r>"
+        case 18: return "<Esc>" + pick(["ma", "'a", "``", "*", "n", "/o<CR>", "gv<Esc>"], &dice)
+        default: return "<Esc>qq" + motion(&dice) + "x<Esc>q@q"
+        }
+    }
+
+    /// One key or a few: more letters while typing, anything otherwise.
+    static func key(_ dice: inout TextEditTests.Dice, in engine: VimEngine) -> String {
+        if engine.mode.isTyping {
+            return pick(["a", "b", " ", "e", "n", "é", "(", "`", "`", "~", "#", "*", "-", "<CR>", "<BS>", "<BS>", "<Left>", "<Right>", "<C-w>", "<C-u>", "<C-r>", "\"", "<Esc>", "<Esc>", "::to", "😀", "日"], &dice)
+        }
+        if Int.random(in: 0..<3, using: &dice) > 0 { return command(&dice) }
+        return pick(["d", "c", "y", "i", "a", "o", "R", "v", "V", "w", "3", "\"", "+", "*", "p", "P", "x", "u", "g", "G", "@", "q", ".", "f", "/", "<CR>", "<Esc>", "<C-d>", "<C-u>", "\"+yy", "\"+p", "\"*P", "~", ">", "<Left>", "<Down>", "<BS>", "<Tab>"], &dice)
+    }
 }
 
 extension VimKeyEvent {

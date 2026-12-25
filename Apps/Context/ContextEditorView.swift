@@ -619,7 +619,8 @@ final class ContextTextView: NSTextView {
     /// Brings the page up to date before an edit to `range`, and says where
     /// that range is then.
     private func upToDate(_ range: NSRange) -> NSRange {
-        guard !hasMarkedText() else { return range }
+        // `unmarkText` can insert the text itself, and then the page is behind.
+        guard !hasMarkedText(), editDepth == 0 else { return range }
         let old = page
         willEdit?()
         guard range.location != NSNotFound, !TextEdit.same(old, page) else { return range }
