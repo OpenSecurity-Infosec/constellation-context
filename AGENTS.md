@@ -75,6 +75,7 @@ Ember 1.1 is offered by provider `muse` when that is enabled, and otherwise by `
 | --- | --- | --- |
 | `ContextDomain` | Value types, parsing, pure logic (`Note`, `Pad`, `ClipboardPolicy`, settings) | AppKit, SwiftUI, network |
 | `ContextVault` | `MarkdownDocument`, `BaseVault`, `VaultConnector` and its Anytype and Obsidian connectors, the linked-vault registry, `SecretStore` | UI, `ContextStore` |
+| `ContextSQLite` | One SQLite connection: typed values and errors, transactions, time limits, schema versions. No tables of its own | Other Context modules, UI |
 | `ContextStore` | `NoteStore`, `Workspace` + `ContextCommand` (the one mutation path), the project model, migration | UI |
 | `ContextHarness` | Context assembly, delivery and the kept-current file, `HarnessConnector`/`RouterSync` interfaces and stubs | UI |
 | `ContextAI` | OpenAI-compatible model client, AI actions as proposals, line diff | UI, other Context modules |
