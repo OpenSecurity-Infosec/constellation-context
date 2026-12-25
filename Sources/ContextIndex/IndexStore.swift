@@ -1,669 +1,542 @@
+import ContextDomain
 import ContextSQLite
 import ContextVault
-import CryptoKit
+import Darwin
 import Foundation
 
-/// The top-level SQLite index: a derived, rebuildable cache over a
-/// vault's files. The database file lives outside every synced
-/// folder (the caller passes its URL; production uses
-/// `~/Library/Application Support/ConstellationContext/index.sqlite`).
+/// Writes the index: a copy of what the vault's files say, for fast search.
+/// The files are the truth and this can always be made again. Only the app
+/// uses it; everything else reads with `IndexReader`.
 ///
-/// A missing, damaged, or older-version file is rebuilt quietly —
-/// never fatal. `opened` times are preserved across a rebuild when
-/// the old file is still readable.
-public actor ContextIndexStore {
-    public static let schemaVersion: Int32 = 1
-
+/// Two of these may write at once, in one process or two. Each file is
+/// checked again inside the transaction that stores it, so an old copy never
+/// replaces a newer one, whoever read it first.
+public actor IndexStore {
     private let databaseURL: URL
-    private let extractor: any TextExtractor
-    private var db: SQLiteDatabase?
-    /// True once this connection has passed the version + quick_check
-    /// validation. Checking on every call would run `PRAGMA quick_check`
-    /// (a full scan) before every search.
-    private var validated = false
-    /// `opened` times rescued from a replaced database file, applied
-    /// by path on the next rebuild (then cleared).
-    private var preservedOpened: [String: Double] = [:]
+    private let folder: VaultFolder
+    private let extractor: IndexExtractor
+    private let readersVersion: Int
+    private var open: (db: SQLiteDatabase, file: IndexFile.Identity, lock: WriterLock)?
+    private var isClosed = false
+    private var wasChecked = false
 
-    public init(databaseURL: URL, extractor: (any TextExtractor)? = nil) {
+    private let queue = DispatchSerialQueue(label: "context.index.store", qos: .utility)
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    /// - Parameters:
+    ///   - registry: the app passes `DocumentRegistry.context`.
+    ///   - readersVersion: raise it when a reader is added or improved.
+    ///     Every file is then read again at the next `rebuild`.
+    public init(databaseURL: URL, vaultRoot: URL, registry: DocumentRegistry, readersVersion: Int = 1) {
         self.databaseURL = databaseURL
-        self.extractor = extractor ?? NameOnlyTextExtractor()
+        self.readersVersion = readersVersion
+        folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL)
+        extractor = IndexExtractor(registry: registry)
     }
 
-    /// The production location in the app's existing folder.
-    public static func defaultDatabaseURL(
-        fileManager: FileManager = .default
-    ) -> URL {
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
+    /// In the app's own folder, outside every synced one.
+    public static func defaultDatabaseURL(fileManager: FileManager = .default) -> URL {
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fileManager.temporaryDirectory
         return base.appendingPathComponent("ConstellationContext/index.sqlite")
     }
 
-    // MARK: - Schema (verified against SQLite 3.51 on this Mac)
+    /// For good: anything still running stops instead of opening it again.
+    public func close() {
+        isClosed = true
+        release()
+    }
 
-    // The plan's schema, plus: `private` (tool answers leave private
-    // notes out; the owner's own search still finds them) and `size`
-    // (skip unchanged files by size/mtime before hashing). Tags are
-    // stored as props with key `tag`.
-    static let schemaSQL = """
-    CREATE TABLE item(
-      id INTEGER PRIMARY KEY,
-      path TEXT NOT NULL UNIQUE,
-      kind TEXT NOT NULL,
-      title TEXT NOT NULL,
-      body TEXT NOT NULL DEFAULT '',
-      modified REAL NOT NULL,
-      opened REAL,
-      hash TEXT NOT NULL,
-      private INTEGER NOT NULL DEFAULT 0,
-      size INTEGER NOT NULL DEFAULT -1
-    );
-    CREATE INDEX item_recent ON item(coalesce(opened, modified) DESC);
-    CREATE TABLE prop(
-      item INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
-      key TEXT NOT NULL, text TEXT, number REAL
-    );
-    CREATE INDEX prop_item ON prop(item, key);
-    CREATE INDEX prop_text ON prop(key, text);
-    CREATE TABLE link(
-      source INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
-      target TEXT NOT NULL
-    );
-    CREATE INDEX link_target ON link(target);
-    CREATE VIRTUAL TABLE item_fts USING fts5(
-      title, body, content='item', content_rowid='id',
-      prefix='2 3', tokenize="unicode61 remove_diacritics 2"
-    );
-    CREATE TRIGGER item_ai AFTER INSERT ON item BEGIN
-      INSERT INTO item_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
-    END;
-    CREATE TRIGGER item_ad AFTER DELETE ON item BEGIN
-      INSERT INTO item_fts(item_fts, rowid, title, body)
-      VALUES ('delete', old.id, old.title, old.body);
-    END;
-    CREATE TRIGGER item_au AFTER UPDATE OF title, body ON item BEGIN
-      INSERT INTO item_fts(item_fts, rowid, title, body)
-      VALUES ('delete', old.id, old.title, old.body);
-      INSERT INTO item_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
-    END;
-    """
+    private func release() {
+        open?.db.close()
+        open = nil
+    }
 
-    // MARK: - Opening (quiet rebuild)
+    // MARK: - Opening
 
-    /// Opens the database, rebuilding quietly when the file is
-    /// missing, damaged, or at an older/newer schema version.
-    /// Throws only when not even a fresh database can be created
-    /// (for example a read-only parent folder).
-    func ensureOpen() throws -> SQLiteDatabase {
-        if let db {
-            if validated { return db }
-            if (try? db.userVersion()) == Self.schemaVersion, db.quickCheckOK() {
-                validated = true
+    private func database() throws -> SQLiteDatabase {
+        guard !isClosed else { throw IndexError.closed }
+        if let open {
+            if IndexFile.Identity(databaseURL.path) == open.file { return open.db }
+            // Someone deleted the file. Ours is a ghost no one else can see.
+            release()
+        }
+        return try Self.patiently {
+            do {
+                let lock = try WriterLock(beside: databaseURL, exclusive: false)
+                let db = try prepared()
+                guard let file = IndexFile.Identity(databaseURL.path) else { throw IndexError.busy }
+                open = (db, file, lock)
                 return db
+            } catch { throw IndexFile.isDamage(error) ? error : IndexFile.translate(error) }
+        }
+    }
+
+    /// Opened, with the right tables. Never touches a newer version.
+    private func prepared() throws -> SQLiteDatabase {
+        let db = try SQLiteDatabase(path: databaseURL.path)
+        do {
+            guard try db.userVersion() <= IndexFile.schemaVersion else { throw IndexError.newerVersion }
+            _ = try db.pragma("journal_mode", value: "WAL")
+            _ = try db.pragma("synchronous", value: "NORMAL")
+            _ = try db.pragma("foreign_keys", value: "ON")
+            _ = try db.pragma("cache_size", value: "-32768")
+            _ = try db.pragma("temp_store", value: "MEMORY")
+            if try db.userVersion() < IndexFile.schemaVersion {
+                try db.transaction { db in
+                    // Another process may have done it while we waited.
+                    let version = try db.userVersion()
+                    guard version <= IndexFile.schemaVersion else { throw IndexError.newerVersion }
+                    if version < IndexFile.schemaVersion { try IndexFile.makeTables(db) }
+                }
             }
+            return db
+        } catch {
             db.close()
-            self.db = nil
+            throw error
         }
-        let preservedOpened = captureOpenedTimes()
-        let fresh = try openFreshDatabase(preservingOpened: preservedOpened)
-        db = fresh
-        validated = true
-        return fresh
     }
 
-    private func captureOpenedTimes() -> [String: Double] {
-        let path = databaseURL.path(percentEncoded: false)
-        guard FileManager.default.fileExists(atPath: path),
-              let old = try? SQLiteDatabase(path: path, readOnly: true),
-              (try? old.userVersion()) != nil else { return [:] }
-        defer { old.close() }
-        guard let rows = try? old.query(
-            "SELECT path, opened FROM item WHERE opened IS NOT NULL"
-        ) else { return [:] }
-        var out: [String: Double] = [:]
-        for row in rows {
-            if let p = row.text(at: 0), let o = row.double(at: 1) { out[p] = o }
-        }
-        return out
-    }
-
-    private func openFreshDatabase(preservingOpened: [String: Double]) throws -> SQLiteDatabase {
-        let fm = FileManager.default
-        let path = databaseURL.path(percentEncoded: false)
-        try fm.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        // Remove any existing (missing tables / damaged / older
-        // version) file and its sidecars, then create from scratch.
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            try? fm.removeItem(atPath: path + suffix)
-        }
-        let fresh = try SQLiteDatabase(path: path)
-        _ = try fresh.pragma("journal_mode", value: "WAL")
-        _ = try fresh.pragma("foreign_keys", value: "ON")
-        _ = try fresh.pragma("synchronous", value: "NORMAL")
-        _ = try fresh.pragma("cache_size", value: "-65536")
-        _ = try fresh.pragma("temp_store", value: "MEMORY")
-        try fresh.executeScript(Self.schemaSQL)
-        try fresh.setUserVersion(Self.schemaVersion)
-        self.preservedOpened = preservingOpened
-        return fresh
-    }
-
-    // MARK: - Scanning and extraction
-
-    struct PendingRecord {
-        var path: String
-        var kind: String
-        var title: String
-        var body: String
-        var modified: Double
-        var hash: String
-        var isPrivate: Bool
-        var size: Int64
-        var props: [(key: String, text: String?, number: Double?)] = []
-        var links: [String] = []
-    }
-
-    struct FileFacts {
-        var url: URL
-        var path: String
-        var size: Int64
-        var modified: Date
-    }
-
-    /// Lists regular files under `root`, recursively. Skips dot
-    /// folders/files, `Clipboard`, the managed index files, and all
-    /// symlinks (a symlink is never followed, whether it points
-    /// inside or outside the vault — following one could index
-    /// files outside the vault or loop).
-    func enumerateFiles(root: URL) -> [FileFacts] {
-        let fm = FileManager.default
-        var out: [FileFacts] = []
-        func visit(_ dir: URL, prefix: String) {
-            guard let names = try? fm.contentsOfDirectory(atPath: dir.path(percentEncoded: false)) else { return }
-            for name in names.sorted() {
-                let rel = prefix.isEmpty ? name : prefix + "/" + name
-                if IndexPathRules.isExcluded(relativePath: rel, databaseURL: databaseURL) { continue }
-                let url = dir.appendingPathComponent(name)
-                guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey]) else { continue }
-                if values.isSymbolicLink == true { continue }
-                if values.isDirectory == true { visit(url, prefix: rel); continue }
-                guard values.isRegularFile == true else { continue }
-                out.append(FileFacts(
-                    url: url, path: rel,
-                    size: Int64(values.fileSize ?? 0),
-                    modified: values.contentModificationDate ?? Date(timeIntervalSince1970: 0)
-                ))
+    /// Being busy passes. SQLite waits by itself for most locks, not for all.
+    private static func patiently<T>(_ body: () throws -> T) throws -> T {
+        var tries = 0
+        while true {
+            do { return try body() } catch IndexError.busy where tries < 50 {
+                tries += 1
+                usleep(20_000)
             }
         }
-        visit(root.standardizedFileURL, prefix: "")
-        return out
     }
 
-    func resolvedPath(_ url: URL) -> String {
-        var path = url.standardizedFileURL.resolvingSymlinksInPath().path(percentEncoded: false)
-        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        return path
-    }
-
-    func fileFacts(url: URL, root: URL) -> FileFacts? {
-        // Resolve symlinks on both sides: FSEvents reports the
-        // resolved path (/private/var/…) while callers often pass
-        // the unresolved one (/var/…).
-        let rootPath = resolvedPath(root)
-        let filePath = resolvedPath(url)
-        guard filePath.hasPrefix(rootPath + "/") else { return nil }
-        let rel = String(filePath.dropFirst(rootPath.count + 1))
-        if IndexPathRules.isExcluded(relativePath: rel, databaseURL: databaseURL) { return nil }
-        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
-              values.isSymbolicLink != true, values.isRegularFile == true else { return nil }
-        return FileFacts(url: url, path: rel, size: Int64(values.fileSize ?? 0),
-                         modified: values.contentModificationDate ?? Date(timeIntervalSince1970: 0))
-    }
-
-    func hash(of url: URL) -> String {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while let chunk = try? handle.read(upToCount: 256 * 1024), !chunk.isEmpty {
-            hasher.update(data: chunk)
+    private func write(_ body: (SQLiteDatabase) throws -> Void) throws {
+        let db = try database()
+        try Self.patiently {
+            do { try db.transaction(body) } catch { throw IndexFile.isDamage(error) ? error : IndexFile.translate(error) }
         }
-        // Table-driven hex: String(format:) per byte dominated the
-        // 10,000-note build in a debug build.
-        let digits: [UInt8] = Array("0123456789abcdef".utf8)
-        var out: [UInt8] = []
-        out.reserveCapacity(64)
-        for byte in hasher.finalize() {
-            out.append(digits[Int(byte >> 4)])
-            out.append(digits[Int(byte & 0xF)])
-        }
-        return String(decoding: out, as: UTF8.self)
     }
 
-    func extract(_ facts: FileFacts, precomputedHash: String? = nil) async -> PendingRecord {
-        let kind = IndexFileKind.kindString(forPath: facts.path)
-        let baseName = (facts.path as NSString).lastPathComponent
-        let nameWithoutExtension = (baseName as NSString).deletingPathExtension
-        var record = PendingRecord(
-            path: facts.path, kind: kind, title: nameWithoutExtension, body: "",
-            modified: facts.modified.timeIntervalSince1970, hash: precomputedHash ?? hash(of: facts.url),
-            isPrivate: false, size: facts.size
-        )
-        switch kind {
-        case "note":
-            let text = (try? String(contentsOf: facts.url, encoding: .utf8)) ?? ""
-            let doc = MarkdownDocument(parsing: text)
-            record.body = text
-            if !doc.title.isEmpty { record.title = doc.title }
-            record.isPrivate = NotePrivacy.isPrivate(doc)
-            for key in doc.keys where key.lowercased() != "tags" && key.lowercased() != "tag" {
-                for value in doc.list(for: key) {
-                    record.props.append((key, value, Double(value)))
-                }
+    // MARK: - Damage
+
+    /// Replaces the file, but only after a check of its own says it is
+    /// damaged, and only while no other process is writing to it.
+    private func replaceIfDamaged() throws {
+        release()
+        try Self.patiently {
+            let lock = try WriterLock(beside: databaseURL, exclusive: true)
+            defer { withExtendedLifetime(lock) {} }
+            let path = databaseURL.path
+            guard FileManager.default.fileExists(atPath: path) else { return }
+            var opened: [(path: String, opened: Double)] = []
+            do {
+                let db = try SQLiteDatabase(path: path)
+                defer { db.close() }
+                guard try Self.isDamaged(db) else { return }
+                opened = IndexFile.openedTimes(db)
+            } catch { throw IndexFile.translate(error) }
+            for suffix in IndexFile.suffixes where suffix != ".lock" {
+                guard unlink(path + suffix) == 0 || errno == ENOENT else { throw IndexError.notWritable }
             }
-            // Same value as MarkdownDocument.tags, but computed with a
-            // cached regex: doc.tags recompiles its pattern per note.
-            let allTags = Self.allTags(of: doc)
-            for tag in allTags {
-                record.props.append(("tag", tag, nil))
-            }
-            for tag in doc.list(for: "tag") where !allTags.contains(tag) {
-                record.props.append(("tag", tag, nil))
-            }
-            record.links = Self.wikiLinkTargets(in: doc.body)
-        case "text", "code":
-            record.body = (try? String(contentsOf: facts.url, encoding: .utf8)) ?? ""
-        default:
-            // Injected extractor (C16 readers plug in here later);
-            // until then: name, size, kind only.
-            record.body = (try? await extractor.text(for: facts.url, kind: kind)) ?? ""
+            do {
+                let db = try prepared()
+                defer { db.close() }
+                try db.transaction { try IndexFile.keep(opened, $0) }
+            } catch { throw IndexFile.translate(error) }
         }
-        return record
     }
 
-    private static let wikiLinkRegex = try? NSRegularExpression(pattern: #"!?\[\[([^\]]+)\]\]"#)
-    private static let inlineTagRegex = try? NSRegularExpression(pattern: #"(?:^|\s)#([A-Za-z][\w/-]*)"#)
-
-    static func allTags(of doc: MarkdownDocument) -> [String] {
-        var out = doc.list(for: "tags").map { $0.hasPrefix("#") ? String($0.dropFirst()) : $0 }
-        if let regex = inlineTagRegex {
-            let ns = doc.body as NSString
-            for match in regex.matches(in: doc.body, range: NSRange(location: 0, length: ns.length)) {
-                out.append(ns.substring(with: match.range(at: 1)))
-            }
-        }
-        var seen = Set<String>()
-        return out.filter { seen.insert($0).inserted }
+    /// Throws when it can't tell, for example because the file is busy.
+    private static func isDamaged(_ db: SQLiteDatabase) throws -> Bool {
+        do {
+            let version = try db.userVersion()
+            guard version <= IndexFile.schemaVersion else { throw IndexError.newerVersion }
+            guard try db.query("PRAGMA quick_check(1)").first?.text(at: 0) == "ok" else { return true }
+            guard version == IndexFile.schemaVersion else { return false }
+            try db.execute("INSERT INTO item_fts(item_fts) VALUES('integrity-check')")
+            return false
+        } catch where IndexFile.isDamage(error) { return true }
     }
 
-    static func wikiLinkTargets(in body: String) -> [String] {
-        guard let regex = wikiLinkRegex else { return [] }
-        let ns = body as NSString
-        var out: [String] = []
-        var seen = Set<String>()
-        for match in regex.matches(in: body, range: NSRange(location: 0, length: ns.length)) {
-            var target = ns.substring(with: match.range(at: 1))
-            if let pipe = target.firstIndex(of: "|") { target = String(target[..<pipe]) }
-            if let hash = target.firstIndex(of: "#") { target = String(target[..<hash]) }
-            target = target.trimmingCharacters(in: .whitespaces)
-            guard !target.isEmpty, seen.insert(target).inserted else { continue }
-            out.append(target)
-        }
-        return out
-    }
+    // MARK: - Indexing
 
-    // MARK: - Applying changes
-
-    struct StoredRow { var size: Int64; var modified: Double; var hash: String }
-
-    func storedRows(_ db: SQLiteDatabase) throws -> [String: StoredRow] {
-        var out: [String: StoredRow] = [:]
-        for row in try db.query("SELECT path, size, modified, hash FROM item") {
-            guard let p = row.text(at: 0) else { continue }
-            out[p] = StoredRow(size: row.int(at: 1) ?? -1, modified: row.double(at: 2) ?? 0, hash: row.text(at: 3) ?? "")
-        }
-        return out
-    }
-
-    /// Applies upserts, stat-only touches, and deletions in one
-    /// transaction. `opened` is preserved on rename-free updates and
-    /// restored from a replaced file by path.
-    func applyChanges(_ db: SQLiteDatabase, upserts: [PendingRecord],
-                      touches: [(path: String, size: Int64, modified: Double)],
-                      deletions: [String]) throws {
-        if upserts.isEmpty, touches.isEmpty, deletions.isEmpty { return }
-        try db.transaction { db in
-            for path in deletions {
-                _ = try db.execute("DELETE FROM item WHERE path = ?", bindings: [.text(path)])
-            }
-            for touch in touches {
-                _ = try db.execute("UPDATE item SET size = ?, modified = ? WHERE path = ?",
-                                   bindings: [.int(touch.size), .double(touch.modified), .text(touch.path)])
-            }
-            for record in upserts {
-                let preserved = preservedOpened[record.path]
-                guard let id = try db.query(
-                    """
-                    INSERT INTO item(path, kind, title, body, modified, opened, hash, private, size)
-                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(path) DO UPDATE SET
-                      kind = excluded.kind, title = excluded.title, body = excluded.body,
-                      modified = excluded.modified, hash = excluded.hash,
-                      private = excluded.private, size = excluded.size,
-                      opened = coalesce(item.opened, excluded.opened)
-                    RETURNING id
-                    """,
-                    bindings: [
-                        .text(record.path), .text(record.kind), .text(record.title),
-                        .text(record.body), .double(record.modified),
-                        preserved.map(SQLiteValue.double) ?? .null,
-                        .text(record.hash), .int(record.isPrivate ? 1 : 0), .int(record.size),
-                    ]
-                ).first?.int(at: 0) else { continue }
-                _ = try db.execute("DELETE FROM prop WHERE item = ?", bindings: [.int(id)])
-                _ = try db.execute("DELETE FROM link WHERE source = ?", bindings: [.int(id)])
-                for prop in record.props {
-                    _ = try db.execute(
-                        "INSERT INTO prop(item, key, text, number) VALUES(?, ?, ?, ?)",
-                        bindings: [.int(id), .text(prop.key),
-                                   prop.text.map(SQLiteValue.text) ?? .null,
-                                   prop.number.map(SQLiteValue.double) ?? .null]
-                    )
-                }
-                for target in record.links {
-                    _ = try db.execute("INSERT INTO link(source, target) VALUES(?, ?)",
-                                       bindings: [.int(id), .text(target)])
-                }
-            }
-        }
-        for record in upserts { preservedOpened[record.path] = nil }
-    }
-
-    // MARK: - Public indexing API
-
-    /// Full scan. Unchanged files are skipped by size, then
-    /// modification time, then hash; vanished files are removed.
+    /// Makes the index match the vault. Reads only files that changed, so it
+    /// is cheap to run at every launch. Replaces a damaged index first.
+    ///
+    /// Work is stored in small steps: a search can run at any moment, and
+    /// after a crash the next scan goes on where this one stopped.
     @discardableResult
-    public func rebuild(vaultRoot: URL) async throws -> IndexStats {
-        let db = try ensureOpen()
-        var stats = IndexStats()
-        let files = enumerateFiles(root: vaultRoot)
-        stats.scanned = files.count
-        let stored = try storedRows(db)
-        let seenPaths = Set(files.map(\.path))
-        var upserts: [PendingRecord] = []
-        var touches: [(path: String, size: Int64, modified: Double)] = []
-        for facts in files {
-            if let row = stored[facts.path], row.size == facts.size, row.modified == facts.modified.timeIntervalSince1970 {
-                stats.skippedUnchanged += 1
-                continue
+    public func rebuild() async throws -> IndexStats {
+        do {
+            if !wasChecked {
+                let db = try database()
+                if try Self.isDamaged(db) { try replaceIfDamaged() }
+                wasChecked = true
             }
-            let h = hash(of: facts.url)
-            if let row = stored[facts.path], !row.hash.isEmpty, row.hash == h {
-                touches.append((facts.path, facts.size, facts.modified.timeIntervalSince1970))
-                stats.skippedUnchanged += 1
-                continue
-            }
-            upserts.append(await extract(facts, precomputedHash: h))
+            return try await scan()
+        } catch where IndexFile.isDamage(error) {
+            try replaceIfDamaged()
+            do { return try await scan() } catch { throw IndexFile.translate(error) }
+        } catch { throw IndexFile.translate(error) }
+    }
+
+    private func scan() async throws -> IndexStats {
+        let root = try folder.root()
+        let listing = try VaultFolder.list("", in: root)
+        try claim(root, isEmpty: listing.files.isEmpty && listing.unlisted.isEmpty)
+        let stored = try storedRows(in: "")
+        let gone = Self.missing(from: listing, stored)
+        var stats = try await apply(listing.files, stored, gone, root)
+        stats.unlisted = listing.unlisted.sorted()
+        let identity = root.identity
+        try write { db in
+            // Another store may have claimed it for another vault meanwhile.
+            guard try IndexFile.meta(.vault, db) == root.key else { throw IndexError.otherVault }
+            try IndexFile.setMeta(.folder, identity, db)
+            try IndexFile.setMeta(.complete, "1", db)
         }
-        let deletions = stored.keys.filter { !seenPaths.contains($0) }
-        stats.removed = deletions.count
-        stats.indexed = upserts.count
-        try applyChanges(db, upserts: upserts, touches: touches, deletions: deletions)
         return stats
     }
 
-    /// Indexes one file (or removes it when it no longer exists or
-    /// is excluded). Returns true when the index changed.
+    /// Brings part of the index up to date. `paths` are vault-relative files
+    /// or folders that may have changed, appeared, moved or gone. Throws
+    /// `.notBuilt` or `.otherVault` when a `rebuild` is needed first.
     @discardableResult
-    public func indexFile(url: URL, vaultRoot: URL) async throws -> Bool {
-        let db = try ensureOpen()
-        guard let facts = fileFacts(url: url, root: vaultRoot) else {
-            // Gone, a symlink, outside the vault, or excluded:
-            // make sure no stale row survives for its relative path.
-            let rootPath = resolvedPath(vaultRoot)
-            let filePath = resolvedPath(url)
-            if filePath.hasPrefix(rootPath + "/") {
-                let rel = String(filePath.dropFirst(rootPath.count + 1))
-                let n = try db.execute("DELETE FROM item WHERE path = ?", bindings: [.text(rel)])
-                return n > 0
+    public func update(_ paths: some Collection<String> & Sendable) async throws -> IndexStats {
+        do {
+            let root = try folder.root()
+            let db = try database()
+            guard try IndexFile.meta(.complete, db) != nil else { throw IndexError.notBuilt }
+            guard try IndexFile.meta(.vault, db) == root.key else { throw IndexError.otherVault }
+            if paths.contains("") { return try await scan() }
+            let changes = try changes(at: paths, in: root)
+            var stats = try await apply(changes.files, changes.stored, changes.gone, root)
+            stats.unlisted = changes.unlisted
+            return stats
+        } catch where IndexFile.isDamage(error) {
+            try replaceIfDamaged()
+            throw IndexError.notBuilt
+        } catch { throw IndexFile.translate(error) }
+    }
+
+    /// Records that the person opened a file, even one not indexed yet.
+    public func markOpened(path: String, at date: Date = Date()) throws {
+        do {
+            try write { db in
+                let time = date.timeIntervalSince1970
+                let known = try db.query("UPDATE item SET opened = ? WHERE path = ? RETURNING id", bindings: [.double(time), .text(path)])
+                if known.isEmpty { try IndexFile.keep([(path, time)], db) }
             }
-            return false
+        } catch { throw IndexFile.translate(error) }
+    }
+
+    /// Makes sure the rows are of this vault and made by these readers.
+    private func claim(_ root: VaultFolder.Root, isEmpty: Bool) throws {
+        let contents = "\(IndexExtractor.version).\(readersVersion)"
+        let identity = root.identity
+        try write { db in
+            let vault = try IndexFile.meta(.vault, db)
+            if vault == root.key {
+                // Nothing there, in a folder that isn't the one we know: most
+                // likely a drive that is not mounted. A vault the person
+                // really emptied is still the same folder.
+                if isEmpty, try IndexFile.meta(.folder, db) != identity,
+                   try !db.query("SELECT 1 FROM item LIMIT 1").isEmpty { throw IndexError.vaultUnavailable }
+                if try IndexFile.meta(.contents, db) != contents { try db.execute("UPDATE item SET stamp = '', hash = ''") }
+            } else if vault != nil {
+                // The last-opened times belong to the other vault's files too.
+                try IndexFile.makeTables(db, keepingOpened: false)
+            }
+            try IndexFile.setMeta(.vault, root.key, db)
+            try IndexFile.setMeta(.contents, contents, db)
         }
-        let stored = try storedRows(db)[facts.path]
-        // No size+mtime early-out here: FSEvents calls this precisely
-        // because the file changed, and a same-size rewrite within one
-        // timestamp tick must still be picked up. The hash decides.
-        let record = await extract(facts)
-        if let stored, stored.hash == record.hash, !record.hash.isEmpty {
-            try applyChanges(db, upserts: [], touches: [(facts.path, facts.size, facts.modified.timeIntervalSince1970)], deletions: [])
-            return false
+    }
+
+    // MARK: - What changed
+
+    private struct StoredRow {
+        let path: String
+        let stamp: String
+        let hash: String
+        let kind: String
+    }
+
+    /// A path's exact bytes. Swift calls two spellings of "é" equal; the
+    /// index and the disk's own listing don't.
+    private static func isSame(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+
+    /// Rows for files below `folder`. The whole index for "".
+    private func storedRows(in folder: String) throws -> [String: StoredRow] {
+        let sql = "SELECT path, stamp, hash, kind FROM item"
+        let rows = folder.isEmpty
+            ? try database().query(sql)
+            : try database().query(sql + " WHERE path > ? AND path < ?", bindings: Self.below(folder))
+        return Dictionary(rows.compactMap(Self.stored).map { ($0.path, $0) }) { $1 }
+    }
+
+    private func storedRow(_ path: String) throws -> StoredRow? {
+        try database().query("SELECT path, stamp, hash, kind FROM item WHERE path = ?", bindings: [.text(path)]).first.flatMap(Self.stored)
+    }
+
+    private static func stored(_ row: SQLiteRow) -> StoredRow? {
+        row.text(at: 0).map {
+            StoredRow(path: $0, stamp: row.text(at: 1) ?? "", hash: row.text(at: 2) ?? "", kind: row.text(at: 3) ?? "")
         }
-        try applyChanges(db, upserts: [record], touches: [], deletions: [])
-        return true
     }
 
-    /// Removes one vault-relative path from the index.
-    @discardableResult
-    public func removeFile(path: String) async throws -> Bool {
-        let db = try ensureOpen()
-        return try db.execute("DELETE FROM item WHERE path = ?", bindings: [.text(path)]) > 0
+    /// "0" comes right after "/", so this is everything inside the folder.
+    private static func below(_ folder: String) -> [SQLiteValue] { [.text(folder + "/"), .text(folder + "0")] }
+
+    /// Rows a listing no longer has, except in folders it could not read.
+    private static func missing(from listing: VaultFolder.Listing, _ stored: [String: StoredRow]) -> [String] {
+        let there = Dictionary(listing.files.map { ($0.path, $0.path) }) { $1 }
+        return stored.values.map(\.path).filter { path in
+            if let same = there[path], isSame(same, path) { return false }
+            return !listing.unlisted.contains { path == $0 || path.hasPrefix($0 + "/") }
+        }
     }
 
-    /// Records that the owner opened `path` (vault-relative).
-    public func markOpened(path: String, at date: Date = Date()) async throws {
-        let db = try ensureOpen()
-        _ = try db.execute("UPDATE item SET opened = ? WHERE path = ?",
-                           bindings: [.double(date.timeIntervalSince1970), .text(path)])
+    private struct Changes {
+        var files: [VaultFolder.File] = []
+        var stored: [String: StoredRow] = [:]
+        var gone: [String] = []
+        var unlisted: [String] = []
     }
 
-    /// Closes the underlying connection.
-    public func close() { db?.close(); db = nil; validated = false }
-
-    // MARK: - Queries (every one takes includePrivate, no default)
-
-    private let itemColumns = "i.path, i.kind, i.title, i.modified, i.opened, i.private, i.size"
-
-    func item(from row: SQLiteRow, offset: Int = 0) -> IndexedItem {
-        IndexedItem(
-            path: row.text(at: offset) ?? "",
-            kind: row.text(at: offset + 1) ?? "",
-            title: row.text(at: offset + 2) ?? "",
-            modified: Date(timeIntervalSince1970: row.double(at: offset + 3) ?? 0),
-            opened: row.double(at: offset + 4).map { Date(timeIntervalSince1970: $0) },
-            isPrivate: row.int(at: offset + 5) != 0,
-            size: row.int(at: offset + 6) ?? 0
-        )
-    }
-
-    /// Filter fragments (`type:`/`project:`/…) plus their bindings,
-    /// in SQL appearance order.
-    func filterSQL(_ filters: [IndexQuery.Filter]) -> (String, [SQLiteValue]) {
-        var sql = ""
-        var bindings: [SQLiteValue] = []
-        for filter in filters {
-            switch filter.key {
-            case "type":
-                sql += " AND lower(i.kind) = lower(?)"
-                bindings.append(.text(filter.value))
-            case "tag":
-                let tag = filter.value.hasPrefix("#") ? String(filter.value.dropFirst()) : filter.value
-                sql += " AND EXISTS (SELECT 1 FROM prop p WHERE p.item = i.id AND lower(p.key) = 'tag' AND lower(coalesce(p.text, '')) = lower(?))"
-                bindings.append(.text(tag))
+    private func changes(at paths: some Collection<String>, in root: VaultFolder.Root) throws -> Changes {
+        var out = Changes()
+        var names = NameCache(root: root)
+        var seen = Set<String>()
+        /// Folders where a name appeared or went away. A rename can change
+        /// only letter case, and may be reported under either name.
+        var renamedIn = Set<String>()
+        for path in paths where !root.isExcluded(path) {
+            guard case .there(let actual) = names.find(path) else {
+                if case .gone(let folder) = names.find(path) { renamedIn.insert(folder) }
+                continue
+            }
+            let parent = (actual as NSString).deletingLastPathComponent
+            if !Self.isSame(path, actual) { renamedIn.insert(parent) }
+            guard seen.insert(actual).inserted, let info = VaultFolder.info(root.url(actual).path) else { continue }
+            let row = try storedRow(actual)
+            switch info.st_mode & S_IFMT {
+            case S_IFREG:
+                if row == nil { renamedIn.insert(parent) }
+                out.files.append(VaultFolder.File(path: actual, stamp: FileStamp(info)))
+                out.stored[actual] = row
+                // It may have been a folder before.
+                out.gone += try storedRows(in: actual).values.map(\.path)
+            case S_IFDIR:
+                renamedIn.insert(parent)
+                let listing = try VaultFolder.list(actual, in: root)
+                let stored = try storedRows(in: actual)
+                out.files += listing.files
+                out.stored.merge(stored) { $1 }
+                out.gone += Self.missing(from: listing, stored)
+                out.unlisted += listing.unlisted
+                if let row { out.gone.append(row.path) }
             default:
-                sql += " AND EXISTS (SELECT 1 FROM prop p WHERE p.item = i.id AND lower(p.key) = lower(?) AND lower(coalesce(p.text, '')) = lower(?))"
-                bindings.append(.text(filter.key))
-                bindings.append(.text(filter.value))
+                // A link now, or a device.
+                if let row { out.gone.append(row.path) }
+                out.gone += try storedRows(in: actual).values.map(\.path)
             }
         }
-        return (sql, bindings)
+        for folder in renamedIn {
+            for row in try storedRows(in: folder).values {
+                let start = folder.isEmpty ? row.path[...] : row.path.dropFirst(folder.count + 1)
+                let name = String(start.prefix { $0 != "/" })
+                if names.has(name, in: folder) == false { out.gone.append(row.path) }
+            }
+        }
+        // A file can be named by itself and by its folder.
+        var once = Set<String>()
+        out.files = out.files.filter { once.insert($0.path).inserted }
+        return out
     }
 
-    static func likePrefixPattern(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "%", with: "\\%")
-            .replacingOccurrences(of: "_", with: "\\_") + "%"
+    // MARK: - Storing
+
+    private enum Change {
+        case store(IndexRecord)
+        /// Same bytes. Only the stamp moved on.
+        case touch(VaultFolder.File)
+        var path: String {
+            switch self { case .store(let record): record.path; case .touch(let file): file.path }
+        }
+        var stamp: FileStamp {
+            switch self { case .store(let record): record.stamp; case .touch(let file): file.stamp }
+        }
     }
 
-    /// Search as you type. Every typed word is quoted for FTS5, so
-    /// hostile text (`*`, `NEAR`, `-`, unbalanced parens, emoji)
-    /// reads as literal words and never throws. Terms with no
-    /// letter or digit (pure punctuation/emoji) match nothing and
-    /// are dropped rather than handed to FTS5. Order: exact title,
-    /// then title-starts-with, then text match (bm25); most recent
-    /// wins ties.
-    public func search(query text: String, includePrivate: Bool, limit: Int = 20) throws -> [SearchHit] {
-        let db = try ensureOpen()
-        let parsed = IndexQuery.parse(text)
-        let usableTerms = parsed.terms.filter { $0.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) } }
-        guard !usableTerms.isEmpty || !parsed.filters.isEmpty else { return [] }
-        let (filterFrag, filterBindings) = filterSQL(parsed.filters)
-        let privateBinding = SQLiteValue.int(includePrivate ? 1 : 0)
-        if usableTerms.isEmpty {
-            let sql = """
-            SELECT \(itemColumns) FROM item i
-             WHERE (? <> 0 OR i.private = 0)\(filterFrag)
-             ORDER BY coalesce(i.opened, i.modified) DESC, i.id
-             LIMIT ?
+    /// How much is read before it is stored, which bounds memory and how
+    /// long another writer waits.
+    private static let filesPerStep = 200
+    private static let bytesPerStep = 8 * 1_048_576
+    private static let readsAtOnce = 4
+
+    private func apply(
+        _ files: [VaultFolder.File], _ stored: [String: StoredRow], _ gone: [String], _ root: VaultFolder.Root
+    ) async throws -> IndexStats {
+        var stats = IndexStats()
+        stats.scanned = files.count
+        stats.removed = try remove(gone, root)
+
+        var todo: [VaultFolder.File] = files.filter { stored[$0.path]?.stamp != $0.stamp.text }
+        stats.skippedUnchanged = files.count - todo.count
+        // A file that changes while it is read gets two more tries.
+        for _ in 0..<3 where !todo.isEmpty {
+            var again: [String] = []
+            var step: [Change] = []
+            var bytes = 0
+            var next = 0
+            while next < todo.count {
+                try Task.checkCancellation()
+                let batch = todo[next..<min(next + Self.readsAtOnce, todo.count)]
+                next += batch.count
+                for (file, result) in try await read(batch, root) {
+                    switch result {
+                    case .gone: break
+                    case .changed: again.append(file.path)
+                    case .record(let record):
+                        let row = stored[file.path]
+                        let isSame = row.map { !$0.hash.isEmpty && $0.hash == record.hash && $0.kind == record.kind } ?? false
+                        step.append(isSame ? .touch(VaultFolder.File(path: file.path, stamp: record.stamp)) : .store(record))
+                        bytes += record.body.utf8.count
+                    }
+                }
+                if step.count >= Self.filesPerStep || bytes >= Self.bytesPerStep || next == todo.count {
+                    let late = try store(step, root)
+                    again += late
+                    let done = step.filter { !late.contains($0.path) }
+                    for change in done {
+                        if case .store = change { stats.indexed += 1 } else { stats.skippedUnchanged += 1 }
+                    }
+                    step = []
+                    bytes = 0
+                }
+            }
+            stats.unsettled = again
+            todo = again.compactMap { path in FileStamp.of(root.url(path)).map { VaultFolder.File(path: path, stamp: $0) } }
+        }
+        stats.unsettled = todo.isEmpty ? [] : stats.unsettled
+        return stats
+    }
+
+    private func read(
+        _ files: ArraySlice<VaultFolder.File>, _ root: VaultFolder.Root
+    ) async throws -> [(VaultFolder.File, IndexExtractor.Result)] {
+        let extractor = extractor
+        return try await withThrowingTaskGroup(of: (VaultFolder.File, IndexExtractor.Result).self) { group in
+            for file in files {
+                group.addTask { (file, try await extractor.read(file.path, at: root.url(file.path))) }
+            }
+            return try await group.reduce(into: []) { $0.append($1) }
+        }
+    }
+
+    /// Stores what is still true and returns the paths that no longer are.
+    ///
+    /// The check is inside the transaction: whoever stores a newer version
+    /// has to wait for this one to end, or has already ended, and then the
+    /// stamp shows it.
+    private func store(_ changes: [Change], _ root: VaultFolder.Root) throws -> [String] {
+        guard !changes.isEmpty else { return [] }
+        var late: [String] = []
+        try write { db in
+            late = []
+            guard try IndexFile.meta(.vault, db) == root.key else { throw IndexError.otherVault }
+            for change in changes {
+                guard FileStamp.of(root.url(change.path)) == change.stamp else {
+                    late.append(change.path)
+                    continue
+                }
+                switch change {
+                case .touch(let file):
+                    try db.execute(
+                        "UPDATE item SET stamp = ?, size = ?, modified = ? WHERE path = ?",
+                        bindings: [.text(file.stamp.text), .int(file.stamp.size), .double(file.stamp.modified), .text(file.path)])
+                case .store(let record): try Self.insert(record, db)
+                }
+            }
+        }
+        return late
+    }
+
+    private static func insert(_ record: IndexRecord, _ db: SQLiteDatabase) throws {
+        let row = try db.query(
             """
-            let rows = try db.query(sql, bindings: [privateBinding] + filterBindings + [.int(Int64(limit))])
-            return rows.map { SearchHit(item: item(from: $0)) }
-        }
-        let match = usableTerms.map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"*" }
-            .joined(separator: " ")
-        let freeText = usableTerms.joined(separator: " ")
-        let sql = """
-        SELECT \(itemColumns), snippet(item_fts, 1, '\u{1}', '\u{2}', '…', 12)
-          FROM item_fts f JOIN item i ON i.id = f.rowid
-         WHERE item_fts MATCH ? AND (? <> 0 OR i.private = 0)\(filterFrag)
-         ORDER BY
-           CASE WHEN lower(i.title) = lower(?) THEN 0
-                WHEN lower(i.title) LIKE lower(?) ESCAPE '\\' THEN 1
-                ELSE 2 END,
-           bm25(item_fts, 8.0, 1.0),
-           coalesce(i.opened, i.modified) DESC, i.id
-         LIMIT ?
-        """
-        let bindings: [SQLiteValue] = [.text(match), privateBinding] + filterBindings +
-            [.text(freeText), .text(Self.likePrefixPattern(freeText)), .int(Int64(limit))]
-        let rows = try db.query(sql, bindings: bindings)
-        return rows.map { row in
-            let rawSnippet = row.text(at: 7) ?? ""
-            let (clean, ranges) = Self.stripSnippetMarkers(rawSnippet)
-            return SearchHit(item: item(from: row), snippet: clean, matches: ranges)
-        }
-    }
-
-    /// Strips the snippet markers, reporting match ranges as
-    /// character offsets into the cleaned snippet.
-    static func stripSnippetMarkers(_ raw: String) -> (String, [SnippetMatch]) {
-        var clean = ""
-        var ranges: [SnippetMatch] = []
-        var matchStart: Int?
-        var charCount = 0
-        for ch in raw {
-            if ch == "\u{1}" {
-                matchStart = charCount
-            } else if ch == "\u{2}" {
-                if let s = matchStart { ranges.append(SnippetMatch(location: s, length: charCount - s)) }
-                matchStart = nil
-            } else {
-                clean.append(ch)
-                charCount += 1
-            }
-        }
-        return (clean, ranges)
-    }
-
-    /// Recent items grouped Today / Yesterday / This week / month.
-    /// Calendar (with its time zone, or the passed `timeZone`) and
-    /// `now` are caller-supplied so grouping is testable.
-    public func recentItems(includePrivate: Bool, limit: Int = 200,
-                            calendar: Calendar, timeZone: TimeZone, now: Date = Date()) throws -> [RecentSection] {
-        let db = try ensureOpen()
-        let rows = try db.query(
-            "SELECT \(itemColumns) FROM item i WHERE (? <> 0 OR i.private = 0) ORDER BY coalesce(i.opened, i.modified) DESC, i.id LIMIT ?",
-            bindings: [.int(includePrivate ? 1 : 0), .int(Int64(limit))]
-        )
-        var cal = calendar
-        cal.timeZone = timeZone
-        let todayStart = cal.startOfDay(for: now)
-        let yesterdayStart = cal.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
-        var weekStart = todayStart
-        if let interval = cal.dateInterval(of: .weekOfYear, for: now) { weekStart = interval.start }
-        let monthFormatter = DateFormatter()
-        monthFormatter.calendar = cal
-        monthFormatter.timeZone = timeZone
-        monthFormatter.locale = Locale(identifier: "en_US_POSIX")
-        monthFormatter.dateFormat = "LLLL yyyy"
-        var sections: [RecentSection] = []
-        func append(_ name: String, _ item: IndexedItem) {
-            if let last = sections.indices.last, sections[last].name == name {
-                sections[last].items.append(item)
-            } else {
-                sections.append(RecentSection(name: name, items: [item]))
-            }
-        }
-        for row in rows {
-            let item = self.item(from: row)
-            let date = cal.startOfDay(for: item.recency)
-            switch date {
-            case todayStart: append("Today", item)
-            case yesterdayStart: append("Yesterday", item)
-            default:
-                if date >= weekStart && date < todayStart { append("This week", item) }
-                else { append(monthFormatter.string(from: item.recency), item) }
-            }
-        }
-        return sections
-    }
-
-    /// Raw wikilink targets written in the note at `path`
-    /// (alias/anchor stripped, as stored). Empty when the note is
-    /// private and `includePrivate` is false.
-    public func linksOut(of path: String, includePrivate: Bool) throws -> [String] {
-        let db = try ensureOpen()
-        let rows = try db.query(
-            """
-            SELECT l.target FROM link l JOIN item i ON i.id = l.source
-             WHERE i.path = ? AND (? <> 0 OR i.private = 0) ORDER BY l.target
+            INSERT INTO item(path, kind, title, modified, size, hidden, companion, companion_of, stamp, hash, body, opened)
+            VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, (SELECT opened FROM kept_opened WHERE path = ?1))
+            ON CONFLICT(path) DO UPDATE SET
+              kind = excluded.kind, title = excluded.title, modified = excluded.modified, size = excluded.size,
+              hidden = excluded.hidden, companion = excluded.companion, companion_of = excluded.companion_of,
+              stamp = excluded.stamp, hash = excluded.hash, body = excluded.body,
+              opened = coalesce(item.opened, excluded.opened)
+            RETURNING id
             """,
-            bindings: [.text(path), .int(includePrivate ? 1 : 0)]
-        )
-        return rows.compactMap { $0.text(at: 0) }
+            bindings: [
+                .text(record.path), .text(record.kind), .text(record.title), .double(record.stamp.modified),
+                .int(record.stamp.size), .int(record.isHiddenFromAI ? 1 : 0), .int(record.isCompanion ? 1 : 0),
+                .text(record.companionOf), .text(record.stamp.text), .text(record.hash), .text(record.body),
+            ])
+        guard let id = row.first?[0] else { return }
+        try db.execute("DELETE FROM kept_opened WHERE path = ?", bindings: [.text(record.path)])
+        try db.execute("DELETE FROM prop WHERE item = ?", bindings: [id])
+        try db.execute("DELETE FROM link WHERE source = ?", bindings: [id])
+        for prop in record.props {
+            try db.execute(
+                "INSERT INTO prop(item, key, text, fold, number) VALUES(?, ?, ?, ?, ?)",
+                bindings: [id, .text(prop.key), .text(prop.text), .text(IndexQuery.fold(prop.text)),
+                           Double(prop.text).map(SQLiteValue.double) ?? .null])
+        }
+        for target in record.links {
+            try db.execute("INSERT INTO link(source, target) VALUES(?, ?)", bindings: [id, .text(target)])
+        }
     }
 
-    /// Vault-relative paths of notes linking to `path`. A link
-    /// matches the full path, the path without extension, or the
-    /// file name without extension.
-    public func linksIn(to path: String, includePrivate: Bool) throws -> [String] {
-        let db = try ensureOpen()
-        let noExt = (path as NSString).deletingPathExtension
-        let baseNoExt = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
-        let rows = try db.query(
-            """
-            SELECT DISTINCT i.path FROM link l JOIN item i ON i.id = l.source
-             WHERE l.target IN (?, ?, ?) AND (? <> 0 OR i.private = 0) ORDER BY i.path
-            """,
-            bindings: [.text(path), .text(noExt), .text(baseNoExt), .int(includePrivate ? 1 : 0)]
-        )
-        return rows.compactMap { $0.text(at: 0) }
+    /// Removes rows whose file is really gone. The vault and each name are
+    /// looked at again, because a file may have come back since.
+    private func remove(_ paths: [String], _ root: VaultFolder.Root) throws -> Int {
+        var removed = 0
+        let paths = Array(Set(paths.map { Data($0.utf8) })).map { String(decoding: $0, as: UTF8.self) }
+        for start in stride(from: 0, to: paths.count, by: Self.filesPerStep) {
+            try Task.checkCancellation()
+            var count: Int64 = 0
+            try write { db in
+                count = 0
+                var names = NameCache(root: root)
+                guard try IndexFile.meta(.vault, db) == root.key else { throw IndexError.otherVault }
+                for path in paths[start..<min(start + Self.filesPerStep, paths.count)] {
+                    switch names.find(path) {
+                    case .unknown: continue
+                    case .there(let actual):
+                        if Self.isSame(actual, path), FileStamp.of(root.url(path)) != nil { continue }
+                    case .gone: break
+                    }
+                    count += try db.query("DELETE FROM item WHERE path = ? RETURNING id", bindings: [.text(path)]).isEmpty ? 0 : 1
+                }
+                // An unmounted drive looks like a vault full of missing files.
+                guard try folder.root().identity == root.identity else { throw IndexError.vaultUnavailable }
+            }
+            removed += Int(count)
+        }
+        return removed
+    }
+}
+
+/// Tells writers about each other, in this process or another. Everyone who
+/// writes holds it shared; replacing a damaged file needs it alone, because
+/// taking a database away from a process that writes to it damages the new
+/// one. The system lets go of it when a process dies.
+private final class WriterLock: Sendable {
+    private let descriptor: Int32
+
+    init(beside database: URL, exclusive: Bool) throws {
+        try? FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
+        descriptor = Darwin.open(database.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw IndexError.notWritable }
+        guard flock(descriptor, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0 else {
+            Darwin.close(descriptor)
+            throw IndexError.busy
+        }
     }
 
-    /// Items whose property `key` has text value `value`
-    /// (case-insensitive), most recent first.
-    public func items(property key: String, equals value: String,
-                      includePrivate: Bool, limit: Int = 200) throws -> [IndexedItem] {
-        let db = try ensureOpen()
-        let rows = try db.query(
-            """
-            SELECT \(itemColumns) FROM item i
-              JOIN prop p ON p.item = i.id
-             WHERE lower(p.key) = lower(?) AND lower(coalesce(p.text, '')) = lower(?)
-               AND (? <> 0 OR i.private = 0)
-             ORDER BY coalesce(i.opened, i.modified) DESC, i.id LIMIT ?
-            """,
-            bindings: [.text(key), .text(value), .int(includePrivate ? 1 : 0), .int(Int64(limit))]
-        )
-        return rows.map { item(from: $0) }
-    }
+    deinit { Darwin.close(descriptor) }
 }
