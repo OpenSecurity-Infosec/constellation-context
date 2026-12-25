@@ -68,8 +68,16 @@ import Testing
     // The real editor text view in a real window, the real built menu
     // as NSApp.mainMenu, and key events driven through the main
     // menu's performKeyEquivalent — the path NSApplication uses for
-    // menu key equivalents. The pasteboard is saved and restored; the
-    // menu is restored afterwards.
+    // menu key equivalents. The menu is restored afterwards.
+    //
+    // No test here reads or writes the shared system pasteboard:
+    // AppKit's own copy/cut actions always write to it, and the
+    // running app records every copy into Clipboard history. So
+    // ⌘C/⌘X/⌘V are never pressed and cut/copy/paste actions are
+    // never sent; instead their items' keys, actions, enablement
+    // and responder-chain targets are checked, and the paste
+    // clean-up is driven through paste(from:) on a private board.
+    // Real ⌘C/⌘X/⌘V key presses are checked by hand only.
 
     func pump(_ seconds: TimeInterval) {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
@@ -127,37 +135,16 @@ import Testing
         return false
     }
 
-    struct SavedPasteboard {
-        var types: [(NSPasteboard.PasteboardType, Data?)]
-        func restore(to board: NSPasteboard) {
-            board.clearContents()
-            guard !types.isEmpty else { return }
-            let item = NSPasteboardItem()
-            for (type, data) in types { if let data { item.setData(data, forType: type) } }
-            board.writeObjects([item])
-        }
-    }
-
-    func savePasteboard() -> SavedPasteboard {
-        let board = NSPasteboard.general
-        var saved: [(NSPasteboard.PasteboardType, Data?)] = []
-        for item in board.pasteboardItems ?? [] {
-            for type in item.types { saved.append((type, item.data(forType: type))) }
-        }
-        return SavedPasteboard(types: saved)
-    }
-
     /// Full edit cycle in the overlay panel (a non-activating NSPanel):
-    /// type, ⌘A, ⌘C, ⌘X, ⌘V, dirty paste through the Markdown
-    /// clean-up, ⌘Z, ⇧⌘Z, and Undo/Redo enablement.
+    /// type, ⌘A, Copy/Cut enablement with a selection, dirty paste
+    /// through the Markdown clean-up on a private board, ⌘Z, ⇧⌘Z,
+    /// and Undo/Redo enablement.
     @Test func editShortcutsWorkInTheOverlayPanel() throws {
         let controller = makeController()
         let window = controller.window
         #expect(window.styleMask.contains(.nonactivatingPanel), "the overlay is a non-activating panel")
         defer { window.orderOut(nil) }
 
-        let saved = savePasteboard()
-        defer { saved.restore(to: .general) }
         let previousMenu = NSApp.mainMenu
         defer { NSApp.mainMenu = previousMenu }
         let delegate = ContextAppDelegate()
@@ -165,6 +152,8 @@ import Testing
         let editMenu = try #require(NSApp.mainMenu?.items.first { $0.submenu?.title == "Edit" }?.submenu)
         let undoItem = try #require(editMenu.item(withTitle: "Undo"))
         let redoItem = try #require(editMenu.item(withTitle: "Redo"))
+        let cutItem = try #require(editMenu.item(withTitle: "Cut"))
+        let copyItem = try #require(editMenu.item(withTitle: "Copy"))
 
         let tv = try #require(window.contentView.flatMap(findTextView))
         window.makeFirstResponder(tv)
@@ -192,26 +181,28 @@ import Testing
         #expect(undoItem.isEnabled, "Undo enables after an edit")
         #expect(!redoItem.isEnabled, "Redo stays disabled before any undo")
 
-        // ⌘A selects all; ⌘C copies it.
+        // ⌘A selects all. With a selection, Cut and Copy enable.
+        // Their keys, actions and targets were checked above; the
+        // actions themselves are not sent (see the suite note).
         #expect(press(window, "a", keyCode: 0), "⌘A handled")
         #expect(tv.selectedRange() == NSRange(location: 0, length: 11))
-        #expect(press(window, "c", keyCode: 8), "⌘C handled")
-        let copiedHello = NSPasteboard.general.string(forType: .string) == "hello world"
-        #expect(copiedHello, "⌘C copies the selection")
+        editMenu.update()
+        #expect(copyItem.isEnabled, "Copy enables with a selection")
+        #expect(cutItem.isEnabled, "Cut enables with a selection")
 
-        // ⌘X cuts; ⌘V pastes back.
-        #expect(press(window, "x", keyCode: 7), "⌘X handled")
-        #expect(tv.string == "")
-        #expect(press(window, "v", keyCode: 9), "⌘V handled")
-        #expect(tv.string == "hello world")
-        #expect(tv.selectedRange().location == 11)
-
-        // Paste goes through ContextTextView.paste: PlainText.normalizePaste
-        // turns CRLF into LF, NBSP into a space, and drops zero-width junk.
-        // A plain NSTextView paste would keep all three.
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("a\r\nb\u{00A0}c\u{200B}d", forType: .string)
-        #expect(press(window, "v", keyCode: 9), "⌘V handled for dirty paste")
+        // Paste goes through ContextTextView.paste(from:):
+        // PlainText.normalizePaste turns CRLF into LF, NBSP into a
+        // space, and drops zero-width junk. A plain NSTextView
+        // paste would keep all three. Private board only.
+        tv.setSelectedRange(NSRange(location: 11, length: 0))
+        // Separate key events break undo coalescing; these direct
+        // calls in one turn need it spelled out.
+        tv.breakUndoCoalescing()
+        let board = NSPasteboard(name: .init("context-tests-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setString("a\r\nb\u{00A0}c\u{200B}d", forType: .string)
+        tv.paste(from: board)
         #expect(tv.string == "hello worlda\nb cd")
 
         // ⌘Z undoes the paste as one step; ⇧⌘Z redoes it.
@@ -254,11 +245,12 @@ import Testing
         window.contentView = scroll
         defer { window.orderOut(nil) }
 
-        let saved = savePasteboard()
-        defer { saved.restore(to: .general) }
         let previousMenu = NSApp.mainMenu
         defer { NSApp.mainMenu = previousMenu }
         NSApp.mainMenu = ContextAppDelegate().buildMenu()
+        let editMenu = try #require(NSApp.mainMenu?.items.first { $0.submenu?.title == "Edit" }?.submenu)
+        let copyItem = try #require(editMenu.item(withTitle: "Copy"))
+        let cutItem = try #require(editMenu.item(withTitle: "Cut"))
 
         window.makeKeyAndOrderFront(nil)
         pump(0.2)
@@ -276,9 +268,13 @@ import Testing
         tv.insertText("library text", replacementRange: NSRange(location: 0, length: 0))
         #expect(fireMenuItem("Select All", at: tv), "Select All reaches the text view")
         #expect(tv.selectedRange() == NSRange(location: 0, length: 12), "⌘A selects all")
-        #expect(fireMenuItem("Copy", at: tv), "Copy reaches the text view")
-        let copiedLibrary = NSPasteboard.general.string(forType: .string) == "library text"
-        #expect(copiedLibrary, "⌘C copies the selection")
+        // Copy/Cut are not fired (see the suite note): with a
+        // selection the text view responds to their actions, and
+        // their items' keys/actions are checked in the draft checks.
+        #expect(tv.responds(to: #selector(NSText.copy(_:))), "text view responds to copy:")
+        #expect(tv.responds(to: #selector(NSText.cut(_:))), "text view responds to cut:")
+        #expect(copyItem.action == #selector(NSText.copy(_:)) && copyItem.keyEquivalent == "c")
+        #expect(cutItem.action == #selector(NSText.cut(_:)) && cutItem.keyEquivalent == "x")
         #expect(fireMenuItem("Undo", at: tv), "Undo reaches the text view")
         pump(0.05)
         #expect(tv.string == "", "⌘Z undoes")
