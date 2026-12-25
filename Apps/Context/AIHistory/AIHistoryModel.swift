@@ -25,11 +25,18 @@ final class AIHistoryModel {
     /// name and words are out of sight.
     private(set) var isChecking = false
 
+    /// Where the time slider was put; nil until it is moved, then "just before
+    /// the chosen entry".
+    private(set) var pickedTime: Date?
+    /// The slider's right end, as of the last read.
+    private(set) var now = Date()
+
     @ObservationIgnored let workspaceProvider: @MainActor () -> Workspace
     @ObservationIgnored let openNote: (String) -> Bool
     @ObservationIgnored let beforeChange: () -> Void
     @ObservationIgnored let afterChange: () -> Void
     @ObservationIgnored let reader: AIHistoryReader
+    @ObservationIgnored let clock: () -> Date
     /// Where VoiceOver announcements come from.
     @ObservationIgnored weak var window: NSWindow?
 
@@ -46,8 +53,10 @@ final class AIHistoryModel {
         openNote: @escaping (String) -> Bool = { _ in false },
         beforeChange: @escaping () -> Void = {},
         afterChange: @escaping () -> Void = {},
-        reader: AIHistoryReader = AIHistoryReader()
+        reader: AIHistoryReader = AIHistoryReader(),
+        clock: @escaping () -> Date = { Date() }
     ) {
+        self.clock = clock
         workspaceProvider = workspace
         self.openNote = openNote
         self.beforeChange = beforeChange
@@ -75,6 +84,7 @@ final class AIHistoryModel {
         selectedChange = nil
         detail = nil
         status = nil
+        pickedTime = nil
         Task { await read() }
     }
 
@@ -84,6 +94,7 @@ final class AIHistoryModel {
         if let root, root != workspace.vault.root { forget() }
         root = workspace.vault.root
         generation += 1
+        now = clock()
         let mine = generation, list = needsList
         let reader = reader, chosen = selectedID, first = picksFirst, open = conflicts
         let result = await Task.detached(priority: .userInitiated) {
@@ -118,6 +129,7 @@ final class AIHistoryModel {
         selectedID = nil
         selectedChange = nil
         status = nil
+        pickedTime = nil
         hasLoaded = false
         needsList = true
         picksFirst = false
@@ -129,6 +141,84 @@ final class AIHistoryModel {
     func close() {
         forget()
         picksFirst = true
+    }
+
+    // MARK: - Going back
+
+    /// The time "Go back to" means: where the slider was put, or the minute
+    /// before the chosen entry began.
+    var goBackTime: Date? {
+        if let pickedTime { return pickedTime }
+        guard let started = rows.first(where: { $0.id == selectedID })?.started else { return nil }
+        return Self.minute(before: started)
+    }
+
+    /// The slider runs from the oldest entry to now.
+    var sliderRange: ClosedRange<Date>? {
+        let starts = rows.compactMap(\.started)
+        guard let first = starts.min() else { return nil }
+        let from = Self.hour(of: first)
+        return from...max(now, from.addingTimeInterval(3600))
+    }
+
+    var goBackPlan: AIHistoryGoBack? { goBackTime.map { AIHistoryGoBack(rows: rows, after: $0) } }
+
+    func pickTime(_ date: Date) {
+        guard let range = sliderRange else { return }
+        pickedTime = min(max(date, range.lowerBound), range.upperBound)
+    }
+
+    /// The minute before `date` begins: 1:10:45 gives 1:09:00, so the entry
+    /// at 1:10 is always after it.
+    static func minute(before date: Date) -> Date {
+        let whole = Calendar.current.dateInterval(of: .minute, for: date)?.start ?? date
+        return whole.addingTimeInterval(-60)
+    }
+
+    static func hour(of date: Date) -> Date { Calendar.current.dateInterval(of: .hour, for: date)?.start ?? date }
+
+    /// Takes back, newest entry first, what the AIs saved after the chosen
+    /// time. Each entry goes through the same `.undo` as its own button, so
+    /// the person's later words in a note stay, and a note they changed in
+    /// the same place becomes a question instead of a change.
+    func goBack() {
+        guard !isBusy, !isChecking, let plan = goBackPlan, !plan.isEmpty else { return }
+        let workspace = workspaceProvider()
+        guard workspace.vault.root == root else {
+            forget()
+            say("The vault was switched, so nothing was changed.")
+            Task { await refresh() }
+            return
+        }
+        generation += 1
+        isBusy = true
+        beforeChange()
+        var undone = 0, asks: [TurnConflict] = [], stopped: String?
+        for row in plan.rows {
+            do {
+                guard case .turn(let report) = try workspace.apply(
+                    .turn(.undo(turn: row.id), seen: row.seen), patience: .milliseconds(200)
+                ) else { continue }
+                let touched = Set(report.notes.map(\.path))
+                conflicts.removeAll { $0.turn == report.turn && touched.contains($0.path) }
+                conflicts += report.conflicts
+                asks += report.conflicts
+                undone += report.notes.count { if case .saved = $0.outcome { true } else { false } }
+            } catch {
+                stopped = Self.refusalLine(error)
+                break
+            }
+        }
+        var line = undone == 0 ? "Nothing was changed." : "Went back to \(AIHistoryGoBack.clock(plan.time)): undone in \(undone == 1 ? "1 note" : "\(undone) notes")."
+        if !asks.isEmpty {
+            line += " \(asks.count == 1 ? "1 note needs" : "\(asks.count) notes need") your choice; nothing was changed there."
+            if let first = asks.first { picksFirst = false; selectedID = first.turn }
+        }
+        if let stopped { line += " It stopped early. " + stopped }
+        pickedTime = nil
+        say(line)
+        afterChange()
+        Task { await refresh() }
     }
 
     // MARK: - Commands
@@ -310,5 +400,48 @@ final class AIHistoryModel {
         case .turnUnreadable, .turnTaken: "That entry's record can't be read, so nothing was changed."
         default: "That couldn't be saved. Nothing was changed. Try again."
         }
+    }
+}
+
+
+/// What "Go back to" would do, worked out from the list alone.
+struct AIHistoryGoBack: Equatable, Sendable {
+    let time: Date
+    /// The entries that saved something after `time`, newest first.
+    let rows: [AIHistoryRow]
+
+    init(rows all: [AIHistoryRow], after time: Date) {
+        self.time = time
+        rows = all.filter { !$0.isDamaged && !$0.keptNotes.isEmpty && ($0.started ?? .distantPast) > time }
+            .sorted { ($0.started ?? .distantPast) > ($1.started ?? .distantPast) }
+    }
+
+    var isEmpty: Bool { rows.isEmpty }
+    var changes: Int { rows.reduce(0) { $0 + $1.keptChanges } }
+    var waiting: Int { rows.reduce(0) { $0 + $1.waitingInKept } }
+    /// Counted once however many entries touched it.
+    var notes: Int { rows.reduce(into: Set<Int>()) { $0.formUnion($1.keptNotes) }.count }
+
+    static func clock(_ date: Date) -> String {
+        let time = date.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute())
+        return Calendar.current.isDateInToday(date) ? time : date.formatted(.dateTime.weekday(.abbreviated)) + " " + time
+    }
+
+    /// With the day's am or pm, for VoiceOver and the sentence.
+    static func spoken(_ date: Date) -> String {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        return Calendar.current.isDateInToday(date) ? time : date.formatted(.dateTime.weekday(.abbreviated)) + " " + time
+    }
+
+    /// Plain words: what is taken back, what stays.
+    var sentence: String {
+        let at = Self.spoken(time)
+        guard !isEmpty else { return "No AI saved anything after \(at), so there is nothing to take back." }
+        func n(_ count: Int, _ one: String, _ many: String) -> String { count == 1 ? "1 \(one)" : "\(count) \(many)" }
+        var out = "This takes back what the AIs saved after \(at): \(n(changes, "change", "changes")) in \(n(notes, "note", "notes")), newest first. "
+        out += "Words you wrote yourself stay. Where you changed the same words, you choose. "
+        if waiting > 0 { out += "\(n(waiting, "change that waits", "changes that wait")) in those notes will be dropped. " }
+        out += "Everything up to \(at) stays."
+        return out
     }
 }

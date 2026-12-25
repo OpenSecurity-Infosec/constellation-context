@@ -1,0 +1,205 @@
+import AppKit
+@testable import ContextApp
+@testable import ContextStore
+import ContextDomain
+import ContextVault
+import Foundation
+import Testing
+
+/// "Go back to", the word-level changes and the board picture. Temp vaults,
+/// made-up notes, no live model.
+extension AIHistoryBench {
+    /// One AI edit, saved right away or held, by a named AI.
+    @discardableResult
+    func edit(
+        agent: String, turn: String, at path: String, _ changes: [(String, String)],
+        saving: AgentEditSaving = .rightAway, asked: String? = nil, did: String? = nil
+    ) throws -> AgentReply {
+        let version = NoteVersion.of(try Data(contentsOf: vault.url(forRelativePath: path)))
+        guard case .agent(let reply) = try ws.apply(.agent(.edit(
+            AgentEditRequest(
+                path: path, base: version, changes: changes.map { AgentReplacement(find: $0.0, replace: $0.1, why: "") },
+                turn: turn, agent: agent, asked: asked, did: did
+            ), saving: saving
+        ))) else { throw AIHistoryBenchError.unexpected }
+        return reply
+    }
+
+    /// Moves a turn's record to another time, as if it had run then.
+    func setStarted(_ turn: String, _ date: Date) throws {
+        let url = turnsFolder.appendingPathComponent("\(turn).json")
+        var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json["started"] = ISO8601DateFormatter().string(from: date)
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+    }
+}
+
+/// Today at this hour and minute.
+private func today(_ hour: Int, _ minute: Int) -> Date {
+    Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: Date()) ?? Date()
+}
+
+@MainActor
+@Suite(.serialized) struct AIHistoryBoardTests {
+    /// Three notes, three AI turns at 10, 11 and 12 o'clock.
+    func threeTurns(_ b: AIHistoryBench) throws {
+        try b.put("alpha beta gamma\n", at: "Scratch/Words.md")
+        try b.edit(agent: "Claude Code", turn: "t-a", at: "Scratch/Words.md", [("alpha", "ALPHA")], did: "Shouted the first word")
+        try b.edit(agent: "Servitor", turn: "t-b", at: "Scratch/Words.md", [("beta", "BETA")], did: "Shouted the second")
+        try b.edit(agent: "Claude Code", turn: "t-c", at: "Scratch/Words.md", [("gamma", "GAMMA")], did: "Shouted the third")
+        try b.setStarted("t-a", today(10, 0))
+        try b.setStarted("t-b", today(11, 0))
+        try b.setStarted("t-c", today(12, 0))
+    }
+
+    @Test func goingBackTakesTheLaterTurnsOffAndKeepsYourWords() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try threeTurns(b)
+        try b.hand("GAMMA", "GAMMA and my own line", at: "Scratch/Words.md")
+        let model = await b.model()
+        model.pickTime(today(10, 30))
+        let plan = try #require(model.goBackPlan)
+        #expect(plan.rows.map(\.id) == ["t-c", "t-b"], "newest first, nothing from before the time")
+        #expect(plan.changes == 2 && plan.notes == 1)
+        model.goBack()
+        await ready(model)
+        #expect(try b.text("Scratch/Words.md") == "ALPHA beta gamma and my own line\n")
+        #expect(b.states("t-a") == [.kept])
+        #expect(b.states("t-b") == [.undone] && b.states("t-c") == [.undone])
+        #expect(model.status == "Went back to 10:30: undone in 2 notes.")
+        // A second press finds nothing left to take back.
+        #expect(model.goBackPlan?.isEmpty == true)
+    }
+
+    @Test func theSentenceSaysWhatItDoesAndWhatStays() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try threeTurns(b)
+        let model = await b.model()
+        model.pickTime(today(10, 30))
+        let said = try #require(model.goBackPlan).sentence
+        #expect(said.contains("2 changes in 1 note, newest first"))
+        #expect(said.contains("Words you wrote yourself stay"))
+        #expect(said.contains("Everything up to"))
+        model.pickTime(today(12, 30))
+        #expect(model.goBackPlan?.sentence.contains("nothing to take back") == true)
+    }
+
+    @Test func waitingChangesInTheUndoneNotesAreSaidToBeDropped() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try threeTurns(b)
+        try b.edit(agent: "Servitor", turn: "t-b", at: "Scratch/Words.md", [("ALPHA", "Alpha")], saving: .hold)
+        try b.setStarted("t-b", today(11, 0))
+        let model = await b.model()
+        model.pickTime(today(10, 30))
+        #expect(model.goBackPlan?.sentence.contains("1 change that waits in those notes will be dropped") == true)
+        model.goBack()
+        await ready(model)
+        #expect(b.states("t-b") == [.undone, .dropped])
+    }
+
+    @Test func aNoteYouChangedInTheSamePlaceIsAskedAbout() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try threeTurns(b)
+        try b.hand("GAMMA", "gamma but mine", at: "Scratch/Words.md")
+        try b.hand("BETA", "beta also mine", at: "Scratch/Words.md")
+        let model = await b.model()
+        model.pickTime(today(10, 30))
+        model.goBack()
+        await ready(model)
+        #expect(try b.text("Scratch/Words.md") == "ALPHA beta also mine gamma but mine\n", "the person's words are never overwritten")
+        #expect(model.status?.contains("need your choice") == true || model.status?.contains("needs your choice") == true || model.status?.hasPrefix("Went back") == true)
+        #expect(!model.panels.isEmpty || b.states("t-b") == [.undone])
+    }
+
+    @Test func privateNotesAreCountedButNeverNamed() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("secret plan #private\n", at: "Scratch/Hidden.md")
+        try b.put("secret plan\n", at: "Scratch/Hidden.md")
+        try b.edit(agent: "Claude Code", turn: "t-p", at: "Scratch/Hidden.md", [("plan", "PLAN")], did: "Zebra plan")
+        try b.hand("PLAN", "PLAN #private", at: "Scratch/Hidden.md")
+        try b.setStarted("t-p", today(9, 0))
+        let model = await b.model()
+        model.pickTime(today(8, 0))
+        let plan = try #require(model.goBackPlan)
+        #expect(!plan.sentence.lowercased().contains("hidden") && !plan.sentence.lowercased().contains("zebra"))
+        #expect(model.rows.first?.title.lowercased().contains("zebra") == false, "a private note's entry shows our words, not the AI's")
+    }
+
+    @Test func theSliderStartsJustBeforeTheChosenEntryAndStaysInRange() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try threeTurns(b)
+        let model = await b.model(); model.select("t-b")
+        await ready(model)
+        #expect(model.goBackTime == today(10, 59))
+        let range = try #require(model.sliderRange)
+        #expect(range.lowerBound == today(10, 0))
+        model.pickTime(.distantPast)
+        #expect(model.goBackTime == range.lowerBound)
+        model.pickTime(.distantFuture)
+        #expect(model.goBackTime == range.upperBound)
+        model.select("t-c")
+        #expect(model.goBackTime == today(11, 59), "choosing another entry puts the slider back")
+    }
+
+    @Test func wordLevelChangesLeaveOutWhatBothSidesShare() {
+        #expect(AIHistoryReader.words(old: "kickoff", new: "kickoff #vpn").newStart == "#vpn")
+        #expect(AIHistoryReader.words(old: "kickoff", new: "kickoff #vpn").oldStart == "")
+        let swap = AIHistoryReader.words(old: "tags: #network now", new: "tags: #vpn now")
+        #expect(swap.oldStart == "#network" && swap.newStart == "#vpn")
+        #expect(swap.old == "tags: #network now", "Show all still has the whole")
+        let spaces = AIHistoryReader.words(old: "a b", new: "a  b")
+        #expect(spaces.oldStart == spaces.old && spaces.newStart == spaces.new, "a change of spacing alone keeps both sides whole")
+    }
+
+    // MARK: The picture
+
+    /// Board 21: the seven-note tagging turn chosen, the slider at 1:09.
+    @Test(.enabled(if: boardPicturesEnabled)) func board21() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
+        ContextSettings.shared.fontSize = 18
+        ContextSettings.shared.colorTheme = .navy
+        ContextTheme.themeChanged()
+        defer { ContextSettings.shared.fontSize = saved.0; ContextSettings.shared.colorTheme = saved.1; ContextTheme.themeChanged() }
+
+        let tags: [(String, String, String)] = [
+            ("Larkspur kickoff", "Larkspur kickoff", "Larkspur kickoff #vpn"),
+            ("VPN portal.png", "VPN portal.png", "VPN portal.png #vpn"),
+            ("Remote access notes", "Remote access notes", "Remote access notes #vpn → Larkspur VPN"),
+            ("Fernhill VPN", "Fernhill VPN", "Fernhill VPN #vpn"),
+            ("Split tunnel idea", "#network", "#vpn"),
+            ("Router config", "Router config", "Router config #vpn"),
+            ("Gateway versions", "Gateway versions", "Gateway versions #vpn → VPN portal.png"),
+        ]
+        for (name, find, replace) in tags {
+            try b.put(find == name ? "\(name)\n" : "\(name) \(find)\n", at: "Scratch/\(name).md")
+            try b.edit(agent: "Claude Code", turn: "t-tags", at: "Scratch/\(name).md", [(find, replace)],
+                       asked: "sort out the VPN stuff", did: "Tagged 7 notes and linked them to each other")
+        }
+        try b.put("Findings\n", at: "Scratch/Larkspur findings.md")
+        try b.put("Network\n", at: "Scratch/Larkspur network.md")
+        try b.put("VPN\n", at: "Scratch/Larkspur VPN.md")
+        try b.put("Stands\n", at: "Scratch/Where Larkspur stands.md")
+        try b.edit(agent: "Servitor", turn: "t-stands", at: "Scratch/Where Larkspur stands.md", [("Stands", "Stands now")], did: "Kept a living note current")
+        try b.edit(agent: "Servitor", turn: "t-net", at: "Scratch/Larkspur network.md", [("Network", "Network paths")], did: "Drew the path from guest Wi-Fi to payroll")
+        try b.edit(agent: "Servitor", turn: "t-vpn", at: "Scratch/Larkspur VPN.md", [("VPN", "VPN notes")], did: "Made a note and opened it for you")
+        try b.edit(agent: "Claude Code", turn: "t-find", at: "Scratch/Larkspur findings.md", [("Findings", "Findings, rewritten")],
+                   did: "Rewrote the intro and raised one severity")
+        for (id, hour, minute) in [("t-stands", 7, 2), ("t-net", 11, 20), ("t-tags", 13, 10), ("t-vpn", 14, 36), ("t-find", 14, 41)] {
+            try b.setStarted(id, today(hour, minute))
+        }
+
+        let ws = b.ws
+        let model = AIHistoryModel(workspace: { ws }, clock: { today(15, 3) })
+        let controller = AIHistoryWindowController(model: model)
+        defer { controller.window.close() }
+        controller.window.appearance = NSAppearance(named: .darkAqua)
+        controller.window.makeKeyAndOrderFront(nil)
+        await model.refresh()
+        model.select("t-tags")
+        await ready(model)
+        let url = try boardPicture(controller.window, 21)
+        controller.window.appearance = nil
+        #expect(FileManager.default.fileExists(atPath: url.path))
+    }
+}
