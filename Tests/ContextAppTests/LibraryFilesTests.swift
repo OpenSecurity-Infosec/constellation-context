@@ -563,6 +563,7 @@ enum SampleFiles {
         window.isReleasedWhenClosed = false
         let list = NSTableView(frame: NSRect(x: 0, y: 0, width: 100, height: 200)), field = NSTextView(frame: NSRect(x: 100, y: 0, width: 100, height: 200))
         for view in [list, field] { window.contentView?.addSubview(view) }
+        window.makeFirstResponder(field)
         #expect(KeyKeeper(window: window) == nil)
         window.makeFirstResponder(list)
         let keeper = try #require(KeyKeeper(window: window))
