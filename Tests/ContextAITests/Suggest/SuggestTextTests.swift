@@ -25,6 +25,8 @@ import Testing
             ("``\nIt is done.", .sentenceEnd), ("> ```\n> It is done.", .none), ("> ```\n> x\n\nIt is done.", .sentenceEnd), ("- ```\n  It is done.", .none),
             ("Text\r\n```\r\nIt is done.", .none), ("One.\r\nIt is done.", .sentenceEnd), ("# T\r\nIt is done.", .sentenceEnd), ("A\u{2028}b\n```\nIt is done.", .none),
             ("Text\n\n    It is done.", .none), ("Text\n    it is done.", .sentenceEnd), ("Text\n\n\tone.\n\n\tIt is done.", .none), ("- a\n    - It is done.", .sentenceEnd),
+            ("In the U.S.A. ", .none), ("It is done.\u{A0}", .sentenceEnd), ("un\u{A0}deux\u{202F}trois quatre\u{A0}", .midSentence), ("\u{A0}", .emptyLine),
+            ("---\r\na: b\r\n---\r\n\tIt is done.", .none), ("Text\r```\rIt is done.", .none), ("```\r\nx\r\n```\r\nIt is done.", .sentenceEnd), ("```\nx\n```", .none),
             ("a | b\n--- | ---\nAnna writes all the words ", .none), ("a | b\n--- | ---\nc | d\n\nIt is done.", .sentenceEnd),
         ]
         for (text, want) in cases { let got = SuggestMoment.at(endOf: text); #expect(got == want, "\(text.debugDescription): \(got), not \(want)") }
@@ -41,6 +43,9 @@ import Testing
             ("Il a dit hier à sa sœur «", "Bonjour", " Bonjour"), ("Il parle de l’", "homme", "homme"), ("a well-", "known", "known"),
             ("She held her ", "dear friend close", "dear friend close"), ("Done.", "Dear friend,", nil), ("Done.", "Good morning. Today", nil), ("Done.", "Good ideas win", " Good ideas win"),
             ("On Monday we went to the ", "went to the shop early", "shop early"), ("on Monday we went to the", "to the shop", " shop"), ("We count one two three four five", "one two three four five six", nil),
+            ("our st", "strategy works", "rategy works"), ("our s", "strategy", "trategy"), ("our st", "and more", " and more"), ("I don't", "try it", " try it"),
+            ("a well-kn", "known name", "own name"), ("我去公", "公园散步回来", "园散步回来"), ("James'", "new car", " new car"), ("James’", "new car", " new car"), ("Je pense qu'", "il vient", "il vient"),
+            ("Quelle joie\u{A0}", "! Oui", "! Oui"), ("Il dit «\u{A0}", "« Bonjour", "Bonjour"),
             ("our strat", "strategy works", "egy works"), ("It is Done.", "Done and dusted", " Done and dusted"), ("他说今天天气", "今天天气很好", "很好"),
             ("Done.", "```\nthe next\n```", nil), ("Done.", "# Heading", nil), ("Done.", "- a", nil), ("Done.", "2. b", nil), ("Done.", "One line.\n\n# H", " One line."), ("Done.", "One\r\ntwo", " One"),
             ("Done.", "", nil), ("Done.", " \n ", nil), ("Done 🎉", "👨‍👩‍👧‍👦 came", " 👨‍👩‍👧‍👦 came"), ("ذهبنا.", "ثم عدنا", " ثم عدنا"),
@@ -49,6 +54,18 @@ import Testing
             let got = SuggestText.offer(from: reply, before: before, limit: 120)
             #expect(got == want, "\(before.debugDescription) + \(reply.debugDescription): \(got.debugDescription)")
         }
+    }
+    @Test func firstWords() {
+        for (text, word) in [("我们去公园散步。", "我们"), ("散步。我们", "散步。"), (" don't go", " don't"), ("…", "…"), (" well-known name", " well-known"),
+                             ("https://example.com/path is", "https://example.com/path"), ("🎉 next", "🎉"), (" Yes, it", " Yes,"), ("Swift我们", "Swift"), ("un\u{A0}deux", "un")] {
+            #expect(SuggestText.firstWord(of: text) == word)
+        }
+    }
+    @Test func aFenceFarAboveCounts() {
+        let long = String(repeating: "Plain words are here.\n", count: 1000)
+        #expect(SuggestMoment.at(endOf: "```\n" + long + "It is done.") == .none)
+        #expect(SuggestMoment.at(endOf: "```\n" + long + "```\n" + long + "It is done.") == .sentenceEnd)
+        #expect(SuggestMoment.at(endOf: "---\n" + long + "It is done.") == .none)
     }
     @Test func cutting() {
         #expect(SuggestText.offer(from: "alpha beta gamma", before: "", limit: 12) == "alpha beta")

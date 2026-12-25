@@ -12,8 +12,8 @@ enum SuggestText {
         let quote = openQuote(in: line)
 
         if let first = text.first, quotes[first] != nil {
-            if let quote, line.last == quote, first == quote {
-                text = text.dropFirst() // The writer has already opened it.
+            if let quote, trimmed(line).last == quote, first == quote {
+                text = text.dropFirst().drop(while: \.isWhitespace) // The writer has already opened it.
             } else if quote.flatMap({ quotes[$0] })?.contains(first) != true {
                 return nil
             }
@@ -31,12 +31,17 @@ enum SuggestText {
         return (needsSpace ? " " : "") + text + (runsIntoWord ? " " : "")
     }
 
-    /// The next word, with the space before it and the punctuation after.
+    /// The next word with the space before it: up to the next space, or
+    /// in Chinese and Japanese one word and its punctuation.
     static func firstWord(of text: String) -> String {
-        guard let word = words(in: text).first else { return text }
-        let rest = text[word.upperBound...]
-        let end = rest.firstIndex { $0.isWhitespace || $0.isLetter || $0.isNumber } ?? text.endIndex
-        return String(text[..<end])
+        guard let start = text.firstIndex(where: { !$0.isWhitespace }) else { return text }
+        let chunk = String(text[start...].prefix { !$0.isWhitespace })
+        var word = chunk.prefix { !isUnspaced($0) }
+        if word.isEmpty, let first = words(in: chunk).first {
+            let rest = chunk[first.upperBound...].prefix { isUnspaced($0) && !isHanOrKana($0) }
+            word = chunk[..<rest.endIndex]
+        }
+        return String(text[..<start] + (word.isEmpty ? chunk[...] : word))
     }
 
     // MARK: - Characters
@@ -89,7 +94,15 @@ enum SuggestText {
     /// `isJoined` means the rest follows the cursor with no space added.
     private static func withoutEcho(_ text: Substring, before line: Substring) -> (text: Substring, isJoined: Bool)? {
         if let last = line.last, isHanOrKana(last) {
-            let count = (2...20).last { text.count >= $0 && line.hasSuffix(text.prefix($0)) } ?? 0
+            var count = (1...20).last { text.count >= $0 && line.hasSuffix(text.prefix($0)) } ?? 0
+            // One character may be chance, unless a word runs across the cursor.
+            if count == 1 {
+                let around = String(line.suffix(10) + text.dropFirst().prefix(10)), cursor = min(line.count, 10)
+                let isInWord = words(in: around).contains {
+                    around.distance(from: around.startIndex, to: $0.lowerBound) < cursor && around.distance(from: around.startIndex, to: $0.upperBound) > cursor
+                }
+                if !isInWord { count = 0 }
+            }
             return count > 8 ? nil : (text.dropFirst(count), false)
         }
         func plain(_ word: Substring) -> String { word.lowercased().filter { $0.isLetter || $0.isNumber } }
@@ -105,10 +118,13 @@ enum SuggestText {
             }
             return count == 1 ? (text, false) : nil
         }
-        // "strat" and then "strategy works": the writer has "strat" already.
-        if endsInWord, let part = line.split(whereSeparator: { !$0.isLetter }).last, part.count >= 3,
-           let whole = new.first, whole.lowercased().hasPrefix(part.lowercased()) {
-            return (text.dropFirst(part.count), true)
+        // The cursor is in a word, and the reply writes that word again:
+        // "our st" and then "strategy works".
+        if endsInWord, let whole = new.first, let chunk = line.split(whereSeparator: \.isWhitespace).last {
+            let part = chunk.drop { !$0.isLetter && !$0.isNumber }
+            for part in [part, part.split(separator: "-").last ?? part] where whole.lowercased().hasPrefix(part.lowercased()) {
+                return (text.dropFirst(part.count), true)
+            }
         }
         return (text, false)
     }
@@ -146,8 +162,11 @@ enum SuggestText {
         if isUnspaced(last) || isUnspaced(first) {
             return replyHadSpace && isUnspaced(last) != isUnspaced(first)
         }
-        // "l’" and "well-" go on; a closing quote or a dash doesn't.
-        if "'’-".contains(last), line.dropLast().last?.isLetter == true { return false }
+        if last == "-" { return line.dropLast().last?.isLetter != true } // "well-" goes on, a dash doesn't.
+        if "'’".contains(last) { // So do "l’" and "qu’", but not "James’".
+            let word = line.dropLast().reversed().prefix { $0.isLetter }
+            return !(1...2).contains(word.count) && !(word.count > 2 && word.starts(with: "uq"))
+        }
         return true
     }
 

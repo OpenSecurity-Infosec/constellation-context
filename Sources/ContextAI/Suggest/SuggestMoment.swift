@@ -9,58 +9,98 @@ public enum SuggestMoment: Equatable, Sendable {
     /// so call it off the main thread. The caller has already made sure
     /// that nothing but a line end follows the cursor.
     public static func at(endOf text: String) -> SuggestMoment {
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false)
-        guard let last = lines.last, !isInsideBlock(lines) else { return .none }
-        // A soft line break (Shift-Return) starts a new visible line.
-        return inLine(last.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? last)
+        var text = text
+        return text.withUTF8 { bytes in
+            guard let start = proseStart(bytes) else { return .none }
+            let lines = lastLines(of: bytes, from: start)
+            guard let last = lines.last, !isInTableOrCode(lines) else { return .none }
+            // A soft line break (Shift-Return) starts a new visible line.
+            return inLine(last.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? last)
+        }
     }
 
     // MARK: - The whole note
 
-    /// Whether the last line sits in front matter, a fence, a table or
-    /// indented code.
-    private static func isInsideBlock(_ lines: [Substring]) -> Bool {
-        var start = 0
-        if lines[0] == "---" {
-            // Not closed yet: it is probably being typed.
-            guard let end = lines.dropFirst().firstIndex(where: { $0 == "---" || $0 == "..." }), end < lines.count - 1
-            else { return true }
-            start = end + 1
-        }
+    /// Where the text after the last fence or the front matter starts, or
+    /// nil when the end is inside one. Only a fence far above can still
+    /// matter here, so this looks at bytes and turns just the lines that
+    /// may be fences into text.
+    private static func proseStart(_ bytes: UnsafeBufferPointer<UInt8>) -> Int? {
+        let newline = UInt8(ascii: "\n"), carriageReturn = UInt8(ascii: "\r")
+        let backtick = UInt8(ascii: "`"), tilde = UInt8(ascii: "~")
+        var start = 0, lineStart = 0, run = 0
+        var mayBeFence = false, inFrontMatter = false
         var fence: (mark: Character, length: Int, isQuoted: Bool)?
-        var inTable = false, inList = false, inIndentedCode = false, afterBlank = true
-        for line in lines[start...] {
-            let isQuoted = line.drop(while: isSpace).first == ">"
-            // A quote's fence ends with the quote.
-            if fence?.isQuoted == true, !isQuoted { fence = nil }
-            if let open = fence {
-                let content = line.drop { isSpace($0) || $0 == ">" }
-                let run = content.prefix { $0 == open.mark }.count
-                if run >= open.length, content.dropFirst(run).allSatisfy(isSpace) { fence = nil; inTable = false }
-                afterBlank = false
+        for i in 0...bytes.count {
+            if i < bytes.count, bytes[i] != newline, bytes[i] != carriageReturn {
+                if bytes[i] == backtick || bytes[i] == tilde {
+                    run += 1
+                    if run == 3 { mayBeFence = true }
+                } else {
+                    run = 0
+                }
                 continue
             }
-            let (content, isListItem) = withoutMarkers(line)
-            if let mark = content.first, mark == "`" || mark == "~" {
-                let run = content.prefix { $0 == mark }.count
-                if run >= 3, mark == "~" || !content.dropFirst(run).contains("`") {
-                    fence = (mark, run, isQuoted)
+            defer { lineStart = i + 1; run = 0; mayBeFence = false }
+            // The second half of a Windows line end isn't a line.
+            if i > 0, i < bytes.count, i == lineStart, bytes[i] == newline, bytes[i - 1] == carriageReturn {
+                if start == i { start = i + 1 }
+                continue
+            }
+            if lineStart == 0 || inFrontMatter {
+                let line = String(decoding: bytes[lineStart..<i], as: UTF8.self)
+                if lineStart == 0, line == "---" { inFrontMatter = true; continue }
+                if inFrontMatter {
+                    if line == "---" || line == "...", i < bytes.count { inFrontMatter = false; start = i + 1 }
                     continue
                 }
             }
-            let isBlank = line.allSatisfy(isSpace)
-            if isBlank {
-                inTable = false
+            guard mayBeFence || fence?.isQuoted == true else { continue }
+            let line = String(decoding: bytes[lineStart..<i], as: UTF8.self)[...]
+            let isQuoted = line.drop(while: isSpace).first == ">"
+            // A quote's fence ends with the quote.
+            if fence?.isQuoted == true, !isQuoted { fence = nil; start = lineStart }
+            if let open = fence {
+                let content = line.drop { isSpace($0) || $0 == ">" }
+                let run = content.prefix { $0 == open.mark }.count
+                if run >= open.length, content.dropFirst(run).allSatisfy(isSpace), i < bytes.count { fence = nil; start = i + 1 }
             } else {
-                if content.contains("|"), content.contains("-"), content.allSatisfy({ "|-: \t".contains($0) }) { inTable = true }
-                let isIndented = line.hasPrefix("    ") || line.prefix { $0 == " " || $0 == "\t" }.contains("\t")
-                inIndentedCode = isIndented && !(isListItem && inList) && (afterBlank || inIndentedCode)
-                if isListItem { inList = !inIndentedCode } else if !isIndented { inList = false }
+                let content = withoutMarkers(line).content
+                guard let mark = content.first, mark == "`" || mark == "~" else { continue }
+                let run = content.prefix { $0 == mark }.count
+                if run >= 3, mark == "~" || !content.dropFirst(run).contains("`") { fence = (mark, run, isQuoted) }
             }
-            afterBlank = isBlank
         }
-        return fence != nil || inTable || (inIndentedCode && !afterBlank)
+        return fence == nil && !inFrontMatter ? start : nil
+    }
+
+    /// The last 200 lines. What a table or an indented line belongs to is
+    /// close by; if not, it is taken for code and nothing is offered.
+    private static func lastLines(of bytes: UnsafeBufferPointer<UInt8>, from start: Int) -> [Substring] {
+        var from = bytes.count, count = 0
+        while from > start {
+            if bytes[from - 1] == UInt8(ascii: "\n") || bytes[from - 1] == UInt8(ascii: "\r") { count += 1 }
+            if count == 200 { break }
+            from -= 1
+        }
+        return String(decoding: bytes[from...], as: UTF8.self)
+            .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+    }
+
+    private static func isInTableOrCode(_ lines: [Substring]) -> Bool {
+        var inTable = false, inList = false, inIndentedCode = false, afterBlank = true
+        for line in lines {
+            let isBlank = line.allSatisfy(isSpace)
+            defer { afterBlank = isBlank }
+            if isBlank { inTable = false; continue }
+            let (content, isListItem) = withoutMarkers(line)
+            if content.contains("|"), content.contains("-"), content.allSatisfy({ "|-: \t".contains($0) }) { inTable = true }
+            let isIndented = line.hasPrefix("    ") || line.prefix(while: isSpace).contains("\t")
+            inIndentedCode = isIndented && !(isListItem && inList) && (afterBlank || inIndentedCode)
+            if isListItem { inList = !inIndentedCode } else if !isIndented { inList = false }
+        }
+        return inTable || (inIndentedCode && !afterBlank)
     }
 
     private static func isSpace(_ c: Character) -> Bool { c == " " || c == "\t" }
@@ -91,15 +131,15 @@ public enum SuggestMoment: Equatable, Sendable {
 
     private static func inLine(_ line: Substring) -> SuggestMoment {
         let content = withoutMarkers(line).content
-        if content.isEmpty { return line.allSatisfy(isSpace) ? .emptyLine : .none }
+        if content.allSatisfy(\.isWhitespace) { return line.allSatisfy(\.isWhitespace) ? .emptyLine : .none }
         let hashes = content.prefix { $0 == "#" }.count
         if (1...6).contains(hashes), content.dropFirst(hashes).first.map(isSpace) ?? true { return .none }
         // A table, or code or a link that is still open.
         if content.contains("|") || content.count(where: { $0 == "`" }) % 2 == 1 { return .none }
         if let link = content.range(of: "[[", options: .backwards), !content[link.upperBound...].contains("]]") { return .none }
 
-        let endsWithSpace = content.last.map(isSpace) == true
-        let words = content.split(whereSeparator: isSpace)
+        let endsWithSpace = content.last?.isWhitespace == true // Or a no-break space.
+        let words = content.split(whereSeparator: \.isWhitespace)
         guard let lastWord = words.last else { return .none }
         if !endsWithSpace, lastWord.contains("://") || lastWord.hasPrefix("www.") { return .none }
         if let end = SuggestText.sentenceStop(of: lastWord) {
@@ -121,7 +161,7 @@ public enum SuggestMoment: Equatable, Sendable {
         return .none
     }
 
-    /// A stop that may not end the sentence: "e.g.", "J.", "am 3.".
+    /// A stop that may not end the sentence: "e.g.", "J.", "U.S.A.", "am 3.".
     private static func isUnclearStop(_ word: Substring) -> Bool {
         var word = word
         while let last = word.last, last != "." { word = word.dropLast() }
@@ -129,17 +169,18 @@ public enum SuggestMoment: Equatable, Sendable {
         word = word.dropLast().drop { !$0.isLetter && !$0.isNumber }
         if word.count <= 1 { return word.first.map { $0.isLetter || $0.isNumber } ?? false }
         if word.count == 2, word.allSatisfy(\.isNumber) { return true }
+        if word.split(separator: ".").allSatisfy({ $0.count == 1 && $0.first?.isLetter == true }) { return true }
         // "no." ends a sentence, "No. 5" doesn't.
         if ["No", "Nos", "Jan", "Mar", "Jun", "Fig", "Ed", "Est"].contains(word) { return true }
         return abbreviations.contains(word.lowercased())
     }
 
     private static let abbreviations: Set<String> = [
-        "e.g", "i.e", "etc", "vs", "viz", "cf", "al", "approx", "dept", "vol", "pp",
+        "etc", "vs", "viz", "cf", "al", "approx", "dept", "vol", "pp",
         "dr", "mr", "mrs", "ms", "prof", "sr", "jr", "st", "mt", "ft",
         "feb", "apr", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
-        "a.m", "p.m", "u.s", "u.k", "ph.d", "m.d",
+        "ph.d",
         // German and French.
-        "z.b", "d.h", "u.a", "bzw", "ca", "nr", "evtl", "ggf", "inkl", "bzgl", "usw", "str", "mme", "mlle",
+        "bzw", "ca", "nr", "evtl", "ggf", "inkl", "bzgl", "usw", "str", "mme", "mlle",
     ]
 }

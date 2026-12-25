@@ -61,6 +61,16 @@ import Testing
         text.setString("Gone!"); await d.pass(5000); #expect(d.model.calls.isEmpty)
         text.setString(""); await d.pass(5000); #expect(d.model.calls.isEmpty)
     }
+    /// Undo behind the cursor reports nothing (seen in a real text view).
+    @Test func silentUndoIsNoticed() async {
+        for early in [true, false] {
+            let d = Desk(delay: 100); let text = NSMutableString(string: "Done.")
+            d.s.update(text: text, selection: NSRange(location: 5, length: 0), isComposing: false)
+            await d.pass(early ? 750 : 900); #expect((d.shown == nil) == early)
+            text.append("Old end."); await d.pass(100)
+            #expect(d.s.takeWord() == nil); #expect(d.shown == nil)
+        }
+    }
     @Test func noAnswerInTwoSeconds() async {
         let d = Desk(delay: 5000); d.write("Done."); await d.pass(2699); #expect(d.model.cancelled == 0)
         await d.pass(1); #expect(d.model.cancelled == 1); await d.pass(9000)
@@ -85,9 +95,10 @@ import Testing
         #expect(d.s.takeAll() == " it did."); #expect(d.shown == nil); #expect(d.s.takeAll() == nil)
         d.write("Done. Yes, it did."); await d.pass(700); #expect(d.model.calls.count == 2)
     }
-    @Test func chineseWords() {
-        #expect(SuggestText.firstWord(of: "我们去公园散步。") == "我们")
-        #expect(SuggestText.firstWord(of: " don't go") == " don't"); #expect(SuggestText.firstWord(of: "…") == "…")
+    @Test func aWordIsTakenOnce() async {
+        let d = Desk(); d.write("Done."); await d.pass(700)
+        #expect(d.s.takeWord() == " and"); #expect(d.s.takeWord() == nil); #expect(d.s.takeAll() == nil)
+        d.write("Done. and"); #expect(d.s.takeWord() == " then")
     }
 
     // MARK: Models
@@ -102,6 +113,13 @@ import Testing
         d.write("Done. and"); #expect(d.s.shown?.count == 2); #expect(d.shown == " so on")
         d.s.nextModel(); #expect(d.shown == " then it worked"); #expect(d.models.allSatisfy { $0.calls.count == 1 })
         #expect(Set(d.models.flatMap(\.calls).map { $0.system + $0.page }).count == 1)
+    }
+    @Test func nextBeforeTheFirstAnswer() async {
+        let d = Desk(models: 2, delay: 500); #expect(!d.s.nextModel()); d.write("Done."); #expect(!d.s.nextModel()); await d.pass(700)
+        #expect(d.s.nextModel()); await d.pass(500); #expect(d.s.shown?.count == 2); #expect(d.models[1].calls.count == 1)
+        let e = Desk(models: 2); e.model.reply = { _ in "" }; e.write("Done."); await e.pass(700); #expect(e.shown == nil)
+        #expect(e.s.nextModel()); await e.pass(1); #expect(e.s.shown?.model == "m2")
+        #expect(!e.s.nextModel(), "there is only one")
     }
     @Test func everyModelWhenSet() async {
         var set = SuggestSettings(); set.asksEveryModel = true
@@ -143,12 +161,27 @@ import Testing
         d.s.askByHand(); await d.pass(5000); #expect(d.model.calls.count == 1)
     }
 
+    @Test func privateWithoutBeingTold() async {
+        for act in 0..<5 {
+            let d = Desk(models: 2); d.write("Done."); await d.pass(700); d.mayRead.on = false
+            switch act {
+            case 0: d.write("Done. "); case 1: #expect(d.s.takeAll() == nil); case 2: #expect(d.s.takeWord() == nil)
+            case 3: d.s.nextModel(); default: d.s.previousModel()
+            }
+            #expect(d.shown == nil, "\(act)"); await d.pass(5000); #expect(d.models.flatMap(\.calls).count == 1)
+        }
+    }
+
     // MARK: Requests
     @Test func capAndCancelledCount() async {
         let d = Desk(delay: 1000); d.write("Done."); await d.pass(700); d.write("Dona"); await d.settle()
         #expect(d.model.calls.first?.cap == 120); #expect((1..<260).contains(d.usage.first?.use.total ?? 0), "\(d.usage)")
         var set = SuggestSettings(); set.thinkingTokens = 1000
         let e = Desk(settings: set); e.write("Done."); await e.pass(700); #expect(e.model.calls.first?.cap == 1120)
+    }
+    @Test func zeroIsNotUncapped() async {
+        var set = SuggestSettings(); set.maxOfferCharacters = 0; set.thinkingTokens = -5; set.pageLimit = 0
+        let d = Desk(settings: set); d.write("Done."); await d.pass(700); #expect(d.model.calls.first?.cap == 1)
     }
     @Test func meterRefusal() async {
         let d = Desk(gate: { _, _, _, _ in throw ModelError.gateRefused("Paused.") }); d.write("Done."); await d.pass(9000)

@@ -21,12 +21,12 @@ public struct SuggestSettings: Equatable, Sendable {
     /// Suggestions typed past in a row before it goes quiet until the
     /// next paragraph.
     public var quietAfter = 4
-    public var maxOfferCharacters = 120
+    public var maxOfferCharacters = 120 { didSet { maxOfferCharacters = max(1, maxOfferCharacters) } }
     /// How much of the page is sent, in UTF-16 units.
-    public var pageLimit = 4000
+    public var pageLimit = 4000 { didSet { pageLimit = max(1, pageLimit) } }
     /// Extra room in the output cap for a model that thinks first: its
     /// thinking counts as output, so without this its reply is empty.
-    public var thinkingTokens = 0
+    public var thinkingTokens = 0 { didSet { thinkingTokens = max(0, thinkingTokens) } }
     public var asksEveryModel = false
 
     public init() {}
@@ -89,8 +89,10 @@ public struct SuggestShown: Equatable, Sendable {
     private(set) var unfinishedTasks = 0
 
     /// - Parameters:
-    ///   - mayRead: false for a private note. Asked again before every
-    ///     step, and when the app calls `privacyMayHaveChanged`.
+    ///   - mayRead: false for a private note. Asked on the main thread
+    ///     before every step, also on each key while something is shown
+    ///     or asked, so it must be cheap: look up a stored answer, don't
+    ///     read the note.
     ///   - isBlackedOut: whether a reply holds a blacked-out secret.
     public init(
         clients: [ModelClient], settings: SuggestSettings = SuggestSettings(), clock: any SuggestClock = SystemSuggestClock(),
@@ -113,7 +115,8 @@ public struct SuggestShown: Equatable, Sendable {
     // MARK: - What the text view tells it
 
     /// Call after every change of text, selection or input method, in any
-    /// order and as often as you like. Pass the text storage's own
+    /// order and as often as you like, and after undo and redo: those can
+    /// change the text without a text or selection event. Pass the text storage's own
     /// `mutableString`: that costs nothing, `string` copies the note.
     public func update(text: NSString, selection: NSRange, isComposing: Bool) {
         self.text = text
@@ -128,6 +131,7 @@ public struct SuggestShown: Equatable, Sendable {
         place = new
         self.isComposing = isComposing
         notice = nil
+        if round != nil, !mayRead() { stop() }
         if !isComposing, showOffer() { return }
         if typed, !isComposing, let round, !round.offers.isEmpty, !round.isFinished {
             passedInARow += 1
@@ -137,7 +141,8 @@ public struct SuggestShown: Equatable, Sendable {
         waitThenAsk()
     }
 
-    /// Call when the note may have become private.
+    /// Takes away what is shown and cancels requests when the note has
+    /// become private, without waiting for the next key.
     public func privacyMayHaveChanged() {
         if !mayRead() { stop() }
     }
@@ -165,30 +170,40 @@ public struct SuggestShown: Equatable, Sendable {
     // MARK: - What the person does with it
 
     public func takeAll() -> String? {
-        guard let shown else { return nil }
+        guard let shown = readableOffer() else { return nil }
         passedInARow = 0
         stop()
         return shown.text
     }
 
-    /// The next word. The rest shows again once `update` reports it.
+    /// The next word. Nothing is shown, or can be taken, until `update`
+    /// reports it; then the rest shows again.
     public func takeWord() -> String? {
-        guard let shown else { return nil }
+        guard let taken = readableOffer() else { return nil }
         passedInARow = 0
-        return SuggestText.firstWord(of: shown.text)
+        shown = nil
+        return SuggestText.firstWord(of: taken.text)
     }
 
-    /// The first press asks the other models the same thing; each shows
-    /// as it arrives. After that it goes around.
-    public func nextModel() {
-        guard shown != nil, let round else { return }
+    private func readableOffer() -> SuggestShown? {
+        if shown != nil, !mayRead() || !isUpToDate { stop() }
+        return shown
+    }
+
+    /// The first press asks the other models the same thing, even when
+    /// the first one hasn't answered or had nothing to say; each shows as
+    /// it arrives. After that it goes around. False when it had nothing
+    /// to do, so the key is free for something else.
+    @discardableResult public func nextModel() -> Bool {
+        guard let round else { return false }
         if round.askedAll || clients.count == 1 { return move(by: 1) }
         self.round?.askedAll = true
         self.round?.showsNewest = true
-        ask(clients.dropFirst(), byHand: false)
+        ask(clients.dropFirst(), byHand: round.byHand)
+        return true
     }
 
-    public func previousModel() { move(by: -1) }
+    @discardableResult public func previousModel() -> Bool { move(by: -1) }
 
     /// Asked with the key: no waiting, and anywhere but a private note.
     public func askByHand() {
@@ -203,6 +218,7 @@ public struct SuggestShown: Equatable, Sendable {
         var place: Place
         var system: String
         var page: String
+        var byHand: Bool
         var askedAll: Bool
         var showsNewest = false
         var offers: [(text: String, model: String, callID: UUID)] = []
@@ -229,10 +245,15 @@ public struct SuggestShown: Equatable, Sendable {
         }
     }
 
-    /// Nil when the text changed and nobody said so.
+    /// False when the text changed near the cursor and nobody said so:
+    /// undo can do that.
+    private var isUpToDate: Bool {
+        guard let text, let place, NSMaxRange(NSRange(location: place.location, length: place.selected)) <= text.length else { return false }
+        return Place(text, NSRange(location: place.location, length: place.selected), limit: settings.pageLimit) == place
+    }
+
     private func textBeforeCursor() -> NSString? {
-        guard let text, let place, place.location <= text.length,
-              Place(text, NSRange(location: place.location, length: 0), limit: settings.pageLimit) == place else { return nil }
+        guard isUpToDate, let text, let place else { return nil }
         return text.substring(to: place.location) as NSString
     }
 
@@ -244,7 +265,7 @@ public struct SuggestShown: Equatable, Sendable {
         round = Round(
             place: place, system: parts().systemText,
             page: place.location > settings.pageLimit ? SuggestPage.cleanStart(window) : window,
-            askedAll: settings.asksEveryModel
+            byHand: byHand, askedAll: settings.asksEveryModel
         )
         ask(settings.asksEveryModel ? clients[...] : clients.prefix(1), byHand: byHand)
     }
@@ -271,7 +292,7 @@ public struct SuggestShown: Equatable, Sendable {
 
     private func arrived(_ reply: ModelReply) {
         guard !Task.isCancelled, let round else { return }
-        guard mayRead() else { return stop() }
+        guard mayRead(), isUpToDate else { return stop() }
         guard !isBlackedOut(reply.text), let text = SuggestText.offer(
             from: reply.text, before: round.page, after: round.place.restOfLine as String, limit: settings.maxOfferCharacters
         ) else { return }
@@ -332,15 +353,17 @@ public struct SuggestShown: Equatable, Sendable {
         return text.substring(with: NSRange(location: start, length: place.location - start))
     }
 
-    private func move(by step: Int) {
-        guard shown != nil, let round, let typed = typedSinceAsking(round) else { return }
+    private func move(by step: Int) -> Bool {
+        guard readableOffer() != nil, let round, let typed = typedSinceAsking(round) else { return false }
         let count = round.offers.count
-        for distance in 1...count {
-            let index = (round.current + step * distance + count * distance) % count
+        for distance in 1..<max(count, 1) {
+            let index = (round.current + (step + count) * distance) % count
             let text = round.offers[index].text
-            if text.hasPrefix(typed), text != typed { self.round?.current = index; break }
+            guard text.hasPrefix(typed), text != typed else { continue }
+            self.round?.current = index
+            return showOffer()
         }
-        showOffer()
+        return false
     }
 }
 
