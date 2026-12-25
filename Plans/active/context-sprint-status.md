@@ -43,7 +43,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | E2 Style only what changed on each key (new) | after E1 | | | | Today each key styles the whole page again: slow typing in very long notes |
 | A1 Pictures, pages and crops for an AI | landed | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/handover` `5a2bf55` | full suite on `master`; 14 protections switched off one at a time, each caught | Real Claude Code read a made-up picture and Word file through the installed app; a private file and a missing one gave the same answer. PDFs go out as pictures only until C18 lands. A HEIC cut short can be sent half drawn |
 | M2 Usage table, meter and limits | landed | Ember 1.1 High, reviewed three times by Opus 5.6 | `feat/usage-meter` `4c90215` | 955 tests on `master`, 8 keyboard tests skipped (locked screen) | Never run against the live router. A job over 100k tokens is refused until M3 can ask |
-| M3 Usage tab, and asking before a large job | fixing after review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/usage-screen` `dcc59f2` | Its own suites, not yet the full one | Review found: pausing did not stop a job already asking, two jobs could lose a question, the limit line ran away when dragged, a huge limit crashed. Not run in the app: the question sheet, dragging the limit line and VoiceOver are untried. Owns `Apps/Context/Settings/*`, `Apps/Context/Usage/*` and `UsageMeterWiring` |
+| M3 Usage tab, and asking before a large job | landed | Ember 1.1 High, reviewed by Opus 5.6; the fixes checked by the pilot | `feat/usage-screen` `509d17f` | 1,100 tests on `master`, the 8 keyboard tests among them (the screen was unlocked) | The question sheet, dragging the limit line and VoiceOver are untried by hand, and no live model call was made. The pilot added: more room above the limit line, a drag starts on the line only, its floor is 10,000 and not "no limit", the dot on "More" |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
 | C18 Images and PDFs | review said no, being repaired | Opus 5.6 High takes over from Ember 1.1; Ember reviews | `feat/pdf-image-readers-2` | | Many reads at once hung, scans with a footer were missed, small hostile PDFs could not be stopped (D40), marks could show on the wrong page |
 | C19 Word files | landed | Opus 5.6 Low, reviewed by Ember 1.1, last changes by the pilot | `feat/word-reader-2` `758ad4b` | 160 of 177 public Word files read, no crash, words compared with Apple's converter | Registered, so AIs get a Word file's words through `read_file`. No window shows Word files yet. White or tiny text counts as visible |
@@ -61,7 +61,7 @@ Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 afte
 | `Apps/Context/ContextAppMain.swift` | nobody. `ContextWindowController.swift`, `Library.swift`, `LibraryZen.swift`: E1 |
 | `Sources/ContextAutomation/*` | A10a, then C4 (T1 may fix `create_note` keys). `Sources/ContextHarness/*`: A10a |
 | `Sources/ContextDomain/ContextSettings.swift` | nobody |
-| `Apps/Context/SettingsWindow.swift`, `LinkedVaultsSettings.swift` | nobody. `Settings/*`, `Usage/*`, `UsageMeterWiring.swift` and `Sources/ContextMeter/*`: M3 |
+| `Apps/Context/SettingsWindow.swift`, `LinkedVaultsSettings.swift` | nobody. `Settings/*`, `Usage/*` and `Sources/ContextMeter/*`: nobody |
 | `Sources/ContextStore/Workspace.swift` | nobody |
 | `Sources/ContextStore/NoteStore.swift` | nobody |
 | `Package.swift` | C16, C22 and W1 each add targets. The pilot settles clashes |
@@ -95,9 +95,9 @@ These are defaults Matt can change.
 - Dec 24, 2026: a save could overwrite a change another program made to the same note. Fixed in `c3571e2`. Another program can still be overwritten if it saves in the instant between the last check and the write.
 - Dec 24, 2026: the Vim reviewer's comparison with the real Vim wrote sample words to the real clipboard at least 94 times, replacing what was on it. Up to 45 Clipboard entries made between 19:07 and 19:13 may come from it. Nothing has been deleted. The rule for workers now covers other programs too.
 - Dec 24, 2026: this Mac had 13 GB of disk left. Build folders of finished cards were deleted, which freed 7 GB. Workers now delete their own.
-- Dec 24, 2026: `f37b042` (W1) was pushed before its failing test run was read: 2 of 780 failed, a known streaming wait and the overlay keyboard test. Both waits are longer now. The full suite passes, but this Mac's screen was locked by then, so **the 8 keyboard tests in `EditMenuTests` and `CanvasControlsTests` still have to be run on an unlocked screen.** Push only after reading the total and the skipped tests.
+- Dec 24, 2026: `f37b042` (W1) was pushed before its failing test run was read: 2 of 780 failed, a known streaming wait and the overlay keyboard test. Both waits are longer now. The full suite passes, but this Mac's screen was locked by then, so **the 8 keyboard tests in `EditMenuTests` and `CanvasControlsTests` still have to be run on an unlocked screen.** Push only after reading the total and the skipped tests. Settled later that night: with the screen unlocked, all 8 ran and passed in the 1,100-test run of M3.
 - cortex02's screen is locked, so the test that presses menu keys is skipped there. It runs on an unlocked Mac.
 
 ## Installed on Matt's Mac
 
-The commit named "A8 landed: status", Dec 24, 2026. The Aa and code buttons are gone with it (see Base).
+The commit named "M3 landed: limit line, dot on More, status", Dec 24, 2026. The Aa and code buttons are gone with it (see Base).

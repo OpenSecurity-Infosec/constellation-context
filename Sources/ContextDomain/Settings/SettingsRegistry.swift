@@ -178,6 +178,9 @@ public enum SettingsRegistry {
         setting("usage.atLimit", .usage, "At the daily limit",
                 ["pause", "stop", "warn", "background", "tokens"], ai: false,
                 why: "Some people would rather stop everything, and others only want to be told."),
+        setting("usage.paused", .usage, "Pause all of it",
+                ["pause", "stop", "halt", "tokens", "ai"], ai: false,
+                why: "A pause holds every job until the person switches it off again."),
 
         // AIs
         setting("ais.known", .ais, "Which AIs, and what they may do",

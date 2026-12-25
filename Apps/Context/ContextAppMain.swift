@@ -53,6 +53,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         ContextHotKeys.install { [weak controller] in controller?.toggle() }
         ContextHotKeys.onCapture { [weak controller] in controller?.captureScreenshotToText() }
         controller.startClipboardHistory()
+        UsageMetering.refreshRules()
         ClipboardRelayer.changed = { [weak controller] in controller?.startClipboardHistory() }
         // Cold start: a queued link is handled before the window first
         // fronts, so `show` lands on its note instead of flashing the
