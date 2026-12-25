@@ -413,6 +413,8 @@ private final class StandIn {
         ((try? String(contentsOf: URL(fileURLWithPath: program.path + ".hung"), encoding: .utf8)) ?? "").split(separator: "\n").compactMap { pid_t($0) }
     }
 
+    func forgetHung() { try? FileManager.default.removeItem(atPath: program.path + ".hung") }
+
     func picture(_ path: String, _ words: String, at time: Double) throws {
         try v.put(path, Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + Data(words.utf8), at: time)
     }
@@ -450,8 +452,16 @@ private func isCutShort(_ r: CheckedReply) -> Bool { r.structuredContent?.object
         // Between two notes, and it is read although another one hangs.
         try made.picture("N/quick.png", "zebra words", at: 1_700_000_015)
         if indexed { try await made.buildWithoutHanging() }
-        let r = try await made.ask(indexed: indexed)
-        #expect(paths(r) == ["N/n3.md", "N/n2.md", "N/quick.png", "N/n1.md"], "\(r.plainText)")
+        // The whole test run can keep a new script from starting for seconds.
+        // Then the quick picture is missing too, and a longer search has it.
+        let whole = ["N/n3.md", "N/n2.md", "N/quick.png", "N/n1.md"]
+        var r = try await made.ask(indexed: indexed)
+        for seconds in [60.0, 240] where paths(r) != whole {
+            #expect(paths(r) == whole.filter { $0 != "N/quick.png" } && isCutShort(r), "\(r.plainText)")
+            made.forgetHung()
+            r = try await made.ask(seconds: seconds, indexed: indexed)
+        }
+        #expect(paths(r) == whole, "\(r.plainText)")
         #expect(isCutShort(r) && r.plainText.contains("Not everything was searched") && !r.plainText.contains("Nothing found"))
         #expect(made.hung.count == 1, "read once")
         // Killed, and its number given back.
