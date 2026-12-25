@@ -62,9 +62,26 @@ struct ContextEditorRoot: View {
                 .padding(.bottom, 10)
             }
         }
+        .overlay { morePanel }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: chrome.header)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: chrome.footer)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: chrome.positionFlash)
+    }
+
+    /// The small panel under the more tile. A click anywhere else closes it.
+    @ViewBuilder
+    private var morePanel: some View {
+        if chrome.morePanel, let controller {
+            ZStack(alignment: .topTrailing) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { chrome.morePanel = false }
+                    .accessibilityHidden(true)
+                MorePanel(controller: controller, switches: controller.moreSwitches, close: { chrome.morePanel = false })
+                    .padding(.top, MorePanel.top)
+                    .padding(.trailing, HeaderMetrics.tileTrailing)
+            }
+        }
     }
 
     /// The `::` list has the keys, unless an input method is using them.

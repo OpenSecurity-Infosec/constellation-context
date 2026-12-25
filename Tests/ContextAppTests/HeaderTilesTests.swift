@@ -141,7 +141,7 @@ import Testing
         controller.appendToCurrent("Typed just now")
         #expect(controller.chrome.aiGets == nil)
         let item = try #require(controller.noteMenuItems(for: .menuBar).first { $0.accessibilityIdentifier() == "note.aiGets" })
-        #expect(item.keyEquivalent == "a" && item.keyEquivalentModifierMask == [.command, .shift])
+        #expect(item.keyEquivalent == "i" && item.keyEquivalentModifierMask == [.command, .option])
         #expect(item.target != nil && item.action != nil)
         // The popover itself closes when another suite's window takes over.
         #expect(await controller.showAIGets().value?.text == "Typed just now")

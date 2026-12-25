@@ -186,9 +186,30 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     @objc func switchPad(_ sender: NSMenuItem) { main?.switchPad(number: sender.tag) }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        guard menu.title == "Note" else { return }
-        menu.removeAllItems()
-        main?.noteMenuItems(for: .menuBar).forEach(menu.addItem)
+        switch menu.title {
+        case "Note":
+            menu.removeAllItems()
+            main?.noteMenuItems(for: .menuBar).forEach(menu.addItem)
+        case "Window":
+            refreshFeatureItems(in: menu, from: main?.features.windowMenuItems ?? [])
+        case "Edit":
+            refreshFeatureItems(in: menu, from: main?.features.editMenuItems ?? [])
+        default:
+            break
+        }
+    }
+
+    /// Puts the items features added at the end of a menu, in place of the
+    /// ones put there before. With none, the menu is as built.
+    func refreshFeatureItems(in menu: NSMenu, from items: [FeatureMenuItem]) {
+        for item in menu.items where item.identifier?.rawValue.hasPrefix("feature.") == true { menu.removeItem(item) }
+        for feature in items {
+            let item = ActionMenuItem(feature.title, key: feature.key, modifiers: feature.modifiers) { [weak self] in
+                if let main = self?.main { feature.run(main) }
+            }
+            item.identifier = NSUserInterfaceItemIdentifier("feature." + feature.id)
+            menu.addItem(item)
+        }
     }
 
     /// Internal (not private) so EditMenuTests can build the real menu.
@@ -225,7 +246,9 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         shot.keyEquivalentModifierMask = [.option, .shift]
         file.addItem(shot)
         let fileItem = NSMenuItem(); fileItem.submenu = file; menu.addItem(fileItem)
-        let editItem = NSMenuItem(); editItem.submenu = EditMenu.make(); menu.addItem(editItem)
+        let editMenu = EditMenu.make()
+        editMenu.delegate = self
+        let editItem = NSMenuItem(); editItem.submenu = editMenu; menu.addItem(editItem)
         // Note actions live here and in the canvas's right-click menu, so
         // the canvas itself shows no controls. Rebuilt on open.
         let note = NSMenu(title: "Note")
@@ -249,6 +272,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         share.addItem(withTitle: "Send to Bear", action: #selector(sendToBear(_:)), keyEquivalent: "")
         let shareItem = NSMenuItem(); shareItem.submenu = share; menu.addItem(shareItem)
         let window = NSMenu(title: "Window")
+        window.delegate = self
         // No key equivalent: ⌘A is Select All (Edit menu). The global
         // ⌥A hotkey (ContextHotKeys) still toggles the window.
         window.addItem(withTitle: "Toggle Context", action: #selector(toggleWindow(_:)), keyEquivalent: "")
