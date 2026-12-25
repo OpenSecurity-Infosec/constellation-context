@@ -3,15 +3,6 @@ import ContextDomain
 import ContextStore
 import ContextVault
 
-/// What the watcher said that wasn't looked at yet.
-struct FileNotices {
-    /// Empty: anything may have changed.
-    var waiting: Set<String>?
-    var isBusy = false
-    /// The note on the overlay's page as its last save left it.
-    var saved: (path: String, text: String)?
-}
-
 /// What the finder and the window of AI changes do in the app.
 extension ContextWindowController {
     // MARK: - The index
@@ -19,64 +10,43 @@ extension ContextWindowController {
     /// Once the first window is on screen, and again for another vault.
     func startIndex() {
         guard let index else { return }
-        index.onFilesChanged = { [weak self] in self?.filesChanged($0) }
+        index.onFilesChanged = { [weak self] in self?.notices.hear($0) }
         index.start(vaultRoot: workspace.vault.root)
         // A note may have been made private while Context wasn't running.
         refreshProjectFiles(workspace.projects)
     }
 
-    /// Something in the vault changed, whoever did it. No paths: anything may
-    /// have. Looked at now, and then once a second at most: it reads a whole
-    /// folder's names, and a sync program can report changes all the time.
-    private func filesChanged(_ paths: [String]) {
-        if !paths.isEmpty {
-            let news = paths.filter { !$0.split(separator: "/").contains { $0.hasPrefix(".") } && !isOwnSave($0) }
-            guard !news.isEmpty else { return }
-            if notices.waiting != [] { notices.waiting = (notices.waiting ?? []).union(news) }
-        } else {
-            notices.waiting = []
+    func makeNotices() -> FileNotices {
+        let notices = FileNotices(workspace: { [weak self] in self?.workspace })
+        notices.pages = { [weak self] in self?.openPages() ?? [] }
+        notices.checkOpenNotes = { [weak self] in self?.openNotes.noteFilesChanged(paths: []) }
+        notices.projectsChanged = { [weak self] in
+            self?.projectInfoCache = nil
+            self?.refreshProjectFiles($0)
         }
-        guard !notices.isBusy else { return }
-        notices.isBusy = true
-        Task { [weak self] in
-            while let self, let waiting = notices.waiting {
-                notices.waiting = nil
-                lookAt(Array(waiting))
-                try? await Task.sleep(for: .seconds(1))
+        return notices
+    }
+
+    /// The notes on the overlay's page and in the Library, if they are files
+    /// of the base vault.
+    private func openPages() -> [(page: FileNotices.Page, isSaved: Bool)] {
+        var ids = [LibraryItemID.note(pad, noteID)]
+        if let other = library.model?.selection, other != ids[0] { ids.append(other) }
+        return ids.compactMap { id in
+            switch id {
+            case .note(let pad, let note):
+                let store = workspace.store(for: pad)
+                guard let file = store.file(id: note) else { return nil }
+                return (.init(id: id, url: file.url, identity: file.identity, text: store.note(id: note)?.text), !store.isUnsaved(id: note))
+            case .doc(let project, let file):
+                let url = workspace.project(project).docs.appendingPathComponent(file)
+                return (.init(id: id, url: url, text: openNotes.text(of: id)), openNotes.unsavedText(of: id) == nil)
+            case .linked(let ref):
+                guard ref.vaultID == Workspace.baseSourceID else { return nil }
+                let url = workspace.vault.url(forRelativePath: ref.noteID)
+                return (.init(id: id, url: url, text: openNotes.text(of: id)), openNotes.unsavedText(of: id) == nil)
             }
-            self?.notices.isBusy = false
         }
-    }
-
-    func rememberSaved() {
-        notices.saved = nil
-        let store = store, id = noteID
-        guard index != nil, !store.isUnsaved(id: id), let url = store.fileURL(id: id),
-              let path = workspace.vault.relativePath(of: url), let text = store.note(id: id)?.text else { return }
-        notices.saved = (path, text)
-    }
-
-    /// The watcher reports Context's own saves too, a moment after each pause
-    /// in typing. Then the file has just what was saved.
-    private func isOwnSave(_ path: String) -> Bool {
-        guard let saved = notices.saved, saved.path == path, store.isUnsaved(id: noteID) || store.note(id: noteID)?.text == saved.text,
-              let data = try? Data(contentsOf: workspace.vault.root.appendingPathComponent(path)) else { return false }
-        return data.elementsEqual(saved.text.utf8)
-    }
-
-    func lookAt(_ paths: [String]) {
-        openNotes.noteFilesChanged(paths: paths)
-        let folder = workspace.vault.projects.lastPathComponent.lowercased()
-        var names: Set<String> = []
-        var isAny = paths.isEmpty
-        for path in paths {
-            let parts = path.split(separator: "/", maxSplits: 2)
-            guard parts.first?.lowercased() == folder else { continue }
-            if parts.count > 1 { names.insert(String(parts[1])) } else { isAny = true }
-        }
-        guard isAny || !names.isEmpty else { return }
-        projectInfoCache = nil
-        refreshProjectFiles(workspace.projects.filter { isAny || names.contains($0) })
     }
 
     private func refreshProjectFiles(_ names: [String]) {
@@ -86,9 +56,9 @@ extension ContextWindowController {
     // MARK: - The finder
 
     /// ⌘K, over the Library if the person is there.
-    func toggleFinder() {
+    func toggleFinder(from key: NSWindow? = NSApp.keyWindow) {
         if finder?.isOpen == true { return hideFinder() }
-        if let page = library.window, page.isKeyWindow {
+        if let page = library.window, page === key {
             let project: String? = switch library.model?.selection {
             case .note(.project(let name), _), .doc(let name, _): name
             default: nil

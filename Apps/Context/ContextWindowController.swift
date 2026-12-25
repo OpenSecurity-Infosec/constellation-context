@@ -35,8 +35,7 @@ final class ContextWindowController {
     /// Shows a file in the Mac's Finder. Tests have their own.
     var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
     var hasAIHistory = false
-    /// See `filesChanged`.
-    var notices = FileNotices()
+    private(set) lazy var notices = makeNotices()
     private(set) var noteID: UUID
     private var commandTimers: [UUID: Date] = [:]
     private var hosting: NSHostingView<ContextEditorRoot>?
@@ -112,7 +111,7 @@ final class ContextWindowController {
         }
         openNotes.onSaved = { [weak self] in
             self?.refreshProjectFile()
-            self?.rememberSaved()
+            if self?.index != nil { self?.notices.remember() }
         }
         projects.registry = { [weak self] in self?.libraryRegistry }
         render()
@@ -145,7 +144,7 @@ final class ContextWindowController {
     func use(_ next: Workspace) {
         flushNow()
         workspace = next
-        notices.waiting = nil
+        notices.forget()
         openNotes.forgetAll()
         undoElsewhere.removeAllActions()
         movedAway = nil

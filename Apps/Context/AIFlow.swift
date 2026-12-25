@@ -56,6 +56,12 @@ extension ContextWindowController {
         aiState = .thinking("\(action.title) with \(AIConfig.model.model)…")
         render(preservingFocus: true)
         let actions = AIActions(client: aiClient(), textGuard: Self.textGuard)
+        let sent = (pad: pad, id: noteID), other = target, workspace = workspace
+        let refusal: @Sendable () async -> AIActionError? = {
+            if await Self.isPrivateNow(sent.pad, sent.id, in: workspace) { return .privateNote }
+            guard other.noteID != sent.id || other.pad != sent.pad else { return nil }
+            return await Self.isPrivateNow(other.pad, other.noteID, in: workspace) ? .privateProject : nil
+        }
         // A job over the ask-before limit is asked at this action's
         // own window, carried by this task only.
         let askWindow = LargeJobWindowBox(window)
@@ -63,7 +69,7 @@ extension ContextWindowController {
         aiTask = Task { @MainActor [weak self] in
             await LargeJobWindow.$current.withValue(askWindow) {
                 do {
-                    let proposal = try await actions.propose(action, note: text, projectContext: projectContext, noteID: sourceNoteID)
+                    let proposal = try await actions.propose(action, note: text, projectContext: projectContext, noteID: sourceNoteID, refusal: refusal)
                     guard !Task.isCancelled, let self else { return }
                     self.aiState = proposal.isNoChange
                         ? .failed("\(action.title): nothing to change.")
@@ -80,6 +86,23 @@ extension ContextWindowController {
                 self?.render(preservingFocus: true)
             }
         }
+    }
+
+    /// Asks the file too: another program may have made the note private, and
+    /// Context reads that only later.
+    private static func isPrivateNow(_ pad: Pad, _ id: UUID, in workspace: Workspace) async -> Bool {
+        let store = workspace.store(for: pad), vault = workspace.vault
+        if let file = store.file(id: id) {
+            let isPrivate = await withCheckedContinuation { done in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    // It may go by another name now. One that is gone says nothing.
+                    let there = FileManager.default.fileExists(atPath: file.url.path) ? file.url : file.identity?.location(in: vault)
+                    done.resume(returning: there.map(NotePrivacy.isPrivate(contentsOf:)) ?? false)
+                }
+            }
+            if isPrivate { return true }
+        }
+        return store.note(id: id).map { NotePrivacy.isPrivate(text: $0.text) } ?? false
     }
 
     func cancelAI() {

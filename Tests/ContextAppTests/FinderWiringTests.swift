@@ -13,7 +13,7 @@ import Testing
 final class SearchDesk {
     let desk: Desk
     let index: AppIndex
-    private let support = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-support-\(UUID().uuidString)", isDirectory: true)
+    let support = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-support-\(UUID().uuidString)", isDirectory: true)
     var controller: ContextWindowController { desk.controller }
     var revealed: [URL] = []
 
@@ -225,28 +225,119 @@ final class SearchDesk {
         #expect(await search.eventually { tv.string == "First, changed\nlast typed" })
     }
 
-    /// A save is no news, but the same file with another text is.
+    /// Only another program's change to an open note's own file is worth
+    /// reading the whole folder.
     @Test func onlyOtherProgramsChangesAreLookedAt() async throws {
         let search = try SearchDesk("First\n")
         defer { search.close() }
         let tv = try search.desk.overlayView()
-        search.controller.startIndex()
-        let hear = search.index.onFilesChanged
-        search.controller.quit()
-        search.controller.notices.waiting = nil
-        #expect(await finderWait { !search.controller.notices.isBusy })
+        let notices = search.controller.notices
+        let check = notices.checkOpenNotes
+        var checks = 0
+        notices.checkOpenNotes = { checks += 1; check() }
         search.desk.type("typed", into: tv)
         search.controller.flushNow()
+        await notices.takeUp(["Scratch/Sample.md"])
         search.desk.type(" on", into: tv)
-        hear(["Scratch/Sample.md", ".context/index.json", "Scratch/.draft"])
-        #expect(search.controller.notices.waiting == nil)
+        try search.write("Scratch/Other.md", "other")
+        for paths in [["Scratch/Sample.md", ".context/index.json", "Scratch/.draft"], ["Scratch/Other.md"], []] as [Set<String>] { await notices.takeUp(paths) }
+        #expect(checks == 0)
         try search.desk.saveOutside("First!\ntyped")
-        hear(["Scratch/Sample.md"])
-        #expect(search.controller.notices.waiting == ["Scratch/Sample.md"])
-        hear([])
-        hear(["Scratch/Other.md"])
-        #expect(search.controller.notices.waiting == [], "anything stays anything")
-        #expect(await finderWait { tv.string == "First!\ntyped on" })
+        await notices.takeUp(["Scratch/Sample.md"])
+        #expect(checks == 1 && tv.string == "First!\ntyped on")
+        search.controller.flushNow()
+
+        // Renamed: followed. Deleted: looked at once, and it stays on the page.
+        let renamed = search.desk.vault.scratch.appendingPathComponent("Renamed.md")
+        try FileManager.default.moveItem(at: search.desk.url, to: renamed)
+        await notices.takeUp(["Scratch/Sample.md", "Scratch/Renamed.md"])
+        #expect(checks == 2 && search.controller.store.fileURL(id: search.controller.noteID)?.lastPathComponent == "Renamed.md")
+        try FileManager.default.removeItem(at: renamed)
+        for _ in 0..<3 { await notices.takeUp(["Scratch/Renamed.md"]) }
+        #expect(checks == 3 && tv.string == "First!\ntyped on")
+    }
+
+    @Test func aDocumentInTheLibraryFollowsToo() async throws {
+        let search = try SearchDesk("First\n")
+        defer { search.close() }
+        _ = try search.desk.workspace.apply(.createProject(name: "Marsh"))
+        try search.write("Projects/Marsh/docs/Reeds.md", "Reeds")
+        search.controller.library.show(selecting: .doc(project: "Marsh", fileName: "Reeds.md"))
+        await search.controller.notices.takeUp([])
+        try search.write("Projects/Marsh/docs/Reeds.md", "Reeds grow")
+        await search.controller.notices.takeUp(["Projects/Marsh/docs/Reeds.md"])
+        #expect(search.controller.library.model?.text == "Reeds grow")
+    }
+
+    @Test func theFinderOverTheLibraryOpensThere() async throws {
+        let search = try SearchDesk("First\n")
+        defer { search.close() }
+        try search.write("Scratch/Heron.md", "# Heron\n\nkingfisher\n")
+        await search.start()
+        search.controller.library.show(selecting: .note(.scratch, search.desk.note))
+        let page = try #require(search.controller.library.window)
+        search.controller.toggleFinder(from: page)
+        #expect(search.controller.finder?.panel.parent === page)
+        search.press(try await search.find("kingfisher", "Scratch/Heron.md"))
+        #expect(search.controller.library.model?.text == "# Heron\n\nkingfisher\n")
+        #expect(search.controller.noteID == search.desk.note, "the overlay stays on its note")
+        #expect(page.isVisible && !search.controller.window.isVisible)
+        // The overlay's hotkey while the finder is over the Library.
+        search.controller.toggleFinder(from: page)
+        search.controller.toggle()
+        #expect(search.controller.window.isVisible)
+        search.controller.toggle()
+        #expect(search.controller.finder?.isOpen == false && !search.controller.window.isVisible && page.isVisible)
+    }
+
+    @Test func escapeTwiceAndTheHotkey() async throws {
+        let search = try SearchDesk("First\n")
+        defer { search.close() }
+        let tv = try search.desk.overlayView()
+        let window = search.controller.window
+        func escape(in window: NSWindow) throws {
+            window.sendEvent(try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)))
+        }
+        search.desk.type("typed", into: tv)
+        search.controller.toggleFinder()
+        let finder = try #require(search.controller.finder)
+        finder.panel.delegate = nil
+        try escape(in: finder.panel)
+        #expect(!finder.isOpen && window.isVisible && window.firstResponder === tv)
+        try escape(in: window)
+        #expect(!finder.isOpen && window.isVisible && window.childWindows?.isEmpty != false)
+        search.desk.type(" on", into: tv)
+        #expect(tv.string == "First\ntyped on")
+
+        // The hotkey hides both, and brings back the overlay alone.
+        search.controller.toggleFinder()
+        search.controller.toggle()
+        #expect(!finder.isOpen && !window.isVisible)
+        search.controller.toggle()
+        #expect(!finder.isOpen && window.isVisible && tv.string == "First\ntyped on")
+        #expect(try search.desk.file() == "First\ntyped on")
+    }
+
+    /// Another copy of Context has the index: notes are found all the same.
+    @Test func aLockedIndex() async throws {
+        let search = try SearchDesk("First\n")
+        defer { search.close() }
+        try search.write("Scratch/Heron.md", "# Heron\n\nkingfisher\n")
+        try FileManager.default.createDirectory(at: search.support, withIntermediateDirectories: true)
+        let lock = Darwin.open(search.support.appendingPathComponent("index.sqlite.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        try #require(lock >= 0)
+        defer { Darwin.close(lock) }
+        try #require(flock(lock, LOCK_EX | LOCK_NB) == 0)
+        search.controller.startIndex()
+        let finder = try await search.find("kingfisher", "Scratch/Heron.md")
+        #expect(finder.model.notice?.hasSuffix("Only notes are searched.") == true)
+        search.press(finder)
+        #expect(search.controller.note.text == "# Heron\n\nkingfisher\n")
+        try #require(flock(lock, LOCK_UN) == 0)
+        try search.write("Scratch/Wren.md", "# Wren\n")
+        #expect(await search.isBuilt(), "it recovers by itself")
     }
 
     @Test func theMenusHaveTheirLines() throws {
@@ -291,39 +382,70 @@ final class SearchDesk {
         }
     }
 
-    /// Opt-in, because it takes minutes: CONTEXT_OPENING=10000 notes.
+    /// Processor time of the main thread, which another program's work doesn't
+    /// change much. Opt-in: CONTEXT_OPENING=10000 notes in Scratch.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["CONTEXT_OPENING"] != nil))
-    func openingTheOverlay() async throws {
+    func mainThreadCosts() async throws {
         let count = ProcessInfo.processInfo.environment["CONTEXT_OPENING"].flatMap(Int.init) ?? 1_000
-        let search = try SearchDesk("First\n")
-        defer { search.close() }
-        let words = (0..<120).map { "word\($0)" }.joined(separator: " ")
-        for number in 0..<count { try search.write("\(number % 5 == 0 ? "Scratch" : "Papers")/N\(number).md", "# Note \(number)\n\n\(words)\n") }
-        search.desk.workspace.store(for: .scratch).reloadFromDisk()
-        func open(_ name: String, times: Int) async {
-            var took: [Double] = []
-            for _ in 0..<times {
-                if search.controller.window.isVisible { search.controller.toggle() }
-                let time = ContinuousClock().measure {
-                    search.controller.toggle()
-                    search.controller.window.displayIfNeeded()
-                }
-                took.append(time / .milliseconds(1))
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            took.sort()
-            print("opening, \(name): median \(took[took.count / 2]) ms, most \(took[took.count - 1]) ms")
+        func now() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e6 }
+        func say(_ name: String, _ all: [Double]) {
+            let sorted = all.sorted()
+            print("cost, \(name): median \(sorted[sorted.count / 2]) ms, least \(sorted[0]), most \(sorted[sorted.count - 1]), of \(all.count)")
         }
-        await open("warming up", times: 10)
-        await open("without an index", times: 40)
-        let launch = ContinuousClock().measure { search.controller.startIndex() }
-        print("opening: starting the index held the main thread \(launch / .milliseconds(1)) ms")
-        await open("while the index is built", times: 40)
-        print("opening: still building: \((try? await search.index.find("", inProject: nil).notice != nil) ?? true)")
-        #expect(await search.isBuilt())
-        await open("with the index", times: 40)
-        let notice = ContinuousClock().measure { search.controller.lookAt(["Scratch/N0.md"]) }
-        print("opening: one notice held the main thread \(notice / .milliseconds(1)) ms")
+        let (without, with) = (try SearchDesk("First\n"), try SearchDesk("First\n"))
+        defer { without.close(); with.close() }
+        for desk in [without, with] {
+            for number in 0..<count { try desk.write("Scratch/N\(number).md", "# Note \(number)\n\nsome words\n") }
+            desk.desk.workspace.store(for: .scratch).reloadFromDisk()
+        }
+        var took: [[Double]] = [[], []]
+        func open(_ times: Int) async {
+            took = [[], []]
+            for round in 0..<times {
+                for which in round % 2 == 0 ? [0, 1] : [1, 0] {
+                    let controller = (which == 0 ? without : with).controller
+                    let start = now()
+                    controller.toggle()
+                    controller.window.displayIfNeeded()
+                    took[which].append(now() - start)
+                    controller.toggle()
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+            }
+        }
+        await open(5)
+        var start = now()
+        with.controller.startIndex()
+        print("cost, starting the index: \(now() - start) ms")
+        await open(20)
+        say("opening, no index", took[0]); say("opening, index being built", took[1])
+        #expect(await with.isBuilt())
+        await open(60)
+        say("opening, no index", took[0]); say("opening, index ready", took[1])
+        with.controller.quit()
+
+        let store = with.desk.workspace.store(for: .scratch)
+        func notice(_ name: String, _ paths: Set<String>, _ before: () throws -> Void = {}) async throws {
+            var all: [Double] = []
+            for _ in 0..<30 {
+                try before()
+                start = now()
+                await with.controller.notices.takeUp(paths)
+                all.append(now() - start)
+            }
+            say("notice, " + name, all)
+        }
+        try await notice("1 path", ["Scratch/N1.md"])
+        try await notice("500 paths", Set((0..<500).map { "Scratch/N\($0).md" }))
+        try await notice("empty", [])
+        var number = 0
+        try await notice("the open note changed", ["Scratch/Sample.md"]) {
+            number += 1
+            try with.desk.saveOutside("First \(number)\n")
+        }
+        start = now()
+        for _ in 0..<10 { store.reloadFromDisk() }
+        print("cost, reloadFromDisk alone: \((now() - start) / 10) ms")
     }
 }
 
@@ -389,10 +511,14 @@ private final class WireTap: ModelTransport, @unchecked Sendable {
     private let reply: String
     var sent: [String] { lock.withLock { bodies } }
 
-    init(reply: String) { self.reply = reply }
+    /// While the answer is on its way.
+    private let during: @Sendable () -> Void
+
+    init(reply: String, during: @escaping @Sendable () -> Void = {}) { (self.reply, self.during) = (reply, during) }
 
     func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
         lock.withLock { bodies.append(String(decoding: body, as: UTF8.self)) }
+        during()
         return (200, try JSONSerialization.data(withJSONObject: ["choices": [["message": ["role": "assistant", "content": reply]]]]))
     }
 }
@@ -455,4 +581,49 @@ private final class WireTap: ModelTransport, @unchecked Sendable {
         #expect(tap.sent.isEmpty)
         #expect(desk.controller.aiState == .failed(AIActionError.privateNote.message))
     }
+
+    enum When: CaseIterable { case atOnce, afterTheMeter, duringTheAnswer }
+
+    @Test(arguments: When.allCases, [false, true])
+    func madePrivateMeanwhile(_ when: When, _ isProject: Bool) async throws {
+        let desk = try Desk("Jump box\n")
+        defer { desk.close() }
+        _ = try desk.workspace.apply(.createProject(name: "Marsh"))
+        let url = isProject ? desk.vault.root.appendingPathComponent("Projects/Marsh/context.md") : desk.url
+        let hide: @Sendable () -> Void = { try? Data("---\nprivate: true\n---\nJump box\n".utf8).write(to: url, options: .atomic) }
+        let tap = WireTap(reply: "- one", during: { if when == .duringTheAnswer { hide() } })
+        let released = ReleaseCount()
+        desk.controller.aiClient = {
+            ModelClient(apiKey: "made-up", transport: tap, gate: { _, _, _, _ in
+                if when == .afterTheMeter { hide() }
+                return { released.add() }
+            })
+        }
+        desk.controller.runAI(isProject ? .extract(project: "Marsh") : .tidy)
+        if when == .atOnce { hide() }
+        await until("answered") { if case .thinking = desk.controller.aiState { false } else { true } }
+        #expect(tap.sent.count == (when == .duringTheAnswer ? 1 : 0))
+        #expect(desk.controller.aiState == .failed((isProject ? AIActionError.privateProject : .privateNote).message))
+        #expect(released.count == 1, "the meter gets its reservation back once")
+    }
+
+    /// Typed, not saved yet.
+    @Test func madePrivateByTyping() async throws {
+        let desk = try Desk("Jump box\n")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        let tap = WireTap(reply: "- one")
+        desk.controller.aiClient = { ModelClient(apiKey: "made-up", transport: tap) }
+        desk.controller.runAI(.tidy)
+        desk.type("#private ", into: tv)
+        await until("answered") { if case .thinking = desk.controller.aiState { false } else { true } }
+        #expect(tap.sent.isEmpty && desk.controller.aiState == .failed(AIActionError.privateNote.message))
+    }
+}
+
+private final class ReleaseCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var number = 0
+    var count: Int { lock.withLock { number } }
+    func add() { lock.withLock { number += 1 } }
 }

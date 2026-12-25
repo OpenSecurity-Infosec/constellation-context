@@ -105,7 +105,7 @@ public enum AIActionError: Error, Equatable, Sendable {
         switch self {
         case .privateNote: "This note is private, so nothing was sent to the AI."
         case .privateProject: "This project's note is private, so nothing was sent to the AI."
-        case .blackedOutReply: "A password or key was hidden from the AI, and its answer would have put a blank in its place. Nothing was changed."
+        case .blackedOutReply: "This note holds a password or key, which was hidden from the AI, so its answer can't replace the text. Nothing was changed. Move it to another note and try again."
         }
     }
 }
@@ -122,13 +122,30 @@ public struct AIActions: Sendable {
     /// For `.extract`, `original` and `proposed` are the project's live
     /// context before and after; otherwise they are the note itself. They hold
     /// the person's own words, passwords too: only what is sent is blacked out.
-    public func propose(_ action: AIAction, note: String, projectContext: String? = nil, noteID: UUID? = nil) async throws -> Proposal {
+    ///
+    /// `refusal` looks at the notes as they are now. It is asked last before
+    /// sending, after the meter, which may wait for the person; and again when
+    /// the answer is there, which is dropped if it says why.
+    public func propose(
+        _ action: AIAction, note: String, projectContext: String? = nil, noteID: UUID? = nil,
+        refusal: @escaping @Sendable () async -> AIActionError? = { nil }
+    ) async throws -> Proposal {
         guard !textGuard.isPrivate(note) else { throw AIActionError.privateNote }
         guard projectContext.map(textGuard.isPrivate) != true else { throw AIActionError.privateProject }
+        var client = client
+        client.gate = { [gate = client.gate] job, model, tokens, call in
+            let release = try await gate?(job, model, tokens, call)
+            if let reason = await refusal() {
+                release?()
+                throw reason
+            }
+            return release
+        }
         // Whole, as it is sent: a label and its password may stand apart.
         let answer = try await client.complete(
             job: action.job, system: textGuard.cover(action.system),
             user: textGuard.cover(action.user(note: note, projectContext: projectContext)), noteID: noteID).text
+        if let reason = await refusal() { throw reason }
         guard !textGuard.holdsMark(answer) else { throw AIActionError.blackedOutReply }
         let reply = Self.clean(answer)
         switch action {
