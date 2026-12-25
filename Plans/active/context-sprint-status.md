@@ -37,12 +37,12 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | C3 Tools to create, read and show notes | landed | Ember 1.1 High, reviewed by the pilot | `4705836` | 653 tests. A Claude Code session used the installed tools on a made-up vault: list, print, create, safe repeat, read, and a private note answers like a missing one | `show_note` opening a real link. The project file goes stale when a note is made private in another app, until Context next refreshes it |
 | C13 Hidden controls, new-note button | landed | Ember 1.1 High, reviewed by Opus 5.6 and the pilot | `feat/near-mouse-controls` `52e9654` | 712 tests on `master`, pictures compared with the screen | Real pointer, Full Keyboard Access, full screen and a second display. Plus inside a project makes the note in Scratch, as ⌘N does: Matt to decide |
 | A2 AI edits: the engine, no editor or tool | landed | Opus 5.6 Low, reviewed twice by Ember 1.1 | `feat/agent-turns` `98b150a` | 697 tests on `master`, 560 random steps and 40-step fuzz runs | No editor, no tool, not tried in the app. Known and small: an AI that guesses another AI's turn id learns that it is taken; a damaged undo record is listed as healthy until someone uses it; if another app marks a note private while the same lines are being typed in Context, only the copy stays private |
-| A8 What the AIs changed, with undo | fixes done, second review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/ai-history` `4fa4f04` | 750 tests on the second run; the first run stopped with no failing test named | Not connected to the app yet: needs E1, then the menu line. Pilot's look: the sentence shows twice, the list is a different grey from the detail, thick focus frame. Owns `Sources/ContextStore/Turns/*` |
+| A8 What the AIs changed, with undo | second review: engine sound, window needs one more round | Ember 1.1 High, reviewed by Opus 5.6 | `feat/ai-history` `4fa4f04` | 81 tests of its own, 6 runs in a row | A conflict could show the wrong passage, and a press could act on changes not yet shown. Not connected to the app yet. Owns `Sources/ContextStore/Turns/*` |
 | E1 An open note always follows its file (new) | building | Opus 5.6 Low | `fix/open-notes-follow` | | Until this lands, a change made outside while a note is open can be put back by the next key |
 | A1 Pictures, pages and crops for an AI | reviewed: land after small fixes | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/handover` `cdafdd4` | 692 tests on its branch; 14 protections switched off one at a time, each caught | No real AI app has received a picture yet. PDFs arrive as pictures only until C18 lands. Owns `Sources/ContextAutomation/*` |
 | M2 Usage table, meter and limits | second review: two ways to lose counts, being fixed | Ember 1.1 High, reviewed by Opus 5.6 | `feat/usage-meter` `59699a1` | 738 tests | No usage screen yet (M3). Never run against the live router |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
-| C18 Images and PDFs | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/pdf-image-readers` `4299ab5` | 720 tests, real Vision runs on made-up pages | No window shows the panes yet |
+| C18 Images and PDFs | review said no, being repaired | Opus 5.6 High takes over from Ember 1.1; Ember reviews | `feat/pdf-image-readers-2` | | Many reads at once hung, scans with a footer were missed, small hostile PDFs could not be stopped (D40), marks could show on the wrong page |
 | C19 Word files | second review: small leaks left, being fixed and tried on real Word files | Opus 5.6 Low takes over | `feat/word-reader-2` `4bced20` | 772 of 773 tests; the one failure is the known streaming test M2 fixes | Hidden and deleted text could reach an AI, and small files could use up memory. No file saved by Microsoft Word tried |
 
 Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 after C22. Connecting the file panes to the Library after C2, C18 and C19. C23 after C22. A2 in the editor after C15.
@@ -77,6 +77,8 @@ These are defaults Matt can change.
 | D37 | Dec 24, 2026 | Private notes are left out of everything assembled for an AI: `print_context`, copy as context, and the project file that Claude Code reads. |
 | D38 | Dec 24, 2026 | Pictures and pages go to an AI through a new tool, `read_file`. `read_note` stays text, with the note's own pictures only when asked for. |
 | D39 | Dec 24, 2026 | Words in a public note are public, also a link that names a private note. The index adds nothing to that: for an AI, a private target gets the same answer as one that doesn't exist. |
+| D40 | Dec 24, 2026 | A PDF is opened by a small helper program, `context-reader`, that can be stopped, because PDFKit can't be interrupted. The app shows a PDF itself only after the helper has read it within its limits. |
+| D41 | Dec 24, 2026 | The first version of "What the AIs changed" leaves out three things of its screen: "Go back to 1:09", the time slider and the top buttons. Undo by note and by turn comes first; going back in time needs the history of Matt's own changes (A14). |
 
 ## Problems
 
@@ -92,4 +94,4 @@ These are defaults Matt can change.
 
 ## Installed on Matt's Mac
 
-`2d5f973`, Dec 24, 2026. The Aa and code buttons are gone with it (see Base).
+`c8e770a`, Dec 24, 2026. The Aa and code buttons are gone with it (see Base).
