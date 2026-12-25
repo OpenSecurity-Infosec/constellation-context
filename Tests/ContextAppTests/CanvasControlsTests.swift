@@ -60,12 +60,12 @@ import Testing
         return found.sorted { $0.frame.minX < $1.frame.minX }
     }
 
-    /// Centre of the control `steps` places left of More (22pt wide,
-    /// 14pt spacing), in window coordinates.
+    /// Centre of the control `steps` places left of More (24pt wide,
+    /// 4pt spacing), in window coordinates.
     func pointLeftOfMore(in window: NSWindow, steps: Int) throws -> NSPoint {
         let proxies = controlProxies(in: window)
         let more = try #require(proxies.last)
-        let x = more.frame.minX - CGFloat(steps) * (22 + 14) + 11
+        let x = more.frame.minX - CGFloat(steps) * (HeaderTileLook.size.width + HeaderTileLook.spacing) + HeaderTileLook.size.width / 2
         let y = more.frame.midY
         let hosting = try #require(window.contentView?.subviews.first)
         return hosting.convert(NSPoint(x: x, y: y), to: nil)
@@ -107,8 +107,8 @@ import Testing
         pump(0.35)
         #expect(controller.chrome.header)
 
-        // Plus is two places left of More (search is one left).
-        let point = try pointLeftOfMore(in: window, steps: 2)
+        // Plus is four places left of More (search is three left).
+        let point = try pointLeftOfMore(in: window, steps: 4)
         click(window, at: point)
 
         #expect(controller.noteID != oldID, "a new note became current")
@@ -135,7 +135,7 @@ import Testing
 
         controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 460)
         pump(0.35)
-        let point = try pointLeftOfMore(in: window, steps: 1)
+        let point = try pointLeftOfMore(in: window, steps: 3)
         click(window, at: point)
 
         #expect(controller.noteID == oldID)
@@ -212,10 +212,12 @@ import Testing
         #expect(ids.contains("overlay.more"), "more in AX tree at rest: \(ids)")
         #expect(ids.contains("overlay.newNote"), "new note in AX tree at rest: \(ids)")
         #expect(ids.contains("overlay.search"), "search in AX tree at rest: \(ids)")
+        #expect(ids.contains("overlay.aiReads"), "what the AI gets in AX tree at rest: \(ids)")
+        #expect(ids.contains("overlay.share"), "share in AX tree at rest: \(ids)")
 
         // Hidden controls must not take mouse clicks.
         let oldID = controller.noteID
-        let point = try pointLeftOfMore(in: window, steps: 2)
+        let point = try pointLeftOfMore(in: window, steps: 4)
         mouse(window, .leftMouseDown, at: point)
         mouse(window, .leftMouseUp, at: point)
         pump(0.35)
@@ -251,7 +253,7 @@ import Testing
 
         controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 460)
         pump(0.35)
-        let point = try pointLeftOfMore(in: window, steps: 2)
+        let point = try pointLeftOfMore(in: window, steps: 4)
         click(window, at: point)
 
         #expect(controller.noteID != oldID, "a new note became current")

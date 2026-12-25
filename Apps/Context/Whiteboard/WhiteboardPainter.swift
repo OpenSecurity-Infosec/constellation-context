@@ -17,7 +17,8 @@ final class WhiteboardPainter {
     var isDark = false { didSet { if isDark != oldValue { colors = [:] } } }
     var increasesContrast = false
 
-    private struct Paths {
+    /// Nobody changes a path once it is made, so any thread may make them.
+    private struct Paths: @unchecked Sendable {
         var version: Int
         var nonce: Int
         /// The shape without what does not change its outline.
@@ -28,9 +29,13 @@ final class WhiteboardPainter {
         let hatching: CGPath
         let hatchingWidth: Double
         let size: Point2D
+
+        func isOf(_ element: CanvasElement) -> Bool { version == element.version && nonce == element.versionNonce }
     }
 
     private var paths: [String: Paths] = [:]
+    /// Made ahead for shapes that are about to change.
+    private var prepared: [String: Paths] = [:]
     private var colors: [String: CGColor?] = [:]
 
     // MARK: - Colours and fonts
@@ -79,6 +84,7 @@ final class WhiteboardPainter {
         if !isPan { drawShapes(editor, camera, in: ctx, CGRect(origin: .zero, size: size)) }
         drawSelection(editor, camera, in: ctx)
         if paths.count > 20_000 { paths = [:] }
+        if prepared.count > 20_000 { prepared = [:] }
     }
 
     /// The paper and the shapes in one part of the view.
@@ -156,9 +162,43 @@ final class WhiteboardPainter {
         ctx.strokePath()
     }
 
+    /// Makes the paths of these shapes away from the main thread. They are used
+    /// once a shape is as it is here.
+    func prepare(_ shapes: [CanvasElement]) async {
+        let missing = shapes.filter { shape in
+            guard !shape.isDeleted, [.shape, .arrow, .stroke].contains(shape.kind) else { return false }
+            return paths[shape.id]?.isOf(shape) != true && prepared[shape.id]?.isOf(shape) != true
+        }
+        guard !missing.isEmpty else { return }
+        let made = await Task.detached(priority: .userInitiated) {
+            Dictionary(missing.map { ($0.id, Self.made(for: $0, look: Self.look(of: $0))) }) { first, _ in first }
+        }.value
+        prepared.merge(made) { _, new in new }
+    }
+
     private func paths(for element: CanvasElement, isMoving: Bool) -> Paths {
+        let ready = prepared[element.id]
+        if let ready, !isMoving, ready.isOf(element) {
+            // Used now: it is a path like any other, and need not be kept twice.
+            prepared[element.id] = nil
+            paths[element.id] = ready
+            return ready
+        }
         let known = paths[element.id]
-        if let known, !isMoving, known.version == element.version, known.nonce == element.versionNonce { return known }
+        if let known, !isMoving, known.isOf(element) { return known }
+        let look = Self.look(of: element)
+        for case var known? in [known, ready] where known.look == look {
+            known.version = element.version
+            known.nonce = element.versionNonce
+            paths[element.id] = known
+            return known
+        }
+        let made = Self.made(for: element, look: look)
+        paths[element.id] = made
+        return made
+    }
+
+    private nonisolated static func look(of element: CanvasElement) -> CanvasElement {
         var look = element
         look.x = 0
         look.y = 0
@@ -170,12 +210,10 @@ final class WhiteboardPainter {
         look.frameId = nil
         look.groupIds = []
         look.boundElements = nil
-        if var known, known.look == look {
-            known.version = element.version
-            known.nonce = element.versionNonce
-            paths[element.id] = known
-            return known
-        }
+        return look
+    }
+
+    private nonisolated static func made(for element: CanvasElement, look: CanvasElement) -> Paths {
         let drawn = BoardDrawing.drawnShape(for: element)
         func path(_ parts: [DrawnPath]) -> CGPath {
             let path = CGMutablePath()
@@ -183,15 +221,17 @@ final class WhiteboardPainter {
                 path.addLines(between: part.points.map { CGPoint(x: $0.x, y: $0.y) })
                 if part.closed { path.closeSubpath() }
             }
-            return path
+            // One that cannot change, with its box known, is quicker to draw
+            // the first time.
+            let done = path.copy() ?? path
+            _ = done.boundingBoxOfPath
+            return done
         }
         func area(_ polygons: [[Point2D]]) -> CGPath { path(polygons.map { DrawnPath(points: $0, closed: true) }) }
-        let made = Paths(
+        return Paths(
             version: element.version, nonce: element.versionNonce, look: look,
             strokes: path(drawn.strokePaths), ink: area(drawn.inkPolygons), fill: area(drawn.fillPolygons),
             hatching: path(drawn.fillPaths), hatchingWidth: drawn.fillWeight, size: drawn.size)
-        paths[element.id] = made
-        return made
     }
 
     /// Line by line, as the lines are in the file. A line that is wider in this

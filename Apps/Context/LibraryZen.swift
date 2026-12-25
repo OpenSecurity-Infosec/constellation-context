@@ -255,6 +255,7 @@ struct LibraryCanvas: View {
                 PlainTextEditor(editor: model.editor, vim: vim)
                     .accessibilityIdentifier("library.editor")
                     .overlay(alignment: .bottom) { heldRow() }
+                    .belowHeader()
                 VimLine(status: vim)
             }
         } else {
@@ -269,6 +270,7 @@ struct LibraryCanvas: View {
             .accessibilityIdentifier("library.reader")
             // The changes themselves show while editing.
             .overlay(alignment: .bottom) { heldRow { model.editing = true } }
+            .belowHeader()
         }
     }
 

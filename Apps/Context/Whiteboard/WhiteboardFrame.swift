@@ -57,6 +57,7 @@ public final class WhiteboardContainerView: NSView {
             self?.showStatus()
         }
         document?.onStateChange = { [weak self] _ in self?.showStatus() }
+        document?.beforeJoin = { [weak self] in await self?.boardView.painter.prepare($0) }
         document?.onJoin = { [weak self] outcome in self?.boardView.boardChanged(outcome) }
         updateBar()
     }

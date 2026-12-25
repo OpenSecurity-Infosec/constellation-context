@@ -125,6 +125,7 @@ The apps share no Swift package yet. Do not create one without an ADR.
   - Use `FakeAnytype` for Anytype.
   - Use `MemorySecretStore` for secrets.
   - Use `FakeModel` for AI.
+- **Tests stay off the desktop.** `Tests/QuietWindows` makes every test window transparent and click-through and leaves the keyboard with the app in use. Take a window away with `defer { window.orderOut(nil) }`. `CONTEXT_SHOW_TEST_WINDOWS=1` shows the windows; `CONTEXT_REPORT_OPEN_WINDOWS=<file>` lists those a test left open.
 - **A new vault connector must pass `checkConnectorConformance`** before it ships.
 - **Screenshots of the app need Screen Recording permission** for the terminal. Without it, visual checks are manual.
 - **Status claims stay honest.** Mark a feature "Shipped" only after you verify it in the installed app. Otherwise it is "Partial".

@@ -254,6 +254,15 @@ final class LibraryModel {
     /// The window has the keyboard again.
     func cameForward() { filesChanged([]) }
 
+    /// A pad was looked through away from the main thread and changed
+    /// there: if that pad's list is the one showing, it is made again.
+    /// (The file watcher's `filesChanged` alone leaves `noteItems` stale,
+    /// because it only re-lists files, not the pad's notes.)
+    func padChanged(_ pad: Pad) {
+        guard isShown, case .pad(pad)? = source else { return }
+        loadItems()
+    }
+
     @ObservationIgnored private var isShown = true
 
     /// Nothing stays open behind a closed window.

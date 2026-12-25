@@ -63,6 +63,29 @@ import Testing
         #expect(try desk.file() == expected)
     }
 
+    // MARK: - Showing a note
+
+    /// Another program changed it since its pad was looked through.
+    @Test func aNoteThatIsShownIsReadAgain() throws {
+        let desk = try Desk("first\n")
+        defer { desk.close() }
+        guard case .note(let other) = try desk.workspace.apply(.createNote(.scratch, text: "old\n")) else { return }
+        let url = try #require(desk.workspace.store(for: .scratch).fileURL(id: other))
+        let tv = try desk.libraryView()
+        try desk.saveOutside("new\n", to: url)
+        desk.model.selection = .note(.scratch, other)
+        #expect(tv.string == "new\n")
+        desk.type("1", into: tv)
+        desk.controller.openNotes.save()
+        #expect(try String(contentsOf: url, encoding: .utf8) == "new\n1")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: desk.vault.scratch.path).filter { $0.hasSuffix(".md") }.count == 2, "no conflict copy")
+        // One that is gone still shows what it last said, and typing brings it back.
+        desk.model.selection = .note(.scratch, desk.note)
+        try FileManager.default.removeItem(at: url)
+        desk.model.selection = .note(.scratch, other)
+        #expect(tv.string == "new\n1")
+    }
+
     // MARK: - An AI's change
 
     @Test func typingInOneParagraphWhileAnotherIsKept() throws {
