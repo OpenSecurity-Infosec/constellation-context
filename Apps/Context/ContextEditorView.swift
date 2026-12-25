@@ -94,6 +94,8 @@ struct ContextEditorRoot: View {
                 if composing { controller?.chrome.typing() }
             }, contextMenuItems: {
                 controller?.noteMenuItems(for: .canvas) ?? []
+            }, onTab: {
+                takeSlashTab()
             })
                 .font(.system(size: ContextSettings.shared.fontSize))
             if let fragment = slashFragment, !SlashCommand.completions(matching: fragment, extensions: []).isEmpty {
@@ -132,16 +134,7 @@ struct ContextEditorRoot: View {
             }
             return .ignored
         }
-        .onKeyPress(.tab) {
-            if slashTakesKeys, let fragment = slashFragment {
-                let matches = SlashCommand.completions(matching: fragment, extensions: [])
-                if slashSelected < matches.count {
-                    runSlashCommand(matches[slashSelected].name)
-                    return .handled
-                }
-            }
-            return .ignored
-        }
+        .onKeyPress(.tab) { takeSlashTab() ? .handled : .ignored }
         .onDrop(of: [.fileURL, .tiff, .png], isTargeted: nil) { providers in
             for p in providers {
                 _ = p.loadDataRepresentation(forTypeIdentifier: "public.image") { data, _ in
@@ -160,6 +153,15 @@ struct ContextEditorRoot: View {
             }
             return true
         }
+    }
+
+    /// Tab chooses the highlighted `::` command. True if it did.
+    private func takeSlashTab() -> Bool {
+        guard slashTakesKeys, let fragment = slashFragment else { return false }
+        let matches = SlashCommand.completions(matching: fragment, extensions: [])
+        guard slashSelected < matches.count else { return false }
+        runSlashCommand(matches[slashSelected].name)
+        return true
     }
 
     /// `::` autocomplete popup: type to filter, Tab/↑↓ to move, Return to run.
@@ -287,6 +289,11 @@ struct PlainTextEditor: NSViewRepresentable {
     /// Reports input-method composition starting and ending.
     var onComposing: ((Bool) -> Void)?
     var contextMenuItems: (() -> [NSMenuItem])?
+    /// What adds to this editor; see `EditorExtension`. Asked once, when the
+    /// page is made.
+    var extensions: (ContextTextView) -> [EditorExtension] = { _ in [] }
+    /// Tab offered to the `::` list before anything else. True takes it.
+    var onTab: (() -> Bool)?
 
     func makeNSView(context: Context) -> NSScrollView {
         let tv = ContextTextView()
@@ -295,7 +302,8 @@ struct PlainTextEditor: NSViewRepresentable {
             tv.undoElsewhere = undoElsewhere
         }
         tv.onCaret = { caret in onCaret?(caret) }
-        tv.onIndent = { direction in onIndent?(direction) }
+        tv.onIndent = onIndent
+        tv.onTab = { onTab?() ?? false }
         tv.onSlash = { fragment, range in onSlash?(fragment, range) }
         tv.onOpenURL = { url in NSWorkspace.shared.open(url) }
         tv.onImagePaste = { image in onImagePaste?(image) }
@@ -325,6 +333,8 @@ struct PlainTextEditor: NSViewRepresentable {
         context.coordinator.styleKey = ContextTheme.typographyKey
         tv.vimStatus = vim
         tv.followVimSwitch()
+        tv.followEditorSwitches()
+        tv.install(extensions(tv), scroll: scroll)
         editor.attach(tv)
         return scroll
     }
@@ -333,6 +343,7 @@ struct PlainTextEditor: NSViewRepresentable {
         guard let tv = scroll.documentView as? ContextTextView else { return }
         tv.onComposing = { composing in onComposing?(composing) }
         tv.contextMenuItems = contextMenuItems
+        tv.applyEditorSwitches()
         // Restyle when the text size, theme, or pad changes. Renders run
         // several times a second, so only on a real change.
         let key = ContextTheme.typographyKey
@@ -386,9 +397,13 @@ final class ContextTextView: NSTextView {
     /// brought into view goes below it.
     var topFade: CGFloat = 0
 
+    /// Typewriter scroll needs room under the last line, so that it can
+    /// reach the height the caret's line stays at.
+    var typewriterRoom: CGFloat = 0
+
     override var textContainerOrigin: NSPoint {
         let origin = super.textContainerOrigin
-        return NSPoint(x: origin.x, y: origin.y - bottomExtra / 2)
+        return NSPoint(x: origin.x, y: origin.y - (bottomExtra + typewriterRoom) / 2)
     }
 
     /// Whether the page is set in the centred column of the design. The
@@ -397,6 +412,14 @@ final class ContextTextView: NSTextView {
     /// window and nearer in a short one.
     var pagePlacement = false
     private var resizeWatch: NSObjectProtocol?
+    private(set) var extensions: [EditorExtension] = []
+    var switchesWatch: NSObjectProtocol?
+
+    /// Hands the extensions their page. Call once, when it is made.
+    func install(_ list: [EditorExtension], scroll: NSScrollView) {
+        extensions = list
+        for part in list { part.install(textView: self, scroll: scroll) }
+    }
 
     /// Follows the window's size, which the page's top space depends on.
     private func watchWindowSize() {
@@ -417,7 +440,7 @@ final class ContextTextView: NSTextView {
         let height = window?.contentView?.bounds.height ?? enclosingScrollView?.bounds.height ?? 0
         guard width > 0, height > 0 else { return }
         let page = CanvasTypography.page(width: width, height: height, textSize: ContextSettings.shared.fontSize)
-        let inset = NSSize(width: page.sideInset, height: max(ZenMetrics.textInset.height, page.titleTop - ZenMetrics.headerHeight) + bottomExtra / 2)
+        let inset = NSSize(width: page.sideInset, height: max(ZenMetrics.textInset.height, page.titleTop - ZenMetrics.headerHeight) + (bottomExtra + typewriterRoom) / 2)
         guard abs(inset.width - textContainerInset.width) > 0.01 || abs(inset.height - textContainerInset.height) > 0.01 else { return }
         textContainerInset = inset
     }
@@ -463,6 +486,7 @@ final class ContextTextView: NSTextView {
     var onMouseUp: (() -> Void)?
     var onCaret: ((Int) -> Void)?
     var onIndent: ((ChecklistItem.IndentDirection) -> Void)?
+    var onTab: (() -> Bool)?
     var onOpenURL: ((URL) -> Void)?
     var onSlash: ((String, NSRange) -> Void)?
     var onImagePaste: ((NSImage) -> Void)?
@@ -547,6 +571,7 @@ final class ContextTextView: NSTextView {
         setSelectedRange(vim?.changed(edit, selection: moved) ?? moved)
         refreshStyling(after: edit)
         vim?.refresh()
+        for part in extensions { part.textChanged(edit: edit) }
         // Only lines coming or going above move what is on screen.
         if let place, edit.changes.contains(where: { $0.at < place.index && ($0.old + $0.new).contains(0x0A) }) {
             scroll(edit.place(of: place.index, lineStart: false), to: place.top)
@@ -585,7 +610,7 @@ final class ContextTextView: NSTextView {
         return top(of: first).map { (first, $0 - visible.minY) }
     }
 
-    private func top(of index: Int) -> CGFloat? {
+    func top(of index: Int) -> CGFloat? {
         guard let layout = textLayoutManager, let place = layout.location(layout.documentRange.location, offsetBy: index) else { return nil }
         var top: CGFloat?
         layout.enumerateTextSegments(in: NSTextRange(location: place), type: .standard, options: [.rangeNotRequired]) { _, frame, _, _ in
@@ -640,8 +665,9 @@ final class ContextTextView: NSTextView {
     // MARK: - The person's edits
 
     /// The page has text the person entered. Provisional text is not theirs yet.
-    private func commitPage() {
-        guard editDepth == 0, !hasMarkedText() else { return }
+    @discardableResult
+    private func commitPage() -> TextEdit? {
+        guard editDepth == 0, !hasMarkedText() else { return nil }
         var new = string
         new.makeContiguousUTF8()
         let before = selectionBeforeEdit ?? selectedRange()
@@ -673,6 +699,10 @@ final class ContextTextView: NSTextView {
         if isMouseBusy { editWaits = true } else { onChange?(new) }
         onCaret?(selectedRange().location)
         checkSlashTrigger()
+        guard !edit.isEmpty else { return nil }
+        for part in extensions { part.textChanged(edit: edit) }
+        if EditorSwitches.typewriterScroll, !isMouseBusy { typewrite() }
+        return edit
     }
 
     private func mouseChanged() {
@@ -878,14 +908,13 @@ final class ContextTextView: NSTextView {
 
     override func doCommand(by selector: Selector) {
         bringUpToDate()
-        // Tab nests / Shift+Tab outdents the current checklist line.
-        if selector == #selector(insertTab(_:)), onIndent != nil {
-            onIndent?(.in)
-            return
-        }
-        if selector == #selector(insertBacktab(_:)), onIndent != nil {
-            onIndent?(.out)
-            return
+        // Tab nests / Shift+Tab outdents the list line the caret is on. The
+        // order for Tab is: the `::` list, then an extension's suggestion
+        // (both see the key before it gets here), then this.
+        if selector == #selector(insertTab(_:)) || selector == #selector(insertBacktab(_:)) {
+            let direction: ChecklistItem.IndentDirection = selector == #selector(insertTab(_:)) ? .in : .out
+            if let onIndent { onIndent(direction); return }
+            if indentListLine(direction) { return }
         }
         handDepth += 1
         super.doCommand(by: selector)
@@ -945,6 +974,7 @@ final class ContextTextView: NSTextView {
         MarkdownStyling.apply(to: storage, lines: lines)
         refreshLinkAttributes(in: lines)
         isStyled = true
+        for part in extensions { part.styling(storage: storage, lines: lines) }
     }
 
     /// Nil for all lines: a code fence may have come or gone.
@@ -1101,7 +1131,10 @@ final class ContextTextView: NSTextView {
             if openURLAtCaret() { return }
         }
         if vim?.takes(event) == true { return }
+        if event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty, onTab?() == true { return }
+        if extensions.contains(where: { $0.keyDown(event) }) { return }
         super.keyDown(with: event)
+        if EditorSwitches.typewriterScroll, !hasMarkedText() { typewrite() }
     }
 
     // MARK: - What the AIs would change
@@ -1213,7 +1246,11 @@ final class ContextTextView: NSTextView {
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
-        if !stillSelecting { vim?.selectionChanged() }
+        if !stillSelecting {
+            vim?.selectionChanged()
+            let range = selectedRange()
+            for part in extensions { part.selectionChanged(range) }
+        }
     }
 
     func beginVimStep(_ before: VimMoment) {

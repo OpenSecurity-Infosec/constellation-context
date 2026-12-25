@@ -17,6 +17,10 @@ public struct GeneralSettings: SettingsGroup {
     /// Fades the app's own controls. The three window buttons always stay.
     public var hideControls = true
     public var vimMode = false
+    /// The line you type on stays at one height while you write.
+    public var typewriterScroll = false
+    /// Misspelled words are underlined as you type.
+    public var spelling = true
     /// The color theme. An unknown name in the file reads as navy and is kept.
     public var theme = ColorTheme.navy
     /// Name of the pad a new note lands in.
@@ -34,6 +38,8 @@ public struct GeneralSettings: SettingsGroup {
     public static let fields: [SettingsField<Self>] = [
         .value("hideControls", \.hideControls),
         .value("vimMode", \.vimMode),
+        .value("typewriterScroll", \.typewriterScroll),
+        .value("spelling", \.spelling),
         .value("theme", \.theme),
         .value("newNotesOpenIn", \.newNotesOpenIn, valid: { !$0.isEmpty }),
         .value("notesTaken", \.notesTaken),
@@ -45,7 +51,7 @@ public struct GeneralSettings: SettingsGroup {
 public enum KeyAction: String, CaseIterable, Sendable {
     case findOrDo, openSettings
     case takeSuggestion, takeOneWord, nextModel, suggestNow
-    case circleAndAsk, handLineToAI, stopEveryAI
+    case circleAndAsk, handLineToAI, stopEveryAI, whatTheAIReads
 
     public var defaultKey: String {
         switch self {
@@ -58,6 +64,7 @@ public enum KeyAction: String, CaseIterable, Sendable {
         case .circleAndAsk: "command+shift+a"
         case .handLineToAI: "command+return"
         case .stopEveryAI: "command+."
+        case .whatTheAIReads: "option+command+i"
         }
     }
 }
