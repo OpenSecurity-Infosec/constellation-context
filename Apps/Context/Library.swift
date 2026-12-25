@@ -465,9 +465,10 @@ final class LibraryModel {
             case .note(let pad, let id):
                 try workspace().apply(.renameNote(pad, id: id, name: field.stringValue))
             case .doc(let project, let file):
-                try workspace().apply(.renameDocument(project: project, fileName: file, name: field.stringValue))
-                let name = field.stringValue
-                selection = .doc(project: project, fileName: name.hasSuffix(".md") ? name : name + ".md")
+                // It keeps its own ending, whatever was typed.
+                if case .document(_, let name) = try workspace().apply(.renameDocument(project: project, fileName: file, name: field.stringValue)) {
+                    selection = .doc(project: project, fileName: name)
+                }
             case .linked: return
             }
             loadItems()
