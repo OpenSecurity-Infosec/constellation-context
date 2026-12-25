@@ -395,11 +395,21 @@ final class VimStatus {
 /// The mode as one quiet word at the bottom edge, and the keys typed so far.
 /// The page ends above it, so it never lies on the text.
 struct VimLine: View {
-    static let height: CGFloat = 32
+    /// The line itself is 32; the design lifts it 38 off the bottom edge.
+    static let height: CGFloat = 70
     let status: VimStatus
 
     var body: some View {
         if status.mode != nil {
+            GeometryReader { proxy in
+                line(sideInset: CanvasTypography.page(width: proxy.size.width, height: 0, textSize: ContextSettings.shared.fontSize).sideInset)
+            }
+            .frame(height: Self.height)
+        }
+    }
+
+    private func line(sideInset: CGFloat) -> some View {
+        VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Text(status.word)
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
@@ -409,7 +419,7 @@ struct VimLine: View {
                     .accessibilityLabel("Vim mode, \(status.word.lowercased())")
                     .accessibilityIdentifier("vim.mode")
                 if let message = status.message {
-                    Text(message).font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text(message).font(.system(size: 12)).foregroundStyle(Color.ctx(.secondary))
                         .accessibilityIdentifier("vim.message")
                 } else {
                     Text(status.pending)
@@ -420,14 +430,15 @@ struct VimLine: View {
                 Spacer(minLength: 12)
                 if let register = status.recording {
                     Text("recording @\(String(register))")
-                        .font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+                        .font(.system(size: 12, design: .monospaced)).foregroundStyle(Color.ctx(.secondary))
                         .accessibilityIdentifier("vim.recording")
                 }
             }
             .lineLimit(1)
-            // In line with the text above.
-            .padding(.horizontal, ZenMetrics.textInset.width + 5)
-            .frame(height: Self.height)
+            // In line with the column of text above.
+            .padding(.horizontal, sideInset)
+            .frame(height: 32)
+            Spacer(minLength: 0).frame(height: Self.height - 32)
         }
     }
 }

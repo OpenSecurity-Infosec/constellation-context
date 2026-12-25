@@ -535,6 +535,7 @@ final class SettingsPanelModel {
         store.update { current in
             switch (id, value) {
             case ("general.vimMode", .bool(let v)): current.general.vimMode = v
+            case ("general.theme", .text(let v)): current.general.theme = v.flatMap(ColorTheme.init(rawValue:)) ?? .navy
             case ("fontSize", .number(let v)): current.fontSize = CGFloat(v)
             case ("pinOnTop", .bool(let v)): current.pinOnTop = v
             case ("showMenuBarExtra", .bool(let v)): current.showMenuBarExtra = v
@@ -566,6 +567,7 @@ final class SettingsPanelModel {
         switch (id, value) {
         case ("general.vimMode", .bool(let v)): relayers.vimChanged(v)
         case ("fontSize", .number): relayers.lookChanged()
+        case ("general.theme", .text): relayers.lookChanged()
         case ("pinOnTop", .bool(let v)): relayers.pinChanged(v)
         case ("showMenuBarExtra", .bool): relayers.menuBarChanged()
         case ("showInDock", .bool): relayers.dockChanged()
@@ -577,6 +579,7 @@ final class SettingsPanelModel {
     private func currentValue(_ settings: ContextSettings, _ id: String) -> Value {
         switch id {
         case "general.vimMode": .bool(settings.general.vimMode)
+        case "general.theme": .text(settings.general.theme.rawValue)
         case "fontSize": .number(Double(settings.fontSize))
         case "pinOnTop": .bool(settings.pinOnTop)
         case "showMenuBarExtra": .bool(settings.showMenuBarExtra)

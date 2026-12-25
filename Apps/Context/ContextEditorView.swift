@@ -34,8 +34,8 @@ struct ContextEditorRoot: View {
         }
         .animation(.easeOut(duration: 0.2), value: inspectorOpen)
         .background(Color.ctxEditorBackground)
-        .ignoresSafeArea()
         .ctxWindowBorder()
+        .ignoresSafeArea()
         .frame(minWidth: 360, minHeight: 240)
     }
 
@@ -173,7 +173,7 @@ struct ContextEditorRoot: View {
                         Text("::\(matches[i].name)")
                             .font(.system(.body).monospaced())
                         Text(matches[i].hint)
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(Color.ctx(.secondary))
                         Spacer()
                     }
                     .padding(.horizontal, 10).padding(.vertical, 5)
@@ -207,14 +207,14 @@ struct ContextEditorRoot: View {
             case .thinking(let label):
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text(label).font(.caption).foregroundStyle(.secondary)
+                    Text(label).font(.caption).foregroundStyle(Color.ctx(.secondary))
                     Spacer()
                     Button("Cancel") { controller?.cancelAI() }
                         .keyboardShortcut(.cancelAction)
                 }
             case .failed(let message):
                 HStack {
-                    Text(message).font(.caption).foregroundStyle(.secondary)
+                    Text(message).font(.caption).foregroundStyle(Color.ctx(.secondary))
                     Spacer()
                     Button("OK") { controller?.cancelAI() }
                         .keyboardShortcut(.cancelAction)
@@ -251,9 +251,9 @@ struct ContextEditorRoot: View {
         let marker: String
         let style: Color
         switch line.kind {
-        case .same: marker = "  "; style = .secondary
-        case .added: marker = "+ "; style = .primary
-        case .removed: marker = "− "; style = .secondary
+        case .same: marker = "  "; style = .ctx(.secondary)
+        case .added: marker = "+ "; style = .ctx(.text)
+        case .removed: marker = "− "; style = .ctx(.secondary)
         }
         return Text(marker + line.text)
             .font(.system(.caption, design: .monospaced))
@@ -306,11 +306,13 @@ struct PlainTextEditor: NSViewRepresentable {
         tv.usesFontPanel = false
         tv.backgroundColor = .clear
         tv.insertionPointColor = ContextTheme.accent
+        tv.selectedTextAttributes = [.backgroundColor: ContextTheme.accent.withAlphaComponent(0.3)]
         // An inset is the same above and below; `bottomExtra` moves the text
         // up so that the extra room is all under the last line.
         tv.bottomExtra = ZenMetrics.textBottomExtra
         tv.topFade = ZenMetrics.headerFade
         tv.pagePlacement = true
+        tv.textContainer?.lineFragmentPadding = 0
         tv.textContainerInset = NSSize(width: ZenMetrics.textInset.width, height: ZenMetrics.textInset.height + ZenMetrics.textBottomExtra / 2)
         let scroll = NSScrollView()
         scroll.documentView = tv
@@ -336,6 +338,7 @@ struct PlainTextEditor: NSViewRepresentable {
             context.coordinator.styleKey = key
             tv.titlesFirstLine = titlesFirstLine
             tv.insertionPointColor = ContextTheme.accent
+        tv.selectedTextAttributes = [.backgroundColor: ContextTheme.accent.withAlphaComponent(0.3)]
             tv.refreshStyling()
             tv.vim?.refresh()
         }
@@ -948,7 +951,7 @@ final class ContextTextView: NSTextView {
             let line = (string as NSString).substring(with: titleRange)
             let hashes = line.prefix(while: { $0 == "#" }).count
             if (1...6).contains(hashes), line.dropFirst(hashes).first == " " {
-                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: NSRange(location: titleRange.location, length: hashes + 1))
+                storage.addAttribute(.foregroundColor, value: ContextTheme.color(.tertiary), range: NSRange(location: titleRange.location, length: hashes + 1))
             }
         }
         storage.endEditing()
@@ -981,7 +984,7 @@ final class ContextTextView: NSTextView {
             }
         }
         linkTextAttributes = [
-            .foregroundColor: NSColor.linkColor,
+            .foregroundColor: ContextTheme.color(.accent),
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .cursor: NSCursor.pointingHand,
         ]

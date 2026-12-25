@@ -5,6 +5,7 @@ import ContextDomain
 enum SettingsShown {
     static let ids: Set<String> = [
         "general.vimMode",
+        "general.theme",
         "fontSize",
         "pinOnTop",
         "showMenuBarExtra",

@@ -16,10 +16,10 @@ enum ZenMetrics {
     /// The page starts below it.
     static let headerHeight: CGFloat = 52
     /// Pointer within this distance of the top edge reveals the header.
-    static let headerBand: CGFloat = 60
+    static let headerBand: CGFloat = 44
     /// Once revealed, the header stays until the pointer is this far from
     /// the top edge. The gap between the bands stops flicker at the edge.
-    static let headerExitBand: CGFloat = 72
+    static let headerExitBand: CGFloat = 56
     /// Pointer within this distance of the bottom edge reveals the footer.
     static let footerBand: CGFloat = 40
     /// Once revealed, the footer stays until the pointer retreats this far.

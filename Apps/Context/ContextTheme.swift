@@ -80,7 +80,8 @@ enum ContextTheme {
         let theme = ContextSettings.shared.colorTheme
         if ThemeStore.shared.theme != theme { ThemeStore.shared.theme = theme }
         NSApp?.appearance = appearance(for: theme)
-        for window in NSApp?.windows ?? [] { applyLook(to: window) }
+        // Titled windows only: menus, popovers and tooltips keep their own.
+        for window in NSApp?.windows ?? [] where window.styleMask.contains(.titled) { applyLook(to: window) }
     }
 
     /// The window's own color and the transparent title bar, so the page
@@ -89,7 +90,7 @@ enum ContextTheme {
     static func applyLook(to window: NSWindow?) {
         guard let window else { return }
         window.isOpaque = true
-        window.titlebarAppearsTransparent = true
+        if window.styleMask.contains(.fullSizeContentView) { window.titlebarAppearsTransparent = true }
         window.backgroundColor = editorBackground
         window.contentView?.needsDisplay = true
         window.invalidateShadow()
@@ -115,25 +116,46 @@ enum ContextTheme {
         return NSFont(descriptor: serif, size: size) ?? sans
     }
 
-    /// Body rhythm: a fixed line height with the design's space between lines.
-    /// Mode notes keep plain lines so gutters stay aligned.
-    static func bodyParagraph(prose: Bool) -> NSParagraphStyle {
+    /// The height AppKit gives one line of a font with no extra room.
+    static func naturalLine(_ font: NSFont) -> CGFloat {
+        NSLayoutManager().defaultLineHeight(for: font)
+    }
+
+    /// One line of the design: `lineHeight` tall with the text in the middle
+    /// of it, as a web page sets it, and `after` of space below. AppKit's own
+    /// fixed line height would put all the spare room above the text, so the
+    /// room is split: half before the line, half in the line spacing, and the
+    /// rest after it.
+    static func rhythm(font: NSFont, lineHeight: CGFloat, after: CGFloat, lift: CGFloat = 0) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        guard prose else { return style }
-        let size = ContextSettings.shared.fontSize
-        style.minimumLineHeight = size * CanvasTypography.bodyLineHeight
-        style.maximumLineHeight = size * CanvasTypography.bodyLineHeight
-        style.paragraphSpacing = size * CanvasTypography.paragraphSpacing
+        let natural = naturalLine(font)
+        let extra = max(0, lineHeight - natural)
+        // `lift` moves the text up without changing where the next line is.
+        let before = max(0, extra / 2 - lift)
+        style.lineSpacing = extra
+        style.paragraphSpacingBefore = before
+        style.paragraphSpacing = max(0, after - extra / 2 + lift)
         return style
     }
 
-    static var titleParagraph: NSParagraphStyle {
-        let style = NSMutableParagraphStyle()
+    /// Body rhythm: 28 high lines, 10 apart, at text size 18. Mode notes keep
+    /// plain lines so gutters stay aligned.
+    static func bodyParagraph(prose: Bool) -> NSParagraphStyle {
+        guard prose else { return NSMutableParagraphStyle() }
         let size = ContextSettings.shared.fontSize
-        style.minimumLineHeight = size * CanvasTypography.titleLineHeight
-        style.maximumLineHeight = size * CanvasTypography.titleLineHeight
-        style.paragraphSpacing = size * CanvasTypography.titleSpacing
-        return style
+        return rhythm(
+            font: bodyFont, lineHeight: size * CanvasTypography.bodyLineHeight,
+            after: size * CanvasTypography.paragraphSpacing, lift: size / CanvasTypography.referenceSize
+        )
+    }
+
+    /// The title's line is 46 high at 18 and the body starts 30 below it.
+    static var titleParagraph: NSParagraphStyle {
+        let size = ContextSettings.shared.fontSize
+        return rhythm(
+            font: titleFont, lineHeight: size * CanvasTypography.titleLineHeight,
+            after: size * CanvasTypography.titleSpacing
+        )
     }
 
     /// Changes when anything the typography depends on changes.
