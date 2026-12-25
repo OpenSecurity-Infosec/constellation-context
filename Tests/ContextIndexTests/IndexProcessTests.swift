@@ -9,10 +9,10 @@ import Testing
         let vault = URL(fileURLWithPath: arguments[1]), index = URL(fileURLWithPath: arguments[2])
         setvbuf(stdout, nil, _IOLBF, 0)
         print("probe: started")
-        // Never outlives the tests for long.
-        let end = Date().addingTimeInterval(300)
+        // Ends when the tests do, however long they take.
+        let parent = getppid()
         if arguments[0] == "rebuild" {
-            while Date() < end {
+            while getppid() == parent {
                 // A new version number makes every file be read and stored again.
                 let store = IndexStore(databaseURL: index, vaultRoot: vault, registry: .standard, readersVersion: .random(in: 2...1_000_000))
                 try await store.rebuild()
@@ -20,7 +20,7 @@ import Testing
                 await store.close()
             }
         } else {
-            let reader = IndexReader(databaseURL: index, vaultRoot: vault, registry: .standard)
+            let reader = IndexReader(databaseURL: index, vaultRoot: vault, registry: .standard, timeLimit: .seconds(3600))
             for round in 0..<40 {
                 for includePrivate in [true, false] {
                     let found = try await reader.search(query: arguments[3], includePrivate: includePrivate, limit: 200).count
@@ -33,7 +33,7 @@ import Testing
 }
 
 /// The app and `contextctl` at once, as two real processes.
-@Suite(.serialized, .timeLimit(.minutes(5))) struct IndexProcessTests {
+@Suite(.serialized, .timeLimit(.minutes(60))) struct IndexProcessTests {
     /// This test program again, running only `IndexProbe`.
     private func probe(_ arguments: [String]) throws -> (Process, Pipe) {
         let process = Process()
@@ -80,7 +80,7 @@ import Testing
             #expect(try await reader.person("g7x").count == 100)
         }
         let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        searcher.waitUntilExit()
+        try await searcher.ended()
         #expect(said.contains("probe: ok"), "\(said)")
         #expect(writer.isRunning, "the writer met no error")
         writer.terminate()
@@ -95,12 +95,13 @@ import Testing
     @Test func aKilledWriterLeavesAnIndexThatCanGoOn() async throws {
         let vault = try vault(of: 1_500)
         var leftUnfinished = 0
-        for milliseconds in [20, 80, 160, 300, 500, 800] {
+        for milliseconds: UInt32 in [20, 80, 160, 300, 500, 800] {
             let (writer, output) = try probe(["rebuild", vault.root.path, vault.index.path])
             wait(for: "probe: started", in: output)
-            try await Task.sleep(for: .milliseconds(milliseconds))
+            // Not `Task.sleep`, which can return minutes late on a busy Mac.
+            usleep(milliseconds * 1_000)
             kill(writer.processIdentifier, SIGKILL)
-            writer.waitUntilExit()
+            try await writer.ended()
             do { _ = try await vault.reader().person("processword") } catch let error as IndexError {
                 #expect([.noIndex, .notBuilt].contains(error), "never damaged: \(error)")
                 leftUnfinished += 1

@@ -459,18 +459,12 @@ final class ContextWindowController {
         let output = ScreenshotCapture.tempFileURL()
         defer { ScreenshotCapture.cleanup(at: output) }
         let ok = await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                proc.arguments = ScreenshotCapture.arguments(outputPath: output.path)
-                do {
-                    try proc.run()
-                    proc.waitUntilExit()
-                    cont.resume(returning: proc.terminationStatus == 0)
-                } catch {
-                    cont.resume(returning: false)
-                }
-            }
+            // No time limit: it waits for the person to choose a region.
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            proc.arguments = ScreenshotCapture.arguments(outputPath: output.path)
+            proc.terminationHandler = { cont.resume(returning: $0.terminationStatus == 0) }
+            do { try proc.run() } catch { cont.resume(returning: false) }
         }
         guard ok, ScreenshotCapture.isUsableCapture(at: output),
               let image = NSImage(contentsOf: output),
@@ -535,12 +529,14 @@ final class ContextWindowController {
     func copyNote() { NoteExport.copyToClipboard(note) }
 
     func sendToAppleNotes() {
-        do {
-            try NoteExport.sendToAppleNotes(note)
-        } catch let e as NoteExport.ExportError {
-            alert(e.message)
-        } catch {
-            alert(Handoff.UnavailableReason.notesScriptFailed.message)
+        Task {
+            do {
+                try await NoteExport.sendToAppleNotes(note)
+            } catch let e as NoteExport.ExportError {
+                alert(e.message)
+            } catch {
+                alert(Handoff.UnavailableReason.notesScriptFailed.message)
+            }
         }
     }
 
