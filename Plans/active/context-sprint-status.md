@@ -42,7 +42,7 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 | A1 Pictures, pages and crops for an AI | reviewed: land after small fixes | Opus 5.6 Low, reviewed by Ember 1.1 | `feat/handover` `cdafdd4` | 692 tests on its branch; 14 protections switched off one at a time, each caught | No real AI app has received a picture yet. PDFs arrive as pictures only until C18 lands. Owns `Sources/ContextAutomation/*` |
 | M2 Usage table, meter and limits | second review: two ways to lose counts, being fixed | Ember 1.1 High, reviewed by Opus 5.6 | `feat/usage-meter` `59699a1` | 738 tests | No usage screen yet (M3). Never run against the live router |
 | Save checks the file first (new) | landed | Opus 5.6 Low, reviewed by the pilot | `c3571e2` | 565 tests on Matt's Mac, 200 alternating saves | Not tried in the app with Obsidian. When typing marks a note private and it clashes, the copy of the other version may not be private |
-| C18 Images and PDFs | in review | Ember 1.1 High, reviewed by Opus 5.6 | `feat/pdf-image-readers` `4299ab5` | 720 tests, real Vision runs on made-up pages | No window shows the panes yet |
+| C18 Images and PDFs | review said no, being repaired | Opus 5.6 High takes over from Ember 1.1; Ember reviews | `feat/pdf-image-readers-2` | | Many reads at once hung, scans with a footer were missed, small hostile PDFs could not be stopped (D40), marks could show on the wrong page |
 | C19 Word files | second review: small leaks left, being fixed and tried on real Word files | Opus 5.6 Low takes over | `feat/word-reader-2` `4bced20` | 772 of 773 tests; the one failure is the known streaming test M2 fixes | Hidden and deleted text could reach an AI, and small files could use up memory. No file saved by Microsoft Word tried |
 
 Next: C4 after C3 and C22. M3 after M2. C17 after C15 is in the editor. C20 after C22. Connecting the file panes to the Library after C2, C18 and C19. C23 after C22. A2 in the editor after C15.
@@ -77,6 +77,7 @@ These are defaults Matt can change.
 | D37 | Dec 24, 2026 | Private notes are left out of everything assembled for an AI: `print_context`, copy as context, and the project file that Claude Code reads. |
 | D38 | Dec 24, 2026 | Pictures and pages go to an AI through a new tool, `read_file`. `read_note` stays text, with the note's own pictures only when asked for. |
 | D39 | Dec 24, 2026 | Words in a public note are public, also a link that names a private note. The index adds nothing to that: for an AI, a private target gets the same answer as one that doesn't exist. |
+| D40 | Dec 24, 2026 | A PDF is opened by a small helper program, `context-reader`, that can be stopped, because PDFKit can't be interrupted. The app shows a PDF itself only after the helper has read it within its limits. |
 
 ## Problems
 
@@ -92,4 +93,4 @@ These are defaults Matt can change.
 
 ## Installed on Matt's Mac
 
-`2d5f973`, Dec 24, 2026. The Aa and code buttons are gone with it (see Base).
+`c8e770a`, Dec 24, 2026. The Aa and code buttons are gone with it (see Base).
