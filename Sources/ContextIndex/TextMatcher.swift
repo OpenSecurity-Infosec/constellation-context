@@ -72,7 +72,7 @@ struct TextMatcher: Sendable {
         return missing.isEmpty
     }
 
-    private func matches(in text: String, most: Int) -> [Range<Int>] {
+    func matches(in text: String, most: Int) -> [Range<Int>] {
         var found: [Range<Int>] = []
         scan(text, isText: true) { _, range in
             if found.last.map({ $0.upperBound <= range.lowerBound }) ?? true { found.append(range) }
