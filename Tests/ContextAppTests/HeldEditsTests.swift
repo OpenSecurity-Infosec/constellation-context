@@ -192,7 +192,8 @@ import Testing
         #expect(chip.hitTest(NSPoint(x: chip.frame.minX + 8, y: chip.frame.midY)) == nil)
         #expect(keep.frame.maxX <= chip.bounds.maxX && buttons.allSatisfy { chip.bounds.intersects($0.frame) })
         let caret = tv.selectedRange()
-        keep.performClick(nil)
+        // `performClick` can end the whole test run; see WhiteboardInputTests.
+        keep.sendAction(keep.action, to: keep.target)
         #expect(try desk.file().contains("link expires soon."))
         #expect(window.firstResponder === tv && tv.selectedRange().location == caret.location - 1)
     }
