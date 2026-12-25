@@ -158,6 +158,7 @@ struct WhiteboardInputTests {
         try box(100, 100, 200, 180)
         try box(300, 100, 400, 180)
         let ids = editor.visibleElements.map(\.id)
+        try #require(ids.count == 2)
         _ = try view.handleKey(key("", 53))
         for id in ids {
             #expect(try view.handleKey(key("\t", 48)))

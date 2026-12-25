@@ -96,6 +96,7 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
         let names = rows.compactMap { if case .day(let name) = $0 { name } else { nil } }
         #expect(names == ["Today", "Yesterday", "This week", "May 2025", "May 2024"])
         let items = rows.compactMap(\.item)
+        try #require(items.count == 5)
         #expect(items[1].day == items[0].day && items[1].spokenDay == "Yesterday \(items[1].day)")
         #expect(items[2].day == "Tuesday" && items[4].day.contains("2024") && !items[3].day.contains("2025"))
         // With words there are no days, and "Yesterday" is said in the row.
@@ -111,6 +112,7 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
             finderHit("d.md", title: "Plan", snippet: "# Plan the jump box"),
         ]
         let items = await FinderModel.rows(for: PersonAnswer(hits: hits, terms: ["jump box"])).compactMap(\.item)
+        try #require(items.count == 4)
         #expect(items[0].spoken == "Offer.pdf, PDF, private, \(items[0].day), one jump box in the 🐦 DMZ")
         #expect(items[0].found == [NSRange(location: 4, length: 8)])
         #expect(!items[1].isPrivate, "nobody marked an unknown file")

@@ -458,7 +458,7 @@ The last paragraph has no newline
         try FileManager.default.removeItem(at: b.vault.url(forRelativePath: "Scratch/B.md"))
         let report = try b.run(.undo(turn: "t-1"))
         #expect(report.conflicts.map(\.path) == ["Scratch/A.md"])
-        #expect(report.notes[1].outcome == .missing)
+        #expect(try #require(report.notes.dropFirst().first).outcome == .missing)
         #expect(try b.text("Scratch/A.md") == "11 two")
         #expect(try b.text("Scratch/C.md") == "one two")
     }
