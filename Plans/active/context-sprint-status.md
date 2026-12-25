@@ -16,10 +16,12 @@ States: waiting, building, in review, landed. "Checked in the app" means someone
 
 | Card | State | Owner | Branch or commit | Tested | Not tested |
 | --- | --- | --- | --- | --- | --- |
-| P1 Read OS Chat | building | Opus 5.6 High | report only | | |
-| P2 Read Servitor | building | Opus 5.6 High | report only | | |
+| P1 Read OS Chat | landed | Opus 5.6 High | report only | Code read, nothing run | |
+| P2 Read Servitor | landed | Opus 5.6 High | report only | Code read, nothing run | |
+| P5 Read the router's existing work | landed | Sonnet 5.6 | report only | Code read, nothing run | |
 | P3 Newest Context code | landed | Pilot | `sephiroth-latest` | Full suite on the base | |
-| P4 Contracts | waiting on P1, P2 | Pilot | | | |
+| P4 Contracts | landed | Pilot | D26 to D35 | | |
+| O1 Storage interface (another repo) | building | Opus 5.6 Low | own branch there | | |
 | C1 Copy, paste, undo | building | Ember 1.1 High | `fix/edit-menu` | | |
 | A0 MCP server repair | building | Ember 1.1 High | `fix/mcp-server` | | |
 | M1 Usage on every model call | building | Ember 1.1 High | `feat/model-usage` | | |
@@ -50,3 +52,7 @@ These are defaults Matt can change.
 | D26 | Dec 24, 2026 | The search index lives in the app's existing Application Support folder, `ConstellationContext`, beside `usage.sqlite`. The plan named a second folder for it. |
 | D27 | Dec 24, 2026 | A note is private when its front matter has `private: true` or the tag `private`, or its text has `#private`. Private notes are left out of every AI answer and every model request. |
 | D28 | Dec 24, 2026 | SQLite is reached through one small module over the system library, `ContextSQLite`. No package is added. |
+| D29 | Dec 24, 2026 | One search tool, `search_context`, from the start. It replaces the planned `search_notes`. |
+| D30 | Dec 24, 2026 | `create_note` takes an optional key, so a retry returns the first note instead of making a second. |
+| D31 | Dec 24, 2026 | `contextctl` ships inside Context.app and uses the vault chosen in the app's settings. |
+| D32 to D35 | Dec 24, 2026 | About other repositories. Recorded in the private plan. |
