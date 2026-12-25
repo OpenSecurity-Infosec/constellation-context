@@ -48,10 +48,13 @@ public struct AgentEditRequest: Codable, Equatable, Sendable {
     public var agent: String
     /// What the person asked for, in their words, when known.
     public var asked: String?
+    /// What the AI says it did, in its words, when known. Stored cleaned:
+    /// one line, at most 120 scalars (see `AgentEditRequest.cleanedDid`).
+    public var did: String?
 
     public init(
         path: String, base: String, changes: [AgentReplacement],
-        turn: String, agent: String, asked: String? = nil
+        turn: String, agent: String, asked: String? = nil, did: String? = nil
     ) {
         self.path = path
         self.base = base
@@ -59,6 +62,7 @@ public struct AgentEditRequest: Codable, Equatable, Sendable {
         self.turn = turn
         self.agent = agent
         self.asked = asked
+        self.did = did
     }
 }
 
@@ -78,6 +82,9 @@ public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let agent: String
     public internal(set) var asked: String?
+    /// What the AI says it did, cleaned (one line, 120 scalars). Nil in
+    /// records written before the field existed.
+    public internal(set) var did: String?
     public let started: Date
     public internal(set) var changes: [AgentChange] = []
     /// Every save this turn made, oldest first.
@@ -85,10 +92,11 @@ public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
     /// Note texts that `changes` and `saves` point into, by full hash.
     var texts: [String: Data] = [:]
 
-    init(id: String, agent: String, asked: String?, started: Date) {
+    init(id: String, agent: String, asked: String?, started: Date, did: String? = nil) {
         self.id = id
         self.agent = agent
         self.asked = asked
+        self.did = did
         self.started = started
     }
 

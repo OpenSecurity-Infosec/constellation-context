@@ -7,7 +7,13 @@ import SwiftUI
 /// can exist before `configure` runs and follow a vault switch after.
 @MainActor
 final class AIHistoryConfigBox {
-    var workspaceProvider: @MainActor () -> Workspace = { Workspace(vault: BaseVault(root: BaseVault.defaultRoot)) }
+    /// Before `configure` runs, the provider must not touch the real
+    /// vault: it vends a Workspace over a scratch folder in the temp
+    /// directory, which is empty and nobody's notes.
+    var workspaceProvider: @MainActor () -> Workspace = {
+        Workspace(vault: BaseVault(root: FileManager.default.temporaryDirectory
+            .appendingPathComponent("ContextAIHistoryUnconfigured", isDirectory: true)))
+    }
     var openNote: (String) -> Bool = { _ in false }
     var beforeChange: () -> Void = {}
     var afterChange: () -> Void = {}
@@ -105,6 +111,7 @@ final class AIHistoryWindowController {
         window.contentView = NSHostingView(rootView: AIHistoryView(model: model, onClose: { [weak self] in
             self?.window.close()
         }))
+        model.announceTarget = { [weak self] in self?.window }
     }
 
     convenience init(

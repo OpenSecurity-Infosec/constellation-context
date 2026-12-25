@@ -12,7 +12,7 @@ extension AgentEditRequest {
         guard !changes.isEmpty else { throw .noChanges }
         guard changes.count <= Self.maxChanges else { throw .tooManyChanges(changes.count) }
         // Scalars, because one Character can hold any number of accents.
-        let length = changes.reduce(asked?.unicodeScalars.count ?? 0) {
+        let length = changes.reduce((asked?.unicodeScalars.count ?? 0) + (did?.unicodeScalars.count ?? 0)) {
             $0 + $1.find.unicodeScalars.count + $1.replace.unicodeScalars.count + $1.why.unicodeScalars.count
         }
         guard length <= Self.maxCharacters else { throw .tooLong(length) }
@@ -20,6 +20,30 @@ extension AgentEditRequest {
             guard !change.find.isEmpty else { throw .emptyFind(change: i) }
             guard !change.find.utf8.elementsEqual(change.replace.utf8) else { throw .nothingToChange(change: i) }
         }
+    }
+
+    /// `did` as it is stored: one line, direction/zero-width/tag marks and
+    /// controls out, whitespace collapsed, at most 120 scalars. Nil when
+    /// nothing usable remains.
+    static func cleanedDid(_ text: String?) -> String? {
+        guard let text else { return nil }
+        var scalars: [UnicodeScalar] = []
+        for scalar in text.unicodeScalars {
+            let value = scalar.value
+            let tag = value == 0xE0001 || (0xE0020...0xE007F).contains(value)
+            let zeroWidth = value == 0x200B || value == 0x200C || value == 0x200D || value == 0x2060 || value == 0xFEFF
+            let bidi = value == 0x061C || (0x200E...0x200F).contains(value)
+                || (0x202A...0x202E).contains(value) || (0x2066...0x2069).contains(value)
+            if tag || zeroWidth || bidi { continue }
+            scalars.append(CharacterSet.controlCharacters.contains(scalar) ? " " : scalar)
+        }
+        let collapsed = String(String.UnicodeScalarView(scalars))
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        guard !collapsed.isEmpty else { return nil }
+        let all = Array(collapsed.unicodeScalars)
+        guard all.count > 120 else { return collapsed }
+        return String(String.UnicodeScalarView(all.prefix(119))) + "…"
     }
 
     /// Where each change goes in the note as it is now.

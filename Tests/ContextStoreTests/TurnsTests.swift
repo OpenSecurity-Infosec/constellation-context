@@ -1,4 +1,5 @@
 import ContextDomain
+import Darwin
 @testable import ContextStore
 import ContextVault
 import Foundation
@@ -811,5 +812,63 @@ The last paragraph has no newline
             #expect(b.refusal { try files.locked {} } == .busy)
         }
         try files.locked {}
+    }
+}
+
+// MARK: - Third-round review
+
+@Suite struct TurnsRound3Tests {
+    // A case-only rename: the conflict carries the turn's own path, so it
+    // can still be answered.
+    @Test func conflictAfterCaseOnlyRenameCarriesTheTurnsPath() throws {
+        let b = TurnBench()
+        try b.put("The reset link never expires. It also works on phones.\n")
+        try b.edit([("never expires", "lasts for days")])
+        let folder = b.vault.url(forRelativePath: "Scratch")
+        try FileManager.default.moveItem(
+            at: folder.appendingPathComponent("Note.md"),
+            to: folder.appendingPathComponent("renamed.md")
+        )
+        try FileManager.default.moveItem(
+            at: folder.appendingPathComponent("renamed.md"),
+            to: folder.appendingPathComponent("NOTE.md")
+        )
+        try b.hand("never expires", "works for days", at: "Scratch/NOTE.md")
+        let report = try b.run(.keep(turn: "t-1", changes: [0]))
+        guard case .conflict(let conflict) = report.notes.first?.outcome else {
+            Issue.record("expected a conflict, got \(String(describing: report.notes.first?.outcome))")
+            return
+        }
+        #expect(conflict.path == "Scratch/Note.md")
+        let settled = try b.run(.settle(conflict, .current))
+        #expect(settled.notes.first?.outcome == .unchanged)
+        #expect(try b.text("Scratch/NOTE.md") == "The reset link works for days. It also works on phones.\n")
+        #expect(try b.ws.agentTurn("t-1")?.waiting.isEmpty == true)
+    }
+
+    // `did`: cleaned, one line, 120 scalars; older records still read.
+    @Test func didIsCleanedAndOlderRecordsStillRead() throws {
+        let b = TurnBench()
+        try b.put("alpha bravo\n")
+        let messy = "  Tagged\tthe\nsample\u{202E} notes.  " + String(repeating: "extra ", count: 60)
+        _ = try b.ask(.edit(AgentEditRequest(
+            path: "Scratch/Note.md", base: NoteVersion.of(try b.bytes()),
+            changes: [AgentReplacement(find: "alpha", replace: "ALPHA", why: "x")],
+            turn: "t-1", agent: "sample-ai", asked: "tidy it", did: messy
+        ), saving: .hold))
+        let turn = try #require(try b.ws.agentTurn("t-1"))
+        #expect(turn.did != nil)
+        #expect(!turn.did!.contains("\n"))
+        #expect(!turn.did!.contains("\u{202E}"))
+        #expect(turn.did!.unicodeScalars.count <= 120)
+
+        // An older record, with no `did` key at all, still reads.
+        let record = b.record
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [String: Any])
+        object.removeValue(forKey: "did")
+        try JSONSerialization.data(withJSONObject: object).write(to: record)
+        let older = try #require(try b.ws.agentTurn("t-1"))
+        #expect(older.did == nil)
+        #expect(older.asked == "tidy it")
     }
 }

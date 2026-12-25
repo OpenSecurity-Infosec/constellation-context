@@ -54,9 +54,9 @@ import Testing
         try bench.put("Sample alpha body.\n", at: "Scratch/Alpha.md")
         try bench.put("Sample bravo body.\n", at: "Scratch/Bravo.md")
         try bench.edit([("alpha", "ALPHA")], at: "Scratch/Alpha.md",
-                       turn: "t-waiting", asked: "tidy the sample notes")
+                       turn: "t-waiting", asked: "tidy the sample notes", did: "Tidied the sample notes")
         try bench.edit([("bravo", "BRAVO")], at: "Scratch/Bravo.md",
-                       turn: "t-kept", saving: .rightAway, asked: "tidy the sample notes")
+                       turn: "t-kept", saving: .rightAway, asked: "tidy the sample notes", did: "Tidied the sample notes")
         let controller = makeWindow(bench)
         defer { controller.window.orderOut(nil) }
         await controller.model.refresh()
@@ -70,9 +70,11 @@ import Testing
         try bench.put("The old harbour lights still work.\n", at: "Scratch/Harbour.md")
         try bench.put("A ferry leaves at dawn.\n", at: "Scratch/Ferry.md")
         try bench.edit([("old harbour lights", "new harbour lights")],
-                       at: "Scratch/Harbour.md", turn: "t-one", asked: "sort out the sample harbour notes")
+                       at: "Scratch/Harbour.md", turn: "t-one", asked: "sort out the sample harbour notes",
+                       did: "Updated the harbour notes")
         try bench.edit([("dawn", "first light")],
-                       at: "Scratch/Ferry.md", turn: "t-one", asked: "sort out the sample harbour notes")
+                       at: "Scratch/Ferry.md", turn: "t-one", asked: "sort out the sample harbour notes",
+                       did: "Updated the harbour notes")
         let controller = makeWindow(bench)
         defer { controller.window.orderOut(nil) }
         await controller.model.refresh()

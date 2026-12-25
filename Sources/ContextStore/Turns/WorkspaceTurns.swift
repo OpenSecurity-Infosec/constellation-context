@@ -23,8 +23,12 @@ extension Workspace {
     }
 
     /// Call through `apply(.turn(…))`, on the thread that stages typing.
-    func applyTurn(_ command: TurnCommand) throws -> TurnReport {
-        let files = TurnFiles(vault: vault)
+    /// `patience` is how long to wait for the turns lock: seconds(5) for
+    /// other callers; the history window passes 0.2 s so a press answers
+    /// "busy" at once instead of freezing the interface.
+    public func applyTurn(_ command: TurnCommand, patience: Duration = .seconds(5)) throws -> TurnReport {
+        var files = TurnFiles(vault: vault)
+        files.patience = patience
         return try files.locked {
             switch command {
             case .keep(let id, let changes):
@@ -59,13 +63,15 @@ extension Workspace {
         do {
             turn = try existing(request.turn, files)
         } catch AgentEditError.noSuchTurn {
-            turn = AgentTurn(id: request.turn, agent: request.agent, asked: request.asked, started: now)
+            turn = AgentTurn(id: request.turn, agent: request.agent, asked: request.asked, started: now,
+                             did: AgentEditRequest.cleanedDid(request.did))
         } catch {
             // Damaged. To an AI that is the same as someone else's.
             throw AgentEditError.turnTaken
         }
         guard turn.agent == request.agent else { throw AgentEditError.turnTaken }
         turn.asked = turn.asked ?? request.asked
+        if let did = AgentEditRequest.cleanedDid(request.did) { turn.did = did }
 
         guard let note = turnNote(request.path, for: .agent) else { throw AgentEditError.noSuchNote }
         let ranges = try request.place(in: note.bytes)
@@ -208,7 +214,7 @@ extension Workspace {
         let (after, inverse) = TextMerge.apply(plan, to: note.bytes)
         let done = Set(plan.flatMap(\.changes))
         if plan.contains(where: \.conflicts) || done != ids {
-            let conflict = self.conflict(turn.id, .keep(ids), note, other: after)
+            let conflict = self.conflict(of: turn, .keep(ids), note, other: after)
             guard conflict == force else { return .conflict(conflict) }
         }
 
@@ -265,7 +271,7 @@ extension Workspace {
             bytes = TextMerge.apply(plan, to: bytes).text
         }
         if clashes, bytes != note.bytes {
-            let conflict = self.conflict(turn.id, .undo, note, other: bytes)
+            let conflict = self.conflict(of: turn, .undo, note, other: bytes)
             guard conflict == force else { return .conflict(conflict) }
         }
         let same = bytes == note.bytes
@@ -283,9 +289,14 @@ extension Workspace {
         return same ? .unchanged : .saved(version: NoteVersion.of(bytes))
     }
 
-    private func conflict(_ turn: String, _ action: TurnConflict.Action, _ note: TurnNote, other: [UInt8]) -> TurnConflict {
-        TurnConflict(
-            turn: turn, path: note.path, action: action, version: note.version,
+    /// The conflict carries the turn's own path for the note, not the
+    /// disk's spelling of it: after a case-only rename `note.path` differs
+    /// in case from every path the turn knows, and settling by the disk's
+    /// spelling would find none of the turn's waiting changes.
+    private func conflict(of turn: AgentTurn, _ action: TurnConflict.Action, _ note: TurnNote, other: [UInt8]) -> TurnConflict {
+        let path = turn.paths.first { $0.lowercased() == note.path.lowercased() } ?? note.path
+        return TurnConflict(
+            turn: turn.id, path: path, action: action, version: note.version,
             current: note.text, other: String(decoding: other, as: UTF8.self)
         )
     }

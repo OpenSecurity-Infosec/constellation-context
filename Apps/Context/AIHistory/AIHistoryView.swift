@@ -1,5 +1,31 @@
+import AppKit
 import ContextStore
 import SwiftUI
+
+/// The new words' colours, in both appearances. The green text reaches
+/// 4.5:1 against its own light-green ground (see the contrast test).
+enum AIHistoryColors {
+    static let newText = NSColor(name: "AIHistoryNewText") { appearance in
+        let dark = appearance.bestMatch(from: [.darkAqua, .vibrantDark]) != nil
+        return ContextTheme.hex(dark ? "A6E3A1" : "14532D")
+    }
+    static let newBackground = NSColor(name: "AIHistoryNewBackground") { appearance in
+        let dark = appearance.bestMatch(from: [.darkAqua, .vibrantDark]) != nil
+        let base = ContextTheme.hex(dark ? "A6E3A1" : "7FB069")
+        return base.withAlphaComponent(dark ? 0.18 : 0.32)
+    }
+
+    static func luminance(_ color: NSColor) -> Double {
+        func lin(_ c: CGFloat) -> Double { c <= 0.03928 ? Double(c) / 12.92 : pow((Double(c) + 0.055) / 1.055, 2.4) }
+        return 0.2126 * lin(color.redComponent) + 0.7152 * lin(color.greenComponent) + 0.0722 * lin(color.blueComponent)
+    }
+
+    static func contrast(_ a: NSColor, _ b: NSColor) -> Double {
+        let (hi, lo) = (luminance(a), luminance(b)) >= (luminance(b), luminance(a))
+            ? (luminance(a), luminance(b)) : (luminance(b), luminance(a))
+        return (hi + 0.05) / (lo + 0.05)
+    }
+}
 
 /// "What the AIs changed": a list of entries at the left (time, AI
 /// initial, what was asked, then the note or the count), and one entry
@@ -10,6 +36,7 @@ import SwiftUI
 struct AIHistoryView: View {
     @Bindable var model: AIHistoryModel
     var onClose: () -> Void = { NSApp.keyWindow?.close() }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     enum Pane: Hashable { case root, list, detail }
 
@@ -21,13 +48,13 @@ struct AIHistoryView: View {
             // The window's title bar already says "What the AIs changed".
             if !model.hasLoaded {
                 Text("Loading…")
-                    .font(.system(size: 16))
+                    .font(.body)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     .accessibilityIdentifier("ai-history.loading")
             } else if model.isEmpty {
                 Text("No AI changes yet.")
-                    .font(.system(size: 16))
+                    .font(.body)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     .accessibilityIdentifier("ai-history.empty")
@@ -54,6 +81,16 @@ struct AIHistoryView: View {
             onClose()
             return .handled
         }
+        .onKeyPress(.upArrow) {
+            guard pane != .detail else { return .ignored }
+            model.moveSelection(by: -1)
+            return .handled
+        }
+        .onKeyPress(.downArrow) {
+            guard pane != .detail else { return .ignored }
+            model.moveSelection(by: 1)
+            return .handled
+        }
         .accessibilityElement(children: .contain)
     }
 
@@ -72,16 +109,17 @@ struct AIHistoryView: View {
                     }
                 } header: {
                     Text(section.title)
-                        .font(.system(size: 30, design: .serif))
+                        .font(.system(.largeTitle, design: .serif))
                         .foregroundStyle(.primary)
                         .padding(.top, 14)
                 }
             }
         }
         .listStyle(.plain)
-        .frame(width: 360)
+        .scrollContentBackground(.hidden)
+        .background(Color.ctxPanelBackground)
+        .frame(width: 500)
         .focusable()
-        .focused($pane, equals: .list)
         .onKeyPress(.rightArrow) {
             pane = .detail
             return .handled
@@ -96,36 +134,40 @@ struct AIHistoryView: View {
     private func rowView(_ row: AIHistoryModel.Row) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Text(row.started.map { AIHistoryModel.timeText($0) } ?? "")
-                .font(.system(size: 13))
+                .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(width: 56, alignment: .leading)
                 .accessibilityHidden(true)
             if row.isDamaged {
                 Text("!")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(Color.primary)
                     .frame(width: 20, height: 20)
                     .background(Circle().fill(Color.secondary.opacity(0.25)))
                     .accessibilityHidden(true)
             } else {
                 Text(row.agentInitial)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.primary)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(nsColor: ContextTheme.hex("12131E")))
                     .frame(width: 20, height: 20)
-                    .background(Circle().fill(Color.secondary.opacity(0.25)))
+                    .background(Circle().fill(Color(nsColor: ContextTheme.hex(
+                        AIHistoryModel.agentColourHex(row.agent ?? "")))))
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.headline)
-                    .font(.system(size: 16))
+                    .font(.body)
                     .lineLimit(2)
                 Text(row.subline)
-                    .font(.system(size: 14))
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
         }
         .padding(.vertical, 5)
+        .listRowBackground(model.selectedID == row.id
+            ? Color.secondary.opacity(0.14) : Color.clear)
+        .listRowSeparator(.visible)
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("ai-history.row.\(row.id)")
         .accessibilityLabel(row.accessibilityLabel)
@@ -137,14 +179,14 @@ struct AIHistoryView: View {
     private var detail: some View {
         if model.selectedIsDamaged {
             Text("This record can't be read, so there's nothing to press here.")
-                .font(.system(size: 16))
+                .font(.body)
                 .foregroundStyle(.secondary)
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .accessibilityIdentifier("ai-history.damagedDetail")
         } else if model.selectedID == nil {
             Text("Select an entry.")
-                .font(.system(size: 16))
+                .font(.body)
                 .foregroundStyle(.secondary)
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -153,7 +195,7 @@ struct AIHistoryView: View {
             turnDetail(turn)
         } else {
             Text("Loading…")
-                .font(.system(size: 16))
+                .font(.body)
                 .foregroundStyle(.secondary)
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -164,19 +206,17 @@ struct AIHistoryView: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(model.selectedRow?.headline ?? "")
-                    .font(.system(size: 22, design: .serif))
+                    .font(.system(.title2, design: .serif))
                     .accessibilityIdentifier("ai-history.detail.title")
                     .accessibilityAddTraits(.isHeader)
-                if let asked = turn.asked {
-                    let clean = AIHistoryModel.sanitized(asked)
-                    if !clean.isEmpty {
-                        Text("Asked: \(clean)")
-                            .font(.system(size: 15))
-                            .foregroundStyle(.secondary)
-                    }
+                if let asked = AIHistoryModel.askedLine(turn) {
+                    Text(asked)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("ai-history.detail.asked")
                 }
                 Text(model.selectedRow?.detailSubline ?? "")
-                    .font(.system(size: 14))
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 24)
@@ -188,15 +228,7 @@ struct AIHistoryView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        conflictsView(turn)
-                        ForEach(Array(turn.paths.enumerated()), id: \.offset) { pathIndex, path in
-                            let changes = turn.changes.filter { $0.path == path }
-                            ForEach(Array(changes.enumerated()), id: \.element.id) { changeIndex, change in
-                                changeRow(turn: turn, change: change, path: path,
-                                          pathIndex: pathIndex, isFirstInNote: changeIndex == 0,
-                                          globalIndex: turn.changes.firstIndex(where: { $0.id == change.id }) ?? changeIndex)
-                            }
-                        }
+                        detailRows(turn)
                     }
                     .padding(24)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -207,12 +239,25 @@ struct AIHistoryView: View {
                 .onKeyPress(.upArrow) { model.moveChange(by: -1); return .handled }
                 .onKeyPress(.leftArrow) { pane = .list; return .handled }
                 .onKeyPress(.return) {
-                    model.openSelectedChange()
+                    model.keepSelectedChange()
+                    return .handled
+                }
+                .onKeyPress(.delete) {
+                    model.dropSelectedChange()
+                    return .handled
+                }
+                .onKeyPress(keys: [KeyEquivalent("z")]) { press in
+                    guard press.modifiers.contains(.command) else { return .ignored }
+                    model.undoSelectedNote()
                     return .handled
                 }
                 .onChange(of: model.selectedChangeKey) { _, key in
                     guard let key else { return }
-                    withAnimation { proxy.scrollTo(key, anchor: .center) }
+                    if reduceMotion {
+                        proxy.scrollTo(key, anchor: .center)
+                    } else {
+                        withAnimation { proxy.scrollTo(key, anchor: .center) }
+                    }
                 }
             }
             .accessibilityIdentifier("ai-history.detail")
@@ -220,7 +265,7 @@ struct AIHistoryView: View {
             if let status = model.status {
                 Divider()
                 Text(status)
-                    .font(.system(size: 13))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 8)
@@ -237,9 +282,28 @@ struct AIHistoryView: View {
         .accessibilityElement(children: .contain)
     }
 
+    @ViewBuilder
+    private func detailRows(_ turn: AgentTurn) -> some View {
+        conflictsView(turn)
+        ForEach(Array(turn.changes.enumerated()), id: \.element.id) { index, change in
+            let previousPath = index > 0 ? turn.changes[index - 1].path : nil
+            let pathIndex = turn.paths.firstIndex(of: change.path) ?? 0
+            changeRow(turn: turn, change: change, path: change.path,
+                      pathIndex: pathIndex, isFirstInNote: previousPath != change.path,
+                      globalIndex: index)
+        }
+        if turn.canUndo {
+            let keptNotes = keptNoteCount(turn)
+            Button(keptNotes > 1 ? "Undo all \(keptNotes) together" : "Undo") { model.undoTurn() }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("ai-history.undoTurn")
+                .accessibilityLabel("Undo all saved changes")
+                .disabled(model.isBusy)
+        }
+    }
+
     private func actionBar(_ turn: AgentTurn) -> some View {
         let waiting = turn.waiting.count
-        let keptNotes = keptNoteCount(turn)
         return HStack(spacing: 10) {
             Button(waiting == 1 ? "Keep" : "Keep all \(waiting)") { model.keepAll() }
                 .accessibilityIdentifier("ai-history.keepAll")
@@ -249,10 +313,6 @@ struct AIHistoryView: View {
                 .accessibilityIdentifier("ai-history.dropAll")
                 .accessibilityLabel("Drop all waiting changes")
                 .disabled(model.isBusy || waiting == 0)
-            Button(keptNotes > 1 ? "Undo all \(keptNotes) together" : "Undo") { model.undoTurn() }
-                .accessibilityIdentifier("ai-history.undoTurn")
-                .accessibilityLabel("Undo all saved changes")
-                .disabled(model.isBusy || !turn.canUndo)
             Spacer()
         }
         .padding(.horizontal, 24)
@@ -270,25 +330,28 @@ struct AIHistoryView: View {
     private func conflictsView(_ turn: AgentTurn) -> some View {
         ForEach(Array(model.conflicts.enumerated()), id: \.offset) { index, conflict in
             if conflict.turn == turn.id {
-                let passages = AIHistoryModel.conflictPassages(conflict)
+                let passages = model.conflictPassages(for: conflict)
+                let isPrivate = passages.isEmpty && model.isPrivateNote(conflict.path)
                 let decideAll = conflict.differences.count > 1
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("You edited the same words in “\(AIHistoryModel.sanitized(AIHistoryModel.noteName(conflict.path)))”")
-                        .font(.system(size: 16, weight: .semibold))
+                    Text(isPrivate ? "A private note" : AIHistoryModel.conflictTitle(conflict))
+                        .font(.headline)
                         .accessibilityIdentifier("ai-history.conflict.title.\(index)")
-                    Text(decideAll
-                        ? "Nothing was changed there. Choosing decides every difference in this note."
-                        : "Nothing was changed there. Choose which version stands.")
-                        .font(.system(size: 14))
+                    Text(isPrivate
+                        ? "Nothing was changed there. \(conflict.differences.count) \(conflict.differences.count == 1 ? "difference" : "differences") to choose between, in words that stay private."
+                        : (decideAll
+                            ? "Nothing was changed there. Choosing decides every difference in this note."
+                            : "Nothing was changed there. Choose which version stands."))
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                     ForEach(Array(passages.enumerated()), id: \.offset) { dIndex, pair in
                         HStack(alignment: .top, spacing: 16) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Yours now")
-                                    .font(.system(size: 12))
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Text(pair.current.isEmpty ? "—" : pair.current)
-                                    .font(.system(size: 15))
+                                    .font(.body)
                                     .textSelection(.enabled)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -297,10 +360,10 @@ struct AIHistoryView: View {
                             .accessibilityIdentifier("ai-history.conflict.\(index).current.\(dIndex)")
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("The other version")
-                                    .font(.system(size: 12))
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Text(pair.other.isEmpty ? "—" : pair.other)
-                                    .font(.system(size: 15))
+                                    .font(.body)
                                     .textSelection(.enabled)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -313,14 +376,14 @@ struct AIHistoryView: View {
                         Button("Keep mine") { model.settle(conflict, choice: .current) }
                             .accessibilityIdentifier("ai-history.conflict.keepMine.\(index)")
                             .accessibilityLabel(decideAll
-                                ? "Keep my version for the whole note \(AIHistoryModel.noteName(conflict.path))"
-                                : "Keep my version in \(AIHistoryModel.noteName(conflict.path))")
+                                ? "Keep my version for the whole note \(isPrivate ? "a private note" : AIHistoryModel.noteName(conflict.path))"
+                                : "Keep my version in \(isPrivate ? "a private note" : AIHistoryModel.noteName(conflict.path))")
                             .disabled(model.isBusy)
                         Button("Use the other") { model.settle(conflict, choice: .other) }
                             .accessibilityIdentifier("ai-history.conflict.useOther.\(index)")
                             .accessibilityLabel(decideAll
-                                ? "Use the other version for the whole note \(AIHistoryModel.noteName(conflict.path))"
-                                : "Use the other version in \(AIHistoryModel.noteName(conflict.path))")
+                                ? "Use the other version for the whole note \(isPrivate ? "a private note" : AIHistoryModel.noteName(conflict.path))"
+                                : "Use the other version in \(isPrivate ? "a private note" : AIHistoryModel.noteName(conflict.path))")
                             .disabled(model.isBusy)
                     }
                 }
@@ -336,45 +399,12 @@ struct AIHistoryView: View {
 
     private func changeRow(turn: AgentTurn, change: AgentChange, path: String, pathIndex: Int, isFirstInNote: Bool, globalIndex: Int) -> some View {
         let key = AIHistoryModel.changeKey(turn: turn.id, change: change)
-        let note = AIHistoryModel.noteName(change.path)
-        let isExpanded = expanded.contains(key)
-        let diff = AIHistoryModel.diffPreview(old: change.find, new: change.replace, expanded: isExpanded)
+        let display = model.display(for: change, in: turn)
         return HStack(alignment: .top, spacing: 12) {
-            Group {
-                if isFirstInNote {
-                    Button(AIHistoryModel.sanitized(note, limit: 120)) { model.openNote(at: path) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 16))
-                        .accessibilityIdentifier("ai-history.note.\(pathIndex)")
-                        .accessibilityLabel("Open \(note)")
-                } else {
-                    Text("")
-                }
-            }
-            .frame(width: 170, alignment: .leading)
-            VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .top, spacing: 8) {
-                inlineDiff(old: diff.old, new: diff.new)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                actions(turn: turn, change: change, note: note, index: globalIndex)
-            }
-            let reason = AIHistoryModel.sanitized(change.why)
-            if !reason.isEmpty {
-                Text(reason)
-                    .font(.system(size: 14).italic())
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("ai-history.change.why.\(globalIndex)")
-            }
-            if diff.truncated || (isExpanded && (change.find.count > 140 || change.replace.count > 140)) {
-                Button(isExpanded ? "Show less" : "Show all") {
-                    if isExpanded { expanded.remove(key) } else { expanded.insert(key) }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 13))
-                .foregroundStyle(Color.accentColor)
-                .accessibilityIdentifier("ai-history.change.toggle.\(globalIndex)")
-                .accessibilityLabel(isExpanded ? "Show less of this change" : "Show all of this change")
-            }
+            noteColumn(turn: turn, change: change, path: path, pathIndex: pathIndex,
+                       isFirstInNote: isFirstInNote, display: display)
+            changeBody(turn: turn, change: change, path: path, key: key,
+                       display: display, globalIndex: globalIndex)
         }
         .padding(6)
         .background(
@@ -387,6 +417,90 @@ struct AIHistoryView: View {
         .onAppear { model.buildCounter.value += 1 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ai-history.change.\(globalIndex)")
+    }
+
+    @ViewBuilder
+    private func noteColumn(turn: AgentTurn, change: AgentChange, path: String, pathIndex: Int,
+                            isFirstInNote: Bool, display: AIHistoryModel.ChangeDisplay) -> some View {
+        Group {
+            if display.isPrivate {
+                Text(display.privacyText)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("ai-history.private.\(pathIndex)")
+            } else if isFirstInNote {
+                let note = AIHistoryModel.noteName(change.path)
+                Button(AIHistoryModel.sanitized(note, limit: 120)) { model.openNote(at: path) }
+                    .buttonStyle(.plain)
+                    .font(.body)
+                    .accessibilityIdentifier("ai-history.note.\(pathIndex)")
+                    .accessibilityLabel("Open \(note)")
+            } else {
+                Text("")
+            }
+        }
+        .frame(width: 170, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func changeBody(turn: AgentTurn, change: AgentChange, path: String, key: String,
+                            display: AIHistoryModel.ChangeDisplay, globalIndex: Int) -> some View {
+        let note = AIHistoryModel.noteName(change.path)
+        let isExpanded = expanded.contains(key)
+        VStack(alignment: .leading, spacing: 3) {
+            if display.isPrivate {
+                privateBody(turn: turn, change: change, path: path, display: display, globalIndex: globalIndex)
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    inlineDiff(old: isExpanded ? display.oldFull : display.oldCut,
+                               new: isExpanded ? display.newFull : display.newCut)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    actions(turn: turn, change: change, note: note, index: globalIndex)
+                }
+                let reason = AIHistoryModel.sanitized(change.why)
+                if !reason.isEmpty {
+                    Text(reason)
+                        .font(.subheadline.italic())
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("ai-history.change.why.\(globalIndex)")
+                }
+                if display.truncated && !isExpanded {
+                    HStack(spacing: 8) {
+                        Text(AIHistoryModel.charactersShownText(shown: display.shown, total: display.total))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("ai-history.change.count.\(globalIndex)")
+                        Button("Show all") { expanded.insert(key) }
+                            .buttonStyle(.plain)
+                            .font(.caption)
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityIdentifier("ai-history.change.toggle.\(globalIndex)")
+                            .accessibilityLabel("Show all of this change")
+                    }
+                } else if isExpanded && display.truncated {
+                    Button("Show less") { expanded.remove(key) }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityIdentifier("ai-history.change.toggle.\(globalIndex)")
+                        .accessibilityLabel("Show less of this change")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func privateBody(turn: AgentTurn, change: AgentChange, path: String,
+                             display: AIHistoryModel.ChangeDisplay, globalIndex: Int) -> some View {
+        let count = turn.changes.count { $0.path == path }
+        let word = count == 1 ? "change" : "changes"
+        HStack(alignment: .top, spacing: 8) {
+            Text("\(display.privacyText) \u{00b7} \(count) \(word)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("ai-history.change.private.\(globalIndex)")
+            actions(turn: turn, change: change, note: display.privacyText, index: globalIndex)
         }
     }
 
@@ -404,7 +518,7 @@ struct AIHistoryView: View {
                     .disabled(model.isBusy)
             }
         } else if change.state == .kept, turn.canUndo {
-            Button("Undo") { model.undoNote(change.path) }
+            Button(AIHistoryModel.undoNoteTitle(turn: turn, path: change.path)) { model.undoNote(change.path) }
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.accentColor)
                 .accessibilityIdentifier("ai-history.change.undo.\(index)")
@@ -412,7 +526,7 @@ struct AIHistoryView: View {
                 .disabled(model.isBusy)
         } else {
             Text(AIHistoryModel.stateText(change.state))
-                .font(.system(size: 13))
+                .font(.caption)
                 .foregroundStyle(.secondary)
         }
     }
@@ -420,24 +534,30 @@ struct AIHistoryView: View {
     /// Old words struck through and grey, then the new words in green —
     /// set apart visually from the window's own text.
     private func inlineDiff(old: String, new: String) -> some View {
-        let text: Text = {
-            var result = Text("")
-            if !old.isEmpty {
-                result = result + Text(verbatim: old).strikethrough().foregroundColor(.secondary)
-            }
-            if !old.isEmpty, !new.isEmpty {
-                result = result + Text(verbatim: " ")
-            }
-            if !new.isEmpty {
-                result = result + Text(verbatim: new).foregroundColor(Color(nsColor: .systemGreen))
-            }
-            if old.isEmpty, new.isEmpty {
-                result = Text(verbatim: "(nothing)").foregroundColor(.secondary)
-            }
-            return result
-        }()
-        return text
-            .font(.system(size: 15))
+        let ns = NSMutableAttributedString()
+        if !old.isEmpty {
+            ns.append(NSAttributedString(string: old, attributes: [
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+            ]))
+        }
+        if !old.isEmpty, !new.isEmpty {
+            ns.append(NSAttributedString(string: " "))
+        }
+        if !new.isEmpty {
+            ns.append(NSAttributedString(string: new, attributes: [
+                .foregroundColor: AIHistoryColors.newText,
+                .backgroundColor: AIHistoryColors.newBackground,
+            ]))
+        }
+        if old.isEmpty, new.isEmpty {
+            ns.append(NSAttributedString(string: "(nothing)", attributes: [
+                .foregroundColor: NSColor.secondaryLabelColor,
+            ]))
+        }
+        let attributed = AttributedString(ns)
+        return Text(attributed)
+            .font(.body)
             .textSelection(.enabled)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Old words: \(old.isEmpty ? "nothing" : old). New words: \(new.isEmpty ? "nothing" : new)")
