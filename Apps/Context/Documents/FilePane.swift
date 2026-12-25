@@ -164,7 +164,7 @@ struct FileHostView: View {
             VStack(spacing: 0) {
                 FileTitle(name: host.name)
                 Spacer()
-                if host.isSlow { Text("Context is reading this file. A long scan can take a few minutes.").foregroundStyle(.secondary) }
+                if host.isSlow { Text(host.slowSentence).foregroundStyle(.secondary) }
                 Spacer()
             }
         }

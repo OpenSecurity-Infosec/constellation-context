@@ -571,6 +571,52 @@ enum SampleFiles {
         #expect(found.problem == VisualDocumentError.visionNotReady.message)
     }
 
+    /// The first picture after an update can wait for minutes, and that isn't
+    /// because of the file.
+    @Test func whileItGetsReadyThePersonIsTold() async throws {
+        let desk = try FileDesk { try SampleFiles.write(SampleFiles.png, "a.png", in: $0) }
+        defer { desk.end() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("reader-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("helper")
+        try Data("""
+            #!/bin/sh
+            case "$1" in
+              prepare) while [ -e "$0" ] && [ ! -e '\(folder.path)/go' ]; do sleep 0.1; done ;;
+            esac
+            echo '{"problem":{"_0":"visionNotReady"}}'
+            """.utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let host = FileHost(own: OwnDatabases(files: []), helper: ReaderHelper(executable: script))
+        defer { host.close() }
+        host.open("a.png", in: BaseVault(root: desk.url("a.png").deletingLastPathComponent()))
+        try await desk.until("it says so") { host.isSlow && host.isGettingReady }
+        #expect(host.slowSentence == "Context is getting ready to read pictures on this Mac. This can take a few minutes.")
+
+        try Data().write(to: folder.appendingPathComponent("go"))
+        try await desk.until("an answer") { host.pane != nil }
+        #expect(!host.isSlow)
+        #expect(VisualDocumentError.visionNotReady.message == "Context is still getting ready to read pictures on this Mac. Try again in a few minutes.")
+    }
+
+    @Test func theWarmUpRunsOnceOffTheMainThreadAndCanBeCancelled() async {
+        let (calls, call) = AsyncStream.makeStream(of: (isMain: Bool, priority: TaskPriority).self)
+        let task = ReaderWarmUp.start(after: .milliseconds(1)) {
+            call.yield((pthread_main_np() != 0, Task.currentPriority))
+            call.finish()
+            throw VisualDocumentError.visionNotReady
+        }
+        var seen: [(isMain: Bool, priority: TaskPriority)] = []
+        for await one in calls { seen.append(one) }
+        #expect(seen.count == 1 && seen[0].isMain == false && seen[0].priority <= .utility)
+        await task.value
+
+        let stopped = ReaderWarmUp.start(after: .seconds(3_600)) { Issue.record("it was cancelled") }
+        stopped.cancel()
+        await stopped.value
+    }
+
     /// A file that cannot be read offers a way to try again, in the
     /// accessibility tree with the other outside button.
     @Test func aFileThatCannotBeReadOffersTryAgain() async throws {

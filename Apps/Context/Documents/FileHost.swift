@@ -258,6 +258,8 @@ final class FileHost {
     private(set) var message: String?
     /// Reading takes long enough to say so. A long scan can take minutes.
     private(set) var isSlow = false
+    /// It is slow because macOS is still getting text recognition ready.
+    private(set) var isGettingReady = false
 
     /// It has another path in the vault now.
     @ObservationIgnored var onMoved: (String) -> Void = { _ in }
@@ -286,9 +288,14 @@ final class FileHost {
     @ObservationIgnored private var hasMissed = false
     @ObservationIgnored private var lastRead = Duration.zero
 
-    init(own: OwnDatabases = .standard) { finder = FileFinder(own: own) }
+    init(own: OwnDatabases = .standard, helper: ReaderHelper = ReaderHelper()) { finder = FileFinder(own: own, helper: helper) }
 
     var isOpen: Bool { place != nil }
+
+    var slowSentence: String {
+        isGettingReady ? "Context is getting ready to read pictures on this Mac. This can take a few minutes."
+            : "Context is reading this file. A long scan can take a few minutes."
+    }
 
     func open(_ path: String, in vault: BaseVault) {
         close()
@@ -321,9 +328,13 @@ final class FileHost {
         opening?.cancel()
         let current = number
         opening = Task { [finder, weak self] in
+            let type = UTType(filenameExtension: place.url.pathExtension)
+            let needsVision = type?.conforms(to: .image) == true || type?.conforms(to: .pdf) == true
             let slow = Task {
-                guard (try? await Task.sleep(for: .seconds(1))) != nil, let self, current == self.number else { return }
-                self.isSlow = true
+                while (try? await Task.sleep(for: .seconds(1))) != nil, !Task.isCancelled, let self, current == self.number {
+                    self.isSlow = true
+                    self.isGettingReady = needsVision && ReaderHelper.isGettingReady
+                }
             }
             defer {
                 slow.cancel()
