@@ -26,12 +26,14 @@ final class SearchWindowController {
     func open(query: String) {
         render(query: query)
         NSApp.activate(ignoringOtherApps: true)
+        WindowKeeper.keep(self, whileOpen: window)
         window.makeKeyAndOrderFront(nil)
     }
 
     func show() {
         render(query: "")
         NSApp.activate(ignoringOtherApps: true)
+        WindowKeeper.keep(self, whileOpen: window)
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -43,7 +45,7 @@ final class SearchWindowController {
             onQuery: { [weak self] q in self?.render(query: q) },
             onOpen: { [weak self] id in
                 self?.onOpen(id)
-                self?.window.orderOut(nil)
+                self?.window.close()
             }
         )
         window.contentView = NSHostingView(rootView: view)
@@ -100,18 +102,18 @@ private struct SearchListView: View {
         }
         .frame(minWidth: 420, minHeight: 320)
         .onKeyPress(.escape) {
-            NSApp.keyWindow?.orderOut(nil)
+            NSApp.keyWindow?.close()
             return .handled
         }
         .onKeyPress(.return) {
-            if selected < hits.count {
+            if hits.indices.contains(selected) {
                 onOpen(hits[selected].id)
                 return .handled
             }
             return .ignored
         }
         .onKeyPress(.downArrow) {
-            selected = min(selected + 1, hits.count - 1)
+            selected = max(0, min(selected + 1, hits.count - 1))
             return .handled
         }
         .onKeyPress(.upArrow) {

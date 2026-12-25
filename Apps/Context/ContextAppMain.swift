@@ -7,7 +7,9 @@ import ContextVault
 final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var main: ContextWindowController?
     private var status: ContextStatusItem?
-    private var pendingURL: URL?
+    /// URLs that arrived before the window existed (cold start), drained
+    /// by `applicationDidFinishLaunching` before anything is shown.
+    private(set) var pendingURLs: [URL] = []
 
     static func main() {
         let app = NSApplication.shared
@@ -52,10 +54,18 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         ContextHotKeys.onCapture { [weak controller] in controller?.captureScreenshotToText() }
         controller.startClipboardHistory()
         ClipboardRelayer.changed = { [weak controller] in controller?.startClipboardHistory() }
-        controller.show()
-        if let pending = pendingURL {
-            pendingURL = nil
-            handleSchemeURL(pending)
+        // Cold start: a queued link is handled before the window first
+        // fronts, so `show` lands on its note instead of flashing the
+        // last one. Only when no link presented anything (e.g. a missing
+        // note) does the window open on the current note as before.
+        let pending = pendingURLs
+        pendingURLs = []
+        if pending.isEmpty {
+            controller.show()
+        } else {
+            var presented = false
+            for url in pending { presented = handleSchemeURL(url) || presented }
+            if !presented { controller.show() }
         }
     }
 
@@ -71,10 +81,18 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     /// Handles `context://` URLs from Raycast/Alfred/scripts/Shortcuts.
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls {
-            if URLScheme.parse(url) != nil {
-                handleSchemeURL(url)
-            }
+        for url in urls { deliver(url) }
+    }
+
+    /// Every `context://` arrival goes through here. Before the window
+    /// exists (launching via `open 'context://…'`) the URL is queued for
+    /// `applicationDidFinishLaunching`; afterwards it is handled at once.
+    private func deliver(_ url: URL) {
+        guard URLScheme.parse(url) != nil else { return }
+        if main == nil {
+            pendingURLs.append(url)
+        } else {
+            _ = handleSchemeURL(url)
         }
     }
 
@@ -89,27 +107,32 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     @objc private func handleGetURLEvent(_ event: NSAppleEventDescriptor, withReply _: NSAppleEventDescriptor) {
         if let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
-           let url = URL(string: s), URLScheme.parse(url) != nil
+           let url = URL(string: s)
         {
-            if main == nil {
-                pendingURL = url
-            } else {
-                handleSchemeURL(url)
-            }
+            deliver(url)
         }
     }
 
-    private func handleSchemeURL(_ url: URL) {
-        guard let intent = URLScheme.parse(url) else { return }
+    /// Runs one parsed intent. True when it presented a window, so a
+    /// cold-start drain knows whether the main window still needs showing.
+    @discardableResult
+    private func handleSchemeURL(_ url: URL) -> Bool {
+        guard let intent = URLScheme.parse(url) else { return false }
         switch intent {
         case .open:
             main?.show()
+            return true
         case .newNote(let text):
             main?.newNoteWithText(text)
+            return true
         case .search(let query):
             main?.openSearch(query: query)
+            return true
         case .append(let text):
             main?.appendToCurrent(text)
+            return true
+        case .show(let path):
+            return main?.showNote(path: path) ?? false
         }
     }
 
@@ -148,7 +171,8 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         main?.noteMenuItems(for: .menuBar).forEach(menu.addItem)
     }
 
-    private func buildMenu() -> NSMenu {
+    /// Internal (not private) so EditMenuTests can build the real menu.
+    func buildMenu() -> NSMenu {
         let menu = NSMenu()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About Context", action: #selector(showAbout(_:)), keyEquivalent: "")
@@ -176,6 +200,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         shot.keyEquivalentModifierMask = [.option, .shift]
         file.addItem(shot)
         let fileItem = NSMenuItem(); fileItem.submenu = file; menu.addItem(fileItem)
+        let editItem = NSMenuItem(); editItem.submenu = EditMenu.make(); menu.addItem(editItem)
         // Note actions live here and in the canvas's right-click menu, so
         // the canvas itself shows no controls. Rebuilt on open.
         let note = NSMenu(title: "Note")
@@ -199,7 +224,9 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         share.addItem(withTitle: "Send to Bear", action: #selector(sendToBear(_:)), keyEquivalent: "")
         let shareItem = NSMenuItem(); shareItem.submenu = share; menu.addItem(shareItem)
         let window = NSMenu(title: "Window")
-        window.addItem(withTitle: "Toggle Context", action: #selector(toggleWindow(_:)), keyEquivalent: "a")
+        // No key equivalent: ⌘A is Select All (Edit menu). The global
+        // ⌥A hotkey (ContextHotKeys) still toggles the window.
+        window.addItem(withTitle: "Toggle Context", action: #selector(toggleWindow(_:)), keyEquivalent: "")
         let library = NSMenuItem(title: "Library", action: #selector(openLibrary(_:)), keyEquivalent: "l")
         library.keyEquivalentModifierMask = [.command, .shift]
         window.addItem(library)

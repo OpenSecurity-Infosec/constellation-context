@@ -580,21 +580,34 @@ struct CanvasReader: View {
 @MainActor
 final class LibraryWindowController {
     private var window: NSWindow?
-    private var model: LibraryModel?
+    private(set) var model: LibraryModel?
     private let workspace: () -> Workspace
+    private let registry: LinkedVaultRegistry?
 
-    init(workspace: @escaping () -> Workspace) {
+    init(workspace: @escaping () -> Workspace, registry: LinkedVaultRegistry? = .standard) {
         self.workspace = workspace
+        self.registry = registry
     }
 
     func show() {
+        present(selecting: nil)
+    }
+
+    /// Shows the Library on one item, selected before the window fronts
+    /// so the previously open note never flashes.
+    func show(selecting id: LibraryItemID) {
+        present(selecting: id)
+    }
+
+    private func present(selecting target: LibraryItemID?) {
         if let window, let model {
             model.reloadSources()
+            if let target { select(target, in: model) }
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             return
         }
-        let model = LibraryModel(workspace: workspace)
+        let model = LibraryModel(workspace: workspace, registry: registry)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 660),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -609,8 +622,12 @@ final class LibraryWindowController {
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("ContextLibrary")
         // Open on a note, so the Library starts as the note alone.
-        model.selection = model.items.first?.id
-        if model.selection == nil { model.reveal.showAll() }
+        if let target {
+            select(target, in: model)
+        } else {
+            model.selection = model.items.first?.id
+            if model.selection == nil { model.reveal.showAll() }
+        }
         let hosting = NSHostingView(rootView: LibraryView(model: model))
         hosting.translatesAutoresizingMaskIntoConstraints = false
         let container = ZenContainerView(frame: NSRect(x: 0, y: 0, width: 1040, height: 660))
@@ -628,5 +645,12 @@ final class LibraryWindowController {
         self.model = model
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Points the model at `id`; a document first switches the source to
+    /// its project so the item sits in the list being shown.
+    private func select(_ id: LibraryItemID, in model: LibraryModel) {
+        if case .doc(let project, _) = id { model.source = .pad(.project(project)) }
+        model.selection = id
     }
 }

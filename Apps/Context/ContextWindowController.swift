@@ -553,7 +553,12 @@ final class ContextWindowController {
 
     func openSettings() { SettingsWindowController.shared.show() }
 
-    private(set) lazy var library = LibraryWindowController { [unowned self] in self.workspace }
+    /// Tests pass a temp registry so the Library never reads the real one.
+    var libraryRegistry: LinkedVaultRegistry? = .standard
+    private(set) lazy var library = LibraryWindowController(
+        workspace: { [unowned self] in self.workspace },
+        registry: libraryRegistry
+    )
 
     func openLibrary() {
         flushNow()
@@ -582,6 +587,35 @@ final class ContextWindowController {
         if case .note(let id)? = apply(.createNote(.scratch, text: text ?? "")) { noteID = id }
         render()
         show()
+    }
+
+    /// Tests replace the modal alert so a missing note can be asserted
+    /// without a dialog.
+    var missingNoteAlert: ((String) -> Void)?
+
+    /// Shows one existing note another app named (D11: Context comes
+    /// forward, cursor in the note). Pads open here, project documents
+    /// in the Library. Typing in the current note is saved first; a
+    /// missing note leaves it exactly as it was. Returns true when a
+    /// note was shown.
+    @discardableResult
+    func showNote(path: String) -> Bool {
+        flushNow()
+        switch workspace.locate(relativePath: path) {
+        case .note(let target, let id):
+            pad = target
+            noteID = id
+            render() // target rendered before the window fronts (no flash)
+            show()
+            return true
+        case .document(let project, let fileName):
+            library.show(selecting: .doc(project: project, fileName: fileName))
+            return true
+        case nil:
+            let message = "That note isn't in Context anymore."
+            if let missingNoteAlert { missingNoteAlert(message) } else { alert(message) }
+            return false
+        }
     }
 
     func appendToCurrent(_ text: String) {

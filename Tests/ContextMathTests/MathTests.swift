@@ -362,6 +362,12 @@ import Testing
 }
 
 @Suite struct MathPerfTests {
+    /// Processor seconds this thread used. Clock time failed these tests
+    /// whenever another program kept the Mac busy.
+    private func processorSeconds() -> Double {
+        Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000
+    }
+
     private func bigNote(lines: Int) -> String {
         var out: [String] = []
         out.reserveCapacity(lines)
@@ -381,9 +387,9 @@ import Testing
     @Test func twoThousandLinesStaysResponsive() {
         let engine = MathEngine()
         let note = bigNote(lines: 2000)
-        let start = Date()
+        let start = processorSeconds()
         let out = engine.evaluateLines(note: note)
-        let elapsed = Date().timeIntervalSince(start)
+        let elapsed = processorSeconds() - start
         #expect(out.count == 2000)
         print("PERF full 2000-line eval: \(elapsed)s")
         #expect(elapsed < 1.0)
@@ -392,9 +398,9 @@ import Testing
     @Test func tenThousandLinesStaysBounded() {
         let engine = MathEngine()
         let note = bigNote(lines: 10_000)
-        let start = Date()
+        let start = processorSeconds()
         let out = engine.evaluateLines(note: note)
-        let elapsed = Date().timeIntervalSince(start)
+        let elapsed = processorSeconds() - start
         #expect(out.count == 10_000)
         print("PERF full 10000-line eval: \(elapsed)s")
         #expect(elapsed < 5.0)
