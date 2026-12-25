@@ -113,7 +113,11 @@ final class ContextWindowController {
             self?.refreshProjectFile()
             if self?.index != nil { self?.notices.remember() }
         }
-        openNotes.onPadChanged = { [weak self] in if $0 == self?.pad { self?.render(preservingFocus: true) } }
+        openNotes.onPadChanged = { [weak self] pad in
+            guard let self else { return }
+            if pad == self.pad { self.render(preservingFocus: true) }
+            self.library.model?.padChanged(pad)
+        }
         projects.registry = { [weak self] in self?.libraryRegistry }
         render()
         applyLook()
