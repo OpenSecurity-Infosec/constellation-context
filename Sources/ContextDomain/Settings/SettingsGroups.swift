@@ -214,6 +214,8 @@ public struct UsageRules: SettingsGroup {
     /// Ask before one job estimated above this many tokens.
     public var askOver = 100_000
     public var atLimit = AtLimit.pauseBackground
+    /// "Pause all of it": while on, no job runs and nobody is asked.
+    public var paused = false
     public var leftovers = SettingsLeftovers()
 
     public init() {}
@@ -222,6 +224,7 @@ public struct UsageRules: SettingsGroup {
         .value("dailyLimit", \.dailyLimit, valid: { $0 >= 0 }),
         .value("askOver", \.askOver, valid: { $0 >= 0 }),
         .value("atLimit", \.atLimit),
+        .value("paused", \.paused),
     ]
 }
 
