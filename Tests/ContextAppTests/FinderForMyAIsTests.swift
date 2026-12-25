@@ -230,6 +230,35 @@ private final class SlowAISearch {
         model.end()
     }
 
+    /// Trash while filtered, undo while filtered; and undo still works
+    /// after the filter is turned off in between, as with the project chip.
+    @Test func trashAndUndoWhileFiltered() async throws {
+        let skill = finderHit("Skills/s/SKILL.md", title: "s", aiKind: .skill)
+        let prompt = finderHit("Notes/p.md", title: "p", daysAgo: 1, aiKind: .prompt)
+        let model = FinderModel(search: { text, _, forMyAIs in
+            (PersonAnswer(hits: forMyAIs ? [skill, prompt] : [finderHit("plain.md"), skill, prompt], terms: text.isEmpty ? [] : [text]), nil)
+        }, load: { item, _ in FinderPreview(path: item.path, title: item.name, detail: "", body: .facts("")) })
+        model.begin(project: nil, forMyAIs: true)
+        #expect(await finderWait { model.shown?.forMyAIs == true && self.paths(model).count == 2 })
+
+        var undone: [String] = []
+        let first = try #require(model.rows.compactMap(\.item).first)
+        model.didTrash(first) { undone.append(first.path) }
+        #expect(self.paths(model) == ["Notes/p.md"] && model.canUndoTrash)
+        model.undoLastTrash()
+        #expect(undone == [first.path])
+        #expect(await finderWait { self.paths(model).count == 2 && model.shown?.forMyAIs == true })
+
+        model.didTrash(first) { undone.append(first.path) }
+        model.setForMyAIs(false)
+        #expect(await finderWait { model.shown?.forMyAIs == false })
+        #expect(model.canUndoTrash, "turning the filter off does not lose the undo, like widening a project")
+        #expect(!self.paths(model).contains(first.path))
+        model.undoLastTrash()
+        #expect(await finderWait { self.paths(model).contains(first.path) && model.shown?.forMyAIs == false })
+        model.end()
+    }
+
     @Test func voiceOverSaysTheKindInOneWord() async throws {
         let model = FinderModel(search: { text, _, forMyAIs in
             (PersonAnswer(hits: forMyAIs ? self.aiHits() : [finderHit("plain.md")], terms: text.isEmpty ? [] : [text]), nil)

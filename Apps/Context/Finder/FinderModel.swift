@@ -178,10 +178,11 @@ final class FinderModel {
 
     /// Only files that are for the person's AIs, or everything again. The
     /// typed words stay; a ↵ waiting for the old answer opens nothing.
+    /// An undo for the trash survives, as it does when a project widens.
     func setForMyAIs(_ on: Bool) {
         guard on != forMyAIs else { return }
         forMyAIs = on
-        (isChosen, undoTrash, pressed, warning) = (false, nil, nil, nil)
+        (isChosen, pressed, warning) = (false, nil, nil)
         ask()
     }
 
