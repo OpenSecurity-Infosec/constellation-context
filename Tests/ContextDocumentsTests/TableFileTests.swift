@@ -417,7 +417,7 @@ import Testing
         #expect(tables == [TableInfo(name: cut, problem: .nameTooLong), TableInfo(name: cut + " (2)", problem: .nameTooLong), TableInfo(name: "t")])
         #expect(try await file.page(table: "t", offset: 0).rows == [[.int(1)]])
         #expect(await error { try await file.page(table: cut, offset: 0) } == .nameTooLong)
-        #expect(try await TablePassages.passages(of: file).contains { $0.text == "Table t: 1 row, 1 columns." })
+        #expect(try await TablePassages.passages(of: file, timeLimit: Self.patient).contains { $0.text == "Table t: 1 row, 1 columns." })
     }
 
     /// Hostile views are there because SQLite compiles views to list tables.
@@ -437,7 +437,7 @@ import Testing
         #expect(try await file.page(table: "t_content", offset: 0).rows == [[.int(1)]])
         #expect(try await file.page(table: "n1", offset: 0).rows.count == 1)
 
-        let passages = try await TablePassages.passages(of: file)
+        let passages = try await TablePassages.passages(of: file, timeLimit: Self.patient)
         #expect(passages.filter { $0.text.contains("\(side.count) tables hold the inner workings") }.count == 1)
         #expect(!passages.contains { $0.text.contains("ft_config") })
         #expect(Set(passages.map(\.id)).count == passages.count)
@@ -453,7 +453,7 @@ import Testing
 
         let folder = try TableFolder()
         let file = try await open(make(folder, ["CREATE TABLE \"us\u{202E}ers\"(\"na\u{200B}me\" \"TE\u{2066}XT\")", "INSERT INTO \"us\u{202E}ers\" VALUES('a\u{202E}b')"]))
-        let text = try await TablePassages.passages(of: file).map { $0.text + $0.place }.joined(separator: "\n")
+        let text = try await TablePassages.passages(of: file, timeLimit: Self.patient).map { $0.text + $0.place }.joined(separator: "\n")
         #expect(text.contains("Column na\u{FFFD}me (TE\u{FFFD}XT) in us\u{FFFD}ers."))
         #expect(!text.unicodeScalars.contains { [0x200B, 0x2066].contains($0.value) })
         // The cell keeps its text.
@@ -661,7 +661,7 @@ import Testing
         statements.append("CREATE TABLE a_wide(\((0..<100).map { "\"\($0)\(long)\" \(long)" }.joined(separator: ",")))")
         statements.append("CREATE VIEW a_bad AS SELECT instr('a', 'b')")
         let url = try make(folder, statements)
-        let passages = try await DocumentRegistry.context.open(url).passagesForPerson
+        let passages = try await DocumentRegistry.patient.open(url).passagesForPerson
         #expect(passages.reduce(0) { $0 + $1.text.utf8.count } < TablePassages.bytes + 1_000)
         #expect(passages.allSatisfy { !$0.text.contains(String(long.prefix(101))) && !$0.text.contains(folder.url.path) })
         #expect(passages.filter { $0.place.hasPrefix("a_wide, column") || $0.place.contains("…, column") || $0.text.hasPrefix("Column 0") }.count <= 60)
@@ -670,7 +670,7 @@ import Testing
         #expect(passages.last?.text.contains("40 more columns in a_wide") == true)
         let sample = passages.first { $0.place == "t00, sample rows" }
         #expect(sample?.text.components(separatedBy: "\n").count == 6)
-        #expect(try await DocumentRegistry.context.open(url).passagesForPerson.map(\.id) == passages.map(\.id))
+        #expect(try await DocumentRegistry.patient.open(url).passagesForPerson.map(\.id) == passages.map(\.id))
     }
 }
 

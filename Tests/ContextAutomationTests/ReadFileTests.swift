@@ -1,5 +1,5 @@
 @testable import ContextAutomation
-import ContextDocuments
+@testable import ContextDocuments
 import ContextDomain
 import ContextSQLite
 import ContextStore
@@ -255,7 +255,11 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
 
     /// A database, all the way from the file to what an app gets.
     @Test func aDatabaseIsBlackedOutMarkedAndHidden() async throws {
-        let made = try Made(base: .context) // as the app and `contextctl` do
+        // As the app and `contextctl` do, but a busy Mac can't trip the reader's
+        // time limit.
+        let limits = TablePassages.Limits(whole: .seconds(3_600), query: .seconds(3_600))
+        let registry = DocumentRegistry.context.adding(SQLiteReader(limits: limits))
+        let made = try Made(base: registry)
         let url = made.root.appendingPathComponent("Files/made.db")
         let db = try SQLiteDatabase(path: url.path)
         try db.execute("CREATE TABLE people(name TEXT, password TEXT)")
@@ -270,7 +274,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         #expect(!plain.contains("plum-Tractor-93"))
 
         // The rows of `people`, by the id the reader gives them.
-        let passages = try await DocumentRegistry.context.open(url).passagesForPerson
+        let passages = try await registry.open(url).passagesForPerson
         let rows = try #require(passages.first { $0.text.contains("Example Person") })
         let data = try Data(contentsOf: url)
         try made.put(companion("made.db", data, leave: [rows.id]), "Files/made.db.md")
