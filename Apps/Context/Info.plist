@@ -8,6 +8,8 @@
 	<string>Context</string>
 	<key>CFBundleExecutable</key>
 	<string>Context</string>
+	<key>CFBundleIconFile</key>
+	<string>Context</string>
 	<key>CFBundleIdentifier</key>
 	<string>app.constellation.Context</string>
 	<key>CFBundleInfoDictionaryVersion</key>
