@@ -17,7 +17,7 @@ import Synchronization
 /// read once, and are given up when their time is over. Every hit still gets
 /// its own place in the order.
 ///
-/// So private notes cost time and nothing else. They take no place in the
+/// So hidden notes cost time and nothing else. They take no place in the
 /// answer, change no order and fill no limit. The gate is asked before a slow
 /// file is read, so one the person made private can't cut the answer short.
 /// A slow file that says it is private in its own words can, because nobody
@@ -72,11 +72,14 @@ public struct ToolSearch: Sendable {
     let folder: VaultFolder
     let databaseURL: URL
     let registry: DocumentRegistry
+    /// What the person keeps from AIs. The gate asks again; this spares it
+    /// files, and time, that a search has no use for.
+    let hidden: HiddenFromAIs
     let gate: Gate
 
-    public init(vaultRoot: URL, databaseURL: URL, registry: DocumentRegistry, gate: @escaping Gate) {
+    public init(vaultRoot: URL, databaseURL: URL, registry: DocumentRegistry, hidden: HiddenFromAIs = .onlyPrivate, gate: @escaping Gate) {
         folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL)
-        (self.databaseURL, self.registry, self.gate) = (databaseURL, registry, gate)
+        (self.databaseURL, self.registry, self.hidden, self.gate) = (databaseURL, registry, hidden, gate)
     }
 
     private struct Candidate {
@@ -107,19 +110,28 @@ public struct ToolSearch: Sendable {
         let root = try folder.root()
         let reader = IndexReader(databaseURL: databaseURL, vaultRoot: folder.url, registry: registry, timeLimit: .zero, busyTimeoutMs: 250)
         let rows: [String: IndexReader.ToolRow]
-        do { rows = try await reader.toolRows(matcher, until: endOfLooking) } catch let error as CancellationError { throw error } catch {
+        do { rows = try await reader.toolRows(matcher, hidden, until: endOfLooking) } catch let error as CancellationError { throw error } catch {
             rows = [:] // Missing, damaged, busy, of another vault: the files know.
         }
         await reader.close()
 
         var candidates: [Candidate] = []
         var changed: [VaultFolder.File] = []
-        for file in try VaultFolder.list(project.map { "Projects/" + $0 } ?? "", in: root).files {
+        var hiddenFolders: [String: Bool] = [:]
+        func isHidden(_ path: String) -> Bool {
+            guard hidden.hasFolders else { return false }
+            let folder = (path as NSString).deletingLastPathComponent
+            if let known = hiddenFolders[folder] { return known }
+            let answer = hidden.hides(at: root.url(folder))
+            hiddenFolders[folder] = answer
+            return answer
+        }
+        for file in try VaultFolder.list(project.map { "Projects/" + $0 } ?? "", in: root).files where !isHidden(file.path) {
             guard let row = rows[file.path], row.stamp == file.stamp.text else { changed.append(file); continue }
             guard let isInTitle = row.isInTitle, !row.isHidden, !row.isCompanion else { continue }
             candidates.append(Candidate(isInTitle: isInTitle, modified: file.stamp.modified, path: file.path))
         }
-        let extractor = IndexExtractor(registry: registry)
+        let extractor = IndexExtractor(registry: registry, hidden: hidden)
         for file in changed.sorted(by: { $0.stamp.modified > $1.stamp.modified }) {
             try Task.checkCancellation()
             guard ContinuousClock.now < endOfLooking else { answer.isCutShort = true; break }
@@ -216,7 +228,7 @@ public struct ToolSearch: Sendable {
             return Candidate(isInTitle: matcher.allMatch(names: [IndexRecord.plainName(file.path)], text: ""), modified: file.stamp.modified, path: file.path)
         }
         // Most files end here, for the price of one read.
-        guard file.stamp.size <= IndexExtractor.largestText, let data = try? Data(contentsOf: url), !NotePrivacy.isPrivate(data: data),
+        guard file.stamp.size <= IndexExtractor.largestText, let data = try? Data(contentsOf: url), !hidden.hides(data: data),
               matcher.allMatch(names: [IndexRecord.plainName(file.path), String(decoding: data, as: UTF8.self)], text: "")
         else { return nil }
         guard case .record(let record)? = try? await extractor.read(file.path, at: url),
@@ -242,7 +254,7 @@ public struct ToolSearch: Sendable {
             throw error
         }
         guard opened.file.hash == allowed.file.hash,
-              IndexExtractor.isText(allowed.file.format) || Self.answers(opened, matcher),
+              IndexExtractor.isText(allowed.file.format) || answers(opened, matcher),
               let kept = try? opened.passagesForAI(leaving: allowed.marks)
         else { return nil }
         let text = CoveredText(opened.isNameOnly ? [] : kept)
@@ -283,9 +295,9 @@ public struct ToolSearch: Sendable {
 extension ToolSearch {
     /// Whether the index would have it as a match: a Word file can say it is
     /// private in its text, and the words of a mark are not the file's.
-    private static func answers(_ opened: OpenedDocument, _ matcher: TextMatcher) -> Bool {
+    private func answers(_ opened: OpenedDocument, _ matcher: TextMatcher) -> Bool {
         let texts = opened.passagesForPerson.map(\.text)
-        guard !NotePrivacy.isPrivate(text: texts.joined(separator: "\n")) else { return false }
+        guard !hidden.hides(text: texts.joined(separator: "\n")) else { return false }
         var size = 0
         let body = opened.isNameOnly ? "" : texts.prefix { size += $0.utf8.count; return size <= IndexExtractor.mostText }.joined(separator: "\n")
         return matcher.allMatch(names: [IndexRecord.plainName(opened.file.name)], text: body)
@@ -425,17 +437,29 @@ extension IndexReader {
     }
 
     /// Every file, by path. All from one moment.
-    func toolRows(_ matcher: TextMatcher, until end: ContinuousClock.Instant) async throws -> [String: ToolRow] {
+    /// - Parameter hidden: a note with one of its tags is hidden, as far as the
+    ///   index knows the tags. The gate finds the rest.
+    func toolRows(_ matcher: TextMatcher, _ hidden: HiddenFromAIs, until end: ContinuousClock.Instant) async throws -> [String: ToolRow] {
         try await call { call in try read(call) { db in try db.withTimeLimit(ContinuousClock.now.duration(to: end)) { db in
             func ids(_ expression: String) throws -> Set<Int64> {
                 Set(try db.query("SELECT rowid FROM item_fts WHERE item_fts MATCH ?", bindings: [.text(expression)]).compactMap { $0.int(at: 0) })
             }
             let anywhere = try ids(matcher.ftsExpression), inTitle = try ids(matcher.ftsTitleExpression)
+            var tagged = Set<Int64>()
+            if hidden.hasTags {
+                var known: [String: Bool] = [:]
+                for row in try db.query("SELECT item, text FROM prop WHERE key = 'tag'") {
+                    guard let id = row.int(at: 0), let tag = row.text(at: 1) else { continue }
+                    let isHidden = known[tag] ?? hidden.hides(tag: tag)
+                    known[tag] = isHidden
+                    if isHidden { tagged.insert(id) }
+                }
+            }
             var rows: [String: ToolRow] = [:]
             for row in try db.query("SELECT path, id, stamp, hidden, companion, hash <> '' FROM item") {
                 guard let path = row.text(at: 0), let id = row.int(at: 1) else { continue }
                 rows[path] = ToolRow(
-                    stamp: row.text(at: 2) ?? "", isHidden: row.int(at: 3) != 0, isCompanion: row.int(at: 4) != 0, wasRead: row.int(at: 5) != 0,
+                    stamp: row.text(at: 2) ?? "", isHidden: row.int(at: 3) != 0 || tagged.contains(id), isCompanion: row.int(at: 4) != 0, wasRead: row.int(at: 5) != 0,
                     isInTitle: anywhere.contains(id) || inTitle.contains(id) ? inTitle.contains(id) : nil)
             }
             return rows

@@ -13,14 +13,21 @@ final class SettingsWindowController {
         // vault switch is followed.
         model: SettingsPanelModel(
             store: SharedSettingsStore(),
+            hiddenPlace: .init(
+                vault: { SettingsWindowController.baseVault },
+                saved: { try? HiddenList.standard.entries() }
+            ),
             turnAgentNamesProvider: {
-                let vault = BaseVault(root: ContextSettings.shared.baseVaultPath.map {
-                    URL(fileURLWithPath: $0, isDirectory: true)
-                } ?? BaseVault.defaultRoot)
-                return Workspace(vault: vault).agentTurns().turns.map(\.agent)
+                Workspace(vault: SettingsWindowController.baseVault).agentTurns().turns.map(\.agent)
             }
         )
     )
+    private static var baseVault: BaseVault {
+        BaseVault(root: ContextSettings.shared.baseVaultPath.map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        } ?? BaseVault.defaultRoot)
+    }
+
     let window: NSWindow
     let model: SettingsPanelModel
     private let delegate: SettingsWindowDelegate
@@ -52,6 +59,7 @@ final class SettingsWindowController {
     func show(settingID: String?) {
         // Values may have been saved elsewhere since the panel last showed.
         model.refreshFromStore()
+        HiddenListRelayer.panel = model
         if let settingID {
             model.reveal(settingID)
         }

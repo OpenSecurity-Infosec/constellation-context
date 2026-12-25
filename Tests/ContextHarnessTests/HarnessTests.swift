@@ -440,3 +440,93 @@ func linkedVault() throws -> ObsidianConnector {
         #expect(context.text == "# a\n" && context.blackedOut == 0)
     }
 }
+
+/// "No AI ever sees" on the way to a harness: tags, folders, projects.
+@Suite struct HiddenFromAIsPackTests {
+    private struct Bench {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-pack-\(UUID().uuidString)")
+        var settings: URL { folder.appendingPathComponent("settings.json") }
+        let ws: Workspace
+
+        init() throws {
+            let settings = folder.appendingPathComponent("settings.json")
+            ws = Workspace(vault: BaseVault(root: folder.appendingPathComponent("vault"), hiddenList: .settings(settings)))
+            try ws.apply(.createProject(name: "Mill"))
+            try put("Live words.\n", "Projects/Mill/context.md")
+            try put("open words\n", "Projects/Mill/docs/Open.md")
+            try put("held words #client\n", "Projects/Mill/docs/Tagged.md")
+            try put("held words\n", "Projects/Mill/docs/Inner/x.md")
+            try put("a,held\n1,#client\n", "Projects/Mill/docs/held.csv")
+        }
+
+        var mill: ProjectFiles { ws.project("Mill") }
+        func put(_ text: String, _ path: String) throws {
+            let url = ws.vault.root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        func hide(_ list: String...) throws {
+            try JSONSerialization.data(withJSONObject: ["ais": ["noAIEverSees": list]]).write(to: settings, options: .atomic)
+        }
+        func done() { try? FileManager.default.removeItem(at: folder) }
+    }
+
+    @Test func aPackFollowsTheList() async throws {
+        let b = try Bench(), log = DeliveryLog(fileURL: b.folder.appendingPathComponent("log.jsonl"))
+        defer { b.done() }
+        let delivery = ContextDelivery(log: log)
+        func pack() async throws -> AssembledContext {
+            let pack = await ContextAssembler().assemble(b.mill)
+            _ = try delivery.writeFile(pack, for: b.mill)
+            return pack
+        }
+        #expect(try await pack().text.contains("held words"))
+        try b.hide("#client")
+        let tagged = try await pack()
+        #expect(tagged.text.contains("open words") && !tagged.text.contains("held") && tagged.privateNotesLeftOut == 2)
+        #expect(try String(contentsOf: b.mill.output, encoding: .utf8) == tagged.text)
+
+        // The documents only, then the whole project.
+        try b.hide("Projects/Mill/docs/")
+        let live = try await pack()
+        #expect(live.withheld == nil && live.text.contains("Live words.") && !live.text.contains("open words"))
+        for line in ["Projects/Mill/", "Projects/"] {
+            try b.hide(line)
+            let none = try await pack()
+            #expect(none.withheld == .hidden && !none.text.contains("words.") && none.sources.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: b.mill.output.path), "the kept-current file goes")
+            let manifest = ProjectManifest(harnesses: [.claudeCode], routerSync: true)
+            let results = await delivery.deliverBound(none, manifest: manifest)
+            #expect(results.count == 2 && results.allSatisfy { $0.1 != nil })
+        }
+        // And comes back.
+        try b.hide()
+        #expect(try await pack().text.contains("held words"))
+        #expect(FileManager.default.fileExists(atPath: b.mill.output.path))
+
+        for damaged in ["{", #"{"ais":{"noAIEverSees":["Gone/"]}}"#] {
+            try Data(damaged.utf8).write(to: b.settings)
+            let unknown = try await pack()
+            #expect(unknown.withheld == .unknown && unknown.text == HiddenListError.message)
+            #expect(try String(contentsOf: b.mill.output, encoding: .utf8) == HiddenListError.message)
+        }
+    }
+
+    /// A linked note by its tag, and by its place when its vault lies in a
+    /// hidden folder.
+    @Test func linkedNotesAreAskedToo() async throws {
+        let b = try Bench()
+        defer { b.done() }
+        try b.put("The API uses held tokens. #client\n", "Linked/Notes/Auth.md")
+        let linked = ObsidianConnector(id: "obs", displayName: "Notes", root: b.ws.vault.root.appendingPathComponent("Linked/Notes"))
+        try b.ws.apply(.attachReference(project: "Mill", ProjectReference(ref: VaultNoteRef(vaultID: "obs", noteID: "Auth.md"), title: "Auth")))
+        func text() async -> String { await ContextAssembler().assemble(b.mill, connectors: ["obs": linked]).text }
+        try b.hide()
+        #expect(await text().contains("held tokens"))
+        for line in ["#client", "Linked/", "Linked/Notes/"] {
+            try b.hide(line)
+            let text = await text()
+            #expect(text.contains("open words") && !text.contains("held tokens") && !text.contains("Auth"), "\(line)")
+        }
+    }
+}

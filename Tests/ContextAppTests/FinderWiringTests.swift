@@ -624,6 +624,46 @@ private final class WireTap: ModelTransport, @unchecked Sendable {
         #expect(desk.controller.aiState == .failed(AIActionError.privateNote.message))
     }
 
+    /// "No AI ever sees": by a tag, by a folder, and when nobody can tell.
+    @Test func whatThePersonKeepsFromAIsSendsNothing() async throws {
+        let settings = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-list-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: settings) }
+        let list = HiddenList(settingsURL: settings) { String(decoding: $0, as: UTF8.self).components(separatedBy: "\n") }
+        let desk = try Desk("Jump box #client\n", hiddenList: list)
+        defer { desk.close() }
+        _ = try desk.workspace.apply(.createProject(name: "Marsh"))
+        try desk.saveOutside("# Marsh\n\nwords\n", to: desk.vault.root.appendingPathComponent("Projects/Marsh/context.md"))
+        for (line, action, expected) in [
+            ("#client", AIAction.tidy, AIActionError.privateNote.message), ("Scratch/", .tidy, AIActionError.privateNote.message),
+            ("Projects/Marsh/", .extract(project: "Marsh"), AIActionError.privateProject.message),
+            ("client", .tidy, HiddenListError.messageForPerson), ("Gone/", .tidy, HiddenListError.messageForPerson),
+        ] {
+            try Data(line.utf8).write(to: settings, options: .atomic)
+            let tap = await run(action, on: desk, reply: "- no")
+            #expect(tap.sent.isEmpty && desk.controller.aiState == .failed(expected), "\(line)")
+        }
+        try Data("#other".utf8).write(to: settings, options: .atomic)
+        #expect(await run(.tidy, on: desk, reply: "- yes").sent.count == 1)
+    }
+
+    /// "What the AI gets" asks the same list as an action: nothing of a note
+    /// that is hidden, by tag or folder, and nothing when nobody can tell.
+    @Test func theEyeShowsNothingOfWhatThePersonKeepsFromAIs() async throws {
+        let settings = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-list-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: settings) }
+        let list = HiddenList(settingsURL: settings) { String(decoding: $0, as: UTF8.self).components(separatedBy: "\n") }
+        let desk = try Desk("Jump box #client\n", hiddenList: list)
+        defer { desk.close() }
+        for line in ["#client", "Scratch/", "client", "Gone/"] {
+            try Data(line.utf8).write(to: settings, options: .atomic)
+            let gets = try #require(await desk.controller.showAIGets().value)
+            #expect(gets.text == nil && gets.tokens == 0, "\(line)")
+        }
+        try Data("#other".utf8).write(to: settings, options: .atomic)
+        let open = try #require(await desk.controller.showAIGets().value)
+        #expect(open.text != nil)
+    }
+
     /// An action sends the whole note, so one with parts left out isn't sent.
     @Test func aNoteItsCompanionKeepsFromAIsSendsNothing() async throws {
         let page = "Jump box\n"

@@ -47,20 +47,18 @@ public struct AddDocumentTool: ContextTool {
                 + "\(fileName) is not an absolute path.")
         }
         let url = URL(fileURLWithPath: file)
-        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
-            throw ToolError.message(
-                "Argument `file` must be an absolute path to an existing regular file; "
-                + "no regular file named \(fileName) exists there.")
-        }
+        // One the AI may not see is as if it weren't there.
+        let missing = ToolError.message(
+            "Argument `file` must be an absolute path to an existing regular file; "
+            + "no regular file named \(fileName) exists there.")
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              FileGate(vault: context.workspace.vault).mayCopy(url) else { throw missing }
         do {
             try context.workspace.apply(.addDocument(project: name, file: url))
         } catch WorkspaceError.leftOutForAI {
-            // As if it weren't there.
-            throw ToolError.message(
-                "Argument `file` must be an absolute path to an existing regular file; "
-                + "no regular file named \(fileName) exists there.")
+            throw missing
         } catch WorkspaceError.noSuchProject {
-            throw ToolError.unknownProject(name: name, available: context.workspace.projects)
+            throw ToolError.unknownProject(name: name, available: projectsForAI(context.workspace))
         } catch {
             throw ToolError.message(
                 "Document \(fileName) could not be added to project "

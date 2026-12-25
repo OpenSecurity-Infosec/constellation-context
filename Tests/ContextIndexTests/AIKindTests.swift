@@ -262,12 +262,16 @@ import Testing
         #expect(try await reader.search(query: "secretpromptword", includePrivate: false, aiKinds: [.prompt]).isEmpty)
         #expect(try await reader.aiItems(includePrivate: false, aiKinds: [.prompt]).isEmpty)
 
-        // After the update the person still sees it, marked hidden.
+        // After the update the person still finds it, marked hidden, also under
+        // "For my AIs": that is their own view, and no AI gets anything from it.
         try await store.update(["secret-prompt.md"])
-        let person = try await reader.find("secretpromptword", aiKinds: [.prompt])
+        let person = try await reader.find("secretpromptword")
         #expect(person.hits.map(\.path) == ["secret-prompt.md"])
         #expect(person.hits.first?.item.isHiddenFromAI == true)
-        #expect(person.hits.first?.aiKind == .prompt)
+        #expect(person.hits.first?.item.aiKind == .prompt)
+        let own = try await reader.find("secretpromptword", aiKinds: [.prompt])
+        #expect(own.hits.map(\.path) == ["secret-prompt.md"])
+        #expect(own.hits.first?.item.isHiddenFromAI == true)
         #expect(try await reader.search(query: "secretpromptword", includePrivate: false).isEmpty)
 
         // Un-privating brings it back for an AI, kind and all.

@@ -123,13 +123,13 @@ import Testing
 
     @Test func theEyeShowsWhatTheGuardYields() throws {
         let text = "Plan the offsite\npassword: hunter2-correct-horse\nbook the room"
-        let gets = AIGets(text: text, textGuard: ContextWindowController.textGuard)
+        let gets = AIGets(text: text, textGuard: ContextWindowController.textGuard(BaseVault(root: FileManager.default.temporaryDirectory.appendingPathComponent("ctx-guard-\(UUID().uuidString)", isDirectory: true))))
         #expect(gets.text == BlackOut.cover(text).text)
         #expect(gets.tokens == (BlackOut.cover(text).text.count + 3) / 4)
     }
 
     @Test func aPrivateNoteGivesNoText() {
-        let gets = AIGets(text: "secret plans #private", textGuard: ContextWindowController.textGuard)
+        let gets = AIGets(text: "secret plans #private", textGuard: ContextWindowController.textGuard(BaseVault(root: FileManager.default.temporaryDirectory.appendingPathComponent("ctx-guard-\(UUID().uuidString)", isDirectory: true))))
         #expect(gets.content == .isPrivate)
         #expect(gets.text == nil)
         #expect(gets.tokens == 0)

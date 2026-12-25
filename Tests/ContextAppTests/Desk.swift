@@ -49,9 +49,9 @@ final class Desk {
     private var turns = 0
     let time = FakeTime()
 
-    init(_ text: String, named name: String = "Sample", index: AppIndex? = nil) throws {
+    init(_ text: String, named name: String = "Sample", index: AppIndex? = nil, hiddenList: HiddenList = .standard) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-open-\(UUID().uuidString)", isDirectory: true)
-        vault = BaseVault(root: root)
+        vault = BaseVault(root: root, hiddenList: hiddenList)
         workspace = Workspace(vault: vault)
         guard case .note(let id) = try workspace.apply(.createNote(.scratch, text: text)) else { throw WorkspaceError.noSuchNote }
         try workspace.apply(.renameNote(.scratch, id: id, name: name))

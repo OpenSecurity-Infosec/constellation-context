@@ -110,7 +110,7 @@ final class OpenEditor {
         guard let note, let record = notes.text(of: note) else { return }
         var result = new
         if !TextEdit.same(record, text) {
-            let joined = NoteMerge.join(base: text, mine: new, theirs: record, body: OpenNotes.merge)
+            let joined = NoteMerge.join(base: text, mine: new, theirs: record, hidden: notes.hiddenTags, body: OpenNotes.merge)
             result = joined.text
             if notes.keepAside(record, lost: joined.lost, from: note, mine: result) { onKeptOther?() }
         }

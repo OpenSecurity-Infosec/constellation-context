@@ -1,6 +1,7 @@
 import ContextDomain
 import ContextIndex
 import ContextStore
+import ContextVault
 import Dispatch
 import Foundation
 import Synchronization
@@ -85,11 +86,12 @@ public struct SearchContextTool: ContextTool {
         let name = try arguments.optionalString("project")
 
         let vault = context.workspace.vault
+        guard let hidden = try? vault.hiddenFromAIs() else { throw ToolError.message(HiddenListError.message) }
         // Asked again for every hit before the reply is sent: a file found
         // early may have been made private, or changed, while a slow one was
         // being read, and a handed-over answer is not asked again by itself.
         let validators = Mutex<[String: @Sendable () -> Bool]>([:])
-        let search = ToolSearch(vaultRoot: vault.root, databaseURL: context.indexURL, registry: context.registry) { path, companionNames in
+        let search = ToolSearch(vaultRoot: vault.root, databaseURL: context.indexURL, registry: context.registry, hidden: hidden) { path, companionNames in
             let gate = FileGate(vault: vault, companionNames: companionNames)
             guard let allowed = try? gate.open(path) else { return nil }
             let still: @Sendable () -> Bool = { (try? gate.confirm(allowed)) != nil }

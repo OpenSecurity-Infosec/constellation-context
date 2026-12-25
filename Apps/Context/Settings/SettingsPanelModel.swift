@@ -70,6 +70,9 @@ final class SettingsPanelModel {
         /// Hands the new usage rules to the meter as a value, so the
         /// meter never reads the shared settings off the main actor.
         var usageChanged: () -> Void = { UsageMetering.refreshRules() }
+        /// Asks for the projects' context files again. Called when the file is
+        /// written, unlike the others, because that is what they read.
+        var hiddenListChanged: @MainActor () -> Void = { HiddenListRelayer.changed() }
     }
 
     /// What the panel shows. A cache of the store, refreshed on every
@@ -92,11 +95,21 @@ final class SettingsPanelModel {
     /// themselves. Refreshed from `turnAgentNamesProvider` when the panel
     /// comes to the front; tests inject made-up names.
     var turnAgentNames: [String] = []
+    /// "No AI ever sees", in HiddenListModel.swift.
+    var isAddingHiddenTag = false
+    var hiddenTagDraft = ""
+    /// One plain line when a tag or folder is refused.
+    var hiddenError: String?
+    /// Listed folders that aren't in the vault, as they are stored.
+    var missingHiddenFolders: Set<String> = []
+    /// The list as the person puts it together while the saved one can't be read.
+    var unsavedHiddenLines: [String]?
     /// N1 does not expose whether the saved file could be read; pass true
     /// here once it does, and General shows one quiet line about it.
     let settingsFileUnreadable: Bool
 
     @ObservationIgnored let store: any SettingsStore
+    @ObservationIgnored let hiddenPlace: HiddenListPlace
     /// Where the names of AIs that have made a turn in this vault come
     /// from. Empty in tests unless injected; production passes a reader
     /// over the live workspace.
@@ -105,7 +118,7 @@ final class SettingsPanelModel {
     /// Text fields being edited keep their own typing undo.
     @ObservationIgnored let undoManager: UndoManager
 
-    private let relayers: Relayers
+    let relayers: Relayers
     private var sliderStart: (id: String, before: Value)?
 
     init(
@@ -113,9 +126,11 @@ final class SettingsPanelModel {
         relayers: Relayers = Relayers(),
         undoManager: UndoManager = UndoManager(),
         settingsFileUnreadable: Bool = false,
+        hiddenPlace: HiddenListPlace = HiddenListPlace(),
         turnAgentNamesProvider: @escaping @MainActor () -> [String] = { [] }
     ) {
         self.store = store
+        self.hiddenPlace = hiddenPlace
         self.turnAgentNamesProvider = turnAgentNamesProvider
         self.relayers = relayers
         self.undoManager = undoManager
@@ -132,12 +147,14 @@ final class SettingsPanelModel {
         save: @escaping @MainActor (ContextSettings) -> Void,
         relayers: Relayers = Relayers(),
         settingsFileUnreadable: Bool = false,
+        hiddenPlace: HiddenListPlace = HiddenListPlace(),
         turnAgentNamesProvider: @escaping @MainActor () -> [String] = { [] }
     ) {
         self.init(
             store: BoxSettingsStore(value: settings, onWrite: save),
             relayers: relayers,
             settingsFileUnreadable: settingsFileUnreadable,
+            hiddenPlace: hiddenPlace,
             turnAgentNamesProvider: turnAgentNamesProvider
         )
     }
@@ -165,6 +182,7 @@ final class SettingsPanelModel {
         modelNameText = Self.effectiveModel(settings)
         endpointError = nil
         refreshTurnAgentNames()
+        refreshHiddenList()
     }
 
     /// Re-reads which AIs have made a turn in this vault. Their names are

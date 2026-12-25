@@ -135,10 +135,16 @@ public struct ContextDelivery: Sendable {
     }
 
     /// Writes the kept-current file only when its text changed, so
-    /// harnesses watching it don't see churn.
+    /// harnesses watching it don't see churn. A project the person keeps from
+    /// AIs has no such file.
     @discardableResult
     public func writeFile(_ context: AssembledContext, for project: ProjectFiles) throws -> Bool {
         let url = project.output
+        if context.withheld == .hidden {
+            guard FileManager.default.fileExists(atPath: url.path) else { return false }
+            try FileManager.default.removeItem(at: url)
+            return true
+        }
         if (try? String(contentsOf: url, encoding: .utf8)) == context.text { return false }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try context.text.write(to: url, atomically: true, encoding: .utf8)
@@ -158,6 +164,10 @@ public struct ContextDelivery: Sendable {
     /// Sends to every harness and the router the project is bound to.
     /// Returns one result per target; failures are logged, not thrown.
     public func deliverBound(_ context: AssembledContext, manifest: ProjectManifest) async -> [(DeliveryTarget, DeliveryError?)] {
+        if let withheld = context.withheld {
+            let targets = manifest.harnesses.map(DeliveryTarget.harness) + (manifest.routerSync ? [.router] : [])
+            return targets.map { ($0, .failed(withheld.sentence)) }
+        }
         var results: [(DeliveryTarget, DeliveryError?)] = []
         for kind in manifest.harnesses {
             let target = DeliveryTarget.harness(kind)

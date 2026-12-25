@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The AIs tab: what each AI may do, in the person's words. One row per
 /// AI the person has decided about and per AI that has made a turn in
-/// this vault. Only the level, the trusted-edits switch and adding or
-/// removing a name live here; nothing else on the drawn screen is backed
+/// this vault. Only the level, the trusted-edits switch, adding or
+/// removing a name, and what no AI ever sees live here; nothing else on the drawn screen is backed
 /// yet, so nothing else is shown.
 struct AIsTabView: View {
     @Bindable var model: SettingsPanelModel
@@ -27,6 +27,10 @@ struct AIsTabView: View {
 
             highlighted("ais.trustedEditsSaveRightAway") {
                 trustedRow
+            }
+
+            highlighted("ais.noAIEverSees") {
+                HiddenListRow(model: model)
             }
 
             VStack(alignment: .leading, spacing: 8) {

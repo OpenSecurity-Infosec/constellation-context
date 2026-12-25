@@ -7,7 +7,9 @@ import Foundation
 /// - Front matter is joined key by key, apart from the text. A key only one
 ///   side changed is as that side has it, byte for byte. On one that both
 ///   changed the person's value wins. The order is the file's.
-/// - If either version is private, so is the result.
+/// - If either version is hidden from AIs, by `#private` or by one of the
+///   person's own tags, the result is marked private: a join that dropped the
+///   tag would show an AI the words that were under it.
 /// - A file that is empty now takes nothing from a person who is typing: all
 ///   of their text stays.
 /// - Line endings are the file's.
@@ -20,7 +22,7 @@ public struct NoteMerge: Equatable, Sendable {
     /// `body` joins the texts below the front matter, which have LF only, and
     /// says whether they clashed. The person's words must win there.
     public static func join(
-        base: String, mine: String, theirs: String,
+        base: String, mine: String, theirs: String, hidden: HiddenFromAIs = .onlyPrivate,
         body: (_ base: String, _ mine: String, _ theirs: String) -> (text: String, clash: Bool)
     ) -> NoteMerge {
         func plain(_ text: String) -> String {
@@ -33,7 +35,7 @@ public struct NoteMerge: Equatable, Sendable {
         var top = header.text, lost = header.lost
         if !top.isEmpty, !top.hasSuffix("\n"), !words.text.isEmpty { top += "\n" }
         var text = top + words.text
-        if !NotePrivacy.isPrivate(text: text), NotePrivacy.isPrivate(text: plain(mine)) || NotePrivacy.isPrivate(text: plain(theirs)) {
+        if !hidden.hides(text: text), hidden.hides(text: plain(mine)) || hidden.hides(text: plain(theirs)) {
             text = NotePrivacy.marking(text)
             lost.removeAll { HeaderMerge.key(of: $0[...]) == "private" }
         }
@@ -47,9 +49,15 @@ public struct NoteMerge: Equatable, Sendable {
     }
 
     /// `other` as it may be kept beside a note that says `mine`: a version from
-    /// before the note was marked private is as private.
-    public static func copy(of other: String, beside mine: String) -> String {
-        NotePrivacy.isPrivate(text: mine) && !NotePrivacy.isPrivate(text: other) ? NotePrivacy.marking(other) : other
+    /// before the note was hidden from AIs is as hidden.
+    public static func copy(of other: String, beside mine: String, hidden: HiddenFromAIs = .onlyPrivate) -> String {
+        hidden.hides(text: mine) && !hidden.hides(text: other) ? NotePrivacy.marking(other) : other
+    }
+
+    /// A copy that goes out of a folder no AI may see has nothing left that says
+    /// so, and is marked private.
+    public static func outOfHiddenFolder(_ text: String) -> String {
+        NotePrivacy.isPrivate(text: text) ? text : NotePrivacy.marking(text)
     }
 
     /// Whether a copy made before has all of `lost` already.

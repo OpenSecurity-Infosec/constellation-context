@@ -16,6 +16,7 @@ struct FileSave {
     /// is known about what the file has now, so words of it that aren't in
     /// `text` are kept.
     func save(_ text: String, base: String?) throws {
+        let hidden = vault.hiddenList.tags()
         guard let target = Self.target(of: url, in: vault) else { throw Failure.locked }
         takeUpDrafts(of: target, beside: text)
         for _ in 0..<4 {
@@ -27,7 +28,7 @@ struct FileSave {
             if let theirs, !theirs.isSame(as: mine) {
                 let joined: NoteMerge
                 if let base = base?.withoutMark {
-                    joined = NoteMerge.join(base: base, mine: mine, theirs: theirs, body: LineMerge.join)
+                    joined = NoteMerge.join(base: base, mine: mine, theirs: theirs, hidden: hidden, body: LineMerge.join)
                 } else {
                     let lines = Set(NoteMerge.split(LineEndings.plain(mine)))
                     joined = NoteMerge(text: mine, lost: NoteMerge.split(LineEndings.plain(theirs)).filter { !lines.contains($0) })
@@ -38,7 +39,7 @@ struct FileSave {
                 throw Failure.notSaved
             }
             if theirs?.isSame(as: put) == true { return }
-            let rewrite = Rewrite(url: target, old: data, base: theirs ?? "", swap: swap) { keep($0, $1, beside: mine) }
+            let rewrite = Rewrite(url: target, old: data, base: theirs ?? "", hidden: hidden, swap: swap) { keep($0, $1, beside: mine) }
             switch rewrite.put(put) {
             case .done: return
             case .missing: continue
@@ -74,7 +75,7 @@ struct FileSave {
     /// Puts `new` in the place of `old`. True only if the file holds `new`
     /// afterwards. A version another program saved, before or right after the
     /// swap, stays where it is, or its words are in a copy.
-    static func replace(_ old: Data, with new: Data, at url: URL, swap: (URL, URL) -> Int32) -> Bool {
+    static func replace(_ old: Data, with new: Data, at url: URL, hidden: HiddenFromAIs, swap: (URL, URL) -> Int32) -> Bool {
         guard let draft = try? VaultFile.draft(
             new, for: url.deletingPathExtension().lastPathComponent, in: url.deletingLastPathComponent(),
             like: url, version: NoteStore.version(old)
@@ -92,7 +93,7 @@ struct FileSave {
             unlink(draft.path)
             return isThere()
         }
-        Rewrite.putBack(draft, found, over: new, at: url, swap: swap) { keep($0, $1, beside: (try? Data(contentsOf: url)).flatMap(NoteStore.decode) ?? "", of: url) }
+        Rewrite.putBack(draft, found, over: new, at: url, swap: swap) { keep($0, $1, beside: (try? Data(contentsOf: url)).flatMap(NoteStore.decode) ?? "", of: url, hidden: hidden) }
         return false
     }
 
@@ -112,10 +113,10 @@ struct FileSave {
         return URL(fileURLWithPath: file)
     }
 
-    private func keep(_ other: Data, _ lost: [String]?, beside mine: String) -> Bool { Self.keep(other, lost, beside: mine, of: url) }
+    private func keep(_ other: Data, _ lost: [String]?, beside mine: String) -> Bool { Self.keep(other, lost, beside: mine, of: url, hidden: vault.hiddenList.tags()) }
 
     /// Keeps a version beside the file, unless a copy has the words already.
-    private static func keep(_ other: Data, _ lost: [String]?, beside mine: String, of url: URL) -> Bool {
+    private static func keep(_ other: Data, _ lost: [String]?, beside mine: String, of url: URL, hidden: HiddenFromAIs) -> Bool {
         var stem = url.deletingPathExtension().lastPathComponent, ending = url.pathExtension
         // Obsidian's boards have two endings, and are no boards without both.
         let board = ".excalidraw"
@@ -125,13 +126,13 @@ struct FileSave {
         }
         stem += " (conflict)"
         let folder = url.deletingLastPathComponent()
-        let text = NoteStore.decode(other).map { NoteMerge.copy(of: $0, beside: mine) }
-        let data = text.map { Data($0.utf8) } ?? other, isPrivate = text.map(NotePrivacy.isPrivate(text:)) ?? false
+        let text = NoteStore.decode(other).map { NoteMerge.copy(of: $0, beside: mine, hidden: hidden) }
+        let data = text.map { Data($0.utf8) } ?? other, isPrivate = text.map(hidden.hides(text:)) ?? false
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         let isKept = files.contains { file in
             guard file.lastPathComponent.hasPrefix(stem), let copy = try? Data(contentsOf: file) else { return false }
             guard let lost, let text = NoteStore.decode(copy) else { return copy == data }
-            return NoteMerge.holds(text, lost) && (!isPrivate || NotePrivacy.isPrivate(text: text))
+            return NoteMerge.holds(text, lost) && (!isPrivate || hidden.hides(text: text))
         }
         return isKept || (try? VaultFile.create(data, stem: stem, ext: ending, in: folder)) != nil
     }

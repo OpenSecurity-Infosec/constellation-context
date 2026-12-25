@@ -16,16 +16,20 @@ import Vision
 private final class Made {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("read-file-\(UUID().uuidString)")
     var outside: URL { root.deletingLastPathComponent().appendingPathComponent(root.lastPathComponent + "-outside") }
+    let settings = FileManager.default.temporaryDirectory.appendingPathComponent("read-file-settings-\(UUID().uuidString).json")
     let api: Automation
 
-    init(passages: [Passage]? = nil, base: DocumentRegistry = .standard) throws {
+    init(passages: [Passage]? = nil, base: DocumentRegistry = .standard, hide: [String] = []) throws {
         let registry = passages.map { base.adding(FixedReader(found: $0)) } ?? base
         // Time limits have their own tests. Here a busy Mac must not trip them.
         var limits = HandoverLimits()
         (limits.seconds, limits.readerSeconds) = (7_200, 7_200)
         let maker = HandoverMaker(registry: registry, limits: limits, abandoned: AbandonedWork())
         let tools = ToolRegistry([ReadFileTool(maker: maker), ReadNoteTool(maker: maker)])
-        api = Automation(vault: BaseVault(root: root), tools: tools)
+        api = Automation(vault: BaseVault(root: root), tools: tools, levels: AILevels(settingsURL: settings))
+        if !hide.isEmpty {
+            try JSONSerialization.data(withJSONObject: ["ais": ["noAIEverSees": hide]]).write(to: settings)
+        }
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         for folder in ["Scratch", "Clipboard", "Files/Deep", ".hidden", ".trash"] {
             try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
@@ -35,6 +39,7 @@ private final class Made {
     deinit {
         try? FileManager.default.removeItem(at: root)
         try? FileManager.default.removeItem(at: outside)
+        try? FileManager.default.removeItem(at: settings)
     }
 
     func put(_ data: Data, _ path: String) throws { try data.write(to: root.appendingPathComponent(path)) }
@@ -441,6 +446,26 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         }
         #expect(reply.text.contains("out.png: not available.") && reply.text.contains("doesn't fetch it"))
         for sent in reply.pictures { #expect(sent != hidden) }
+    }
+
+    /// By the person's folder, and by their tag in its companion. A hidden one
+    /// never takes the place of an open one with the same name.
+    @Test func picturesThePersonHidesAreNotThere() async throws {
+        let made = try Made(hide: ["#client", "Files/"])
+        let hidden = png(110, 50), open = png(100, 50)
+        try made.put(hidden, "Files/same.png")
+        try made.put(hidden, "Files/Deep/deep.png")
+        try made.put(hidden, "Scratch/tagged.png")
+        try made.put("#client\n", "Scratch/tagged.png.md")
+        try FileManager.default.createDirectory(at: made.root.appendingPathComponent("Zoo/Far/Away"), withIntermediateDirectories: true)
+        try made.put(open, "Zoo/Far/Away/same.png")
+        try made.put("![[same.png]]\n![[deep.png]]\n![[tagged.png]]\n![](../Files/same.png)\n![[nothing.png]]\n", "Scratch/note.md")
+        let reply = try Reply(try await made.ask("read_note", ["path": .string("Scratch/note.md"), "pictures": .bool(true)]))
+        #expect(reply.pictures.count == 1 && !reply.pictures.contains(hidden))
+        for (number, name) in [(2, "deep.png"), (3, "tagged.png"), (5, "nothing.png")] {
+            #expect(reply.text.contains("Picture \(number) of 5, \(name): not available."))
+        }
+        #expect(!reply.text.contains("Files/Deep") && !reply.text.contains("kept"))
     }
 
     @Test func picturesThatDoNotFitAreNamedWithTheirPath() async throws {

@@ -4,7 +4,9 @@ import Foundation
 
 /// The one rule for what a file's companion says about AIs (ADR-0003).
 /// Everything that hands a file of the base vault to an AI asks here. What the
-/// file says about itself is `NotePrivacy`, and the caller asks that first.
+/// file says about itself and where it is comes from `HiddenFromAIs`, and the
+/// caller asks that first. A companion that `HiddenFromAIs` hides, hides its
+/// file.
 public struct CompanionRule: Sendable {
     public enum Verdict: Equatable, Sendable {
         /// There is no companion, or it leaves nothing out.
@@ -13,8 +15,9 @@ public struct CompanionRule: Sendable {
         case parts(leaveOut: [String], sourceHash: String)
         /// There are marks, but not for the file as it is now.
         case unclear
-        /// A companion is private, damaged or can't be read, or one that may
-        /// belong to this file couldn't be checked.
+        /// A companion is hidden from AIs, damaged or can't be read, or one
+        /// that may belong to this file couldn't be checked. Or nobody knows
+        /// what the person hid.
         case hidden
     }
 
@@ -31,7 +34,8 @@ public struct CompanionRule: Sendable {
 
     /// `hash` is the SHA-256 of the file's bytes, as lowercase hex.
     public func verdict(for file: URL, hash: String) -> Verdict {
-        guard noneIsPrivate(for: file) else { return .hidden }
+        guard let hidden = try? vault.hiddenFromAIs(), noneIsPrivate(for: file, hidden) else { return .hidden }
+        func isPublic(_ companion: Companion) -> Bool { !hidden.hides(data: Data(companion.document.text.utf8)) }
         var found: [Companion] = []
         for store in stores(for: file) {
             // A companion that can't be read may say "private".
@@ -39,9 +43,12 @@ public struct CompanionRule: Sendable {
             switch lookup {
             case .none, .nameTaken: break
             case .found(let companion):
-                guard Self.isPublic(companion) else { return .hidden }
+                guard isPublic(companion) else { return .hidden }
                 found.append(companion)
-            case .movedFrom(let companions): return companions.allSatisfy(Self.isPublic) ? .unclear : .hidden
+            case .movedFrom(let companions):
+                // They are in the folder where this file's own would be.
+                guard let place = try? store.location(for: file), !hidden.hides(at: place.deletingLastPathComponent()) else { return .hidden }
+                return companions.allSatisfy(isPublic) ? .unclear : .hidden
             // One of the notes that couldn't be checked may say "private".
             case .notFullyChecked: return .hidden
             }
@@ -60,6 +67,11 @@ public struct CompanionRule: Sendable {
     /// counts, even one the person wrote by hand with nothing in it but
     /// "private". Cheap, so ask before reading a large file.
     public func noneIsPrivate(for file: URL) -> Bool {
+        guard let hidden = try? vault.hiddenFromAIs() else { return false }
+        return noneIsPrivate(for: file, hidden)
+    }
+
+    private func noneIsPrivate(for file: URL, _ hidden: HiddenFromAIs) -> Bool {
         guard let places = places(for: file) else { return false }
         return places.allSatisfy { place in
             var info = stat()
@@ -68,7 +80,7 @@ public struct CompanionRule: Sendable {
             case S_IFDIR: return true
             case S_IFREG:
                 guard info.st_size <= Self.largestCompanion, let data = try? Data(contentsOf: place) else { return false }
-                return !NotePrivacy.isPrivate(data: data)
+                return !hidden.hides(place, data)
             default: return false
             }
         }
@@ -133,10 +145,6 @@ public struct CompanionRule: Sendable {
 
     private func places(for file: URL) -> [URL]? {
         try? stores(for: file).map { try $0.location(for: file) }
-    }
-
-    private static func isPublic(_ companion: Companion) -> Bool {
-        !NotePrivacy.isPrivate(data: Data(companion.document.text.utf8))
     }
 }
 

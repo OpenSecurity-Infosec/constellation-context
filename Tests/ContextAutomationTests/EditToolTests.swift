@@ -213,7 +213,9 @@ private let readsOnly = "This AI (helper) may read notes but not change them. No
         ] {
             if let json { try b.allow(json) }
             let answer = try await ai.edit([("one", "1")])
-            #expect(answer.failed && answer.text == readsOnly, "\(json ?? "missing")")
+            // One that can't be read may have said what to keep from AIs too.
+            let isUnreadable = ["", "{", "[]", "null", #"{"ais": []}"#].contains(json)
+            #expect(answer.failed && answer.text == (isUnreadable ? HiddenListError.message : readsOnly), "\(json ?? "missing")")
         }
         // Other settings from a later version say nothing about AIs.
         try b.allow(#"{"newThing": 3, "ais": {"known": {"helper": {"may": "writes"}}, "trustedEditsSaveRightAway": "sometimes"}}"#)

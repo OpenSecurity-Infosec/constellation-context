@@ -90,11 +90,15 @@ extension Workspace {
 
     private enum Asker { case person, agent }
 
-    /// The note as this asker may know it: for an AI a private one is missing.
+    /// The note as this asker may know it: for an AI a hidden one is missing.
     private func turnNote(_ path: String, for asker: Asker) -> TurnNote? {
         guard let note = turnNote(path) else { return nil }
         // A companion says which parts of its file no AI may see.
-        if asker == .agent, NotePrivacy.isPrivate(data: Data(note.bytes)) || Companion.isCompanion(note.text) { return nil }
+        if asker == .agent {
+            // The way that was asked for counts too, and `note.url` is the real place.
+            guard let hidden = try? vault.hiddenFromAIs(), !hidden.hides(at: vault.url(forRelativePath: path)),
+                  !hidden.hides(note.url, Data(note.bytes)), !Companion.isCompanion(note.text) else { return nil }
+        }
         return note
     }
 
@@ -380,11 +384,12 @@ extension Workspace {
     }
 
     /// Whether a screen may show what an AI changed in this note: not its name
-    /// and not its words when it is private, or gone and so can't be judged.
+    /// and not its words when it is hidden from AIs, or gone and so can't be judged.
     /// Reads the whole file, so call it off the main thread.
     public func noteSight(_ path: String) -> NoteSight {
         guard let url = resolve(path)?.url, let data = try? Data(contentsOf: url) else { return .gone }
-        return NotePrivacy.isPrivate(data: data) ? .hidden : .open
+        guard let hidden = try? vault.hiddenFromAIs() else { return .hidden }
+        return hidden.hides(url, data) ? .hidden : .open
     }
 
     /// The vault path of an open note, as turns name it. Nil until the note
@@ -417,7 +422,7 @@ extension Workspace {
 
 public enum NoteSight: Sendable {
     case open
-    /// Private.
+    /// Hidden from AIs.
     case hidden
     /// Moved, removed or unreadable.
     case gone

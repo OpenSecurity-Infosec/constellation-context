@@ -47,6 +47,8 @@ struct Rewrite {
     let url: URL
     /// The file as the text was made from it, and its text.
     let old: Data, base: String
+    /// The person's tags that hide a note from AIs, for the joins.
+    var hidden = HiddenFromAIs.onlyPrivate
     var swap: @Sendable (URL, URL) -> Int32 = VaultFile.swap
     /// Keeps a version beside the note, given the words that would get lost.
     /// False when it couldn't.
@@ -69,7 +71,7 @@ struct Rewrite {
             let start = Set(NoteMerge.split(base))
             let from = history.last { NoteMerge.holds(theirs, NoteMerge.split($0).filter { !start.contains($0) }) } ?? base
             // Or from before all of those, and then it never had what it lacks.
-            let joined = NoteMerge.join(base: NoteMerge.common(from, with: theirs), mine: text, theirs: theirs, body: LineMerge.join)
+            let joined = NoteMerge.join(base: NoteMerge.common(from, with: theirs), mine: text, theirs: theirs, hidden: hidden, body: LineMerge.join)
             if !joined.lost.isEmpty, !keep(data, joined.lost) { return false }
             text = joined.text
             return true

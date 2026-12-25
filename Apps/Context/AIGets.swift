@@ -107,7 +107,7 @@ extension ContextWindowController {
         return Task { @MainActor [weak self] in
             let heldBack = await Self.isPrivateNow(pad, id, in: workspace)
             guard let self, self.pad == pad, noteID == id else { return nil }
-            let gets = AIGets(text: note.text, textGuard: Self.textGuard, heldBack: heldBack)
+            let gets = AIGets(text: note.text, textGuard: Self.textGuard(workspace.vault), heldBack: heldBack)
             chrome.aiGets = gets
             return gets
         }

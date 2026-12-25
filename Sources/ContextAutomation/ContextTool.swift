@@ -10,8 +10,8 @@ import Foundation
 public typealias LinkOpener = @Sendable (URL) async throws -> Void
 
 /// What a tool may reach: the shared workspace. Tools go through
-/// `Workspace.apply` like every other mutation path. Privacy is the
-/// shared `NotePrivacy.isPrivate(data:)` on the bytes read, once.
+/// `Workspace.apply` like every other mutation path. What no AI may see is
+/// `BaseVault.hiddenFromAIs()`, asked again for every file.
 public struct ToolContext: Sendable {
     public let workspace: Workspace
     public let openLink: LinkOpener
@@ -144,7 +144,20 @@ public struct ToolRegistry: Sendable {
             throw ToolError.unknownTool(name: name, available: names)
         }
         return await CheckedReply.make(failure: "Tool \(truncatedForMessage(name)) could not complete. Check the arguments and try again.") {
-            try await tool.run(arguments: arguments, context: context)
+            // While nobody knows what the person hid, nothing is given out.
+            func check() throws {
+                do { _ = try context.workspace.vault.hiddenFromAIs() } catch { throw ToolError.message(HiddenListError.message) }
+            }
+            try check()
+            let reply: ToolReply
+            do { reply = try await tool.run(arguments: arguments, context: context) } catch {
+                // If that changed since, a tool answers as if all were gone.
+                try check()
+                throw error
+            }
+            // What was changed stays changed, so that is still said.
+            if tool.readOnlyHint { try check() }
+            return reply
         }
     }
 }

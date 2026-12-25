@@ -1,5 +1,6 @@
 import AppKit
 import ContextDomain
+import ContextHarness
 import ContextIndex
 import ContextVault
 
@@ -11,6 +12,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     /// URLs that arrived before the window existed (cold start), drained
     /// by `applicationDidFinishLaunching` before anything is shown.
     private(set) var pendingURLs: [URL] = []
+    private var hiddenListWatcher: HiddenListWatcher?
 
     static func main() {
         let app = NSApplication.shared
@@ -36,6 +38,8 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = buildMenu()
+        // Before anything opens a vault, which asks it what AIs may see.
+        HiddenList.standard = .settings(ContextSettings.fileURL)
         migrateObsidianSetting()
         let controller = ContextWindowController(index: AppIndex(databaseURL: IndexStore.defaultDatabaseURL()))
         main = controller
@@ -56,6 +60,12 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         controller.startClipboardHistory()
         UsageMetering.refreshRules()
         ClipboardRelayer.changed = { [weak controller] in controller?.startClipboardHistory() }
+        HiddenListRelayer.changed = { [weak controller] in controller?.hiddenListChanged() }
+        hiddenListWatcher = HiddenListWatcher(url: ContextSettings.fileURL) {
+            guard HiddenListWatcher.adopt(from: ContextSettings.fileURL, into: &ContextSettings.shared) else { return }
+            HiddenListRelayer.panel?.refreshHiddenListFromStore()
+            HiddenListRelayer.changed()
+        }
         // Cold start: a queued link is handled before the window first
         // fronts, so `show` lands on its note instead of flashing the
         // last one. Only when no link presented anything (e.g. a missing

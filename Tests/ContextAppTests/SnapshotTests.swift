@@ -117,7 +117,7 @@ import Testing
         controller.appendToCurrent("Larkspur kickoff\nPriya, Tom and Ada on the call\nstart Jan 11, two weeks\nvendor portal login: password: hunter2-correct-horse")
         controller.render()
         _ = try workspace.apply(.createProject(name: "Larkspur"))
-        let gets = AIGets(text: controller.note.text, textGuard: ContextWindowController.textGuard)
+        let gets = AIGets(text: controller.note.text, textGuard: ContextWindowController.textGuard(workspace.vault))
         let popover = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 320, height: 240), styleMask: [.borderless], backing: .buffered, defer: false)
         defer { popover.orderOut(nil) }
         popover.contentView = NSHostingView(rootView: AIGetsView(gets: gets).background(Color(nsColor: .windowBackgroundColor)))
