@@ -6,7 +6,7 @@ This is the operating contract for humans and coding agents in this repo. Follow
 
 ## Branches
 
-`master` is the single line of development. The `pivot` branch was merged into it on 2026-11-12 and is retired; do not commit to it. The pre-pivot Antinote-parity line is kept read-only as the tag `archive/master-parity-2026-11-12`; what was ported from it is in `Plans/active/master-port-triage.md`. Work only on `master`, and push to `origin/master` (cortex02 builds, tests, and installs it; see `Docs/Quickstart.md`).
+`master` is the single line of development. The `pivot` branch was merged into it on 2026-11-12 and is retired; do not commit to it. The pre-pivot Antinote-parity line is kept read-only as the tag `archive/master-parity-2026-11-12`; what was ported from it is in `Plans/active/master-port-triage.md`. During the sprint, each card is built on its own branch from `master` and lands on `master` after review. Push to `origin/master` (cortex02 builds, tests, and installs it; see `Docs/Quickstart.md`).
 
 ## Sources of truth
 
@@ -17,15 +17,22 @@ This is the operating contract for humans and coding agents in this repo. Follow
 
 If the code and these documents disagree, stop and reconcile them before you add another code path. If a request conflicts with the Vision, say so and ask before you build.
 
-## T3 Code model usage
+## Models and roles (Context sprint, from 2026-12-24)
 
-When working in T3 Code threads on apps01, pick the model from the kind of work:
+This replaces the older model list for the sprint. An orchestrator may change a default with a reason.
 
-- **UI work:** Opus 5.5 — provider `claudeAgent`, model `claude-opus-5-5`.
-- **Everything else major:** Neon — provider `antigravity`, model `gemini-4-neon`.
-- **Tight fixes and focused work:** Sol 6.2 — provider `codex`, model `gpt-6.2-sol`. Give Sol explicit, detailed instructions so it stays on topic.
+| Role | Model | Reasoning | Used for |
+| --- | --- | --- | --- |
+| Orchestrator, hard thinking | Opus 5.6 (`claudeAgent`, `claude-opus-5-6`) | High | Splitting work, contracts, reviews, merges |
+| Implementer, judgment needed | Opus 5.6 | Low | Changes across modules, windows and focus, saved notes |
+| Implementer, clear card | Ember 1.1 | High to extra high | Cards with exact files, code and checks |
+| Middle work | Sonnet 5.6 (`claude-sonnet-5-6`) | Medium | Test data, docs, small clean-ups. Use lightly |
 
-Spin off subagents with the orchestrator v2 tools on T3's built-in `t3-code` MCP server: `delegate_task` to start a child, `orchestrator_capabilities` to list providers, models and options, then `task_status` and `task_cancel` to follow or stop a child. Prefer `delegate_task` over doing every slice in one turn. Use `create_threads` or `t3_thread_launch` only for new top-level threads, not for subagents.
+Ember 1.1 is offered by provider `muse` when that is enabled, and otherwise by `opencode` as `cxn-router/muse-ember-1.1`, where High is the most it can be set to. Check `orchestrator_capabilities` for what is available.
+
+- One card, one branch, one agent. Two agents never edit the same file at the same time; parallel work uses separate worktrees.
+- Whoever wrote a change does not approve it.
+- Card state lives in `Plans/active/context-sprint-status.md`.
 
 ## Product rules that are easy to regress
 
@@ -108,5 +115,7 @@ Status claims in `README.md` and in your reports must be true. Mark a feature "S
 ## Repo hygiene
 
 - Never commit build output. `.build/` is gitignored.
-- Do not commit or push unless the user asks.
+- Commit and push every finished step. Cards go to their own branch first; only the orchestrator lands reviewed work on `master`.
+- Never push a `master` that does not build or pass tests: cortex02 installs it by itself.
+- This repository is public. Never commit client names, private notes, or details of private repositories.
 - Keep the conventions aligned with Crew (`~/Projects/Crew`) and Cue (`~/Projects/cue`). When you are unsure, copy their pattern.
