@@ -1,0 +1,173 @@
+import ContextDocuments
+import ContextDomain
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+
+@Suite struct ImageReaderTests {
+    private func pngURL(_ image: CGImage, _ name: String) throws -> URL {
+        let url = Fixtures.tempURL(name).appendingPathExtension("png")
+        try Fixtures.write(image, to: url, utType: .png)
+        return url
+    }
+
+    @Test func imageTextIsReadInBlocksWithAreas() async throws {
+        let (image, _) = try Fixtures.textImage(size: CGSize(width: 1600, height: 1100), lines: [
+            (text: "Harbour lantern", at: CGPoint(x: 120, y: 850), fontSize: 110),
+            (text: "signal fires", at: CGPoint(x: 120, y: 620), fontSize: 110),
+        ])
+        let url = try pngURL(image, "photo")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let before = try Fixtures.snapshot(url)
+
+        let opened = try await DocumentRegistry.standard.adding(ImageReader()).open(url)
+        let text = opened.passagesForPerson.map(\.text).joined(separator: " ").lowercased()
+        #expect(text.contains("harbour lantern"))
+        #expect(opened.passagesForPerson.first?.id == "i1#1")
+        #expect(opened.passagesForPerson.first?.place == "Image")
+        #expect(opened.passagesForPerson.allSatisfy { !$0.areas.isEmpty })
+
+        let after = try Fixtures.snapshot(url)
+        #expect(after.bytes == before.bytes)
+        #expect(after.modified == before.modified)
+
+        // Same ids on a second read of the unchanged file.
+        let again = try await DocumentRegistry.standard.adding(ImageReader()).open(url)
+        #expect(again.passagesForPerson.map { $0.id } == opened.passagesForPerson.map { $0.id })
+    }
+
+    @Test func countingRecognizerSeesPresentedSizeForRotatedImage() async throws {
+        // Stored landscape with EXIF orientation 6 (rotate 90 CW to show):
+        // the recogniser must receive the presented, portrait picture.
+        let (image, _) = try Fixtures.textImage(size: CGSize(width: 1600, height: 1000), lines: [
+            (text: "Sideways", at: CGPoint(x: 200, y: 500), fontSize: 110),
+        ])
+        let url = Fixtures.tempURL("rotated").appendingPathExtension("jpg")
+        try Fixtures.write(
+            image, to: url, utType: .jpeg,
+            properties: [kCGImagePropertyOrientation: 6]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let counter = CountingRecognizer(blocks: [
+            RecognizedBlock(text: "Sideways", x: 0.4, y: 0.4, width: 0.2, height: 0.1),
+        ])
+        _ = try await DocumentRegistry.standard.adding(ImageReader(recognizer: counter)).open(url)
+        #expect(counter.calls == 1)
+        #expect(counter.sizes.first?.width == 1000)
+        #expect(counter.sizes.first?.height == 1600)
+    }
+
+    @Test func rotatedImageAreasLandOnTheWord() async throws {
+        let (image, _) = try Fixtures.textImage(size: CGSize(width: 1600, height: 1000), lines: [
+            (text: "Sideways", at: CGPoint(x: 200, y: 500), fontSize: 110),
+        ])
+        let url = Fixtures.tempURL("rotated2").appendingPathExtension("jpg")
+        try Fixtures.write(
+            image, to: url, utType: .jpeg,
+            properties: [kCGImagePropertyOrientation: 6]
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let opened = try await DocumentRegistry.standard.adding(ImageReader()).open(url)
+        let passage = opened.passagesForPerson.first { $0.text.lowercased().contains("sideways") }
+        let area = try #require(passage?.areas.first)
+        #expect(area.page == 1)
+
+        // Decode presented (EXIF applied) the way the reader does, then
+        // check the word's ink is inside the passage's area.
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let presented = CGImageSourceCreateThumbnailAtIndex(
+                  source, 0,
+                  [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true,
+                      kCGImageSourceCreateThumbnailWithTransform: true,
+                      kCGImageSourceThumbnailMaxPixelSize: 1600,
+                  ] as CFDictionary
+              )
+        else {
+            Issue.record("could not decode presented image")
+            return
+        }
+        let probe = try Fixtures.darkPixels(presented)
+        let rect = CGRect(
+            x: area.x * Double(probe.width), y: area.y * Double(probe.height),
+            width: area.width * Double(probe.width), height: area.height * Double(probe.height)
+        )
+        #expect(Fixtures.darkCount(in: rect, of: probe) > 200)
+    }
+
+    @Test func imageBombIsRefusedBeforeDecoding() async throws {
+        // A valid tiny PNG whose IHDR is patched to claim 100000x100000
+        // (with a corrected CRC) -- a few hundred bytes on disk.
+        let (image, _) = try Fixtures.textImage(size: CGSize(width: 64, height: 64), lines: [])
+        var data = try {
+            let url = try pngURL(image, "tiny")
+            defer { try? FileManager.default.removeItem(at: url) }
+            return try Data(contentsOf: url)
+        }()
+        // PNG: 8-byte signature, then IHDR length(4)+type(4)+data(13)+CRC(4).
+        let width: UInt32 = 100_000
+        let height: UInt32 = 100_000
+        data[16] = UInt8((width >> 24) & 0xff); data[17] = UInt8((width >> 16) & 0xff)
+        data[18] = UInt8((width >> 8) & 0xff); data[19] = UInt8(width & 0xff)
+        data[20] = UInt8((height >> 24) & 0xff); data[21] = UInt8((height >> 16) & 0xff)
+        data[22] = UInt8((height >> 8) & 0xff); data[23] = UInt8(height & 0xff)
+        let crc = Self.pngCRC32(data[12..<29])
+        data[29] = UInt8((crc >> 24) & 0xff); data[30] = UInt8((crc >> 16) & 0xff)
+        data[31] = UInt8((crc >> 8) & 0xff); data[32] = UInt8(crc & 0xff)
+
+        let url = Fixtures.tempURL("bomb").appendingPathExtension("png")
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        await #expect(throws: VisualDocumentError.imageTooLarge) {
+            _ = try await DocumentRegistry.standard.adding(ImageReader()).open(url)
+        }
+    }
+
+    @Test func damagedAndEmptyImagesGiveTypedErrors() async throws {
+        let damaged = Fixtures.tempURL("damaged").appendingPathExtension("png")
+        var damagedData = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        damagedData.append(Data("junk".utf8))
+        try damagedData.write(to: damaged)
+        defer { try? FileManager.default.removeItem(at: damaged) }
+        await #expect(throws: VisualDocumentError.damaged) {
+            _ = try await DocumentRegistry.standard.adding(ImageReader()).open(damaged)
+        }
+
+        let empty = Fixtures.tempURL("empty").appendingPathExtension("png")
+        try Data().write(to: empty)
+        defer { try? FileManager.default.removeItem(at: empty) }
+        let file = try DocumentFile(reading: empty)
+        await #expect(throws: VisualDocumentError.empty) {
+            _ = try await ImageReader().passages(of: file)
+        }
+    }
+
+    @Test func tiffAndHeicInputsAreRead() async throws {
+        let (image, _) = try Fixtures.textImage(size: CGSize(width: 1200, height: 800), lines: [
+            (text: "Harbour lantern", at: CGPoint(x: 100, y: 500), fontSize: 90),
+        ])
+        for (ext, type) in [("tiff", UTType.tiff), ("heic", UTType.heic)] {
+            let url = Fixtures.tempURL(ext).appendingPathExtension(ext)
+            try Fixtures.write(image, to: url, utType: type)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let opened = try await DocumentRegistry.standard.adding(ImageReader()).open(url)
+            let text = opened.passagesForPerson.map(\.text).joined(separator: " ").lowercased()
+            #expect(text.contains("harbour"))
+        }
+    }
+
+    static func pngCRC32(_ bytes: some Collection<UInt8>) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc >> 1) ^ (0xEDB8_8320 & (0 &- (crc & 1)))
+            }
+        }
+        return crc ^ 0xFFFF_FFFF
+    }
+}
