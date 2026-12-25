@@ -121,6 +121,28 @@ private enum TestFeature: Feature {
         #expect(MoreSwitch.allCases.map(\.rawValue) == ["general.vimMode", "general.typewriterScroll", "general.spelling"])
     }
 
+    @Test func escClosesTheMorePanelWhileTheEditorHasFocus() throws {
+        let controller = makeController()
+        defer { controller.window.orderOut(nil) }
+        controller.window.makeKeyAndOrderFront(nil)
+        controller.render()
+        pump(0.2)
+        controller.toggleMorePanel()
+        pump(0.2)
+        let text = try #require(controller.window.firstResponder as? ContextTextView)
+        let esc = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                windowNumber: controller.window.windowNumber, context: nil,
+                                                characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                                isARepeat: false, keyCode: 53))
+        #expect(controller.chrome.morePanel)
+        text.keyDown(with: esc)
+        #expect(!controller.chrome.morePanel)
+    }
+
+    @Test func onlySwitchesThatDoSomethingAreShown() {
+        #expect(MoreSwitch.shown == [.vim])
+    }
+
     // MARK: Board 4
 
     @Test(.enabled(if: boardPicturesEnabled)) func board04Vim() throws {

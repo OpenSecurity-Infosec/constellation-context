@@ -3,8 +3,7 @@ import ContextDomain
 import ContextStore
 import SwiftUI
 
-/// The overlay's settings panel. It slides in from the right edge (⌥⌘I or
-/// ⋯ › Inspector) with the current pad's project, delivery, AI, and look.
+/// The overlay's settings panel. It slides in from the right edge (⋯ › Inspector) with the current pad's project, delivery, AI, and look.
 /// The window grows to make room, so the text stays where it was. It
 /// replaces the nested Project › Deliver To menus for everyday use.
 struct NoteInspector: View {

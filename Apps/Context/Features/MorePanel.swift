@@ -15,7 +15,7 @@ struct MorePanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(spacing: 22) {
-                ForEach(MoreSwitch.allCases, id: \.self) { item in
+                ForEach(MoreSwitch.shown, id: \.self) { item in
                     HStack {
                         Text(item.title)
                             .font(.system(size: 15))

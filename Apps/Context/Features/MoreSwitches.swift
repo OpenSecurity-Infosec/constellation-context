@@ -8,6 +8,11 @@ enum MoreSwitch: String, CaseIterable {
     case typewriter = "general.typewriterScroll"
     case spelling = "general.spelling"
 
+    /// The switches the panel shows. Typewriter scroll and Spelling are left
+    /// out until feat/editor-extensions makes the editor react to them: a
+    /// control that does nothing is never shown. Add them back here then.
+    static let shown: [MoreSwitch] = [.vim]
+
     var title: String {
         switch self {
         case .vim: "Vim mode"
