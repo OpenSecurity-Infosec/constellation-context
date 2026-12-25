@@ -1,165 +1,169 @@
-@testable import ContextAI
+import ContextAI
 import Foundation
 import Testing
 
-/// Deterministic RNG (SplitMix64) so every random run is exactly
-/// reproducible from its printed seed.
-struct SplitMix64: Sendable {
-    var state: UInt64
-    mutating func next() -> UInt64 {
-        state &+= 0x9E3779B97F4A7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
-        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
-        return z ^ (z >> 31)
-    }
-    mutating func int(_ bound: Int) -> Int {
-        bound <= 0 ? 0 : Int(next() % UInt64(bound))
-    }
-}
-
+/// Random editing in a text view this file models by itself. It knows
+/// nothing of how the suggester works, only what it must never do.
 @Suite @MainActor struct SuggestRandomTests {
-    /// 400 sequences x 50 events = 20,000 random events against a
-    /// simple reference document. After every event: what is shown
-    /// continues the text at the cursor (anchor + consumed ==
-    /// reference before-cursor), nothing shows after clear, and at
-    /// most one automatic request is ever open at the transport.
-    @Test func randomEventSequencesKeepInvariants() async {
-        let totalEvents = 400 * 50
-        for sequence in 0..<400 {
-            let seed = UInt64(0x5EED_0000 + sequence)
-            print("suggest-random seed=\(seed) sequence=\(sequence)")
-            await runSequence(seed: seed, events: 50)
+    struct Random { // SplitMix64
+        var state: UInt64
+        mutating func below(_ n: Int) -> Int {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state; z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9; z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return Int((z ^ (z >> 31)) % UInt64(n))
         }
-        print("suggest-random total events=\(totalEvents)")
     }
 
-    @MainActor
-    func runSequence(seed: UInt64, events: Int) async {
-        var rng = SplitMix64(state: seed)
-        let clock = FakeClock()
-        let transport = FakeSuggestTransport()
-        transport.clock = clock
-        transport.delayMilliseconds = 200
-        let replies = [
-            " and then some more words",
-            " continues here now today",
-            " more text follows onward",
-            " final words land here",
-        ]
-        transport.replyFor = { _, index in replies[index % replies.count] }
-        var settings = SuggestSettings()
-        settings.waitMilliseconds = 300
-        let suggester = Suggester(clients: [suggestClient(transport)], settings: settings, clock: clock)
+    @MainActor final class TextView {
+        var text = NSMutableString(string: "Alpha beta gamma delta.\nSecond line is here.\n\nThird one.")
+        var selection = NSRange(location: 0, length: 0), marked: NSRange?
+        var undo: [(String, NSRange)] = []
+        let d: Desk
+        init(_ d: Desk) { self.d = d; selection.location = text.length }
 
-        var chars = Array("Alpha beta gamma delta epsilon zeta.")
-        var cursor = chars.count
-        var composing = false
-        var enabled = true
-
-        func beforeText() -> String { String(chars[..<cursor]) }
-        func afterText() -> String { String(chars[cursor...]) }
-        func report() {
-            suggester.contextChanged(document: String(chars), before: beforeText(), after: afterText())
+        var before: String { text.substring(to: selection.location) }
+        var line: String { String(text.substring(from: NSMaxRange(selection)).prefix { $0 != "\n" }) }
+        var inFence: Bool {
+            var open = 0 // How many backticks opened it.
+            for line in before.components(separatedBy: "\n") {
+                let ticks = line.prefix { $0 == "`" }.count, rest = line.dropFirst(ticks)
+                if open == 0, ticks >= 3, !rest.contains("`") { open = ticks } else if open > 0, ticks >= open, rest.trimmingCharacters(in: .whitespaces).isEmpty { open = 0 }
+            }
+            return open > 0
         }
-        func insert(_ text: String) {
-            let word = Array(text)
-            chars.insert(contentsOf: word, at: cursor)
-            cursor += word.count
+        func tell() { d.s.update(text: text, selection: selection, isComposing: marked != nil) }
+
+        func replace(_ range: NSRange, _ new: String, tells: Int = 2) {
+            undo.append((text as String, selection))
+            text.replaceCharacters(in: range, with: new)
+            selection = NSRange(location: range.location + (new as NSString).length, length: 0)
+            for _ in 0..<tells { tell() } // Selection first, then text.
         }
+        func type(_ s: String) { let r = marked ?? selection; marked = nil; replace(r, s) }
+        func mark(_ s: String) {
+            let r = marked ?? selection
+            text.replaceCharacters(in: r, with: s)
+            marked = NSRange(location: r.location, length: (s as NSString).length)
+            selection = NSRange(location: NSMaxRange(marked ?? r), length: 0); tell(); tell()
+        }
+        func delete(forward: Bool) {
+            guard marked == nil else { return }
+            var r = selection
+            if r.length == 0 {
+                if forward { guard r.location < text.length else { return }; r = text.rangeOfComposedCharacterSequence(at: r.location) }
+                else { guard r.location > 0 else { return }; r = text.rangeOfComposedCharacterSequence(at: r.location - 1) }
+            }
+            replace(r, "")
+        }
+        func undoLast() {
+            guard marked == nil, let (old, sel) = undo.popLast() else { return }
+            text.setString(old); selection = sel; tell() // Undo reports only the selection.
+        }
+        func select(_ at: Int, _ length: Int) {
+            guard marked == nil else { return }
+            let start = at < text.length ? text.rangeOfComposedCharacterSequence(at: at).location : at
+            var end = min(text.length, start + length)
+            if end < text.length, end > start { end = text.rangeOfComposedCharacterSequence(at: end).location }
+            selection = NSRange(location: start, length: max(0, end - start)); tell()
+        }
+        func outside(_ new: String) {
+            guard marked == nil else { return }
+            text.setString(new); selection = NSRange(location: min(selection.location, text.length), length: 0); tell()
+        }
+        func switchNote(closes: Bool) {
+            if closes { d.s.close() }
+            marked = nil; undo = []; text = NSMutableString(string: "Fresh note words.\nMore of it here."); selection = NSRange(location: text.length, length: 0); tell()
+        }
+    }
 
-        suggester.noteChanged(document: String(chars), before: beforeText(), after: afterText())
-        report()
-
-        for step in 0..<events {
-            let event = rng.int(12)
-            var wasClear = false
-            switch event {
-            case 0: // type a word at the cursor
-                let word = ["next", "more", "then", "word", "alpha"][rng.int(5)]
-                let text = (cursor > 0 && chars[cursor - 1] != " " && chars[cursor - 1] != "\n") ? " " + word : word
-                suggester.typed(text)
-                insert(text)
-                report()
-            case 1: // type a character
-                let ch = Character(["x", "y", ".", " ", "🎉"][rng.int(5)])
-                suggester.typed(String(ch))
-                insert(String(ch))
-                report()
-            case 2: // sentence end, invites a suggestion
-                insert(rng.int(2) == 0 ? "." : ". ")
-                report()
-            case 3: // move the cursor
-                cursor = rng.int(chars.count + 1)
-                report()
-            case 4: // advance virtual time
-                await clock.advance(byMilliseconds: rng.int(900))
-                await pump(turns: 40)
-            case 5: // take all
-                if let taken = suggester.takeAll() {
-                    // Reference: text before cursor grows by exactly taken.
-                    let expected = beforeText() + taken
-                    insert(taken)
-                    #expect(beforeText() == expected, "seed \(seed) step \(step): takeAll text")
-                }
-                report()
-            case 6: // take one word
-                if let taken = suggester.takeOneWord() {
-                    let expected = beforeText() + taken
-                    insert(taken)
-                    #expect(beforeText() == expected, "seed \(seed) step \(step): takeOneWord text")
-                }
-                report()
-            case 7: // cycle models (single model: harmless)
-                if rng.int(2) == 0 { suggester.nextModel() } else { suggester.previousModel() }
-            case 8: // clear
-                suggester.clear()
-                wasClear = true
-            case 9: // ask by hand, or toggle composing
-                if rng.int(2) == 0 {
-                    suggester.requestByHand()
-                } else if composing {
-                    suggester.composingEnded()
-                    composing = false
-                } else {
-                    suggester.composingBegan()
-                    composing = true
-                }
-            case 10: // backspace
-                if cursor > 0 {
-                    chars.remove(at: cursor - 1)
-                    cursor -= 1
-                }
-                report()
-            default: // new note, or enable/disable
-                if rng.int(2) == 0 {
-                    chars = Array("Fresh note words here now.")
-                    cursor = chars.count
-                    composing = false
-                    suggester.noteChanged(document: String(chars), before: beforeText(), after: afterText())
-                    report()
-                } else {
-                    enabled.toggle()
-                    suggester.setEnabled(enabled)
+    @Test func neverAnythingWrong() async {
+        let perSequence = 60, sequences = 1100
+        var events = 0, shown = 0, asked = 0, taken = 0, failures = 0
+        for n in 0..<sequences where failures < 5 {
+            let seed = UInt64(0x2A_0000 + n); var r = Random(state: seed)
+            if n % 100 == 0 { print("suggest-random seeds from \(seed)") }
+            let d = Desk(models: 2, delay: 150), v = TextView(d)
+            let replies = ["and all llamas sleep", "Then we left.", "so it goes on and on", "wörter 🎉 später"]
+            var asks: [(before: String, line: String, reply: String, byHand: Bool)] = []
+            var alone: [(String, String)] = [] // Asked by itself in this note.
+            var byHand = false, step = 0, act = ""
+            func fail(_ what: String) { failures += 1; Issue.record("seed \(seed) step \(step) \(act): \(what)") }
+            for (m, model) in d.models.enumerated() {
+                model.reply = { replies[($0 + m) % replies.count] }
+                model.onCall = { [weak d, weak v] in
+                    guard let d, let v, let call = d.models[m].calls.last else { return }
+                    if !d.mayRead.on { fail("asked about a private note") }
+                    if v.marked != nil || v.selection.length > 0 { fail("asked while composing or selecting") }
+                    if m == 0 {
+                        if call.page != v.before { fail("sent another page than the one before the cursor") }
+                        if !byHand {
+                            if !v.line.isEmpty { fail("asked by itself in the middle of a line") }
+                            if v.inFence { fail("asked by itself in code: \(v.before.debugDescription)") }
+                            if alone.contains(where: { $0 == (v.before, v.line) }) { fail("asked the same twice") }
+                            alone.append((v.before, v.line))
+                        }
+                    }
+                    asks.append((call.page, m == 0 ? v.line : asks.last?.line ?? "", call.reply, m > 0 || byHand))
                 }
             }
-
-            // Invariants after every event.
-            if wasClear {
-                #expect(suggester.presentation == nil, "seed \(seed) step \(step): shown after clear")
+            v.tell()
+            while step < perSequence {
+                step += 1; events += 1
+                switch r.below(20) {
+                case 0, 1, 2: act = "type offer"; if let c = d.shown?.first { v.type(String(c)) }
+                case 3: act = "type"; v.type([" ", "a", "l", "x", "🎉", "é"][r.below(6)])
+                case 4: act = "sentence"; v.type(" We went out.")
+                case 5: act = "return"; v.type("\n")
+                case 6: act = "fence"; v.type(["`", "\n```\n"][r.below(2)])
+                case 7: act = "delete"; v.delete(forward: false)
+                case 8: act = "delete forward"; v.delete(forward: true)
+                case 9: act = "undo"; v.undoLast()
+                case 10: act = "move"; v.select(r.below(v.text.length + 1), 0)
+                case 11: act = "to end"; v.select(v.text.length, 0)
+                case 12: act = "select"; v.select(r.below(v.text.length + 1), r.below(9))
+                case 13: act = "mark"; v.mark([d.shown.map { String($0.prefix(1)) } ?? "´", "ni", "に"][r.below(3)])
+                case 14: act = "commit"; if v.marked != nil { v.type("é ok.") }
+                case 15:
+                    act = "outside"
+                    let old = v.text as String
+                    v.outside([old + "\nAppended.", "New first.\n" + old, old.replacingOccurrences(of: "\n", with: " ")][r.below(3)])
+                case 16: act = "privacy"; d.mayRead.on.toggle(); if r.below(3) > 0 || !d.mayRead.on { d.s.privacyMayHaveChanged() }
+                case 17: act = "switch"; if r.below(3) == 0 { let closes = r.below(2) == 0; if closes { alone = [] }; v.switchNote(closes: closes) }
+                case 18:
+                    act = "take"
+                    if let t = r.below(2) == 0 ? d.s.takeAll() : d.s.takeWord() { taken += 1; v.replace(v.selection, t) }
+                default:
+                    act = "command"
+                    switch r.below(4) {
+                    case 0: byHand = true; d.s.askByHand(); await d.settle(); byHand = false
+                    case 1: d.s.nextModel()
+                    case 2: d.s.previousModel()
+                    default: d.s.clear(); if d.shown != nil { fail("shown after Esc") }
+                    }
+                }
+                for wait in [0, [0, 0, 100, 400, 900][r.below(5)]] {
+                    if wait > 0 { await d.pass(wait) }
+                    guard let offer = d.shown else { continue }
+                    shown += 1
+                    if !d.mayRead.on { fail("shown in a private note") }
+                    if v.marked != nil { fail("shown while composing") }
+                    if v.selection.length > 0 { fail("shown with a selection") }
+                    let fits = asks.contains { ask in
+                        v.line == ask.line && v.before.hasPrefix(ask.before)
+                            && ["", " "].contains { gap in ["", " "].contains { ask.before + gap + ask.reply + $0 == v.before + offer } }
+                    }
+                    if !fits { fail("shown \(offer.debugDescription) after \(v.before.suffix(30).debugDescription)") }
+                }
             }
-            if let presentation = suggester.presentation {
-                #expect(suggester.offers.indices.contains(suggester.shown), "seed \(seed) step \(step): shown index")
-                let offer = suggester.offers[suggester.shown]
-                let consumed = offer.full.dropLast(offer.left.count)
-                #expect(presentation.text == offer.left, "seed \(seed) step \(step): presentation text")
-                #expect(offer.full.hasPrefix(consumed), "seed \(seed) step \(step): full prefix")
-                #expect(offer.anchorBefore + String(consumed) == beforeText(),
-                        "seed \(seed) step \(step): shown text must continue the cursor text; anchor=\(offer.anchorBefore.debugDescription) consumed=\(String(consumed).debugDescription) before=\(beforeText().debugDescription)")
-                #expect(String(consumed) + offer.left == offer.full, "seed \(seed) step \(step): consumed + left == full")
-            }
-            #expect(transport.maxConcurrent <= 1,
-                    "seed \(seed) step \(step): more than one automatic request open")
+            if d.models.contains(where: { $0.mostOpen > 1 }) { fail("two requests to one model at once") }
+            // Whatever happened, it isn't stuck.
+            act = "at the end"; d.mayRead.on = true; alone = []; v.switchNote(closes: true)
+            v.type("\nWe are all done here."); let count = d.model.calls.count
+            await d.pass(1000)
+            if d.model.calls.count != count + 1 || d.shown == nil { fail("stuck") }
+            asked += asks.count
         }
+        print("suggest-random: \(events) events, asked \(asked), looked at \(shown) shown, taken \(taken)")
+        #expect(shown > 1000 && asked > 1000 && taken > 100)
     }
 }

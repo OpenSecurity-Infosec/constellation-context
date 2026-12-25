@@ -1,109 +1,146 @@
-import ContextAI
+@testable import ContextAI
 import Foundation
 import Testing
 
-final class FakeClock: SuggestClock, @unchecked Sendable {
-    private struct Sleeper {
-        var id: UUID
-        var deadline: Int64
-        var continuation: CheckedContinuation<Void, Error>
-    }
+/// Things a test holds up until it says so, or until the waiting task is
+/// cancelled.
+final class Held: @unchecked Sendable {
     private let lock = NSLock()
-    private var now: Int64 = 0
-    private var sleepers: [Sleeper] = []
+    private var waiting: [UUID: CheckedContinuation<Void, Error>] = [:]
+    var count: Int { lock.withLock { waiting.count } }
 
-    func nowMilliseconds() -> Int64 { lock.withLock { now } }
-    var pendingSleepers: Int { lock.withLock { sleepers.count } }
-
-    func sleep(milliseconds: Int) async throws {
-        if Task.isCancelled { throw CancellationError() }
-        let id = UUID()
-        let deadline = nowMilliseconds() + Int64(max(0, milliseconds))
+    func wait(_ id: UUID = UUID()) async throws {
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                var resumeCancelled = false
-                var resumeNow = false
-                lock.withLock {
-                    if Task.isCancelled { resumeCancelled = true }
-                    else if deadline <= now { resumeNow = true }
-                    else { sleepers.append(Sleeper(id: id, deadline: deadline, continuation: continuation)) }
+            try await withCheckedThrowingContinuation { c in
+                let isCancelled = lock.withLock { () -> Bool in
+                    if Task.isCancelled { return true }
+                    waiting[id] = c
+                    return false
                 }
-                if resumeCancelled { continuation.resume(throwing: CancellationError()) }
-                else if resumeNow { continuation.resume() }
+                if isCancelled { c.resume(throwing: CancellationError()) }
             }
         } onCancel: {
-            var taken: Sleeper?
-            lock.withLock {
-                if let idx = sleepers.firstIndex(where: { $0.id == id }) { taken = sleepers.remove(at: idx) }
-            }
-            taken?.continuation.resume(throwing: CancellationError())
+            lock.withLock { waiting.removeValue(forKey: id) }?.resume(throwing: CancellationError())
         }
     }
-
-    /// Move virtual time forward, waking every sleeper whose
-    /// deadline has passed, in deadline order. Yields first so a
-    /// sleeper task scheduled just before this call (the
-    /// suggester's wait task, a timeout task, a transport delay)
-    /// registers its deadline against the *old* virtual time,
-    /// exactly as a real clock would measure from the call.
-    @MainActor
-    func advance(byMilliseconds ms: Int) async {
-        for _ in 0..<50 { await Task.yield() }
-        var due: [Sleeper] = []
-        lock.withLock {
-            now += Int64(max(0, ms))
-            due = sleepers.filter { $0.deadline <= now }.sorted { $0.deadline < $1.deadline }
-            sleepers.removeAll { $0.deadline <= now }
-        }
-        for s in due { s.continuation.resume() }
+    func release(_ id: UUID) { lock.withLock { waiting.removeValue(forKey: id) }?.resume() }
+    func releaseAll() {
+        for c in lock.withLock({ let all = Array(waiting.values); waiting = [:]; return all }) { c.resume() }
     }
 }
 
-final class FakeSuggestTransport: ModelTransport, @unchecked Sendable {
+/// A clock the test moves.
+final class FakeClock: SuggestClock, @unchecked Sendable {
     private let lock = NSLock()
-    private var _calls = 0
-    private var _bodies: [Data] = []
-    private var _concurrent = 0
-    private var _maxConcurrent = 0
-    private var _cancelled = 0
-    var clock: FakeClock?
-    var delayMilliseconds = 0
-    var replyFor: @Sendable (Data, Int) -> String = { _, _ in " and then it worked" }
+    private var now = 0
+    private var due: [UUID: Int] = [:]
+    let held = Held()
 
-    var calls: Int { lock.withLock { _calls } }
-    var bodies: [Data] { lock.withLock { _bodies } }
-    var maxConcurrent: Int { lock.withLock { _maxConcurrent } }
-    var cancelledCount: Int { lock.withLock { _cancelled } }
+    func sleep(milliseconds: Int) async throws {
+        let id = UUID()
+        lock.withLock { due[id] = now + milliseconds }
+        defer { lock.withLock { due[id] = nil } }
+        try await held.wait(id)
+    }
+    /// The next moment anything is due, up to `limit`, then wakes it.
+    /// Returns false when nothing is due any more.
+    fileprivate func step(to limit: Int) -> Bool {
+        let ids = lock.withLock { () -> [UUID] in
+            guard let next = due.values.min(), next <= limit else { now = max(now, limit); return [] }
+            now = max(now, next)
+            return due.filter { $0.value <= next }.map(\.key)
+        }
+        for id in ids { held.release(id) }
+        return !ids.isEmpty
+    }
+    var time: Int { lock.withLock { now } }
+}
+
+final class FakeTransport: ModelTransport, @unchecked Sendable {
+    struct Call: Sendable { var system, page: String; var cap: Int?; var reply: String }
+    private let lock = NSLock()
+    private var _calls: [Call] = [], open = 0, _mostOpen = 0, _cancelled = 0
+    let clock: FakeClock
+    var delay = 0
+    var reply: @Sendable (Int) -> String = { _ in "and then it worked" }
+    /// Runs on the main thread when a request arrives.
+    var onCall: (@MainActor @Sendable () -> Void)?
+    init(_ clock: FakeClock) { self.clock = clock }
+
+    var calls: [Call] { lock.withLock { _calls } }
+    var mostOpen: Int { lock.withLock { _mostOpen } }
+    var cancelled: Int { lock.withLock { _cancelled } }
 
     func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
-        let index = lock.withLock { () -> Int in
-            let i = _calls; _calls += 1; _bodies.append(body); _concurrent += 1; _maxConcurrent = max(_maxConcurrent, _concurrent); return i
+        try Task.checkCancellation() // As URLSession does.
+        let json = try JSONSerialization.jsonObject(with: body) as? [String: Any] ?? [:]
+        let messages = json["messages"] as? [[String: String]] ?? []
+        let text = lock.withLock { () -> String in
+            let text = reply(_calls.count)
+            _calls.append(Call(system: messages.first?["content"] ?? "", page: messages.last?["content"] ?? "",
+                               cap: json["max_completion_tokens"] as? Int, reply: text))
+            open += 1; _mostOpen = max(_mostOpen, open)
+            return text
         }
-        defer { lock.withLock { _concurrent -= 1 } }
-        if delayMilliseconds > 0, let clock {
-            do {
-                try await clock.sleep(milliseconds: delayMilliseconds)
-            } catch {
-                lock.withLock { _cancelled += 1 }
-                throw error
-            }
+        defer { lock.withLock { open -= 1 } }
+        await onCall?()
+        if delay > 0 {
+            do { try await clock.sleep(milliseconds: delay) } catch { lock.withLock { _cancelled += 1 }; throw error }
         }
-        try Task.checkCancellation()
-        let payload: [String: Any] = ["choices": [["message": ["role": "assistant", "content": replyFor(body, index)]]]]
-        return (200, try JSONSerialization.data(withJSONObject: payload))
+        return (200, try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": text]]]]))
     }
 }
 
-@MainActor
-func waitUntil(_ label: String, _ condition: @MainActor () async -> Bool) async -> Bool {
-    for _ in 0..<20_000 {
-        if await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(1))
-    }
-    Issue.record("timed out waiting for \(label)")
-    return false
-}
+@MainActor final class Flag { var on: Bool; init(_ on: Bool) { self.on = on } }
 
-func suggestClient(_ transport: FakeSuggestTransport, model: String = "test-model", gate: ModelGate? = nil) -> ModelClient {
-    ModelClient(config: ModelConfig(baseURL: URL(string: "https://example.invalid/v1")!, model: model), apiKey: "test-key", transport: transport, gate: gate)
+/// A suggester with a fake clock, one fake model or more, and a text.
+@MainActor final class Desk {
+    let clock = FakeClock()
+    let models: [FakeTransport]
+    let mayRead = Flag(true)
+    let gateHeld = Held()
+    let s: Suggester
+    var usage: [UsageRecord] { records.all }
+    private let records = Records()
+
+    final class Records: @unchecked Sendable {
+        private let lock = NSLock(); private var r: [UsageRecord] = []
+        var all: [UsageRecord] { lock.withLock { r } }
+        func add(_ x: UsageRecord) { lock.withLock { r.append(x) } }
+    }
+
+    init(models count: Int = 1, reply: String? = nil, delay: Int = 0, settings: SuggestSettings = SuggestSettings(),
+         gate: ModelGate? = nil, parts: SuggestParts = SuggestParts()) {
+        let clock = clock, mayRead = mayRead, records = records
+        models = (0..<count).map { _ in
+            let t = FakeTransport(clock); t.delay = delay
+            if let reply { t.reply = { _ in reply } }
+            return t
+        }
+        s = Suggester(clients: models.enumerated().map { i, t in
+            ModelClient(config: ModelConfig(baseURL: URL(string: "https://example.invalid")!, model: "m\(i + 1)"), apiKey: "k",
+                        transport: t, usageSink: { records.add($0) }, gate: gate)
+        }, settings: settings, clock: clock, mayRead: { mayRead.on }, isBlackedOut: { $0.contains("▮") }, parts: { parts })
+    }
+
+    var model: FakeTransport { models[0] }
+    var shown: String? { s.shown?.text }
+
+    func write(_ before: String, _ after: String = "", selected: Int = 0, composing: Bool = false) {
+        s.update(text: NSMutableString(string: before + after),
+                 selection: NSRange(location: (before as NSString).length, length: selected), isComposing: composing)
+    }
+    /// Until every task of the suggester has ended or is being held.
+    func settle() async {
+        let start = ContinuousClock.now
+        while s.unfinishedTasks > clock.held.count + gateHeld.count {
+            await Task.yield()
+            if ContinuousClock.now - start > .seconds(120) { Issue.record("never settled"); return }
+        }
+    }
+    func pass(_ milliseconds: Int) async {
+        let end = clock.time + milliseconds
+        await settle()
+        while clock.step(to: end) { await settle() }
+    }
 }

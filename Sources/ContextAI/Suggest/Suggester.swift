@@ -1,743 +1,389 @@
 import Foundation
 
-/// What the suggester waits with. Injected as a value; the system
-/// clock is the production default, tests inject a virtual one so
-/// no test waits on wall time.
+/// What the suggester waits with; tests pass one they move by hand.
 public protocol SuggestClock: Sendable {
     func sleep(milliseconds: Int) async throws
-    func nowMilliseconds() -> Int64
 }
 
 public struct SystemSuggestClock: SuggestClock {
     public init() {}
-    public func sleep(milliseconds: Int) async throws {
-        guard milliseconds > 0 else { return }
-        try await Task.sleep(for: .milliseconds(milliseconds))
-    }
-    public func nowMilliseconds() -> Int64 {
-        Int64(ProcessInfo.processInfo.systemUptime * 1000)
-    }
+    public func sleep(milliseconds: Int) async throws { try await Task.sleep(for: .milliseconds(milliseconds)) }
 }
 
-/// Settings for the suggester, injected as a value by the caller.
 public struct SuggestSettings: Equatable, Sendable {
     public var isEnabled = true
-    /// Wait after the last key before asking, in milliseconds.
+    public var atSentenceEnd = true
+    public var midSentence = true
+    /// Off because starting paragraphs steers the writer the most.
+    public var onEmptyLine = false
     public var waitMilliseconds = 700
-    public var sentenceEndEnabled = true
-    public var midSentenceEnabled = true
-    /// Empty-line suggestions are off by default (they steer most).
-    public var emptyLineEnabled = false
-    /// Suggestions typed past in a row before going quiet until the
+    public var answerWithinMilliseconds = 2000
+    /// Suggestions typed past in a row before it goes quiet until the
     /// next paragraph.
-    public var quietAfterPasses = 4
-    /// Longest offer shown, in characters.
+    public var quietAfter = 4
     public var maxOfferCharacters = 120
-    /// No answer within this long means nothing to say.
-    public var responseTimeoutMilliseconds = 2000
-    /// Ask every model on every automatic request instead of only
-    /// the first by itself.
-    public var askAllModelsEveryTime = false
-    public var pageCharacterLimit = SuggestRequest.defaultPageCharacterLimit
+    /// How much of the page is sent, in UTF-16 units.
+    public var pageLimit = 4000
+    /// Extra room in the output cap for a model that thinks first: its
+    /// thinking counts as output, so without this its reply is empty.
+    public var thinkingTokens = 0
+    public var asksEveryModel = false
 
     public init() {}
 
-    public func isEnabled(moment: SuggestMoment) -> Bool {
+    func allows(_ moment: SuggestMoment) -> Bool {
         switch moment {
-        case .sentenceEnd: sentenceEndEnabled
-        case .midSentence: midSentenceEnabled
-        case .emptyLine: emptyLineEnabled
+        case .sentenceEnd: atSentenceEnd
+        case .midSentence: midSentence
+        case .emptyLine: onEmptyLine
         case .none: false
         }
     }
+
+    /// A character is at most about one token, also in Chinese.
+    var outputCap: Int { maxOfferCharacters + thinkingTokens }
 }
 
-/// One model's offer. `full` is the cleaned text as first shown
-/// (including any joining space); `left` is what remains after the
-/// writer typed some of it or took a word. `anchorBefore` is the
-/// text before the cursor when the request was made, so
-/// `anchorBefore + full.dropLast(left)` always equals the text
-/// before the cursor while the offer is live.
-public struct SuggestOffer: Equatable, Sendable {
-    public var model: String
-    public var full: String
-    public var left: String
-    public var callID: UUID?
-    public var anchorBefore: String
-
-    public init(model: String, full: String, left: String, callID: UUID? = nil, anchorBefore: String) {
-        self.model = model
-        self.full = full
-        self.left = left
-        self.callID = callID
-        self.anchorBefore = anchorBefore
-    }
-}
-
-/// What Z1 draws: the faded text, which model it is from, and how
-/// many offers there are (for "next model" cycling).
-public struct SuggestPresentation: Equatable, Sendable {
+/// The faded text to draw at the cursor.
+public struct SuggestShown: Equatable, Sendable {
     public var text: String
     public var model: String
-    public var offerCount: Int
-
-    public init(text: String, model: String, offerCount: Int) {
-        self.text = text
-        self.model = model
-        self.offerCount = offerCount
-    }
+    /// How many models have something to say here.
+    public var count: Int
+    /// The call to mark as taken or passed in the usage records.
+    public var callID: UUID
 }
 
-/// The engine half of the writer suggestions (card Z2). It owns no
-/// window and touches no text view: Z1 feeds it events and draws
-/// `presentation`. Requests go through `ModelClient` with job
-/// `.suggest`, so the meter counts (and can refuse) every call.
-///
-/// Privacy is injected and asked again right before each request is
-/// sent; a "no" means no request at all, including by hand. The
-/// black-out check is injected the same way (the app wires its
-/// secret redaction; the default matches `▮` / "blacked out").
-@MainActor
-public final class Suggester {
-    public enum State: Equatable, Sendable {
-        case idle, waiting, requesting, showing, composing, quiet, disabled
-    }
-
-    public private(set) var offers: [SuggestOffer] = []
-    public private(set) var shown = 0
-    /// Full model list order; `shown` indexes `offers`.
-    public private(set) var settings: SuggestSettings
-    /// The meter's sentence, handed on only when asked by hand.
-    public private(set) var notice: String?
-    /// Parts provider (card Z4 chooses them); Z1 may set it per note.
-    public var partsProvider: @Sendable () -> SuggestParts
+/// Offers the next words while a person writes (card Z2). One per
+/// editor. It draws nothing and changes no text: tell it about the text
+/// view with `update`, draw `shown`, and insert what `takeAll` and
+/// `takeWord` return, followed by `update` as after any other edit.
+@MainActor public final class Suggester {
+    public private(set) var shown: SuggestShown? { didSet { if shown != oldValue { onChange?() } } }
+    /// Why asking by hand gave nothing, in words for the person.
+    public private(set) var notice: String? { didSet { if notice != oldValue { onChange?() } } }
+    /// Called whenever `shown` or `notice` changes.
+    public var onChange: (() -> Void)?
+    public var settings: SuggestSettings { didSet { if !settings.isEnabled { stop() } } }
 
     private let clients: [ModelClient]
     private let clock: any SuggestClock
-    private let privacyCheck: @Sendable () -> Bool
-    private let blackoutCheck: @Sendable (String) -> Bool
+    private let mayRead: @MainActor @Sendable () -> Bool
+    private let isBlackedOut: @Sendable (String) -> Bool
+    private let parts: @MainActor () -> SuggestParts
 
-    private struct Context {
-        var document: String
-        var before: String
-        var after: String
-        var cursorLine: Int?
-    }
-
-    private var context: Context?
-    private var generation = 0
-    private var tasks: [Task<Void, Never>] = []
-    private var passes = 0
-    private var quietParagraph: Int?
+    /// The text view's own text, so it can change under us: only read it
+    /// here on the main thread, and only near the cursor on each key.
+    private var text: NSString?
+    private var length = 0
     private var isComposing = false
-    private var othersLaunched = false
-    private var inFlightAnchor: String?
-    private var inFlightGeneration: Int?
-    /// Requests sent in the current round that have not yet
-    /// arrived, failed or timed out. The in-flight marker clears
-    /// only when this reaches zero.
-    private var inFlightRemaining = 0
-    private var lastRequest: SuggestRequest?
+    private var place: Place?
+    /// Where it asked, or was cleared with Esc: it doesn't ask there
+    /// again by itself. The latest ones only.
+    private var settledPlaces: [Place] = []
+    private var round: Round?
+    private var tasks: [Task<Void, Never>] = []
+    private var passedInARow = 0
+    private var quietParagraph: Int?
+    /// Tasks that haven't ended yet, cancelled ones too. For tests.
+    private(set) var unfinishedTasks = 0
 
-    private var cachedDocument: String?
-    private var cachedShape: SuggestNoteShape?
-    private var lastBeforeForLine: String?
-    private var lastCursorLine: Int?
-
+    /// - Parameters:
+    ///   - mayRead: false for a private note. Asked again before every
+    ///     step, and when the app calls `privacyMayHaveChanged`.
+    ///   - isBlackedOut: whether a reply holds a blacked-out secret.
     public init(
-        clients: [ModelClient],
-        settings: SuggestSettings = SuggestSettings(),
-        clock: any SuggestClock = SystemSuggestClock(),
-        privacyCheck: @escaping @Sendable () -> Bool = { true },
-        blackoutCheck: @escaping @Sendable (String) -> Bool = SuggestCleaner.containsBlackedOut,
-        partsProvider: @escaping @Sendable () -> SuggestParts = { .empty }
+        clients: [ModelClient], settings: SuggestSettings = SuggestSettings(), clock: any SuggestClock = SystemSuggestClock(),
+        mayRead: @escaping @MainActor @Sendable () -> Bool,
+        isBlackedOut: @escaping @Sendable (String) -> Bool,
+        parts: @escaping @MainActor () -> SuggestParts = { SuggestParts() }
     ) {
-        self.clients = clients
+        self.clients = clients.map { client in
+            var client = client
+            client.transport = PrivacyCheckedTransport(base: client.transport, mayRead: mayRead)
+            return client
+        }
         self.settings = settings
         self.clock = clock
-        self.privacyCheck = privacyCheck
-        self.blackoutCheck = blackoutCheck
-        self.partsProvider = partsProvider
+        self.mayRead = mayRead
+        self.isBlackedOut = isBlackedOut
+        self.parts = parts
     }
 
-    public var state: State {
-        if !settings.isEnabled { return .disabled }
-        if isComposing { return .composing }
-        if !offers.isEmpty, offers.indices.contains(shown), !offers[shown].left.isEmpty { return .showing }
-        if inFlightGeneration != nil { return .requesting }
-        if isQuietNow { return .quiet }
-        if !tasks.isEmpty { return .waiting }
-        return .idle
-    }
+    // MARK: - What the text view tells it
 
-    /// What to draw after the cursor, if anything.
-    public var presentation: SuggestPresentation? {
-        guard offers.indices.contains(shown) else { return nil }
-        let offer = offers[shown]
-        guard !offer.left.isEmpty else { return nil }
-        return SuggestPresentation(text: offer.left, model: offer.model, offerCount: offers.count)
-    }
-
-    private var isQuietNow: Bool {
-        guard settings.quietAfterPasses > 0, passes >= settings.quietAfterPasses,
-              let quietParagraph, let context else { return false }
-        return paragraphIndex(in: context) == quietParagraph
-    }
-
-    // MARK: - Settings and lifecycle
-
-    public func updateSettings(_ newSettings: SuggestSettings) {
-        settings = newSettings
-        if !newSettings.isEnabled { invalidate() }
-    }
-
-    /// Turned off (or back on). Turning off cancels any request,
-    /// down to the transport, and clears what is shown.
-    public func setEnabled(_ enabled: Bool) {
-        settings.isEnabled = enabled
-        if !enabled { invalidate() }
-    }
-
-    /// A different note (or a fresh document): forget everything.
-    public func noteChanged(document: String, before: String, after: String, cursorLine: Int? = nil) {
-        invalidate()
-        passes = 0
-        quietParagraph = nil
-        isComposing = false
-        cachedDocument = document
-        cachedShape = SuggestNoteShape(document: document)
-        lastBeforeForLine = nil
-        lastCursorLine = nil
-        context = Context(document: document, before: before, after: after, cursorLine: resolvedLine(document: document, before: before, cursorLine: cursorLine))
-    }
-
-    // MARK: - Text and cursor events
-
-    /// The text changed or the cursor moved. `before` is the whole
-    /// text up to the cursor, `after` the rest of the document.
-    /// Typed-ahead matching against a showing offer is handled here
-    /// too, so Z1 may call this for every key; calling `typed(_:)`
-    /// first also works (the result is the same).
-    public func contextChanged(document: String, before: String, after: String, cursorLine: Int? = nil) {
+    /// Call after every change of text, selection or input method, in any
+    /// order and as often as you like. Pass the text storage's own
+    /// `mutableString`: that costs nothing, `string` copies the note.
+    public func update(text: NSString, selection: NSRange, isComposing: Bool) {
+        self.text = text
+        guard selection.location != NSNotFound, NSMaxRange(selection) <= text.length else {
+            place = nil
+            return stop()
+        }
+        let new = Place(text, selection, limit: settings.pageLimit), old = place
+        let typed = new.location - (old?.location ?? 0) > 0 && new.location - (old?.location ?? 0) == text.length - length
+        length = text.length
+        guard new != old || isComposing != self.isComposing else { return }
+        place = new
+        self.isComposing = isComposing
         notice = nil
-        let line = resolvedContext(document: document, before: before, after: after, cursorLine: cursorLine)
-
-        // Matches what is showing (typed, or taken by Z1 inserting
-        // the returned text): advance and stay, no new request.
-        if matchShown(before: before) {
-            context = Context(document: document, before: before, after: after, cursorLine: line)
-            return
+        if !isComposing, showOffer() { return }
+        if typed, !isComposing, let round, !round.offers.isEmpty, !round.isFinished {
+            passedInARow += 1
+            if passedInARow == settings.quietAfter { quietParagraph = old?.paragraph }
         }
-
-        // A request is in flight and the writer typed ahead from
-        // the same anchor: keep it. On arrival the reply is shown
-        // shortened if the typed text matches its start, else
-        // dropped. Anything else outdates the flight.
-        if offers.isEmpty, inFlightGeneration != nil, let anchor = inFlightAnchor, before.hasPrefix(anchor) {
-            context = Context(document: document, before: before, after: after, cursorLine: line)
-            return
-        }
-
-        // Typed past a showing offer without matching it: a pass.
-        if !offers.isEmpty, offers.indices.contains(shown), !offers[shown].left.isEmpty {
-            registerPass()
-        }
-        offers = []
-        shown = 0
-        othersLaunched = false
-        lastRequest = nil
-
-        generation += 1
-        cancelTasks()
-        inFlightGeneration = nil
-        inFlightAnchor = nil
-        context = Context(document: document, before: before, after: after, cursorLine: line)
-        scheduleAutomatic()
+        stop()
+        waitThenAsk()
     }
 
-    public func textChanged(document: String, before: String, after: String, cursorLine: Int? = nil) {
-        contextChanged(document: document, before: before, after: after, cursorLine: cursorLine)
+    /// Call when the note may have become private.
+    public func privacyMayHaveChanged() {
+        if !mayRead() { stop() }
     }
 
-    public func cursorMoved(document: String, before: String, after: String, cursorLine: Int? = nil) {
-        contextChanged(document: document, before: before, after: after, cursorLine: cursorLine)
-    }
-
-    /// The writer typed text that may match what is showing.
-    /// Returns true when it matched and text still remains (Z1
-    /// inserts the typed text as usual; the ghost has moved along).
-    /// Returns false when nothing matched or nothing remains.
-    @discardableResult
-    public func typed(_ s: String) -> Bool {
-        guard offers.indices.contains(shown), !s.isEmpty,
-              offers[shown].left.hasPrefix(s) else { return false }
-        offers[shown].left = String(offers[shown].left.dropFirst(s.count))
-        if offers[shown].left.isEmpty {
-            // Typed the whole offer: taken by typing, not a pass.
-            passes = 0
-            quietParagraph = nil
-            offers = []
-            shown = 0
-            othersLaunched = false
-            appendToContext(s)
-            return false
-        }
-        appendToContext(s)
-        return true
-    }
-
-    /// Take all of the shown offer. Z1 inserts the returned text
-    /// (through its normal insert path, as one undo step).
-    @discardableResult
-    public func takeAll() -> String? {
-        guard offers.indices.contains(shown), !offers[shown].left.isEmpty else { return nil }
-        let taken = offers[shown].left
-        passes = 0
-        quietParagraph = nil
-        generation += 1
-        cancelTasks()
-        inFlightGeneration = nil
-        inFlightAnchor = nil
-        offers = []
-        shown = 0
-        othersLaunched = false
-        appendToContext(taken)
-        return taken
-    }
-
-    /// Take one word of the shown offer, including the joining
-    /// space when there is one. The rest stays showing.
-    @discardableResult
-    public func takeOneWord() -> String? {
-        guard offers.indices.contains(shown), !offers[shown].left.isEmpty else { return nil }
-        let left = offers[shown].left
-        var end = left.startIndex
-        while end < left.endIndex, left[end] == " " || left[end] == "\t" {
-            end = left.index(after: end)
-        }
-        while end < left.endIndex, left[end] != " ", left[end] != "\t" {
-            end = left.index(after: end)
-        }
-        let taken = String(left[..<end])
-        passes = 0
-        quietParagraph = nil
-        offers[shown].left = String(left[end...])
-        if offers[shown].left.isEmpty {
-            offers = []
-            shown = 0
-            othersLaunched = false
-        }
-        appendToContext(taken)
-        return taken
-    }
-
-    // MARK: - Model cycling, clearing, asking by hand
-
-    /// Next model (⌃⇥). The first press starts every other model at
-    /// once with exactly the primary's request; each offer appears
-    /// as it arrives and becomes the shown one. Later presses cycle
-    /// through what has arrived, wrapping around.
-    public func nextModel() {
-        normalizeOffers()
-        guard offers.indices.contains(shown) else { return }
-        guard !offers[shown].left.isEmpty else {
-            if let valid = offers.indices.first(where: { !offers[$0].left.isEmpty }) {
-                shown = valid
-            }
-            return
-        }
-        if !othersLaunched, clients.count > 1, let request = lastRequest, let anchor = anchorOfShown {
-            othersLaunched = true
-            launchOthers(request: request, anchor: anchor, generation: generation, manual: false)
-            return
-        }
-        if offers.count > 1 {
-            for step in 1...offers.count {
-                let candidate = (shown + step) % offers.count
-                if !offers[candidate].left.isEmpty {
-                    shown = candidate
-                    break
-                }
-            }
-        }
-    }
-
-    /// Previous model (⌃⇧⇥): cycles through offers already arrived.
-    /// It does not start the other models; the plan gives that to
-    /// the first "next model" press.
-    public func previousModel() {
-        normalizeOffers()
-        guard offers.count > 1, offers.indices.contains(shown) else { return }
-        for step in 1...offers.count {
-            let candidate = (shown - step + offers.count) % offers.count
-            if !offers[candidate].left.isEmpty {
-                shown = candidate
-                break
-            }
-        }
-    }
-
-    /// Clear whatever is showing or in flight. Nothing is shown
-    /// after this until the next context event schedules anew.
+    /// Esc: stays quiet until the text or the cursor changes.
     public func clear() {
-        invalidate()
+        stop()
         notice = nil
+        if let place { settle(place) }
     }
 
-    /// Asked by hand (⌥\\): skips the wait and the quiet rules, and
-    /// the moment on/off settings, but never privacy and never a
-    /// place a suggestion must not appear (heading, code, text
-    /// after the cursor: the moment is `.none` and nothing is asked).
-    /// A meter refusal is handed on in `notice`; automatic refusals
-    /// stay silent.
-    public func requestByHand() {
+    /// The note is gone or another one takes its place: forget its text.
+    public func close() {
+        stop()
         notice = nil
-        guard settings.isEnabled, !isComposing, let context, !clients.isEmpty else { return }
-        let moment = SuggestRules.moment(before: context.before, after: context.after, shape: cachedShape, cursorLine: context.cursorLine)
-        guard moment != .none else { return }
-        generation += 1
-        cancelTasks()
-        offers = []
-        shown = 0
-        othersLaunched = false
-        lastRequest = nil
-        inFlightGeneration = nil
-        inFlightAnchor = nil
-        fire(context: context, generation: generation, manual: true)
-    }
-
-    // MARK: - Input method composing
-
-    public func composingBegan() {
-        isComposing = true
-        invalidate()
-    }
-
-    public func composingEnded() {
+        text = nil
+        place = nil
+        settledPlaces = []
+        quietParagraph = nil
+        passedInARow = 0
+        length = 0
         isComposing = false
-        guard context != nil else { return }
-        generation += 1
-        scheduleAutomatic()
     }
 
-    // MARK: - Internals: scheduling and firing
+    // MARK: - What the person does with it
 
-    private var anchorOfShown: String? {
-        guard offers.indices.contains(shown) else { return nil }
-        return offers.first?.anchorBefore
+    public func takeAll() -> String? {
+        guard let shown else { return nil }
+        passedInARow = 0
+        stop()
+        return shown.text
     }
 
-    private func invalidate() {
-        generation += 1
-        cancelTasks()
-        offers = []
-        shown = 0
-        othersLaunched = false
-        lastRequest = nil
-        inFlightGeneration = nil
-        inFlightAnchor = nil
+    /// The next word. The rest shows again once `update` reports it.
+    public func takeWord() -> String? {
+        guard let shown else { return nil }
+        passedInARow = 0
+        return SuggestText.firstWord(of: shown.text)
     }
 
-    private func cancelTasks() {
+    /// The first press asks the other models the same thing; each shows
+    /// as it arrives. After that it goes around.
+    public func nextModel() {
+        guard shown != nil, let round else { return }
+        if round.askedAll || clients.count == 1 { return move(by: 1) }
+        self.round?.askedAll = true
+        self.round?.showsNewest = true
+        ask(clients.dropFirst(), byHand: false)
+    }
+
+    public func previousModel() { move(by: -1) }
+
+    /// Asked with the key: no waiting, and anywhere but a private note.
+    public func askByHand() {
+        notice = nil
+        guard settings.isEnabled, !isComposing, let place, place.selected == 0 else { return }
+        startRound(at: place, byHand: true)
+    }
+
+    // MARK: - Asking
+
+    private struct Round {
+        var place: Place
+        var system: String
+        var page: String
+        var askedAll: Bool
+        var showsNewest = false
+        var offers: [(text: String, model: String, callID: UUID)] = []
+        var current = 0
+        /// The writer typed or took all of it.
+        var isFinished = false
+    }
+
+    private func waitThenAsk() {
+        guard settings.isEnabled, !isComposing, !clients.isEmpty, let place, !settledPlaces.contains(place),
+              place.selected == 0, place.restOfLine.isEqual(to: "") else { return }
+        start { [weak self, clock, wait = settings.waitMilliseconds] in
+            guard (try? await clock.sleep(milliseconds: wait)) != nil, self?.mayRead() == true,
+                  let before = self?.textBeforeCursor() else { return }
+            let copy = before as String
+            let moment = await Task.detached(priority: .userInitiated) { SuggestMoment.at(endOf: copy) }.value
+            guard !Task.isCancelled, let self, self.settings.allows(moment), self.textBeforeCursor() == before else { return }
+            if let quietParagraph = self.quietParagraph {
+                if quietParagraph == place.paragraph { return }
+                self.quietParagraph = nil
+                self.passedInARow = 0
+            }
+            self.startRound(at: place, byHand: false)
+        }
+    }
+
+    /// Nil when the text changed and nobody said so.
+    private func textBeforeCursor() -> NSString? {
+        guard let text, let place, place.location <= text.length,
+              Place(text, NSRange(location: place.location, length: 0), limit: settings.pageLimit) == place else { return nil }
+        return text.substring(to: place.location) as NSString
+    }
+
+    private func startRound(at place: Place, byHand: Bool) {
+        stop()
+        guard mayRead(), !clients.isEmpty else { return }
+        settle(place)
+        let window = place.page as String
+        round = Round(
+            place: place, system: parts().systemText,
+            page: place.location > settings.pageLimit ? SuggestPage.cleanStart(window) : window,
+            askedAll: settings.asksEveryModel
+        )
+        ask(settings.asksEveryModel ? clients[...] : clients.prefix(1), byHand: byHand)
+    }
+
+    private func ask(_ clients: ArraySlice<ModelClient>, byHand: Bool) {
+        guard let round, mayRead() else { return stop() }
+        let requests = clients.map { client in
+            start { [weak self, cap = settings.outputCap] in
+                do {
+                    // No timeout here: the one below is on our clock.
+                    let reply = try await client.complete(
+                        job: .suggest, system: round.system, user: round.page, maxOutputTokens: cap, timeout: 0)
+                    self?.arrived(reply)
+                } catch let error as ModelError {
+                    if byHand, !Task.isCancelled, self?.mayRead() == true { self?.notice = error.message }
+                } catch {} // Cancelled.
+            }
+        }
+        start { [clock, limit = settings.answerWithinMilliseconds] in
+            try? await clock.sleep(milliseconds: limit)
+            for request in requests { request.cancel() }
+        }
+    }
+
+    private func arrived(_ reply: ModelReply) {
+        guard !Task.isCancelled, let round else { return }
+        guard mayRead() else { return stop() }
+        guard !isBlackedOut(reply.text), let text = SuggestText.offer(
+            from: reply.text, before: round.page, after: round.place.restOfLine as String, limit: settings.maxOfferCharacters
+        ) else { return }
+        self.round?.offers.append((text, reply.model, reply.callID))
+        if round.showsNewest { self.round?.current = round.offers.count }
+        showOffer()
+    }
+
+    private func settle(_ place: Place) { settledPlaces = settledPlaces.suffix(19) + [place] }
+
+    private func stop() {
         for task in tasks { task.cancel() }
         tasks = []
+        round = nil
+        shown = nil
     }
 
-    private func scheduleAutomatic() {
-        guard settings.isEnabled, !isComposing, let context, !clients.isEmpty else { return }
-        if let quietParagraph, paragraphIndex(in: context) != quietParagraph {
-            passes = 0
-            self.quietParagraph = nil
-        }
-        let moment = SuggestRules.moment(before: context.before, after: context.after, shape: cachedShape, cursorLine: context.cursorLine)
-        guard moment != .none, settings.isEnabled(moment: moment) else { return }
-        guard !isQuietNow else { return }
-        guard privacyCheck() else { return }
-        let gen = generation
-        let wait = settings.waitMilliseconds
-        let clock = self.clock
+    @discardableResult
+    private func start(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        unfinishedTasks += 1
         let task = Task { [weak self] in
-            do { try await clock.sleep(milliseconds: wait) } catch { return }
-            guard let self, !Task.isCancelled, self.generation == gen,
-                  self.context?.before == context.before else { return }
-            self.fire(context: context, generation: gen, manual: false)
-        }
-        tasks = [task]
-    }
-
-    /// Send one automatic (or manual) round: privacy asked again
-    /// right before sending, then the first model alone, or every
-    /// model at once when the setting asks all each time.
-    private func fire(context: Context, generation gen: Int, manual: Bool) {
-        guard generation == gen, !clients.isEmpty else { return }
-        guard privacyCheck() else { return }
-        let request = SuggestRequest(
-            parts: partsProvider(),
-            pageBeforeCursor: context.before,
-            pageCharacterLimit: settings.pageCharacterLimit
-        )
-        lastRequest = request
-        inFlightAnchor = context.before
-        inFlightGeneration = gen
-        inFlightRemaining = (settings.askAllModelsEveryTime && clients.count > 1) ? clients.count : 1
-        if settings.askAllModelsEveryTime, clients.count > 1 {
-            othersLaunched = true
-            for (index, client) in clients.enumerated() {
-                launch(client: client, request: request, anchor: context.before, generation: gen, manual: manual, isFirst: index == 0)
-            }
-        } else {
-            launch(client: clients[0], request: request, anchor: context.before, generation: gen, manual: manual, isFirst: true)
-        }
-    }
-
-    private func launchOthers(request: SuggestRequest, anchor: String, generation gen: Int, manual: Bool) {
-        guard privacyCheck() else { return }
-        inFlightAnchor = anchor
-        inFlightGeneration = gen
-        inFlightRemaining = clients.count - 1
-        for client in clients.dropFirst() {
-            launch(client: client, request: request, anchor: anchor, generation: gen, manual: manual, isFirst: false)
-        }
-    }
-
-    private func launch(client: ModelClient, request: SuggestRequest, anchor: String, generation gen: Int, manual: Bool, isFirst: Bool) {
-        let clock = self.clock
-        let timeoutMs = settings.responseTimeoutMilliseconds
-        let maxChars = settings.maxOfferCharacters
-        let blackoutCheck = self.blackoutCheck
-        let task = Task { [weak self] in
-            let reply: ModelReply
-            do {
-                reply = try await Self.withClockTimeout(milliseconds: timeoutMs, clock: clock) {
-                    try await client.complete(
-                        job: .suggest,
-                        system: request.systemText,
-                        user: request.userText,
-                        timeout: TimeInterval(timeoutMs) / 1000.0
-                    )
-                }
-            } catch let error as ModelError {
-                // A meter refusal (gate) is silent automatically,
-                // and handed on when asked by hand.
-                guard let self else { return }
-                self.noteArrival(generation: gen)
-                guard self.generation == gen, manual else { return }
-                switch error {
-                case .gateRefused, .waitsUntil, .backgroundWaitsUntilTomorrow,
-                     .tooLargeNeedsApproval, .usageStoreUnavailable:
-                    self.notice = error.message
-                default:
-                    break
-                }
-                return
-            } catch {
-                // Cancelled or timed out: nothing to say.
-                self?.noteArrival(generation: gen)
-                return
-            }
-            guard let self else { return }
-            if Task.isCancelled {
-                self.noteArrival(generation: gen)
-                return
-            }
-            self.arrive(reply: reply, anchor: anchor, maxChars: maxChars, blackoutCheck: blackoutCheck, isFirst: isFirst, generation: gen)
+            await work()
+            self?.unfinishedTasks -= 1
         }
         tasks.append(task)
+        return task
     }
 
-    /// A reply arrived: clean it, shorten it past anything already
-    /// typed from the same anchor, or drop it. A late answer is
-    /// dropped, never shown in a new place.
-    private func arrive(
-        reply: ModelReply, anchor: String, maxChars: Int,
-        blackoutCheck: @Sendable (String) -> Bool, isFirst: Bool, generation gen: Int
-    ) {
-        guard generation == gen else { return }
-        noteArrival(generation: gen)
-        guard let current = context?.before, current.hasPrefix(anchor) else { return }
-        guard let cleaned = SuggestCleaner.cleaned(
-            reply: reply.text, before: anchor,
-            maxLengthCharacters: maxChars, blackoutCheck: blackoutCheck
-        ) else { return }
-        let typedSuffix = current.dropFirst(anchor.count)
-        guard cleaned.hasPrefix(typedSuffix) else { return }
-        let left = String(cleaned.dropFirst(typedSuffix.count))
-        guard !left.isEmpty else { return }
-        let offer = SuggestOffer(
-            model: reply.model.isEmpty ? "model" : reply.model,
-            full: cleaned, left: left, callID: reply.callID, anchorBefore: anchor
-        )
-        if offers.isEmpty {
-            offers = [offer]
-            shown = 0
-        } else {
-            // Each offer appears as it arrives.
-            offers.append(offer)
-            shown = offers.count - 1
+    // MARK: - Showing
+
+    /// Shows what is left of the current offer, or of another one when
+    /// the writer has left the current one behind. False when the round
+    /// is of no more use at the cursor.
+    @discardableResult
+    private func showOffer() -> Bool {
+        guard let round, let typed = typedSinceAsking(round) else { return false }
+        let left = round.offers.map { $0.text.hasPrefix(typed) ? String($0.text.dropFirst(typed.count)) : "" }
+        if left.isEmpty { return typed.isEmpty }
+        if left[round.current].isEmpty {
+            self.round?.isFinished = round.offers[round.current].text == typed
+            guard self.round?.isFinished == false, let other = left.firstIndex(where: { !$0.isEmpty }) else { return false }
+            self.round?.current = other
+            return showOffer()
         }
-    }
-
-    /// One request of the current round finished (arrived, failed
-    /// or timed out). Clears the in-flight marker at zero, so a
-    /// later context event schedules afresh instead of waiting on
-    /// a round that is over.
-    private func noteArrival(generation gen: Int) {
-        guard inFlightGeneration == gen, inFlightRemaining > 0 else { return }
-        inFlightRemaining -= 1
-        if inFlightRemaining == 0 {
-            inFlightGeneration = nil
-            inFlightAnchor = nil
-        }
-    }
-
-    private struct ClockTimeout: Error, Sendable {}
-
-    private static func withClockTimeout<T: Sendable>(
-        milliseconds: Int, clock: any SuggestClock,
-        operation: @escaping @Sendable () async throws -> T
-    ) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await operation() }
-            group.addTask {
-                try await clock.sleep(milliseconds: milliseconds)
-                throw ClockTimeout()
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else { throw CancellationError() }
-            return first
-        }
-    }
-
-    // MARK: - Internals: matching, passes, lines
-
-    /// True when `before` is exactly where the shown offer expects
-    /// the cursor (anchor plus what was typed or taken), advancing
-    /// `left` first if the writer typed ahead through the offer.
-    private func matchShown(before: String) -> Bool {
-        guard offers.indices.contains(shown) else { return false }
-        let offer = offers[shown]
-        guard before.hasPrefix(offer.anchorBefore) else { return false }
-        let typedPart = before.dropFirst(offer.anchorBefore.count)
-        guard offer.full.hasPrefix(typedPart) else { return false }
-        let consumed = offer.full.count - offer.left.count
-        // Cursor moved back behind what was already typed or taken:
-        // the ghost no longer continues the text at the cursor.
-        guard typedPart.count >= consumed else { return false }
-        if typedPart.count > consumed {
-            offers[shown].left = String(offer.full.dropFirst(typedPart.count))
-        }
+        let offer = round.offers[round.current]
+        shown = SuggestShown(text: left[round.current], model: offer.model, count: left.count { !$0.isEmpty }, callID: offer.callID)
         return true
     }
 
-    /// Re-derive every offer's remaining text from the current
-    /// cursor text, so cycling to another model after typing or
-    /// taking part of one still shows only text that continues the
-    /// cursor. Offers that do not continue it are emptied.
-    private func normalizeOffers() {
-        guard let current = context?.before else { return }
-        for index in offers.indices {
-            let offer = offers[index]
-            guard current.hasPrefix(offer.anchorBefore) else {
-                offers[index].left = ""
-                continue
-            }
-            let typedPart = current.dropFirst(offer.anchorBefore.count)
-            offers[index].left = offer.full.hasPrefix(typedPart)
-                ? String(offer.full.dropFirst(typedPart.count))
-                : ""
-        }
+    /// What was typed since the round began, or nil when anything else
+    /// happened to the text around the cursor.
+    private func typedSinceAsking(_ round: Round) -> String? {
+        guard let text, let place, place.selected == 0, place.restOfLine == round.place.restOfLine else { return nil }
+        let start = round.place.location
+        // An offer is short; a longer stretch can't be part of one.
+        guard (start...start + 20 * settings.maxOfferCharacters).contains(place.location),
+              Place(text, NSRange(location: start, length: 0), limit: settings.pageLimit).page == round.place.page else { return nil }
+        return text.substring(with: NSRange(location: start, length: place.location - start))
     }
 
-    private func appendToContext(_ s: String) {
-        guard var context else { return }
-        context.before += s
-        context.document += s
-        self.context = context
-    }
-
-    private func registerPass() {
-        passes += 1
-        if settings.quietAfterPasses > 0, passes >= settings.quietAfterPasses, let context {
-            quietParagraph = paragraphIndex(in: context)
+    private func move(by step: Int) {
+        guard shown != nil, let round, let typed = typedSinceAsking(round) else { return }
+        let count = round.offers.count
+        for distance in 1...count {
+            let index = (round.current + step * distance + count * distance) % count
+            let text = round.offers[index].text
+            if text.hasPrefix(typed), text != typed { self.round?.current = index; break }
         }
-    }
-
-    private func paragraphIndex(in context: Context) -> Int {
-        if let shape = cachedShape, let line = context.cursorLine {
-            return shape.paragraphIndex(forLine: line)
-        }
-        // Fallback: blank-line-separated blocks before the cursor.
-        return context.before.components(separatedBy: "\n\n").count - 1
-    }
-
-    /// The document shape plus the cursor line. Rebuilt when the
-    /// document changed in a way that can move lines: a newline
-    /// added or removed, the first line changed (front matter), or
-    /// the cursor line's indentation class changed (indented code).
-    /// A keystroke inside a line reuses the shape, whose line
-    /// numbers stay valid; per-key work then reads only the current
-    /// line even in a 1 MB note. `noteChanged` always rebuilds.
-    @discardableResult
-    private func resolvedContext(document: String, before: String, after: String, cursorLine: Int?) -> Int? {
-        if cachedDocument != document {
-            let reusable = cachedShape != nil
-                && Self.newlineCount(document) == Self.newlineCount(cachedDocument ?? "")
-                && Self.firstLine(document) == Self.firstLine(cachedDocument ?? "")
-                && Self.cursorLineIndentClass(before) == Self.cursorLineIndentClass(lastBeforeForLine ?? "")
-            if !reusable {
-                cachedShape = SuggestNoteShape(document: document)
-                lastBeforeForLine = nil
-                lastCursorLine = nil
-            }
-            cachedDocument = document
-        }
-        return resolvedLine(document: document, before: before, cursorLine: cursorLine)
-    }
-
-    private static func newlineCount(_ text: String) -> Int {
-        // Byte scan: 0x0A never occurs inside a multibyte UTF-8
-        // sequence, so this equals the newline count.
-        text.utf8.count { $0 == 0x0A }
-    }
-
-    private static func firstLine(_ text: String) -> Substring {
-        text.prefix { $0 != "\n" }
-    }
-
-    /// 0 = no indent, 1 = tab or 4+ spaces (indented code class).
-    private static func cursorLineIndentClass(_ before: String) -> Int {
-        var idx = before.endIndex
-        while idx > before.startIndex {
-            let prev = before.index(before: idx)
-            if before[prev] == "\n" { break }
-            idx = prev
-        }
-        var spaces = 0
-        for ch in before[idx...] {
-            if ch == "\t" { return 1 }
-            if ch == " " { spaces += 1; if spaces >= 4 { return 1 }; continue }
-            break
-        }
-        return 0
-    }
-
-    private func resolvedLine(document: String, before: String, cursorLine: Int?) -> Int? {
-        if let cursorLine {
-            lastBeforeForLine = before
-            lastCursorLine = cursorLine
-            return cursorLine
-        }
-        if let lastBeforeForLine, let lastCursorLine, before.hasPrefix(lastBeforeForLine) {
-            let extra = before.dropFirst(lastBeforeForLine.count)
-            let line = lastCursorLine + extra.count { $0 == "\n" }
-            self.lastBeforeForLine = before
-            self.lastCursorLine = line
-            return line
-        }
-        let line = before.count { $0 == "\n" }
-        lastBeforeForLine = before
-        lastCursorLine = line
-        return line
+        showOffer()
     }
 }
 
+/// The cursor and the text around it: all that is read on each key.
+private struct Place: Equatable {
+    var location: Int
+    var selected: Int
+    /// Up to the page limit before the cursor.
+    var page: NSString
+    /// After the selection, up to the line end.
+    var restOfLine: NSString
+
+    init(_ text: NSString, _ selection: NSRange, limit: Int) {
+        location = selection.location
+        selected = selection.length
+        var start = max(0, location - limit)
+        if start > 0 { // Never half an emoji.
+            let character = text.rangeOfComposedCharacterSequence(at: start)
+            if character.location < start { start = min(location, NSMaxRange(character)) }
+        }
+        page = text.substring(with: NSRange(location: start, length: location - start)) as NSString
+        let end = NSMaxRange(selection)
+        let rest = text.substring(with: NSRange(location: end, length: min(200, text.length - end))) as NSString
+        let lineEnd = rest.rangeOfCharacter(from: .newlines).location
+        restOfLine = lineEnd == NSNotFound ? rest : rest.substring(to: lineEnd) as NSString
+    }
+
+    /// Where the cursor's line starts, if that is within the page.
+    var paragraph: Int {
+        let lineBreak = page.rangeOfCharacter(from: .newlines, options: .backwards)
+        return location - page.length + (lineBreak.location == NSNotFound ? 0 : NSMaxRange(lineBreak))
+    }
+}
+
+/// Asks about privacy once more after the meter has let a call through,
+/// right before it is sent.
+private struct PrivacyCheckedTransport: ModelTransport {
+    var base: any ModelTransport
+    var mayRead: @MainActor @Sendable () -> Bool
+
+    func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
+        // The one error the usage counts as nothing sent.
+        guard await mayRead() else { throw ModelError.unreachable(host: "") }
+        return try await base.post(url, headers: headers, body: body)
+    }
+}
