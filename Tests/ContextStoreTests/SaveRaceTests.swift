@@ -126,7 +126,7 @@ import Testing
         #expect(common("---\na: 1\nb: 2\n---\none\n", "---\na: 1\n---\none\n") == "---\na: 1\n---\none\n")
         #expect(common("---\na: 1\n---\none\n", "one\ntwo\n") == "one\n")
         #expect(common("", "one\n") == "" && common("one\n", "") == "")
-        #expect(NoteMerge.missing(of: "---\na: 1\n---\none\r\ntwo\r\n", in: "one\n") == ["a: 1", "two"])
+        #expect(common("---\na: 1\n---\none\r\ntwo\r\n", "one\n") == "one\n")
     }
 
     @Test func theFileGoesInTheLastMoment() throws {

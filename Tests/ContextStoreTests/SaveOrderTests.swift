@@ -204,6 +204,17 @@ import Testing
         #expect(what == nil)
     }
 
+    /// C has saved c0. A's edit takes it out, and goes on to put it back. B's
+    /// edit was made with c0 and takes out A's, which it puts back as well.
+    /// A finds B's text, which has c0, so c0 seemed safe; but B takes that away.
+    @Test func twoTakeTheirSavesBackAtOnce() {
+        let run = Self.boards()
+        let order = [2, 2, 0, 2, 1, 0, 2, 1, 2, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+        _ = SaveOrders.play(run, order)
+        let what = run.verdict()
+        #expect(what == nil)
+    }
+
     // MARK: - All orders
 
     @Test(arguments: ways) private func twoType(way: Way) {
@@ -240,14 +251,16 @@ import Testing
     }
 
     @Test func threeSaveABoard() {
-        Self.check(interruptions: 2) {
-            let vault = tempVault(), words = Words(), url = vault.root.appendingPathComponent("Plan.excalidraw.md")
-            try? vault.ensure()
-            try? Data("board\n".utf8).write(to: url)
-            return SaveOrders.Run(
-                programs: ["a", "b", "c"].map { Self.drawing(url, $0, words) },
-                verdict: { Self.verdict(vault, vault.root, words) })
-        }
+        Self.check(interruptions: 2) { Self.boards() }
+    }
+
+    private static func boards() -> SaveOrders.Run {
+        let vault = tempVault(), words = Words(), url = vault.root.appendingPathComponent("Plan.excalidraw.md")
+        try? vault.ensure()
+        try? Data("board\n".utf8).write(to: url)
+        return SaveOrders.Run(
+            programs: ["a", "b", "c"].map { drawing(url, $0, words) },
+            verdict: { verdict(vault, vault.root, words) })
     }
 
     /// Its words stay, and so do ours that weren't in the file before.
