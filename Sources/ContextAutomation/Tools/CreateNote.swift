@@ -1,0 +1,269 @@
+import ContextDomain
+import ContextStore
+import ContextVault
+import CryptoKit
+import Foundation
+
+/// `create_note`: writes a new note into Scratch through `Workspace.apply`
+/// and answers only once the file is on disk holding the exact text.
+///
+/// `key` (optional) makes the call safe to retry: the key is stored only
+/// as its SHA-256 hash with the resulting path and a hash of the text, in
+/// the vault's `.context/`, for 30 days. The whole check-create-record
+/// sequence runs under an exclusive file lock, so concurrent processes
+/// sending the same key produce exactly one note. The intent (key hash +
+/// text hash, no path yet) is recorded before the note is created and
+/// completed afterwards; if the process dies between the two writes, a
+/// retry adopts the note it finds holding the recorded text hash instead
+/// of writing a second one. What remains if it dies mid-write of the note
+/// file itself: the atomic write either landed whole or not at all, and
+/// the intent lets the retry tell which.
+public struct CreateNoteTool: ContextTool {
+    public init() {}
+
+    public let name = "create_note"
+    public let title = "Create note"
+    public let description = """
+        Create a note in Scratch with the given Markdown text and return its \
+        vault-relative path. Pass `key` to make retries safe: the same key \
+        returns the first note (created: false) instead of a second one.
+        """
+    public let readOnlyHint = false
+
+    static let maxTextCharacters = 200_000
+    static let maxKeyCharacters = 128
+    static let keyLifetime: TimeInterval = 30 * 24 * 3600
+
+    public var inputSchema: JSONValue {
+        .object([
+            "type": .string("object"),
+            "properties": .object([
+                "text": .object([
+                    "type": .string("string"),
+                    "description": .string("The note as Markdown. The first line is the title."),
+                ]),
+                "key": .object([
+                    "type": .string("string"),
+                    "description": .string("Optional idempotency key, 1 to 128 characters."),
+                ]),
+            ]),
+            "required": .array([.string("text")]),
+            "additionalProperties": .bool(false),
+        ])
+    }
+
+    public func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply {
+        try arguments.rejectedUnknownArguments(["text", "key"])
+        let text = try arguments.requiredString("text")
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ToolError.message(
+                "Argument `text` must not be blank. Pass the note text as Markdown and try again.")
+        }
+        guard text.count <= Self.maxTextCharacters else {
+            throw ToolError.message(
+                "Argument `text` is \(text.count) characters; the limit is \(Self.maxTextCharacters). "
+                + "Shorten the note or split it into two create_note calls.")
+        }
+        let key = try arguments.optionalString("key")
+        if let key {
+            guard !key.isEmpty, key.count <= Self.maxKeyCharacters else {
+                throw ToolError.message(
+                    "Argument `key` must be 1 to \(Self.maxKeyCharacters) characters. "
+                    + "Pass a shorter key, or omit it.")
+            }
+        }
+
+        let workspace = context.workspace
+        let result: (path: String, created: Bool)
+        if let key {
+            result = try Self.createWithKey(key, text: text, workspace: workspace, now: context.now())
+        } else {
+            result = (try Self.createVerified(text: text, workspace: workspace), true)
+        }
+        guard let link = NotePath.showURL(result.path) else {
+            throw ToolError.message("The note was saved but its link could not be built.")
+        }
+        let structured: JSONValue = .object([
+            "path": .string(result.path),
+            "open_url": .string(link.absoluteString),
+            "created": .bool(result.created),
+        ])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let plain = (try? encoder.encode(structured)).map { String(decoding: $0, as: UTF8.self) } ?? result.path
+        return ToolReply(content: [.text(plain)], structuredContent: structured)
+    }
+
+    // MARK: - Creating and verifying
+
+    /// Creates the note in Scratch and returns its vault-relative path,
+    /// succeeding only when the file on disk holds exactly `text`.
+    /// `NoteStore.flush` leaves a note staged when the disk refuses the
+    /// write, so the bytes are read back and compared before answering.
+    static func createVerified(text: String, workspace: Workspace) throws -> String {
+        guard case .note(let id) = try workspace.apply(.createNote(.scratch, text: text)) else {
+            throw ToolError.message("The note could not be saved. Check the vault is writable and try again.")
+        }
+        let store = workspace.store(for: .scratch)
+        store.flush()
+        if let file = store.fileURL(id: id),
+           let data = try? Data(contentsOf: file),
+           NoteFileText.decode(data) == text || String(decoding: data, as: UTF8.self) == text,
+           let path = workspace.vault.relativePath(of: file) {
+            return path
+        }
+        // Failure is reported, so nothing may remain staged: a later
+        // flush would write this note and a retry would make two.
+        store.destroy(id: id)
+        throw ToolError.message(
+            "The note could not be saved to disk. Check the vault is writable and try again.")
+    }
+
+    // MARK: - Keyed creation
+
+    static func createWithKey(
+        _ key: String, text: String, workspace: Workspace, now: Date
+    ) throws -> (path: String, created: Bool) {
+        let vault = workspace.vault
+        let keysURL = vault.state.appendingPathComponent("create-note-keys.json")
+        let lockURL = vault.state.appendingPathComponent("create-note.lock")
+        // Held for the whole sequence and never suspended across an await,
+        // so in-process callers cannot deadlock on the blocking flock.
+        let lock = try ExclusiveFileLock(url: lockURL)
+        _ = lock
+
+        var file = CreateNoteKeys.load(from: keysURL)
+        let before = file.entries
+        file.entries = file.entries.filter { now.timeIntervalSince($0.value.createdAt) <= keyLifetime }
+        let keyHash = sha256Hex(key)
+        let textHash = sha256Hex(text)
+
+        if var entry = file.entries[keyHash] {
+            if let path = entry.path, workspace.locate(relativePath: path) != nil {
+                if file.entries != before { try file.save(to: keysURL) }
+                return (path, false)
+            }
+            if let adopted = adopt(textHash: textHash, workspace: workspace) {
+                entry.path = adopted
+                entry.textHash = textHash
+                file.entries[keyHash] = entry
+                try file.save(to: keysURL)
+                return (adopted, false)
+            }
+            // The keyed note was since deleted (or a crashed intent left
+            // nothing to adopt): a key makes retries safe, it is not a
+            // tombstone, so create fresh. Record the intent first, here
+            // too, so a death during this recreation is adoptable on
+            // retry instead of duplicated by it.
+            file.entries[keyHash] = CreateNoteKeys.Entry(path: nil, textHash: textHash, createdAt: now)
+            try file.save(to: keysURL)
+        } else {
+            // Record intent before creating, so a death between the note
+            // write and the completed record can be adopted on retry.
+            file.entries[keyHash] = CreateNoteKeys.Entry(path: nil, textHash: textHash, createdAt: now)
+            try file.save(to: keysURL)
+        }
+
+        let path = try createVerified(text: text, workspace: workspace)
+        file.entries[keyHash] = CreateNoteKeys.Entry(path: path, textHash: textHash, createdAt: now)
+        try file.save(to: keysURL)
+        return (path, true)
+    }
+
+    /// A live Scratch note holding the hashed text, for adopting a note a
+    /// crashed process created but never recorded.
+    private static func adopt(textHash: String, workspace: Workspace) -> String? {
+        let store = workspace.store(for: .scratch)
+        _ = store.reloadFromDisk()
+        for note in store.liveNotes {
+            guard let file = store.fileURL(id: note.id),
+                  let data = try? Data(contentsOf: file) else { continue }
+            if sha256Hex(data) == textHash || NoteFileText.decode(data).map(sha256Hex) == textHash {
+                return workspace.vault.relativePath(of: file)
+            }
+        }
+        return nil
+    }
+}
+
+/// SHA-256 of the string's UTF-8 (or of raw bytes), as lowercase hex.
+func sha256Hex(_ string: String) -> String { sha256Hex(Data(string.utf8)) }
+
+func sha256Hex(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+
+/// The `create_note` key ledger: key hash to entry. Hashes only — no key
+/// text, no note text. Derived state; losing it only loses idempotency.
+struct CreateNoteKeys: Codable, Equatable {
+    var version = 1
+    var entries: [String: Entry] = [:]
+
+    struct Entry: Codable, Equatable {
+        var path: String?
+        var textHash: String
+        var createdAt: Date
+    }
+
+    static func load(from url: URL) -> CreateNoteKeys {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder.createNoteKeys.decode(CreateNoteKeys.self, from: data)
+        else { return CreateNoteKeys() }
+        return decoded
+    }
+
+    func save(to url: URL) throws {
+        let data = try JSONEncoder.createNoteKeys.encode(self)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+    }
+}
+
+extension JSONEncoder {
+    static var createNoteKeys: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }
+}
+
+extension JSONDecoder {
+    static var createNoteKeys: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}
+
+/// An exclusive advisory lock on a file, held until deinit. Separate open
+/// descriptions contend even within one process, so this serializes both
+/// threads and processes. Acquisition gives up after the timeout (5
+/// seconds in production) with the busy error, so a process that hangs
+/// while holding the lock can never hang every caller behind it.
+final class ExclusiveFileLock {
+    private let fd: Int32
+
+    init(url: URL, timeout: TimeInterval = 5) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        fd = open(url.path, O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else {
+            throw ToolError.message("The note store is busy. Try again in a moment.")
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            if Date() >= deadline {
+                close(fd)
+                throw ToolError.message("The note store is busy. Try again in a moment.")
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
+
+    deinit {
+        flock(fd, LOCK_UN)
+        close(fd)
+    }
+}

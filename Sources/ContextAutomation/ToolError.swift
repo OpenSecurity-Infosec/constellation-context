@@ -14,8 +14,13 @@ public func truncatedForMessage(_ text: String, limit: Int = 60) -> String {
 /// Ranks candidate names by likeness to `query`: edit distance first,
 /// then the length of the shared prefix, then alphabetical order.
 public enum ClosestNames {
+    /// Characters of the query and each candidate that take part in the
+    /// edit-distance comparison. A hostile or huge path must not turn the
+    /// suggestion ranking into quadratic work.
+    public static let comparisonLimit = 200
+
     public static func rank(_ query: String, among candidates: [String], limit: Int = 3) -> [String] {
-        let loweredQuery = query.lowercased()
+        let loweredQuery = String(query.lowercased().prefix(comparisonLimit))
         return candidates
             .sorted { lhs, rhs in
                 let left = score(lhs.lowercased(), query: loweredQuery)
@@ -39,7 +44,8 @@ public enum ClosestNames {
     }
 
     private static func score(_ candidate: String, query: String) -> (distance: Int, prefix: Int) {
-        (editDistance(candidate, query), commonPrefix(candidate, query))
+        let capped = String(candidate.prefix(comparisonLimit))
+        return (editDistance(capped, query), commonPrefix(capped, query))
     }
 
     static func commonPrefix(_ lhs: String, _ rhs: String) -> Int {
@@ -162,6 +168,25 @@ extension Dictionary where Key == String, Value == JSONValue {
             throw ToolError.wrongType(argument: name, expected: "an object", actual: value.typeName)
         }
         return object
+    }
+
+    /// Refuses arguments the tool does not know, naming the known ones so
+    /// the caller can correct the call instead of being silently ignored.
+    public func rejectedUnknownArguments(_ allowed: Set<String>) throws {
+        let unknown = keys.filter { !allowed.contains($0) }.sorted()
+        guard unknown.isEmpty else {
+            let shown = unknown.map { truncatedForMessage($0, limit: 60) }.joined(separator: ", ")
+            throw ToolError.message(
+                "Unknown argument(s): \(shown). Known arguments: \(allowed.sorted().joined(separator: ", ")).")
+        }
+    }
+
+    public func optionalInteger(_ name: String) throws -> Int64? {
+        guard let value = self[name], !value.isNull else { return nil }
+        guard let integer = value.integerValue else {
+            throw ToolError.wrongType(argument: name, expected: "an integer", actual: value.typeName)
+        }
+        return integer
     }
 
     public func optionalString(_ name: String) throws -> String? {
