@@ -1,0 +1,41 @@
+{
+  "futureTop": {"z": 1, "a": [1.0, 1e3, -0.0, 9007199254740993]},
+  "type": "excalidraw",
+  "version": 3,
+  "source": "https://example.com/board",
+  "elements": [
+    {
+      "type": "rectangle", "id": "box", "x": 10.0, "y": 0.1, "width": 200, "height": 90,
+      "angle": 0, "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "fillStyle": "future-fill",
+      "strokeWidth": 0.5, "strokeStyle": "wavy", "roughness": 1.5, "opacity": 29, "seed": 4294967301,
+      "version": 9007199254740993, "versionNonce": 2147483647, "isDeleted": false, "index": "a0",
+      "groupIds": ["g1", 7], "roundness": {"type": 3, "futureCorner": "soft"},
+      "boundElements": [{"id": "arrow", "type": "arrow", "futureSide": "left"}, {"future": "entry"}],
+      "updated": 1766592000000, "locked": false, "link": null,
+      "customData": {"tool": {"x": 1.50}}, "futureElement": {"deep": [null, true, "é\u00e9\/"]}
+    },
+    {
+      "type": "arrow", "id": "arrow", "x": 220, "y": 45, "width": 100, "height": 0, "angle": 0,
+      "points": [[0, 0, 0.5], [100, 0, 0.7]], "startArrowhead": "cardinality_one_or_many", "endArrowhead": "future_head",
+      "startBinding": {"elementId": "box", "fixedPoint": [1.0001, 0.5001], "mode": "orbit"},
+      "endBinding": null, "elbowed": true, "fixedSegments": [{"index": 1, "start": [0, 0], "end": [100, 0]}],
+      "seed": 1, "version": 2, "versionNonce": 5, "isDeleted": false, "index": "a1", "groupIds": []
+    },
+    {
+      "type": "freedraw", "id": "ink", "x": 0, "y": 200, "width": 20, "height": 5, "angle": 0,
+      "points": [[0, 0], [10.123456789012345, 5], [20, 0]], "pressures": [], "simulatePressure": true,
+      "strokeOptions": {"variability": "constant", "streamline": 0.35}, "strokeWidth": 1,
+      "seed": 2, "version": 4, "versionNonce": 6, "isDeleted": false, "index": "a2", "groupIds": []
+    },
+    {"type": "image", "id": "pic", "x": 0, "y": 300, "width": 40, "height": 40, "angle": 0, "fileId": "pixel",
+      "crop": {"x": 0, "y": 0, "width": 1, "height": 1, "naturalWidth": 1, "naturalHeight": 1}, "scale": [-1, 1], "status": "pending",
+      "seed": 3, "version": 1, "versionNonce": 0, "isDeleted": false, "index": "a3", "groupIds": []},
+    {"type": "future-shape", "id": "next", "x": 0, "y": 400, "width": 40, "height": 40, "angle": 0, "petals": 5,
+      "seed": 4, "version": 1, "versionNonce": 0, "isDeleted": true, "index": "a4", "groupIds": []}
+  ],
+  "appState": {"viewBackgroundColor": "#ffffff", "gridStep": 5, "futureState": {"on": true, "level": 0.10}},
+  "files": {
+    "pixel": {"mimeType": "image/png", "id": "pixel", "futureFile": [1], "version": 2, "created": 1766592000000,
+      "dataURL": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="}
+  }
+}
