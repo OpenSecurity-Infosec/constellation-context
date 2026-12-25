@@ -31,6 +31,29 @@ Context should open any file a person attaches, show an AI what is in it, and le
 
 The name `word/document.xml` is often past the first 4096 bytes. `ZipDirectory` reads the zip's table of contents from the end of the file: at most 64 KB to find it and 4 MB to read it. It checks every offset, then checks that the named entry is really there and not empty. Nothing is unpacked. Zip64 archives, password-protected Word files, and files that name their main part differently open as `other`.
 
+### PDFs and pictures
+
+**A separate process opens them.** PDFKit, Vision and ImageIO can't be interrupted inside a page, so in the app a hostile file could take the processor or the memory and never give them back. `Contents/Helpers/context-reader` does this work, for the app, `contextctl` and the MCP server alike. `ReaderHelper` starts one for each job, at most three at a time.
+
+- It gets the open file on standard input and the job as arguments, never a path. It answers with JSON, or raw pixels, on standard output.
+- It has no network, can't start programs, and can't write files. The one exception is `~/Library/Caches/context-reader`, where Vision keeps its prepared models; without it Vision finds no words.
+- It is killed when the caller cancels, after 30 seconds without a finished page, after 15 minutes, above 1.5 GB of memory, or above 64 MB of answer. It ends by itself when its caller is gone.
+- An answer without its last line is an error, so a helper that dies never looks like a file with less text.
+- A PDF of more than 5,000 pages is refused with a sentence. PDFKit finds a page by counting from the first, so the time grows with the square of the number of pages.
+
+**Vision has to be prepared.** After an install or a macOS update, the first use takes macOS one to two minutes, and the work is lost if the process is killed. It is therefore a job of its own, `context-reader prepare`, which opens no file, may take ten minutes, and goes on when nobody waits for it any more.
+
+**What becomes a passage.** What the picture shows, the person must be able to mark. What nobody can see is left out unless the person puts it back.
+
+- Words are compared with the drawn page. Words that leave no trace on it (white on white, covered, tiny, outside the page) are hidden. `PDFReader(includesHiddenText: true)` gives them with their own part letter.
+- Notes, form fields and stamps are passages.
+- If pictures cover a good part of a page, or it has hardly any text, Vision reads it too, and lines the PDF already has are not repeated. The invisible text layer of a scan counts where Vision agrees with it.
+- Part letters: `p` text in the PDF, `r` read by Vision on a PDF page, `i` a picture file, `a` notes, fields and stamps, `h` hidden, `u` words whose place is unknown. No picture of a file may be shared while a `u` passage is left out.
+
+**The pane never opens the file.** It shows pictures from the helper, with the outlines as part of each page. Links are areas the helper reports: only `http` and `https`, and only on a click. Nothing else in a PDF can act.
+
+**A mark holds the words.** `Passage.mark` is the id and the first 12 hex digits of the SHA-256 of the passage's words, such as `p3#2.0f1e2d3c4b5a`, saved in `leave_out` as before. If the words behind an id are different, nothing is shared. An old mark without a hash still works, except on words Vision read, which can change with macOS. Older versions of Context don't find such an id and refuse, so they don't share it either.
+
 ### Leaving something out
 
 - Passage ids are numbered by position, so they are the same each time an unchanged file is read. They use letters, digits and `# . _ -` only.
@@ -47,7 +70,7 @@ A companion is a Markdown note named after the whole file name, such as `Scope.p
 source: Scope.pdf
 source_hash: <SHA-256 of the file, 64 lowercase hex digits>
 leave_out:
-  - "p3#2"
+  - "p3#2.0f1e2d3c4b5a"
 ---
 What the person wrote about the file.
 ```
@@ -72,14 +95,20 @@ See the comment on `DocumentReader` in `Sources/ContextDomain/Documents/Document
 - Everything that lists, searches or assembles notes must skip companions with `Companion.isCompanion`. `ContextAssembler` includes every file in `docs/` today, so it would send a companion's text and ignore its marks. It must use `OpenedDocument` before marking is offered to anyone.
 - A move to another folder, a renamed or moved folder, and a rename together with an edit still separate a file from its companion, and the file then looks unmarked. A move inside Context must move the companion too. Finding the rest needs an index of companions.
 - A copy of a marked file, with the original still there, has no marks.
-- `source_hash` covers the file, not the reader. If a reader starts splitting text differently, or Vision finds different words after a macOS update, an old id can name different text. A reader that changes how it numbers passages must use a new part letter, so old marks fail instead of moving.
+- `source_hash` covers the file, not the reader. If a reader starts splitting text differently, or Vision finds different words after a macOS update, an old id can name different text. The hash in a mark catches that, and the person marks again. For marks without one, a reader that changes how it numbers passages must use a new part letter, so old marks fail instead of moving.
 - Opening a file reads all of it once to hash it.
+- The first picture or scan after an install waits a minute or two for Vision. The app can call `ReaderHelper.prepare()` early.
+- The helper must be built, copied and signed with the app. Without it, PDFs and pictures open with a sentence and no text.
+- Selecting and copying text, and links inside a PDF, don't work in the pane.
 - `ContextVault` does not depend on `ContextDomain`, so the rule for a valid passage id is written in both.
 
 ## Alternatives considered
 
 - **`recognizes(name:head:)` on each reader.** Rejected: the answer would depend on the order of readers, and 4096 bytes can't settle a Word file.
 - **Readers in the app.** Rejected: command-line and MCP tools would need a second way to read files.
+- **PDFKit in the app with a time limit.** Rejected: a thread stuck in a page can't be stopped.
+- **`PDFView` for files the helper has read.** Rejected: it blocked on long files, acted on links and actions by itself, and moved its pages without the outlines.
+- **An XPC service.** Rejected: `contextctl` needs the same reader outside the app, and one file on standard input is less to get wrong.
 - **Marks for linked vaults beside the original.** Rejected by ADR-0002.
 - **Saving under another name when a note has the companion's name.** Rejected: marks could be looked for in the wrong place and missed.
 - **Ignoring marks that no longer fit.** Rejected: it shares exactly what the person asked to keep back.
@@ -89,3 +118,5 @@ See the comment on `DocumentReader` in `Sources/ContextDomain/Documents/Document
 - `DocumentRecognizerTests`: a PDF named `scope.txt` is a PDF, bytes win over names, characters cut at byte 4096, and damaged zips.
 - `DocumentReaderTests`: bytes and modification date unchanged for every format, typed errors, stable ids, and marks applied or refused.
 - `CompanionTests`: round trips, normal notes left alone, damaged companions refused, and nothing created in a linked vault.
+- `PDFContentTests`, `PDFReaderTests`, `ImageReaderTests`: what becomes a passage, and what is hidden.
+- `ReaderHelperTests`: hostile files, limits, cancelling, a missing, dead or lying helper, and no process left behind.
