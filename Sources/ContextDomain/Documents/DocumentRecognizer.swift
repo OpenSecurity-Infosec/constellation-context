@@ -76,9 +76,9 @@ public enum DocumentRecognizer {
         let mark = Array("%PDF-".utf8)
         if bytes.starts(with: mark) || bytes.starts(with: TextDecoding.utf8Mark + mark) { return true }
         // Some writers put junk before the header, and PDF apps accept it
-        // within the first 1024 bytes. Only believe it when the name agrees,
+        // that starts within the first 1024 bytes. Only believe it when the name agrees,
         // or any text that mentions "%PDF-" would count.
-        return name.hasSuffix(".pdf") && Data(bytes.prefix(1024)).range(of: Data(mark)) != nil
+        return name.hasSuffix(".pdf") && Data(bytes.prefix(1023 + mark.count)).range(of: Data(mark)) != nil
     }
 
     private static func image(_ bytes: [UInt8]) -> DocumentFormat? {

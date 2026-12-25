@@ -16,10 +16,16 @@ import Foundation
 ///    Give `areas` for anything that can also be shown as a picture, or the
 ///    picture can't be shared once a passage is left out.
 /// 4. Never write to the file or beside it. Throw `DocumentError`.
+///    SQLite can leave `-wal` and `-shm` files beside a database even when it
+///    only reads. Open it with `immutable=1`, or open a private copy read-only.
+///    If a `-wal` file is already there, `immutable=1` misses what is in it.
+///    A reader that hands the URL to a system framework can't tell which
+///    version the framework read. It relies on `checkUnchanged()`, which the
+///    registry calls afterwards, so don't keep or show results before that.
 /// 5. In your tests use `DocumentRegistry.standard.adding(YourReader())` and
 ///    prove three things: the right kind, the same ids on two reads, and the
 ///    file's bytes and modification date unchanged.
-/// 6. Register it with one line in the list of readers in `ContextDocuments`.
+/// 6. Register it with one line in `Sources/ContextDocuments/DocumentReaders.swift`.
 public protocol DocumentReader: Sendable {
     /// Formats this reader takes. A reader added later wins a shared format.
     var formats: Set<DocumentFormat> { get }
@@ -144,7 +150,7 @@ public struct DocumentRegistry: Sendable {
         }
         let passages = try await reader.passages(of: file)
         try file.checkUnchanged()
-        guard passages.allSatisfy({ Passage.isValid(id: $0.id) }),
+        guard passages.allSatisfy({ Passage.isValid(id: $0.id) && $0.areas.allSatisfy(\.isValid) }),
               Set(passages.map(\.id)).count == passages.count
         else { throw DocumentError.invalidPassages }
         return OpenedDocument(file: file, passages: passages, isNameOnly: false)

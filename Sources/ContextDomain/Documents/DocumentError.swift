@@ -20,7 +20,8 @@ public enum DocumentError: Error, Equatable, Sendable {
     case markedPassageMissing
     /// A marked passage has no known area, so it can't be painted over.
     case cannotCoverPicture
-    /// A reader broke the contract: a repeated or badly formed passage id.
+    /// A reader broke the contract: a repeated or badly formed passage
+    /// id, or an area that isn't on the page.
     case invalidPassages
 
     public var message: String {

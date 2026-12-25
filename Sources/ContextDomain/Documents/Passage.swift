@@ -52,6 +52,11 @@ public struct PassageArea: Codable, Sendable, Equatable {
         self.width = width
         self.height = height
     }
+
+    /// On the page and not empty. A sum may round to a hair over 1.
+    var isValid: Bool {
+        page >= 1 && x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1.000_001 && y + height <= 1.000_001
+    }
 }
 
 /// The passages a person chose to keep from the AI, and the version of the

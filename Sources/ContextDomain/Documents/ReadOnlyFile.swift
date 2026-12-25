@@ -13,15 +13,17 @@ final class ReadOnlyFile {
         let device: dev_t
         let inode: ino_t
         let size: Int
-        let seconds: Int
-        let nanoseconds: Int
+        let modified: [Int]
+        /// The system sets this on every change and no app can set it back,
+        /// so it catches a rewrite that restores the modification date.
+        let changed: [Int]
 
         init(_ info: stat) {
             device = info.st_dev
             inode = info.st_ino
             size = Int(info.st_size)
-            seconds = info.st_mtimespec.tv_sec
-            nanoseconds = info.st_mtimespec.tv_nsec
+            modified = [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec]
+            changed = [info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
         }
     }
 

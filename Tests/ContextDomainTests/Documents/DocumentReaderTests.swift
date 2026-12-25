@@ -79,6 +79,21 @@ private struct FakeReader: DocumentReader {
         }
     }
 
+    @Test func aRewriteWithItsDateSetBackIsNoticed() throws {
+        let url = try folder.add("a.bin", Data(repeating: 1, count: 5000))
+        let opened = try DocumentFile(reading: url)
+        var before = stat(), after = stat()
+        #expect(stat(url.path, &before) == 0)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.write(contentsOf: Data(repeating: 2, count: 5000))
+        let times = [before.st_atimespec, before.st_mtimespec]
+        #expect(futimens(handle.fileDescriptor, times) == 0)
+        try handle.close()
+        #expect(stat(url.path, &after) == 0)
+        #expect(before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec && before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec)
+        #expect(throws: DocumentError.changedWhileReading) { try opened.data(limit: 10_000) }
+    }
+
     @Test func aChangeWhileAReaderRunsIsNoticed() async throws {
         let url = try folder.add("a.pdf", Sample.pdf)
         let registry = DocumentRegistry([FakeReader(during: { try Data("%PDF-new".utf8).write(to: $0) })])
@@ -190,6 +205,23 @@ private struct FakeReader: DocumentReader {
         #expect(try await registry.open(folder.add("a.pdf", Sample.pdf)).passagesForPerson.map(\.text) == ["late"])
         #expect(try await registry.open(folder.add("a.csv", "a,b")).passagesForPerson.map(\.text) == ["late"])
         #expect(try await registry.open(folder.add("a.md", "hi")).passagesForPerson.map(\.text) == ["hi"])
+    }
+
+    @Test func badAreasAreRefused() async throws {
+        let url = try folder.add("a.pdf", Sample.pdf)
+        func open(_ area: PassageArea) async throws -> OpenedDocument {
+            try await DocumentRegistry([FakeReader(passages: [Passage(id: "p1#1", text: "x", place: "", areas: [area])])]).open(url)
+        }
+        let bad: [(Int, Double, Double, Double, Double)] = [
+            (0, 0, 0, 1, 1), (1, -0.1, 0, 0.5, 0.5), (1, 0, -0.1, 0.5, 0.5), (1, 0, 0, 0, 1), (1, 0, 0, 1, 0), (1, 0.5, 0, -0.1, 1),
+            (1, 0.6, 0, 0.5, 1), (1, 0, 0.6, 1, 0.5), (1, 0, 0, 612, 792), (1, .nan, 0, 1, 1), (1, 0, 0, .nan, 1), (1, 0, 0, 1, .infinity),
+        ]
+        for (page, x, y, width, height) in bad {
+            await expectError(.invalidPassages) { try await open(PassageArea(page: page, x: x, y: y, width: width, height: height)) }
+        }
+        // Whole page, and a sum that rounds to just over 1.
+        _ = try await open(PassageArea(page: 1, x: 0, y: 0, width: 1, height: 1))
+        _ = try await open(PassageArea(page: 1, x: 0.7, y: 0.1, width: 0.1 + 0.2, height: 0.9))
     }
 
     @Test func badPassageIdsAreRefused() async throws {

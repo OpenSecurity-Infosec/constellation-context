@@ -42,6 +42,9 @@ import Testing
 
     @Test func pdfHeaderAfterJunkNeedsTheName() throws {
         #expect(try format("a.pdf", Data([0, 1, 2]) + Sample.pdf) == .pdf)
+        // The last place the header may start is byte 1023.
+        #expect(try format("a.pdf", Data(repeating: 0, count: 1023) + Sample.pdf) == .pdf)
+        #expect(try format("a.pdf", Data(repeating: 0, count: 1024) + Sample.pdf) == .unknown)
         #expect(try format("a.txt", "A file starts with %PDF-1.7") == .plainText)
     }
 
