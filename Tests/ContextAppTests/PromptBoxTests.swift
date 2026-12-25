@@ -141,6 +141,23 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         #expect(box.phase == .hidden)
     }
 
+    @Test func clicksOutsideTheBoxGoToThePage() throws {
+        let (desk, _, _) = try make()
+        defer { desk.close() }
+        let box = desk.controller.prompt
+        box.pointer(inBand: true)
+        let overlay = try #require(box.overlay)
+        overlay.layoutSubtreeIfNeeded()
+        let frame = try #require(overlay.subviews.first).frame
+        #expect(frame.width > 0)
+        let inside = NSPoint(x: frame.midX, y: frame.midY)
+        let beside = NSPoint(x: frame.minX + 4, y: frame.midY)
+        let above = NSPoint(x: frame.midX, y: frame.maxY + 40)
+        #expect(overlay.hitTest(overlay.convert(inside, to: overlay.superview)) != nil)
+        #expect(overlay.hitTest(overlay.convert(beside, to: overlay.superview)) == nil, "the empty room around the box is the page's")
+        #expect(overlay.hitTest(overlay.convert(above, to: overlay.superview)) == nil)
+    }
+
     @Test func aClickInTheFaintBoxMakesItSolid() throws {
         let (desk, _, _) = try make()
         defer { desk.close() }

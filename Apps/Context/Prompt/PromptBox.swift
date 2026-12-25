@@ -43,6 +43,8 @@ final class PromptBox: ObservableObject {
 
     /// Where the box sits above the window's bottom edge: a pill's place.
     static let bottomMargin: CGFloat = 36
+    /// Empty room the box's view keeps around it. Clicks there go to the page.
+    static let bleed: CGFloat = 24
     static let placeholderText = "Ask, or say what to change"
 
     @Published private(set) var phase: Phase = .hidden
@@ -168,7 +170,7 @@ final class PromptBox: ObservableObject {
         hosting.sizingOptions = [.intrinsicContentSize]
         hosting.translatesAutoresizingMaskIntoConstraints = false
         overlay.addSubview(hosting)
-        let bottom = hosting.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -Self.bottomMargin)
+        let bottom = hosting.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -(Self.bottomMargin - Self.bleed))
         let centerX = hosting.centerXAnchor.constraint(equalTo: overlay.leadingAnchor, constant: 0)
         let width = hosting.widthAnchor.constraint(equalToConstant: 640)
         NSLayoutConstraint.activate([bottom, centerX, width])
@@ -205,10 +207,10 @@ final class PromptBox: ObservableObject {
         if view?.vimStatus.mode != nil { lift = VimLine.height + 8 }
         if let held = env?.editor.held, held.waiting != nil || held.savedBy != nil || held.said != nil { lift += HeldRow.height + 8 }
         if columnWidth != column { columnWidth = column }
-        if width.constant != column { width.constant = column }
+        if width.constant != column + 2 * Self.bleed { width.constant = column + 2 * Self.bleed }
         let x = frame.midX
         if centerX.constant != x { centerX.constant = x }
-        if bottom.constant != -lift { bottom.constant = -lift }
+        if bottom.constant != -(lift - Self.bleed) { bottom.constant = -(lift - Self.bleed) }
         overlay.bandHeight = lift + 72
     }
 
@@ -731,7 +733,7 @@ final class PromptOverlay: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard !isHidden, let hosting else { return nil }
         let local = convert(point, from: superview)
-        guard hosting.frame.contains(local) else { return nil }
+        guard hosting.frame.insetBy(dx: PromptBox.bleed, dy: PromptBox.bleed).contains(local) else { return nil }
         return hosting.hitTest(local)
     }
 

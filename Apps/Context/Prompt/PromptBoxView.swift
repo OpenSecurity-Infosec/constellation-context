@@ -19,6 +19,8 @@ struct PromptBoxView: View {
             boxBody
         }
         .frame(width: box.columnWidth)
+        // Room around the box, so a shadow or an edge is never cut by the view.
+        .padding(PromptBox.bleed)
         .opacity(box.phase == .hidden ? 0 : 1)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: box.phase)
         .accessibilityElement(children: .contain)
@@ -183,7 +185,7 @@ struct PromptBoxView: View {
 
     private var panelSurface: some View {
         RoundedRectangle(cornerRadius: CtxMetrics.popoverRadius, style: .continuous)
-            .fill(Color.ctx(.panel).opacity(reduceTransparency ? 1 : 0.9))
+            .fill(Color.ctx(.panel).opacity(reduceTransparency ? 1 : 0.95))
             .shadow(color: .black.opacity(0.4), radius: 18, y: 12)
             .overlay(RoundedRectangle(cornerRadius: CtxMetrics.popoverRadius, style: .continuous).strokeBorder(Color.ctx(.faint), lineWidth: 1))
     }
