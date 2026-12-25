@@ -394,7 +394,7 @@ final class SettingsPanelModel {
         // No change: the same level already decided, or a turn-only AI
         // still on Reads, which needs no entry yet.
         guard existing != level || (existing == nil && level != AILevel.forNewAI) else { return }
-        mutateAIs(actionName: "\(name): \(Self.aiLevelTitle(level))") { ais in
+        mutateAIs(actionName: "\(name): \(Self.aiLevelTitle(level))", name: name) { ais in
             var access = ais.known[name] ?? AIAccess()
             access.may = level
             ais.known[name] = access
@@ -417,7 +417,7 @@ final class SettingsPanelModel {
         }
         aiNameError = nil
         aiNameDraft = ""
-        mutateAIs(actionName: "Add \(name)") { ais in
+        mutateAIs(actionName: "Add \(name)", name: name) { ais in
             ais.known[name] = AIAccess(may: .forNewAI)
         }
         return true
@@ -428,7 +428,7 @@ final class SettingsPanelModel {
     /// and keeps its row.
     func removeAI(_ name: String) {
         guard store.get().ais.known[name] != nil else { return }
-        mutateAIs(actionName: "Remove \(name)") { ais in
+        mutateAIs(actionName: "Remove \(name)", name: name) { ais in
             ais.known[name] = nil
         }
     }
@@ -441,8 +441,12 @@ final class SettingsPanelModel {
     /// Changes only the AIs group in the store's current value, then
     /// writes the file. Other settings saved meanwhile survive, exactly
     /// as in `applyValue`, and unknown keys survive through both.
-    private func mutateAIs(actionName: String, _ mutate: (inout AIsSettings) -> Void) {
+    /// Undo restores only this AI's entry, so a setting saved since
+    /// (another AI's level, the trusted switch, `noAIEverSees`) is
+    /// never put back by undoing one AI.
+    private func mutateAIs(actionName: String, name: String, _ mutate: (inout AIsSettings) -> Void) {
         let before = store.get().ais
+        let beforeEntry = before.known[name]
         store.update { current in
             var ais = current.ais
             mutate(&ais)
@@ -452,20 +456,24 @@ final class SettingsPanelModel {
         let after = settings.ais
         guard after != before else { return }
         store.write()
-        registerAIsUndo(before: before, after: after, actionName: actionName)
+        registerAIsUndo(name: name, before: beforeEntry, after: after.known[name], actionName: actionName)
     }
 
-    private func applyAIs(_ ais: AIsSettings) {
-        store.update { $0.ais = ais }
+    private func applyAIEntry(_ name: String, _ entry: AIAccess?) {
+        store.update { current in
+            var ais = current.ais
+            ais.known[name] = entry
+            current.ais = ais
+        }
         settings = store.get()
         store.write()
     }
 
-    private func registerAIsUndo(before: AIsSettings, after: AIsSettings, actionName: String) {
+    private func registerAIsUndo(name: String, before: AIAccess?, after: AIAccess?, actionName: String) {
         undoManager.registerUndo(withTarget: self) { model in
             MainActor.assumeIsolated {
-                model.applyAIs(before)
-                model.registerAIsUndo(before: after, after: before, actionName: actionName)
+                model.applyAIEntry(name, before)
+                model.registerAIsUndo(name: name, before: after, after: before, actionName: actionName)
             }
         }
         undoManager.setActionName(actionName)

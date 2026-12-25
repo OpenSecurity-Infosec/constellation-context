@@ -221,6 +221,25 @@ import Testing
         #expect((raw["futureTopLevel"] as? [String: Any])?["keep"] as? Bool == true)
     }
 
+    @Test func undoingALevelChangeKeepsLaterSettingsChanges() throws {
+        let harness = try Harness(json: #"{"ais": {"known": {"servitor": {"may": "reads"}}}}"#)
+        harness.panel.setAILevel("servitor", .writes)
+        // Saved elsewhere meanwhile, through the same store.
+        harness.store.update { current in
+            current.ais.noAIEverSees = ["#mine"]
+            current.ais.trustedEditsSaveRightAway = false
+            current.ais.known["other-ai"] = AIAccess(may: .suggests)
+        }
+        harness.panel.undoManager.undo()
+        #expect(harness.panel.settings.ais.level(of: "servitor") == .reads)
+        #expect(harness.panel.settings.ais.noAIEverSees == ["#mine"])
+        #expect(!harness.panel.settings.ais.trustedEditsSaveRightAway)
+        #expect(harness.panel.settings.ais.level(of: "other-ai") == .suggests)
+        harness.panel.undoManager.redo()
+        #expect(harness.panel.settings.ais.level(of: "servitor") == .writes)
+        #expect(harness.panel.settings.ais.noAIEverSees == ["#mine"])
+    }
+
     // MARK: - Add and remove
 
     @Test func addCleansTheNameAndStartsOnReads() throws {
