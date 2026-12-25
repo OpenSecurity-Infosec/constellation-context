@@ -48,8 +48,8 @@ public struct AgentEditRequest: Codable, Equatable, Sendable {
     public var agent: String
     /// What the person asked for, in their words, when known.
     public var asked: String?
-    /// What the AI says it did, in its words, when known. Stored cleaned:
-    /// one line, at most 120 scalars (see `AgentEditRequest.cleanedDid`).
+    /// What the AI says it did, in its words, when known. Stored as
+    /// one clean line; the first one a turn gives stays.
     public var did: String?
 
     public init(
@@ -82,7 +82,7 @@ public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let agent: String
     public internal(set) var asked: String?
-    /// What the AI says it did, cleaned (one line, 120 scalars). Nil in
+    /// What the AI says it did: a claim, not a fact. One clean line. Nil in
     /// records written before the field existed.
     public internal(set) var did: String?
     public let started: Date
@@ -92,11 +92,10 @@ public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
     /// Note texts that `changes` and `saves` point into, by full hash.
     var texts: [String: Data] = [:]
 
-    init(id: String, agent: String, asked: String?, started: Date, did: String? = nil) {
+    init(id: String, agent: String, asked: String?, started: Date) {
         self.id = id
         self.agent = agent
         self.asked = asked
-        self.did = did
         self.started = started
     }
 
@@ -105,6 +104,9 @@ public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
         var seen = Set<String>()
         return changes.map(\.path).filter { seen.insert($0).inserted }
     }
+
+    /// True when every change does nothing but add tags such as `#vpn`.
+    public var onlyAddsTags: Bool { !changes.isEmpty && changes.allSatisfy(\.onlyAddsTags) }
 
     public var waiting: [AgentChange] { changes.filter { $0.state == .waiting } }
     /// True while some saved change can still be taken back.
@@ -125,6 +127,19 @@ public struct AgentChange: Codable, Equatable, Sendable, Identifiable {
     public internal(set) var state: State
     /// Where `find` is, in one of the turn's texts.
     var spot: TextSpot
+
+    var onlyAddsTags: Bool {
+        func parts(_ text: String) -> (words: [Substring], tags: [Substring]) {
+            let all = text.split(whereSeparator: \.isWhitespace)
+            func isTag(_ word: Substring) -> Bool {
+                word.first == "#" && word.dropFirst().contains(where: \.isLetter)
+                    && word.dropFirst().allSatisfy { $0.isLetter || $0.isNumber || "-_/".contains($0) }
+            }
+            return (all.filter { !isTag($0) }, all.filter(isTag))
+        }
+        let old = parts(find), new = parts(replace)
+        return old.words == new.words && new.tags.count > old.tags.count && Set(new.tags).isSuperset(of: old.tags)
+    }
 }
 
 struct TextSpot: Codable, Equatable, Sendable {

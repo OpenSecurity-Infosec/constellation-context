@@ -17,6 +17,9 @@ public enum AgentEditError: Error, Equatable, Sendable {
     case noSuchPath
     /// An empty set of changes to keep, drop or settle.
     case nothingChosen
+    /// The turn holds something in a note this command touches that the person
+    /// was not shown.
+    case somethingNew
     /// The turn id is in use, by another AI or by a record that is damaged.
     case turnTaken
     case turnUnreadable
@@ -56,6 +59,8 @@ public enum AgentEditError: Error, Equatable, Sendable {
             "That note isn't part of this change, so nothing was undone there."
         case .nothingChosen:
             "Choose at least one change."
+        case .somethingNew:
+            "This turn has changed since it was read. Read it again."
         case .turnTaken:
             "That turn id is already in use. Pick a new one."
         case .turnUnreadable:

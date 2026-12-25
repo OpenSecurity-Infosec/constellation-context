@@ -142,7 +142,8 @@ private struct TurnModel {
     /// answers each conflict one way or the other.
     mutating func carryOut(_ command: TurnCommand, _ turn: String, always choice: TurnChoice? = nil) throws {
         let before = try states(turn)
-        let report = try bench.run(command)
+        // As a screen does: with exactly what it showed.
+        let report = try bench.run(command, seen: before)
         let after = try states(turn)
         let mine = changes.indices.filter { changes[$0].turn == turn }
         for i in mine where before[changes[i].id] == .waiting && after[changes[i].id] == .kept { save(i) }

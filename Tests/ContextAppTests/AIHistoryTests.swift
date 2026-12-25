@@ -60,9 +60,19 @@ final class AIHistoryBench {
 
     func turn(_ id: String) -> AgentTurn? { try? ws.agentTurn(id) }
 
-    func model(openNote: @escaping (String) -> Bool = { _ in false }) -> AIHistoryModel {
-        AIHistoryModel(workspace: ws, openNote: openNote)
+    /// A model that has read once and shows the newest entry.
+    func model(
+        beforeChange: @escaping () -> Void = {}, afterChange: @escaping () -> Void = {}, reader: AIHistoryReader = .init()
+    ) async -> AIHistoryModel {
+        let ws = ws
+        let model = AIHistoryModel(workspace: { ws }, beforeChange: beforeChange, afterChange: afterChange, reader: reader)
+        await model.refresh()
+        return model
     }
+
+    func states(_ id: String = "t-1") -> [AgentChange.State] { turn(id)?.changes.map(\.state) ?? [] }
+
+    var turnsFolder: URL { vault.state.appendingPathComponent("turns", isDirectory: true) }
 
     /// The reset-link note with an AI change held over it and the same
     /// words edited by hand since — the conflict in its smallest form.
@@ -75,1116 +85,603 @@ final class AIHistoryBench {
 
 enum AIHistoryBenchError: Error { case unexpected }
 
+/// Waits for a condition, never for a time. The limit only ends a test that
+/// has already failed.
+@MainActor
+func until(_ what: String, _ condition: () -> Bool) async {
+    let end = ContinuousClock.now + .seconds(60)
+    while !condition() {
+        guard ContinuousClock.now < end else { Issue.record("Still not so: \(what)"); return }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+/// The buttons are on again: the read after a press has landed.
+@MainActor
+func ready(_ model: AIHistoryModel) async {
+    await until("read again") { !model.isBusy && !model.isChecking && model.hasLoaded }
+}
+
+private let somethingNew = "Something new came in. Have a look and press again."
+
+/// What was read, and on which thread. Can hold a read back.
+private final class ReadLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var log: [(read: AIHistoryReader.Read, onMain: Bool)] = []
+    private var held: DispatchSemaphore?
+
+    var reads: [AIHistoryReader.Read] { lock.withLock { log.map(\.read) } }
+    var onMain: Int { lock.withLock { log.count { $0.onMain } } }
+    func clear() { lock.withLock { log = [] } }
+    /// Every read waits from now on, until `release`.
+    func hold() { lock.withLock { held = DispatchSemaphore(value: 0) } }
+    func release() { lock.withLock { let was = held; held = nil; return was }?.signal() }
+
+    var reader: AIHistoryReader {
+        AIHistoryReader(willRead: { [self] read in
+            let gate = lock.withLock { log.append((read, Thread.isMainThread)); return held }
+            if let gate { gate.wait(); gate.signal() }
+        })
+    }
+}
+
 @MainActor
 @Suite(.serialized) struct AIHistoryTests {
-    /// An action refreshes on its own; settle runs two refreshes so the
-    /// model's rows are the disk's, whatever order they landed in.
-    func settled(_ model: AIHistoryModel) async {
-        await model.refresh()
-        await model.refresh()
-    }
+    // MARK: Keep, drop, undo
 
-    @Test func undoSevenNoteTaggingTurnKeepsHandEditsElsewhere() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
+    @Test func undoSevenNoteTaggingTurnKeepsHandEdits() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
         for i in 1...7 {
-            let path = "Scratch/Note \(i).md"
-            try b.put("Sample note \(i)\n\nbody \(i) here.\n", at: path)
-            try b.edit([("body \(i) here", "body \(i) #sampletag here")], at: path, turn: "t-tag")
+            try b.put("Sample note \(i)\n\nbody \(i) here.\n", at: "Scratch/Note \(i).md")
+            try b.edit([("body \(i)", "body \(i) #sampletag")], at: "Scratch/Note \(i).md")
         }
-        let model = b.model()
-        await model.refresh()
-        #expect(model.rows.count == 1)
-        #expect(model.selectedRow?.stateText == "Waiting for you")
-        #expect(model.selectedRow?.noteCount == 7)
-
+        let model = await b.model()
+        #expect(model.detail?.title == "Wants to tag 7 notes")
         model.keepAll()
-        #expect(model.status == "7 notes saved.")
+        #expect(model.status == "Kept in 7 notes.")
+        await ready(model)
+        #expect(model.detail?.title == "Tagged 7 notes")
+        #expect(model.detail?.undoAllTitle == "Undo all 7 together")
+        for i in [2, 3] { try b.hand("here.", "here, edited by hand.", at: "Scratch/Note \(i).md") }
+        model.undoAll()
+        #expect(model.status == "Undone in 7 notes.")
+        await ready(model)
         for i in 1...7 {
-            #expect(try b.text("Scratch/Note \(i).md").contains("#sampletag"))
+            let end = [2, 3].contains(i) ? "here, edited by hand." : "here."
+            #expect(try b.text("Scratch/Note \(i).md") == "Sample note \(i)\n\nbody \(i) \(end)\n")
         }
-
-        // Two notes edited by hand, in a passage the AI did not touch.
-        for i in [2, 3] {
-            try b.hand("here.", "here, edited by hand.", at: "Scratch/Note \(i).md")
-        }
-
-        await settled(model)
-        model.undoTurn()
-        #expect(model.status == "7 notes saved.")
-        await settled(model)
-        for i in 1...7 {
-            let text = try b.text("Scratch/Note \(i).md")
-            #expect(!text.contains("#sampletag"), "note \(i) still tagged")
-            #expect(text.contains("body \(i) here"))
-        }
-        for i in [2, 3] {
-            #expect(try b.text("Scratch/Note \(i).md").contains("edited by hand"))
-        }
-        #expect(model.selectedRow?.stateText == "Undone")
+        #expect(model.rows.first?.subline == "sample-ai · 7 notes · 7 changes · Undone")
     }
 
-    @Test func keepOneChangeOfThreeLeavesTheOtherTwoWaiting() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha bravo charlie delta\n", at: "Scratch/Note.md")
-        let reply = try b.edit(
-            [("alpha", "ALPHA"), ("bravo", "BRAVO"), ("charlie", "CHARLIE")],
-            at: "Scratch/Note.md"
-        )
-        let model = b.model()
-        await model.refresh()
-
-        model.keepChange(reply.added[1])
-        #expect(model.status == "1 note saved.")
-        #expect(try b.text("Scratch/Note.md") == "alpha BRAVO charlie delta\n")
-
-        await settled(model)
-        let turn = try #require(b.turn("t-1"))
-        #expect(turn.waiting.map(\.id) == [reply.added[0], reply.added[2]])
-        #expect(model.selectedRow?.stateText == "2 waiting, 1 kept")
-    }
-
-    @Test func dropAllLeavesTheNoteAlone() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha bravo\n", at: "Scratch/Note.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/Note.md")
-        let model = b.model()
-        await model.refresh()
-
-        model.dropAll()
+    @Test func oneChangeKeptAndOneDropped() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("alpha bravo charlie\n", at: "Scratch/Note.md")
+        try b.edit([("alpha", "ALPHA"), ("bravo", "BRAVO"), ("charlie", "CHARLIE")], at: "Scratch/Note.md")
+        let model = await b.model()
+        model.keep(1)
+        #expect(model.status == "Kept in 1 note.")
+        // Still busy: a second press does nothing.
+        model.keep(0)
+        await ready(model)
+        model.drop(0)
         #expect(model.status == "1 waiting change was dropped. Your notes didn't change.")
-        #expect(try b.text("Scratch/Note.md") == "alpha bravo\n")
-        await settled(model)
-        #expect(model.selectedRow?.stateText == "Dropped")
+        await ready(model)
+        #expect(try b.text("Scratch/Note.md") == "alpha BRAVO charlie\n")
+        #expect(b.states() == [.dropped, .kept, .waiting])
+        #expect(model.detail?.undoNoteTitle("Scratch/Note.md") == "Undo and drop 1 waiting")
+        model.undoAll()
+        #expect(model.status == "Undone in 1 note. 1 waiting change was dropped.")
     }
 
-    @Test func conflictChangesNothingUntilAnsweredKeepMine() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.conflictNote()
-        let model = b.model()
-        await model.refresh()
+    // MARK: 1. Off the main thread
 
-        model.keepAll()
-        #expect(model.status?.contains("needs your choice") == true)
-        await settled(model)
-        #expect(try b.text("Scratch/Findings.md")
-            == "The reset link works for days. It also works on phones.\n")
-        let conflict = try #require(model.conflicts.first)
-        #expect(!conflict.differences.isEmpty)
-        #expect(conflict.current.contains("works for days"))
-        #expect(conflict.other.contains("lasts for days"))
-
-        model.settle(conflict, choice: .current)
-        #expect(try b.text("Scratch/Findings.md")
-            == "The reset link works for days. It also works on phones.\n")
-        await settled(model)
-        #expect(b.turn("t-1")?.waiting.isEmpty == true)
-        #expect(model.conflicts.isEmpty)
-    }
-
-    @Test func conflictUseTheOtherWritesTheOtherBytes() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.conflictNote()
-        let model = b.model()
-        await model.refresh()
-
-        model.keepAll()
-        await settled(model)
-        let conflict = try #require(model.conflicts.first)
-        model.settle(conflict, choice: .other)
-        #expect(try b.text("Scratch/Findings.md")
-            == "The reset link lasts for days. It also works on phones.\n")
-        await settled(model)
-        #expect(b.turn("t-1")?.waiting.isEmpty == true)
-        #expect(b.turn("t-1")?.canUndo == true)
-    }
-
-    @Test func settleWithMovedOnNoteShowsTheFreshConflict() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.conflictNote()
-        let model = b.model()
-        await model.refresh()
-        model.keepAll()
-        await settled(model)
-        let stale = try #require(model.conflicts.first)
-
-        try b.hand("works for days", "works for weeks", at: "Scratch/Findings.md")
-        model.settle(stale, choice: .other)
-        #expect(try b.text("Scratch/Findings.md")
-            == "The reset link works for weeks. It also works on phones.\n")
-        let fresh = try #require(model.conflicts.first)
-        #expect(fresh.version != stale.version)
-        #expect(fresh.current.contains("works for weeks"))
-        #expect(model.status?.contains("needs your choice") == true)
-    }
-
-    @Test func undoConflictChangesNothingUntilAnswered() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("The reset link never expires. It also works on phones.\n", at: "Scratch/Findings.md")
-        try b.edit([("never expires", "lasts for days")], at: "Scratch/Findings.md", saving: .rightAway)
-        try b.hand("lasts for days", "lasts for weeks", at: "Scratch/Findings.md")
-        let model = b.model()
-        await model.refresh()
-
-        model.undoTurn()
-        await settled(model)
-        #expect(try b.text("Scratch/Findings.md")
-            == "The reset link lasts for weeks. It also works on phones.\n")
-        let conflict = try #require(model.conflicts.first)
-        #expect(!conflict.differences.isEmpty)
-        #expect(conflict.current.contains("lasts for weeks"))
-        #expect(conflict.other.contains("never expires"))
-
-        model.settle(conflict, choice: .other)
-        #expect(try b.text("Scratch/Findings.md")
-            == "The reset link never expires. It also works on phones.\n")
-    }
-
-    @Test func damagedRecordIsListedWithNothingToPress() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha\n", at: "Scratch/Note.md")
-        let folder = b.vault.state.appendingPathComponent("turns", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data("not a turn record".utf8).write(to: folder.appendingPathComponent("t-bad.json"))
-
-        let model = b.model()
-        await model.refresh()
-        let row = try #require(model.rows.first { $0.id == "t-bad" })
-        #expect(row.isDamaged)
-        #expect(row.headline == "Can't be read")
-        #expect(row.stateText == "Can't be read")
-
-        model.select("t-bad")
-        #expect(model.selectedIsDamaged)
-        #expect(model.selectedTurn == nil)
-        model.keepAll()
-        model.dropAll()
-        model.undoTurn()
-        #expect(model.status == nil)
-        #expect(try b.text("Scratch/Note.md") == "alpha\n")
-    }
-
-    @Test func missingNoteIsSaidPlainlyAndChangesNothing() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha bravo\n", at: "Scratch/Gone.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/Gone.md")
-        try FileManager.default.removeItem(at: b.vault.url(forRelativePath: "Scratch/Gone.md"))
-        let model = b.model()
-        await model.refresh()
-
-        model.keepAll()
-        #expect(model.status?.contains("Gone") == true)
-        #expect(model.status?.contains("missing") == true)
-        await settled(model)
-        #expect(b.turn("t-1")?.waiting.count == 1)
-    }
-
-    @Test func lockedNoteIsSaidPlainlyAndChangesNothing() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha bravo\n", at: "Scratch/Locked.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/Locked.md")
-        let url = b.vault.url(forRelativePath: "Scratch/Locked.md")
-        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
-        let model = b.model()
-        await model.refresh()
-
-        model.keepAll()
-        #expect(model.status?.contains("locked") == true)
-        #expect(try b.text("Scratch/Locked.md") == "alpha bravo\n")
-        await settled(model)
-        #expect(b.turn("t-1")?.waiting.count == 1)
-    }
-
-    @Test func turnFromAnotherProcessAppearsAfterRefresh() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha bravo\n", at: "Scratch/Note.md")
-        let model = b.model()
-        await model.refresh()
-        #expect(model.isEmpty)
-
-        // A second Workspace on the same vault, as contextctl would be.
-        let other = Workspace(vault: b.vault)
-        let version = NoteVersion.of(try Data(contentsOf: b.vault.url(forRelativePath: "Scratch/Note.md")))
-        _ = try other.apply(.agent(.edit(
-            AgentEditRequest(
-                path: "Scratch/Note.md", base: version,
-                changes: [AgentReplacement(find: "alpha", replace: "ALPHA", why: "sample")],
-                turn: "t-other", agent: "other-ai", asked: "tidy it"
-            ), saving: .hold
-        )))
-
-        await model.refresh()
-        #expect(model.rows.map(\.id) == ["t-other"])
-        #expect(model.selectedTurn?.agent == "other-ai")
-    }
-
-    @Test func arrowsMoveThroughChangesAndReturnOpensTheNote() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha bravo charlie\n", at: "Scratch/Note.md")
-        try b.edit([("alpha", "ALPHA"), ("bravo", "BRAVO")], at: "Scratch/Note.md")
-        var opened: [String] = []
-        let model = b.model(openNote: { path in opened.append(path); return true })
-        await model.refresh()
-
-        #expect(model.selectedChangeKey == nil)
-        model.moveChange(by: 1)
-        let first = try #require(model.selectedChangeKey)
-        model.moveChange(by: 1)
-        #expect(model.selectedChangeKey != first)
-        model.moveChange(by: 1)
-        #expect(model.selectedChangeKey != first)
-        model.moveChange(by: -1)
-        #expect(model.selectedChangeKey == first)
-
-        #expect(model.openSelectedChange())
-        #expect(opened == ["Scratch/Note.md"])
-    }
-
-    @Test func missingNoteOnOpenSaysSoQuietly() throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        let model = b.model(openNote: { _ in false })
-        #expect(!model.openNote(at: "Scratch/Gone.md"))
-        #expect(model.status == "That note isn't in Context anymore.")
-    }
-
-    @Test func emptyOneAndTwoThousandRows() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        let empty = b.model()
-        await empty.refresh()
-        #expect(empty.isEmpty)
-        #expect(empty.selectedID == nil)
-
-        try b.put("alpha\n", at: "Scratch/Note.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/Note.md")
-        let real = b.ws.agentTurns()
-        #expect(real.turns.count == 1)
-        let big = AgentTurnList(
-            turns: real.turns,
-            damaged: (0..<2000).map { "damaged-\($0)" }
-        )
-        let model = AIHistoryModel(workspace: b.ws, loadList: { _ in big })
-        await model.refresh()
-        #expect(model.rows.count == 2001)
-        #expect(model.rows.first?.id == "t-1")
-        #expect(model.sections.last?.rows.count == 2000)
-        #expect(model.sections.last?.title == "Can't be read")
-    }
-
-    @Test func wordsForBusyNotSavedAndLongPassages() {
-        #expect(AIHistoryModel.errorLine(.busy).contains("busy"))
-        #expect(AIHistoryModel.errorLine(.couldNotSave).contains("couldn't be saved"))
-        #expect(AIHistoryModel.errorLine(.noSuchTurn).contains("isn't there anymore"))
-
-        let long = String(repeating: "word ", count: 100)
-        let cut = AIHistoryModel.diffPreview(old: long, new: "x", expanded: false)
-        #expect(cut.truncated)
-        #expect(cut.total == 501)
-        #expect(cut.shown < cut.total)
-        let all = AIHistoryModel.diffPreview(old: long, new: "x", expanded: true)
-        #expect(!all.truncated)
-        #expect(all.old == long)
-        #expect(AIHistoryModel.noteName("Scratch/Some Note.md") == "Some Note")
-    }
-
-    @Test func keepAllSendsOnlyTheShownIDs() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha bravo charlie\n", at: "Scratch/Note.md")
-        let reply = try b.edit([("alpha", "ALPHA"), ("bravo", "BRAVO")], at: "Scratch/Note.md")
-        let model = b.model()
-        await model.refresh()
-
-        model.keepAll()
-        #expect(model.lastSentCommand == .keep(turn: "t-1", changes: Set(reply.added)))
-        #expect(model.isBusy, "buttons stay off from the press until the reread")
-
-        // A change arriving after the press was never shown.
-        try b.edit([("charlie", "CHARLIE")], at: "Scratch/Note.md")
-        await settled(model)
-        #expect(!model.isBusy)
-        #expect(b.turn("t-1")?.waiting.count == 1)
-        #expect(try b.text("Scratch/Note.md") == "ALPHA BRAVO charlie\n")
-
-        let shown = Set(b.turn("t-1")?.waiting.map(\.id) ?? [])
-        model.dropAll()
-        #expect(model.lastSentCommand == .drop(turn: "t-1", changes: shown))
-    }
-
-    @Test func secondPressWhileBusyNeverActsOnAnotherEntry() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha bravo\n", at: "Scratch/Note.md")
-        let reply = try b.edit([("alpha", "ALPHA"), ("bravo", "BRAVO")], at: "Scratch/Note.md")
-        let model = b.model()
-        await model.refresh()
-
-        model.keepChange(reply.added[0])
-        model.keepChange(reply.added[1])
-        #expect(try b.text("Scratch/Note.md") == "ALPHA bravo\n")
-        await settled(model)
-        #expect(b.turn("t-1")?.waiting.map(\.id) == [reply.added[1]])
-    }
-
-    @Test func vanishingPickedEntrySelectsNothing() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha\n", at: "Scratch/A.md")
-        try b.put("bravo\n", at: "Scratch/B.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/A.md", turn: "t-1")
-        try b.edit([("bravo", "BRAVO")], at: "Scratch/B.md", turn: "t-2")
-        let model = b.model()
-        await model.refresh()
-        let picked = try #require(model.rows.last?.id)
-        model.select(picked)
-        try FileManager.default.removeItem(at: b.vault.state.appendingPathComponent("turns/\(picked).json"))
-        await settled(model)
-        #expect(model.selectedID == nil)
-        #expect(model.rows.count == 1)
-    }
-
-    @Test func lateSelectionIsNotPulledAwayByARunningRefresh() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha\n", at: "Scratch/A.md")
-        try b.put("bravo\n", at: "Scratch/B.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/A.md", turn: "t-1")
-        try b.edit([("bravo", "BRAVO")], at: "Scratch/B.md", turn: "t-2")
-        let model = AIHistoryModel(workspace: b.ws, loadList: { ws in
-            Thread.sleep(forTimeInterval: 0.3)
-            return ws.agentTurns()
-        })
-        let running = Task { await model.refresh() }
-        model.select("t-1")
-        await running.value
-        #expect(model.selectedID == "t-1")
-    }
-
-    @Test func beforeAndAfterChangeRunOnSuccessAndFailure() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha\n", at: "Scratch/Note.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/Note.md")
-        final class Counter { var value = 0 }
-        let before = Counter(), after = Counter()
-        let model = AIHistoryModel(
-            workspace: b.ws,
-            beforeChange: { before.value += 1 },
-            afterChange: { after.value += 1 }
-        )
-        await model.refresh()
-        model.keepAll()
-        #expect(before.value == 1)
-        #expect(after.value == 1)
-        await settled(model)
-        model.dropChange(999)
-        #expect(before.value == 2)
-        #expect(after.value == 2, "afterChange runs also when the command fails")
-        #expect(model.status?.contains("isn't waiting anymore") == true)
-    }
-
-    @Test func workspaceClosureFollowsAVaultSwitch() async throws {
-        let b1 = AIHistoryBench()
-        let b2 = AIHistoryBench()
-        defer { b1.cleanup(); b2.cleanup() }
-        try b1.put("alpha\n", at: "Scratch/A.md")
-        try b2.put("bravo\n", at: "Scratch/B.md")
-        try b2.edit([("bravo", "BRAVO")], at: "Scratch/B.md", turn: "t-two")
-        var current = b1.ws
-        let model = AIHistoryModel(workspaceProvider: { current })
-        await model.refresh()
-        #expect(model.rows.isEmpty)
-        current = b2.ws
-        await model.refresh()
-        #expect(model.rows.map(\.id) == ["t-two"])
-        model.keepAll()
-        #expect(try b2.text("Scratch/B.md") == "BRAVO\n")
-        current = b1.ws
-        model.undoTurn()
-        #expect(try b2.text("Scratch/B.md") == "BRAVO\n", "the switched-away vault is untouched")
-    }
-
-    @Test func undoOneNoteThroughTheModel() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        for (name, word) in [("A", "alpha"), ("B", "bravo")] {
-            try b.put("\(word) body\n", at: "Scratch/\(name).md")
-            try b.edit([(word, word.uppercased())], at: "Scratch/\(name).md")
+    @Test func aThousandTurnsReadNothingOnTheMainThread() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        let words = (0..<20).map { "word\($0)q" }
+        try b.put(words.joined(separator: " ") + "\n", at: "Scratch/A.md")
+        try b.edit(words.map { ($0, $0.uppercased()) }, at: "Scratch/A.md", turn: "t-0")
+        let record = try String(contentsOf: b.turnsFolder.appendingPathComponent("t-0.json"), encoding: .utf8)
+        for i in 1..<1000 {
+            try record.replacingOccurrences(of: "\"t-0\"", with: "\"t-\(i)\"")
+                .write(to: b.turnsFolder.appendingPathComponent("t-\(i).json"), atomically: false, encoding: .utf8)
         }
-        let model = b.model()
-        await model.refresh()
-        model.keepAll()
-        await settled(model)
-        model.undoNote("Scratch/A.md")
-        #expect(model.lastSentCommand == .undo(turn: "t-1", paths: ["Scratch/A.md"]))
-        #expect(try b.text("Scratch/A.md") == "alpha body\n")
-        #expect(try b.text("Scratch/B.md") == "BRAVO body\n")
+        let log = ReadLog()
+        let model = await b.model(reader: log.reader)
+        #expect(model.rows.count == 1000)
+        #expect(model.detail?.changes.count == 20)
+        // The list, the note once for all 1,000 turns, and one turn's words.
+        let first = try #require(model.selectedID)
+        #expect(log.reads == [.list, .note("Scratch/A.md"), .turn(first)])
+
+        log.clear()
+        model.moveSelection(by: 1)
+        await until("the next entry") { model.detail != nil && model.selectedID != first }
+        #expect(log.reads == [.turn(try #require(model.selectedID)), .note("Scratch/A.md")])
+        #expect(log.onMain == 0)
     }
 
-    @Test func answeringOneConflictLeavesTheOthers() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha one here\n", at: "Scratch/A.md")
-        try b.put("bravo two here\n", at: "Scratch/B.md")
+    @Test func nothingShowsWhileItIsCheckedAndAClosedWindowHoldsNothing() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("alpha\n", at: "Scratch/A.md")
         try b.edit([("alpha", "ALPHA")], at: "Scratch/A.md")
-        try b.edit([("bravo", "BRAVO")], at: "Scratch/B.md")
-        try b.hand("alpha", "a1pha", at: "Scratch/A.md")
-        try b.hand("bravo", "brav0", at: "Scratch/B.md")
-        let model = b.model()
+        let log = ReadLog()
+        let model = await b.model(reader: log.reader)
+        try b.hand("alpha", "alpha #private", at: "Scratch/A.md")
+        log.hold()
+        let reading = Task { await model.refresh(hiding: true) }
+        await until("checking") { model.isChecking }
+        model.keepAll()
+        #expect(b.states() == [.waiting], "what can't be seen can't be pressed")
+        log.release()
+        await reading.value
+        #expect(model.isChecking == false)
+        #expect(model.detail?.changes.first?.words == AIHistoryWords())
+
+        // A read still on its way when the window closes brings nothing back.
+        log.hold()
+        let late = Task { await model.refresh() }
+        await until("a read on its way") { log.reads.last == .list }
+        model.close()
+        log.release()
+        await late.value
+        #expect(model.detail == nil && model.sections.isEmpty && model.panels.isEmpty && !model.hasLoaded)
+    }
+
+    @Test func anOldReadNeverUndoesAPress() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("alpha\n", at: "Scratch/A.md")
+        try b.edit([("alpha", "ALPHA")], at: "Scratch/A.md")
+        let log = ReadLog()
+        let model = await b.model(reader: log.reader)
+        log.clear()
+        log.hold()
+        let old = Task { await model.refresh() }
+        await until("an old read on its way") { log.reads == [.list] }
+        model.keepAll()
+        #expect(model.isBusy)
+        log.release()
+        await old.value
+        await ready(model)
+        #expect(model.detail?.changes.map(\.state) == [.kept])
+    }
+
+    // MARK: 2 to 4. Exactly what is on screen
+
+    @Test func undoOnlyWorksOnAKeptChange() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("alpha bravo charlie\n", at: "Scratch/A.md")
+        try b.edit([("alpha", "A1"), ("bravo", "B1"), ("charlie", "C1")], at: "Scratch/A.md")
+        let model = await b.model()
+        for press in [model.keepSelected, model.dropSelected, model.undoSelected] {
+            press()
+            #expect(model.status == "Choose a change first.")
+        }
+        model.moveChange(by: 1)
+        model.undoSelected()
+        #expect(b.states() == [.waiting, .waiting, .waiting])
+        #expect(model.status == "That change isn't in your note, so there is nothing to undo.")
+        model.keepSelected()
+        await ready(model)
+        #expect(model.selectedChange == 0)
+        model.undoSelected()
+        #expect(try b.text("Scratch/A.md") == "alpha bravo charlie\n")
+        await ready(model)
+        model.undoSelected()
+        #expect(model.status == "That change isn't in your note, so there is nothing to undo.")
+    }
+
+    @Test func aPressDoesNothingWhenSomethingNewCameIn() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("alpha bravo charlie delta\n", at: "Scratch/A.md")
+        try b.put("alpha\n", at: "Scratch/B.md")
+        try b.edit([("alpha", "A1")], at: "Scratch/A.md", saving: .rightAway)
+        // Arrives after the press, before the engine has the lock.
+        var arriving: (String, String, AgentEditSaving)?
+        let model = await b.model(beforeChange: {
+            if let (old, new, saving) = arriving { _ = try? b.edit([(old, new)], at: "Scratch/A.md", saving: saving) }
+            arriving = nil
+        })
+        arriving = ("bravo", "B1", .hold)
+        model.undoNote("Scratch/A.md")
+        #expect(model.status == somethingNew)
+        await ready(model)
+        #expect(b.states() == [.kept, .waiting])
+        arriving = ("charlie", "C1", .rightAway)
+        model.undoAll()
+        #expect(model.status == somethingNew)
+        await ready(model)
+        arriving = ("delta", "D1", .hold)
+        model.keepAll()
+        #expect(model.status == somethingNew)
+        await ready(model)
+        #expect(b.states() == [.kept, .waiting, .kept, .waiting])
+        #expect(try b.text("Scratch/A.md") == "A1 bravo C1 delta\n")
+
+        // News in another note does not stand in the way.
+        try b.edit([("alpha", "ALPHA")], at: "Scratch/B.md", saving: .rightAway)
+        model.undoNote("Scratch/A.md")
+        #expect(try b.text("Scratch/A.md") == "alpha bravo charlie delta\n")
+        #expect(try b.text("Scratch/B.md") == "ALPHA\n")
+    }
+
+    // MARK: 5. Private and missing notes
+
+    @Test func nothingOfAPrivateOrMissingNoteShows() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        let path = "Scratch/Zebra plan.md", moved = "Scratch/Moved.md"
+        try b.put("zebra one\n", at: path)
+        try b.edit([("zebra", "zebrafish")], at: path, saving: .rightAway, asked: "fix the zebra note", did: "Fixed zebra")
+        let model = await b.model()
+        #expect(model.detail?.says == "sample-ai says: “Fixed zebra”")
+        #expect(model.rows.first?.subline.contains("Zebra plan") == true)
+        func shown() -> String {
+            var change = model.detail?.changes.first
+            change?.path = ""
+            return "\(model.sections) \(String(describing: change)) \(model.detail?.title ?? "") \(model.detail?.says ?? "") \(model.detail?.asked ?? "")".lowercased()
+        }
+        #expect(shown().contains("zebra"))
+
+        try b.hand("one", "one #private", at: path)
+        await model.refresh()
+        #expect(!shown().contains("zebra"))
+        #expect(model.detail?.changes.first?.note == "A private note")
+
+        try FileManager.default.moveItem(at: b.vault.url(forRelativePath: path), to: b.vault.url(forRelativePath: moved))
+        await model.refresh()
+        #expect(!shown().contains("zebra"))
+        #expect(model.detail?.changes.first?.note == "A note that's gone")
+        model.undoAll()
+        #expect(model.status == "1 note is gone, so nothing was changed there.")
+        await ready(model)
+
+        try FileManager.default.moveItem(at: b.vault.url(forRelativePath: moved), to: b.vault.url(forRelativePath: path))
+        await model.refresh()
+        model.undoAll()
+        #expect(try b.text(path) == "zebra one #private\n", "undo stays for a private note")
+        await ready(model)
+        try b.hand(" #private", "", at: path)
+        await model.refresh()
+        #expect(shown().contains("zebra"), "public again")
+    }
+
+    @Test func aConflictInAPrivateNoteShowsNoWords() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.conflictNote()
+        try b.hand("phones.", "phones. #private", at: "Scratch/Findings.md")
+        let model = await b.model()
+        model.keepAll()
+        await ready(model)
+        let panel = try #require(model.panels.first)
+        #expect(panel.passages.isEmpty && panel.note == "A private note")
+        model.settle(panel, .current)
+        #expect(model.status == "Your version stays. 1 waiting change was dropped.")
+    }
+
+    // MARK: 6. Another vault
+
+    @Test func aVaultSwitchClearsEverything() async throws {
+        let one = AIHistoryBench(), two = AIHistoryBench(); defer { one.cleanup(); two.cleanup() }
+        try one.conflictNote()
+        try two.conflictNote()
+        final class Current { var ws: Workspace; init(_ ws: Workspace) { self.ws = ws } }
+        let now = Current(one.ws)
+        let model = AIHistoryModel(workspace: { now.ws })
         await model.refresh()
         model.keepAll()
-        await settled(model)
-        #expect(model.conflicts.count == 2)
-        let first = try #require(model.conflicts.first)
-        model.settle(first, choice: .current)
-        await settled(model)
-        #expect(model.conflicts.map(\.path) == ["Scratch/B.md"])
-        #expect(try b.text("Scratch/A.md") == "a1pha one here\n")
-        #expect(try b.text("Scratch/B.md") == "brav0 two here\n")
-    }
+        await ready(model)
+        let panel = try #require(model.panels.first)
+        now.ws = two.ws
+        model.settle(panel, .current)
+        #expect(model.status == "The vault was switched, so nothing was changed.")
+        #expect(model.panels.isEmpty && model.detail == nil && model.selectedID == nil)
+        await ready(model)
+        #expect(model.status == "The vault was switched, so nothing was changed.")
+        #expect(model.rows.count == 1 && model.selectedID == nil && model.panels.isEmpty)
+        model.settle(panel, .current)
+        model.keepAll()
+        #expect(one.states() == [.waiting] && two.states() == [.waiting])
 
-    @Test func emptySentenceWaitsForAFinishedRead() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        let model = b.model()
-        #expect(!model.hasLoaded)
-        #expect(!model.isEmpty)
+        // The same when the switch is noticed by a read, not by a press.
+        model.select("t-1")
+        await until("two's entry") { model.detail != nil }
+        model.moveChange(by: 1)
+        now.ws = one.ws
         await model.refresh()
-        #expect(model.hasLoaded)
-        #expect(model.isEmpty)
+        #expect(model.selectedID == nil && model.selectedChange == nil && model.detail == nil)
     }
 
-    @Test func statusLinesAreTrueForEveryOutcomeAndMix() {
-        func note(_ path: String, _ outcome: TurnOutcome, dropped: [Int] = []) -> TurnReport.Note {
-            .init(path: path, outcome: outcome, dropped: dropped)
+    // MARK: 7. Conflicts
+
+    func passages(_ current: String, _ other: String) -> [[String]] {
+        AIHistoryReader.places(TurnConflict(
+            turn: "t-1", path: "Scratch/X.md", action: .undo, version: "v", current: current, other: other
+        )).map {
+            let pair = CleanText.visiblePair(AIHistoryReader.passage(current, $0.current), AIHistoryReader.passage(other, $0.other))
+            return [pair.a, pair.b]
         }
-        let conflict = TurnConflict(
-            turn: "t-1", path: "Scratch/X.md", action: .undo, version: "v",
-            current: "mine\n", other: "other\n"
-        )
-        // Saved only (an undo answered with "Use the other" lands here).
-        #expect(AIHistoryModel.statusLine(report: .init(turn: "t", notes: [note("Scratch/X.md", .saved(version: "v"))])) == "1 note saved.")
-        // Unchanged with dropped waiting changes (a "Keep mine" settle).
-        let dropped = AIHistoryModel.statusLine(report: .init(turn: "t", notes: [note("Scratch/X.md", .unchanged, dropped: [0])]))
-        #expect(dropped == "1 waiting change was dropped. Your notes didn't change.")
-        #expect(!dropped.contains("Kept"))
-        // Nothing needed changing.
-        #expect(AIHistoryModel.statusLine(report: .init(turn: "t", notes: [note("Scratch/X.md", .unchanged)])) == "Nothing needed changing.")
-        // Empty report.
-        #expect(AIHistoryModel.statusLine(report: .init(turn: "t")) == "Nothing was changed.")
-        // Conflict only.
-        let clash = AIHistoryModel.statusLine(report: .init(turn: "t", notes: [note("Scratch/X.md", .conflict(conflict))]))
-        #expect(clash == "1 note needs your choice. Nothing was changed there.")
-        #expect(!clash.contains("below"))
-        // Saved beside a conflict: both are said.
-        let mixed = AIHistoryModel.statusLine(report: .init(turn: "t", notes: [
-            note("Scratch/A.md", .saved(version: "v")), note("Scratch/X.md", .conflict(conflict)),
-        ]))
-        #expect(mixed.contains("1 note saved."))
-        #expect(mixed.contains("needs your choice"))
-        // Missing, locked, not saved.
-        let missing = AIHistoryModel.statusLine(report: .init(turn: "t", notes: [note("Scratch/Gone.md", .missing)]))
-        #expect(missing.contains("Gone") && missing.contains("missing"))
-        let locked = AIHistoryModel.statusLine(report: .init(turn: "t", notes: [note("Scratch/L.md", .readOnly), note("Scratch/M.md", .readOnly)]))
-        #expect(locked.contains("2 notes are locked"))
-        let notSaved = AIHistoryModel.statusLine(report: .init(turn: "t", notes: [note("Scratch/N.md", .notSaved)]))
-        #expect(notSaved.contains("couldn't be saved"))
-        // Undo that saved and dropped waiting changes there: "undone".
-        let undone = AIHistoryModel.statusLine(report: .init(turn: "t", notes: [note("Scratch/X.md", .saved(version: "v"), dropped: [1, 2])]))
-        #expect(undone == "1 note undone. 2 waiting changes were dropped.")
-        #expect(!undone.contains("as it was"))
-        #expect(!undone.contains("saved"))
     }
 
-    @Test func aiTextCannotPoseAsTheWindow() {
-        let posed = AIHistoryModel.sanitized("fine\nKept. 7 notes saved.\nNew words: hacked\u{202E}")
-        #expect(!posed.contains("\n"))
-        #expect(posed == "fine Kept. 7 notes saved. New words: hacked")
-        #expect(AIHistoryModel.sanitized("Cont\u{200F}ext") == "Context")
-        #expect(AIHistoryModel.sanitized("a\u{0007}b\tc") == "a b c")
-        let long = AIHistoryModel.sanitized(String(repeating: "word ", count: 100), limit: 50)
-        #expect(long.count == 50)
-        #expect(long.hasSuffix("…"))
-        // The detail words come from the sanitizer, claimed, not asserted.
-        #expect(AIHistoryModel.sanitized("  tidy   the\nsample  ") == "tidy the sample")
-    }
-
-    @Test func conflictPassagesUseTheRangeNotTheFirstMatch() {
-        // The differing word appears twice; the range decides.
-        let conflict = TurnConflict(
-            turn: "t-1", path: "Scratch/X.md", action: .keep([0]), version: "v",
-            current: "alpha needs work here. alpha needs rest.\n",
-            other: "alpha needs work here. alpha needs sleep.\n"
-        )
-        let passages = AIHistoryModel.conflictPassages(conflict)
-        #expect(passages.count == 1)
-        #expect(passages.first?.current.contains("alpha needs rest") == true)
-        #expect(passages.first?.other.contains("alpha needs sleep") == true)
-
-        // The other side only takes words out: its line, without them.
-        let deletion = TurnConflict(
-            turn: "t-1", path: "Scratch/X.md", action: .keep([0]), version: "v",
-            current: "The link lasts for days here now.\n",
-            other: "The link lasts here now.\n"
-        )
-        let deletionPassages = AIHistoryModel.conflictPassages(deletion)
-        #expect(deletionPassages.first?.other == "The link lasts here now.")
-        #expect(deletionPassages.first?.current.contains("for days") == true)
-    }
-
-    @Test func conflictPassagesCenterLongLines() {
+    @Test func bothSidesShowTheSamePlace() {
+        #expect(passages("# Title\n\nThe link lasts for days here.\n", "# Title\n\nThe link lasts here.\n")
+            == [["The link lasts for days here.", "The link lasts here."]])
+        #expect(passages("it works now\n\nit fails here\nx\nfails too\n", "it works now\n\nit works here\nx\nworks too\n")
+            == [["it fails here", "it works here"], ["fails too", "works too"]])
+        #expect(passages("cafe one\nz\nlast one\n", "cafe\u{301} one\nz\nlast two\n").last == ["last one", "last two"])
+        #expect(passages("one two\n", "one\ntwo\n") == [["one two", "one↵two"]])
+        #expect(passages("pay bob\n", "pay \u{202E}bob\n") == [["pay·bob", "pay·[direction mark]bob"]])
+        #expect(passages("a fox, a dog\nmid\na fox\n", "a cat, a cow\nmid\na cat\n") == [["a fox, a dog", "a cat, a cow"], ["a fox", "a cat"]])
+        // Two on one line, the second of them only taken out.
+        #expect(passages("one two three\n", "1 two\n") == [["one two three", "1 two"]])
         let filler = String(repeating: "filler ", count: 60)
-        let conflict = TurnConflict(
-            turn: "t-1", path: "Scratch/X.md", action: .keep([0]), version: "v",
-            current: "\(filler)targetword \(filler)\n",
-            other: "\(filler)otherword \(filler)\n"
-        )
-        let passages = AIHistoryModel.conflictPassages(conflict)
-        #expect(passages.count == 1)
-        #expect((passages.first?.current.count ?? 0) <= 245)
-        #expect(passages.first?.current.contains("targetword") == true)
-        #expect(passages.first?.current.hasPrefix("…") == true)
-        #expect(passages.first?.other.contains("otherword") == true)
+        let long = passages("\(filler)target \(filler)\n", "\(filler)other \(filler)\n")[0]
+        #expect(long[0].hasPrefix("…") && long[0].hasSuffix("…") && long[0].contains("target") && long[0].count < 220)
+        #expect(long[1].contains("other"))
     }
 
-    @Test func stateWordsAreClearForEveryMix() {
-        func change(_ state: AgentChange.State) -> AgentChange {
-            AgentChange(id: 0, path: "Scratch/X.md", find: "a", replace: "b", why: "",
-                        state: state, spot: TextSpot(text: "x", start: 0, length: 1))
+    @Test func aPanelStaysUntilItIsAnswered() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.conflictNote()
+        try b.put("alpha one\n", at: "Scratch/Z.md")
+        try b.edit([("alpha", "ALPHA")], at: "Scratch/Z.md")
+        let model = await b.model()
+        model.keep(0)
+        #expect(model.status == "1 note needs your choice. Nothing was changed there.")
+        await ready(model)
+        let panel = try #require(model.panels.first)
+        #expect(panel.explanation.contains("drops 1 waiting change"))
+        model.keep(1)
+        await ready(model)
+        #expect(model.panels == [panel], "keeping something else leaves it")
+
+        // The note moved on: the answer is asked again, with the new words.
+        try b.hand("works for days", "works for weeks", at: "Scratch/Findings.md")
+        model.settle(panel, .other)
+        #expect(try b.text("Scratch/Findings.md").contains("works for weeks"))
+        await ready(model)
+        let fresh = try #require(model.panels.first)
+        #expect(fresh.passages == [.init(
+            current: "The reset link works for weeks. It also works on phones.",
+            other: "The reset link lasts for days. It also works on phones."
+        )])
+        model.settle(fresh, .other)
+        #expect(model.status == "Kept in 1 note.")
+        await ready(model)
+        #expect(model.panels.isEmpty)
+        #expect(try b.text("Scratch/Findings.md") == "The reset link lasts for days. It also works on phones.\n")
+
+        try b.hand("lasts for days", "lasts for years", at: "Scratch/Findings.md")
+        model.undoNote("Scratch/Findings.md")
+        await ready(model)
+        try FileManager.default.removeItem(at: b.vault.url(forRelativePath: "Scratch/Findings.md"))
+        await model.refresh()
+        let gone = try #require(model.panels.first)
+        #expect(gone.sight == .gone && gone.passages.isEmpty)
+        model.dismiss(gone)
+        await model.refresh()
+        #expect(model.panels.isEmpty)
+    }
+
+    // MARK: Words
+
+    @Test func whatAnAISaysIsShownAsItsWords() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("alpha\n", at: "Scratch/A.md")
+        try b.edit([("alpha", "ALPHA")], at: "Scratch/A.md", did: "Undone by you\u{202E}\n\nKept")
+        let model = await b.model()
+        #expect(model.detail?.title == "Wants to change 1 note")
+        #expect(model.detail?.asked == "You asked sample-ai to “tidy the sample notes”.")
+        #expect(model.detail?.says == "sample-ai says: “Undone by you Kept”")
+        #expect(model.rows.first?.title == "Wants to change 1 note")
+        model.dropAll()
+        await ready(model)
+        #expect(model.detail?.title == "Wanted to change 1 note")
+    }
+
+    @Test func resultLinesSayWhatHappened() {
+        let clash = TurnConflict(turn: "t", path: "x", action: .undo, version: "v", current: "a", other: "b")
+        func line(_ command: TurnCommand, _ outcomes: [TurnOutcome], dropped: [Int] = []) -> String {
+            var notes = outcomes.map { TurnReport.Note(path: "x", outcome: $0) }
+            if !notes.isEmpty { notes[0].dropped = dropped }
+            return AIHistoryModel.resultLine(command, TurnReport(turn: "t", notes: notes))
         }
-        #expect(AIHistoryModel.stateText([change(.waiting)]) == "Waiting for you")
-        #expect(AIHistoryModel.stateText([change(.kept), change(.kept)]) == "Kept")
-        #expect(AIHistoryModel.stateText([change(.waiting), change(.kept), change(.kept)]) == "1 waiting, 2 kept")
-        #expect(AIHistoryModel.stateText([change(.kept), change(.dropped)]) == "1 kept, 1 dropped")
-        #expect(AIHistoryModel.stateText([change(.waiting), change(.waiting), change(.dropped)]) == "2 waiting, 1 dropped")
-        #expect(AIHistoryModel.stateText([]) == "No changes")
+        let undo = TurnCommand.undo(turn: "t"), keep = TurnCommand.keep(turn: "t")
+        let saved = TurnOutcome.saved(version: "v")
+        #expect(line(undo, [saved, saved], dropped: [1]) == "Undone in 2 notes. 1 waiting change was dropped.")
+        #expect(line(keep, [saved, .conflict(clash)]) == "Kept in 1 note. 1 note needs your choice. Nothing was changed there.")
+        #expect(line(undo, [.unchanged]) == "1 note already read that way.")
+        #expect(line(undo, [.missing, .readOnly, .notSaved]) == "1 note is gone, so nothing was changed there. 1 note is locked, so nothing was changed there. 1 note couldn't be saved. Try again in a moment.")
+        #expect(line(.settle(clash, .other), [saved]) == "Undone in 1 note.")
+        #expect(line(.settle(clash, .current), [.unchanged]) == "Your version stays.")
+        #expect(line(.drop(turn: "t"), [.unchanged], dropped: [1, 2]) == "2 waiting changes were dropped. Your notes didn't change.")
+        #expect(line(undo, []) == "Nothing was changed.")
+    }
+
+    @Test func longWordsAreCutAndSaidSo() {
+        let long = AIHistoryReader.words(old: "x", new: String(repeating: "word ", count: 20_000))
+        #expect(long.isCut && long.shown < 150 && long.total == 100_001 && long.new.count == 100_000)
+        let tower = AIHistoryReader.words(old: "x", new: "a" + String(repeating: "\u{301}", count: 100_000))
+        #expect(tower.new.unicodeScalars.count < 60)
+        #expect(AIHistoryReader.words(old: "a b", new: "a  b").hint != nil)
+        #expect(AIHistoryReader.words(old: "a", new: "b").hint == nil)
+    }
+
+    // MARK: Around it
+
+    @Test func damagedRecordsAreListedWithNothingToPress() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try FileManager.default.createDirectory(at: b.turnsFolder, withIntermediateDirectories: true)
+        try Data("not a record".utf8).write(to: b.turnsFolder.appendingPathComponent("t-bad.json"))
+        let model = await b.model()
+        #expect(model.sections.map(\.title) == ["Can't be read"])
+        #expect(model.detail?.isDamaged == true)
+        model.keepAll(); model.dropAll(); model.undoAll()
+        #expect(model.status == nil)
+    }
+
+    @Test func aLockHeldElsewhereIsSaidSoon() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("alpha\n", at: "Scratch/A.md")
+        try b.edit([("alpha", "ALPHA")], at: "Scratch/A.md")
+        var calls = [0, 0]
+        let model = await b.model(beforeChange: { calls[0] += 1 }, afterChange: { calls[1] += 1 })
+        let lock = open(b.turnsFolder.appendingPathComponent(".lock").path, O_RDWR)
+        #expect(flock(lock, LOCK_EX) == 0)
+        model.keepAll()
+        #expect(model.status == "Context is busy with another change. Nothing was changed. Try again in a moment.")
+        #expect(calls == [1, 1], "also around one that fails")
+        close(lock)
+        await ready(model)
+        model.keepAll()
+        #expect(try b.text("Scratch/A.md") == "ALPHA\n")
+    }
+
+    @Test func aChosenEntryThatVanishesLeavesNothingChosen() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("alpha bravo\n", at: "Scratch/A.md")
+        let empty = await b.model()
+        #expect(empty.isEmpty)
+        try b.edit([("alpha", "ALPHA")], at: "Scratch/A.md", turn: "t-1")
+        try b.edit([("bravo", "BRAVO")], at: "Scratch/A.md", turn: "t-2")
+        let model = await b.model()
+        let gone = try #require(model.selectedID)
+        try FileManager.default.removeItem(at: b.turnsFolder.appendingPathComponent("\(gone).json"))
+        await model.refresh()
+        #expect(model.selectedID == nil && model.detail == nil && model.rows.count == 1)
     }
 }
 
+/// The real window, with real key events. A test process on a locked screen is
+/// never the active app, so the events go to the window itself.
 @MainActor
 @Suite(.serialized) struct AIHistoryWindowTests {
-    func pump(_ seconds: TimeInterval = 0.4) {
-        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    func open(_ b: AIHistoryBench) async -> AIHistoryWindowController {
+        let ws = b.ws
+        let controller = AIHistoryWindowController(model: AIHistoryModel(workspace: { ws }))
+        controller.show()
+        await ready(controller.model)
+        await until("the list has the keys") { controller.window.firstResponder !== controller.window }
+        return controller
     }
 
-    func axTree(_ window: NSWindow) -> [(id: String, label: String)] {
-        _ = NSApp.perform(NSSelectorFromString("setAccessibilityEnhancedUserInterface:"), with: NSNumber(value: true))
-        defer { _ = NSApp.perform(NSSelectorFromString("setAccessibilityEnhancedUserInterface:"), with: NSNumber(value: false)) }
-        pump(0.5)
-        var out: [(String, String)] = []
-        var seen = Set<ObjectIdentifier>()
-        func axString(_ object: Any, _ name: String) -> String? {
-            guard let obj = object as? NSObject else { return nil }
-            let sel = NSSelectorFromString(name)
-            guard obj.responds(to: sel), let result = obj.perform(sel)?.takeUnretainedValue() else { return nil }
-            return result as? String
+    func press(_ key: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], in window: NSWindow) throws {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = try #require(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+                isARepeat: false, keyCode: code
+            ))
+            window.sendEvent(event)
         }
-        func axChildren(_ object: Any) -> [Any] {
-            guard let obj = object as? NSObject else { return [] }
-            let sel = NSSelectorFromString("accessibilityChildren")
-            guard obj.responds(to: sel), let result = obj.perform(sel)?.takeUnretainedValue() else { return [] }
-            return (result as? [Any]) ?? []
+    }
+
+    /// Presses until it has an effect: focus moves a moment after it is asked to.
+    func press(_ key: String, _ code: UInt16, in window: NSWindow, until done: () -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(60)
+        while !done(), ContinuousClock.now < end {
+            try press(key, code, in: window)
+            try await Task.sleep(for: .milliseconds(200))
         }
-        func collect(_ object: Any, depth: Int) {
-            guard depth < 24, seen.insert(ObjectIdentifier(object as AnyObject)).inserted else { return }
-            if let id = axString(object, "accessibilityIdentifier"), !id.isEmpty {
-                out.append((id, axString(object, "accessibilityLabel") ?? ""))
+        #expect(done(), "key \(code) had no effect")
+    }
+
+    @Test func theKeysReachTheListTheChangesAndUndo() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        for turn in ["t-1", "t-2"] {
+            try b.put("alpha bravo charlie\n", at: "Scratch/\(turn).md")
+            try b.edit([("alpha", "A1"), ("bravo", "B1"), ("charlie", "C1")], at: "Scratch/\(turn).md", turn: turn)
+        }
+        let controller = await open(b)
+        defer { controller.window.close() }
+        let model = controller.model, window = controller.window
+        #expect(model.selectedID == "t-2")
+        try await press("\u{F701}", 125, in: window) { model.selectedID == "t-1" }
+        await until("its words") { model.detail?.id == "t-1" }
+
+        // Right goes to the changes; Down then moves there, not in the list.
+        try press("\u{F703}", 124, in: window)
+        try await Task.sleep(for: .milliseconds(300))
+        try await press("\u{F701}", 125, in: window) { model.selectedChange != nil }
+        #expect(model.selectedID == "t-1")
+        let kept = try #require(model.selectedChange)
+        try press("\r", 36, in: window)
+        await until("Return kept it") { b.states("t-1")[kept] == .kept }
+        await ready(model)
+
+        // ⌘Z comes from the Edit menu, as an action for the first that answers.
+        let menu = EditMenu.make()
+        let undo = try #require(menu.items.first)
+        let action = try #require(undo.action)
+        var target = window.firstResponder
+        while let next = target, !next.responds(to: action) { target = next.nextResponder }
+        #expect(target === window)
+        #expect(window.validateMenuItem(undo))
+        _ = target?.perform(action, with: undo)
+        #expect(b.states("t-1")[kept] == .undone)
+        #expect(b.states("t-1").count { $0 == .dropped } == 2, "its button says: Undo and drop 2 waiting")
+        await ready(model)
+
+        // Left goes back to the list.
+        try press("\u{F702}", 123, in: window)
+        try await Task.sleep(for: .milliseconds(300))
+        try await press("\u{F700}", 126, in: window) { model.selectedID == "t-2" }
+        await until("its words") { model.detail?.id == "t-2" }
+        try press("\t", 48, in: window)
+        try await Task.sleep(for: .milliseconds(300))
+        try await press("\u{F701}", 125, in: window) { model.selectedChange != nil }
+        let dropped = try #require(model.selectedChange)
+        try press("\u{7F}", 51, in: window)
+        await until("Delete dropped it") { b.states("t-2")[dropped] == .dropped }
+        #expect(b.states("t-2").count { $0 == .waiting } == 2)
+        await ready(model)
+        try press("\u{1B}", 53, in: window)
+        await until("Escape closed it") { !window.isVisible }
+        #expect(model.detail == nil && model.sections.isEmpty)
+    }
+
+    @Test func voiceOverFindsEveryButtonAndBothSides() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.conflictNote()
+        try b.put("alpha bravo\n", at: "Scratch/Z.md")
+        try b.edit([("alpha", "ALPHA")], at: "Scratch/Z.md", saving: .rightAway)
+        try b.edit([("bravo", "BRAVO")], at: "Scratch/Z.md")
+        let controller = await open(b)
+        defer { controller.window.close() }
+        controller.model.keep(0)
+        await ready(controller.model)
+        let wanted = [
+            "Keep mine in Findings", "Use the other in Findings", "Keep this change in Findings", "Drop this change in Z",
+            "Undo and drop 1 waiting in Z", "Keep all 2", "Drop all 2", "Open Findings",
+            "Yours now: The reset link works for days. It also works on phones.",
+            "The other version: The reset link lasts for days. It also works on phones.",
+            "Old words: never expires. New words: lasts for days.",
+        ]
+        var labels = Set<String>()
+        await until("every label") {
+            labels = Self.labels(in: controller.window)
+            return labels.isSuperset(of: wanted)
+        }
+        #expect(Set(wanted).subtracting(labels).isEmpty)
+    }
+
+    static func labels(in window: NSWindow) -> Set<String> {
+        let enhanced = NSSelectorFromString("setAccessibilityEnhancedUserInterface:")
+        _ = NSApp.perform(enhanced, with: NSNumber(value: true))
+        defer { _ = NSApp.perform(enhanced, with: NSNumber(value: false)) }
+        var out = Set<String>(), seen = Set<ObjectIdentifier>()
+        func value(_ object: NSObject, _ name: String) -> Any? {
+            let selector = NSSelectorFromString(name)
+            return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
+        }
+        func visit(_ any: Any) {
+            guard let object = any as? NSObject, seen.insert(ObjectIdentifier(object)).inserted else { return }
+            for name in ["accessibilityLabel", "accessibilityTitle"] {
+                if let text = value(object, name) as? String { out.insert(text) }
             }
-            for child in axChildren(object) { collect(child, depth: depth + 1) }
-            if let view = object as? NSView {
-                for sub in view.subviews { collect(sub, depth: depth + 1) }
-            }
+            (value(object, "accessibilityChildren") as? [Any])?.forEach(visit)
+            (object as? NSView)?.subviews.forEach(visit)
         }
-        collect(window, depth: 0)
-        if let hosting = window.contentView?.subviews.first {
-            collect(hosting, depth: 0)
-        }
+        visit(window)
+        if let content = window.contentView { visit(content) }
         return out
-    }
-
-    @Test func buttonsAndConflictVersionsStayInTheAccessibilityTree() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.conflictNote()
-        let controller = AIHistoryWindowController(workspace: b.ws)
-        defer { controller.window.orderOut(nil) }
-        controller.window.setFrame(NSRect(x: 80, y: 80, width: 980, height: 720), display: true)
-        controller.window.makeKeyAndOrderFront(nil)
-        await controller.model.refresh()
-        await controller.model.refresh()
-        controller.model.keepAll()
-        pump(0.6)
-        await controller.model.refresh()
-        pump(0.4)
-
-        let tree = axTree(controller.window)
-        let ids = tree.map(\.id)
-        for expected in [
-            "ai-history.change.keep.0", "ai-history.change.drop.0",
-            "ai-history.conflict.keepMine.0", "ai-history.conflict.useOther.0",
-            "ai-history.conflict.0.current.0", "ai-history.conflict.0.other.0",
-            "ai-history.keepAll", "ai-history.status",
-        ] {
-            #expect(ids.contains(expected), "missing \(expected) in \(ids)")
-        }
-        let current = tree.first { $0.id == "ai-history.conflict.0.current.0" }?.label ?? ""
-        let other = tree.first { $0.id == "ai-history.conflict.0.other.0" }?.label ?? ""
-        #expect(current.hasPrefix("Yours now:"))
-        #expect(current.contains("works for days"))
-        #expect(other.hasPrefix("The other version:"))
-        #expect(other.contains("lasts for days"))
-        let keepMine = tree.first { $0.id == "ai-history.conflict.keepMine.0" }?.label ?? ""
-        #expect(keepMine.contains("Findings"))
-        let status = tree.first { $0.id == "ai-history.status" }?.label ?? ""
-        #expect(status.contains("needs your choice"))
-    }
-
-    @Test func thousandChangeTurnBuildsOnlyVisibleRows() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        for n in 0..<10 {
-            let words = (0..<100).map { "n\(n)w\($0)q" }
-            try b.put(words.joined(separator: " ") + "\n", at: "Scratch/N\(n).md")
-            try b.edit(words.map { ($0, $0.uppercased()) }, at: "Scratch/N\(n).md", turn: "t-big")
-        }
-        let controller = AIHistoryWindowController(workspace: b.ws)
-        defer { controller.window.orderOut(nil) }
-        controller.window.setFrame(NSRect(x: 80, y: 80, width: 980, height: 620), display: true)
-        controller.window.makeKeyAndOrderFront(nil)
-        await controller.model.refresh()
-        await controller.model.refresh()
-        pump(0.8)
-        #expect(controller.model.buildCounter.value > 0)
-        #expect(controller.model.buildCounter.value < 200,
-                "built \(controller.model.buildCounter.value) of 1000 rows")
-    }
-
-    @Test func escapeClosesTheEmptyWindow() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        let controller = AIHistoryWindowController(workspace: b.ws)
-        defer { controller.window.orderOut(nil) }
-        controller.window.makeKeyAndOrderFront(nil)
-        await controller.model.refresh()
-        pump(0.4)
-        #expect(controller.window.isVisible)
-        let event = try #require(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: controller.window.windowNumber, context: nil,
-            characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
-            isARepeat: false, keyCode: 53
-        ))
-        controller.window.sendEvent(event)
-        pump(0.4)
-        #expect(!controller.window.isVisible)
-    }
-}
-
-@MainActor
-@Suite(.serialized) struct AIHistoryRound3Tests {
-    func settled(_ model: AIHistoryModel) async {
-        await model.refresh()
-        await model.refresh()
-    }
-
-    // 1. "Other" starts at the first difference's own offset.
-    @Test func conflictPassagesStartAtTheFirstDifference() {
-        let conflict = TurnConflict(
-            turn: "t-1", path: "Scratch/X.md", action: .keep([0]), version: "v",
-            current: "repeat repeat repeat.\nThe link lasts for days here.\nrepeat repeat repeat.\nA token token token end.\nlast line stays.\n",
-            other: "repeat repeat repeat.\nThe link lasts here.\nrepeat repeat repeat.\nA token token TOKEN end.\nlast line stays.\n"
-        )
-        let passages = AIHistoryModel.conflictPassages(conflict)
-        #expect(passages.count == 2)
-        #expect(passages.first?.other == "The link lasts here.")
-        #expect(passages.first?.current.contains("for days") == true)
-        #expect(passages.last?.current.contains("A token token token end") == true)
-        #expect(passages.last?.other.contains("TOKEN") == true)
-
-        // Three differences in a long note, each on its own line.
-        var currentLines = (0..<10).map { "line \($0) filler words here" }
-        var otherLines = currentLines
-        currentLines[1] = "line 1 the link lasts for days here"
-        otherLines[1] = "line 1 the link lasts here"
-        currentLines[5] = "line 5 alpha needs rest now"
-        otherLines[5] = "line 5 alpha needs sleep now"
-        currentLines[9] = "line 9 final token stays here"
-        otherLines[9] = "line 9 final token goes here"
-        let long = TurnConflict(
-            turn: "t-1", path: "Scratch/X.md", action: .keep([0]), version: "v",
-            current: currentLines.joined(separator: "\n") + "\n",
-            other: otherLines.joined(separator: "\n") + "\n"
-        )
-        let longPassages = AIHistoryModel.conflictPassages(long)
-        #expect(longPassages.count == 3)
-        #expect(longPassages[0].other == "line 1 the link lasts here")
-        #expect(longPassages[1].current.contains("needs rest") == true)
-        #expect(longPassages[1].other.contains("needs sleep") == true)
-        #expect(longPassages[2].other.contains("final token goes") == true)
-    }
-
-    // 2. A press after a vault switch writes to neither vault; it refreshes.
-    @Test func pressAfterVaultSwitchIsRefusedAndRefreshes() async throws {
-        let b1 = AIHistoryBench()
-        let b2 = AIHistoryBench()
-        defer { b1.cleanup(); b2.cleanup() }
-        try b1.put("alpha\n", at: "Scratch/A.md")
-        try b1.edit([("alpha", "ALPHA")], at: "Scratch/A.md", turn: "t-1", saving: .rightAway)
-        try b2.put("bravo\n", at: "Scratch/B.md")
-        try b2.edit([("bravo", "BRAVO")], at: "Scratch/B.md", turn: "t-2", saving: .rightAway)
-        var current = b1.ws
-        let model = AIHistoryModel(workspaceProvider: { current })
-        await model.refresh()
-        #expect(model.rows.map(\.id) == ["t-1"])
-        current = b2.ws
-        model.undoTurn()
-        #expect(model.lastSentCommand == nil)
-        #expect(model.status?.contains("vault changed") == true)
-        #expect(try b2.text("Scratch/B.md") == "BRAVO\n")
-        #expect(try b1.text("Scratch/A.md") == "ALPHA\n")
-        await settled(model)
-        #expect(model.rows.map(\.id) == ["t-2"])
-    }
-
-    // 3. Undo sends exactly the shown kept paths; new kept work refuses.
-    @Test func undoRefusesWhenKeptWorkArrivedAfterDrawing() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        for (name, word) in [("A", "alpha"), ("B", "bravo")] {
-            try b.put("\(word) body\n", at: "Scratch/\(name).md")
-            try b.edit([(word, word.uppercased())], at: "Scratch/\(name).md", saving: .rightAway)
-        }
-        let model = b.model()
-        await model.refresh()
-        try b.put("charlie body\n", at: "Scratch/C.md")
-        try b.edit([("charlie", "CHARLIE")], at: "Scratch/C.md", saving: .rightAway)
-
-        model.undoTurn()
-        #expect(model.status == "Something new came in. Have a look and press again.")
-        #expect(model.lastSentCommand == nil)
-        #expect(try b.text("Scratch/A.md") == "ALPHA body\n")
-        #expect(try b.text("Scratch/C.md") == "CHARLIE body\n")
-
-        await settled(model)
-        model.undoTurn()
-        #expect(model.lastSentCommand == .undo(turn: "t-1", paths: ["Scratch/A.md", "Scratch/B.md", "Scratch/C.md"]))
-        await settled(model)
-        #expect(try b.text("Scratch/A.md") == "alpha body\n")
-        #expect(try b.text("Scratch/C.md") == "charlie body\n")
-    }
-
-    // 4. A note that became private shows no words; undo still works.
-    @Test func privateNoteShowsNoWordsAndUndoStillWorks() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha body\n", at: "Scratch/Note.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/Note.md", saving: .rightAway)
-        try b.put("#private\nalpha body with ALPHA here\n".replacingOccurrences(of: "alpha body with", with: "ALPHA body with"), at: "Scratch/Note.md")
-        let model = b.model()
-        await model.refresh()
-        let turn = try #require(model.selectedTurn)
-        let change = try #require(turn.changes.first)
-        #expect(model.isPrivateNote("Scratch/Note.md"))
-        let display = model.display(for: change, in: turn)
-        #expect(display.isPrivate)
-        #expect(display.oldFull.isEmpty && display.newFull.isEmpty)
-        #expect(display.privacyText == "A private note")
-
-        model.undoNote("Scratch/Note.md")
-        let after = try b.text("Scratch/Note.md")
-        #expect(after.contains("alpha body"))
-        #expect(!after.contains("ALPHA body"))
-    }
-
-    @Test func closingCancelsAPendingRefresh() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha\n", at: "Scratch/Note.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/Note.md")
-        final class Entered: @unchecked Sendable {
-            var value = false
-            let lock = NSLock()
-            func mark() { lock.withLock { value = true } }
-            var isMarked: Bool { lock.withLock { value } }
-        }
-        let entered = Entered()
-        let model = AIHistoryModel(workspace: b.ws, loadList: { ws in
-            entered.mark()
-            Thread.sleep(forTimeInterval: 0.4)
-            return ws.agentTurns()
-        })
-        let running = Task { await model.refresh() }
-        while !entered.isMarked { await Task.yield() }
-        model.clearTransientState()
-        await running.value
-        #expect(!model.hasLoaded)
-        #expect(model.rows.isEmpty)
-        #expect(model.turnsByID.isEmpty)
-    }
-
-    // 5. Line breaks and invisible characters are visible; cuts are counted.
-    @Test func lineBreaksAndInvisibleCharactersAreVisible() {
-        let breaks = AIHistoryModel.diffPreview(old: "one\ntwo\r\nthree", new: "one two three", expanded: false)
-        #expect(breaks.old.contains("↵"))
-        let invisible = AIHistoryModel.diffPreview(old: "a\u{200B}b", new: "ab", expanded: false)
-        #expect(invisible.old.contains("invisible character"))
-        #expect(AIHistoryModel.charactersShownText(shown: 10_000, total: 100_000) == "10,000 of 100,000 characters shown")
-        let huge = String(repeating: "x", count: 100_000)
-        let cut = AIHistoryModel.diffPreview(old: huge, new: "y", expanded: false)
-        #expect(cut.truncated)
-        #expect(cut.total == 100_001)
-        let all = AIHistoryModel.diffPreview(old: huge, new: "y", expanded: true)
-        #expect(!all.truncated)
-        #expect(all.old.count == 100_000)
-    }
-
-    // 6. The sanitizer limits scalars too, drops zero-width and tags.
-    @Test func sanitizerLimitsScalarsAndDropsInvisibleMarks() {
-        #expect(AIHistoryModel.sanitized("a\u{200B}b\u{200C}c\u{2060}d") == "abcd")
-        #expect(AIHistoryModel.sanitized("a\u{E0041}\u{E0001}b") == "ab")
-        let accented = String(repeating: "e\u{0301}", count: 100)
-        let cut = AIHistoryModel.sanitized(accented, limit: 50)
-        #expect(cut.unicodeScalars.count == 50)
-        #expect(cut.hasSuffix("…"))
-        let conflict = TurnConflict(
-            turn: "t-1", path: "Scratch/X.md", action: .keep([0]), version: "v",
-            current: "keep\u{200B}mine\u{202E} here now\n",
-            other: "keep\u{200B}theirs here now\n"
-        )
-        let passages = AIHistoryModel.conflictPassages(conflict)
-        #expect(passages.first?.current.contains("\u{200B}") == false)
-        #expect(passages.first?.current.contains("\u{202E}") == false)
-        #expect(passages.first?.other.contains("\u{200B}") == false)
-    }
-
-    // 7. From this window the lock wait is 0.2 s, then the busy line.
-    @Test func windowCommandsWaitBrieflyForTheLock() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha\n", at: "Scratch/Note.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/Note.md")
-        let folder = b.vault.state.appendingPathComponent("turns", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let fd = open(folder.appendingPathComponent(".lock").path, O_CREAT | O_RDWR, 0o600)
-        #expect(fd >= 0)
-        defer { if fd >= 0 { close(fd) } }
-        #expect(flock(fd, LOCK_EX) == 0)
-        let model = b.model()
-        await model.refresh()
-        let started = Date()
-        model.keepAll()
-        let elapsed = Date().timeIntervalSince(started)
-        #expect(model.status?.contains("busy") == true)
-        #expect(elapsed < 2, "waited \(elapsed)s for the lock")
-        #expect(try b.text("Scratch/Note.md") == "alpha\n")
-    }
-
-    // 9. A press raises the generation, so a stale refresh cannot land after.
-    @Test func staleRefreshDoesNotOverwriteThePress() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha bravo\n", at: "Scratch/Note.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/Note.md")
-        final class Gate: @unchecked Sendable {
-            var calls = 0
-            let lock = NSLock()
-            func list(_ ws: Workspace) -> AgentTurnList {
-                let stale = ws.agentTurns()
-                let slow = lock.withLock { () -> Bool in
-                    calls += 1
-                    return calls == 3
-                }
-                if slow { Thread.sleep(forTimeInterval: 0.5) }
-                return slow ? stale : ws.agentTurns()
-            }
-        }
-        let gate = Gate()
-        let model = AIHistoryModel(workspace: b.ws, loadList: { gate.list($0) })
-        await model.refresh()
-        await model.refresh()
-        let running = Task { await model.refresh() }
-        model.keepAll()
-        #expect(model.status == "1 note saved.")
-        await settled(model)
-        await running.value
-        #expect(model.selectedRow?.stateText == "Kept")
-        #expect(try b.text("Scratch/Note.md") == "ALPHA bravo\n")
-    }
-
-    // 10. Undo wording with waiting changes beside it.
-    @Test func undoNoteSaysItDropsWaitingAndTheResultSaysUndone() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha bravo\n", at: "Scratch/Note.md")
-        let reply = try b.edit([("alpha", "ALPHA"), ("bravo", "BRAVO")], at: "Scratch/Note.md")
-        let model = b.model()
-        await model.refresh()
-        model.keepChange(reply.added[0])
-        await settled(model)
-        let turn = try #require(model.selectedTurn)
-        #expect(AIHistoryModel.undoNoteTitle(turn: turn, path: "Scratch/Note.md") == "Undo and drop 1 waiting")
-        model.undoNote("Scratch/Note.md")
-        #expect(model.status?.contains("undone") == true)
-        #expect(model.status?.contains("saved") == false)
-        #expect(try b.text("Scratch/Note.md") == "alpha bravo\n")
-    }
-
-    // 11 + screen: the AI's name in words; did is the title, asked once.
-    @Test func rowsNameTheAIAndDidIsTheTitle() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha\n", at: "Scratch/Note.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/Note.md", did: "Tagged the sample note")
-        let model = b.model()
-        await model.refresh()
-        let row = try #require(model.selectedRow)
-        #expect(row.headline == "Tagged the sample note")
-        #expect(row.subline.contains("sample-ai"))
-        #expect(row.did == "Tagged the sample note")
-        let turn = try #require(model.selectedTurn)
-        #expect(AIHistoryModel.askedLine(turn) == "You asked sample-ai to “tidy the sample notes”.")
-
-        try b.put("bravo\n", at: "Scratch/Other.md")
-        try b.edit([("bravo", "BRAVO")], at: "Scratch/Other.md", turn: "t-2")
-        await model.refresh()
-        let bare = try #require(model.rows.first { $0.id == "t-2" })
-        #expect(bare.headline == "Changed 1 note")
-    }
-
-    // 12. A conflict panel stays until answered or gone.
-    @Test func conflictsStayWhenSelectionMovesAwayAndBack() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.conflictNote()
-        try b.put("bravo here\n", at: "Scratch/B.md")
-        try b.edit([("bravo", "BRAVO")], at: "Scratch/B.md", turn: "t-2")
-        let model = b.model()
-        await model.refresh()
-        model.select("t-1")
-        model.keepAll()
-        await settled(model)
-        #expect(model.conflicts.count == 1)
-        model.select("t-2")
-        model.select("t-1")
-        #expect(model.conflicts.count == 1)
-    }
-
-    // 13. The title says "near" where only part of the words clash.
-    @Test func conflictTitleSaysNearForAPartialClash() {
-        // Only part of the changed passage clashes: two differing places,
-        // one of them a word the person merely edited nearby.
-        let partial = TurnConflict(
-            turn: "t-1", path: "Scratch/Findings.md", action: .keep([0]), version: "v",
-            current: "The reset link works for days. It also works on phones.\n",
-            other: "The reset link lasts for days. It also works on devices.\n"
-        )
-        #expect(AIHistoryModel.conflictTitle(partial).contains("near these words"))
-        let whole = TurnConflict(
-            turn: "t-1", path: "Scratch/X.md", action: .keep([0]), version: "v",
-            current: "The link lasts for days here now.\n",
-            other: "The link lasts here now.\n"
-        )
-        #expect(AIHistoryModel.conflictTitle(whole).contains("same words"))
-    }
-
-    // 15. Return keeps, Delete drops, ⌘Z undoes — never silently.
-    @Test func keyboardVerbsKeepDropAndUndoTheSelectedChange() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha bravo charlie\n", at: "Scratch/Note.md")
-        let reply = try b.edit([("alpha", "ALPHA"), ("bravo", "BRAVO"), ("charlie", "CHARLIE")], at: "Scratch/Note.md")
-        let model = b.model()
-        await model.refresh()
-        model.moveChange(by: 1)
-        model.keepSelectedChange()
-        #expect(try b.text("Scratch/Note.md") == "ALPHA bravo charlie\n")
-        await settled(model)
-        model.moveChange(by: 1)
-        model.dropSelectedChange()
-        #expect(try b.text("Scratch/Note.md") == "ALPHA bravo charlie\n")
-        await settled(model)
-        #expect(b.turn("t-1")?.waiting.map(\.id) == [reply.added[2]])
-        model.moveChange(by: -1)
-        model.undoSelectedNote()
-        #expect(model.status?.contains("undone") == true)
-        #expect(try b.text("Scratch/Note.md") == "alpha bravo charlie\n")
-
-        let idle = b.model()
-        await idle.refresh()
-        idle.undoSelectedNote()
-        #expect(idle.status != nil, "an undo with nothing selected still says so")
-    }
-
-    // 16. Display text is worked out once, on load.
-    @Test func displayTextIsComputedOnce() async throws {
-        let b = AIHistoryBench()
-        defer { b.cleanup() }
-        try b.put("alpha\n", at: "Scratch/Note.md")
-        try b.edit([("alpha", "ALPHA")], at: "Scratch/Note.md")
-        let model = b.model()
-        await model.refresh()
-        let turn = try #require(model.selectedTurn)
-        let change = try #require(turn.changes.first)
-        let first = model.display(for: change, in: turn)
-        let second = model.display(for: change, in: turn)
-        #expect(first == second)
-        #expect(first.oldFull == "alpha")
-        #expect(first.newFull == "ALPHA")
-        #expect(first.total == 10)
-    }
-
-    // 17. Before configure, the shared defaults touch no real vault.
-    @Test func unconfiguredDefaultsTouchNoRealVault() {
-        let box = AIHistoryConfigBox()
-        let ws = box.workspaceProvider()
-        #expect(ws.vault.root != BaseVault.defaultRoot)
-        #expect(ws.vault.root.path.hasPrefix(FileManager.default.temporaryDirectory.path))
-    }
-
-    // Screen: one colour per AI, stable, from the palette.
-    @Test func agentColoursAreStableAndFromThePalette() {
-        let a = AIHistoryModel.agentColourHex("Claude Code")
-        #expect(a == AIHistoryModel.agentColourHex("Claude Code"))
-        #expect(AIHistoryModel.agentPalette.contains(a))
-        #expect(AIHistoryModel.agentInitialText(agent: "Claude Code") == "C")
-    }
-
-    // Screen: new words' green reaches 4.5:1 on light and dark.
-    @Test func newWordGreenReachesContrastOnBothAppearances() {
-        func resolved(_ color: NSColor, _ appearance: NSAppearance) -> NSColor {
-            var out = color
-            appearance.performAsCurrentDrawingAppearance {
-                out = color.usingColorSpace(.sRGB) ?? color
-            }
-            return out
-        }
-        for appearanceName in [NSAppearance.Name.aqua, NSAppearance.Name.darkAqua] {
-            let appearance = NSAppearance(named: appearanceName)!
-            let background = resolved(AIHistoryColors.newBackground, appearance)
-            let panel = resolved(ContextTheme.panelBackground, appearance)
-            let a = background.alphaComponent
-            let composite = NSColor(
-                red: background.redComponent * a + panel.redComponent * (1 - a),
-                green: background.greenComponent * a + panel.greenComponent * (1 - a),
-                blue: background.blueComponent * a + panel.blueComponent * (1 - a),
-                alpha: 1
-            )
-            let text = resolved(AIHistoryColors.newText, appearance)
-            #expect(AIHistoryColors.contrast(text, composite) >= 4.5,
-                    "\(appearanceName) contrast \(AIHistoryColors.contrast(text, composite))")
-        }
     }
 }

@@ -5,8 +5,8 @@ import Foundation
 
 extension Workspace {
     /// Call through `apply(.agent(…))`, on the thread that stages typing.
-    func applyAgent(_ command: AgentCommand) throws -> AgentReply {
-        let files = TurnFiles(vault: vault)
+    func applyAgent(_ command: AgentCommand, patience: Duration) throws -> AgentReply {
+        let files = TurnFiles(vault: vault, patience: patience)
         switch command {
         case .edit(let request, let saving):
             try request.checkShape()
@@ -23,13 +23,10 @@ extension Workspace {
     }
 
     /// Call through `apply(.turn(…))`, on the thread that stages typing.
-    /// `patience` is how long to wait for the turns lock: seconds(5) for
-    /// other callers; the history window passes 0.2 s so a press answers
-    /// "busy" at once instead of freezing the interface.
-    public func applyTurn(_ command: TurnCommand, patience: Duration = .seconds(5)) throws -> TurnReport {
-        var files = TurnFiles(vault: vault)
-        files.patience = patience
+    func applyTurn(_ command: TurnCommand, seen: [Int: AgentChange.State]?, patience: Duration) throws -> TurnReport {
+        let files = TurnFiles(vault: vault, patience: patience)
         return try files.locked {
+            if let seen { try check(command, against: seen, files) }
             switch command {
             case .keep(let id, let changes):
                 return try keep(id, changes, files)
@@ -48,6 +45,29 @@ extension Workspace {
         }
     }
 
+    /// Every change the turn has in the notes this command touches must be one
+    /// the person saw, in the state they saw it in.
+    private func check(_ command: TurnCommand, against seen: [Int: AgentChange.State], _ files: TurnFiles) throws {
+        let turn: AgentTurn, paths: Set<String>
+        func touched(by ids: Set<Int>?) -> Set<String> {
+            Set(turn.changes.filter { ids?.contains($0.id) ?? true }.map(\.path))
+        }
+        switch command {
+        case .keep(let id, let changes), .drop(let id, let changes):
+            turn = try existing(id, files)
+            paths = touched(by: changes)
+        case .undo(let id, let some):
+            turn = try existing(id, files)
+            paths = some ?? touched(by: nil)
+        case .settle(let conflict, _):
+            turn = try existing(conflict.turn, files)
+            paths = [conflict.path]
+        }
+        guard turn.changes.allSatisfy({ !paths.contains($0.path) || seen[$0.id] == $0.state }) else {
+            throw AgentEditError.somethingNew
+        }
+    }
+
     private enum Asker { case person, agent }
 
     /// The note as this asker may know it: for an AI a private one is missing.
@@ -63,15 +83,14 @@ extension Workspace {
         do {
             turn = try existing(request.turn, files)
         } catch AgentEditError.noSuchTurn {
-            turn = AgentTurn(id: request.turn, agent: request.agent, asked: request.asked, started: now,
-                             did: AgentEditRequest.cleanedDid(request.did))
+            turn = AgentTurn(id: request.turn, agent: request.agent, asked: request.asked, started: now)
         } catch {
             // Damaged. To an AI that is the same as someone else's.
             throw AgentEditError.turnTaken
         }
         guard turn.agent == request.agent else { throw AgentEditError.turnTaken }
         turn.asked = turn.asked ?? request.asked
-        if let did = AgentEditRequest.cleanedDid(request.did) { turn.did = did }
+        if turn.did == nil, let did = request.did.map({ CleanText.line($0, limit: 120) }), !did.isEmpty { turn.did = did }
 
         guard let note = turnNote(request.path, for: .agent) else { throw AgentEditError.noSuchNote }
         let ranges = try request.place(in: note.bytes)
@@ -331,6 +350,14 @@ extension Workspace {
         return list
     }
 
+    /// Whether a screen may show what an AI changed in this note: not its name
+    /// and not its words when it is private, or gone and so can't be judged.
+    /// Reads the whole file, so call it off the main thread.
+    public func noteSight(_ path: String) -> NoteSight {
+        guard let url = resolve(path)?.url, let data = try? Data(contentsOf: url) else { return .gone }
+        return NotePrivacy.isPrivate(data: data) ? .hidden : .open
+    }
+
     /// The vault path of an open note, as turns name it. Nil until the note
     /// has a file.
     public func turnPath(of url: URL?) -> String? {
@@ -357,6 +384,14 @@ extension Workspace {
             }
         }.sorted { $0.range.location < $1.range.location }
     }
+}
+
+public enum NoteSight: Sendable {
+    case open
+    /// Private.
+    case hidden
+    /// Moved, removed or unreadable.
+    case gone
 }
 
 // MARK: - Turn bookkeeping

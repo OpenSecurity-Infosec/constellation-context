@@ -3,97 +3,75 @@ import AppKit
 import Foundation
 import Testing
 
-/// Renders the AI history window — empty, list, one turn, a conflict —
-/// to PNGs in light and dark, offscreen. Opt-in: set
-/// CONTEXT_SNAPSHOT_DIR (as the overlay snapshots do); skipped
-/// otherwise. Temp vault, made-up sample content only.
+private let aiHistorySnapshots = ProcessInfo.processInfo.environment["CONTEXT_SNAPSHOT_DIR"]
+    .map { URL(fileURLWithPath: $0, isDirectory: true) }
+
+/// Draws the window to PNGs, light and dark, offscreen. Only with
+/// CONTEXT_SNAPSHOT_DIR set. Temp vault, made-up notes.
 @MainActor
-@Suite(.serialized) struct AIHistorySnapshotTests {
-    nonisolated static let dir = ProcessInfo.processInfo.environment["CONTEXT_SNAPSHOT_DIR"]
-        .map { URL(fileURLWithPath: $0, isDirectory: true) }
-
-    func pump(_ seconds: TimeInterval) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
-
-    func snap(_ window: NSWindow, _ name: String) throws {
-        guard let dir = Self.dir else { return }
+@Suite(.serialized, .enabled(if: aiHistorySnapshots != nil)) struct AIHistorySnapshotTests {
+    func snap(_ b: AIHistoryBench, _ name: String, press: (AIHistoryModel) -> Void = { _ in }) async throws {
+        let dir = try #require(aiHistorySnapshots), ws = b.ws
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        pump(0.5)
-        let view = try #require(window.contentView?.superview ?? window.contentView)
-        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: rep)
-        let png = try #require(rep.representation(using: .png, properties: [:]))
-        try png.write(to: dir.appendingPathComponent("\(name).png"))
-    }
-
-    func makeWindow(_ bench: AIHistoryBench) -> AIHistoryWindowController {
-        let controller = AIHistoryWindowController(workspace: bench.ws)
-        controller.window.setFrame(NSRect(x: 80, y: 80, width: 980, height: 720), display: true)
+        let controller = AIHistoryWindowController(model: AIHistoryModel(workspace: { ws }))
+        defer { controller.window.close() }
         controller.window.makeKeyAndOrderFront(nil)
-        return controller
+        await controller.model.refresh()
+        press(controller.model)
+        await ready(controller.model)
+        for (look, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            controller.window.appearance = NSAppearance(named: appearance)
+            try await Task.sleep(for: .seconds(1))
+            let view = try #require(controller.window.contentView?.superview)
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            try #require(image.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("ai-history-\(name)-\(look).png"))
+        }
     }
 
-    func bothAppearances(_ window: NSWindow, _ scene: String) throws {
-        window.appearance = NSAppearance(named: .aqua)
-        try snap(window, "ai-history-\(scene)-light")
-        window.appearance = NSAppearance(named: .darkAqua)
-        try snap(window, "ai-history-\(scene)-dark")
+    func tagged(_ b: AIHistoryBench) throws {
+        for name in ["Harbour kickoff", "Ferry times", "Remote access notes", "Pier lamps", "Rope sizes", "Router settings", "Gate versions"] {
+            try b.put("Sample line about \(name)\n", at: "Scratch/\(name).md")
+            try b.edit([("about", "about #harbour")], at: "Scratch/\(name).md", turn: "t-tags", saving: .rightAway,
+                       asked: "sort out the harbour notes", did: "Tagged 7 notes and linked them")
+        }
     }
 
-    @Test(.enabled(if: dir != nil)) func emptyLightAndDark() async throws {
-        let bench = AIHistoryBench()
-        defer { bench.cleanup() }
-        let controller = makeWindow(bench)
-        defer { controller.window.orderOut(nil) }
-        await controller.model.refresh()
-        try bothAppearances(controller.window, "empty")
+    @Test func empty() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try await snap(b, "empty")
     }
 
-    @Test(.enabled(if: dir != nil)) func listWaitingAndKeptLightAndDark() async throws {
-        let bench = AIHistoryBench()
-        defer { bench.cleanup() }
-        try bench.put("Sample alpha body.\n", at: "Scratch/Alpha.md")
-        try bench.put("Sample bravo body.\n", at: "Scratch/Bravo.md")
-        try bench.edit([("alpha", "ALPHA")], at: "Scratch/Alpha.md",
-                       turn: "t-waiting", asked: "tidy the sample notes", did: "Tidied the sample notes")
-        try bench.edit([("bravo", "BRAVO")], at: "Scratch/Bravo.md",
-                       turn: "t-kept", saving: .rightAway, asked: "tidy the sample notes", did: "Tidied the sample notes")
-        let controller = makeWindow(bench)
-        defer { controller.window.orderOut(nil) }
-        await controller.model.refresh()
-        await controller.model.refresh()
-        try bothAppearances(controller.window, "list")
+    @Test func aTaggingTurn() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("The old harbour lights still work.\n", at: "Scratch/Lights.md")
+        try b.edit([("old", "new")], at: "Scratch/Lights.md", turn: "t-lights")
+        try tagged(b)
+        try await snap(b, "tagged") { $0.select("t-tags") }
     }
 
-    @Test(.enabled(if: dir != nil)) func oneTurnLightAndDark() async throws {
-        let bench = AIHistoryBench()
-        defer { bench.cleanup() }
-        try bench.put("The old harbour lights still work.\n", at: "Scratch/Harbour.md")
-        try bench.put("A ferry leaves at dawn.\n", at: "Scratch/Ferry.md")
-        try bench.edit([("old harbour lights", "new harbour lights")],
-                       at: "Scratch/Harbour.md", turn: "t-one", asked: "sort out the sample harbour notes",
-                       did: "Updated the harbour notes")
-        try bench.edit([("dawn", "first light")],
-                       at: "Scratch/Ferry.md", turn: "t-one", asked: "sort out the sample harbour notes",
-                       did: "Updated the harbour notes")
-        let controller = makeWindow(bench)
-        defer { controller.window.orderOut(nil) }
-        await controller.model.refresh()
-        await controller.model.refresh()
-        try bothAppearances(controller.window, "one-turn")
+    @Test func aMixedTurn() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("The old harbour lights still work.\nThe pier is closed.\n", at: "Scratch/Lights.md")
+        try b.put("A ferry leaves at dawn.\n", at: "Scratch/Ferry.md")
+        try b.edit([("old", "new")], at: "Scratch/Lights.md", saving: .rightAway, did: "Brought the harbour notes up to date")
+        try b.edit([("is closed", "opens on Monday, " + String(repeating: "when the rails are dry, ", count: 12))], at: "Scratch/Lights.md")
+        try b.edit([("leaves at", "leaves\nat")], at: "Scratch/Ferry.md")
+        try await snap(b, "mixed")
     }
 
-    @Test(.enabled(if: dir != nil)) func conflictLightAndDark() async throws {
-        let bench = AIHistoryBench()
-        defer { bench.cleanup() }
-        try bench.conflictNote()
-        let controller = makeWindow(bench)
-        defer { controller.window.orderOut(nil) }
-        await controller.model.refresh()
-        await controller.model.refresh()
-        controller.model.keepAll()
-        await controller.model.refresh()
-        await controller.model.refresh()
-        pump(0.3)
-        try bothAppearances(controller.window, "conflict")
+    @Test func aConflict() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.conflictNote()
+        try await snap(b, "conflict") { $0.keepAll() }
+    }
+
+    @Test func aPrivateNote() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("alpha #private\n", at: "Scratch/A.md")
+        try b.put("alpha\n", at: "Scratch/A.md")
+        try b.edit([("alpha", "ALPHA")], at: "Scratch/A.md", saving: .rightAway, did: "Fixed a word")
+        try b.hand("ALPHA", "ALPHA #private", at: "Scratch/A.md")
+        try await snap(b, "private")
     }
 }

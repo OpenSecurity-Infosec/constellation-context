@@ -113,6 +113,8 @@ public struct TurnConflict: Equatable, Sendable {
         public var range: NSRange
         public var current: String
         public var other: String
+        /// UTF-16 range in the conflict's `other`.
+        public var otherRange: NSRange
     }
 
     public var turn: String
@@ -128,12 +130,17 @@ public struct TurnConflict: Equatable, Sendable {
 
     /// Each place where the two versions differ, top to bottom.
     public var differences: [Difference] {
+        // Bridged text has no fast UTF-8 view, and every range walks it.
+        var current = current, other = other
+        current.makeContiguousUTF8()
+        other.makeContiguousUTF8()
         let old = Array(current.utf8), new = Array(other.utf8)
         return ByteDiff.hunks(from: old, to: new).map { hunk in
             Difference(
                 range: utf16Range(hunk.old, in: current),
                 current: String(decoding: old[hunk.old], as: UTF8.self),
-                other: String(decoding: new[hunk.new], as: UTF8.self)
+                other: String(decoding: new[hunk.new], as: UTF8.self),
+                otherRange: utf16Range(hunk.new, in: other)
             )
         }
     }
