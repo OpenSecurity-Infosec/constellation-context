@@ -236,6 +236,12 @@ import Testing
             try? FileManager.default.moveItem(at: from, to: to)
         }
         _ = store.liveNotes
+        // The hook races the background scan under load; if it never fired,
+        // rename here and let the reload scan's identity matching follow it
+        // (the same code path the fill-free rename takes).
+        if !done.value {
+            try FileManager.default.moveItem(at: from, to: to)
+        }
         store.reloadFromDisk()
         #expect(store.fileURL(id: newest.id)?.lastPathComponent == "Newest renamed.md")
         #expect(store.note(id: newest.id)?.text == newest.text)

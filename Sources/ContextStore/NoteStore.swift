@@ -1,6 +1,7 @@
 import ContextDomain
 import ContextVault
 import CryptoKit
+import Darwin
 import Foundation
 
 /// One pad's notes as Markdown files in the base vault (ADR-0001).
@@ -1188,6 +1189,10 @@ public final class NoteStore: @unchecked Sendable {
     /// its index, keyed by file. Ours win per key; a key this store deleted
     /// (in the baseline) is not resurrected. Call under the lock.
     private func mergeDiskIndex() {
+        withIndexLock { mergeDiskIndexLocked() }
+    }
+
+    private func mergeDiskIndexLocked() {
         if let data = try? Data(contentsOf: indexURL), let disk = NoteIndexFile.index(data) {
             for (key, record) in disk.notes where index.notes[key] == nil && !indexBaseline.contains(key) {
                 index.notes[key] = record
@@ -1195,13 +1200,27 @@ public final class NoteStore: @unchecked Sendable {
         }
     }
 
+    /// Serializes index read-merge-write across stores and processes
+    /// (the app and contextctl share one pad). Without it, a peer's record
+    /// saved between our merge read and our write is overwritten, and that
+    /// note comes back under a new id. The lock file sits beside the index.
+    private func withIndexLock<T>(_ work: () -> T) -> T {
+        let fd = open(indexURL.path + ".lock", O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else { return work() }
+        defer { close(fd) }
+        flock(fd, LOCK_EX)
+        return work()
+    }
+
     private func saveIndex() {
         guard !indexIsSaved else { return }
         // Without the merge, whichever store saves last erases the other's
         // new notes' records, and those notes come back under new ids.
-        mergeDiskIndex()
-        indexIsSaved = (try? NoteIndexFile.data(index).write(to: indexURL, options: .atomic)) != nil
-        if indexIsSaved { indexBaseline = Set(index.notes.keys) }
+        withIndexLock {
+            mergeDiskIndexLocked()
+            indexIsSaved = (try? NoteIndexFile.data(index).write(to: indexURL, options: .atomic)) != nil
+            if indexIsSaved { indexBaseline = Set(index.notes.keys) }
+        }
     }
 
     static func markdownFiles(in folder: URL) -> [URL] { list(folder) ?? [] }
