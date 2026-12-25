@@ -962,7 +962,7 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         }
         let model = LibraryModel(workspace: workspace, registry: registry, notes: notes)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 660),
+            contentRect: NSRect(origin: .zero, size: WindowPlacement.fittedSize(in: WindowPlacement.primaryVisible)),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
@@ -973,7 +973,7 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         window.titlebarSeparatorStyle = .none
         window.backgroundColor = ContextTheme.editorBackground
         window.isReleasedWhenClosed = false
-        window.setFrameAutosaveName("ContextLibrary")
+        WindowPlacement.place(window, autosaveName: "ContextLibrary2")
         window.delegate = self
         // Open on a note, so the Library starts as the note alone.
         if let target {
@@ -984,7 +984,7 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         }
         let hosting = NSHostingView(rootView: LibraryView(model: model))
         hosting.translatesAutoresizingMaskIntoConstraints = false
-        let container = ZenContainerView(frame: NSRect(x: 0, y: 0, width: 1040, height: 660))
+        let container = ZenContainerView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
         container.addSubview(hosting)
         NSLayoutConstraint.activate([
             hosting.leadingAnchor.constraint(equalTo: container.leadingAnchor),

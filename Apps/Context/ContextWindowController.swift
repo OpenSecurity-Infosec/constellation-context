@@ -66,6 +66,9 @@ final class ContextWindowController {
     /// Whether the settings panel is open on the right.
     private(set) var inspectorOpen = false
 
+    /// Where the window's size and place are saved.
+    static let frameName = "ContextMainWindow2"
+
     /// Tests pass a temporary workspace. `live` remains source-compatible; no rate fetch occurs.
     init(workspace: Workspace? = nil, live: Bool = true, index: AppIndex? = nil) {
         self.workspace = workspace ?? Self.openWorkspace()
@@ -75,7 +78,7 @@ final class ContextWindowController {
         let first = scratch.newestNote ?? scratch.create()
         noteID = first.id
         window = ContextPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            contentRect: NSRect(origin: .zero, size: WindowPlacement.fittedSize(in: WindowPlacement.primaryVisible)),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered, defer: false
         )
@@ -88,10 +91,11 @@ final class ContextWindowController {
         window.titlebarSeparatorStyle = .none
         window.isFloatingPanel = true
         window.level = .floating
-        window.center()
+        // A new autosave name: frames saved before the page was redrawn are small.
+        WindowPlacement.place(window, autosaveName: Self.frameName)
         window.isMovableByWindowBackground = false
         window.onSwipe = { [weak self] direction in self?.applySwipe(direction) }
-        ContextTheme.apply(mode: ContextSettings.shared.themeMode)
+        ContextTheme.themeChanged()
         editor.window = window
         editor.onTyped = { [weak self] in
             self?.chrome.typing()
@@ -347,11 +351,7 @@ final class ContextWindowController {
 
     func applyLook() {
         render(preservingFocus: true)
-        ContextTheme.applyLook(
-            theme: ContextSettings.shared.colorTheme,
-            translucent: ContextSettings.shared.translucentWindow,
-            to: window
-        )
+        ContextTheme.themeChanged()
     }
 
     // MARK: - Note ops

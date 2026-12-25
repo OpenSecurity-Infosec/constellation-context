@@ -35,6 +35,7 @@ struct ContextEditorRoot: View {
         .animation(.easeOut(duration: 0.2), value: inspectorOpen)
         .background(Color.ctxEditorBackground)
         .ignoresSafeArea()
+        .ctxWindowBorder()
         .frame(minWidth: 360, minHeight: 240)
     }
 
@@ -304,11 +305,12 @@ struct PlainTextEditor: NSViewRepresentable {
         tv.isRichText = false
         tv.usesFontPanel = false
         tv.backgroundColor = .clear
-        tv.insertionPointColor = ContextTheme.ink
+        tv.insertionPointColor = ContextTheme.accent
         // An inset is the same above and below; `bottomExtra` moves the text
         // up so that the extra room is all under the last line.
         tv.bottomExtra = ZenMetrics.textBottomExtra
         tv.topFade = ZenMetrics.headerFade
+        tv.pagePlacement = true
         tv.textContainerInset = NSSize(width: ZenMetrics.textInset.width, height: ZenMetrics.textInset.height + ZenMetrics.textBottomExtra / 2)
         let scroll = NSScrollView()
         scroll.documentView = tv
@@ -333,7 +335,7 @@ struct PlainTextEditor: NSViewRepresentable {
         if (context.coordinator.styleKey != key || tv.titlesFirstLine != titlesFirstLine), !tv.hasMarkedText() {
             context.coordinator.styleKey = key
             tv.titlesFirstLine = titlesFirstLine
-            tv.insertionPointColor = ContextTheme.ink
+            tv.insertionPointColor = ContextTheme.accent
             tv.refreshStyling()
             tv.vim?.refresh()
         }
@@ -382,6 +384,44 @@ final class ContextTextView: NSTextView {
     override var textContainerOrigin: NSPoint {
         let origin = super.textContainerOrigin
         return NSPoint(x: origin.x, y: origin.y - bottomExtra / 2)
+    }
+
+    /// Whether the page is set in the centred column of the design. The
+    /// column's width scales with the text size and keeps 32 points from
+    /// each side; the title starts 96 from the window's top in a tall
+    /// window and nearer in a short one.
+    var pagePlacement = false
+    private var resizeWatch: NSObjectProtocol?
+
+    /// Follows the window's size, which the page's top space depends on.
+    private func watchWindowSize() {
+        resizeWatch = nil
+        guard pagePlacement, let window else { return }
+        resizeWatch = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.placePage() }
+        }
+        placePage()
+    }
+
+    /// Sets the text container's inset from the width of the view and the
+    /// height of the window. Unchanged insets are left alone, so this never
+    /// starts a layout of its own.
+    func placePage() {
+        guard pagePlacement else { return }
+        let width = enclosingScrollView?.contentSize.width ?? bounds.width
+        let height = window?.contentView?.bounds.height ?? enclosingScrollView?.bounds.height ?? 0
+        guard width > 0, height > 0 else { return }
+        let page = CanvasTypography.page(width: width, height: height, textSize: ContextSettings.shared.fontSize)
+        let inset = NSSize(width: page.sideInset, height: max(ZenMetrics.textInset.height, page.titleTop - ZenMetrics.headerHeight) + bottomExtra / 2)
+        guard abs(inset.width - textContainerInset.width) > 0.01 || abs(inset.height - textContainerInset.height) > 0.01 else { return }
+        textContainerInset = inset
+    }
+
+    /// The caret is two points wide.
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        var thin = rect
+        thin.size.width = CanvasTypography.caretWidth
+        super.drawInsertionPoint(in: thin, color: color, turnedOn: flag)
     }
 
     override func scrollToVisible(_ rect: NSRect) -> Bool {
@@ -1049,6 +1089,7 @@ final class ContextTextView: NSTextView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         watchWindow()
+        watchWindowSize()
         vim?.refresh()
     }
 
@@ -1064,6 +1105,7 @@ final class ContextTextView: NSTextView {
 
     override func layout() {
         super.layout()
+        placePage()
         vim?.placeCursor()
     }
 

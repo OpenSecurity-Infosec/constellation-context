@@ -1,70 +1,53 @@
 import AppKit
 import ContextDomain
+import Observation
 import SwiftUI
 
-/// Catppuccin Mocha tokens. Dark default is Mocha; light uses Latte.
-/// System chrome stays ~85%; these colors carry editor surfaces and accents.
+/// Which theme is on, observable, so a SwiftUI view that reads a token
+/// redraws the moment the theme changes. The saved choice lives in settings
+/// (`general.theme`); `ContextTheme.themeChanged()` copies it here.
+@Observable
+final class ThemeStore: @unchecked Sendable {
+    nonisolated(unsafe) static let shared = ThemeStore()
+    var theme: ColorTheme = ContextSettings.shared.colorTheme
+}
+
+/// The one source of color. Every color of the look is a `ThemeToken`; this
+/// turns a token into an `NSColor`, and `Color.ctx(_:)` into a SwiftUI color.
+/// Themes that follow the system answer for light and dark; navy is dark only.
 enum ContextTheme {
-    // Mocha
-    static let mochaBase = NSColor(srgbRed: 0x1e / 255, green: 0x1e / 255, blue: 0x2e / 255, alpha: 1)
-    static let mochaMantle = NSColor(srgbRed: 0x18 / 255, green: 0x18 / 255, blue: 0x25 / 255, alpha: 1)
-    static let mochaCrust = NSColor(srgbRed: 0x11 / 255, green: 0x11 / 255, blue: 0x1b / 255, alpha: 1)
-    static let mochaText = NSColor(srgbRed: 0xcd / 255, green: 0xd6 / 255, blue: 0xf4 / 255, alpha: 1)
-    static let mochaSubtext = NSColor(srgbRed: 0xa6 / 255, green: 0xad / 255, blue: 0xc8 / 255, alpha: 1)
-    static let mochaOverlay = NSColor(srgbRed: 0x6c / 255, green: 0x70 / 255, blue: 0x8c / 255, alpha: 1)
-    static let mochaBlue = NSColor(srgbRed: 0x89 / 255, green: 0xb4 / 255, blue: 0xfa / 255, alpha: 1)
-    static let mochaLavender = NSColor(srgbRed: 0xb4 / 255, green: 0xbe / 255, blue: 0xfe / 255, alpha: 1)
-    static let mochaGreen = NSColor(srgbRed: 0xa6 / 255, green: 0xe3 / 255, blue: 0xa1 / 255, alpha: 1)
-    static let mochaPeach = NSColor(srgbRed: 0xfa / 255, green: 0xb3 / 255, blue: 0x87 / 255, alpha: 1)
-    static let mochaRed = NSColor(srgbRed: 0xf3 / 255, green: 0x8b / 255, blue: 0x8d / 255, alpha: 1)
+    // MARK: Tokens
 
-    /// Resolves the effective dark/light appearance for a theme mode.
-    static func isDark(mode: ThemeMode, systemDark: Bool) -> Bool {
-        mode.isDark(systemDark: systemDark)
+    /// One dynamic color for every theme and token, made once so the same
+    /// token is always the same object.
+    private nonisolated(unsafe) static let table: [ColorTheme: [ThemeToken: NSColor]] = {
+        var all: [ColorTheme: [ThemeToken: NSColor]] = [:]
+        for theme in ColorTheme.allCases {
+            var row: [ThemeToken: NSColor] = [:]
+            for token in ThemeToken.allCases {
+                row[token] = NSColor(name: "Context.\(theme.rawValue).\(token.rawValue)") { appearance in
+                    let dark = theme == .navy || appearance.bestMatch(from: [.darkAqua, .vibrantDark]) != nil
+                    return ContextTheme.hex(theme.hex(token, dark: dark))
+                }
+            }
+            all[theme] = row
+        }
+        return all
+    }()
+
+    /// The theme in use. Reading it inside a SwiftUI body tracks the change.
+    static var current: ColorTheme { ThemeStore.shared.theme }
+
+    /// The color of a token in the theme in use.
+    static func color(_ token: ThemeToken) -> NSColor { color(token, in: current) }
+
+    static func color(_ token: ThemeToken, in theme: ColorTheme) -> NSColor {
+        table[theme]?[token] ?? hex(theme.hex(token, dark: true))
     }
 
-    /// Applies the mode to every Context window. No restart needed.
-    @MainActor
-    static func apply(mode: ThemeMode) {
-        let name: NSAppearance.Name? = switch mode {
-        case .system: nil
-        case .light: .aqua
-        case .dark: .darkAqua
-        }
-        for window in NSApp.windows {
-            window.appearance = name.flatMap { NSAppearance(named: $0) }
-        }
-    }
-
-    /// Applies the named color theme + translucency to the overlay window.
-    @MainActor
-    static func applyLook(theme: ColorTheme, translucent: Bool, to window: NSWindow?) {
-        guard let window else { return }
-        if translucent {
-            window.backgroundColor = .clear
-            window.isOpaque = false
-            window.hasShadow = true
-            window.titlebarAppearsTransparent = true
-            // Frosted blur behind the editor chrome.
-            if window.contentView?.subviews.first(where: { $0 is NSVisualEffectView }) == nil {
-                let blur = NSVisualEffectView(frame: window.contentLayoutRect)
-                blur.autoresizingMask = [.width, .height]
-                blur.material = .sidebar
-                blur.blendingMode = .behindWindow
-                blur.state = .active
-                window.contentView?.addSubview(blur, positioned: .below, relativeTo: nil)
-            }
-        } else {
-            window.isOpaque = true
-            // The zen canvas draws under a transparent title bar, so the
-            // window's own color must match the editor.
-            window.backgroundColor = editorBackground
-            window.titlebarAppearsTransparent = true
-            for sub in window.contentView?.subviews ?? [] where sub is NSVisualEffectView {
-                sub.removeFromSuperview()
-            }
-        }
-        _ = theme
+    /// The color a token has in one fixed appearance. For pictures and tests.
+    static func resolved(_ token: ThemeToken, in theme: ColorTheme, dark: Bool) -> NSColor {
+        hex(theme.hex(token, dark: dark))
     }
 
     static func hex(_ s: String) -> NSColor {
@@ -81,37 +64,50 @@ enum ContextTheme {
         )
     }
 
-    static var editorBackground: NSColor {
-        let theme = ContextSettings.shared.colorTheme
-        return NSColor(name: "ContextEditorBackground") { appearance in
-            let dark = appearance.bestMatch(from: [.darkAqua, .vibrantDark]) != nil
-            let hex = dark ? theme.palette.dark : theme.palette.light
-            return ContextTheme.hex(hex)
-        }
+    // MARK: Applying a theme
+
+    /// The appearance every window and menu uses: dark for navy, which stays
+    /// navy when the Mac is in light mode, and the system's for the rest.
+    static func appearance(for theme: ColorTheme) -> NSAppearance? {
+        theme.followsSystem ? nil : NSAppearance(named: .darkAqua)
     }
 
-    static var panelBackground: NSColor {
+    /// Takes the saved theme into use everywhere, at once: the app's
+    /// appearance (so controls, menus and popovers follow), every window's
+    /// own color, and a redraw of what is open. No restart.
+    @MainActor
+    static func themeChanged() {
         let theme = ContextSettings.shared.colorTheme
-        return NSColor(name: "ContextPanelBackground") { appearance in
-            let dark = appearance.bestMatch(from: [.darkAqua, .vibrantDark]) != nil
-            // Panel is a half-step toward the opposite pole for separation.
-            if theme == .mocha {
-                if dark { return mochaMantle }
-                return NSColor(srgbRed: 0xe6 / 255, green: 0xe9 / 255, blue: 0xef / 255, alpha: 1)
-            }
-            let hex = dark ? theme.palette.dark : theme.palette.light
-            return ContextTheme.hex(hex).blended(withFraction: 0.12, of: .secondaryLabelColor) ?? ContextTheme.hex(hex)
-        }
+        if ThemeStore.shared.theme != theme { ThemeStore.shared.theme = theme }
+        NSApp?.appearance = appearance(for: theme)
+        for window in NSApp?.windows ?? [] { applyLook(to: window) }
     }
 
-    static var accent: NSColor {
-        let theme = ContextSettings.shared.colorTheme
-        return NSColor(name: "ContextAccent") { _ in ContextTheme.hex(theme.palette.accent) }
+    /// The window's own color and the transparent title bar, so the page
+    /// reaches the top edge.
+    @MainActor
+    static func applyLook(to window: NSWindow?) {
+        guard let window else { return }
+        window.isOpaque = true
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = editorBackground
+        window.contentView?.needsDisplay = true
+        window.invalidateShadow()
     }
+
+    // MARK: Names used before the tokens
+
+    static var editorBackground: NSColor { color(.window) }
+    static var panelBackground: NSColor { color(.panel) }
+    static var accent: NSColor { color(.accent) }
+    /// The text color.
+    static var ink: NSColor { color(.text) }
+
+    // MARK: Type
 
     static var bodyFont: NSFont { .systemFont(ofSize: ContextSettings.shared.fontSize) }
 
-    /// A prose note's first line: the system serif (New York), larger.
+    /// A prose note's first line: the system serif (New York), regular.
     static var titleFont: NSFont {
         let size = (ContextSettings.shared.fontSize * CanvasTypography.titleScale).rounded()
         let sans = NSFont.systemFont(ofSize: size, weight: .regular)
@@ -119,29 +115,24 @@ enum ContextTheme {
         return NSFont(descriptor: serif, size: size) ?? sans
     }
 
-    /// The theme's text color, or the system label color.
-    static var ink: NSColor {
-        let theme = ContextSettings.shared.colorTheme
-        guard let ink = theme.ink else { return .labelColor }
-        return NSColor(name: "ContextInk") { appearance in
-            let dark = appearance.bestMatch(from: [.darkAqua, .vibrantDark]) != nil
-            return ContextTheme.hex(dark ? ink.dark : ink.light)
-        }
-    }
-
-    /// Body rhythm. Mode notes keep plain lines so gutters stay aligned.
+    /// Body rhythm: a fixed line height with the design's space between lines.
+    /// Mode notes keep plain lines so gutters stay aligned.
     static func bodyParagraph(prose: Bool) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         guard prose else { return style }
         let size = ContextSettings.shared.fontSize
-        style.lineSpacing = size * CanvasTypography.lineSpacing
+        style.minimumLineHeight = size * CanvasTypography.bodyLineHeight
+        style.maximumLineHeight = size * CanvasTypography.bodyLineHeight
         style.paragraphSpacing = size * CanvasTypography.paragraphSpacing
         return style
     }
 
     static var titleParagraph: NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        style.paragraphSpacing = ContextSettings.shared.fontSize * CanvasTypography.titleSpacing
+        let size = ContextSettings.shared.fontSize
+        style.minimumLineHeight = size * CanvasTypography.titleLineHeight
+        style.maximumLineHeight = size * CanvasTypography.titleLineHeight
+        style.paragraphSpacing = size * CanvasTypography.titleSpacing
         return style
     }
 
@@ -150,15 +141,19 @@ enum ContextTheme {
         let s = ContextSettings.shared
         return "\(s.fontSize)|\(s.colorTheme.rawValue)"
     }
+
     static var monoFont: NSFont {
         .monospacedSystemFont(ofSize: ContextSettings.shared.fontSize, weight: .regular)
     }
 }
 
 extension Color {
-    static var ctxEditorBackground: Color { Color(nsColor: ContextTheme.editorBackground) }
-    static var ctxPanelBackground: Color { Color(nsColor: ContextTheme.panelBackground) }
-    static var ctxAccent: Color { Color(nsColor: ContextTheme.accent) }
-    /// Warning tint for math error text. Fixed amber reads on every theme.
-    static var ctxWarning: Color { Color(nsColor: NSColor.systemOrange) }
+    /// A token of the theme in use, as a SwiftUI color.
+    static func ctx(_ token: ThemeToken) -> Color { Color(nsColor: ContextTheme.color(token)) }
+
+    static var ctxEditorBackground: Color { .ctx(.window) }
+    static var ctxPanelBackground: Color { .ctx(.panel) }
+    static var ctxAccent: Color { .ctx(.accent) }
+    /// Warning tint for math error text and a reached limit.
+    static var ctxWarning: Color { .ctx(.warn) }
 }

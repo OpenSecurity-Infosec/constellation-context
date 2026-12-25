@@ -94,6 +94,7 @@ struct LibraryView: View {
         .animation(.easeOut(duration: 0.2), value: model.reveal)
         .background(Color.ctxEditorBackground)
         .ignoresSafeArea()
+        .ctxWindowBorder()
         .frame(minWidth: 520, minHeight: 360)
         .background {
             Button("New Note") { model.createNote() }.keyboardShortcut("n").accessibilityIdentifier("library.new").hidden()

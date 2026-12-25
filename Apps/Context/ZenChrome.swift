@@ -12,14 +12,14 @@ enum ZenMetrics {
     /// Lines scrolling out at the top dissolve over this distance. No more
     /// than the top inset, so a page at rest is never dimmed.
     static let headerFade: CGFloat = 16
-    /// Height of the header row, matched to the title bar so its controls
-    /// line up with the traffic lights.
-    static let headerHeight: CGFloat = 28
+    /// Height of the header row: the tiles (34 high) start 18 from the top.
+    /// The page starts below it.
+    static let headerHeight: CGFloat = 52
     /// Pointer within this distance of the top edge reveals the header.
-    static let headerBand: CGFloat = 44
+    static let headerBand: CGFloat = 60
     /// Once revealed, the header stays until the pointer is this far from
     /// the top edge. The gap between the bands stops flicker at the edge.
-    static let headerExitBand: CGFloat = 56
+    static let headerExitBand: CGFloat = 72
     /// Pointer within this distance of the bottom edge reveals the footer.
     static let footerBand: CGFloat = 40
     /// Once revealed, the footer stays until the pointer retreats this far.

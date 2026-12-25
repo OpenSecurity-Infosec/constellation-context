@@ -72,7 +72,7 @@ final class EditorVim: NSObject {
     /// Vim mode was switched off.
     func end() {
         cursor.removeFromSuperview()
-        view.insertionPointColor = ContextTheme.ink
+        view.insertionPointColor = ContextTheme.accent
         view.selectedTextAttributes = plainSelection
         status.show(nil)
     }
@@ -252,7 +252,7 @@ final class EditorVim: NSObject {
 
     func refresh() {
         status.show(engine)
-        let caret = engine.mode.isTyping ? ContextTheme.ink : .clear
+        let caret = engine.mode.isTyping ? ContextTheme.accent : .clear
         if view.insertionPointColor != caret { view.insertionPointColor = caret }
         let isVisual = engine.mode.isVisual
         if isVisual != isShowingVisual {
@@ -351,7 +351,7 @@ final class VimCursorView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        ContextTheme.ink.setFill()
+        ContextTheme.accent.setFill()
         bounds.fill()
         guard let letter = block.letter, let context = NSGraphicsContext.current?.cgContext else { return }
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
