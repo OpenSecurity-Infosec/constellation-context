@@ -229,7 +229,7 @@ import Testing
     @Test(arguments: Kind.allCases) func anEmptyOrHalfWrittenFileIsNoChangeYet(kind: Kind) throws {
         let desk = try Desk("unrelated")
         defer { desk.close() }
-        let (tv, url) = try open(kind, "alpha bravo\n", in: desk)
+        let (tv, url) = try open(kind, "alpha\n\nbravo\n", in: desk)
         let notes = desk.controller.openNotes
         caret(tv, after: "bravo")
         desk.type("1", into: tv)
@@ -238,27 +238,27 @@ import Testing
         for half in [Data(), Data([0x61, 0xE2, 0x82])] {
             try half.write(to: url)
             notes.checkFiles()
-            #expect(tv.string == "alpha bravo1\n")
+            #expect(tv.string == "alpha\n\nbravo1\n")
             desk.time.pass(0.4)
             notes.checkFiles()
-            #expect(tv.string == "alpha bravo1\n")
+            #expect(tv.string == "alpha\n\nbravo1\n")
         }
         desk.type("2", into: tv)
         desk.time.pass(0.1)
         notes.save()
         #expect(try Data(contentsOf: url) == Data([0x61, 0xE2, 0x82]), "nothing is saved over it either")
-        try Data("ALPHA bravo1\n".utf8).write(to: url)
+        try Data("ALPHA\n\nbravo1\n".utf8).write(to: url)
         desk.time.pass(1)
-        #expect(tv.string == "ALPHA bravo12\n", "by itself, with nobody asking for another look")
+        #expect(tv.string == "ALPHA\n\nbravo12\n", "by itself, with nobody asking for another look")
         #expect(try read(url) == tv.string)
         #expect(try copies(desk).isEmpty)
         while tv.undoManager?.canUndo == true { tv.undoManager?.undo() }
-        #expect(tv.string == "ALPHA bravo\n", "every step is still there")
+        #expect(tv.string == "ALPHA\n\nbravo\n", "every step is still there")
         notes.save()
         // And one that really is empty.
         try Data().write(to: url)
         notes.checkFiles()
-        #expect(tv.string == "ALPHA bravo\n")
+        #expect(tv.string == "ALPHA\n\nbravo\n")
         desk.time.pass(1)
         #expect(tv.string == "")
         #expect(try read(url) == "")
