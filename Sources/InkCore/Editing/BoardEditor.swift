@@ -50,6 +50,7 @@ public final class BoardEditor {
     /// The shape being drawn.
     private var drawing: CanvasElement?
     private var cachedScene: BoardScene?
+    private var cachedFrame: (revision: Int, selection: [String], frame: SelectionFrame?)?
 
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
@@ -332,9 +333,17 @@ public final class BoardEditor {
 
     /// The box with handles. Follows the shapes while they are being dragged.
     public var selectionFrame: SelectionFrame? {
+        if let known = cachedFrame, overlay.isEmpty, known.revision == revision, known.selection == selection { return known.frame }
+        let frame = makeSelectionFrame()
+        cachedFrame = overlay.isEmpty ? (revision, selection, frame) : nil
+        return frame
+    }
+
+    private func makeSelectionFrame() -> SelectionFrame? {
+        let selected = Set(selection)
         let shapes = selection.compactMap { element(id: $0) }
         let roots = shapes.filter { shape in
-            shape.asText?.containerId.map { !selection.contains($0) } ?? true
+            shape.asText?.containerId.map { !selected.contains($0) } ?? true
         }
         guard let first = roots.first else { return nil }
         if roots.count == 1 { return SelectionFrame(box: BoardGeometry.box(of: first), angle: first.angle) }

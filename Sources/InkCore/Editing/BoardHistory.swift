@@ -52,6 +52,8 @@ extension BoardEditor {
         var next: [String: CanvasElement] = [:]
         for change in entry.changes {
             let id = change.left.id
+            // Only its links were put right, and they follow from the rest.
+            if Self.isSame(change.was, change.left, links: false), change.was.index == change.left.index { continue }
             guard let current = scene[id], lastJoined[id] ?? 0 <= entry.joins,
                   Self.isSame(current, change.left, links: false) else { continue }
             var element = change.was

@@ -119,7 +119,8 @@ struct BoardEditorFuzzTests {
     /// Two people on one board, sending each other the whole file now and then,
     /// also while the other is dragging, drawing or typing.
     @Test func twoEditorsAgreeAndUndoOnlyTheirOwn() async throws {
-        for seed in 0..<Int(400 * Self.factor) {
+        // The last one once went wrong, and few others get there.
+        for seed in Array(0..<Int(400 * Self.factor)) + [7063] {
             // Others are waiting for the main thread.
             await Task.yield()
             var rng = SeededGenerator(state: 0xBEEF_0000 &+ UInt64(seed) &* 104_729)

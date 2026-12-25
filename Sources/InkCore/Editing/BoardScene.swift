@@ -13,6 +13,8 @@ struct BoardScene {
     let labels: [String: String]
     /// Shown arrows and texts by the shape they hang on.
     let hanging: [String: [String]]
+    /// Frames that shapes can be put in, topmost first.
+    let frames: [CanvasElement]
     /// Shown shapes by the frame they are in.
     let framed: [String: [String]]
 
@@ -38,6 +40,7 @@ struct BoardScene {
         self.labels = labels
         self.hanging = hanging
         self.framed = framed
+        frames = shown.reversed().map { elements[$0] }.filter { $0.kind == .frame && !$0.locked }
         bounds = shown.map { BoardGeometry.bounds(of: elements[$0]) }
     }
 

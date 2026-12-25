@@ -259,7 +259,14 @@ struct WhiteboardDocumentTests {
             }
             for step in 0..<60 {
                 let (mine, its) = next(2) == 0 ? (editor, document) : (second, other)
-                switch next(5) {
+                switch next(7) {
+                case 5:
+                    // Left in the middle of a drag; the next input ends it.
+                    mine.handle(.key(.tool(.select)))
+                    let place = mine.visibleElements.last?.box.center ?? .zero
+                    mine.handle(.pointer(EditorPointer(phase: .down, point: place)))
+                    mine.handle(.pointer(EditorPointer(phase: .moved, point: place + Point2D(x: 15, y: 9))))
+                case 6: mine.finishGesture()
                 case 0, 1: draw(mine, Double(step) * 30)
                 case 2:
                     mine.handle(.key(.selectAll))
@@ -269,6 +276,10 @@ struct WhiteboardDocumentTests {
                 }
                 its.markChanged()
                 if next(3) == 0 { try await Task.sleep(for: .milliseconds(4)) }
+            }
+            for (one, its) in [(editor, document), (second, other)] {
+                one.finishGesture()
+                its.markChanged()
             }
             // Two rounds: the first join may bring in what the other needs too.
             #expect(await waitUntil { document.state == .saved && other.state == .saved })

@@ -13,6 +13,7 @@ final class WhiteboardPainter {
     static let darkPaper = NSColor(srgbRed: 0x17 / 255, green: 0x18 / 255, blue: 0x25 / 255, alpha: 1)
 
     let pictures = WhiteboardPictureCache()
+    private let panning = WhiteboardPanning()
     var isDark = false { didSet { if isDark != oldValue { colors = [:] } } }
     var increasesContrast = false
 
@@ -65,21 +66,35 @@ final class WhiteboardPainter {
     // MARK: - The board
 
     func draw(_ editor: BoardEditor, in ctx: CGContext, size: CGSize) {
-        ctx.setFillColor(paper(for: editor.file.board))
-        ctx.fill(CGRect(origin: .zero, size: size))
-        let camera = editor.camera
-        let seen = camera.visibleWorldRect(width: size.width, height: size.height).expanded(by: 60 / camera.zoom + 20)
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-        for element in editor.shapes(in: seen) where element.id != editor.editingTextID {
-            draw(element, editor, in: ctx)
-        }
-        drawSelection(editor, in: ctx)
+        let matrix = ctx.userSpaceToDeviceSpaceTransform
+        let scale = max(hypot(matrix.a, matrix.b), 0.01)
+        // On whole pixels, so that a pan can move what is drawn already.
+        var camera = editor.camera
+        camera.offset = Point2D(x: (camera.offset.x * scale).rounded() / scale, y: (camera.offset.y * scale).rounded() / scale)
+        let isPlain = !editor.isInteracting && editor.editingTextID == nil
+        let look = WhiteboardPanning.Look(
+            board: ObjectIdentifier(editor), revision: isPlain ? editor.revision : -1, zoom: camera.zoom,
+            size: size, scale: scale, isDark: isDark)
+        let isPan = isPlain && panning.draw(look, offset: camera.offset, in: ctx) { drawShapes(editor, camera, in: $0, $1) }
+        if !isPan { drawShapes(editor, camera, in: ctx, CGRect(origin: .zero, size: size)) }
+        drawSelection(editor, camera, in: ctx)
         if paths.count > 20_000 { paths = [:] }
     }
 
-    private func draw(_ element: CanvasElement, _ editor: BoardEditor, in ctx: CGContext) {
-        let camera = editor.camera
+    /// The paper and the shapes in one part of the view.
+    private func drawShapes(_ editor: BoardEditor, _ camera: Camera2D, in ctx: CGContext, _ part: CGRect) {
+        ctx.setFillColor(paper(for: editor.file.board))
+        ctx.fill(part)
+        let corner = camera.screenToWorld(Point2D(x: part.minX, y: part.minY))
+        let seen = Rect2D(x: corner.x, y: corner.y, width: part.width / camera.zoom, height: part.height / camera.zoom)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        for element in editor.shapes(in: seen.expanded(by: 60 / camera.zoom + 20)) where element.id != editor.editingTextID {
+            draw(element, editor, camera, in: ctx)
+        }
+    }
+
+    private func draw(_ element: CanvasElement, _ editor: BoardEditor, _ camera: Camera2D, in ctx: CGContext) {
         let box = element.box
         let middle = camera.worldToScreen(box.center)
         ctx.saveGState()
@@ -231,8 +246,9 @@ final class WhiteboardPainter {
 
     // MARK: - Selection
 
-    private func drawSelection(_ editor: BoardEditor, in ctx: CGContext) {
-        let camera = editor.camera
+    private func drawSelection(_ editor: BoardEditor, _ camera: Camera2D, in ctx: CGContext) {
+        ctx.setLineCap(.butt)
+        ctx.setLineJoin(.miter)
         if let marquee = editor.marqueeRect {
             let corner = camera.worldToScreen(x: marquee.minX, y: marquee.minY)
             let rect = CGRect(x: corner.x, y: corner.y, width: marquee.width * camera.zoom, height: marquee.height * camera.zoom)

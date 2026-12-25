@@ -8,9 +8,12 @@ import Testing
 /// `swift test -c release -Xswiftc -enable-testing --filter WhiteboardPerfTests`
 @MainActor
 struct WhiteboardPerfTests {
+    /// Time on the processor. The clock on the wall also counts the time other
+    /// programs had it.
     func milliseconds(_ work: () throws -> Void) rethrows -> Double {
-        let time = try ContinuousClock().measure(work)
-        return Double(time.components.seconds) * 1000 + Double(time.components.attoseconds) / 1e15
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        try work()
+        return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6
     }
 
     func makeBoard() throws -> WhiteboardView {

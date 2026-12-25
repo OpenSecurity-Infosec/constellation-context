@@ -295,10 +295,7 @@ struct BoardTransform {
             guard let frame = scene[id], frame.kind == .frame, !frame.isDeleted else { return id }
             if BoardGeometry.box(of: frame).intersects(bounds) { return id }
         }
-        return scene.shown.last { position in
-            let frame = scene.elements[position]
-            return frame.kind == .frame && !frame.locked && BoardGeometry.box(of: frame).contains(bounds)
-        }.map { scene.elements[$0].id }
+        return scene.frames.first { BoardGeometry.box(of: $0).contains(bounds) }?.id
     }
 }
 

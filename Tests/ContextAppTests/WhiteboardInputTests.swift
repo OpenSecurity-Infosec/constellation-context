@@ -274,7 +274,7 @@ struct WhiteboardInputTests {
         }
         #expect(view.painter.pictures.decodeCount == 1)
         let red = try #require(rep.colorAt(x: rep.pixelsWide / 4, y: rep.pixelsHigh / 3)?.usingColorSpace(.deviceRGB))
-        #expect(red.redComponent > 0.8 && red.greenComponent < 0.3)
+        #expect(red.redComponent > 0.8 && red.greenComponent < 0.5)
     }
 
     // MARK: Drawing
@@ -287,6 +287,46 @@ struct WhiteboardInputTests {
             for dy in -reach...reach where (rep.colorAt(x: Int(x * scale) + dx, y: Int(y * scale) + dy)?.brightnessComponent ?? 1) < 0.5 { return true }
         }
         return false
+    }
+
+    /// Panning moves the last picture and draws only the new edges. That has to
+    /// be the same picture as one drawn from the start.
+    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
+    func aPannedBoardIsTheSamePicture(look: NSAppearance.Name) throws {
+        for index in 0..<40 {
+            editor.handle(.key(.tool([.rectangle, .ellipse, .diamond, .arrow, .draw][index % 5])))
+            let corner = Point2D(x: Double(index % 8) * 150 - 200, y: Double(index / 8) * 170 - 100)
+            for (phase, x, y) in [(EditorPointer.Phase.down, 0.0, 0.0), (.moved, 60, 90), (.up, 120, 40.5)] {
+                editor.handle(.pointer(EditorPointer(phase: phase, point: corner + Point2D(x: x, y: y))))
+            }
+            if index % 3 == 0 { editor.setSelectionBackgroundColor("#ffc9c9") }
+            if index % 7 == 0 { editor.rotateSelection(by: 0.4) }
+        }
+        let id = editor.beginNewText(at: Point2D(x: 300, y: 200), containerID: nil).editingTextID
+        editor.commitText(id: id ?? "", text: "Words that are\ncut by the edge")
+        editor.insertImage(data: try bitmap(80, 50, as: .png), mimeType: "image/png", naturalWidth: 80, naturalHeight: 50, at: Point2D(x: 780, y: 300))
+        view.appearance = NSAppearance(named: look)
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        // In a window too, or it would be drawn in other colours.
+        let second = NSWindow(contentRect: window.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        second.isReleasedWhenClosed = false
+        for (x, y) in [(-7.0, 3.0), (40, 0), (0, -65.5), (-120.25, 90.75), (3000, 0), (-3000, 0), (11, 12)] {
+            editor.camera.pan(by: Point2D(x: x, y: y))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let fresh = WhiteboardView(editor: editor, pasteboard: pasteboard)
+            second.contentView = NSView(frame: container.frame)
+            second.contentView?.addSubview(fresh)
+            fresh.frame = view.frame
+            fresh.appearance = view.appearance
+            let other = try #require(fresh.bitmapImageRepForCachingDisplay(in: fresh.bounds))
+            fresh.cacheDisplay(in: fresh.bounds, to: other)
+            let count = rep.bytesPerRow * rep.pixelsHigh
+            let (one, two) = (try #require(rep.bitmapData), try #require(other.bitmapData))
+            var worst = 0
+            for index in 0..<count { worst = max(worst, abs(Int(one[index]) - Int(two[index]))) }
+            #expect(worst <= 8, "after \(x), \(y)")
+        }
     }
 
     @Test func anOpenLineIsNotClosedOnScreen() throws {

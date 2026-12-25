@@ -14,16 +14,14 @@ struct WhiteboardTests {
         NSPasteboard(name: NSPasteboard.Name("whiteboard-tests-\(UUID().uuidString)"))
     }
 
-    func pump(_ seconds: TimeInterval) {
-        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
-    }
-
-    /// Waits for a condition with a long limit; never a short fixed delay.
-    func waitUntil(_ seconds: TimeInterval = 60, _ condition: () -> Bool) -> Bool {
+    /// Waits for a condition with a long limit; never a short fixed delay. Not
+    /// with a run loop: other tests would run inside it, and the whole test run
+    /// then ended early without saying so.
+    func waitUntil(_ seconds: TimeInterval = 60, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             if condition() { return true }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            try? await Task.sleep(for: .milliseconds(20))
         }
         return condition()
     }
@@ -32,12 +30,12 @@ struct WhiteboardTests {
         override var canBecomeKey: Bool { true }
     }
 
-    static func windowsCanTakeKeys() -> Bool {
+    static func windowsCanTakeKeys() async -> Bool {
         let panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40),
                              styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         defer { panel.orderOut(nil) }
         panel.makeKeyAndOrderFront(nil)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        try? await Task.sleep(for: .milliseconds(200))
         return NSApp.keyWindow === panel
     }
 
@@ -260,7 +258,7 @@ struct WhiteboardTests {
     }
 
     @Test(.enabled("needs an unlocked screen: no window gets the keyboard on a locked one") { await Self.windowsCanTakeKeys() })
-    func pointerDrawsARectangleThroughTheWindow() throws {
+    func pointerDrawsARectangleThroughTheWindow() async throws {
         let editor = try makeEditor()
         let container = WhiteboardContainerView(
             editor: editor,
@@ -273,7 +271,7 @@ struct WhiteboardTests {
         window.makeKeyAndOrderFront(nil)
         // A window that is not the key one keeps the first click for itself.
         // That happens when somebody is using another app meanwhile.
-        let isKey = waitUntil(10) { NSApp.keyWindow === window }
+        let isKey = await waitUntil(10) { NSApp.keyWindow === window }
         func post(_ event: NSEvent?) {
             guard let event else { return }
             if isKey { return window.sendEvent(event) }
@@ -285,18 +283,15 @@ struct WhiteboardTests {
         }
 
         container.bar.button(for: .rectangle)?.performClick(nil)
-        pump(0.1)
         post(mouseEvent(window, .leftMouseDown, at: NSPoint(x: 60, y: 60)))
-        pump(0.1)
         // The bar steps aside while drawing.
-        #expect(waitUntil { container.bar.alphaValue == 0 })
+        #expect(await waitUntil { container.bar.alphaValue == 0 })
         post(mouseEvent(window, .leftMouseDragged, at: NSPoint(x: 220, y: 160)))
         post(mouseEvent(window, .leftMouseUp, at: NSPoint(x: 220, y: 160)))
-        pump(0.2)
         #expect(editor.file.board.elements.count == 1)
         #expect(editor.tool == .select)
         #expect(editor.selection.count == 1)
-        #expect(waitUntil { container.bar.alphaValue == 1 })
+        #expect(await waitUntil { container.bar.alphaValue == 1 })
     }
 
     // MARK: Snapshots (opt-in)
@@ -311,7 +306,6 @@ struct WhiteboardTests {
         window.titleVisibility = .hidden
         window.contentView = container
         window.makeKeyAndOrderFront(nil)
-        pump(0.4)
         container.layoutSubtreeIfNeeded()
         let view = try #require(window.contentView?.superview ?? window.contentView)
         let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
