@@ -90,6 +90,13 @@ final class MeterLedger: @unchecked Sendable {
         (storedBaseByDay[day] ?? 0) + (unpersistedByDay[day] ?? 0)
     }
 
+    /// Session counts only (settled-but-unpersisted plus live
+    /// reservations), without any stored base. While the stored
+    /// total is unknown this is the ceiling `pauseAll` can enforce.
+    func inMemoryTotalLocked(_ day: String) -> Int {
+        (unpersistedByDay[day] ?? 0) + (reservedByDay[day] ?? 0)
+    }
+
     func reservedTotalLocked(_ day: String) -> Int { reservedByDay[day] ?? 0 }
 
     func addReservation(callID: UUID, token: Token) {
@@ -160,18 +167,13 @@ final class MeterLedger: @unchecked Sendable {
     /// no unpersisted entry (quit-time reservation rows) do not move
     /// anything, so they never double-count against the reservation
     /// still counted in `reservedByDay`.
-    func notePersisted(callIDs: [UUID], total: Int, day: String) {
+    func notePersisted(callID: UUID, total: Int, day: String) {
         lock.lock()
         defer { lock.unlock() }
-        var moved = false
-        for callID in callIDs {
-            if let actual = unpersisted.removeValue(forKey: callID) {
-                unpersistedByDay[actual.day, default: 0] -= actual.total
-                if unpersistedByDay[actual.day] == 0 { unpersistedByDay[actual.day] = nil }
-                moved = true
-            }
-        }
-        if moved { storedBaseByDay[day, default: 0] += total }
+        guard let actual = unpersisted.removeValue(forKey: callID) else { return }
+        unpersistedByDay[actual.day, default: 0] -= actual.total
+        if unpersistedByDay[actual.day] == 0 { unpersistedByDay[actual.day] = nil }
+        storedBaseByDay[day, default: 0] += total
     }
 
     /// Whether confirmed totals have loaded, and the settled plus
@@ -229,9 +231,10 @@ final class MeterLedger: @unchecked Sendable {
 /// "tomorrow". While confirmed day totals have not loaded yet
 /// (file locked, missing, read-only or damaged), foreground calls
 /// run and count in memory and background jobs are refused with
-/// `ModelError.usageStoreUnavailable` until the worker's load and
-/// retry land; their counts from the meantime are already in the
-/// ledger and stay counted on top of the loaded base.
+/// `ModelError.usageStoreUnavailable` until the worker's load lands;
+/// under `pauseAll`, foreground runs only until the in-memory count
+/// alone reaches the daily limit. Counts from the meantime are
+/// already in the ledger and stay counted on top of the loaded base.
 public actor Meter {
     /// Asks the person before a large foreground call. The app's
     /// current version always answers false (no confirmation screen
@@ -320,7 +323,7 @@ public actor Meter {
             }
             guard await confirm(estimate) else {
                 throw ModelError.gateRefused(
-                    "That call is estimated at \(estimate) tokens, over your ask-before limit, so it was not sent."
+                    "That call is estimated at \(estimate.formatted(.number)) tokens, over your ask-before limit, so it was not sent."
                 )
             }
         }
@@ -332,24 +335,36 @@ public actor Meter {
         let tomorrow = Self.startOfNextDay(after: startedAt, timeZone: timeZone)
         let finalRules = rulesBox.get()
 
-        enum Decision { case allow, waitAtLimit, waitForCounts }
+        enum Decision { case allow, waitAtLimit, waitBackgroundAtLimit, waitForCounts }
         let decision: Decision = {
             ledger.lockNow()
             defer { ledger.unlock() }
             if finalRules.dailyLimit > 0 {
                 if !ledger.isTotalsLoadedLocked() {
-                    // Unknown is not zero: foreground runs (and is
-                    // reserved below, counted in memory); background
-                    // waits for the worker's load instead of a
-                    // guessed total -- unless the rules say never to
-                    // hold calls at all (`warnOnly`).
-                    if job.isBackground, finalRules.atLimit != .warnOnly { return .waitForCounts }
+                    // Unknown is not zero, but it is not unlimited
+                    // either: under `pauseAll` foreground runs only
+                    // until the in-memory count alone reaches the
+                    // limit, then the normal limit answer holds it.
+                    // Background waits for the worker's load instead
+                    // of a guessed total -- unless the rules say
+                    // never to hold calls at all (`warnOnly`).
+                    switch finalRules.atLimit {
+                    case .pauseAll:
+                        if ledger.inMemoryTotalLocked(day) + estimate > finalRules.dailyLimit {
+                            return .waitAtLimit
+                        }
+                        if job.isBackground { return .waitForCounts }
+                    case .pauseBackground:
+                        if job.isBackground { return .waitForCounts }
+                    case .warnOnly:
+                        break
+                    }
                 } else {
                     let total = ledger.settledTotalLocked(day) + ledger.reservedTotalLocked(day) + estimate
                     if total > finalRules.dailyLimit {
                         switch finalRules.atLimit {
                         case .pauseAll: return .waitAtLimit
-                        case .pauseBackground: if job.isBackground { return .waitAtLimit }
+                        case .pauseBackground: if job.isBackground { return .waitBackgroundAtLimit }
                         case .warnOnly: break
                         }
                     }
@@ -366,6 +381,8 @@ public actor Meter {
             return
         case .waitAtLimit:
             throw ModelError.waitsUntil(tomorrow)
+        case .waitBackgroundAtLimit:
+            throw ModelError.backgroundWaitsUntilTomorrow(tomorrow)
         case .waitForCounts:
             recorder.kick()
             throw ModelError.usageStoreUnavailable
@@ -422,14 +439,14 @@ public actor Meter {
     /// Marks a suggestion taken or passed against its call (card
     /// Z2), through the recorder so unflushed rows are handled too.
     @discardableResult
-    public nonisolated func markOutcome(callID: UUID, outcome: SuggestionOutcome) -> Bool {
-        recorder.markOutcome(callID: callID, outcome: outcome)
+    public nonisolated func markOutcome(callID: UUID, outcome: SuggestionOutcome) async -> Bool {
+        await recorder.markOutcome(callID: callID, outcome: outcome)
     }
 
     /// Rows on disk in a day range, after a drain attempt on the
     /// worker. Nil when the usage file cannot be opened; the
     /// in-memory ledger still holds the counts in that case.
-    public nonisolated func storedRows(fromDay: String, throughDay: String) -> [UsageRow]? {
-        recorder.storedRows(fromDay: fromDay, throughDay: throughDay)
+    public nonisolated func storedRows(fromDay: String, throughDay: String) async -> [UsageRow]? {
+        await recorder.storedRows(fromDay: fromDay, throughDay: throughDay)
     }
 }

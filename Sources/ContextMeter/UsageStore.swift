@@ -11,7 +11,11 @@ public struct UsageRow: Equatable, Sendable {
     public var callID: UUID
     public var at: String
     public var day: String
-    public var job: ModelJob
+    /// The known job, or nil when the stored name is not one this
+    /// build knows (rows from a newer build are kept, not dropped).
+    public var job: ModelJob?
+    /// Job exactly as stored, so unknown jobs survive a round trip.
+    public var jobRaw: String
     public var background: Bool
     public var model: String
     public var noteID: UUID?
@@ -131,27 +135,36 @@ public final class UsageStore: @unchecked Sendable {
     /// callers retrying a batch treat that as already stored.
     @discardableResult
     public func append(_ record: UsageRecord, at: Date, day: String) throws -> Int64 {
-        let outcome: SQLiteValue
-        switch record.outcome {
-        case .completed: outcome = .null
-        case .failed: outcome = .text("failed")
-        case .cancelled: outcome = .text("cancelled")
-        }
+        try appendRaw(
+            callID: record.callID, at: at, day: day, jobRaw: record.job.rawValue,
+            background: record.job.isBackground, model: record.model, noteID: record.noteID,
+            use: record.use, outcomeRaw: record.outcome == .completed ? nil : record.outcome.rawValue
+        )
+    }
+
+    /// Stores one call under a raw job name, for side-file rows whose
+    /// job this build does not know. `outcomeRaw` nil means completed;
+    /// any other string is stored as-is.
+    @discardableResult
+    public func appendRaw(
+        callID: UUID, at: Date, day: String, jobRaw: String, background: Bool,
+        model: String, noteID: UUID?, use: TokenUse, outcomeRaw: String?
+    ) throws -> Int64 {
         let bindings: [SQLiteValue] = [
-            .text(record.callID.uuidString),
+            .text(callID.uuidString),
             .text(Self.utcTimestamp(at)),
             .text(day),
-            .text(record.job.rawValue),
-            .int(record.job.isBackground ? 1 : 0),
-            .text(record.model),
-            record.noteID.map { .text($0.uuidString) } ?? .null,
-            .int(Int64(record.use.input)),
-            .int(Int64(record.use.cached)),
-            .int(Int64(record.use.output)),
-            .int(Int64(record.use.thinking)),
-            record.use.costMicros.map { .int(Int64($0)) } ?? .null,
-            .int(record.use.estimated ? 1 : 0),
-            outcome,
+            .text(jobRaw),
+            .int(background ? 1 : 0),
+            .text(model),
+            noteID.map { .text($0.uuidString) } ?? .null,
+            .int(Int64(use.input)),
+            .int(Int64(use.cached)),
+            .int(Int64(use.output)),
+            .int(Int64(use.thinking)),
+            use.costMicros.map { .int(Int64($0)) } ?? .null,
+            .int(use.estimated ? 1 : 0),
+            outcomeRaw.map { .text($0) } ?? .null,
         ]
         // One transaction so the rowid read cannot pick up another
         // writer's insert on this shared connection.
@@ -274,7 +287,7 @@ public final class UsageStore: @unchecked Sendable {
 
     static func csvLine(_ row: UsageRow) -> String {
         let fields: [String?] = [
-            String(row.id), row.callID.uuidString, row.at, row.day, row.job.rawValue,
+            String(row.id), row.callID.uuidString, row.at, row.day, row.jobRaw,
             row.background ? "1" : "0", row.model, row.noteID?.uuidString,
             String(row.tokensIn), String(row.tokensCached), String(row.tokensOut),
             String(row.tokensThinking), row.costMicros.map(String.init),
@@ -328,23 +341,31 @@ public final class UsageStore: @unchecked Sendable {
 
     // MARK: - Helpers
 
-    static func utcTimestamp(_ date: Date) -> String {
+    /// The one timestamp formatter, reused everywhere instead of
+    /// allocating per row (quit sits inside a 1-second budget).
+    nonisolated(unsafe) static let utcFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    static func utcTimestamp(_ date: Date) -> String {
+        utcFormatter.string(from: date)
     }
 
     static func row(from sqliteRow: SQLiteRow) -> UsageRow? {
         guard let callIDText = sqliteRow.text(at: 1), let callID = UUID(uuidString: callIDText),
-              let jobText = sqliteRow.text(at: 4), let job = ModelJob(rawValue: jobText)
+              let jobText = sqliteRow.text(at: 4)
         else { return nil }
+        let job = ModelJob(rawValue: jobText)
         return UsageRow(
             id: sqliteRow.int(at: 0) ?? 0,
             callID: callID,
             at: sqliteRow.text(at: 2) ?? "",
             day: sqliteRow.text(at: 3) ?? "",
             job: job,
+            jobRaw: jobText,
             background: sqliteRow.int(at: 5) != 0,
             model: sqliteRow.text(at: 6) ?? "",
             noteID: sqliteRow.text(at: 7).flatMap(UUID.init(uuidString:)),

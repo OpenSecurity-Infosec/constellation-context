@@ -15,10 +15,12 @@ import Foundation
 /// deleted, damaged), the worker keeps the rows in memory and
 /// retries with back-off, reopening the file when it becomes usable
 /// again. Rows it cannot write within a bounded `flush()` are also
-/// written to a small side file (`<usage file>.pending.json`: ids,
-/// job, model and numbers only), which the worker imports exactly
-/// once at the next successful open -- `call_id` is UNIQUE, so a
-/// crash between import and side-file removal cannot double-count.
+/// written to a per-session side file (`<usage file>.pending-<session>.json`:
+/// ids, job, model and numbers only), so a later bad session cannot
+/// overwrite an earlier one's unwritten rows. The worker imports
+/// every pending side file at the next successful open and deletes
+/// each only after its rows are stored -- `call_id` is UNIQUE, so a
+/// crash between import and removal cannot double-count.
 /// A damaged or newer-version usage file is never deleted or
 /// recreated by this code; opening it simply keeps failing (and
 /// retrying) until the file itself changes.
@@ -27,12 +29,9 @@ public final class UsageRecorder: @unchecked Sendable {
         var record: UsageRecord
         var at: Date
         var day: String
-        /// Every call folded into this row (more than one only after
-        /// compaction): used to settle the ledger exactly once.
-        var mergedCallIDs: [UUID]
 
         static func single(_ record: UsageRecord, at: Date, day: String) -> PendingRow {
-            PendingRow(record: record, at: at, day: day, mergedCallIDs: [record.callID])
+            PendingRow(record: record, at: at, day: day)
         }
 
         var total: Int { record.use.total }
@@ -54,12 +53,22 @@ public final class UsageRecorder: @unchecked Sendable {
         var costMicros: Int?
         var estimated: Bool
         var outcome: String
-        var mergedCallIDs: [String]
+        /// Suggestion mark still only in memory when the side file
+        /// was written (card Z2); applied after import.
+        var mark: String?
     }
 
+    /// Schedules a delayed retry; production dispatches after a
+    /// delay on the worker queue, tests inject a fake clock.
+    public typealias ScheduleAfter = @Sendable (_ delay: TimeInterval, _ action: @escaping @Sendable () -> Void) -> Void
+
     private let path: String?
-    private let retainedLimit: Int
-    private let queue = DispatchQueue(label: "context.meter.usage-writer", qos: .utility)
+    /// One side-file name per session, so sessions never overwrite
+    /// each other's unwritten rows.
+    private let sessionID = UUID()
+    private let nowProvider: @Sendable () -> Date
+    private let scheduleAfter: ScheduleAfter
+    private let queue = DispatchQueue(label: "context.meter.usage-writer", qos: .default)
     private let lock = NSLock()
 
     // Lock-guarded state, readable from any thread without touching
@@ -68,26 +77,36 @@ public final class UsageRecorder: @unchecked Sendable {
     private var markedOutcomes: [UUID: SuggestionOutcome] = [:]
     private var storeOpen = false
     private var persistenceReady = false
-    /// Confirmed day totals as last loaded/written by the worker;
-    /// nil while no load has ever succeeded. The meter's own ledger
-    /// is authoritative for gating; this backs `storedTotal(day:)`.
-    private var totalsCache: [String: Int]?
     private var ledgerRef: MeterLedger?
     private var pendingTotals: [String: Int]?
 
     // Worker-queue-confined state.
     private var store: UsageStore?
+    private var storeFileKey: String?
     private var retryScheduled = false
     private var backoffStep = 0
+    private var damagedBackoffStep = 0
 
     /// Creates the recorder and starts the worker. Opening the file
     /// happens on the worker -- never on the caller's thread, so
     /// constructing the shared meter from the main actor cannot
     /// block on a locked or migrating file. `path` nil means a
     /// private in-memory store (tests).
-    public init(path: String?, retainedLimit: Int = 2_000) {
+    public init(
+        path: String?,
+        now: @escaping @Sendable () -> Date = { Date() },
+        scheduleRetryAfter: ScheduleAfter? = nil
+    ) {
         self.path = path
-        self.retainedLimit = max(1, retainedLimit)
+        nowProvider = now
+        if let scheduleRetryAfter {
+            self.scheduleAfter = scheduleRetryAfter
+        } else {
+            let queue = self.queue
+            scheduleAfter = { delay, action in
+                queue.asyncAfter(deadline: .now() + delay) { action() }
+            }
+        }
         queue.async { [weak self] in self?.drainAttempt() }
     }
 
@@ -111,9 +130,6 @@ public final class UsageRecorder: @unchecked Sendable {
 
     private func publishTotals(_ totals: [String: Int]) {
         lock.lock()
-        var cache = totalsCache ?? [:]
-        for (day, total) in totals { cache[day] = max(cache[day] ?? 0, total) }
-        totalsCache = cache
         let ledger = ledgerRef
         if ledger == nil { pendingTotals = totals }
         lock.unlock()
@@ -139,17 +155,6 @@ public final class UsageRecorder: @unchecked Sendable {
         return retained.count
     }
 
-    /// The worker-confirmed stored total for a day, or nil while no
-    /// load has succeeded (unknown is not zero). Session rows not yet
-    /// written by the worker are not included; the meter's ledger
-    /// adds those itself.
-    public func storedTotal(day: String) -> Int? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let totalsCache else { return nil }
-        return totalsCache[day] ?? 0
-    }
-
     /// Asks the worker to retry opening/writing now. Never blocks.
     public func kick() {
         queue.async { [weak self] in self?.drainAttempt() }
@@ -158,60 +163,12 @@ public final class UsageRecorder: @unchecked Sendable {
     // MARK: - Writing
 
     /// Queues one row for writing, in arrival order. Returns at
-    /// once; the only work on the caller's thread is a brief lock
-    /// and, past `retainedLimit`, grouping the retained rows.
+    /// once; the only work on the caller's thread is a brief lock.
     public func enqueue(_ record: UsageRecord, at: Date, day: String) {
         lock.lock()
         retained.append(.single(record, at: at, day: day))
-        if retained.count > retainedLimit { compactLocked() }
         lock.unlock()
         kick()
-    }
-
-    /// Joins retained rows into one row per job, model, day, note id
-    /// and outcome (oldest first), so a long disk outage cannot grow
-    /// memory without bound and no token count is lost. Token counts
-    /// are summed; the cost is nil when any folded row is unpriced.
-    private func compactLocked() {
-        struct Key: Hashable {
-            var job: ModelJob
-            var model: String
-            var day: String
-            var noteID: UUID?
-            var outcome: ModelOutcome
-        }
-        var order: [Key] = []
-        var groups: [Key: PendingRow] = [:]
-        var groupMarks: [Key: SuggestionOutcome] = [:]
-        for row in retained {
-            let key = Key(job: row.record.job, model: row.record.model, day: row.day,
-                          noteID: row.record.noteID, outcome: row.record.outcome)
-            if var group = groups[key] {
-                var use = group.record.use
-                use.input += row.record.use.input
-                use.cached += row.record.use.cached
-                use.output += row.record.use.output
-                use.thinking += row.record.use.thinking
-                use.costMicros = (group.record.use.costMicros != nil && row.record.use.costMicros != nil)
-                    ? (group.record.use.costMicros ?? 0) + (row.record.use.costMicros ?? 0) : nil
-                use.estimated = group.record.use.estimated || row.record.use.estimated
-                group.record.use = use
-                group.mergedCallIDs.append(contentsOf: row.mergedCallIDs)
-                groups[key] = group
-            } else {
-                order.append(key)
-                groups[key] = row
-            }
-            if groupMarks[key] == nil {
-                for callID in row.mergedCallIDs {
-                    if let mark = markedOutcomes[callID] { groupMarks[key] = mark; break }
-                }
-            }
-        }
-        retained = order.compactMap { groups[$0] }
-        for (key, mark) in groupMarks {
-            if let first = groups[key]?.record.callID { markedOutcomes[first] = mark }
-        }
     }
 
     /// Bounded flush: waits at most `maxWait` (1 second at quit) for
@@ -219,23 +176,50 @@ public final class UsageRecorder: @unchecked Sendable {
     /// writes them to the side file for the next launch and returns
     /// false. Never waits row-by-row on a locked file: each worker
     /// write attempt itself is bounded by a short busy timeout.
+    /// Time held back from the drain wait so writing the side file
+    /// fits inside the same budget (at most a quarter of it).
+    static func sidefileReserve(total: TimeInterval) -> TimeInterval {
+        min(0.25, max(0, total) * 0.25)
+    }
+
+    static func drainBudget(total: TimeInterval, sidefileReserve: TimeInterval) -> TimeInterval {
+        max(0, total - sidefileReserve)
+    }
+
+    static func remainingBudget(deadline: Date, now: Date) -> TimeInterval {
+        max(0, deadline.timeIntervalSince(now))
+    }
+
     @discardableResult
     public func flush(maxWait: Duration = .seconds(1)) -> Bool {
+        let total = Double(maxWait.components.seconds) + Double(maxWait.components.attoseconds) / 1e18
+        let deadline = nowProvider().addingTimeInterval(total)
+        let waitBudget = Self.drainBudget(total: total, sidefileReserve: Self.sidefileReserve(total: total))
         let done = DispatchSemaphore(value: 0)
         queue.async { [weak self] in
             self?.drainAttempt()
             done.signal()
         }
-        let seconds = Double(maxWait.components.seconds) + Double(maxWait.components.attoseconds) / 1e18
-        if done.wait(timeout: .now() + max(seconds, 0)) != .success {
-            writeSidefile()
-            return false
-        }
+        let drainedByWorker = done.wait(timeout: .now() + waitBudget) == .success
         lock.lock()
-        let drained = retained.isEmpty && storeOpen && persistenceReady
+        let drained = drainedByWorker && retained.isEmpty && storeOpen && persistenceReady
         lock.unlock()
-        if !drained { writeSidefile() }
-        return drained
+        if drained {
+            // Every row is on disk; a side file from an earlier
+            // timed-out flush this session is stale, not pending.
+            removeSessionSidefile()
+            return true
+        }
+        // Inside the reserved slice of the budget: the side
+        // file is written before the deadline the caller
+        // measured (see `remainingBudget`).
+        _ = Self.remainingBudget(deadline: deadline, now: nowProvider())
+        writeSidefile()
+        lock.lock()
+        let drainedLate = retained.isEmpty && storeOpen && persistenceReady
+        lock.unlock()
+        if drainedLate { removeSessionSidefile() }
+        return drainedLate
     }
 
     /// Quit path: queues reservation rows for calls still running,
@@ -247,7 +231,6 @@ public final class UsageRecorder: @unchecked Sendable {
         for row in reservationRows {
             lock.lock()
             retained.append(.single(row.record, at: row.at, day: row.day))
-            if retained.count > retainedLimit { compactLocked() }
             lock.unlock()
         }
         if !reservationRows.isEmpty { kick() }
@@ -255,54 +238,75 @@ public final class UsageRecorder: @unchecked Sendable {
     }
 
     /// Stored rows for a day range, after a drain attempt on the
-    /// worker. Nil when no store could be opened. Called by the
-    /// usage screen (card M3) off the main thread.
-    public func storedRows(fromDay: String, throughDay: String) -> [UsageRow]? {
-        var result: [UsageRow]?
-        queue.sync { [weak self] in
-            guard let self else { return }
-            drainAttempt()
-            result = store.flatMap { try? $0.storedRows(fromDay: fromDay, throughDay: throughDay) }
+    /// worker. Nil when no store could be opened. Async: it must
+    /// never wait synchronously behind queued retries.
+    public func storedRows(fromDay: String, throughDay: String) async -> [UsageRow]? {
+        await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else { continuation.resume(returning: nil); return }
+                drainAttempt()
+                continuation.resume(returning: store.flatMap { try? $0.storedRows(fromDay: fromDay, throughDay: throughDay) })
+            }
         }
-        return result
     }
 
     /// Marks a suggestion taken or passed, on disk when possible and
-    /// in the retained rows otherwise.
+    /// in the retained rows otherwise. Async for the same reason as
+    /// `storedRows`: the caller is usually the main thread at quit.
     @discardableResult
-    public func markOutcome(callID: UUID, outcome: SuggestionOutcome) -> Bool {
-        var marked = false
-        queue.sync { [weak self] in
-            guard let self else { return }
-            drainAttempt()
-            lock.lock()
-            if retained.contains(where: { $0.mergedCallIDs.contains(callID) }) {
-                markedOutcomes[callID] = outcome
+    public func markOutcome(callID: UUID, outcome: SuggestionOutcome) async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else { continuation.resume(returning: false); return }
+                drainAttempt()
+                lock.lock()
+                if retained.contains(where: { $0.record.callID == callID }) {
+                    markedOutcomes[callID] = outcome
+                    lock.unlock()
+                    continuation.resume(returning: true)
+                    return
+                }
                 lock.unlock()
-                marked = true
-                return
-            }
-            lock.unlock()
-            if let store {
-                marked = (try? store.markOutcome(callID: callID, outcome: outcome)) ?? false
+                let marked = store.map { (try? $0.markOutcome(callID: callID, outcome: outcome)) ?? false } ?? false
+                continuation.resume(returning: marked)
             }
         }
-        return marked
     }
 
     // MARK: - Side file
 
-    private var sidefilePath: String? {
-        path.map { $0 + ".pending.json" }
+    /// This session's side file. Unique per session so one bad
+    /// session's unwritten rows are never overwritten by the next.
+    private var sessionSidefilePath: String? {
+        path.map { "\($0).pending-\(sessionID.uuidString).json" }
+    }
+
+    /// Every pending side file next to the usage file: this
+    /// session's predecessors, including the legacy unsuffixed name.
+    private var pendingSidefilePaths: [String] {
+        guard let path else { return [] }
+        let url = URL(fileURLWithPath: path)
+        let directory = url.deletingLastPathComponent().path
+        let base = url.lastPathComponent
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
+        return names
+            .filter { $0.hasPrefix(base + ".pending") && $0.hasSuffix(".json") }
+            .sorted()
+            .map { (directory as NSString).appendingPathComponent($0) }
+    }
+
+    private func removeSessionSidefile() {
+        if let sessionSidefilePath { try? FileManager.default.removeItem(atPath: sessionSidefilePath) }
     }
 
     /// Writes every not-yet-stored row to the side file, next to the
     /// usage file. Best effort: a read-only folder keeps the rows in
     /// memory only, and quit proceeds rather than hanging.
     private func writeSidefile() {
-        guard let sidefilePath else { return }
+        guard let sessionSidefilePath else { return }
         lock.lock()
         let rows = retained
+        let marks = markedOutcomes
         lock.unlock()
         guard !rows.isEmpty else { return }
         let encoded = rows.map { row in
@@ -320,45 +324,77 @@ public final class UsageRecorder: @unchecked Sendable {
                 costMicros: row.record.use.costMicros,
                 estimated: row.record.use.estimated,
                 outcome: row.record.outcome.rawValue,
-                mergedCallIDs: row.mergedCallIDs.map(\.uuidString)
+                mark: marks[row.record.callID]?.rawValue
             )
         }
         guard let data = try? JSONEncoder().encode(encoded) else { return }
-        try? data.write(to: URL(fileURLWithPath: sidefilePath), options: [.atomic])
+        try? data.write(to: URL(fileURLWithPath: sessionSidefilePath), options: [.atomic])
+        // The worker may have drained everything while this wrote:
+        // the side file is stale then, and leaving it would import
+        // already-stored rows again at the next reopen.
+        lock.lock()
+        let drainedMeanwhile = retained.isEmpty && storeOpen && persistenceReady
+        lock.unlock()
+        if drainedMeanwhile { removeSessionSidefile() }
     }
 
-    /// Imports side-file rows written by a previous run. Runs on the
-    /// worker right after opening, before totals are loaded, so the
-    /// loaded totals include them. The side file is removed only
+    /// Imports every pending side file from previous runs. Runs on
+    /// the worker right after opening, before totals are loaded, so
+    /// the loaded totals include them. Each file is removed only
     /// after every row is stored (duplicates by `call_id` count as
-    /// stored); a corrupt side file is set aside, not deleted, and
-    /// never blocks the store.
-    private func importSidefile(using store: UsageStore) throws {
-        guard let sidefilePath, FileManager.default.fileExists(atPath: sidefilePath) else { return }
-        let url = URL(fileURLWithPath: sidefilePath)
-        guard let data = try? Data(contentsOf: url),
-              let rows = try? JSONDecoder().decode([SidefileRow].self, from: data) else {
-            try? FileManager.default.moveItem(atPath: sidefilePath, toPath: sidefilePath + ".corrupt")
-            return
-        }
-        for row in rows {
-            guard let callID = UUID(uuidString: row.callID), let job = ModelJob(rawValue: row.job) else { continue }
-            let use = TokenUse(input: row.tokensIn, cached: row.tokensCached, output: row.tokensOut,
-                               thinking: row.tokensThinking, costMicros: row.costMicros, estimated: row.estimated)
-            let record = UsageRecord(
-                job: job, model: row.model, use: use,
-                outcome: ModelOutcome(rawValue: row.outcome) ?? .failed,
-                callID: callID, noteID: row.noteID.flatMap(UUID.init(uuidString:))
-            )
+    /// stored). A file that cannot be read is left for the next
+    /// launch; only content that fails to decode is set aside as
+    /// damaged. Rows whose job this build does not know are stored
+    /// under their raw job name.
+    private func importSidefiles(using store: UsageStore) throws {
+        for sidefilePath in pendingSidefilePaths {
+            let url = URL(fileURLWithPath: sidefilePath)
+            let data: Data
             do {
-                try store.append(record, at: Self.utcTimestampDate(row.at) ?? Date(), day: row.day)
-            } catch let error as SQLiteError where error == .constraintFailed(code: error.code) {
-                // Already in the table (imported before a crash):
-                // exactly-once comes from the UNIQUE call_id.
+                data = try Data(contentsOf: url)
+            } catch {
+                // Short read failure is not damage: keep the file
+                // and try again at the next open.
                 continue
             }
+            let rows: [SidefileRow]
+            do {
+                rows = try JSONDecoder().decode([SidefileRow].self, from: data)
+            } catch {
+                let corrupt = sidefilePath + ".corrupt"
+                try? FileManager.default.removeItem(atPath: corrupt)
+                try? FileManager.default.moveItem(atPath: sidefilePath, toPath: corrupt)
+                continue
+            }
+            for row in rows {
+                guard let callID = UUID(uuidString: row.callID) else { continue }
+                let use = TokenUse(input: row.tokensIn, cached: row.tokensCached, output: row.tokensOut,
+                                   thinking: row.tokensThinking, costMicros: row.costMicros, estimated: row.estimated)
+                let background = ModelJob(rawValue: row.job)?.isBackground ?? false
+                do {
+                    try store.appendRaw(
+                        callID: callID,
+                        at: Self.utcTimestampDate(row.at) ?? Date(),
+                        day: row.day, jobRaw: row.job, background: background,
+                        model: row.model, noteID: row.noteID.flatMap(UUID.init(uuidString:)),
+                        use: use, outcomeRaw: row.outcome == "completed" ? nil : row.outcome
+                    )
+                } catch let error as SQLiteError where error == .constraintFailed(code: error.code) {
+                    // Already in the table (imported before a crash,
+                    // or written this session): exactly-once comes
+                    // from the UNIQUE call_id. Still settle the
+                    // ledger below so the row is not counted twice
+                    // (stored base plus in-memory unpersisted).
+                }
+                // Any other error propagates: the caller closes the
+                // store and retries, and this file stays put.
+                currentLedger()?.notePersisted(callID: callID, total: use.total, day: row.day)
+                if let markRaw = row.mark, let mark = SuggestionOutcome(rawValue: markRaw) {
+                    _ = try? store.markOutcome(callID: callID, outcome: mark)
+                }
+            }
+            try? FileManager.default.removeItem(atPath: sidefilePath)
         }
-        try? FileManager.default.removeItem(atPath: sidefilePath)
     }
 
     private static func utcTimestamp(_ date: Date) -> String {
@@ -366,9 +402,17 @@ public final class UsageRecorder: @unchecked Sendable {
     }
 
     private static func utcTimestampDate(_ text: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: text)
+        UsageStore.utcFormatter.date(from: text)
+    }
+
+    /// Device+inode identity of the usage file, reused as the
+    /// shared UTC formatter is: cheap, and catches a file deleted
+    /// and recreated under us (writes would land in a ghost).
+    static func fileKey(of path: String) -> String? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              let device = attributes[.systemNumber] as? NSNumber,
+              let inode = attributes[.systemFileNumber] as? NSNumber else { return nil }
+        return "\(device.uint64Value):\(inode.uint64Value)"
     }
 
     // MARK: - Worker loop (queue only below)
@@ -387,11 +431,16 @@ public final class UsageRecorder: @unchecked Sendable {
                 lock.lock()
                 persistenceReady = store != nil
                 lock.unlock()
+                // Nothing retained and the store is open: rows an
+                // earlier timed-out flush put in this session's
+                // side file have landed, so the file is stale.
+                if store != nil { removeSessionSidefile() }
                 return
             }
-            if path != nil, !FileManager.default.fileExists(atPath: path ?? "") {
-                // Deleted under us: close the ghost connection and
-                // reopen at the same path before writing more.
+            if storeFileChanged() {
+                // Deleted or recreated under us: close the ghost
+                // connection and reopen at the same path before
+                // writing more, or rows would land in an unlinked file.
                 closeStore()
                 guard ensureOpen() else { return }
                 continue
@@ -400,25 +449,37 @@ public final class UsageRecorder: @unchecked Sendable {
                 try store?.append(row.record, at: row.at, day: row.day)
             } catch {
                 if let sqliteError = error as? SQLiteError, case .constraintFailed = sqliteError {
-                    // Already stored (a retry, or a reservation row
-                    // followed by the real one): drop and continue.
+                    // Already stored (a retry, a reservation row
+                    // followed by the real one, or an import of this
+                    // session's side file): drop and continue. The
+                    // ledger settle is a no-op when the import moved
+                    // the count already, so it cannot double-count.
                     removeRetained(row)
+                    currentLedger()?.notePersisted(callID: row.record.callID, total: row.total, day: row.day)
+                    lock.lock()
+                    let mark = markedOutcomes.removeValue(forKey: row.record.callID)
+                    lock.unlock()
+                    if let mark { _ = try? store?.markOutcome(callID: row.record.callID, outcome: mark) }
                     continue
                 }
                 lock.lock()
                 persistenceReady = false
                 lock.unlock()
-                scheduleRetry()
+                if let sqliteError = error as? SQLiteError, case .busy = sqliteError {
+                    // Locked by someone else: keep the connection,
+                    // the retry writes again shortly.
+                    scheduleRetry()
+                } else {
+                    // Read-only, recreated, damaged: this connection
+                    // will never land a write. Close it so the retry
+                    // reopens the file as it now is.
+                    closeStore()
+                    scheduleRetry()
+                }
                 return
             }
             removeRetained(row)
-            lock.lock()
-            if var cache = totalsCache {
-                cache[row.day] = (cache[row.day] ?? 0) + row.total
-                totalsCache = cache
-            }
-            lock.unlock()
-            currentLedger()?.notePersisted(callIDs: row.mergedCallIDs, total: row.total, day: row.day)
+            currentLedger()?.notePersisted(callID: row.record.callID, total: row.total, day: row.day)
             lock.lock()
             let mark = markedOutcomes.removeValue(forKey: row.record.callID)
             lock.unlock()
@@ -431,14 +492,23 @@ public final class UsageRecorder: @unchecked Sendable {
         defer { lock.unlock() }
         if retained.first?.record.callID == row.record.callID {
             retained.removeFirst()
-        } else if let index = retained.firstIndex(where: { $0.mergedCallIDs.contains(row.record.callID) }) {
+        } else if let index = retained.firstIndex(where: { $0.record.callID == row.record.callID }) {
             retained.remove(at: index)
         }
+    }
+
+    /// Whether the file at `path` is gone or a different file than
+    /// the one the open store is writing to. Worker queue only.
+    private func storeFileChanged() -> Bool {
+        guard let path else { return false }
+        guard let storeFileKey else { return !FileManager.default.fileExists(atPath: path) }
+        return Self.fileKey(of: path) != storeFileKey
     }
 
     private func closeStore() {
         store?.close()
         store = nil
+        storeFileKey = nil
         lock.lock()
         storeOpen = false
         persistenceReady = false
@@ -451,8 +521,8 @@ public final class UsageRecorder: @unchecked Sendable {
     /// directory is created here, on the worker, so a missing
     /// Application Support folder recovers by itself.
     private func ensureOpen() -> Bool {
-        if let store {
-            if path != nil, !FileManager.default.fileExists(atPath: path ?? "") {
+        if store != nil {
+            if storeFileChanged() {
                 closeStore()
             } else {
                 return true
@@ -468,37 +538,65 @@ public final class UsageRecorder: @unchecked Sendable {
             // append (or the quit flush) waiting seconds per row.
             let opened = try UsageStore(path: path, busyTimeoutMs: 200)
             store = opened
-            try importSidefile(using: opened)
+            try importSidefiles(using: opened)
             let totals = try opened.dayTotals()
             publishTotals(totals)
+            storeFileKey = path.flatMap(Self.fileKey(of:))
             lock.lock()
             storeOpen = true
             persistenceReady = true
             lock.unlock()
             backoffStep = 0
+            damagedBackoffStep = 0
             return true
         } catch {
             store?.close()
             store = nil
+            storeFileKey = nil
             lock.lock()
             storeOpen = false
             persistenceReady = false
             lock.unlock()
-            scheduleRetry()
+            scheduleRetry(damaged: Self.isDamaged(error))
             return false
         }
     }
 
-    private func scheduleRetry() {
+    /// A damaged or newer-version file will not fix itself in
+    /// milliseconds; its retries back off to minutes. Anything else
+    /// (locked, missing directory, read-only) retries quickly.
+    static func isDamaged(_ error: Error) -> Bool {
+        guard let sqliteError = error as? SQLiteError else { return false }
+        switch sqliteError {
+        case .newerVersion: return true
+        case .openFailed(let code), .prepareFailed(let code), .stepFailed(let code):
+            // SQLITE_CORRUPT (11) / SQLITE_NOTADB (26).
+            return code == 11 || code == 26
+        default:
+            return false
+        }
+    }
+
+    private func scheduleRetry(damaged: Bool = false) {
         guard !retryScheduled else { return }
         retryScheduled = true
-        let delays: [TimeInterval] = [0.05, 0.1, 0.25, 0.5, 1, 2]
-        let delay = delays[min(backoffStep, delays.count - 1)]
-        backoffStep += 1
-        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+        let delay: TimeInterval
+        if damaged {
+            let delays: [TimeInterval] = [60, 120, 300, 600]
+            delay = delays[min(damagedBackoffStep, delays.count - 1)]
+            damagedBackoffStep += 1
+        } else {
+            let delays: [TimeInterval] = [0.05, 0.1, 0.25, 0.5, 1, 2]
+            delay = delays[min(backoffStep, delays.count - 1)]
+            backoffStep += 1
+        }
+        scheduleAfter(delay) { [weak self] in
             guard let self else { return }
-            retryScheduled = false
-            drainAttempt()
+            queue.async { [weak self] in
+                guard let self else { return }
+                retryScheduled = false
+                drainAttempt()
+            }
         }
     }
 }
