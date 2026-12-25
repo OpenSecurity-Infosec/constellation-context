@@ -107,7 +107,7 @@ final class CountingTransport: ModelTransport, @unchecked Sendable {
     }
 }
 
-func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () -> Bool) async -> Bool {
+func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline {
         if condition() { return true }
@@ -136,7 +136,13 @@ struct MeterHarness {
     }
 
     func storedRows() throws -> [UsageRow] {
-        recorder.flush()
+        // The bounded flush is 1 s; poll it (it returns at once once
+        // the worker has drained) instead of assuming one round is
+        // enough on a busy machine.
+        for _ in 0..<600 {
+            if recorder.flush() { break }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
         return try UsageStore(path: path).rows()
     }
 }
@@ -153,12 +159,22 @@ func makeHarness(
     let clock = FakeClock(date)
     let meter = Meter(
         recorder: recorder,
-        rules: { box.rules },
+        rules: rules,
         confirm: { tokens in await confirm.confirm(tokens) },
         now: { clock.now },
-        calendar: calendar
+        timeZone: { calendar.timeZone }
     )
     return MeterHarness(meter: meter, recorder: recorder, clock: clock, calendar: calendar, path: path)
+}
+
+/// Waits until the store worker's first load has landed, the way
+/// app launch precedes any burst of calls.
+func awaitTotalsLoaded(_ meter: Meter, day: String) async {
+    for _ in 0..<600 {
+        if await meter.accounted(forDay: day) != nil { return }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    Issue.record("confirmed totals never loaded")
 }
 
 func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int? = nil, estimated: Bool = false, outcome: ModelOutcome = .completed) -> UsageRecord {
@@ -276,6 +292,16 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
         #expect(try store.rows().last?.costMicros == nil)
     }
 
+    @Test func storedRowsFiltersInSQLByDayRange() throws {
+        let store = try UsageStore()
+        _ = try store.append(record(.ask, "m", input: 1, output: 1), at: Date(), day: "2026-12-24")
+        _ = try store.append(record(.ask, "m", input: 2, output: 2), at: Date(), day: "2026-12-25")
+        _ = try store.append(record(.ask, "m", input: 3, output: 3), at: Date(), day: "2026-12-26")
+        let rows = try store.storedRows(fromDay: "2026-12-24", throughDay: "2026-12-25")
+        #expect(rows.map(\.day) == ["2026-12-24", "2026-12-25"])
+        #expect(try store.dayTotals() == ["2026-12-24": 2, "2026-12-25": 4, "2026-12-26": 6])
+    }
+
     @Test func recorderKeepsOrderAndFlushes() throws {
         let path = tempUsagePath()
         let recorder = UsageRecorder(path: path)
@@ -334,7 +360,9 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
             #expect(fake.calls == 1)
             #expect(rows.count == 1)
             #expect(rows.first?.estimated == true)
-            #expect((rows.first?.total ?? 0) > 0)
+            #expect(rows.first?.outcome == "cancelled")
+            // The full reserved estimate: 4 prompt tokens + 4096 uncapped allowance.
+            #expect(rows.first?.total == 4100)
         }
         // Timeout.
         do {
@@ -345,7 +373,11 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
                 try await harness.client(transport: fake).complete(job: .ask, system: "prompt", user: "", timeout: 0.05)
             }
             #expect(fake.calls == 1)
-            #expect(try harness.storedRows().count == fake.calls)
+            let timeoutRows = try harness.storedRows()
+            #expect(timeoutRows.count == fake.calls)
+            // 2 prompt tokens + 4096 uncapped allowance, stored estimated.
+            #expect(timeoutRows.first?.total == 4098)
+            #expect(timeoutRows.first?.estimated == true)
         }
         // Streaming success.
         do {
@@ -373,6 +405,7 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
 
     @Test func livingNoteWaitsAtLimitWhileSuggestRuns() async throws {
         let harness = makeHarness(rules: makeRules(dailyLimit: 1000), at: noon, calendar: calendar)
+        await awaitTotalsLoaded(harness.meter, day: "2026-12-24")
         let fake = CountingTransport()
         fake.usageJSON = #"{"prompt_tokens":600,"completion_tokens":400,"cost":0.01}"#
         _ = try await harness.client(transport: fake).complete(job: .ask, system: "", user: "")
@@ -396,6 +429,7 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
         let fake = CountingTransport()
         fake.delay = .milliseconds(500)
         let client = harness.client(transport: fake)
+        await awaitTotalsLoaded(harness.meter, day: "2026-12-24")
 
         let results = await withTaskGroup(of: Bool.self) { group in
             for _ in 0..<50 {
@@ -422,7 +456,8 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
         let fake = CountingTransport()
         fake.usageJSON = #"{"prompt_tokens":55,"completion_tokens":5}"#
         let client = harness.client(transport: fake)
-        let day = Meter.dayString(noon, calendar: calendar)
+        let day = Meter.dayString(noon, timeZone: calendar.timeZone)
+        await awaitTotalsLoaded(harness.meter, day: day)
 
         fake.delay = .seconds(2)
         let slow = Task { try await client.complete(job: .ask, system: "", user: "", maxOutputTokens: 100) }
@@ -487,9 +522,9 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
             let fake = CountingTransport()
             do {
                 _ = try await harness.client(transport: fake).complete(job: .livingNote, system: "", user: "", maxOutputTokens: 200)
-                Issue.record("expected waitsUntil")
+                Issue.record("expected tooLargeNeedsApproval")
             } catch let error as ModelError {
-                #expect(error == .waitsUntil(tempDate(2026, 12, 25, 0, timeZone: calendar.timeZone)))
+                #expect(error == .tooLargeNeedsApproval(estimate: 200))
             }
             #expect(confirm.calls == 0)
             #expect(fake.calls == 0)
@@ -516,21 +551,21 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
     }
 
     @Test func changedLimitAppliesToTheNextCall() async throws {
-        let box = RulesBox(makeRules(dailyLimit: 1000, atLimit: .pauseAll))
         let clock = FakeClock(noon)
         let recorder = UsageRecorder(path: tempUsagePath())
-        let meter = Meter(recorder: recorder, rules: { box.rules }, confirm: { _ in false }, now: { clock.now }, calendar: calendar)
+        let meter = Meter(recorder: recorder, rules: makeRules(dailyLimit: 1000, atLimit: .pauseAll), confirm: { _ in false }, now: { clock.now }, timeZone: { calendar.timeZone })
         let fake = CountingTransport()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: meter.makeSink(), gate: meter.makeGate())
+        await awaitTotalsLoaded(meter, day: "2026-12-24")
         _ = try await client.complete(job: .ask, system: "", user: "", maxOutputTokens: 100)
 
-        box.update(makeRules(dailyLimit: 10, atLimit: .pauseAll))
+        meter.updateRules(makeRules(dailyLimit: 10, atLimit: .pauseAll))
         await #expect(throws: ModelError.self) {
             try await client.complete(job: .ask, system: "", user: "", maxOutputTokens: 100)
         }
         #expect(fake.calls == 1)
 
-        box.update(makeRules(dailyLimit: 250_000, atLimit: .pauseAll))
+        meter.updateRules(makeRules(dailyLimit: 250_000, atLimit: .pauseAll))
         _ = try await client.complete(job: .ask, system: "", user: "", maxOutputTokens: 100)
         #expect(fake.calls == 2)
     }
@@ -540,6 +575,7 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
         do {
             let start = tempDate(2026, 3, 8, 1, 30, timeZone: TimeZone(identifier: "America/New_York")!)
             let harness = makeHarness(rules: makeRules(dailyLimit: 10, atLimit: .pauseAll), at: start, calendar: calendar)
+            await awaitTotalsLoaded(harness.meter, day: "2026-03-08")
             let fake = CountingTransport()
             do {
                 _ = try await harness.client(transport: fake).complete(job: .ask, system: "", user: "", maxOutputTokens: 100)
@@ -547,12 +583,13 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
             } catch let error as ModelError {
                 #expect(error == .waitsUntil(tempDate(2026, 3, 9, 0, timeZone: calendar.timeZone)))
             }
-            #expect(Meter.dayString(start, calendar: calendar) == "2026-03-08")
+            #expect(Meter.dayString(start, timeZone: calendar.timeZone) == "2026-03-08")
         }
         // Fall back: 2026-11-01 is 25 hours long.
         do {
             let start = tempDate(2026, 11, 1, 0, 30, timeZone: TimeZone(identifier: "America/New_York")!)
             let harness = makeHarness(rules: makeRules(dailyLimit: 10, atLimit: .pauseAll), at: start, calendar: calendar)
+            await awaitTotalsLoaded(harness.meter, day: "2026-11-01")
             let fake = CountingTransport()
             do {
                 _ = try await harness.client(transport: fake).complete(job: .ask, system: "", user: "", maxOutputTokens: 100)
@@ -560,7 +597,7 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
             } catch let error as ModelError {
                 #expect(error == .waitsUntil(tempDate(2026, 11, 2, 0, timeZone: calendar.timeZone)))
             }
-            #expect(Meter.dayString(start, calendar: calendar) == "2026-11-01")
+            #expect(Meter.dayString(start, timeZone: calendar.timeZone) == "2026-11-01")
         }
     }
 
@@ -596,9 +633,9 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
 
         do {
             _ = try await harness.client(transport: fake).complete(job: .livingNote, system: "", user: "")
-            Issue.record("expected waitsUntil")
+            Issue.record("expected usageStoreUnavailable")
         } catch let error as ModelError {
-            #expect(error == .waitsUntil(tempDate(2026, 12, 25, 0, timeZone: calendar.timeZone)))
+            #expect(error == .usageStoreUnavailable)
         }
         #expect(fake.calls == 1)
         // The damaged file was not deleted or recreated.
@@ -614,5 +651,323 @@ func record(_ job: ModelJob, _ model: String, input: Int, output: Int, cost: Int
         #expect(try harness.storedRows().first?.outcome == "taken")
         let stored = try harness.storedRows()
         #expect(stored.first?.callID == reply.callID)
+    }
+}
+
+// MARK: - Review fixes (written to fail on the pre-fix code)
+
+final class ZoneBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var zone: TimeZone
+    init(_ zone: TimeZone) { self.zone = zone }
+    var current: TimeZone { lock.lock(); defer { lock.unlock() }; return zone }
+    func set(_ newZone: TimeZone) { lock.lock(); zone = newZone; lock.unlock() }
+}
+
+final class FlagBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    private var stored: Bool?
+    func set(_ newValue: Bool) { lock.lock(); value = true; stored = newValue; lock.unlock() }
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+    var result: Bool? { lock.lock(); defer { lock.unlock() }; return stored }
+}
+
+@Suite struct ReviewFixTests {
+    var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York") ?? .current
+        return calendar
+    }
+
+    var noon: Date { tempDate(2026, 12, 24, 12, timeZone: TimeZone(identifier: "America/New_York")!) }
+
+    @Test func csvNeutralizesFormulaCellsButNotNumbers() throws {
+        #expect(UsageStore.csvField("=2+5+cmd") == "'=2+5+cmd")
+        #expect(UsageStore.csvField("+cmd") == "'+cmd")
+        #expect(UsageStore.csvField("-cmd") == "'-cmd")
+        #expect(UsageStore.csvField("@cmd") == "'@cmd")
+        #expect(UsageStore.csvField("\tcmd") == "'\tcmd")
+        #expect(UsageStore.csvField("-123") == "-123")
+        #expect(UsageStore.csvField("+3.5") == "+3.5")
+        #expect(UsageStore.csvField("\r\nx") == "\"'\r\nx\"")
+        #expect(UsageStore.csvField("\"e\u{301}") == "\"\"\"e\u{301}\"")
+    }
+
+    @Test func dayStringIsGregorianInTheZone() {
+        // The day key comes from a Gregorian calendar in the given
+        // zone; a Buddhist-calendar year (2569) can never leak in.
+        #expect(Meter.dayString(noon, timeZone: TimeZone(identifier: "America/New_York")!) == "2026-12-24")
+        #expect(Meter.dayString(noon, timeZone: TimeZone(identifier: "Asia/Tokyo")!) == "2026-12-25")
+    }
+
+    @Test func nextDayIsFirstMomentWhenMidnightIsSkipped() {
+        // Pacific/Apia skipped 2011-12-30 entirely (date-line move):
+        // "tomorrow" after Dec 29 is Dec 31 00:00, the first moment
+        // of the next day that exists.
+        let apia = TimeZone(identifier: "Pacific/Apia")!
+        let before = tempDate(2011, 12, 29, 10, timeZone: apia)
+        #expect(Meter.startOfNextDay(after: before, timeZone: apia) == tempDate(2011, 12, 31, 0, timeZone: apia))
+        #expect(Meter.dayString(before, timeZone: apia) == "2011-12-29")
+    }
+
+    @Test func gateAnswersWhileFileIsLocked() async throws {
+        let path = tempUsagePath()
+        _ = try UsageStore(path: path)
+        let harness = makeHarness(rules: makeRules(), at: noon, calendar: calendar, path: path)
+        #expect(await eventually { harness.recorder.isPersistent })
+
+        let raw = try SQLiteDatabase(path: path)
+        try raw.execute("BEGIN EXCLUSIVE")
+        let fake = CountingTransport()
+        fake.delay = .seconds(60)
+        let task = Task { try await harness.client(transport: fake).complete(job: .suggest, system: "", user: "") }
+        // Order, not duration: the transport must be entered while the
+        // exclusive lock is still held. Polling stops well short of the
+        // 5 s SQLite busy timeout the old seeding read waited out.
+        let enteredWhileLocked = await eventually(timeout: .seconds(3)) { fake.entered }
+        try? raw.execute("ROLLBACK")
+        raw.close()
+        #expect(enteredWhileLocked)
+        task.cancel()
+        _ = try? await task.value
+    }
+
+    @Test func flushIsBoundedAndWritesSidefile() async throws {
+        let path = tempUsagePath()
+        _ = try UsageStore(path: path)
+        let recorder = UsageRecorder(path: path)
+        #expect(await eventually { recorder.isPersistent })
+
+        let raw = try SQLiteDatabase(path: path)
+        try raw.execute("BEGIN EXCLUSIVE")
+        for _ in 0..<3 {
+            recorder.enqueue(record(.ask, "m", input: 10, output: 5, cost: 1), at: Date(), day: "2026-12-24")
+        }
+        let done = FlagBox()
+        let flushTask = Task {
+            let result = recorder.flush()
+            done.set(result)
+            return result
+        }
+        let finishedPromptly = await eventually(timeout: .seconds(3)) { done.isSet }
+        try? raw.execute("ROLLBACK")
+        raw.close()
+        #expect(finishedPromptly)
+        #expect(done.result == false)
+        #expect(FileManager.default.fileExists(atPath: path + ".pending.json"))
+        _ = await flushTask.value
+    }
+
+    @Test func fileDeletedWhileRunningIsReopened() async throws {
+        let path = tempUsagePath()
+        let recorder = UsageRecorder(path: path)
+        let first = record(.ask, "m", input: 10, output: 5, cost: 1)
+        recorder.enqueue(first, at: Date(), day: "2026-12-24")
+        #expect(await eventually { recorder.flush() })
+
+        try FileManager.default.removeItem(atPath: path)
+        let second = record(.ask, "m", input: 20, output: 5, cost: 1)
+        recorder.enqueue(second, at: Date(), day: "2026-12-24")
+        #expect(await eventually { recorder.flush() })
+        let rows = try UsageStore(path: path).rows()
+        #expect(rows.map(\.callID) == [second.callID])
+    }
+
+    @Test func readOnlyDirectoryAtOpenRecovers() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("context-meter-ro-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = directory.appendingPathComponent("usage.sqlite").path
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+        let recorder = UsageRecorder(path: path)
+        recorder.enqueue(record(.ask, "m", input: 10, output: 5, cost: 1), at: Date(), day: "2026-12-24")
+        _ = recorder.flush()
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        recorder.enqueue(record(.ask, "m", input: 20, output: 5, cost: 1), at: Date(), day: "2026-12-24")
+        #expect(await eventually { recorder.flush() })
+        #expect(try UsageStore(path: path).rowCount() == 2)
+    }
+}
+
+// MARK: - Unknown totals, side file, quit, compaction, zones
+
+@Suite struct ReviewRecoveryTests {
+    var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York") ?? .current
+        return calendar
+    }
+
+    var noon: Date { tempDate(2026, 12, 24, 12, timeZone: TimeZone(identifier: "America/New_York")!) }
+
+    @Test func unknownTotalWaitsBackgroundThenMeantimeCountsAreAddedOnTop() async throws {
+        let path = tempUsagePath()
+        try Data("not a database".utf8).write(to: URL(fileURLWithPath: path))
+        let harness = makeHarness(rules: makeRules(dailyLimit: 1000), at: noon, calendar: calendar, path: path)
+        let fake = CountingTransport()
+        fake.usageJSON = #"{"prompt_tokens":600,"completion_tokens":0}"#
+
+        // Foreground runs while the total is unknown, counted in memory.
+        _ = try await harness.client(transport: fake).complete(job: .ask, system: "", user: "", maxOutputTokens: 10)
+        #expect(fake.calls == 1)
+        #expect(await harness.meter.accounted(forDay: "2026-12-24") == nil)
+
+        // Background waits with its own reason, not "tomorrow".
+        do {
+            _ = try await harness.client(transport: fake).complete(job: .livingNote, system: "", user: "", maxOutputTokens: 10)
+            Issue.record("expected usageStoreUnavailable")
+        } catch let error as ModelError {
+            #expect(error == .usageStoreUnavailable)
+        }
+        #expect(fake.calls == 1)
+
+        // The file becomes usable with 300 tokens already stored.
+        // No foreground call is needed: the worker retry loads it,
+        // and the meantime's 600 is added on top (300 + 600 = 900),
+        // so the background call fits under the 1,000 limit.
+        try FileManager.default.removeItem(atPath: path)
+        let repair = try UsageStore(path: path)
+        _ = try repair.append(record(.ask, "m", input: 300, output: 0, cost: 1), at: noon, day: "2026-12-24")
+        repair.close()
+
+        var ran = false
+        for _ in 0..<300 {
+            do {
+                _ = try await harness.client(transport: fake).complete(job: .livingNote, system: "", user: "", maxOutputTokens: 10)
+                ran = true
+                break
+            } catch ModelError.usageStoreUnavailable {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        #expect(ran)
+        // 300 stored + 600 meantime + 600 background call.
+        var total: Int?
+        for _ in 0..<300 {
+            total = await harness.meter.accounted(forDay: "2026-12-24")
+            if total == 1500 { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(total == 1500)
+    }
+
+    @Test func sidefileImportsExactlyOnceAtNextLaunch() async throws {
+        let path = tempUsagePath()
+        _ = try UsageStore(path: path)
+        let recorder = UsageRecorder(path: path)
+        #expect(await eventually { recorder.isPersistent })
+        let sidefile = path + ".pending.json"
+
+        let raw = try SQLiteDatabase(path: path)
+        try raw.execute("BEGIN EXCLUSIVE")
+        for _ in 0..<3 {
+            recorder.enqueue(record(.ask, "m", input: 10, output: 5, cost: 1), at: Date(), day: "2026-12-24")
+        }
+        #expect(!recorder.flush())
+        #expect(FileManager.default.fileExists(atPath: sidefile))
+        try? raw.execute("ROLLBACK")
+        raw.close()
+
+        // The rows also reach the database this session...
+        #expect(await eventually { recorder.flush() })
+        #expect(try UsageStore(path: path).rowCount() == 3)
+        // ...so the next launch imports the side file without
+        // duplicating (call_id is UNIQUE) and removes it.
+        let relaunched = UsageRecorder(path: path)
+        #expect(await eventually { !FileManager.default.fileExists(atPath: sidefile) })
+        #expect(await eventually { relaunched.isPersistent })
+        #expect(try UsageStore(path: path).rowCount() == 3)
+    }
+
+    @Test func quitSavesReservationsOfRunningCalls() async throws {
+        let harness = makeHarness(rules: makeRules(), at: noon, calendar: calendar)
+        let fake = CountingTransport()
+        fake.delay = .seconds(60)
+        let task = Task {
+            try await harness.client(transport: fake).complete(job: .ask, system: "", user: "", maxOutputTokens: 100)
+        }
+        #expect(await eventually { fake.entered })
+
+        let reservations = harness.meter.reservationRows()
+        #expect(reservations.count == 1)
+        #expect(reservations.first?.record.use.total == 100)
+        #expect(reservations.first?.record.use.estimated == true)
+        #expect(reservations.first?.record.outcome == .cancelled)
+        #expect(harness.recorder.finishAtQuit(reservationRows: reservations))
+
+        let rows = try harness.storedRows()
+        #expect(rows.first?.callID == reservations.first?.record.callID)
+        #expect(rows.first?.total == 100)
+        #expect(rows.first?.outcome == "cancelled")
+        task.cancel()
+        _ = try? await task.value
+    }
+
+    @Test func retainedRowsCompactWithoutLosingCounts() async throws {
+        let path = tempUsagePath()
+        try Data("not a database".utf8).write(to: URL(fileURLWithPath: path))
+        let recorder = UsageRecorder(path: path, retainedLimit: 5)
+        for _ in 0..<12 {
+            recorder.enqueue(record(.ask, "m", input: 10, output: 0, cost: 1), at: Date(), day: "2026-12-24")
+        }
+        // Twelve rows over the bound join per job/model/day (the
+        // join runs when the bound is crossed, so at most a joined
+        // row plus the rows since the last join remain).
+        #expect(recorder.retainedCount <= 2)
+
+        try FileManager.default.removeItem(atPath: path)
+        #expect(await eventually { recorder.flush() })
+        let rows = try UsageStore(path: path).rows()
+        #expect(rows.count <= 2)
+        #expect(rows.reduce(0) { $0 + $1.total } == 120)
+    }
+
+    @Test func timeZoneIsReadForEachCall() async throws {
+        let boxes = ZoneBox(TimeZone(identifier: "America/New_York")!)
+        let path = tempUsagePath()
+        let recorder = UsageRecorder(path: path)
+        let clock = FakeClock(tempDate(2026, 12, 24, 20, timeZone: TimeZone(identifier: "America/New_York")!))
+        let meter = Meter(
+            recorder: recorder, rules: makeRules(), confirm: { _ in false },
+            now: { clock.now }, timeZone: { boxes.current }
+        )
+        let client = ModelClient(apiKey: "k", transport: CountingTransport(), usageSink: meter.makeSink(), gate: meter.makeGate())
+        _ = try await client.complete(job: .suggest, system: "", user: "")
+        #expect(await eventually { recorder.flush() })
+        #expect(try UsageStore(path: path).rows().first?.day == "2026-12-24")
+
+        // Same instant, new zone (the person travelled): Tokyo is
+        // already on the 25th, and the next call is stamped so --
+        // no relaunch needed.
+        boxes.set(TimeZone(identifier: "Asia/Tokyo")!)
+        _ = try await client.complete(job: .suggest, system: "", user: "")
+        #expect(await eventually { recorder.flush() })
+        #expect(try UsageStore(path: path).rows().last?.day == "2026-12-25")
+    }
+
+    @Test func busyAtFirstOpenRetriesAndConstructionDoesNotWait() async throws {
+        let path = tempUsagePath()
+        _ = try UsageStore(path: path)
+        let raw = try SQLiteDatabase(path: path)
+        try raw.execute("BEGIN EXCLUSIVE")
+
+        // Constructing the recorder and meter while the file is
+        // locked must not wait for it, and the open is retried
+        // with back-off instead of being given up for the session.
+        let recorder = UsageRecorder(path: path)
+        let meter = Meter(recorder: recorder, rules: makeRules(), confirm: { _ in false }, timeZone: { calendar.timeZone })
+        let fake = CountingTransport()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: meter.makeSink(), gate: meter.makeGate())
+        let task = Task { try await client.complete(job: .suggest, system: "", user: "") }
+        let enteredWhileLocked = await eventually(timeout: .seconds(3)) { fake.entered }
+        #expect(enteredWhileLocked)
+        _ = try? await task.value
+
+        try? raw.execute("ROLLBACK")
+        raw.close()
+        #expect(await eventually { recorder.flush() })
+        #expect(try UsageStore(path: path).rowCount() == 1)
     }
 }

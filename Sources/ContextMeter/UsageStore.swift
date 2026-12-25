@@ -4,8 +4,8 @@ import Foundation
 
 /// One row of `model_use`, for queries and tests. `outcome` is the
 /// suggestion outcome (`taken`/`passed`), `failed` for a call that
-/// failed or was cancelled, and nil for a completed call nobody has
-/// marked yet.
+/// failed, `cancelled` for one cancelled (or still running at
+/// quit), and nil for a completed call nobody has marked yet.
 public struct UsageRow: Equatable, Sendable {
     public var id: Int64
     public var callID: UUID
@@ -75,9 +75,11 @@ public final class UsageStore: @unchecked Sendable {
     /// Opens the file at `path` (creating it and its schema on first
     /// use), or a private in-memory database when `path` is nil.
     /// Throws `SQLiteError.newerVersion` -- changing nothing -- when a
-    /// newer build of the app wrote the file.
-    public init(path: String?) throws {
-        db = try SQLiteDatabase(path: path)
+    /// newer build of the app wrote the file. `busyTimeoutMs` bounds
+    /// how long one statement waits on a locked file; the store
+    /// worker passes a short timeout and retries instead.
+    public init(path: String?, busyTimeoutMs: Int32 = 5_000) throws {
+        db = try SQLiteDatabase(path: path, busyTimeoutMs: busyTimeoutMs)
         do {
             try migrate()
         } catch {
@@ -129,7 +131,12 @@ public final class UsageStore: @unchecked Sendable {
     /// callers retrying a batch treat that as already stored.
     @discardableResult
     public func append(_ record: UsageRecord, at: Date, day: String) throws -> Int64 {
-        let outcome: SQLiteValue = record.outcome == .completed ? .null : .text("failed")
+        let outcome: SQLiteValue
+        switch record.outcome {
+        case .completed: outcome = .null
+        case .failed: outcome = .text("failed")
+        case .cancelled: outcome = .text("cancelled")
+        }
         let bindings: [SQLiteValue] = [
             .text(record.callID.uuidString),
             .text(Self.utcTimestamp(at)),
@@ -229,6 +236,27 @@ public final class UsageStore: @unchecked Sendable {
             .compactMap(Self.row(from:))
     }
 
+    /// Rows in an inclusive day range, filtered in SQL, in the order
+    /// calls were stored.
+    public func storedRows(fromDay: String, throughDay: String) throws -> [UsageRow] {
+        try db.query("""
+        SELECT \(Self.columns.joined(separator: ", ")) FROM model_use
+        WHERE day BETWEEN ? AND ? ORDER BY id
+        """, bindings: [.text(fromDay), .text(throughDay)])
+            .compactMap(Self.row(from:))
+    }
+
+    /// Confirmed token total per local day, for the meter ledger.
+    public func dayTotals() throws -> [String: Int] {
+        var totals: [String: Int] = [:]
+        for row in try db.query("""
+        SELECT day, COALESCE(SUM(tokens_in + tokens_out), 0) FROM model_use GROUP BY day
+        """) {
+            if let day = row.text(at: 0) { totals[day] = Int(row.int(at: 1) ?? 0) }
+        }
+        return totals
+    }
+
     // MARK: - CSV export
 
     /// The whole table as CSV: the column names as the header, then
@@ -255,12 +283,47 @@ public final class UsageStore: @unchecked Sendable {
         return fields.map(Self.csvField).joined(separator: ",")
     }
 
+    /// One CSV field, decided on the UTF-8 bytes so a CR/LF pair and
+    /// a quote followed by a combining mark are seen for what they
+    /// are. Quoted whenever a comma, quote or newline is present. A
+    /// value starting with `=`, `+`, `-`, `@`, tab or CR gets a
+    /// leading single quote so spreadsheets cannot run it as a
+    /// formula -- except real numbers, which stay as they are.
     static func csvField(_ value: String?) -> String {
-        guard let value else { return "" }
-        guard value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r") else {
-            return value
+        guard let value, !value.isEmpty else { return "" }
+        let bytes = [UInt8](value.utf8)
+        var field = value
+        if [0x3D, 0x2B, 0x2D, 0x40, 0x09, 0x0D].contains(bytes[0]), !Self.isNumberBytes(bytes) {
+            field = "'" + value
         }
-        return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        let needsQuote = bytes.contains { $0 == 0x2C || $0 == 0x22 || $0 == 0x0A || $0 == 0x0D }
+        guard needsQuote else { return field }
+        return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+
+    /// Whether the bytes are a plain number (optional sign, digits,
+    /// optional fraction and exponent): CSV cells like `-123` are
+    /// data, not formulas, and keep their sign.
+    static func isNumberBytes(_ bytes: [UInt8]) -> Bool {
+        var index = 0
+        if index < bytes.count, bytes[index] == 0x2B || bytes[index] == 0x2D { index += 1 }
+        var digits = 0
+        while index < bytes.count, bytes[index] >= 0x30, bytes[index] <= 0x39 { index += 1; digits += 1 }
+        if index < bytes.count, bytes[index] == 0x2E {
+            index += 1
+            var fractionDigits = 0
+            while index < bytes.count, bytes[index] >= 0x30, bytes[index] <= 0x39 { index += 1; fractionDigits += 1 }
+            if fractionDigits == 0 { return false }
+        }
+        guard digits > 0 else { return false }
+        if index < bytes.count, bytes[index] == 0x65 || bytes[index] == 0x45 {
+            index += 1
+            if index < bytes.count, bytes[index] == 0x2B || bytes[index] == 0x2D { index += 1 }
+            var exponentDigits = 0
+            while index < bytes.count, bytes[index] >= 0x30, bytes[index] <= 0x39 { index += 1; exponentDigits += 1 }
+            if exponentDigits == 0 { return false }
+        }
+        return index == bytes.count
     }
 
     // MARK: - Helpers
