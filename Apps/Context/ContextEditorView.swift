@@ -45,7 +45,7 @@ struct ContextEditorRoot: View {
                 // Hidden draws clear, never opacity 0: opacity removes the
                 // controls from the accessibility tree. Hit testing is off
                 // while hidden, so the mouse cannot click them either.
-                CanvasHeader(controller: controller, pad: pad, pads: pads, visible: chrome.header, onKeyboardFocus: { chrome.setKeyboardPinned($0) })
+                CanvasHeader(controller: controller, pad: pad, pads: pads, visible: chrome.header, aiGets: $chrome.aiGets, shareAnchor: chrome.shareAnchor, onKeyboardFocus: { chrome.setKeyboardPinned($0) })
                     .allowsHitTesting(chrome.header)
                 Spacer(minLength: 0)
                 VStack(spacing: 8) {

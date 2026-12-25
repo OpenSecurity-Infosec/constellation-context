@@ -102,6 +102,41 @@ import Testing
         #expect(try line(tv.selectedRange().location).minY - tv.visibleRect.minY >= ZenMetrics.headerFade - 1)
     }
 
+    /// The header at rest, hovering on Scratch, hovering on a project, and the
+    /// "What the AI gets" popover content, in light and dark.
+    @Test(.enabled(if: dir != nil)) func headerTiles() throws {
+        let workspace = tempWorkspace()
+        let controller = ContextWindowController(workspace: workspace, live: false)
+        defer { controller.window.orderOut(nil) }
+        let window = controller.window
+        window.setFrame(NSRect(x: 80, y: 80, width: 720, height: 480), display: true)
+        window.makeKeyAndOrderFront(nil)
+        controller.appendToCurrent("Larkspur kickoff\nPriya, Tom and Ada on the call\nstart Jan 11, two weeks\nvendor portal login: password: hunter2-correct-horse")
+        controller.render()
+        _ = try workspace.apply(.createProject(name: "Larkspur"))
+        let gets = AIGets(text: controller.note.text, textGuard: ContextWindowController.textGuard)
+        let popover = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 320, height: 240), styleMask: [.borderless], backing: .buffered, defer: false)
+        defer { popover.orderOut(nil) }
+        popover.contentView = NSHostingView(rootView: AIGetsView(gets: gets).background(Color(nsColor: .windowBackgroundColor)))
+        for dark in [false, true] {
+            let look = dark ? "dark" : "light"
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            popover.appearance = window.appearance
+            controller.switchPad(.scratch)
+            controller.chrome.pointer(nil, height: 480)
+            try snap(window, "40-scratch-rest-\(look)")
+            controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 480)
+            try snap(window, "41-scratch-hover-\(look)")
+            controller.switchPad(.project("Larkspur"))
+            controller.appendToCurrent("Larkspur\nship the zen canvas\nkeep files plain Markdown")
+            controller.chrome.pointer(CGPoint(x: 300, y: 10), height: 480)
+            try snap(window, "42-project-hover-\(look)")
+            controller.chrome.pointer(nil, height: 480)
+            try snap(popover, "43-ai-gets-\(look)")
+        }
+        window.appearance = nil
+    }
+
     @Test(.enabled(if: dir != nil)) func overlayMarkdown() throws {
         let controller = ContextWindowController(workspace: tempWorkspace(), live: false)
         defer { controller.window.orderOut(nil) }
