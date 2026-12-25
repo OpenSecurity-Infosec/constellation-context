@@ -103,17 +103,31 @@ import Testing
     /// Byte for byte the same answer with the private notes and without, on
     /// both paths, with limits small enough to be reached.
     @Test func privateNotesLeaveNoTraceAtTheLimits() async throws {
+        try await runPrivacyDifferential(vaults: 15)
+    }
+
+    /// The long run: 150 vaults. Opt in with CONTEXT_SEARCH_PRIVACY_LONG=1.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CONTEXT_SEARCH_PRIVACY_LONG"] != nil))
+    func privateNotesLeaveNoTraceAtTheLimitsLong() async throws {
+        try await runPrivacyDifferential(vaults: 150)
+    }
+
+    private func runPrivacyDifferential(vaults: Int) async throws {
         var rng = SeededRandom(seed: searchSeed ^ 0x5EED)
         var full = 0, more = 0, total = 0
-        for number in 0..<150 {
+        for number in 0..<vaults {
             let made = try await made(&rng), vault = made.vault
             defer { vault.cleanup() }
             let asked = (0..<4).map { _ in (query(&rng), 1 + Int(rng.next() % 6), 600 + Int(rng.next() % 3_000)) }
             func answers() async throws -> [Data] {
                 var all: [Data] = []
+                // One Automation per phase and byte limit, reused for its queries.
+                var apis: [String: Automation] = [:]
                 for (query, limit, bytes) in asked {
                     for index in [vault.indexURL, vault.missingIndexURL] {
-                        let api = Automation(vault: BaseVault(root: vault.root), tools: .patient(bytes: bytes), indexURL: index)
+                        let key = "\(index.path)-\(bytes)"
+                        let api = apis[key] ?? Automation(vault: BaseVault(root: vault.root), tools: .patient(bytes: bytes), indexURL: index)
+                        apis[key] = api
                         let reply = try await api.call("search_context", arguments: ["query": .string(query), "limit": .integer(Int64(limit))])
                         let sent = try #require(MCP.encode(MCP.toolResult(id: .integer(1), reply)))
                         #expect(sent.count <= max(bytes, 700), "vault \(number)")
@@ -174,5 +188,46 @@ import Testing
             }
         }
         #expect(opened > 500)
+    }
+
+    /// A renamed file without an extension, whose companion can't be read:
+    /// neither tool may show what the marks hold back, leave-out or private.
+    @Test func renamedExtensionlessWithUnreadableCompanionStaysClosed() async throws {
+        func closed(_ vault: SearchVault, _ renamed: String, held: String) async throws {
+            let api = vault.automation(indexed: false)
+            let reply = try await vault.search("zebra", indexed: false, api: api)
+            #expect(!(try vault.paths(reply)).contains(renamed))
+            #expect(!reply.plainText.contains(held))
+            var readText = ""
+            if let file = try? await api.call("read_file", arguments: ["path": .string(renamed)]) {
+                readText = file.plainText
+            }
+            #expect(!readText.contains(held))
+        }
+        func unreadable(_ path: String) throws {
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+        }
+        func readable(_ path: String) { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path) }
+
+        do { // Leave-out marks in the companion that is now away and unreadable.
+            let vault = try SearchVault(); defer { vault.cleanup() }
+            try vault.write("N/Notes", "first zebra words here\n\nzebra heldleaveout hidden words\n\nthird zebra tail\n")
+            try mark(vault, "N/Notes", ["t1#2"], linked: false)
+            try FileManager.default.moveItem(at: vault.url("N/Notes"), to: vault.url("N/Renamed"))
+            defer { readable(vault.url("N/Notes.md").path) }
+            try unreadable(vault.url("N/Notes.md").path)
+            try await closed(vault, "N/Renamed", held: "heldleaveout")
+        }
+        do { // A private companion, likewise away and unreadable.
+            let vault = try SearchVault(); defer { vault.cleanup() }
+            try vault.write("N/PrivNotes", "zebra heldprivword here\n")
+            let file = vault.url("N/PrivNotes")
+            try CompanionStore(base: BaseVault(root: vault.root), linkedFolders: [])
+                .save(.note("Mine alone. #private\n", fileHash: try DocumentFile(reading: file).hash), for: file, basedOn: nil)
+            try FileManager.default.moveItem(at: file, to: vault.url("N/RenamedPriv"))
+            defer { readable(vault.url("N/PrivNotes.md").path) }
+            try unreadable(vault.url("N/PrivNotes.md").path)
+            try await closed(vault, "N/RenamedPriv", held: "heldprivword")
+        }
     }
 }

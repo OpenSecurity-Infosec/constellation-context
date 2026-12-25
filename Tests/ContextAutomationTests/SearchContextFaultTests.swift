@@ -280,7 +280,9 @@ private func snippets(_ r: CheckedReply) -> [String] {
         try v.put("N/a.md", "zebra\n"); try v.put("N/closed.md", "x\n")
         chmod(v.root.appendingPathComponent("N/closed.md").path, 0)
         if indexed { try await v.build() }
-        #expect(paths(try await v.ask("zebra", indexed: indexed)) == ["N/a.md"])
+        // An unreadable note could be a stray companion, so its folder is
+        // unsure and nothing in it may be shown.
+        #expect(paths(try await v.ask("zebra", indexed: indexed)).isEmpty)
     }
 
     @Test(arguments: [true, false]) func aFilmDoesNotHideTheNotesAfterIt(indexed: Bool) async throws {

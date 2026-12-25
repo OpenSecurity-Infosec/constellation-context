@@ -49,6 +49,7 @@ MCP client to list tools, list projects, read context and add a temporary file.
 | Order | Matches in the title or file name, then the newest, then by path. |
 | Size | At most 10 KB for the whole reply. Passages get shorter first, then results are dropped. |
 | What may be seen | `FileGate`, the rule of `read_file`, with marks and companions in both places. Passwords are covered before matching and cutting. |
+| File names | Shown as they are, so the AI can open the file; a bare token no label marks as a secret is shown too. |
 | Not searched | Clipboard, trash, dot-files, links, text files over 5 MB, other files over 100 MB. |
 | Time | It grows with the number of private notes, so it shows roughly how many there are, but not their words. That is accepted. |
 

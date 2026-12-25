@@ -5,7 +5,7 @@ import Foundation
 /// The index file: its tables, which version it is, and what an SQLite error
 /// says about it.
 enum IndexFile {
-    static let schemaVersion: Int32 = 4
+    static let schemaVersion: Int32 = 5
 
     /// The database and the files SQLite keeps beside it.
     static let suffixes = ["", "-wal", "-shm", "-journal", ".lock"]

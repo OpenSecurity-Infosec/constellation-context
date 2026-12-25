@@ -72,8 +72,17 @@ struct TextMatcher: Sendable {
     static func composed(_ text: String) -> String {
         guard !text.utf8.allSatisfy({ $0 < 0x80 }) else { return text }
         let text = text.precomposedStringWithCanonicalMapping
-        guard text.unicodeScalars.contains(where: Folder.isVowelMark) else { return text }
-        return String(String.UnicodeScalarView(text.unicodeScalars.filter { !Folder.isVowelMark($0) }))
+        // Mtavruli capitals are newer than SQLite's unicode61 cases, so fold
+        // them to their Mkhedruli lowercase here, before indexing and
+        // matching, or the index and the files would disagree.
+        let dropMarks = text.unicodeScalars.contains(where: Folder.isVowelMark)
+        let hasMtavruli = text.unicodeScalars.contains { (0x1C90...0x1CBA).contains($0.value) }
+        guard dropMarks || hasMtavruli else { return text }
+        return String(String.UnicodeScalarView(text.unicodeScalars.compactMap { scalar in
+            if dropMarks, Folder.isVowelMark(scalar) { return nil }
+            if (0x1C90...0x1CBA).contains(scalar.value), let lower = Unicode.Scalar(scalar.value - 0xBC0) { return lower }
+            return scalar
+        }))
     }
 
     /// Only the words, in lowercase and without accents. Stored with each

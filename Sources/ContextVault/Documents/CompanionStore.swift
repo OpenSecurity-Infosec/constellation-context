@@ -182,9 +182,9 @@ public struct CompanionStore: Sendable {
             var info = stat()
             guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { continue }
             guard let handle = try? FileHandle(forReadingFrom: url) else {
-                // `plan.txt.md` could be a companion. `Ideas.md` is just a note
-                // that can't be read, and doesn't hold up its whole folder.
-                if name.dropLast(3).contains(".") { isSure = false }
+                // Any note we can't read could be a stray companion: a file
+                // without an extension has one with no second dot. Unsure.
+                isSure = false
                 continue
             }
             defer { try? handle.close() }

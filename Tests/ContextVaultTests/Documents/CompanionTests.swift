@@ -272,14 +272,14 @@ import Testing
         #expect(try short.find(for: scope, fileHash: hash) == .found(answer))
     }
 
-    /// A note that can't be read stands in the way only if its name says it
-    /// could be a companion.
-    @Test func anUnreadableNoteHoldsUpOnlyWhatItCouldBeFor() throws {
+    /// A note that can't be read could be a stray companion — a file without
+    /// an extension has one with no second dot — so the folder is unsure.
+    @Test func anUnreadableNoteMakesItsFolderUnsure() throws {
         let scope = try file()
         let note = docs.appendingPathComponent("Ideas.md"), lost = docs.appendingPathComponent("Old.pdf.md")
         try Data("x".utf8).write(to: note)
         chmod(note.path, 0)
-        #expect(try store.find(for: scope, fileHash: hash) == .none)
+        #expect(try store.find(for: scope, fileHash: hash) == .notFullyChecked)
         try Data("x".utf8).write(to: lost)
         chmod(lost.path, 0)
         #expect(try store.find(for: scope, fileHash: hash) == .notFullyChecked)

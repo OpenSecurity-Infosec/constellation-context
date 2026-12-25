@@ -477,6 +477,21 @@ private func markedPassages(_ vault: SearchVault, _ relative: String, _ ids: [St
     }
 }
 
+@Test func georgianCapitalsFindTheSameOnBothPaths() async throws {
+    let vault = try SearchVault()
+    defer { vault.cleanup() }
+    // Mtavruli capitals in the text, Mkhedruli lowercase in the query (and back).
+    try vault.write("U/geo.md", "city ᲗᲑᲘᲚᲘᲡᲘ town\n")
+    try vault.write("U/geo2.md", "city თბილისი town\n")
+    try await vault.buildIndex()
+    for query in ["თბილისი", "ᲗᲑᲘᲚᲘᲡᲘ"] {
+        for indexed in [true, false] {
+            #expect(try await vault.paths(vault.search(query, indexed: indexed)) == ["U/geo.md", "U/geo2.md"],
+                    "query=\(query) indexed=\(indexed)")
+        }
+    }
+}
+
 // MARK: - Over the pipe
 
 @Test func searchOverThePipe() async throws {
