@@ -29,7 +29,7 @@ Context should open any file a person attaches, show an AI what is in it, and le
 
 ### Word files
 
-The name `word/document.xml` is often past the first 4096 bytes. `ZipDirectory` reads the zip's table of contents from the end of the file: at most 64 KB to find it and 4 MB to read it. It checks every offset, then checks that the named entry is really there and not empty. Nothing is unpacked. Zip64 archives, password-protected Word files, and files that name their main part differently open as `other`.
+The name `word/document.xml` is often past the first 4096 bytes. `ZipDirectory` reads the zip's table of contents from the end of the file: at most 64 KB to find it and 4 MB to read it. It checks every offset, then checks that the named entry is really there and not empty. One small part is unpacked, `_rels/.rels` (64 KB at most), because it says which part is the main one: a file that only carries the name as a decoy opens as `other`. Zip64 archives, password-protected Word files, and files that name their main part differently open as `other`.
 
 ### Leaving something out
 

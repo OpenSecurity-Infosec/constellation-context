@@ -116,6 +116,47 @@ extension TokenUse {
         if use.total == 0 { use.input = 1 }
         return use
     }
+
+    /// The use to store when a call ends without known counts (a
+    /// non-streaming timeout or cancellation): the full estimate
+    /// that was reserved for it -- prompt estimate plus the output
+    /// allowance -- split the same way, marked estimated. Storing
+    /// only the prompt would store 0 output, and repeated timeouts
+    /// would slip past any limit.
+    static func estimatedReserved(promptText: String, estimate: Int) -> TokenUse {
+        let prompt = (promptText.count + 3) / 4
+        let input = min(prompt, max(estimate, 0))
+        var use = TokenUse(input: input, output: max(0, estimate - input), estimated: true)
+        if use.total == 0 { use.input = 1 }
+        return use
+    }
+}
+
+/// A model name as it may be shown and stored: control characters
+/// removed, ends trimmed, at most 200 characters. Server-supplied
+/// names are untrusted text; they land in usage rows, the by-model
+/// table and (later) a screen.
+func cleanedModelName(_ raw: String) -> String {
+    // Drop C0/C1 controls, DEL, and bidi controls (marks, embeddings,
+    // overrides and isolates) that can disguise a name on screen.
+    let scalars = raw.unicodeScalars.filter { scalar in
+        let value = scalar.value
+        if value < 0x20 || (0x7F...0x9F).contains(value) { return false }
+        if value == 0x061C || value == 0x200E || value == 0x200F { return false }
+        if (0x202A...0x202E).contains(value) || (0x2066...0x2069).contains(value) { return false }
+        return true
+    }
+    let trimmed = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+    // Cap by UTF-8 bytes (200), never splitting a scalar.
+    var result = ""
+    var bytes = 0
+    for scalar in trimmed.unicodeScalars {
+        let width = String(scalar).utf8.count
+        if bytes + width > 200 { break }
+        result.unicodeScalars.append(scalar)
+        bytes += width
+    }
+    return result
 }
 
 /// One completed model reply: its text, the serving model, and what
@@ -124,11 +165,21 @@ public struct ModelReply: Equatable, Sendable {
     public var text: String
     public var model: String
     public var use: TokenUse
+    /// Identifies this one call in the usage store, so a later outcome
+    /// (a suggestion taken or passed, card Z2) can be recorded against it.
+    public var callID: UUID
+    /// The note this call was about, when the caller has a UUID id for
+    /// it. Vault notes are named by path (see the sprint contracts), and
+    /// a path can hold a title, so it is never carried here: only a
+    /// `UUID` is accepted and callers with only a path pass nil.
+    public var noteID: UUID?
 
-    public init(text: String, model: String, use: TokenUse) {
+    public init(text: String, model: String, use: TokenUse, callID: UUID = UUID(), noteID: UUID? = nil) {
         self.text = text
-        self.model = model
+        self.model = cleanedModelName(model)
         self.use = use
+        self.callID = callID
+        self.noteID = noteID
     }
 }
 
@@ -144,12 +195,20 @@ public struct UsageRecord: Equatable, Sendable {
     public var model: String
     public var use: TokenUse
     public var outcome: ModelOutcome
+    /// The id of the call that produced this record; the gate receives
+    /// the same id before the call runs so a budget reservation can be
+    /// settled against exactly this record (card M2).
+    public var callID: UUID
+    /// UUID note id when the caller has one; see `ModelReply.noteID`.
+    public var noteID: UUID?
 
-    public init(job: ModelJob, model: String, use: TokenUse, outcome: ModelOutcome) {
+    public init(job: ModelJob, model: String, use: TokenUse, outcome: ModelOutcome, callID: UUID = UUID(), noteID: UUID? = nil) {
         self.job = job
-        self.model = model
+        self.model = cleanedModelName(model)
         self.use = use
         self.outcome = outcome
+        self.callID = callID
+        self.noteID = noteID
     }
 }
 
@@ -161,12 +220,16 @@ public typealias UsageSink = @Sendable (UsageRecord) -> Void
 /// Runs before the transport on every call and may refuse it by
 /// throwing (for example `ModelError.gateRefused`). Card M2 puts the
 /// meter gate here. `estimatedTokens` is the prompt estimate plus the
-/// output cap when one is set, for reserving budget. A nil gate does
-/// nothing. When the gate passes it may return a release closure
-/// (for example to give back a reservation); the client calls that
-/// closure exactly once for every passed gate, after the usage sink
-/// when a record exists. Returning nil means nothing to release.
-public typealias ModelGate = @Sendable (_ job: ModelJob, _ model: String, _ estimatedTokens: Int) async throws -> (@Sendable () -> Void)?
+/// output cap when one is set, for reserving budget. `callID` is the
+/// id the client will put on this call's `UsageRecord` and
+/// `ModelReply`, generated before the gate runs; the gate can key a
+/// reservation on it and settle that reservation when the matching
+/// record reaches the sink. A nil gate does nothing. When the gate
+/// passes it may return a release closure (for example to give back a
+/// reservation); the client calls that closure exactly once for every
+/// passed gate, after the usage sink when a record exists. Returning
+/// nil means nothing to release.
+public typealias ModelGate = @Sendable (_ job: ModelJob, _ model: String, _ estimatedTokens: Int, _ callID: UUID) async throws -> (@Sendable () -> Void)?
 
 /// One event from a streaming completion: text so far as deltas, then
 /// exactly one completed reply carrying the final usage.
