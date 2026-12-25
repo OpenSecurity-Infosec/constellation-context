@@ -95,7 +95,7 @@ These are defaults Matt can change.
 - Dec 24, 2026: a save could overwrite a change another program made to the same note. Fixed in `c3571e2`. Another program can still be overwritten if it saves in the instant between the last check and the write.
 - Dec 24, 2026: the Vim reviewer's comparison with the real Vim wrote sample words to the real clipboard at least 94 times, replacing what was on it. Up to 45 Clipboard entries made between 19:07 and 19:13 may come from it. Nothing has been deleted. The rule for workers now covers other programs too.
 - Dec 24, 2026: this Mac had 13 GB of disk left. Build folders of finished cards were deleted, which freed 7 GB. Workers now delete their own.
-- Dec 24, 2026: `f37b042` (W1) was pushed before its failing test run was read: 2 of 780 failed, a known streaming wait and the overlay keyboard test. Both waits are longer now. The full suite passes, but this Mac's screen was locked by then, so **the 8 keyboard tests in `EditMenuTests` and `CanvasControlsTests` still have to be run on an unlocked screen.** Push only after reading the total and the skipped tests.
+- Dec 24, 2026: `f37b042` (W1) was pushed before its failing test run was read: 2 of 780 failed, a known streaming wait and the overlay keyboard test. Both waits are longer now. The full suite passes, but this Mac's screen was locked by then, so **the 8 keyboard tests in `EditMenuTests` and `CanvasControlsTests` still have to be run on an unlocked screen.** Push only after reading the total and the skipped tests. Settled later that night: with the screen unlocked, all 8 ran and passed in the 1,100-test run of M3.
 - cortex02's screen is locked, so the test that presses menu keys is skipped there. It runs on an unlocked Mac.
 
 ## Installed on Matt's Mac
