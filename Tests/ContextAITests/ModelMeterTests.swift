@@ -49,7 +49,7 @@ final class OrderRecorder: @unchecked Sendable {
     }
 
     var gate: ModelGate {
-        { _, _, _ in self.release }
+        { _, _, _, _ in self.release }
     }
 }
 
@@ -176,7 +176,7 @@ func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> B
         #expect(reply.text == "hi")
         #expect(reply.model == "srv-1")
         #expect(reply.use == TokenUse(input: 120, cached: 30, output: 45, thinking: 12, costMicros: 2500))
-        #expect(use.records == [UsageRecord(job: .ask, model: "srv-1", use: reply.use, outcome: .completed)])
+        #expect(use.records == [UsageRecord(job: .ask, model: "srv-1", use: reply.use, outcome: .completed, callID: reply.callID)])
     }
 
     @Test func missingUsageIsEstimatedNeverZero() async throws {
@@ -345,7 +345,7 @@ func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> B
         let fake = CountingTransport()
         let use = RecordedUse()
         let gateCalls = Counter()
-        let client = ModelClient(apiKey: nil, transport: fake, usageSink: use.sink, gate: { _, _, _ in
+        let client = ModelClient(apiKey: nil, transport: fake, usageSink: use.sink, gate: { _, _, _, _ in
             gateCalls.bump()
             return nil as (@Sendable () -> Void)?
         })
@@ -358,7 +358,7 @@ func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> B
     @Test func gateRefusalReachesNeitherTransportNorSink() async {
         let fake = CountingTransport()
         let use = RecordedUse()
-        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _ in
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _, _ in
             throw ModelError.gateRefused("daily limit reached")
         })
         await #expect(throws: ModelError.gateRefused("daily limit reached")) {
@@ -371,7 +371,7 @@ func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> B
     @Test func gateReceivesJobModelAndEstimate() async throws {
         let fake = CountingTransport()
         let seen = SeenGate()
-        let client = ModelClient(apiKey: "k", transport: fake, gate: { job, model, estimate in
+        let client = ModelClient(apiKey: "k", transport: fake, gate: { job, model, estimate, _ in
             seen.record(job: job, model: model, estimate: estimate)
             return nil as (@Sendable () -> Void)?
         })
@@ -396,7 +396,10 @@ func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> B
         #expect(await eventually { use.records.count == 1 })
         #expect(use.records.first?.outcome == .cancelled)
         #expect(use.records.first?.use.estimated == true)
-        #expect((use.records.first?.use.total ?? 0) > 0)
+        // The full reserved estimate: 4 prompt tokens + 4096
+        // uncapped allowance -- never 0 output.
+        #expect(use.records.first?.use.total == 4 + ModelClient.uncappedOutputAllowance)
+        #expect(use.records.first?.use.output == ModelClient.uncappedOutputAllowance)
     }
 
     @Test func deadlineThrowsTimedOutAndReportsFailed() async {
@@ -411,7 +414,8 @@ func eventually(timeout: Duration = .seconds(60), _ condition: @Sendable () -> B
         #expect(use.records.count == 1)
         #expect(use.records.first?.outcome == .failed)
         #expect(use.records.first?.use.estimated == true)
-        #expect((use.records.first?.use.total ?? 0) > 0)
+        // 2 prompt tokens + the full reserved uncapped allowance.
+        #expect(use.records.first?.use.total == 2 + ModelClient.uncappedOutputAllowance)
     }
 }
 
@@ -429,11 +433,19 @@ final class SeenGate: @unchecked Sendable {
     private(set) var model = ""
     private(set) var estimate = -1
 
+    var callID: UUID?
+
     func record(job: ModelJob, model: String, estimate: Int) {
         lock.lock()
         self.job = job
         self.model = model
         self.estimate = estimate
+        lock.unlock()
+    }
+
+    func record(callID: UUID) {
+        lock.lock()
+        self.callID = callID
         lock.unlock()
     }
 }
@@ -486,7 +498,7 @@ final class SeenGate: @unchecked Sendable {
         let use = RecordedUse()
         let releases = Counter()
         let entered = Counter()
-        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _ in
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _, _ in
             entered.bump()
             try? await Task.sleep(for: .seconds(60))
             return releases.release
@@ -503,7 +515,7 @@ final class SeenGate: @unchecked Sendable {
     @Test func gateReturningNilReleasesNothing() async throws {
         let fake = CountingTransport()
         let use = RecordedUse()
-        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _ in nil })
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _, _ in nil })
         _ = try await client.complete(job: .ask, system: "", user: "")
         #expect(use.records.count == 1)
         #expect(fake.calls == 1)
@@ -567,7 +579,7 @@ final class SeenGate: @unchecked Sendable {
         let use = RecordedUse()
         let releases = Counter()
         let entered = Counter()
-        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _ in
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _, _ in
             entered.bump()
             try? await Task.sleep(for: .seconds(60))
             return releases.release
@@ -612,7 +624,7 @@ final class SeenGate: @unchecked Sendable {
 
     @Test func unreachableHostRecordsZeroEstimated() async {
         for failure: Error in [
-            ModelError.unavailable("Couldn't reach example.invalid. Check your connection."),
+            ModelError.unreachable(host: "example.invalid"),
             URLError(.cannotConnectToHost),
         ] {
             let fake = CountingTransport()
@@ -641,7 +653,7 @@ final class SeenGate: @unchecked Sendable {
 
     @Test func streamingUnreachableRecordsZeroEstimated() async {
         let fake = ChunkTransport()
-        fake.streamFailure = ModelError.unavailable("Couldn't reach example.invalid. Check your connection.")
+        fake.streamFailure = ModelError.unreachable(host: "example.invalid")
         let use = RecordedUse()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
         await #expect(throws: ModelError.self) {
@@ -652,7 +664,7 @@ final class SeenGate: @unchecked Sendable {
 
     @Test func streaming5xxKeepsTheEstimate() async {
         let fake = ChunkTransport()
-        fake.streamFailure = ModelError.unavailable("The model endpoint answered 502. Try again or check Settings → AI.")
+        fake.streamFailure = ModelError.answered(status: 502)
         let use = RecordedUse()
         let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
         await #expect(throws: ModelError.self) {
@@ -736,7 +748,9 @@ final class SeenGate: @unchecked Sendable {
         #expect(deltas == ["partial"])
         #expect(use.records.count == 1)
         #expect(use.records.first?.outcome == .failed)
-        #expect(use.records.first?.use.output == 2)  // "partial" is 7 chars
+        // Last catch floors to the reserved estimate, never the
+        // 2-token "partial" text estimate over the reservation.
+        #expect(use.records.first?.use.output == ModelClient.uncappedOutputAllowance)
         #expect(use.records.first?.use.estimated == true)
     }
 
@@ -816,7 +830,7 @@ final class SeenGate: @unchecked Sendable {
     @Test func gateRefusedStreamingReachesNeither() async {
         let fake = ChunkTransport()
         let use = RecordedUse()
-        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _ in
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _, _ in
             throw ModelError.gateRefused("paused")
         })
         await #expect(throws: ModelError.gateRefused("paused")) {
@@ -930,5 +944,176 @@ final class CollectedDeltas: @unchecked Sendable {
             #expect(use.records.count == 1)
             #expect(use.records.first?.job == job)
         }
+    }
+}
+
+// MARK: - Typed errors, call ids (card M2)
+
+@Suite struct TypedErrorTests {
+    @Test func typedErrorsKeepTheSameSentences() {
+        #expect(ModelError.unreachable(host: "example.invalid").message == "Couldn't reach example.invalid. Check your connection.")
+        #expect(ModelError.answered(status: 502).message == "The model endpoint answered 502. Try again or check Settings → AI.")
+        #expect(ModelError.answered(status: 400).message == "The model endpoint answered 400. Try again or check Settings → AI.")
+    }
+
+    @Test func statusErrorsAreTypedNotParsedFromText() async {
+        for status in [400, 404, 413, 422] {
+            let fake = CountingTransport()
+            fake.status = status
+            let client = ModelClient(apiKey: "k", transport: fake)
+            await #expect(throws: ModelError.answered(status: status)) {
+                try await client.complete(job: .ask, system: "", user: "")
+            }
+        }
+        let fake = CountingTransport()
+        fake.status = 503
+        await #expect(throws: ModelError.answered(status: 503)) {
+            try await ModelClient(apiKey: "k", transport: fake).complete(job: .ask, system: "", user: "")
+        }
+    }
+
+    @Test func unavailableWithAnUnreachableSentenceIsNotNotRun() async {
+        // The old code matched "Couldn't reach" in the message text.
+        // A generic unavailable error carrying that sentence must now
+        // keep its estimate -- only the typed case counts as not run.
+        let fake = CountingTransport()
+        fake.failure = ModelError.unavailable("Couldn't reach example.invalid. Check your connection.")
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        await #expect(throws: Error.self) {
+            try await client.complete(job: .ask, system: "prompt text here", user: "")
+        }
+        #expect(use.records.first?.use != TokenUse.notRun)
+        #expect((use.records.first?.use.total ?? 0) > 0)
+    }
+
+    @Test func beforeSendingURLErrorsAreNotRunButMidwayLossIsNot() async {
+        for code in [URLError.Code.cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet] {
+            let fake = CountingTransport()
+            fake.failure = URLError(code)
+            let use = RecordedUse()
+            let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+            await #expect(throws: Error.self) {
+                try await client.complete(job: .ask, system: "prompt text here", user: "")
+            }
+            #expect(use.records.first?.use == TokenUse.notRun, "code \(code.rawValue)")
+        }
+        // A connection lost midway may have been charged by the
+        // server, so it keeps the estimate; so does a timeout.
+        for code in [URLError.Code.networkConnectionLost, .timedOut] {
+            let fake = CountingTransport()
+            fake.failure = URLError(code)
+            let use = RecordedUse()
+            let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+            await #expect(throws: Error.self) {
+                try await client.complete(job: .ask, system: "prompt text here", user: "")
+            }
+            #expect(use.records.first?.use != TokenUse.notRun, "code \(code.rawValue)")
+            #expect((use.records.first?.use.total ?? 0) > 0, "code \(code.rawValue)")
+        }
+    }
+
+    @Test func callIDAndNoteIDReachReplySinkAndGate() async throws {
+        let fake = CountingTransport()
+        let use = RecordedUse()
+        let gateCallIDs = Counter()
+        let noteID = UUID()
+        let seen = SeenGate()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink, gate: { _, _, _, callID in
+            gateCallIDs.bump()
+            seen.record(callID: callID)
+            return nil as (@Sendable () -> Void)?
+        })
+        let reply = try await client.complete(job: .suggest, system: "", user: "", noteID: noteID)
+        #expect(reply.callID == seen.callID)
+        #expect(reply.noteID == noteID)
+        #expect(use.records.first?.callID == reply.callID)
+        #expect(use.records.first?.noteID == noteID)
+        #expect(gateCallIDs.value == 1)
+    }
+
+    @Test func uncappedCallReservesTheNamedAllowance() async throws {
+        let fake = CountingTransport()
+        let seen = SeenGate()
+        let client = ModelClient(apiKey: "k", transport: fake, gate: { _, _, estimate, _ in
+            seen.record(job: .ask, model: "", estimate: estimate)
+            return nil as (@Sendable () -> Void)?
+        })
+        _ = try await client.complete(job: .ask, system: "abcd", user: "efgh")
+        #expect(seen.estimate == 2 + ModelClient.uncappedOutputAllowance)
+    }
+}
+
+// MARK: - Server model name hygiene
+
+@Suite struct ModelNameHygieneTests {
+    @Test func serverModelNameHasControlsRemovedAndLengthCapped() async throws {
+        let fake = CountingTransport()
+        let longName = String(repeating: "m", count: 250)
+        fake.payload = "{\"model\":\"\\u0001ab\\u007f" + longName + "\",\"choices\":[{\"message\":{\"content\":\"hi\"}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}"
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        let reply = try await client.complete(job: .ask, system: "", user: "")
+        #expect(reply.model.count == 200)
+        #expect(reply.model.hasPrefix("ab"))
+        #expect(!reply.model.contains("\u{1}"))
+        #expect(!reply.model.contains("\u{7F}"))
+        #expect(use.records.first?.model == reply.model)
+    }
+}
+
+// MARK: - Second review
+
+final class FlagBox_forStreaming: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.lock(); value = true; lock.unlock() }
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+}
+
+@Suite struct SecondReviewModelTests {
+    @Test func streamingCancelledAfterWordStoresLargerReservedEstimate() async throws {
+        let fake = ChunkTransport()
+        fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"word\"}}]}\n\n".utf8)]
+        fake.hangsAfterChunks = true
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        let sawDelta = FlagBox_forStreaming()
+        let task = Task {
+            for try await event in client.completeStreaming(job: .ask, system: "prompt text here", user: "", maxOutputTokens: 4000) {
+                if case .delta = event { sawDelta.set() }
+            }
+        }
+        #expect(await eventually(timeout: .seconds(60)) { sawDelta.isSet })
+        task.cancel()
+        _ = try? await task.value
+        #expect(await eventually { use.records.count == 1 })
+        // Reserved 4 prompt tokens + 4000, not the 1-token word estimate.
+        #expect(use.records.first?.use.total == 4004)
+        #expect(use.records.first?.outcome == .cancelled)
+    }
+
+    @Test func streamingLostConnectionAfterWordStoresReservedEstimate() async throws {
+        let fake = ChunkTransport()
+        fake.chunks = [Data("data: {\"choices\":[{\"delta\":{\"content\":\"word\"}}]}\n\n".utf8)]
+        fake.streamFailure = URLError(.networkConnectionLost)
+        let use = RecordedUse()
+        let client = ModelClient(apiKey: "k", transport: fake, usageSink: use.sink)
+        await #expect(throws: URLError.self) {
+            for try await _ in client.completeStreaming(job: .ask, system: "prompt text here", user: "", maxOutputTokens: 4000) {}
+        }
+        #expect(await eventually { use.records.count == 1 })
+        // Reserved 4 prompt tokens + 4000, not the 1-token word estimate.
+        #expect(use.records.first?.use.total == 4004)
+        #expect(use.records.first?.outcome == .failed)
+    }
+
+    @Test func modelNameCappedByUTF8BytesAndStripsDirectionOverrides() {
+        let direction = "\u{202E}\u{2066}m\u{200F}"
+        let emojiName = direction + String(repeating: "😀", count: 100)
+        let reply = ModelReply(text: "x", model: emojiName, use: TokenUse())
+        #expect(reply.model.utf8.count <= 200)
+        #expect(!reply.model.unicodeScalars.contains { (0x202A...0x202E).contains($0.value) || (0x2066...0x2069).contains($0.value) || $0.value == 0x200E || $0.value == 0x200F || $0.value == 0x061C })
+        #expect(reply.model.hasPrefix("m"))
     }
 }

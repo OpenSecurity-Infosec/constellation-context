@@ -84,8 +84,8 @@ public struct AIActions: Sendable {
 
     /// For `.extract`, `original` and `proposed` are the project's live
     /// context before and after; otherwise they are the note itself.
-    public func propose(_ action: AIAction, note: String, projectContext: String? = nil) async throws -> Proposal {
-        let reply = Self.clean(try await client.complete(job: action.job, system: action.system, user: action.user(note: note, projectContext: projectContext)).text)
+    public func propose(_ action: AIAction, note: String, projectContext: String? = nil, noteID: UUID? = nil) async throws -> Proposal {
+        let reply = Self.clean(try await client.complete(job: action.job, system: action.system, user: action.user(note: note, projectContext: projectContext), noteID: noteID).text)
         switch action {
         case .summarize:
             guard !reply.isEmpty else { return Proposal(action: action, original: note, proposed: note) }
