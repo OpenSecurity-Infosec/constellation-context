@@ -229,6 +229,7 @@ public final class NoteStore: @unchecked Sendable {
             do { try VaultFile.move(old, to: destination) } catch let error as POSIXError where error.code == .EEXIST {
                 throw WorkspaceError.badRange
             }
+            vacate(destination, for: id)
             if let oldKey = vault.relativePath(of: old), let newKey = vault.relativePath(of: destination) {
                 index.notes[newKey] = index.notes.removeValue(forKey: oldKey)
             }
@@ -593,6 +594,7 @@ public final class NoteStore: @unchecked Sendable {
                 entries[id] = entry
                 return nil
             }
+            vacate(url, for: id)
             // Not `settle`d yet: the save below looks at what is there.
             entry.url = url
             entry.base = entry.note.text
@@ -743,6 +745,7 @@ public final class NoteStore: @unchecked Sendable {
         let isTrashed = parent == vault.relativePath(of: trashFolder)
         guard isTrashed || parent == vault.relativePath(of: folder) else { return false }
         guard let new = vault.relativePath(of: url) else { return false }
+        vacate(vault.url(forRelativePath: new), for: entry.note.id)
         if let old = entry.url.flatMap(vault.relativePath(of:)), old != new {
             index.notes[new] = index.notes.removeValue(forKey: old) ?? Index.Record(id: entry.note.id, createdAt: entry.note.createdAt)
             if isTrashed != entry.note.isTrashed {
@@ -771,6 +774,21 @@ public final class NoteStore: @unchecked Sendable {
             return ()
         case .missing: return nil
         case .failed: return ()
+        }
+    }
+
+    /// Another note's file was at `url` when last seen. Something else is there
+    /// now, so that file went elsewhere: the note follows it or is gone too,
+    /// and unsaved typing gets a file of its own.
+    private func vacate(_ url: URL, for id: UUID) {
+        guard let other = entries.byPath[url.path], other != id, var entry = entries[other] else { return }
+        if let place = entry.identity?.location(in: vault), place.path != url.path, adopt(&entry, at: place) {
+            entries[other] = entry
+        } else if entry.dirty {
+            entries[other]?.url = nil
+            entries[other]?.identity = nil
+        } else {
+            _ = leave(other, savesTyping: false)
         }
     }
 
@@ -812,6 +830,7 @@ public final class NoteStore: @unchecked Sendable {
     private func move(_ id: UUID, from url: URL, to folder: URL) {
         let stem = url.deletingPathExtension().lastPathComponent
         guard let dest = try? VaultFile.move(url, stem: stem, ext: url.pathExtension, to: folder) else { return }
+        vacate(dest, for: id)
         if let old = vault.relativePath(of: url), let new = vault.relativePath(of: dest) {
             index.notes[new] = index.notes.removeValue(forKey: old)
         }
@@ -1082,12 +1101,14 @@ public final class NoteStore: @unchecked Sendable {
         guard let dest = try? VaultFile.create(data, stem: stem, in: url.deletingLastPathComponent(), modified: date) else { return nil }
         guard let text else { return (nil, dest) }
         let note = ContextNote(text: text, createdAt: date, updatedAt: date, trashedAt: trashedAt)
+        vacate(dest, for: note.id)
         entries[note.id] = Entry(note: note, url: dest)
         entries[note.id]?.settle(text, file: data, says: text, stamp: nil)
         record(note.id) {
             $0.createdAt = date
             $0.trashedAt = trashedAt
         }
+        saveIndex()
         return (note.id, dest)
     }
 

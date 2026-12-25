@@ -2,11 +2,10 @@ import ContextStore
 import ContextVault
 import Foundation
 
-/// Takes up what the index's watcher reports. Asking `OpenNotes` to check the
-/// files reads a whole pad's folder on the main thread, so it is asked only
-/// when an open note's own file is another one than Context knows. Finding
-/// that out happens away from the main thread, from the open notes' files
-/// alone.
+/// Takes up what the index's watcher reports. `OpenNotes` reads the open notes
+/// on the main thread, so it is asked only when an open note's own file is
+/// another one than Context knows. Finding that out happens away from the main
+/// thread, from the open notes' files alone.
 @MainActor
 final class FileNotices {
     /// What an open note's file should hold.

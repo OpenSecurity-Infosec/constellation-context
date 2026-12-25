@@ -40,7 +40,8 @@ public struct FileIdentity: Hashable, Sendable {
 struct FileStamp: Equatable {
     private(set) var identity: FileIdentity
     private(set) var size: off_t
-    private var written: [Int], changed: [Int]
+    /// In nanoseconds since 1970.
+    private var written: Int, changed: Int
 
     init?(of url: URL) {
         var isHidden = false
@@ -55,17 +56,23 @@ struct FileStamp: Equatable {
         guard info.st_mode & S_IFMT == S_IFREG else { return nil }
         identity = FileIdentity(volume: info.st_dev, number: info.st_ino)
         size = info.st_size
-        written = [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec]
-        changed = [info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
+        written = Self.nanoseconds(info.st_mtimespec)
+        changed = Self.nanoseconds(info.st_ctimespec)
     }
 
     init(_ identity: FileIdentity, size: off_t, written: timespec, changed: timespec) {
         (self.identity, self.size) = (identity, size)
-        self.written = [written.tv_sec, written.tv_nsec]
-        self.changed = [changed.tv_sec, changed.tv_nsec]
+        self.written = Self.nanoseconds(written)
+        self.changed = Self.nanoseconds(changed)
     }
 
-    var date: Date { Date(timeIntervalSince1970: Double(written[0]) + Double(written[1]) / 1e9) }
+    /// A date too far off, which only a damaged file has, counts as the furthest.
+    private static func nanoseconds(_ time: timespec) -> Int {
+        let (seconds, isOver) = time.tv_sec.multipliedReportingOverflow(by: 1_000_000_000)
+        return isOver ? (time.tv_sec < 0 ? .min : .max) : seconds &+ time.tv_nsec
+    }
+
+    var date: Date { Date(timeIntervalSince1970: Double(written / 1_000_000_000) + Double(written % 1_000_000_000) / 1e9) }
 
     /// The same file with the same text in it, though its name or its
     /// attributes may have changed.
