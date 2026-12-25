@@ -224,7 +224,7 @@ private func call(_ json: String, _ api: Automation) async -> Data? {
         api)
     let batchValue = try JSONDecoder().decode(JSONValue.self, from: #require(batch))
     let items = try #require(batchValue.arrayValue)
-    #expect(items.count == 2)
+    try #require(items.count == 2)
     #expect(items[0].objectValue?["id"] == .integer(1))
     #expect(items[1].objectValue?["id"] == .string("two"))
 

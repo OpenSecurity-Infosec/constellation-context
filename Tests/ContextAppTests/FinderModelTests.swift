@@ -19,12 +19,12 @@ func finderWait(_ limit: Duration = .seconds(300), _ condition: () -> Bool) asyn
     return true
 }
 
-func finderHit(_ path: String, title: String? = nil, kind: DocumentKind = .note, daysAgo: Double = 0, snippet: String = "", isPrivate: Bool = false) -> SearchHit {
+func finderHit(_ path: String, title: String? = nil, kind: DocumentKind = .note, daysAgo: Double = 0, snippet: String = "", isPrivate: Bool = false, aiKind: AIFileKind? = nil) -> SearchHit {
     let words = snippet.isEmpty ? [] : FoundWords(["jump box"]).ranges(in: snippet).map { SnippetMatch(location: $0.location, length: $0.length) }
     return SearchHit(
         item: IndexedItem(
             path: path, kind: kind.rawValue, title: title ?? ((path as NSString).lastPathComponent as NSString).deletingPathExtension,
-            modified: Date().addingTimeInterval(-daysAgo * 86_400), isHiddenFromAI: isPrivate, size: 1_000),
+            modified: Date().addingTimeInterval(-daysAgo * 86_400), isHiddenFromAI: isPrivate, size: 1_000, aiKind: aiKind),
         snippet: snippet, matches: words)
 }
 
@@ -34,30 +34,31 @@ private final class SlowSearch {
     struct Question {
         let text: String
         let project: String?
+        let forMyAIs: Bool
         let reply: CheckedContinuation<PersonAnswer, any Error>
     }
 
     var waiting: [Question] = []
     var asked = 0
 
-    func ask(_ text: String, _ project: String?) async throws -> (answer: PersonAnswer, notice: String?) {
+    func ask(_ text: String, _ project: String?, _ forMyAIs: Bool) async throws -> (answer: PersonAnswer, notice: String?) {
         asked += 1
-        return (try await withCheckedThrowingContinuation { waiting.append(Question(text: text, project: project, reply: $0)) }, nil)
+        return (try await withCheckedThrowingContinuation { waiting.append(Question(text: text, project: project, forMyAIs: forMyAIs, reply: $0)) }, nil)
     }
 
     /// Every path names the question, so a row tells what it answers.
-    static func answer(_ text: String, _ project: String?) -> PersonAnswer {
+    static func answer(_ text: String, _ project: String?, _ forMyAIs: Bool = false) -> PersonAnswer {
         let count = abs(text.utf8.reduce(7) { ($0 &* 31 &+ Int($1)) % 1_009 }) % 6
-        return PersonAnswer(hits: (0..<count).map { finderHit("\(project ?? "")|\(text)|\($0).md") }, terms: text.isEmpty ? [] : [text])
+        return PersonAnswer(hits: (0..<count).map { finderHit("\(project ?? "")|\(forMyAIs ? "ai" : "")|\(text)|\($0).md") }, terms: text.isEmpty ? [] : [text])
     }
 
     func reply(_ index: Int) {
         let question = waiting.remove(at: index)
-        question.reply.resume(returning: Self.answer(question.text, question.project))
+        question.reply.resume(returning: Self.answer(question.text, question.project, question.forMyAIs))
     }
 
     func model() -> FinderModel {
-        FinderModel(search: { [self] in try await ask($0, $1) }, load: { item, _ in
+        FinderModel(search: { [self] in try await ask($0, $1, $2) }, load: { item, _ in
             FinderPreview(path: item.path, title: item.name, detail: "", body: .facts(""))
         })
     }
@@ -74,8 +75,8 @@ func finderHost(_ view: FinderView) -> NSWindow {
 }
 
 @MainActor
-private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> FinderModel {
-    FinderModel(search: { text, project in (PersonAnswer(hits: hits(text, project), terms: text.isEmpty ? [] : [text]), nil) }, load: { item, _ in
+private func fixed(_ hits: @escaping (String, String?, Bool) -> [SearchHit]) -> FinderModel {
+    FinderModel(search: { text, project, forMyAIs in (PersonAnswer(hits: hits(text, project, forMyAIs), terms: text.isEmpty ? [] : [text]), nil) }, load: { item, _ in
         FinderPreview(path: item.path, title: item.name, detail: "", body: .facts(""))
     })
 }
@@ -96,6 +97,7 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
         let names = rows.compactMap { if case .day(let name) = $0 { name } else { nil } }
         #expect(names == ["Today", "Yesterday", "This week", "May 2025", "May 2024"])
         let items = rows.compactMap(\.item)
+        try #require(items.count == 5)
         #expect(items[1].day == items[0].day && items[1].spokenDay == "Yesterday \(items[1].day)")
         #expect(items[2].day == "Tuesday" && items[4].day.contains("2024") && !items[3].day.contains("2025"))
         // With words there are no days, and "Yesterday" is said in the row.
@@ -111,6 +113,7 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
             finderHit("d.md", title: "Plan", snippet: "# Plan the jump box"),
         ]
         let items = await FinderModel.rows(for: PersonAnswer(hits: hits, terms: ["jump box"])).compactMap(\.item)
+        try #require(items.count == 4)
         #expect(items[0].spoken == "Offer.pdf, PDF, private, \(items[0].day), one jump box in the 🐦 DMZ")
         #expect(items[0].found == [NSRange(location: 4, length: 8)])
         #expect(!items[1].isPrivate, "nobody marked an unknown file")
@@ -142,7 +145,7 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
 
     @Test func theMarkStaysUnderTheHand() async throws {
         var order = ["1.md", "2.md", "3.md"]
-        let model = fixed { text, _ in (text == "none" ? [] : order).map { finderHit($0, title: text + $0) } }
+        let model = fixed { text, _, _ in (text == "none" ? [] : order).map { finderHit($0, title: text + $0) } }
         model.begin(text: "x", project: nil)
         #expect(await finderWait { model.rows.count == 3 })
         #expect(model.marked == 0)
@@ -173,7 +176,7 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
     }
 
     @Test func aProjectIsSearchedFirstAndOneKeyWidens() async throws {
-        let model = fixed { _, project in project == nil ? [finderHit("all.md")] : [] }
+        let model = fixed { _, project, _ in project == nil ? [finderHit("all.md")] : [] }
         let view = FinderView(model: model, actions: FinderActions(open: { _, _ in }))
         model.begin(project: "Marsh")
         view.reset()
@@ -193,7 +196,7 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
     }
 
     @Test func trashAndUndo() async throws {
-        let model = fixed { _, _ in [finderHit("1.md"), finderHit("2.md"), finderHit("3.md", daysAgo: 1)] }
+        let model = fixed { _, _, _ in [finderHit("1.md"), finderHit("2.md"), finderHit("3.md", daysAgo: 1)] }
         var inTrash: [String] = []
         var actions = FinderActions(open: { _, _ in })
         actions.trash = { item in
@@ -251,7 +254,7 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
         let old = finderHit("old.md")
         func open(_ key: Selector, answer: [SearchHit], _ meanwhile: (FinderView) -> Void = { _ in }) async -> [String] {
             var reply: [CheckedContinuation<PersonAnswer, any Error>] = []
-            let model = FinderModel(search: { text, _ in
+            let model = FinderModel(search: { text, _, _ in
                 if text.isEmpty { return (PersonAnswer(hits: [old]), nil) }
                 return (try await withCheckedThrowingContinuation { reply.append($0) }, nil)
             }, load: { item, _ in FinderPreview(path: item.path, title: "", detail: "", body: .facts("")) })
@@ -315,7 +318,7 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
     }
 
     @Test func aFileThatIsGoneIsLeftAloneAndSaidSo() async throws {
-        let model = fixed { _, _ in [finderHit("1.md"), finderHit("2.md")] }
+        let model = fixed { _, _, _ in [finderHit("1.md"), finderHit("2.md")] }
         var actions = FinderActions(open: { _, _ in })
         actions.openBeside = { _, _ in }
         actions.trash = { _ in
@@ -348,7 +351,7 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
     }
 
     @Test func anErrorIsSaidInWords() async throws {
-        let model = FinderModel(search: { _, _ in throw IndexError.vaultUnavailable }, load: { item, _ in
+        let model = FinderModel(search: { _, _, _ in throw IndexError.vaultUnavailable }, load: { item, _ in
             FinderPreview(path: item.path, title: "", detail: "", body: .facts(""))
         })
         model.begin(project: nil)
@@ -367,21 +370,21 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
         let slow = SlowSearch()
         let model = slow.model()
         var opened: String?
-        var waitingFor: (text: String, project: String?)?
+        var waitingFor: (text: String, project: String?, forMyAIs: Bool)?
         var isPressing = false
         let view = FinderView(model: model, actions: FinderActions(open: { _, _ in }))
         view.onOpen = { item, _ in
             opened = item.path
             guard !isPressing else { return }
             // Later than the key: only what that key waited for.
-            #expect(waitingFor != nil && waitingFor?.text == model.text)
-            #expect(item.path == waitingFor.flatMap { SlowSearch.answer($0.text, $0.project).hits.first?.path })
+            #expect(waitingFor != nil && waitingFor?.text == model.text && waitingFor?.forMyAIs == model.forMyAIs)
+            #expect(item.path == waitingFor.flatMap { SlowSearch.answer($0.text, $0.project, $0.forMyAIs).hits.first?.path })
             waitingFor = nil
         }
         func check() {
             guard let shown = model.shown else { return }
             // What is on the screen is one whole answer, to the text it says.
-            let wanted = SlowSearch.answer(shown.text, shown.project).hits.map(\.path)
+            let wanted = SlowSearch.answer(shown.text, shown.project, shown.forMyAIs).hits.map(\.path)
             #expect(paths(model) == wanted)
             #expect(view.table.numberOfRows == model.rows.count)
             #expect(model.marked == nil ? wanted.isEmpty : model.markedItem != nil)
@@ -390,7 +393,7 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
         model.begin(project: seed % 3 == 0 ? "P" : nil)
         view.reset()
         for _ in 0..<150 {
-            switch random(9) {
+            switch random(12) {
             case 0, 1, 2: view.field.stringValue += ["a", "b", "ü", " "][random(4)]
             case 3: view.field.stringValue = String(view.field.stringValue.dropLast())
             case 4:
@@ -406,12 +409,26 @@ private func fixed(_ hits: @escaping (String, String?) -> [SearchHit]) -> Finder
                     isPressing = false
                 }
                 #expect(opened == marked)
-                waitingFor = isCurrent ? nil : (model.text, model.project)
+                waitingFor = isCurrent ? nil : (model.text, model.project, model.forMyAIs)
             case 6, 7: if !slow.waiting.isEmpty { slow.reply(random(slow.waiting.count)) }
-            default: model.refresh()
+            case 8: model.refresh()
+            case 9:
+                model.setForMyAIs(!model.forMyAIs)
+                waitingFor = nil
+            case 10:
+                // ⌫ at the start clears a filter; otherwise widen the project.
+                if view.field.stringValue.isEmpty { _ = view.handle(#selector(NSResponder.deleteBackward(_:))) } else { model.widen() }
+                waitingFor = nil
+            default:
+                // Esc and reopening: through `end`/`begin` it opens unfiltered.
+                model.end()
+                waitingFor = nil
+                model.begin(project: seed % 3 == 0 ? "P" : nil)
+                view.reset()
+                #expect(model.forMyAIs == false, "reopening starts unfiltered")
             }
             view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
-            if waitingFor?.text != model.text { waitingFor = nil }
+            if waitingFor?.text != model.text || waitingFor?.forMyAIs != model.forMyAIs || waitingFor?.project != model.project { waitingFor = nil }
             for _ in 0..<random(8) { await Task.yield() }
             check()
         }

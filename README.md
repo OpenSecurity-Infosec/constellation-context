@@ -38,11 +38,14 @@ CONTEXT_REBUILD=1 ./Scripts/run-app.sh
 | **AI actions** via `gpt-6.1-terra` (CXN router): Summarize, Tidy, Extract to Project, Compact as diff proposals with Accept/Reject and one-step undo. Passwords and keys of common shapes are blacked out before anything is sent, a reply that holds the blacked out mark is refused, and private notes are never sent | Partial (the client is verified live against the real endpoint; the overlay flow has not been run by hand). Tidy and Compact on a note that holds a password usually end in that refusal |
 | **Finder** (⌘K, also ⌘F and the magnifier): notes and files of the base vault as you type, by day when empty, with a preview, open, trash with ⌘Z, Show in Finder | Partial. Linked vaults are searched in the Library. PDFs and other files open in the Mac's Finder. Project documents can't be trashed from here |
 | **What the AIs changed** (Window menu): each AI's changes, with undo by note and by turn | Partial |
+| **AIs through `contextctl mcp`**: read notes and files (Word, tables, PDFs, pictures), search, make notes, and edit or undo by level. An AI nobody has set only reads (Settings → AIs). Private notes are never shown, and passwords and keys of common shapes are blacked out | Partial (reading was tried with Claude Code on a made-up vault; editing only in tests) |
+| **Files in the Library**: tables, CSV, Word, PDFs and pictures open in place, read-only. After a new version macOS needs some minutes before words in pictures can be read | Partial. Chinese, Japanese, Korean and Thai in pictures can't be read yet |
+| **Usage and limits** for AI tokens (Settings → Usage) | Partial (not tried against the live router) |
 | **Library**: sources, search across all of them, Read view with images inline, Edit view (⌘E), Add to Project | Partial |
 | Paste keeps Markdown (lists, quotes, tables, code) | Partial |
 | **Vim mode** in the editor, off by default (Settings → General) | Partial (tests on a real text view; keyboard focus, input methods and the pasteboard registers not tried by hand) |
 
-Not in the MVP: the `contextctl` CLI and MCP server, real harness connectors, router-level injection, MCP-backed vaults, widgets, and rich objects beyond images. See [Vision.md](Docs/Vision.md#mvp).
+Not in the MVP: real harness connectors, router-level injection, MCP-backed vaults, widgets, and rich objects beyond images. See [Vision.md](Docs/Vision.md#mvp).
 
 ## Baseline: Antinote features (historical)
 

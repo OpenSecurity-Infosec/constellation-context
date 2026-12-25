@@ -75,51 +75,71 @@ private let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0,
 /// in a real `QLPreviewView`, full of links to a server on this Mac that
 /// counts who comes. A web page, which the pane refuses, proves the server
 /// would notice.
+///
+/// How long is long enough depends on the Mac: in a full test run a slow one
+/// can take twenty minutes to load a page. So the files stay open until web
+/// pages opened after them have called, and no time decides.
 @MainActor
 @Suite(.serialized) struct QuickLookNetworkTests {
-    @Test(.timeLimit(.minutes(60))) func noPreviewedKindCallsOut() async throws {
-        let server = try CountingServer()
-        defer { server.stop() }
-        let port = try await server.port()
-        let link = "http://127.0.0.1:\(port)/"
+    @Test(.timeLimit(.minutes(240))) func noPreviewedKindCallsOut() async throws {
+        let server = try CountingServer(), witness = try CountingServer()
+        defer { server.stop(); witness.stop() }
+        let link = "http://127.0.0.1:\(try await server.port())/"
         let folder = try PreviewFolder()
 
         // First the control: if this never calls, the rest proves nothing.
-        let page = try folder.add("control.html", Data("<img src=\"\(link)control.png\">".utf8))
-        #expect(QuickLookRepresentable(file: page) == nil)
-        let began = ContinuousClock.now
-        try await show(page.url, until: { server.count > 0 }, seconds: 600)
-        try #require(server.count > 0, "Quick Look did not load a web page, so this test can't tell")
-        // A Mac that took longer for the page gets as much longer for the rest.
-        let time = min(60, max(4, 2 * ((ContinuousClock.now - began) / .seconds(1))))
+        try await loadPage("control", from: server, in: folder)
+        // Another, so that nothing of the first is still on its way.
+        try await loadPage("before", from: witness, in: folder)
 
         var files = [
-            try folder.add("a.docx", Self.word(link)),
-            try folder.add("a.pdf", Self.pdf(link)),
+            try folder.add("a.docx", Self.word(link + "docx/")),
+            try folder.add("a.pdf", Self.pdf(link + "pdf/")),
         ]
         for (name, type) in [("a.png", "public.png"), ("a.jpg", "public.jpeg"), ("a.gif", "com.compuserve.gif"),
                              ("a.tiff", "public.tiff"), ("a.heic", "public.heic")] {
-            files.append(try folder.add(name, Self.picture(type, link)))
+            files.append(try folder.add(name, Self.picture(type, link + name + "/")))
         }
+        let before = server.asked
+        var open: [Preview] = []
+        defer { open.forEach { $0.close() } }
         for file in files {
-            let preview = try #require(QuickLookRepresentable(file: file), "\(file.name)")
-            let before = server.count
-            try await show(preview.url, until: { server.count > before }, seconds: time)
-            #expect(server.count == before, "\(file.name) called out")
+            open.append(Preview(try #require(QuickLookRepresentable(file: file), "\(file.name)").url))
         }
+        try await Task.sleep(for: .seconds(8))
+        for round in 1...3 { try await loadPage("after \(round)", from: witness, in: folder) }
+        #expect(server.asked == before, "a file called out")
     }
 
-    private func show(_ url: URL, until done: () -> Bool, seconds: Double) async throws {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let view = QLPreviewView(frame: NSRect(x: 0, y: 0, width: 400, height: 400), style: .normal) ?? QLPreviewView()
-        window.contentView = view
-        window.orderBack(nil)
-        view.previewItem = url as NSURL
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end, !done() { try await Task.sleep(for: .milliseconds(100)) }
-        view.close()
-        window.close()
+    /// Opens a web page and waits for it to ask for its picture.
+    private func loadPage(_ name: String, from server: CountingServer, in folder: PreviewFolder) async throws {
+        let port = try await server.port(), before = server.asked.count
+        let page = try folder.add("\(name).html", Data("<img src=\"http://127.0.0.1:\(port)/control.png\">".utf8))
+        #expect(QuickLookRepresentable(file: page) == nil)
+        let preview = Preview(page.url), end = ContinuousClock.now + .seconds(3_600)
+        defer { preview.close() }
+        while server.asked.count == before, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(100)) }
+        try #require(server.asked.count > before, "Quick Look did not load a web page, so this test can't tell")
+    }
+
+    @MainActor private struct Preview {
+        let window: NSWindow
+        let view: QLPreviewView
+
+        init(_ url: URL) {
+            let frame = NSRect(x: 0, y: 0, width: 400, height: 400)
+            window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            view = QLPreviewView(frame: frame, style: .normal) ?? QLPreviewView()
+            window.contentView = view
+            window.orderBack(nil)
+            view.previewItem = url as NSURL
+        }
+
+        func close() {
+            view.close()
+            window.close()
+        }
     }
 
     /// Remote pictures both ways Word links them, a remote field and chunk.
@@ -191,11 +211,12 @@ private let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0,
     }
 }
 
-/// Listens on this Mac only, counts connections, and answers "not found".
+/// Listens on this Mac only, notes every connection and what it asked for, and
+/// answers "not found".
 private final class CountingServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "ctx-quicklook-server")
-    private var connections = 0
+    private var connections: [String] = []
 
     init() throws {
         let parameters = NWParameters.tcp
@@ -203,9 +224,11 @@ private final class CountingServer: @unchecked Sendable {
         listener = try NWListener(using: parameters)
         listener.newConnectionHandler = { [weak self] connection in
             guard let self else { return }
-            connections += 1
+            let number = connections.count
+            connections.append("a connection")
             connection.start(queue: queue)
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, _, _ in
+                if let data { self?.connections[number] = String(decoding: data.prefix { $0 != 13 }, as: UTF8.self) }
                 connection.send(
                     content: Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
                     completion: .contentProcessed { _ in connection.cancel() })
@@ -214,7 +237,7 @@ private final class CountingServer: @unchecked Sendable {
         listener.start(queue: queue)
     }
 
-    var count: Int { queue.sync { connections } }
+    var asked: [String] { queue.sync { connections } }
 
     func port() async throws -> UInt16 {
         for _ in 0..<6_000 {

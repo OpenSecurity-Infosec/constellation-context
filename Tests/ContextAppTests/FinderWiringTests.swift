@@ -1,3 +1,4 @@
+import CryptoKit
 import AppKit
 @testable import ContextApp
 import ContextAI
@@ -121,7 +122,34 @@ final class SearchDesk {
         #expect(search.revealed.isEmpty)
         search.controller.library.window?.orderOut(nil)
         search.press(try await search.find("plan.pdf", "Projects/Marsh/docs/plan.pdf"))
-        #expect(search.revealed.map(\.lastPathComponent) == ["plan.pdf"])
+        #expect(search.controller.library.model?.selection == .file("Projects/Marsh/docs/plan.pdf"))
+        #expect(search.revealed.isEmpty)
+
+        let model = try #require(search.controller.library.model)
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("finder-\(UUID().uuidString)"))
+        model.file.pasteboard = { pasteboard }
+        let board = #"{"type":"excalidraw","version":2,"elements":[]}"#
+        for (path, text) in [
+            ("Papers/ducks.csv", "name\nteal\n"), ("Papers/pond.excalidraw", board), ("Papers/count.txt", "nine"), ("Papers/count.py", "n = 9"),
+            ("Papers/sedge.excalidraw.md", "---\nexcalidraw-plugin: parsed\n---\n## Drawing\n```json\n\(board)\n```\n"),
+        ] {
+            try search.write(path, text)
+            search.controller.library.window?.orderOut(nil)
+            let name = (path as NSString).lastPathComponent.split(separator: ".").first.map(String.init) ?? ""
+            search.press(try await search.find(path.hasSuffix("py") ? "count type:code" : path.hasSuffix("txt") ? "count type:text" : name, path))
+            #expect(model.selection == .file(path))
+            #expect(await search.eventually { model.file.pane != nil })
+            #expect((model.file.pane?.board != nil) == path.contains("excalidraw"), "\(path)")
+        }
+        // Text in a project's documents opens to be read and changed, as ever.
+        try search.write("Projects/Marsh/docs/levels.yaml", "a: 1")
+        search.press(try await search.find("levels", "Projects/Marsh/docs/levels.yaml"))
+        #expect(await search.eventually { model.selection == .doc(project: "Marsh", fileName: "levels.yaml") })
+
+        // What the index's watcher hears reaches the list and the open board.
+        model.source = .linkedFolder(Workspace.baseSourceID, "Papers")
+        try search.write("Papers/new.csv", "a\n1\n")
+        #expect(await search.eventually { model.items.contains { $0.id == .file("Papers/new.csv") } })
     }
 
     @Test func aProjectIsSearchedFirstAndALinkBringsItsWords() async throws {
@@ -594,6 +622,33 @@ private final class WireTap: ModelTransport, @unchecked Sendable {
         let tap = await run(.tidy, on: desk, reply: "- no")
         #expect(tap.sent.isEmpty)
         #expect(desk.controller.aiState == .failed(AIActionError.privateNote.message))
+    }
+
+    /// An action sends the whole note, so one with parts left out isn't sent.
+    @Test func aNoteItsCompanionKeepsFromAIsSendsNothing() async throws {
+        let page = "Jump box\n"
+        let hash = SHA256.hash(data: Data(page.utf8)).map { String(format: "%02x", $0) }.joined()
+        let desk = try Desk(page)
+        defer { desk.close() }
+        let head = "---\nsource: \(desk.url.lastPathComponent)\nsource_hash: \(hash)\n"
+        let place = URL(fileURLWithPath: desk.url.path + ".md")
+        let nowhere = String(repeating: "0", count: 64)
+        for companion in ["#private\n", head + "leave_out: [p1]\n---\n", "private: true\n",
+                          "---\nsource: \(desk.url.lastPathComponent)\nsource_hash: \(nowhere)\nleave_out: [p1]\n---\n",
+                          "---\nsource_hash: 12\n---\n"] {
+            try desk.saveOutside(companion, to: place)
+            let tap = await run(.tidy, on: desk, reply: "- no")
+            #expect(tap.sent.isEmpty && desk.controller.aiState == .failed(AIActionError.privateNote.message), "\(companion)")
+        }
+        // Renamed: the companion stayed behind under the old name.
+        try FileManager.default.removeItem(at: place)
+        let stray = desk.url.deletingLastPathComponent().appendingPathComponent("Old.md.md")
+        try desk.saveOutside("---\nsource: Old.md\nsource_hash: \(hash)\nleave_out: [p1]\n---\n", to: stray)
+        let renamedTap = await run(.tidy, on: desk, reply: "- no")
+        #expect(renamedTap.sent.isEmpty && desk.controller.aiState == .failed(AIActionError.privateNote.message), "renamed")
+        try FileManager.default.removeItem(at: stray)
+        try desk.saveOutside(head + "---\nmine\n", to: place)
+        #expect(await run(.tidy, on: desk, reply: "- yes").sent.count == 1)
     }
 
     enum When: CaseIterable { case atOnce, afterTheMeter, duringTheAnswer }
