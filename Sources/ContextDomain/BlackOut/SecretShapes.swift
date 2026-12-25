@@ -118,7 +118,10 @@ enum SecretShapes {
         /// `pass` and `auth` even more so.
         case loose
         case pin
+        /// A name and a password, or the password alone.
         case login
+        /// `login: ada` is a name, so only a pair will do.
+        case account
         case cookie
         case authorization
     }
@@ -137,24 +140,39 @@ enum SecretShapes {
             пароль Пароль ПАРОЛЬ пароли 密码 密碼 口令 パスワード 비밀번호 비번 암호 palavrapasse paroladordine
             """),
         (.password, true, "pwd pw psw pword senha parola"),
-        (.phrase, false, "passphrase seedphrase recoveryphrase secretphrase mnemonicphrase seedwords recoverywords mnemonic"),
+        (.phrase, false, """
+            passphrase seedphrase recoveryphrase secretphrase mnemonicphrase seedwords recoverywords mnemonic \
+            密码短语 密碼短語 助记词 助記詞 パスフレーズ 암호문구 패스프레이즈 frasesecreta frasesegreta frasesenha phrasesecrète phrasedepasse
+            """),
         (.key, false, """
             apikey apikeys apitoken secretkey secretkeys secretaccesskey accesskey accesstoken refreshtoken authtoken bearertoken \
             sessiontoken idtoken personalaccesstoken privatekey clientsecret appsecret consumersecret sharedsecret signingkey signingsecret \
             encryptionkey masterkey accountkey storagekey deploykey webhooksecret jwtsecret bottoken sharedaccesskey sastoken \
             presharedkey recoverykey backupkey networkkey wifikey wpakey hmackey licensekey licencekey productkey secretkeybase servicekey \
-            apischlüssel apischluessel geheimschlüssel zugriffstoken cléapi 密钥 密鑰
+            apischlüssel apischluessel geheimschlüssel zugriffstoken zugriffsschlüssel zugangsschlüssel geheimerschlüssel privaterschlüssel \
+            密钥 密鑰 金鑰 私钥 私鑰 apiキー アクセスキー シークレットキー プライベートキー 秘密鍵 秘密の鍵 api키 액세스키 접근키 비밀키 시크릿키 개인키 \
+            chaveapi chavedeapi chavedeacesso chavesecreta chaveprivada claveapi clavedeapi clavedeacceso clavesecreta claveprivada \
+            cléapi clédapi clédaccès clésecrète cléprivée chiaveapi chiavediaccesso chiavedaccesso chiavesegreta chiaveprivata
             """),
         (.key, true, "psk authkey"),
-        (.token, true, "token secret secrets clave"),
+        (.token, true, "token secret secrets clave jeton jetondaccès gettone segredo secreto segreto geheimnis"),
+        (.token, false, "令牌 权杖 權杖 秘密 机密 機密 トークン シークレット 토큰 비밀 시크릿"),
         (.loose, true, "pass auth sig credential tokens"),
         (.pin, false, """
             pincode onetimecode onetimepassword verificationcode securitycode recoverycode recoverycodes backupcode backupcodes \
             accesscode doorcode gatecode garagecode safecode entrycode lockcode lockercode alarmcode safecombination lockcombination tresorcode logincode authcode authenticationcode zugangscode sicherheitscode \
-            bestätigungscode geheimzahl türcode tuercode pinnummer pinnumber 验证码 驗證碼 暗証番号 認証コード 인증번호
+            bestätigungscode geheimzahl türcode tuercode pinnummer pinnumber \
+            验证码 驗證碼 恢复码 恢复代码 恢復碼 備用碼 备用码 pin码 pin碼 暗証番号 認証コード pinコード リカバリーコード 復旧コード 回復コード \
+            인증번호 핀번호 pin번호 복구코드 백업코드 wiederherstellungscode codederécupération códigoderecuperación códigoderecuperação codicedirecupero
             """),
         (.pin, true, "pin pins puk cvv cvc otp totp"),
-        (.login, true, "credentials creds login logins logindetails accountdetails zugangsdaten logindaten credenciais credenciales credenziali identifiants"),
+        (.login, true, """
+            credentials creds logindetails accountdetails zugangsdaten logindaten anmeldedaten credenciais credenciales credenziali identifiants \
+            dadosdeacesso datosdeacceso datidiaccesso
+            """),
+        (.login, false, "登录信息 登入資訊 凭据 憑證 ログイン情報 認証情報 로그인정보"),
+        (.account, true, "login logins connexion iniciodesesión accesso"),
+        (.account, false, "登录 登入 ログイン 로그인"),
         (.cookie, true, "cookie setcookie"),
         (.authorization, false, "authorization"),
     ]
@@ -219,7 +237,7 @@ enum SecretShapes {
     static let units = words("""
         char chars character characters digit digits letter letters word words symbol symbols day days hour hours h hr hrs min mins minute minutes \
         s sec secs second seconds ms week weeks month months year years bit bits byte bytes kb mb gb th nd rd st x times time \
-        zeichen stellig stellige tage tagen stunden minuten wochen monate jahre ziffern fold factor step part way
+        zeichen stellig stellige tage tagen stunden minuten wochen monate jahre ziffern fold factor step part way piece pieces pcs
         """)
     /// Words that make a value a sentence.
     static let functionWords = words("""

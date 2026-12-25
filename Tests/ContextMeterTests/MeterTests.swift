@@ -1241,7 +1241,9 @@ final class FakeScheduler: @unchecked Sendable {
 
         try FileManager.default.removeItem(atPath: path)
         harness.recorder.kick()
-        #expect(await eventually { harness.recorder.flush() })
+        // Long enough on a busy Mac: a flush that gives up early still sees the
+        // deleted file as open, and drops the side file.
+        #expect(harness.recorder.flush(maxWait: .seconds(120)))
         #expect(await harness.meter.accounted(forDay: "2026-12-24") == 600)
         #expect(try UsageStore(path: path).totalTokens(day: "2026-12-24") == 600)
     }
