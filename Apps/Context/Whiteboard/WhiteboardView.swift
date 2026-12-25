@@ -257,7 +257,10 @@ public final class WhiteboardView: NSView {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        let fill = displayColor(element.backgroundColor, alpha: alpha)
+        // Shapes fill with their background colour. A freehand stroke's
+        // outline and an arrowhead's fill are ink, so they use the stroke.
+        let fillHex = element.kind == .shape ? element.backgroundColor : element.strokeColor
+        let fill = displayColor(fillHex, alpha: alpha)
         if let fill {
             ctx.setFillColor(fill.cgColor)
             for polygon in cached.fills { ctx.addPath(polygon); ctx.fillPath() }
