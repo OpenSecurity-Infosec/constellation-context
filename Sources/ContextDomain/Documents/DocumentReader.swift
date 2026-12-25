@@ -19,7 +19,7 @@ import Foundation
 /// 5. In your tests use `DocumentRegistry.standard.adding(YourReader())` and
 ///    prove three things: the right kind, the same ids on two reads, and the
 ///    file's bytes and modification date unchanged.
-/// 6. Register it with one line in the app's list of readers.
+/// 6. Register it with one line in the list of readers in `ContextDocuments`.
 public protocol DocumentReader: Sendable {
     /// Formats this reader takes. A reader added later wins a shared format.
     var formats: Set<DocumentFormat> { get }
