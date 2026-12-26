@@ -195,19 +195,26 @@ import Testing
     @Test func renameAndEditDuringFillAreFollowed() throws {
         let b = try Bench(files: NoteStore.many + 100)
         defer { b.done() }
-        let known = b.store.liveNotes.sorted { $0.text < $1.text }
-        let unloaded = try #require(known.first { $0.text == "note 3\n" })
-        let store = NoteStore(vault: b.vault)
+        _ = b.store.liveNotes
         let moved = b.url("Note 3"), again = b.url("Renamed outside")
         let movedOnce = Box(false)
-        store.whileScanning = {
-            guard !movedOnce.value else { return }
-            movedOnce.value = true
-            try? FileManager.default.moveItem(at: moved, to: again)
-            try? Data("edited after the move\n".utf8).write(to: again)
-            if let newest = store.newestNote { store.stage(id: newest.id, text: newest.text + "typed during fill\n") }
+        // The fill starts before the hook can be set and may be past it by
+        // then. Then nothing was moved, and another store tries.
+        var filled: NoteStore?
+        for _ in 0..<200 where filled == nil {
+            let store = NoteStore(vault: b.vault)
+            store.whileScanning = {
+                guard !movedOnce.value else { return }
+                movedOnce.value = true
+                try? FileManager.default.moveItem(at: moved, to: again)
+                try? Data("edited after the move\n".utf8).write(to: again)
+                if let newest = store.newestNote { store.stage(id: newest.id, text: newest.text + "typed during fill\n") }
+            }
+            _ = store.liveNotes
+            store.whileScanning = nil
+            if movedOnce.value { filled = store }
         }
-        _ = store.liveNotes
+        let store = try #require(filled, "no fill reached the hook")
         store.reloadFromDisk()
         // Known gap: a file renamed while its note was not yet loaded comes
         // back under a new id (the index has no identity to follow it by),
@@ -217,7 +224,29 @@ import Testing
         #expect(renamed.first.flatMap { store.fileURL(id: $0.id)?.lastPathComponent } == "Renamed outside.md")
         #expect(store.allNotes.map(\.text).joined().contains("typed during fill"))
         #expect(store.liveNotes.count == NoteStore.many + 100)
-        _ = unloaded
+    }
+
+    /// A rename that comes right after a scan listed the folder is not seen by
+    /// that scan. The note stays as it was, and the next scan follows it: in
+    /// the app the file's own event asks for one.
+    @Test func aRenameDuringAReloadIsFollowedByTheNext() throws {
+        let b = try Bench(files: NoteStore.many + 100)
+        defer { b.done() }
+        let store = NoteStore(vault: b.vault)
+        let known = try #require(store.liveNotes.first { $0.text == "note 3\n" })
+        let moved = b.url("Note 3"), again = b.url("Renamed outside")
+        store.whileScanning = {
+            store.whileScanning = nil
+            try? FileManager.default.moveItem(at: moved, to: again)
+            try? Data("edited after the move\n".utf8).write(to: again)
+        }
+        store.reloadFromDisk()
+        #expect(store.note(id: known.id) != nil)
+        #expect(store.liveNotes.count == NoteStore.many + 100)
+        store.reloadFromDisk()
+        #expect(store.note(id: known.id)?.text == "edited after the move\n")
+        #expect(store.fileURL(id: known.id)?.lastPathComponent == "Renamed outside.md")
+        #expect(store.liveNotes.count == NoteStore.many + 100)
     }
 
     /// A loaded note whose file is renamed during the fill keeps its id,
