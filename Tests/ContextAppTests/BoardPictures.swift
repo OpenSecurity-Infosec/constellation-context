@@ -1,5 +1,6 @@
 import AppKit
 @testable import ContextApp
+import ContextDomain
 import ContextStore
 import ContextVault
 import Foundation
