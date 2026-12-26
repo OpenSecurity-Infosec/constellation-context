@@ -271,6 +271,47 @@ private final class Spy: EditorExtension {
         #expect(abs(back.minY - second.minY) < 0.5)
     }
 
+    /// A page first laid out for another width finds its place in the layout
+    /// pass itself, and its text is drawn all the same.
+    @Test func thePageIsDrawnWhenItsInsetChangesInsideTheLayoutPass() throws {
+        let desk = try Desk("Title\nfirst words of the page\nsecond")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        let window = try #require(tv.window)
+        window.setFrame(NSRect(x: 80, y: 80, width: 1180, height: 760), display: true)
+        pump(0.2)
+        let inset = tv.textContainerInset
+        /// Dark or light, words make more than one color.
+        func isDrawn() throws -> Bool {
+            let title = try #require(tv.rect(forCharacterRange: NSRange(location: 0, length: 5)))
+            let box = tv.convert(title, to: tv.enclosingScrollView)
+            let view = try #require(tv.enclosingScrollView)
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: box))
+            view.cacheDisplay(in: box, to: rep)
+            var colors = Set<[Int]>()
+            for x in 0..<rep.pixelsWide {
+                for y in 0..<rep.pixelsHigh {
+                    guard let c = rep.colorAt(x: x, y: y) else { continue }
+                    colors.insert([c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent].map { Int($0 * 20) })
+                }
+            }
+            return colors.count > 3
+        }
+        #expect(try isDrawn())
+        // Laid out as the page is made, before it knows its window.
+        tv.pagePlacement = false
+        tv.textContainerInset = NSSize(width: 32, height: inset.height)
+        tv.needsLayout = true
+        window.layoutIfNeeded()
+        tv.pagePlacement = true
+        tv.needsLayout = true
+        window.layoutIfNeeded()
+        #expect(tv.textContainerInset == inset)
+        pump(0.2)
+        #expect(tv.textLayoutManager?.textViewportLayoutController.viewportBounds.minX == -inset.width)
+        #expect(try isDrawn())
+    }
+
     @Test func spellingFollowsTheSetting() throws {
         let desk = try Desk("Title\nbody")
         defer { desk.close() }

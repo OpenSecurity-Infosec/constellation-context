@@ -470,6 +470,7 @@ final class ContextTextView: NSTextView {
         let inset = NSSize(width: page.sideInset, height: max(ZenMetrics.textInset.height, page.titleTop - ZenMetrics.headerHeight) + (bottomExtra + typewriterRoom) / 2)
         guard abs(inset.width - textContainerInset.width) > 0.01 || abs(inset.height - textContainerInset.height) > 0.01 else { return }
         textContainerInset = inset
+        needsLayout = true
     }
 
     /// The caret is two points wide.
@@ -1294,8 +1295,12 @@ final class ContextTextView: NSTextView {
     }
 
     override func layout() {
-        super.layout()
+        // Before the text is laid out. A new inset after it empties what was
+        // laid out, and AppKit drops the request for another pass that is made
+        // inside this one: the page then stayed blank until something else
+        // asked.
         placePage()
+        super.layout()
         held?.placeChips()
         if heightForPlace > 0 { heightForPlace = 0 }
         vim?.placeCursor()

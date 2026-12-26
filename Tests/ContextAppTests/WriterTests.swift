@@ -91,6 +91,14 @@ final class WriterDesk {
         #expect(condition(), "\(what)")
     }
 
+    /// The same without letting another test in between, for one that has
+    /// changed the settings they all share. Not for what a model says.
+    func hold(_ what: String, _ condition: () -> Bool) {
+        let end = ContinuousClock.now + .seconds(60)
+        while !condition(), ContinuousClock.now < end { desk.pump(0.01) }
+        #expect(condition(), "\(what)")
+    }
+
     /// Until the suggester has nothing left to wait for.
     func quiet() async {
         // Each model that is asked keeps one task for its answer limit.
@@ -379,13 +387,6 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
     /// The words and the model row stay at the caret when the page is styled
     /// again or gets another width, with and without text below them.
     @Test(arguments: [true, false]) func theSuggestionStaysAtTheCaretWhenThePageIsRestyled(isLast: Bool) async throws {
-        let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
-        defer {
-            (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = saved
-            ContextTheme.themeChanged()
-        }
-        (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = (18, .navy)
-        ContextTheme.themeChanged()
         let above = "What we found\nMost of it held up.\n## Two things\n- [x] done task here\n- [ ] open task here\nThe team patches fast."
         let text = isLast ? above : above + "\nWhat comes after."
         let w = try WriterDesk(text, models: ["muse-ember-1.1", "claude-opus-5-6"]) { transport, _ in
@@ -401,12 +402,23 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         w.tv.keyDown(with: w.key(48, "\t", flags: .control))
         await w.until("both") { w.ext.suggester?.choices.count == 2 }
 
+        // No `await` from here on: the look is shared with the other tests.
+        let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
+        defer {
+            (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = saved
+            ContextTheme.themeChanged()
+        }
+        (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = (18, .navy)
+        ContextTheme.themeChanged()
+        w.hold("navy") { w.tv.insertionPointColor == ContextTheme.color(.accent, in: .navy) }
+        w.desk.pump(0.3)
+
         func place(_ index: Int) -> NSRect {
             let onScreen = w.tv.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)
             return w.tv.convert(window.convertFromScreen(onScreen), from: nil)
         }
-        func check(_ note: String) async {
-            await w.until("\(note): at the caret") {
+        func check(_ note: String) {
+            w.hold("\(note): at the caret") {
                 abs(w.ext.ghost.frame.minY - place(caret).minY) < 0.5
                     && abs(w.ext.ghost.firstIndent + w.ext.ghost.frame.minX - place(caret).minX) < 0.5
             }
@@ -414,17 +426,17 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
             #expect(w.ext.strip.frame.minY >= w.ext.ghost.frame.maxY, "\(note)")
             #expect(w.ext.ghost.frame.height >= w.ext.ghost.height(forWidth: w.ext.ghost.frame.width), "\(note)")
             if !isLast {
-                await w.until("\(note): room below") { place(caret + 1).minY >= w.ext.strip.frame.maxY }
+                w.hold("\(note): room below") { place(caret + 1).minY >= w.ext.strip.frame.maxY }
             }
             #expect(w.tv.string == text, "\(note)")
         }
-        await check("first")
+        check("first")
 
         ContextSettings.shared.colorTheme = .paper
         ContextTheme.themeChanged()
-        await w.until("paper") { w.tv.insertionPointColor == ContextTheme.color(.accent, in: .paper) }
+        w.hold("paper") { w.tv.insertionPointColor == ContextTheme.color(.accent, in: .paper) }
         w.desk.pump(0.3)
-        await check("theme")
+        check("theme")
 
         // What the Settings window does for a new text size.
         ContextSettings.shared.fontSize = 24
@@ -432,13 +444,13 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         w.tv.refreshStyling()
         w.desk.pump(0.3)
         #expect(w.ext.ghost.font.pointSize == 24)
-        await check("size")
+        check("size")
 
         let wide = w.ext.ghost.frame.width
         window.setFrame(NSRect(x: 80, y: 80, width: 640, height: 760), display: true)
-        await w.until("narrow") { (w.tv.textContainer?.size.width ?? wide) < wide }
+        w.hold("narrow") { (w.tv.textContainer?.size.width ?? wide) < wide }
         w.desk.pump(0.3)
-        await check("width")
+        check("width")
     }
 
     /// In every theme the faded words can be read, and are not the color of
@@ -461,6 +473,13 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
 
     /// The Mac turns light or dark while the models show.
     @Test func theModelRowFollowsTheAppearance() async throws {
+        let w = try WriterDesk(page, models: ["muse-ember-1.1", "claude-opus-5-6"])
+        defer { w.close() }
+        let window = try #require(w.tv.window)
+        await w.until("shown") { w.shown != nil }
+        w.tv.keyDown(with: w.key(48, "\t", flags: .control))
+        await w.until("both") { w.ext.suggester?.choices.count == 2 }
+        // No `await` from here on, as above.
         let saved = ContextSettings.shared.colorTheme
         defer {
             ContextSettings.shared.colorTheme = saved
@@ -468,12 +487,7 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         }
         ContextSettings.shared.colorTheme = .paper
         ContextTheme.themeChanged()
-        let w = try WriterDesk(page, models: ["muse-ember-1.1", "claude-opus-5-6"])
-        defer { w.close() }
-        let window = try #require(w.tv.window)
-        await w.until("shown") { w.shown != nil }
-        w.tv.keyDown(with: w.key(48, "\t", flags: .control))
-        await w.until("both") { w.ext.suggester?.choices.count == 2 }
+        w.hold("paper") { w.tv.insertionPointColor == ContextTheme.color(.accent, in: .paper) }
         let filled = try #require(w.ext.strip.subviews.compactMap { $0 as? StripButton }.first { $0.title.contains("Take it") })
         for dark in [true, false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
