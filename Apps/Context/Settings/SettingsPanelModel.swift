@@ -1,6 +1,7 @@
 import AppKit
 import ContextAI
 import ContextDomain
+import ContextStore
 import Foundation
 import Observation
 
@@ -73,6 +74,8 @@ final class SettingsPanelModel {
         /// Asks for the projects' context files again. Called when the file is
         /// written, unlike the others, because that is what they read.
         var hiddenListChanged: @MainActor () -> Void = { HiddenListRelayer.changed() }
+        /// Puts the changed keys on the menu and the global hotkey.
+        var keysChanged: @MainActor () -> Void = { KeyBindings.applyLive() }
     }
 
     /// What the panel shows. A cache of the store, refreshed on every
@@ -80,6 +83,16 @@ final class SettingsPanelModel {
     var settings: ContextSettings
     var selectedTab: SettingTab = .general
     var query = ""
+    /// Whether the find field is drawn in the title row. Closed at rest.
+    var finding = false
+    /// The key chip being changed, and the sentence when a key is refused.
+    var recordingSlot: KeySlot?
+    /// The listener for a key being changed. Owned here so the window can stop it.
+    let keyRecorder = KeyRecorder()
+    var keyError: String?
+    /// The job chosen on the Models tab, and the AI chosen on the AIs tab.
+    var selectedJob = "fillIn"
+    var selectedAI: String?
     var highlightedID: String?
     /// Text typed into the endpoint and model fields, committed on Return,
     /// on losing focus, and when the window closes.
@@ -95,6 +108,9 @@ final class SettingsPanelModel {
     /// themselves. Refreshed from `turnAgentNamesProvider` when the panel
     /// comes to the front; tests inject made-up names.
     var turnAgentNames: [String] = []
+    /// When each AI first and last made a turn here, and what it did this
+    /// week, by name. Empty unless `turnsProvider` is set.
+    var agentActivity: [String: AIActivity] = [:]
     /// "No AI ever sees", in HiddenListModel.swift.
     var isAddingHiddenTag = false
     var hiddenTagDraft = ""
@@ -114,6 +130,13 @@ final class SettingsPanelModel {
     /// from. Empty in tests unless injected; production passes a reader
     /// over the live workspace.
     @ObservationIgnored let turnAgentNamesProvider: @MainActor () -> [String]
+    /// The menu's keys, for clash checks. Tests inject a fixed list.
+    @ObservationIgnored var menuKeysProvider: () -> [MenuKey] = { KeyBindings.liveMenuKeys() }
+    /// Every turn on record, for "Last here" and "This week". Set by the
+    /// window; when nil, only `turnAgentNamesProvider` is asked.
+    @ObservationIgnored var turnsProvider: (@MainActor () -> [AgentTurn])?
+    /// The clock, so a test can say what day it is.
+    @ObservationIgnored var now: () -> Date = { Date() }
     /// The panel's one undo manager, handed to the window by its delegate.
     /// Text fields being edited keep their own typing undo.
     @ObservationIgnored let undoManager: UndoManager
@@ -163,7 +186,7 @@ final class SettingsPanelModel {
     var canRedo: Bool { undoManager.canRedo }
 
     static func title(for id: String) -> String {
-        SettingsRegistry.info(id)?.title ?? id
+        SettingsRegistry.info(id)?.title ?? SettingsContributions.binding(for: id)?.title ?? id
     }
 
     static func effectiveEndpoint(_ settings: ContextSettings) -> String {
@@ -189,7 +212,13 @@ final class SettingsPanelModel {
     /// what they call themselves, already cleaned when the turn began;
     /// they are cleaned again here and never taken from note text.
     func refreshTurnAgentNames() {
-        turnAgentNames = turnAgentNamesProvider()
+        if let turnsProvider {
+            let turns = turnsProvider()
+            turnAgentNames = turns.map(\.agent)
+            agentActivity = AIActivity.make(from: turns, now: now())
+        } else {
+            turnAgentNames = turnAgentNamesProvider()
+        }
     }
 
     // MARK: - Tabs and find
@@ -199,6 +228,7 @@ final class SettingsPanelModel {
         SettingTab.allCases.filter { tab in
             shownInfos.contains { $0.tab == tab }
                 || (tab == .knowledge && SettingsShown.customIDs.contains(SettingsShown.linkedVaultsID))
+                || SettingsContributions.tabViews[tab] != nil
         }
     }
 
@@ -359,6 +389,36 @@ final class SettingsPanelModel {
     }
 
     // MARK: - AIs: who may read, suggest or write
+
+    /// What one AI has done here: dates and this week's counts. Numbers
+    /// only; no note names or text are kept.
+    struct AIActivity: Equatable, Sendable {
+        var first: Date
+        var last: Date
+        var weekNotes: Int
+        var weekUndone: Int
+
+        static func make(from turns: [AgentTurn], now: Date) -> [String: AIActivity] {
+            let weekAgo = now.addingTimeInterval(-7 * 24 * 3600)
+            var found: [String: AIActivity] = [:]
+            var notes: [String: Set<String>] = [:]
+            for turn in turns {
+                guard let name = AgentName.clean(turn.agent) else { continue }
+                var entry = found[name] ?? AIActivity(first: turn.started, last: turn.started, weekNotes: 0, weekUndone: 0)
+                entry.first = min(entry.first, turn.started)
+                entry.last = max(entry.last, turn.started)
+                if turn.started >= weekAgo {
+                    for change in turn.changes where change.state != .dropped {
+                        notes[name, default: []].insert(change.path)
+                    }
+                    entry.weekUndone += turn.changes.filter { $0.state == .undone }.count
+                }
+                found[name] = entry
+            }
+            for (name, paths) in notes { found[name]?.weekNotes = paths.count }
+            return found
+        }
+    }
 
     /// One row of the AIs tab: an AI the person has decided about, or one
     /// that has made a turn in this vault and so is on Reads until decided.
@@ -567,7 +627,7 @@ final class SettingsPanelModel {
             case ("usage.atLimit", .text(let v)): current.usage.atLimit = v.flatMap(AtLimit.init(rawValue:)) ?? .pauseBackground
             case ("usage.paused", .bool(let v)): current.usage.paused = v
             case ("ais.trustedEditsSaveRightAway", .bool(let v)): current.ais.trustedEditsSaveRightAway = v
-            default: break
+            default: SettingsContributions.binding(for: id)?.set(&current, value)
             }
         }
         settings = store.get()
@@ -590,7 +650,7 @@ final class SettingsPanelModel {
         case ("showMenuBarExtra", .bool): relayers.menuBarChanged()
         case ("showInDock", .bool): relayers.dockChanged()
         case ("clipboardHistory", .bool): relayers.clipboardChanged()
-        default: break
+        default: SettingsContributions.binding(for: id)?.relay?(value, relayers)
         }
     }
 
@@ -611,7 +671,7 @@ final class SettingsPanelModel {
         case "usage.atLimit": .text(settings.usage.atLimit.rawValue)
         case "usage.paused": .bool(settings.usage.paused)
         case "ais.trustedEditsSaveRightAway": .bool(settings.ais.effectiveTrustedEditsSaveRightAway)
-        default: .bool(false)
+        default: SettingsContributions.binding(for: id)?.get(settings) ?? .bool(false)
         }
     }
 

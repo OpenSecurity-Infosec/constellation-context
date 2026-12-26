@@ -280,6 +280,9 @@ final class FileHost {
     private(set) var isGettingReady = false
 
     private(set) var isOpen = false
+    /// The open file has a watch on it that is not being replaced. A change
+    /// in between is only found by looking.
+    var isListening: Bool { file?.watch != nil && !isRenewing }
     /// What AIs get of the open file, and the marks on its pages.
     let marks = AIReadingModel()
 
@@ -458,7 +461,7 @@ final class FileHost {
         drop()
         shown += 1
         pane = FilePane.make(for: found, marks: marks, openOutside: { [weak self] in self?.openOutside() },
-                             onRetry: { [weak self] in self?.retry() },
+                             onRetry: { [weak self] in self?.retry() }, host: self,
                              board: { board($0, camera: camera) })
         if pane?.board != nil { file = found.at(found.url, found.watch) }
         onShown()
@@ -595,6 +598,9 @@ final class FileHost {
             isRenewing = false
             self.file = next
             if needsRenewing { return renew() }
+            // Nothing to listen to: the file was moved or deleted before the
+            // watch was put on it, and no notice will ever come. Look now.
+            if next.watch == nil { changed(current) }
             if let board = pane?.board, let version, version != board.place?.version { board.fileMayHaveChanged() }
         }
     }
@@ -658,6 +664,10 @@ final class FileHost {
                 follow(path)
                 onChanged()
             case .moved(let path):
+                // Done looking before the move is passed on: the selection
+                // may stay as it is, and nothing else would reset this.
+                isLooking = false
+                hasMissed = false
                 onChanged()
                 return onMoved(path)
             case .gone where !certain:

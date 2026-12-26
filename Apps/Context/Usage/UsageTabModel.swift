@@ -160,6 +160,9 @@ final class UsageTabModel {
         settingsChanged()
     }
 
+    /// Takes the daily limit away (0 is "No limit").
+    func clearDailyLimit() { setDailyLimit(0) }
+
     func adjustDailyLimit(bySteps steps: Int) {
         panel.adjustDailyLimit(bySteps: steps)
         settingsChanged()
