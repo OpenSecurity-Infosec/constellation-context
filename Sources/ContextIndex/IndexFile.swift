@@ -5,7 +5,7 @@ import Foundation
 /// The index file: its tables, which version it is, and what an SQLite error
 /// says about it.
 enum IndexFile {
-    static let schemaVersion: Int32 = 6
+    static let schemaVersion: Int32 = 7
 
     /// The database and the files SQLite keeps beside it.
     static let suffixes = ["", "-wal", "-shm", "-journal", ".lock"]
@@ -48,6 +48,13 @@ enum IndexFile {
       id INTEGER PRIMARY KEY REFERENCES item(id) ON DELETE CASCADE,
       title TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL
     );
+    -- The pages of a PDF and the tables of a database: from which byte of the
+    -- text (UTF-8) each one goes on.
+    CREATE TABLE place(
+      item INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+      at INTEGER NOT NULL, name TEXT NOT NULL
+    );
+    CREATE INDEX place_item ON place(item, at);
     CREATE INDEX item_recent ON item(coalesce(opened, modified) DESC);
     CREATE INDEX item_ai_kind ON item(ai_kind, coalesce(opened, modified) DESC) WHERE ai_kind IS NOT NULL;
     CREATE INDEX item_companion ON item(companion_of) WHERE companion = 1;

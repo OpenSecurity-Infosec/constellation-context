@@ -33,6 +33,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     private var drawn: [FinderRow] = []
     private var filling: Task<Void, Never>?
     private var isMarking = false
+    private var themes: WhiteboardThemeWatch?
 
     static let top: CGFloat = 62
     static let listGap: CGFloat = 12
@@ -49,6 +50,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         build()
         model.onChange = { [weak self] in self?.show($0) }
         model.onReady = { [weak self] in self?.open($0, beside: $1) }
+        themes = WhiteboardThemeWatch { [weak self] in self?.themeChanged() }
         // The hint for ⌘⌫ depends on where the cursor is.
         NotificationCenter.default.addObserver(self, selector: #selector(cursorMoved), name: NSTextView.didChangeSelectionNotification, object: nil)
     }
@@ -63,20 +65,14 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         setAccessibilityRole(.group)
         setAccessibilityLabel("Find")
 
-        glass.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
-        glass.contentTintColor = ContextTheme.color(.secondary)
+        glass.image = KindIcon.search.image(20)
         glass.setAccessibilityElement(false)
 
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 20)
-        field.textColor = ContextTheme.ink
         field.usesSingleLineMode = true
-        field.placeholderAttributedString = NSAttributedString(string: actions.ask == nil ? "Find" : "Find or ask", attributes: [
-            .font: NSFont.systemFont(ofSize: 20), .foregroundColor: ContextTheme.color(.tertiary),
-        ])
         field.cell?.isScrollable = true
         field.delegate = self
         field.setAccessibilityLabel("Find")
@@ -135,18 +131,41 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             scroll.automaticallyAdjustsContentInsets = false
         }
 
-        message.textColor = ContextTheme.color(.secondary)
         message.alignment = .center
         message.setAccessibilityIdentifier("finder.message")
         for label in [keys, notice] {
             label.font = .systemFont(ofSize: 13)
-            label.textColor = ContextTheme.color(.secondary)
             label.lineBreakMode = .byTruncatingTail
         }
         notice.alignment = .right
         notice.setAccessibilityIdentifier("finder.notice")
         [glass, field, chip, aiChip, list, message, previewScroll, kinds, keys, notice].forEach(addSubview)
         kinds.isHidden = true
+        paint()
+    }
+
+    /// The colors that a control keeps. The finder is made once, and the
+    /// person may choose another theme after that.
+    private func paint() {
+        glass.contentTintColor = ContextTheme.color(.secondary)
+        field.textColor = ContextTheme.ink
+        field.placeholderAttributedString = NSAttributedString(string: actions.ask == nil ? "Find" : "Find or ask", attributes: [
+            .font: NSFont.systemFont(ofSize: 20), .foregroundColor: ContextTheme.color(.tertiary),
+        ])
+        for label in [message, keys, notice] { label.textColor = ContextTheme.color(.secondary) }
+        for chip in [chip, aiChip] { chip.contentTintColor = ContextTheme.ink }
+    }
+
+    private func themeChanged() {
+        paint()
+        needsDisplay = true
+        kinds.needsDisplay = true
+        table.enumerateAvailableRowViews { row, _ in
+            row.needsDisplay = true
+            row.subviews.forEach { $0.needsDisplay = true }
+        }
+        showKeys()
+        showPreview()
     }
 
     override func layout() {
@@ -223,7 +242,6 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             chip.isHidden = project == nil
             if let project, chip.title != "\(project) ×" {
                 chip.title = "\(project) ×"
-                chip.contentTintColor = ContextTheme.ink
                 chip.setAccessibilityLabel("In \(project). Search everything.")
             }
             // Off, it is no chip: the board draws it only while it filters.
@@ -232,7 +250,6 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             if aiChip.title != aiTitle || aiChip.isOn != model.forMyAIs {
                 aiChip.title = aiTitle
                 aiChip.isOn = model.forMyAIs
-                aiChip.contentTintColor = model.forMyAIs ? ContextTheme.ink : ContextTheme.color(.secondary)
                 aiChip.setAccessibilityLabel(model.forMyAIs
                     ? "For my AIs, on. Search everything."
                     : "For my AIs, off. Show only skills, prompts, voices, packs and rules.")
@@ -629,7 +646,7 @@ final class FinderCell: NSView {
 
     private func draw(_ item: FinderItem) {
         let color = item.aiKind.map(Self.color) ?? (isMarked ? ContextTheme.accent : ContextTheme.color(.secondary))
-        Self.sign(of: item, color, isMarked).map { Self.draw($0, centeredIn: NSRect(x: 24, y: 9, width: 18, height: 18)) }
+        KindIcon.of(item).draw(in: NSRect(x: 24, y: 9, width: KindIcon.size, height: KindIcon.size), color)
         // A file for the person's AIs says which kind, where the day would be.
         let when = Self.text(item.aiKind != nil ? item.kindName : item.day.replacingOccurrences(of: "\u{202F}", with: " "), 13, ContextTheme.color(.secondary))
         let whenWidth = ceil(when.size().width)
@@ -689,47 +706,16 @@ final class FinderCell: NSView {
             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
-    private static var symbols: [String: NSImage] = [:]
+    private static var locks: [ColorTheme: NSImage] = [:]
 
-    /// Made once for each name, size, theme and tone.
-    private static func symbol(_ name: String, _ size: CGFloat, _ color: NSColor? = nil, tone: String = "") -> NSImage? {
-        let key = "\(name)|\(size)|\(ContextTheme.current.rawValue)|\(tone)"
-        if let known = symbols[key] { return known }
-        let image = made(name, size, color)
-        symbols[key] = image
+    /// Made once for each theme.
+    private static var lock: NSImage? {
+        let theme = ContextTheme.current
+        if let known = locks[theme] { return known }
+        let image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)?.withSymbolConfiguration(
+            .init(pointSize: 10, weight: .regular).applying(.init(hierarchicalColor: ContextTheme.color(.secondary))))
+        locks[theme] = image
         return image
-    }
-
-    private static func made(_ name: String, _ size: CGFloat, _ color: NSColor?) -> NSImage? {
-        NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(
-            .init(pointSize: size, weight: .regular).applying(.init(hierarchicalColor: color ?? ContextTheme.color(.secondary))))
-    }
-
-    private static var lock: NSImage? { symbol("lock.fill", 10) }
-
-    private static func sign(of item: FinderItem, _ color: NSColor, _ isMarked: Bool) -> NSImage? {
-        let name = if let aiKind = item.aiKind {
-            switch aiKind {
-            case .skill: "sparkle"
-            case .prompt: "text.bubble"
-            case .voice: "waveform"
-            case .pack: "shippingbox"
-            case .rules: "checklist"
-            }
-        } else {
-            switch item.kind {
-        case .note: "note.text"
-        case .text: "doc.plaintext"
-        case .code: "chevron.left.forwardslash.chevron.right"
-        case .image: "photo"
-        case .pdf: "doc.richtext"
-        case .word: "doc.text"
-        case .table: "tablecells"
-            case .board: "scribble"
-            case .other: "doc"
-            }
-        }
-        return symbol(name, 15, color, tone: item.aiKind?.rawValue ?? (isMarked ? "on" : "off"))
     }
 }
 

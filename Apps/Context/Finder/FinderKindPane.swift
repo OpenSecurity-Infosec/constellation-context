@@ -1,30 +1,54 @@
 import AppKit
 import ContextDomain
+import ContextVault
 
 /// The right half for a skill, prompt, voice, pack or rules file: what it is
 /// for, what it comes with and where it lives. Only what Context knows: no
 /// row is drawn for a fact it does not have.
 struct FinderKindFacts: Equatable, Sendable {
     var summary: String
-    /// The tags of the file.
+    /// Tags without their #.
     var tags: [String]
+    /// Folders a skill comes with, for all notes in them.
+    var folders: [String] = []
     /// "the original": every file Context holds is the original.
     var livesIn: [(name: String, state: String)] = [("Context", "the original")]
 
     static func == (a: Self, b: Self) -> Bool {
-        a.summary == b.summary && a.tags == b.tags
+        a.summary == b.summary && a.tags == b.tags && a.folders == b.folders
             && a.livesIn.map(\.name) == b.livesIn.map(\.name) && a.livesIn.map(\.state) == b.livesIn.map(\.state)
     }
+
+    /// What brings it along, as it is written: `#report`, `Clients/`.
+    var comesWith: [String] { tags.map { "#" + $0 } + folders.map { $0 + "/" } }
 
     /// The first paragraph that is words, not a heading, and not too long.
     static func summary(of body: String) -> String {
         for block in body.components(separatedBy: "\n\n") {
             let text = block.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, !text.hasPrefix("#"), !text.hasPrefix("```") else { continue }
-            let one = text.split(whereSeparator: \.isNewline).joined(separator: " ")
-            return one.count > 240 ? String(one.prefix(240)) + "…" : one
+            return shortened(text)
         }
         return ""
+    }
+
+    private static func shortened(_ text: String) -> String {
+        let one = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        return one.count > 240 ? String(one.prefix(240)) + "…" : one
+    }
+}
+
+extension FinderKindFacts {
+    /// A skill comes along by what its own front matter says, and by nothing
+    /// else: a tag in its text brings nothing. One that is not right by the
+    /// format comes with nothing at all.
+    init(of document: MarkdownDocument, isSkill: Bool, path: String, text: String) {
+        self.init(summary: Self.summary(of: document.body), tags: isSkill ? [] : document.tags)
+        guard isSkill, let skill = SkillFile(parsing: text) else { return }
+        if !skill.description.isEmpty { summary = Self.shortened(skill.description) }
+        if skill.isValid(folder: ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent) {
+            (tags, folders) = (skill.contextTags, skill.contextFolders)
+        }
     }
 }
 
@@ -49,7 +73,7 @@ final class FinderKindPane: NSView {
     func show(title: String, kind: String, _ facts: FinderKindFacts) {
         (self.title, self.kind, self.facts) = (title, kind, facts)
         let spoken = [title, kind, facts.summary,
-                      facts.tags.isEmpty ? "" : "Comes with " + facts.tags.map { "#" + $0 }.joined(separator: ", "),
+                      facts.comesWith.isEmpty ? "" : "Comes with " + facts.comesWith.joined(separator: ", "),
                       facts.livesIn.isEmpty ? "" : "Lives in " + facts.livesIn.map { "\($0.name), \($0.state)" }.joined(separator: ", ")]
             .filter { !$0.isEmpty }.joined(separator: ". ")
         setAccessibilityValue(spoken)
@@ -90,12 +114,12 @@ final class FinderKindPane: NSView {
         } else {
             y += 18
         }
-        if !facts.tags.isEmpty {
+        if !facts.comesWith.isEmpty {
             line("Comes with", 13, soft, height: 20)
             y += 24
             var x = left
-            for tag in facts.tags.prefix(8) {
-                let label = Self.text("#" + tag, 14, ink, line: 22).0
+            for one in facts.comesWith.prefix(8) {
+                let label = Self.text(one, 14, ink, line: 22).0
                 let chip = ceil(label.size().width) + 24
                 if x + chip > left + width, x > left { x = left; y += 36 }
                 let box = NSRect(x: x, y: y, width: min(chip, width), height: 28)

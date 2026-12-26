@@ -121,6 +121,34 @@ private func fixed(_ hits: @escaping (String, String?, Bool) -> [SearchHit]) -> 
         #expect(items[3].snippet == "the jump box" && items[3].found == [NSRange(location: 4, length: 8)])
     }
 
+    /// A whiteboard's sign says what it is, and a title is on its row once.
+    @Test func namesAreShort() async throws {
+        let hits = [
+            finderHit("a/Larkspur network.excalidraw", kind: .board),
+            finderHit("a/Plan.excalidraw.md", kind: .board),
+            finderHit("a/hosts.sqlite", kind: .table),
+            finderHit("jump.md", title: "jump box", snippet: "# jump box list"),
+            finderHit("p.md", title: "Plan", snippet: "Planning the jump box"),
+        ]
+        let items = await FinderModel.rows(for: PersonAnswer(hits: hits, terms: ["jump box"])).compactMap(\.item)
+        #expect(items.map(\.name) == ["Larkspur network", "Plan", "hosts.sqlite", "jump box", "Plan"])
+        #expect(items[3].snippet == "list" && items[3].found.isEmpty)
+        #expect(items[4].snippet == "Planning the jump box" && items[4].found == [NSRange(location: 13, length: 8)])
+    }
+
+    @Test func aSkillSaysWhatBringsItAlongOnlyAmongTheThingsForAIs() async throws {
+        var skill = finderHit("Skills/s/SKILL.md", title: "s", snippet: "the jump box", aiKind: .skill)
+        skill.comesWith = ["#report", "Clients/"]
+        let plain = finderHit("Skills/t/SKILL.md", title: "t", snippet: "the jump box", aiKind: .skill)
+        for terms in [[], ["jump box"]] {
+            let answer = PersonAnswer(hits: [skill, plain], terms: terms)
+            let mine = await FinderModel.rows(for: answer, forMyAIs: true).compactMap(\.item)
+            #expect(mine.map(\.snippet) == ["comes with #report, Clients/", "the jump box"] && mine[0].found.isEmpty)
+            let all = await FinderModel.rows(for: answer).compactMap(\.item)
+            #expect(all.map(\.snippet) == ["the jump box", "the jump box"])
+        }
+    }
+
     @Test func oldRowsStayUntilTheNewOnesAndLateAnswersAreDropped() async throws {
         let slow = SlowSearch()
         let model = slow.model()
