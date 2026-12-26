@@ -415,17 +415,18 @@ final class FileHost {
                 let found = try await finder.find(place.url, onlyToLook: place.onlyToLook) { [weak self] in
                     Task { @MainActor in self?.changed(current) }
                 }
-                guard let self, current == self.number, !Task.isCancelled else { return }
+                guard let self, current == self.number, !Task.isCancelled, place.url == self.place?.url else { return }
                 await self.show(found)
             } catch is CancellationError {
             } catch {
-                guard let self, current == self.number, !Task.isCancelled else { return }
+                guard let self, current == self.number, !Task.isCancelled, place.url == self.place?.url else { return }
                 // It is written while it is read. Its writer will be done soon.
                 if !certain, error as? DocumentError == .changedWhileReading {
                     try? await Task.sleep(for: .seconds(1))
                     guard current == self.number, !Task.isCancelled else { return }
                     return self.read(certain: true)
                 }
+                guard await self.pageMayGo(from: place.url), !Task.isCancelled else { return }
                 self.say(error is FileFinder.OwnData
                     ? "This is one of Context’s own databases, so it doesn’t open here."
                     : (error as? DocumentError)?.message ?? "Context can’t open this file.")
@@ -449,6 +450,9 @@ final class FileHost {
             if new.version == board.place?.version, new.onlyToLook == board.onlyToLook { return }
         }
         let isSameKind = file?.format == found.format
+        if !isSameKind {
+            guard await pageMayGo(from: found.url), !Task.isCancelled else { return }
+        }
         file = found
         message = nil
         log = found.format == .sqlite ? FileWatch(found.url.path + "-wal") { [weak self] in
@@ -456,9 +460,11 @@ final class FileHost {
         } : nil
         if isSameKind, let refresh = pane?.refresh {
             let start = ContinuousClock.now
-            await refresh()
-            lastRead = .now - start
-            return onShown()
+            if await refresh() {
+                lastRead = .now - start
+                return onShown()
+            }
+            guard await pageMayGo(from: found.url), !Task.isCancelled else { return }
         }
         let camera = pane?.board?.camera
         drop()
@@ -576,6 +582,26 @@ final class FileHost {
         return true
     }
 
+    /// Before a page goes because its file is gone or another kind: what was
+    /// typed is put in a file. False when the page stays, because typing goes
+    /// on in a copy or nothing takes it, and when another file is open by now.
+    private func pageMayGo(from url: URL) async -> Bool {
+        let current = number
+        if let settle = pane?.settle, await !settle() { return false }
+        return current == number && url == place?.url
+    }
+
+    /// For the page that is being made: it calls this with the path of the
+    /// copy that typing goes on in, and that is the open file from then on.
+    func follower() -> (String) -> Void {
+        let current = number
+        return { [weak self] path in
+            guard let self, current == number else { return }
+            follow(path)
+            onChanged()
+        }
+    }
+
     private func follow(_ path: String) {
         guard let workspace = place?.workspace else { return }
         let url = workspace.vault.url(forRelativePath: path)
@@ -655,6 +681,8 @@ final class FileHost {
             let found = await finder.place(of: file, in: place.workspace?.vault)
             guard current == number else { return }
             switch found {
+            // The page went on in another file meanwhile, and is told of that one.
+            case _ where place.url != self.place?.url || file.url != place.url: break
             // A database's changes may be in its log only.
             case .same where !hasEvent || file.format != .sqlite: break
             case .same, .changed:
@@ -684,14 +712,10 @@ final class FileHost {
                     _ = keepsBoard()
                     break
                 }
-                // What was typed is in a copy, and the page goes on with that.
-                if let path = await pane?.goesOnAt?() {
+                guard await pageMayGo(from: place.url) else {
                     guard current == number else { return }
-                    follow(path)
-                    onChanged()
                     break
                 }
-                guard current == number else { return }
                 pane?.board?.discard()
                 say("This file was deleted or moved out of your vault.")
                 onChanged()

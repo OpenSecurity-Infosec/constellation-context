@@ -43,8 +43,13 @@ struct CodeIO {
             elsewhere: { vault(workspace, path: $0, url: workspace.vault.url(forRelativePath: $0)) })
     }
 
+    /// Nil also when it is another kind of file by now, such as a drawing: the
+    /// Library shows that with another page.
     nonisolated static func read(_ url: URL) async -> CodeDisk.Loaded? {
-        await Task.detached { try? CodeDisk.read(url) }.value
+        await Task.detached {
+            guard (try? DocumentRecognizer.recognize(url))?.kind == .code else { return nil }
+            return try? CodeDisk.read(url)
+        }.value
     }
 }
 
@@ -77,12 +82,23 @@ final class CodeFileModel {
     @ObservationIgnored var checkDelay = Duration.milliseconds(250)
     /// How long after a closed page couldn't be saved it is tried again.
     @ObservationIgnored var retryDelay = Duration.seconds(5)
+    /// How long a file may be away, or half written, before typing goes on in
+    /// a copy: some programs take a file away before they put the new one there.
+    @ObservationIgnored var returnDelay = Duration.seconds(1)
     /// The page shows another text: the file changed outside.
     @ObservationIgnored var onAdopt: (String) -> Void = { _ in }
     /// The report is new.
     @ObservationIgnored var onReport: () -> Void = {}
     /// Takes the person to the first problem.
     @ObservationIgnored var onShowProblems: () -> Void = {}
+    /// Does what the sentence about the first problem offers.
+    @ObservationIgnored var onFix: () -> Void = {}
+    /// Typing goes on in the copy at this path in the vault. Whoever shows the
+    /// file shows that one from now on.
+    @ObservationIgnored var onGoesOn: (String) -> Void = { _ in }
+    /// The page has no room under the row of the first problem, because the
+    /// line goes on below it: the sentence stands at the foot instead.
+    var problemIsInFoot = false
     /// The page hands over what it still holds: letters an input method is
     /// composing, a drop that isn't over. For a moment that has no later.
     @ObservationIgnored var takePage: () -> Void = {}
@@ -90,8 +106,6 @@ final class CodeFileModel {
     /// calls `pageIsFree` when it can.
     @ObservationIgnored var isPageBusy: () -> Bool = { false }
 
-    /// The path in the vault of the copy that typing went on in.
-    @ObservationIgnored private(set) var movedTo: String?
     /// Whose page the handlers above belong to.
     @ObservationIgnored weak var page: AnyObject?
 
@@ -248,14 +262,14 @@ final class CodeFileModel {
     // MARK: - Save
 
     /// Everything that reads or writes the file, one after another.
-    private func inTurn(_ work: @escaping @MainActor () async -> Void) async {
+    private func inTurn<Answer: Sendable>(_ work: @escaping @MainActor () async -> Answer) async -> Answer {
         let previous = line
         let task = Task {
             await previous?.value
-            await work()
+            return await work()
         }
-        line = task
-        await task.value
+        line = Task { _ = await task.value }
+        return await task.value
     }
 
     /// Saves what is typed. A text that is the file's own bytes writes nothing.
@@ -265,7 +279,12 @@ final class CodeFileModel {
     }
 
     private func write() async {
-        guard let io, !isSafe else { return }
+        guard let io else { return }
+        guard !isSafe else {
+            // Undone, perhaps, after a save that failed: nothing is unsaved now.
+            if couldNotSave { (couldNotSave, status) = (false, nil) }
+            return
+        }
         let data = Data(text.utf8), flushed = flushes
         writingVersion = Workspace.boardVersion(data)
         defer { writingVersion = nil }
@@ -289,6 +308,7 @@ final class CodeFileModel {
     /// goes on in the new file.
     private func keepAside() async {
         guard let io else { return }
+        var hasWaited = false
         while true {
             guard await putAside(Data(text.utf8), io), let aside else {
                 (couldNotSave, status) = (true, "Another program changed this file, and Context couldn’t keep your version. It is still here, unsaved.")
@@ -297,6 +317,11 @@ final class CodeFileModel {
             let now = await io.load()
             // Typing went on meanwhile, and goes along before the page changes.
             guard aside.version == textVersion else { continue }
+            if now == nil, !hasWaited {
+                hasWaited = true
+                try? await Task.sleep(for: returnDelay)
+                continue
+            }
             couldNotSave = false
             guard let now else {
                 status = io.isGone()
@@ -304,7 +329,7 @@ final class CodeFileModel {
                     : "This file changed outside Context into something that can’t be shown here. Your text is saved as “\(aside.copy.name)”, and typing goes on there."
                 guard let elsewhere = io.elsewhere?(aside.copy.path) else { return }
                 (self.io, load, version, self.aside) = (elsewhere, elsewhere.load, aside.version, nil)
-                movedTo = aside.copy.path
+                if !isClosed { onGoesOn(aside.copy.path) }
                 return
             }
             status = "This file changed outside Context. Your version is saved as “\(aside.copy.name)”."
@@ -340,22 +365,40 @@ final class CodeFileModel {
 
     /// The file may have changed: the host saw it. What this model saved
     /// itself is not news, and a change under unsaved typing is kept aside.
-    func refresh() async {
-        guard !isClosed else { return }
-        await inTurn { await self.follow() }
+    /// False when this page can't show the file any more.
+    @discardableResult
+    func refresh() async -> Bool {
+        guard !isClosed else { return true }
+        return await inTurn { await self.follow() }
     }
 
-    /// The host has found that the file is gone. What is typed is put in a copy
-    /// now, if it wasn't yet; nil when there is nothing that isn't in the file.
-    func goOnElsewhere() async -> String? {
+    /// The file is gone or another kind, so the page may go. What is typed is
+    /// put in a file now, if it wasn't yet. False when no file takes it.
+    func settle() async -> Bool {
+        takePage()
         await saveNow()
-        defer { movedTo = nil }
-        return movedTo
+        return hasNothingUnsaved
     }
 
-    private func follow() async {
-        guard !isClosed, let load, let now = await load(), now.version != version else { return }
+    private var hasNothingUnsaved: Bool { io == nil || isSafe }
+
+    private func follow() async -> Bool {
+        guard !isClosed, let load else { return true }
+        var now = await load()
+        if now == nil, hasNothingUnsaved {
+            // It may be half written.
+            try? await Task.sleep(for: returnDelay)
+            now = await load()
+        }
+        guard let now else {
+            if hasNothingUnsaved { return false }
+            // What is typed goes on in a copy, and doesn't wait for the timer.
+            await write()
+            return true
+        }
+        guard now.version != version else { return true }
         if isPageBusy() { hasNews = true } else if io != nil, isDirty { await keepAside() } else { adopt(now) }
+        return true
     }
 
     /// The page goes away. What it holds is saved, beside the file if the file
@@ -422,6 +465,7 @@ enum CodeFilePane {
             onlyToLook: CodeDisk.onlyToLook(path: path, url: file.url, hasWorkspace: workspace != nil),
             io: workspace.flatMap { workspace in path.map { CodeIO.vault(workspace, path: $0, url: file.url) } },
             load: { [url = file.url] in await CodeIO.read(url) })
+        model.onGoesOn = host.follower()
         return pane(model)
     }
 
@@ -429,7 +473,7 @@ enum CodeFilePane {
         FilePane(
             view: AnyView(CodeFileView(model: model)),
             refresh: { await model.refresh() },
-            goesOnAt: { await model.goOnElsewhere() },
+            settle: { await model.settle() },
             close: { await model.close() })
     }
 }
@@ -451,6 +495,11 @@ struct CodeFileView: View {
             if let status = model.status {
                 Text(status).accessibilityIdentifier("library.code.status")
             }
+            if model.problemIsInFoot, let error = model.lastReport.error {
+                ProblemRow.Line(message: error.message, fix: model.isEditable && error.fix != nil ? { model.onFix() } : nil)
+                    .frame(height: CodeLook.scaled(30))
+                    .help(error.message)
+            }
             if let found = model.lastReport.sentence {
                 Button { model.onShowProblems() } label: { Text(found).lineLimit(1).truncationMode(.tail) }
                     .buttonStyle(.plain)
@@ -459,6 +508,8 @@ struct CodeFileView: View {
                     .accessibilityIdentifier("library.code.problems")
             }
         }
+        // The button would touch the text above it.
+        .padding(.top, model.problemIsInFoot ? 10 : 0)
         .font(.system(size: 14))
         .foregroundStyle(Color.ctx(.secondary))
         .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)

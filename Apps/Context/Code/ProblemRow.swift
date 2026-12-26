@@ -4,7 +4,8 @@ import SwiftUI
 
 /// The sentence under the line of the first problem, with the one edit that
 /// puts it right where there is one. It lies in room the page keeps free, and
-/// is no part of the text.
+/// is no part of the text. When the line goes on below the problem there is no
+/// such room, and the foot of the page has the same `Line`.
 @MainActor
 final class ProblemRow: NSView {
     var onFix: () -> Void = {}

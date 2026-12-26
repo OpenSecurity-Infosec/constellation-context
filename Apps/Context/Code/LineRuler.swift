@@ -31,7 +31,7 @@ final class ProblemMarkView: NSView {
     }
 }
 
-/// The tint across the page behind the line of the first problem.
+/// The tint across the page behind the row of the first problem.
 @MainActor
 final class ProblemBand: NSView {
     override func draw(_ dirtyRect: NSRect) {

@@ -31,6 +31,10 @@ final class CodeExtension: NSObject, EditorExtension {
     private(set) var shownProblem: (problem: CodeProblem, at: Int)?
     private let band = ProblemBand()
     private let row = ProblemRow()
+    /// How wide the page was when the sentence went to the foot. It stays there
+    /// until that, the text or the answer changes: taking its room away can
+    /// hide the scroller, which makes the page wider, which could give it room again.
+    private var footWidth: CGFloat?
     /// How many times the reader was made again from the whole text: on a new
     /// text, or when it fell behind. Typing must not add to it.
     private(set) var rebuilds = 0
@@ -93,6 +97,7 @@ final class CodeExtension: NSObject, EditorExtension {
             highlighter.edit(NSRange(location: change.at, length: change.old.count), with: String(decoding: change.new, as: UTF16.self))
         }
         if let shown = shownProblem { shownProblem?.at = edit.place(of: shown.at, lineStart: false) }
+        footWidth = nil
         paint()
         refreshSides()
         scheduleMore()
@@ -104,6 +109,7 @@ final class CodeExtension: NSObject, EditorExtension {
         guard lines == nil else { return }
         highlighter = CodeHighlighter(language: model.language, text: storage.string)
         rebuilds += 1
+        footWidth = nil
         storage.beginEditing()
         storage.setAttributes(CodeLook.base(), range: NSRange(location: 0, length: storage.length))
         storage.endEditing()
@@ -184,7 +190,7 @@ final class CodeExtension: NSObject, EditorExtension {
         let tokens = colors.tokens(for: highlighter) ?? []
         storage.beginEditing()
         storage.setAttributes(CodeLook.base(), range: range)
-        if let line = problemLine(in: storage), NSIntersectionRange(line, range).length > 0,
+        if !model.problemIsInFoot, let line = problemLine(in: storage), NSIntersectionRange(line, range).length > 0,
            let style = CodeLook.base(room: CodeLook.problemRoom)[.paragraphStyle] {
             storage.addAttribute(.paragraphStyle, value: style, range: line)
         }
@@ -225,7 +231,7 @@ final class CodeExtension: NSObject, EditorExtension {
     }
 
     /// Everything beside and under the text: numbers, marks, the tint behind
-    /// the problem's line and the sentence under it.
+    /// the problem's row and the sentence under it.
     func refreshSides() {
         let wasBusy = isBusy
         isBusy = true
@@ -239,16 +245,30 @@ final class CodeExtension: NSObject, EditorExtension {
         guard let shownProblem, let line = problemLine(in: storage), line.length > 0,
               // Far away its place is only a guess, and nobody sees it.
               NSIntersectionRange(line, paintedRange(in: storage)).length > 0,
-              let first = letterTop(at: line.location), let last = letterTop(at: NSMaxRange(line) - 1) else {
+              let letters = letterTop(at: min(shownProblem.at, storage.length - 1)), let last = letterTop(at: NSMaxRange(line) - 1) else {
             band.isHidden = true
-            row.isHidden = true
-            if tv.heightForChips != 0 { tv.heightForChips = 0 }
+            hideRow()
+            if shownProblem == nil, model.problemIsInFoot { model.problemIsInFoot = false }
             return
         }
-        let spare = CodeLook.spareRoom / 2, top = first - spare, bottom = last - spare + CodeLook.lineHeight
+        // Of a line that wraps only the row with the problem, or a file that
+        // is one long line would be tinted from top to bottom.
+        let top = letters - CodeLook.spareRoom / 2, bottom = top + CodeLook.lineHeight
         band.frame = NSRect(x: 0, y: scroll.convert(NSPoint(x: 0, y: top), from: tv).y, width: scroll.bounds.width, height: bottom - top)
         band.needsDisplay = true
         band.isHidden = false
+        // Room can be made below a line, not between its rows.
+        // Before the page has its width every line seems to wrap.
+        if scroll.contentView.bounds.width > CodeLook.scaled(100) {
+            let isInFoot = last - letters > 1 || (model.problemIsInFoot && footWidth == scroll.bounds.width)
+            footWidth = isInFoot ? scroll.bounds.width : nil
+            if isInFoot != model.problemIsInFoot {
+                model.problemIsInFoot = isInFoot
+                if isInFoot, let plain = CodeLook.base()[.paragraphStyle] { storage.addAttribute(.paragraphStyle, value: plain, range: line) }
+                paint()
+            }
+        }
+        guard !model.problemIsInFoot else { return hideRow() }
         row.show(shownProblem.problem, canFix: model.isEditable && shownProblem.problem.fix != nil)
         let left = tv.textContainerOrigin.x
         row.frame = NSRect(
@@ -258,6 +278,11 @@ final class CodeExtension: NSObject, EditorExtension {
         // Under the last line the page itself keeps no room.
         let needed = row.frame.maxY + CodeLook.scaled(7)
         if abs(tv.heightForChips - needed) > 0.5 { tv.heightForChips = needed }
+    }
+
+    private func hideRow() {
+        row.isHidden = true
+        if let tv = textView, tv.heightForChips != 0 { tv.heightForChips = 0 }
     }
 
     /// Does what the sentence says, as one step that ⌘Z takes back. Nothing
@@ -313,7 +338,8 @@ final class CodeExtension: NSObject, EditorExtension {
                 rows.append(Row(line: line, top: top, height: height))
             } else if storage.length > 0, let before = letterTop(at: storage.length - 1) {
                 // The empty line after the last line break.
-                let room = problemLine(in: storage).map { NSMaxRange($0) == storage.length } == true ? CodeLook.problemRoom : 0
+                let isBelowSentence = !model.problemIsInFoot && problemLine(in: storage).map { NSMaxRange($0) == storage.length } == true
+                let room = isBelowSentence ? CodeLook.problemRoom : 0
                 rows.append(Row(line: line, top: before + CodeLook.lineHeight + room, height: height))
             } else if storage.length == 0 {
                 rows.append(Row(line: line, top: tv.textContainerOrigin.y, height: height))
@@ -334,6 +360,7 @@ final class CodeExtension: NSObject, EditorExtension {
         // at once (`textChanged`) and paints, so the reader is not made again.
         if let storage = textView?.textStorage, highlighter.lines.utf16Length != storage.length { return }
         if model.isChecked {
+            footWidth = nil
             shownProblem = model.report.error.flatMap { error in
                 CodeLook.underline(error.range, textLength: highlighter.lines.utf16Length).map { (error, $0.location) }
             }
@@ -475,6 +502,7 @@ extension CodeExtension {
         model.onAdopt = { [weak tv] in tv?.show($0, asStep: false) }
         model.onReport = { [weak self] in self?.reportChanged() }
         model.onShowProblems = { [weak self] in _ = self?.showProblems() }
+        model.onFix = { [weak self] in self?.fix() }
         model.takePage = { [weak self] in self?.takePage() }
         model.isPageBusy = { [weak self] in self?.isPageBusy ?? false }
         model.page = self
@@ -487,6 +515,7 @@ extension CodeExtension {
         model.onAdopt = { _ in }
         model.onReport = {}
         model.onShowProblems = {}
+        model.onFix = {}
         model.takePage = {}
         model.isPageBusy = { false }
         model.page = nil

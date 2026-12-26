@@ -485,6 +485,86 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: desk.url("Work").path).filter { $0.hasPrefix("b") }.isEmpty)
     }
 
+    /// The file becomes something the code page can't show, under someone's
+    /// typing: the page stays with the copy that has the words, and says so.
+    /// Damage past the first bytes leaves it a code file by its looks.
+    /// So do two of the first bytes of a text in UTF-16.
+    @Test(arguments: [Data([0x00, 0x01, 0xFF, 0x80]), Data([0xFF, 0xFE, 0x00, 0x80]), Data(#"{"type": "excalidraw", "elements": []}"#.utf8),
+                      Data("[1]\n".utf8) + Data(repeating: 0x20, count: 9000) + Data([0xFF, 0xFE])])
+    func typingGoesOnInTheCopyWhenTheFileBecomesAnotherKind(theirs: Data) async throws {
+        let desk = try desk(["Work/a.json": "[1]\n"])
+        defer { end(desk) }
+        try await desk.open("Work/a.json")
+        let (tv, code) = try await page(desk, "a.json")
+        tv.insertText("2, ", replacementRange: NSRange(location: 1, length: 0))
+        try SampleFiles.write(theirs, "Work/a.json", in: desk.vault.root)
+        try await codeUntil("the copy is the open file") { desk.model.selection == .file("Work/a (copy).json") }
+        #expect(desk.model.file.name == "a (copy).json" && desk.model.file.message == nil && tv.window != nil && tv.string == "[2, 1]\n")
+        #expect(code.model.status?.contains("Your text is saved as “a (copy).json”, and typing goes on there.") == true)
+        tv.insertText("3, ", replacementRange: NSRange(location: 1, length: 0))
+        try await codeUntil("the copy has it") {
+            (try? String(contentsOf: desk.url("Work/a (copy).json"), encoding: .utf8)) == "[3, 2, 1]\n"
+        }
+        #expect(try Data(contentsOf: desk.url("Work/a.json")) == theirs)
+        // The page is still there after the host has looked at both files.
+        desk.model.file.check()
+        try await Task.sleep(for: .seconds(2))
+        #expect(tv.window != nil && desk.model.selection == .file("Work/a (copy).json"))
+        // With nothing typed the page goes, and there is no copy.
+        desk.model.selection = nil
+        try SampleFiles.write(Data("[1]\n".utf8), "Work/b.json", in: desk.vault.root)
+        try await desk.open("Work/b.json")
+        let (other, _) = try await page(desk, "b.json")
+        try SampleFiles.write(theirs, "Work/b.json", in: desk.vault.root)
+        try await codeUntil("another page") { other.window == nil && desk.model.file.pane != nil }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: desk.url("Work").path).filter { $0.hasPrefix("b") } == ["b.json"])
+    }
+
+    /// A save falls after another program took the file away, and typing goes
+    /// on in a copy. The Library goes along, also when the file comes back.
+    @Test func theLibraryGoesAlongWhereverTypingGoesOn() async throws {
+        let desk = try desk(["Work/a.json": "[1]\n"])
+        defer { end(desk) }
+        try await desk.open("Work/a.json")
+        let (tv, code) = try await page(desk, "a.json")
+        code.model.returnDelay = .zero
+        tv.insertText("2, ", replacementRange: NSRange(location: 1, length: 0))
+        try FileManager.default.removeItem(at: desk.url("Work/a.json"))
+        await code.model.saveNow()
+        try SampleFiles.write(Data("[\"theirs\"]\n".utf8), "Work/a.json", in: desk.vault.root)
+        #expect(desk.model.selection == .file("Work/a (copy).json") && desk.model.file.name == "a (copy).json")
+        desk.model.file.check()
+        try await Task.sleep(for: .seconds(2))
+        #expect(desk.model.selection == .file("Work/a (copy).json") && tv.window != nil && tv.string == "[2, 1]\n")
+        // Their file is opened as any other.
+        try await desk.open("Work/a.json")
+        let theirs = try await page(desk, "a.json").tv
+        try await codeUntil("their file") { theirs.string == "[\"theirs\"]\n" }
+    }
+
+    /// Nothing takes what was typed: the page stays, and says so.
+    @Test func aPageWhoseWordsNothingTakesStays() async throws {
+        let desk = try desk(["Work/a.json": "[1]\n"])
+        defer { end(desk) }
+        try await desk.open("Work/a.json")
+        let (tv, code) = try await page(desk, "a.json")
+        code.model.saveDelay = .seconds(3600)
+        tv.insertText("2, ", replacementRange: NSRange(location: 1, length: 0))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: desk.url("Work").path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: desk.url("Work").path) }
+        let handle = try FileHandle(forWritingTo: desk.url("Work/a.json"))
+        try handle.write(contentsOf: Data([0xFF, 0xFE, 0x00, 0x80]))
+        try handle.close()
+        try await codeUntil("said") { code.model.status?.contains("still here, unsaved") == true }
+        try await Task.sleep(for: .seconds(2))
+        #expect(tv.window != nil && tv.string == "[2, 1]\n" && desk.model.selection == .file("Work/a.json"))
+        // Once it can be kept it is.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: desk.url("Work").path)
+        await code.model.saveNow()
+        #expect(desk.model.selection == .file("Work/a (copy).json"))
+        #expect(try String(contentsOf: desk.url("Work/a (copy).json"), encoding: .utf8) == "[2, 1]\n")
+    }
+
     /// Letters still being composed when the file is left are typing.
     @Test func leavingTheFileWhileComposingKeepsTheLetters() async throws {
         let desk = try desk(["Work/a.json": "[\"a\"]\n"])
@@ -528,6 +608,67 @@ import Testing
         try await codeUntil("the sentence goes") { row.isHidden }
         tv.undo(nil)
         #expect(tv.string == "\n" + broken)
+    }
+
+    /// A file that is one long line, with no comma after one of its numbers.
+    static func oneLine(_ count: Int, withoutCommaAfter missing: Int) -> String {
+        "{" + (0..<count).map { "\"k\($0)\": \($0)" + ($0 == missing ? " " : $0 < count - 1 ? ", " : "") }.joined() + "}"
+    }
+
+    /// Only the row with the problem is tinted, however long its line is. There
+    /// is no room between two rows of a line, so the foot has the sentence.
+    @Test(arguments: [130, 1_300, 12_000]) func aProblemInALongLineTintsOneRowAndTheFootSaysWhat(count: Int) async throws {
+        let broken = Self.oneLine(count, withoutCommaAfter: 5)
+        let desk = try desk(["Work/a.json": broken])
+        defer { end(desk) }
+        try await desk.open("Work/a.json")
+        let (tv, code) = try await page(desk, "a.json")
+        let scroll = try #require(tv.enclosingScrollView)
+        let band = try #require(scroll.subviews.compactMap { $0 as? ProblemBand }.first)
+        let row = try #require(tv.subviews.compactMap { $0 as? ProblemRow }.first)
+        try await codeUntil("the sentence is at the foot") { code.model.problemIsInFoot }
+        #expect(row.isHidden && !band.isHidden && tv.heightForChips == 0)
+        #expect(abs(band.frame.height - CodeLook.lineHeight) < 1)
+        let at = try #require(code.shownProblem?.at)
+        let letters = scroll.convert(try #require(tv.rect(forCharacterRange: NSRange(location: at, length: 1))), from: tv)
+        #expect(band.frame.minY <= letters.minY + 1 && band.frame.maxY >= letters.minY + ContextTheme.naturalLine(CodeLook.font) - 1, "\(band.frame) \(letters)")
+        // The page makes no room anywhere.
+        let style = try #require(tv.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(style.paragraphSpacing == 0)
+        // What the button at the foot does.
+        code.model.onFix()
+        #expect(tv.string == broken.replacingOccurrences(of: "\"k5\": 5 ", with: "\"k5\": 5, "))
+        try await codeUntil("the sentence goes") { band.isHidden && !code.model.problemIsInFoot && code.model.lastReport.isEmpty }
+    }
+
+    /// The last row of a line that wraps has room below it. When the window
+    /// gets wider or narrower the sentence goes where there is room.
+    @Test func theSentenceOfAWrappedLineGoesWhereThereIsRoom() async throws {
+        // Line 2 wraps; its comma is missing at the end of its last row.
+        let words = (0..<30).map { "word\($0)" }.joined(separator: " ")
+        let broken = "{\n  \"a\": \"\(words)\"\n  \"b\": 2\n}\n"
+        let desk = try desk(["Work/a.json": broken, "Work/b.json": "[\"\(words)\" 1, \"\(words)\"]\n"])
+        defer { end(desk) }
+        try await desk.open("Work/a.json")
+        var (tv, code) = try await page(desk, "a.json")
+        var row = try #require(tv.subviews.compactMap { $0 as? ProblemRow }.first)
+        try await codeUntil("the sentence stands at its line") { !row.isHidden }
+        let band = try #require(tv.enclosingScrollView?.subviews.compactMap { $0 as? ProblemBand }.first)
+        let first = try #require(tv.rect(forCharacterRange: NSRange(location: 4, length: 1)))
+        let next = try #require(tv.rect(forCharacterRange: (broken as NSString).range(of: "\"b\"")))
+        #expect(!code.model.problemIsInFoot && abs(band.frame.height - CodeLook.lineHeight) < 1)
+        #expect(tv.convert(band.frame, from: tv.enclosingScrollView).minY > first.minY + CodeLook.lineHeight / 2)
+        #expect(row.frame.maxY <= next.minY)
+
+        try await desk.open("Work/b.json")
+        (tv, code) = try await page(desk, "b.json")
+        row = try #require(tv.subviews.compactMap { $0 as? ProblemRow }.first)
+        try await codeUntil("no room") { code.model.problemIsInFoot }
+        #expect(row.isHidden)
+        desk.window.setFrame(NSRect(x: -9000, y: -4000, width: 6000, height: 680), display: true)
+        try await codeUntil("room") { !code.model.problemIsInFoot && !row.isHidden }
+        desk.window.setFrame(NSRect(x: -9000, y: -4000, width: 1100, height: 680), display: true)
+        try await codeUntil("no room again") { code.model.problemIsInFoot && row.isHidden }
     }
 
     @Test func everyFixPutsItsProblemRight() throws {
@@ -647,5 +788,10 @@ import Testing
         }
 
         """, 109) { $0.shownProblem != nil }
+    }
+
+    /// A file that is one long line, with its problem near the top.
+    @Test(.enabled(if: boardPicturesEnabled)) func board09LongLine() async throws {
+        try await picture("Work/machines.json", Self.oneLine(1_300, withoutCommaAfter: 20), 209) { $0.model.problemIsInFoot }
     }
 }

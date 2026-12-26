@@ -10,12 +10,13 @@ struct FilePane {
     /// It takes the keyboard when it appears, also from a list the person is
     /// going through with the arrow keys.
     var takesKeys = false
-    /// Reads a changed file again and keeps the person's place. Without it
-    /// the pane is made anew.
-    var refresh: (() async -> Void)?
-    /// For a pane that is typed in, when its file is gone: the path in the
-    /// vault where typing goes on, or nil when nothing was typed.
-    var goesOnAt: (() async -> String?)?
+    /// Reads a changed file again and keeps the person's place. Without it,
+    /// or when it says that it can't, the pane is made anew.
+    var refresh: (() async -> Bool)?
+    /// For a pane that is typed in, before it goes because its file is gone or
+    /// another kind: puts what was typed in a file. False when none takes it.
+    /// When typing goes on in a copy, it says so through `FileHost.follower`.
+    var settle: (() async -> Bool)?
     /// Lets go of everything it holds. May be called more than once.
     var close: () async -> Void = {}
     /// Unlike the others it can be changed, so it is saved before it goes.
@@ -56,13 +57,14 @@ struct FilePane {
             refresh: {
                 let (table, sort, filter) = (model.selectedTable, model.sort, model.filter)
                 await model.close()
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else { return true }
                 await model.load()
-                guard let table, model.tables.contains(where: { $0.name == table }) else { return }
+                guard let table, model.tables.contains(where: { $0.name == table }) else { return true }
                 if model.selectedTable != table { await model.selectTable(table) }
                 let columns = Set(model.columns.map(\.name))
                 if let filter, columns.contains(filter.column) { await model.applyFilter(filter) }
                 if let sort, columns.contains(sort.column) { await model.applySort(sort) }
+                return true
             },
             close: {
                 gate.isClosed = true
