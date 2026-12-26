@@ -1,0 +1,96 @@
+import ContextDomain
+import ContextVault
+import Foundation
+
+/// What a property of a note becomes.
+public enum PropertyValue: Equatable, Sendable {
+    case text(String)
+    case list([String])
+    /// The key goes, with its lines.
+    case remove
+}
+
+/// Changing one property in one note's front matter: the edit behind a cell of
+/// a table of notes. Goes through `Workspace.apply` like every other change.
+public enum PropertyCommand: Equatable, Sendable {
+    /// `path` is relative to the vault, as the index gives it.
+    case set(path: String, key: String, value: PropertyValue)
+}
+
+/// Why a property could not be set. Carries no text of the note.
+public enum PropertyError: Error, Equatable, Sendable {
+    /// Not a name that is safe as a front matter key.
+    case badKey
+    /// A value with a line break, or a very large one.
+    case badValue
+}
+
+extension Workspace {
+    /// The most a property value may hold.
+    public static let longestPropertyValue = 10_000
+
+    /// Sets one property and changes nothing else: the file's other keys,
+    /// comments, links, embeds and body stay byte for byte. A note open in a pad
+    /// is changed through its pad, so typing that has not reached the disk is
+    /// joined in. Any other note is changed on disk, joined with whatever
+    /// another program saved in the meantime (it throws `changedSince` where
+    /// the same words were changed on both sides, and then nothing changes).
+    func applyProperty(_ command: PropertyCommand) throws -> CommandResult {
+        guard case .set(let path, let rawKey, let value) = command else { return .none }
+        let key = rawKey.trimmingCharacters(in: .whitespaces)
+        guard Self.isPropertyKey(key) else { throw PropertyError.badKey }
+        switch value {
+        case .text(let text): guard Self.isPropertyValue(text) else { throw PropertyError.badValue }
+        case .list(let items): guard items.allSatisfy(Self.isPropertyValue) else { throw PropertyError.badValue }
+        case .remove: break
+        }
+        func edit(_ text: String) -> String {
+            var document = MarkdownDocument(parsing: text)
+            switch value {
+            case .text(let text): document.setValue(text, for: key)
+            case .list(let items): document.setList(items, for: key)
+            case .remove: document.setValue(nil, for: key)
+            }
+            return document.text
+        }
+        guard Self.isNotePath(path) else { throw WorkspaceError.noSuchNote }
+        if case .note(let pad, let id)? = locate(relativePath: path) {
+            let s = store(for: pad)
+            guard let base = s.note(id: id)?.text else { throw WorkspaceError.noSuchNote }
+            let new = edit(base)
+            if new != base { try s.update(id: id, text: new, from: base) }
+            return .note(id)
+        }
+        let url = vault.url(forRelativePath: path)
+        guard Self.isInsideVault(url, root: vault.root) else { throw WorkspaceError.noSuchNote }
+        guard let data = try? Data(contentsOf: url) else { throw WorkspaceError.noSuchNote }
+        guard let base = NoteStore.decode(data) else { throw WorkspaceError.notWritable }
+        let new = edit(base)
+        guard new != base else { return .none }
+        do { try FileSave(vault: vault, url: url, swap: swap).save(new, base: base) } catch FileSave.Failure.missing {
+            throw WorkspaceError.noSuchNote
+        } catch FileSave.Failure.locked {
+            throw WorkspaceError.notWritable
+        } catch FileSave.Failure.notSaved {
+            throw WorkspaceError.changedSince
+        }
+        return .none
+    }
+
+    private static func isPropertyKey(_ key: String) -> Bool {
+        guard !key.isEmpty, key.count <= 100, let first = key.first, first.isLetter || first.isNumber || first == "_" else { return false }
+        return !key.contains { ":#\"'\n\r\t[]{},&*!|>%@`".contains($0) }
+    }
+
+    private static func isPropertyValue(_ text: String) -> Bool {
+        text.count <= longestPropertyValue && !text.contains { $0.isNewline }
+    }
+
+    /// A Markdown file of the vault in a place a person sees. Never the
+    /// clipboard history, never a folder that starts with a dot.
+    private static func isNotePath(_ path: String) -> Bool {
+        guard path.hasSuffix(".md"), !path.contains("\0") else { return false }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasPrefix(".") } && parts.first != "Clipboard"
+    }
+}

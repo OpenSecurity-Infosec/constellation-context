@@ -48,6 +48,8 @@ public enum ContextCommand: Equatable, Sendable {
     /// each change. If a note the command touches has anything else in the turn
     /// by now, nothing happens and it throws `somethingNew`.
     case turn(TurnCommand, seen: [Int: AgentChange.State]? = nil)
+    /// One property of one note's front matter (Properties/).
+    case property(PropertyCommand)
 }
 
 public enum CommandResult: Equatable, Sendable {
@@ -298,6 +300,8 @@ public final class Workspace: @unchecked Sendable {
             return .agent(try applyAgent(command, patience: patience))
         case .turn(let command, let seen):
             return .turn(try applyTurn(command, seen: seen, patience: patience))
+        case .property(let command):
+            return try applyProperty(command)
         }
     }
 
