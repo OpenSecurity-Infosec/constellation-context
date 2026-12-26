@@ -29,7 +29,7 @@ struct NoteTableMetrics: Equatable {
     @MainActor func height(_ model: NoteTableModel) -> CGFloat {
         if model.problem != nil { return heading + headerTop + 2 * header }
         guard model.look == .board, model.total != nil else { return top + CGFloat(model.expectedRows) * row + footTop + foot }
-        let most = CGFloat(max(1, model.stacks.map(\.rows.count).max() ?? 1))
+        let most = CGFloat(max(1, model.stacks.map { model.cut($0.rows).count }.max() ?? 1))
         return top + most * card + (most - 1) * cardGap + footTop + foot
     }
 
@@ -43,7 +43,7 @@ struct NoteTableMetrics: Equatable {
         var widths = model.columns.enumerated().map { index, column -> CGFloat in
             guard index != wide else { return 0 }
             let dot: CGFloat = model.isRanked(column) ? 16 * scale : 0
-            let cells = model.rows.prefix(200).map { measure(model.text($0, column), font) + dot }.max() ?? 0
+            let cells = model.shown.prefix(200).map { measure(model.text($0, column), font) + dot }.max() ?? 0
             let isLast = index == model.columns.count - 1
             let least = (isLast ? 80 : model.isRanked(column) ? 110 : 120) * scale
             return min(220 * scale, max(least, ceil(max(cells, measure(column.title, small))) + (isLast ? 6 : 30) * scale))
@@ -56,7 +56,7 @@ struct NoteTableMetrics: Equatable {
 
     /// Where a cell is, in the table's own place.
     @MainActor func frame(of cell: NoteTableModel.Cell, in model: NoteTableModel) -> CGRect? {
-        guard let row = model.rows.firstIndex(where: { $0.path == cell.path }), let column = model.columns.firstIndex(where: { $0.key == cell.column }) else { return nil }
+        guard let row = model.shown.firstIndex(where: { $0.path == cell.path }), let column = model.columns.firstIndex(where: { $0.key == cell.column }) else { return nil }
         let widths = widths(model)
         return CGRect(x: inset + widths[..<column].reduce(0, +), y: top + CGFloat(row) * self.row, width: widths[column], height: self.row)
     }
@@ -111,7 +111,7 @@ struct NoteTableView: View {
             }
             Spacer(minLength: 12)
             if model.problem == nil, model.group != nil {
-                CtxSegmented(options: NoteTableModel.Look.allCases, title: \.rawValue, selection: $model.look, label: "Show as")
+                CtxSegmented(options: NoteTableModel.Look.allCases, title: \.rawValue, selection: $model.look, label: "Show as", scale: max(1, s), minWidth: 66)
                     .fixedSize()
                     .accessibilityIdentifier("note.table.look")
             }
@@ -121,7 +121,7 @@ struct NoteTableView: View {
     // MARK: Table
 
     private var table: some View {
-        let widths = metrics.widths(model)
+        let widths = metrics.widths(model), shown = model.shown
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 ForEach(Array(zip(model.columns, widths)), id: \.0.id) { column, width in
@@ -130,8 +130,8 @@ struct NoteTableView: View {
             }
             .padding(.top, metrics.headerTop)
             .padding(.bottom, metrics.rowsTop)
-            ForEach(Array(model.rows.enumerated()), id: \.element.path) { index, row in
-                line(row, widths, isLast: index == model.rows.count - 1)
+            ForEach(Array(shown.enumerated()), id: \.element.path) { index, row in
+                line(row, widths, isLast: index == shown.count - 1)
             }
             // Until the notes are read there is only the room they will need.
             if model.total == nil { Color.clear.frame(height: CGFloat(model.expectedRows) * metrics.row) }
@@ -187,14 +187,11 @@ struct NoteTableView: View {
     private func cell(_ row: NoteRow, _ column: NoteTableModel.Column) -> some View {
         let place = NoteTableModel.Cell(path: row.path, column: column.key), text = model.text(row, column)
         if model.editing == place {
-            CellField(text: (row.values[column.key] ?? []).joined(separator: ", "), prompt: column.title, size: 16 * s) { model.set($0, place); model.onDone?() } cancel: {
-                model.editing = nil
-                model.onDone?()
-            }
+            CellField(text: $model.draft, prompt: column.title, size: 16 * s) { model.finish(place) } done: { model.onDone?() } cancel: { model.cancel() }
             .padding(.trailing, 8 * s)
         } else {
             Button {
-                if column.isFile { model.open?(row.path) } else if model.choices(column).isEmpty { model.editing = place } else { choose(place) }
+                if column.isFile { model.open?(row.path) } else if model.choices(column).isEmpty { model.edit(place) } else { choose(place) }
             } label: {
                 HStack(spacing: 7 * s) {
                     if model.isRanked(column), let rank = CellText.rank(text) {
@@ -233,7 +230,7 @@ struct NoteTableView: View {
                         .padding(.top, metrics.headerTop)
                         .padding(.bottom, metrics.rowsTop)
                         VStack(spacing: metrics.cardGap) {
-                            ForEach(stack.rows, id: \.path) { card($0, stack, stacks, width) }
+                            ForEach(model.cut(stack.rows), id: \.path) { card($0, stack, stacks, width) }
                         }
                         Spacer(minLength: 0)
                     }
@@ -260,7 +257,7 @@ struct NoteTableView: View {
         let isDragged = dragged?.path == row.path
         return Button { model.open?(row.path) } label: {
             VStack(alignment: .leading, spacing: 5 * s) {
-                Text(row.name).font(.system(size: 15 * s)).foregroundStyle(Color.ctx(.text)).lineLimit(1)
+                Text(row.name).font(.system(size: 15 * s)).foregroundStyle(Color.ctx(.text)).lineLimit(2).multilineTextAlignment(.leading)
                 HStack(spacing: 7 * s) {
                     ForEach(facts.prefix(3)) { column in
                         if model.isRanked(column), let rank = CellText.rank(model.text(row, column)) {
@@ -322,10 +319,7 @@ struct NoteTableView: View {
     private var foot: some View {
         HStack(spacing: 16 * s) {
             if model.isAdding {
-                CellField(text: "", prompt: "Name of the \(model.noun)", size: 15 * s) { model.add($0); model.onDone?() } cancel: {
-                    model.isAdding = false
-                    model.onDone?()
-                }
+                CellField(text: $model.newName, prompt: "Name of the \(model.noun)", size: 15 * s) { model.add(model.newName) } done: { model.onDone?() } cancel: { model.isAdding = false }
                 .frame(width: metrics.widths(model).first ?? metrics.width / 2)
             } else {
                 Button { model.isAdding = true } label: {
@@ -339,7 +333,7 @@ struct NoteTableView: View {
             }
             if model.hidden > 0 {
                 Button { model.showMore() } label: {
-                    Text("Show \(min(model.hidden, model.rows.count < NoteTableModel.moreRows ? NoteTableModel.moreRows - model.rows.count : NoteTableModel.moreRows).formatted()) more")
+                    Text("\(moreTitle)")
                         .font(.system(size: 15 * s)).foregroundStyle(Color.ctx(.secondary)).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -357,8 +351,16 @@ struct NoteTableView: View {
         .padding(.top, metrics.footTop)
     }
 
+    private var moreTitle: String {
+        // Cards come by column, so how many is not said.
+        guard model.look == .table else { return "Show more" }
+        let count = model.shown.count, most = NoteTableModel.moreRows
+        return "Show \(min(model.hidden, count < most ? most - count : most).formatted()) more"
+    }
+
     private var remark: String? {
         if let notice = model.notice { return notice }
+        if model.isCutShort { return "Only the first \(model.rows.count.formatted()) notes are on the board." }
         if model.hasUnsupportedFilter { return "Context can’t run a part of this view’s filter, so it may show more." }
         return model.isTruncated ? "Only the newest notes were looked at." : nil
     }
@@ -375,19 +377,17 @@ extension CellText.Rank {
 }
 
 /// Typing in a cell: ↩ or going elsewhere keeps it, Esc leaves it as it was.
+/// What can't be kept stays in the field.
 private struct CellField: View {
-    @State var text: String
+    @Binding var text: String
     var prompt: String
     var size: CGFloat
-    var keep: (String) -> Void
+    var keep: () -> Bool
+    /// The keyboard can go back to the note. Not when it went elsewhere by itself.
+    var done: () -> Void
     var cancel: () -> Void
     @FocusState private var isFocused: Bool
     @State private var isOver = false
-
-    init(text: String, prompt: String, size: CGFloat, keep: @escaping (String) -> Void, cancel: @escaping () -> Void) {
-        _text = State(initialValue: text)
-        (self.prompt, self.size, self.keep, self.cancel) = (prompt, size, keep, cancel)
-    }
 
     var body: some View {
         TextField(prompt, text: $text)
@@ -400,19 +400,21 @@ private struct CellField: View {
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.ctx(.deep)))
             .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.ctx(.accent), lineWidth: 1))
             .padding(.leading, -6)
-            .onSubmit { finish { keep(text) } }
-            .onExitCommand { finish(cancel) }
-            .onChange(of: isFocused) { _, now in if !now { finish { keep(text) } } }
+            .onSubmit { if finish(keep) { done() } else { isFocused = true } }
+            .onExitCommand { if finish({ cancel(); return true }) { done() } }
+            .onChange(of: isFocused) { _, now in if !now { finish(keep) } }
             .onAppear { isFocused = true }
             .accessibilityLabel(prompt)
             .accessibilityIdentifier("note.table.field")
     }
 
     /// Once: ↩ also takes the focus away.
-    private func finish(_ work: () -> Void) {
-        guard !isOver else { return }
+    @discardableResult
+    private func finish(_ work: () -> Bool) -> Bool {
+        guard !isOver else { return false }
         isOver = true
-        work()
+        isOver = work()
+        return isOver
     }
 }
 

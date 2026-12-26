@@ -40,13 +40,26 @@ final class NoteTableModel {
     var notice: String?
     private(set) var hasUnsupportedFilter = false
     /// Table or board. Kept while Context runs; the file is not changed by it.
-    var look: Look = .table { didSet { if look != oldValue { Self.looks[memory] = look; changed() } } }
+    var look: Look = .table {
+        didSet {
+            guard look != oldValue else { return }
+            Self.looks[memory] = look
+            // A board needs every card to have all its columns and counts.
+            if look == .board, !isSettingUp, let total, total > rows.count { load() }
+            changed()
+        }
+    }
     /// A sort chosen on a header. Nil is the order of the view.
     private(set) var sort: NoteRowSort?
     /// The row under the pointer.
     var pointed: String?
-    var editing: Cell?
-    var isAdding = false
+    private(set) var editing: Cell?
+    /// What is typed in that cell so far, and what it said before.
+    var draft = ""
+    @ObservationIgnored private var opened = ""
+    var isAdding = false { didSet { if isAdding != oldValue { newName = "" } } }
+    /// The name typed for a new row so far.
+    var newName = ""
 
     /// The height it needs may be another one now.
     @ObservationIgnored var onChange: (() -> Void)?
@@ -71,7 +84,13 @@ final class NoteTableModel {
     @ObservationIgnored private var waitingRows: [(row: NoteRow, since: Date)] = []
     /// Rows taken back that the index may still have.
     @ObservationIgnored private var gone: [String: Date] = [:]
-    @ObservationIgnored private var shownRows = NoteTableModel.firstRows
+    private var shownRows = NoteTableModel.firstRows
+    @ObservationIgnored private var isSettingUp = false
+    /// Rows made here, which are shown wherever they are in a long table.
+    private var made: Set<String> = []
+    /// Words set or left here, by column: a column of a board stays when its
+    /// last card goes, so that the card can go back.
+    private var known: [String: [String]] = [:]
 
     static let firstRows = 50, moreRows = 200
     private static var looks: [String: Look] = [:]
@@ -91,7 +110,13 @@ final class NoteTableModel {
     }
 
     /// The rows to make room for: until they are known, as many as last time.
-    var expectedRows: Int { total == nil && problem == nil ? min(Self.counts[memory] ?? 3, Self.firstRows) : rows.count }
+    var expectedRows: Int { total == nil && problem == nil ? min(Self.counts[memory] ?? 3, Self.firstRows) : shown.count }
+
+    /// The rows of the table: the first ones, and those made here.
+    var shown: [NoteRow] { cut(rows) }
+    func cut(_ rows: [NoteRow]) -> [NoteRow] {
+        rows.count <= shownRows ? rows : rows.prefix(shownRows) + rows.dropFirst(shownRows).filter { made.contains($0.path) }
+    }
 
     // MARK: - Loading
 
@@ -101,7 +126,7 @@ final class NoteTableModel {
         guard !isSame else { return }
         let isTyped = next != source && note == self.note
         (source, self.note, self.data) = (next, note, data)
-        if !isTyped { (waiting, waitingRows, total, rows) = ([:], [], nil, []) }
+        if !isTyped { (waiting, waitingRows, total, rows, made, known, editing, isAdding) = ([:], [], nil, [], [], [:], nil, false) }
         if let kept = Self.looks[memory], look != kept { look = kept }
         load(after: isTyped ? .milliseconds(300) : .zero)
     }
@@ -136,8 +161,9 @@ final class NoteTableModel {
         let index = wanted.flatMap { name in base.views.firstIndex { $0.name.compare(name, options: .caseInsensitive) == .orderedSame } } ?? (wanted == nil ? 0 : nil)
         guard let index else { return failed("“\(Self.name(source))” has no view called “\(wanted ?? "")”.", current) }
 
+        let first: Look = ["board", "kanban"].contains(base.views[index].type.lowercased()) ? .board : .table, wantedLook = Self.looks[memory] ?? first
         // What a board groups by has to be asked for, also when it is no column.
-        var asked = NoteRowQuery(base: base, view: index, limit: shownRows)
+        var asked = NoteRowQuery(base: base, view: index, limit: wantedLook == .board ? NoteRowQuery.mostPerPage : shownRows)
         let columns = Self.columns(asked.columns, base)
         if let group = base.views[index].groupBy, !asked.columns.contains(where: { Self.plain($0) == Self.plain(group) }) { asked.columns.append(group) }
         if let sort { asked.sort = [sort] }
@@ -154,10 +180,14 @@ final class NoteTableModel {
         hasUnsupportedFilter = !page.unsupported.isEmpty
         rows = settled(page.rows)
         total = max(rows.count, viewLimit.map { $0 > 0 ? min($0, page.total) : page.total } ?? page.total)
-        Self.counts[memory] = rows.count
-        let first: Look = ["board", "kanban"].contains(base.views[index].type.lowercased()) ? .board : .table
-        if look != Self.looks[memory] ?? first { look = Self.looks[memory] ?? first }
+        Self.counts[memory] = shown.count
+        isSettingUp = true
+        // Not remembered: this is what the file says, or what was chosen before.
+        let kept = Self.looks[memory]
+        if look != wantedLook { look = wantedLook }
         if look == .board, group == nil { look = .table }
+        Self.looks[memory] = kept
+        isSettingUp = false
         isLoading = false
         changed()
     }
@@ -190,7 +220,13 @@ final class NoteTableModel {
     }
 
     /// More of a long table.
-    var hidden: Int { max(0, min((total ?? 0) - rows.count, NoteRowQuery.mostPerPage - rows.count)) }
+    var hidden: Int {
+        let count = look == .board ? stacks.reduce(0) { $0 + cut($1.rows).count } : shown.count
+        return max(0, min(total ?? 0, NoteRowQuery.mostPerPage) - count)
+    }
+
+    /// There are more notes than a board can take, so its counts are too low.
+    var isCutShort: Bool { look == .board && (total ?? 0) > rows.count && rows.count >= NoteRowQuery.mostPerPage }
 
     func showMore() {
         shownRows = min(shownRows < Self.moreRows ? Self.moreRows : shownRows + Self.moreRows, NoteRowQuery.mostPerPage)
@@ -256,6 +292,8 @@ final class NoteTableModel {
 
     func text(_ row: NoteRow, _ column: Column) -> String {
         let values = row.values[column.key] ?? []
+        // The first line of a longer text says only that one follows.
+        if values.count == 1, [">", "|", ">-", "|-", ">+", "|+"].contains(values[0]) { return "…" }
         if column.key.lowercased() == "file.mtime", let value = values.first { return CellText.shown(String(value.prefix(10))) }
         return values.map { value in
             switch value.lowercased() {
@@ -288,7 +326,7 @@ final class NoteTableModel {
             if !seen.contains(value) { seen.append(value) }
         }
         guard seen.count <= 12, isRanked(column) || count > seen.count else { return [] }
-        return Self.ordered(seen)
+        return Self.ordered(seen + (known[column.key] ?? []).filter { !seen.contains($0) })
     }
 
     /// The worst first, what is done last, the rest as they come.
@@ -304,36 +342,67 @@ final class NoteTableModel {
         return values.enumerated().sorted { (weight($0.element), $0.offset) < (weight($1.element), $1.offset) }.map(\.element)
     }
 
-    func set(_ text: String, _ cell: Cell) {
-        editing = nil
+    /// Opens a cell for typing, with what the file says in it.
+    func edit(_ cell: Cell) {
+        // One that is still open is kept first, and stays when it can't be.
+        if let editing, editing != cell, !finish(editing) { return }
         notice = nil
-        guard let data, let index = rows.firstIndex(where: { $0.path == cell.path }), let column = columns.first(where: { $0.key == cell.column }) ?? groupColumn(cell.column), !column.isFile else { return }
+        guard let data else { return }
+        do {
+            opened = try data.text(cell.column, of: cell.path)
+            draft = opened
+            editing = cell
+        } catch { notice = Self.sentence(error, column: columns.first { $0.key == cell.column }?.title ?? "") }
+    }
+
+    /// Typing in the cell is over. Without a change nothing is written. False
+    /// when it couldn't be kept: then the cell stays open with what was typed.
+    @discardableResult
+    func finish(_ cell: Cell) -> Bool {
+        guard editing == cell else { return true }
+        if draft != opened, !set(draft, cell) { return false }
+        editing = nil
+        return true
+    }
+
+    func cancel() { editing = nil }
+
+    @discardableResult
+    func set(_ text: String, _ cell: Cell) -> Bool {
+        notice = nil
+        guard let data, let index = rows.firstIndex(where: { $0.path == cell.path }), let column = columns.first(where: { $0.key == cell.column }) ?? groupColumn(cell.column), !column.isFile else { return true }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines).joined(separator: " ")
         do {
-            guard let change = try data.set(cell.column, of: cell.path, to: text) else { return }
-            let isList = (rows[index].values[cell.column] ?? []).count > 1 || column.isTags
-            let values = isList
-                ? text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.map { column.isTags && $0.hasPrefix("#") ? String($0.dropFirst()) : $0 }
-                : (text.isEmpty ? [] : [text])
-            let before = rows[index].values[cell.column]
+            guard let change = try data.set(cell.column, of: cell.path, to: text) else { return true }
+            let before = rows[index].values[cell.column] ?? []
+            // The tags in the text of the note stay.
+            let values = change.after + (column.isTags ? before.filter { !change.before.contains($0) && !change.after.contains($0) } : [])
             waiting[cell] = (values, change.written)
             rows[index].values[cell.column] = values
+            if !column.isTags { known[cell.column, default: []] += (before + values).filter { !$0.isEmpty && known[cell.column]?.contains($0) != true } }
             changed()
             onStep?("Change \(column.title)") { [weak self] in
                 try change.takeBack()
-                self?.undid(cell, before ?? [])
+                self?.undid(cell, before, instead: values)
             }
-        } catch { notice = Self.sentence(error, column: column.title) }
+            return true
+        } catch {
+            notice = Self.sentence(error, column: column.title)
+            return false
+        }
     }
 
-    private func undid(_ cell: Cell, _ values: [String]) {
+    private func undid(_ cell: Cell, _ values: [String], instead: [String]) {
         waiting[cell] = (values, Date())
         if let index = rows.firstIndex(where: { $0.path == cell.path }) { rows[index].values[cell.column] = values }
+        // A word that was a slip is no column of the board.
+        known[cell.column]?.removeAll { instead.contains($0) }
         changed()
     }
 
     static func sentence(_ error: Error, column: String = "") -> String {
         switch error {
+        case NoteTableSource.CellError.holdsMore: "“\(column)” holds more there than a cell can show. Change it in the note."
         case PropertyError.badPlace: "Use a name without / \\ : # ^ [ ] or |, for a folder that is there."
         case PropertyError.badKey: "“\(column)” can’t be changed here."
         case PropertyError.badValue: "That is too long for a cell."
@@ -372,6 +441,7 @@ final class NoteTableModel {
             if all[value] == nil { order.append(value) }
             all[value, default: []].append(row)
         }
+        order += (known[group.key] ?? []).filter { all[$0] == nil }
         let named = Self.ordered(order.filter { !$0.isEmpty })
         return (named + (all[""] == nil ? [] : [""])).map { Stack(value: $0, rows: all[$0] ?? []) }
     }
@@ -425,11 +495,15 @@ final class NoteTableModel {
         })
     }
 
-    func add(_ name: String) {
-        isAdding = false
+    /// False when it couldn't be made: then its name stays to be put right.
+    @discardableResult
+    func add(_ name: String) -> Bool {
         notice = nil
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let data, !name.isEmpty else { return changed() }
+        guard let data, !name.isEmpty else {
+            isAdding = false
+            return true
+        }
         let plan = plan
         do {
             let change = try data.create(name, in: plan.folder, plan.properties)
@@ -443,7 +517,9 @@ final class NoteTableModel {
                 default: break
                 }
             }
+            isAdding = false
             waitingRows.append((row, change.written))
+            made.insert(row.path)
             rows.append(row)
             total = (total ?? 0) + 1
             onStep?("New \(noun.prefix(1).uppercased() + noun.dropFirst())") { [weak self] in
@@ -457,7 +533,11 @@ final class NoteTableModel {
                 }
                 changed()
             }
-        } catch { notice = Self.sentence(error) }
-        changed()
+            changed()
+            return true
+        } catch {
+            notice = Self.sentence(error)
+            return false
+        }
     }
 }

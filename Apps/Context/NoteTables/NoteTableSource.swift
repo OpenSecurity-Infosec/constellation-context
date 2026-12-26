@@ -107,7 +107,105 @@ final class NoteTableSource {
         /// When the file was written: rows read before that are out of date.
         var written: Date
         var path: String
+        /// What a cell held before and holds now, as the file has it.
+        var before: [String] = []
+        var after: [String] = []
         var takeBack: @MainActor () throws -> Void
+    }
+
+    /// What a file holds for one key.
+    enum Held: Equatable {
+        case none, text(String), list([String])
+        /// Lines of text, values inside values, or something this can't read
+        /// for sure. Typing over it would lose the part that isn't shown.
+        case more
+
+        var items: [String] {
+            switch self {
+            case .none, .more: []
+            case .text(let text): text.isEmpty ? [] : [text]
+            case .list(let items): items
+            }
+        }
+    }
+
+    enum CellError: Error { case holdsMore }
+
+    /// What to type over in a cell: what the file says, and not the row, which
+    /// has the tags in the text of the note as well.
+    func text(_ key: String, of path: String) throws -> String {
+        guard let notes else { throw WorkspaceError.noSuchNote }
+        notes.beforeChange()
+        defer { notes.afterChange(asStep: false) }
+        guard let document = Self.document(notes.workspace().vault.url(forRelativePath: path)) else { throw WorkspaceError.noSuchNote }
+        switch Self.held(document, Self.names(key)) {
+        case .none: return ""
+        case .text(let text): return text
+        case .list(let items): return Self.line(items)
+        case .more: throw CellError.holdsMore
+        }
+    }
+
+    /// Items with commas between them. One that has a comma itself is in quotes.
+    nonisolated static func line(_ items: [String]) -> String {
+        items.map { item in
+            guard item.contains(",") || item.hasPrefix("\"") else { return item }
+            return "\"" + item.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }.joined(separator: ", ")
+    }
+
+    nonisolated static func items(_ line: String) -> [String] {
+        var items: [String] = [], item = "", isQuoted = false, isEscaped = false
+        func end() {
+            item = item.trimmingCharacters(in: .whitespaces)
+            if !item.isEmpty { items.append(item) }
+            item = ""
+        }
+        for letter in line {
+            if isEscaped { item.append(letter); isEscaped = false }
+            else if isQuoted, letter == "\\" { isEscaped = true }
+            else if letter == "\"", isQuoted || item.allSatisfy(\.isWhitespace) { isQuoted.toggle() }
+            else if letter == ",", !isQuoted { end() }
+            else { item.append(letter) }
+        }
+        end()
+        return items
+    }
+
+    nonisolated static func held(_ document: MarkdownDocument, _ names: [String]) -> Held {
+        guard let key = document.existingKey(matching: names), let lines = document.lines(for: key), let colon = lines[0].firstIndex(of: ":") else { return .none }
+        let value = lines[0][lines[0].index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        /// One word, name or sentence, all there on its line.
+        func isWhole(_ text: String) -> Bool {
+            guard let first = text.first else { return true }
+            if first == "\"" || first == "'" {
+                guard text.count >= 2, text.last == first else { return false }
+                let inner = text.dropFirst().dropLast()
+                guard first == "\"" else { return !inner.contains("'") }
+                // Signs written with a backslash, such as a line break.
+                let plain = inner.replacingOccurrences(of: "\\\\", with: "").replacingOccurrences(of: "\\\"", with: "")
+                return !plain.contains("\\") && !plain.contains("\"")
+            }
+            return !"|>[{&*!".contains(first)
+        }
+        if lines.count == 1 {
+            if value.hasPrefix("[") {
+                guard value.hasSuffix("]") else { return .more }
+                let parts = value.dropFirst().dropLast().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                guard parts.allSatisfy(isWhole) else { return .more }
+                return .list(document.list(for: key))
+            }
+            return isWhole(value) ? .text(document.value(for: key) ?? "") : .more
+        }
+        let indent = lines[1].prefix { $0 == " " }.count
+        for line in lines.dropFirst() {
+            let item = line.dropFirst(indent)
+            guard value.isEmpty, line.prefix(while: { $0 == " " }).count == indent, item == "-" || item.hasPrefix("- ") else { return .more }
+            let text = item.dropFirst().trimmingCharacters(in: .whitespaces)
+            let isNamed = !text.hasPrefix("\"") && !text.hasPrefix("'") && (text.contains(": ") || text.hasSuffix(":"))
+            guard isWhole(text), !isNamed, !text.hasPrefix("- ") else { return .more }
+        }
+        return .list(document.list(for: key))
     }
 
     /// Sets one cell. Nil when it said that already.
@@ -118,15 +216,20 @@ final class NoteTableSource {
         notes.beforeChange()
         defer { notes.afterChange(asStep: false) }
         let workspace = notes.workspace(), url = workspace.vault.url(forRelativePath: path)
-        let names = Self.names(key)
-        let document = Self.document(url)
-        let holdsList = document.flatMap { d in d.existingKey(matching: names).map(d.holdsList) } ?? (names.contains("tags"))
-        let value: PropertyValue = holdsList
-            ? .list(text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.map { names.contains("tags") && $0.hasPrefix("#") ? String($0.dropFirst()) : $0 }.filter { !$0.isEmpty })
-            : .text(text)
+        let names = Self.names(key), isTags = names.contains("tags")
+        let was = Self.document(url).map { Self.held($0, names) } ?? .none
+        let next: Held
+        switch was {
+        case .more: throw CellError.holdsMore
+        case .none where !isTags, .text: next = .text(text)
+        default: next = .list(Self.items(text).map { isTags && $0.hasPrefix("#") ? String($0.dropFirst()) : $0 })
+        }
+        // Nothing for nothing is no change either.
+        guard next != was, !(was.items.isEmpty && next.items.isEmpty) else { return nil }
+        let value: PropertyValue = if case .list(let items) = next { .list(items) } else { .text(text) }
         guard case .changed(let path, let written, let before) = try workspace.apply(.property(.set(path: path, key: key, value: value))) else { return nil }
         let lines = Self.lines(of: written, in: url)
-        return Change(written: Self.modified(url), path: path) { [weak notes] in
+        return Change(written: Self.modified(url), path: path, before: was.items, after: next.items) { [weak notes] in
             guard let notes else { return }
             notes.beforeChange()
             defer { notes.afterChange(asStep: false) }

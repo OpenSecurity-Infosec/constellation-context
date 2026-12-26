@@ -5,15 +5,23 @@ import Foundation
 /// text: its front matter, and the lines that stand for a table of notes.
 /// Ranges are whole lines, in UTF-16, their line breaks included.
 struct PageParts: Equatable {
-    /// The front matter, and the empty lines between it and the title.
+    /// The front matter, and an empty line between it and the title.
     var header: NSRange?
     var properties: [ShownProperty] = []
-    /// The first line that says something after the front matter. Only there
-    /// when there is front matter: else the page finds the title by itself.
+    /// The line right after the front matter, or a `# ` heading with only
+    /// empty lines before it. Only there when there is front matter: else the
+    /// page finds the title by itself. Never a table.
     var title: NSRange?
+    /// The title was taken away and the caret is still there, for another one.
+    var isTitleBlank = false
     /// The empty line right after that title.
     var blankAfterTitle: NSRange?
     var tables: [Table] = []
+    /// An empty line after the front matter is part of `header`.
+    var hidesBlank = false
+    /// Up to here the parts depend on each other. An edit after it changes
+    /// tables at the most.
+    private var fixed = 0
 
     struct Table: Equatable {
         var lines: NSRange
@@ -32,32 +40,66 @@ struct PageParts: Equatable {
     /// How many lines the front matter may have. A longer one is shown as text.
     private static let mostLines = 400
 
-    init(_ text: NSString) {
+    /// - Parameter hidesBlank: whether an empty line after the front matter
+    ///   goes with it. One the person just made does not, or Return would seem
+    ///   to do nothing.
+    /// - Parameter titleAt: an empty line to take for the title.
+    init(_ text: NSString, hidesBlank: Bool = true, titleAt: Int? = nil) {
         let length = text.length
         if let end = Self.headerEnd(text) {
             let document = MarkdownDocument(parsing: text.substring(to: end))
             // A line, words and another line are no front matter.
             if !document.keys.isEmpty {
-                var body = end
-                while body < length {
-                    let line = text.lineRange(for: NSRange(location: body, length: 0))
+                var body = end, first = end
+                while first < length {
+                    let line = text.lineRange(for: NSRange(location: first, length: 0))
                     guard Self.isBlank(text, line) else { break }
-                    body = NSMaxRange(line)
+                    first = NSMaxRange(line)
+                    if hidesBlank, line.location == end { body = first }
                 }
-                // Without a title every empty line is one to write on.
-                header = NSRange(location: 0, length: body < length ? body : end)
+                // Without any words every empty line is one to write on.
+                if first == length { body = end }
+                if let titleAt, titleAt >= end, titleAt < first, titleAt < length {
+                    title = text.lineRange(for: NSRange(location: titleAt, length: 0))
+                    isTitleBlank = true
+                    body = min(body, titleAt)
+                } else if first < length {
+                    let line = text.lineRange(for: NSRange(location: first, length: 0))
+                    if first == body || text.substring(with: line).hasPrefix("# ") { title = line }
+                }
+                header = NSRange(location: 0, length: body)
+                self.hidesBlank = body > end
                 properties = ShownProperty.all(document, in: text.substring(to: end) as NSString)
-                if body < length {
-                    let line = text.lineRange(for: NSRange(location: body, length: 0))
-                    title = line
-                    if NSMaxRange(line) < length {
-                        let next = text.lineRange(for: NSRange(location: NSMaxRange(line), length: 0))
-                        if Self.isBlank(text, next), NSMaxRange(next) < length { blankAfterTitle = next }
-                    }
-                }
+                fixed = first < length ? NSMaxRange(text.lineRange(for: NSRange(location: first, length: 0))) : length
             }
         }
         tables = Self.tables(text, from: header.map(NSMaxRange) ?? 0)
+        if let line = title, tables.contains(where: { $0.lines.location == line.location }) { title = nil }
+        if let line = title, NSMaxRange(line) < length {
+            let next = text.lineRange(for: NSRange(location: NSMaxRange(line), length: 0))
+            if Self.isBlank(text, next), NSMaxRange(next) < length { blankAfterTitle = next }
+            fixed = max(fixed, NSMaxRange(next))
+        }
+        if header != nil, let table = tables.first, table.lines.location < fixed { fixed = max(fixed, NSMaxRange(table.lines)) }
+    }
+
+    /// The same parts after an edit, without reading the note again: this is
+    /// asked on each key, and a note can be long. `lines` are the edited lines
+    /// as they are now, and hold no fence, now or before (the page styles all
+    /// of its lines then). Nil when the edit may have changed more.
+    func followed(_ text: NSString, _ lines: NSRange, lengthBefore: Int) -> PageParts? {
+        let growth = text.length - lengthBefore, oldEnd = NSMaxRange(lines) - growth
+        guard NSMaxRange(lines) <= text.length, oldEnd >= lines.location, !isTitleBlank else { return nil }
+        if header == nil { guard !text.hasPrefix("---\n") else { return nil } } else { guard lines.location >= fixed, min(lengthBefore, text.length) > fixed else { return nil } }
+        guard ["![[", "```", "~~~"].allSatisfy({ text.range(of: $0, options: .literal, range: lines).location == NSNotFound }) else { return nil }
+        var next = self
+        for index in tables.indices where NSMaxRange(tables[index].lines) > lines.location {
+            guard tables[index].lines.location >= oldEnd else { return nil }
+            next.tables[index].lines.location += growth
+            let start = next.tables[index].lines.location
+            guard start == 0 || start < text.length && text.character(at: start - 1) == 0x0A else { return nil }
+        }
+        return next
     }
 
     /// Where the text after the front matter starts, by the same rule as
@@ -81,17 +123,23 @@ struct PageParts: Equatable {
 
     // MARK: - Tables
 
-    /// Only looks at every line when the note may have a table at all: this
-    /// runs on each key.
+    /// Only the lines that have a mark of one: a note can be long.
     private static func tables(_ text: NSString, from start: Int) -> [Table] {
-        func has(_ mark: String) -> Bool { text.range(of: mark, options: [.literal, .caseInsensitive]).location != NSNotFound }
-        guard has(".base") || has("```base") || has("~~~base") else { return [] }
+        var starts: Set<Int> = []
+        for mark in ["![[", "```", "~~~"] {
+            var at = start
+            while at < text.length {
+                let found = text.range(of: mark, options: .literal, range: NSRange(location: at, length: text.length - at))
+                guard found.location != NSNotFound else { break }
+                let line = text.lineRange(for: NSRange(location: found.location, length: 0))
+                starts.insert(line.location)
+                at = NSMaxRange(line)
+            }
+        }
         var found: [Table] = []
         var fence: (mark: unichar, length: Int, base: Int?)?
-        var at = start
-        while at < text.length {
-            let line = text.lineRange(for: NSRange(location: at, length: 0))
-            at = NSMaxRange(line)
+        for start in starts.sorted() {
+            let line = text.lineRange(for: NSRange(location: start, length: 0)), at = NSMaxRange(line)
             if let mark = self.fence(text, line) {
                 if let open = fence {
                     guard mark.mark == open.mark, mark.length >= open.length, mark.name.isEmpty else { continue }
@@ -141,12 +189,10 @@ struct PageParts: Equatable {
         return .file(target: target, view: parts.count > 1 && !parts[1].isEmpty ? parts[1] : nil)
     }
 
-    /// The same parts in the same order, wherever they are by now. Lines next
-    /// to a change keep how they look, so a page of another shape is styled
-    /// again as a whole.
+    /// Lines next to a change keep how they look, so a page that lost or got
+    /// its front matter or title is styled again as a whole.
     func hasShape(of other: PageParts) -> Bool {
-        (header == nil) == (other.header == nil) && (title == nil) == (other.title == nil)
-            && (blankAfterTitle == nil) == (other.blankAfterTitle == nil) && tables.count == other.tables.count
+        (header == nil) == (other.header == nil) && (title == nil) == (other.title == nil) && hidesBlank == other.hidesBlank
     }
 }
 

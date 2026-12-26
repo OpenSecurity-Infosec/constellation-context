@@ -21,7 +21,7 @@ final class NoteTableExtension: EditorExtension {
     struct Open: Equatable {
         var header = false
         var title = false
-        var table: Int?
+        var tables: Set<Int> = []
     }
     private(set) var now = Open()
     /// ⌫ right behind the last table opens it, though the caret is at its end.
@@ -37,6 +37,7 @@ final class NoteTableExtension: EditorExtension {
     /// name a table stay text.
     private var source: NoteTableSource?
     private var path: String?
+    private var note: LibraryItemID?
     private var propertyHeight: CGFloat = 0
     private var tableHeights: [CGFloat] = []
     private var drawn: (scale: CGFloat, width: CGFloat, theme: ColorTheme)?
@@ -51,6 +52,19 @@ final class NoteTableExtension: EditorExtension {
     private var watch = WatchBox()
     private var lastKey: TimeInterval = 0
     private(set) var isWriting = false
+
+    /// How a part was styled last, to know which of them have to be again.
+    private struct Dress: Equatable {
+        var isOpen = false
+        var height: CGFloat = 0
+    }
+
+    private enum Piece: Hashable { case header, title, blank, table(Int) }
+    private var dressed: [Piece: Dress] = [:]
+    private var length = 0
+    private var needsWhole = false
+    /// How often the note was read, and all of it styled, for this (for tests).
+    private(set) var reads = 0, wholeStyles = 0
 
     init(_ lookUp: @escaping (OpenNotes) -> NoteTableSource? = { NoteTableSource.of($0) }) { self.lookUp = lookUp }
 
@@ -77,14 +91,46 @@ final class NoteTableExtension: EditorExtension {
 
     func styling(storage: NSTextStorage, lines: NSRange?) {
         guard let view = textView else { return }
-        let before = parts, wasOpen = now
-        parts = isOn ? PageParts(storage.mutableString) : PageParts()
+        let before = parts, text = storage.mutableString
+        if lines == nil {
+            dressed = [:]
+            forgetOtherNote(view)
+        }
+        if !isOn { parts = PageParts() } else if let lines, let next = before.followed(text, lines, lengthBefore: length) { parts = next } else {
+            parts = read(text, view, after: before)
+        }
+        length = storage.length
+        if parts.tables.count != before.tables.count { dressed = dressed.filter { if case .table = $0.key { false } else { true } } }
         now = whatIsOpen(view.selectedRange())
-        apply(to: storage, in: lines)
+        dress(storage, in: lines)
         // Only the lines of the edit were set plain. Others may have been part
-        // of a table a moment ago, or have become one.
-        if lines != nil, !parts.hasShape(of: before) || wasOpen != now { restyleSoon() }
+        // of the front matter a moment ago.
+        if lines != nil {
+            if !parts.hasShape(of: before) { restyleSoon(whole: true) } else if !stale.isEmpty { restyleSoon() }
+        }
         syncSoon()
+    }
+
+    private func read(_ text: NSString, _ view: ContextTextView, after before: PageParts) -> PageParts {
+        reads += 1
+        // An empty line above the title that was there when the note was
+        // opened is not shown. One made since is.
+        let hidesBlank = view.stepCount == 0 || before.header == nil || before.hidesBlank
+        var blank: Int?
+        if let title = before.title, title.location < text.length {
+            let line = text.lineRange(for: NSRange(location: title.location, length: 0)), caret = view.selectedRange()
+            if line.location == title.location, PageParts.isBlank(text, line), caret.length == 0, NSLocationInRange(caret.location, line) { blank = title.location }
+        }
+        return PageParts(text, hidesBlank: hidesBlank, titleAt: blank)
+    }
+
+    /// ⌘Z takes back what was done on this page, and that ends with the note:
+    /// a cell changed from another note must not change behind the person's back.
+    private func forgetOtherNote(_ view: ContextTextView) {
+        let next = view.heldPage?.openEditor.note
+        // A note that only goes by another name now has its steps still.
+        if next != note, view.stepCount == 0 { view.undoElsewhere?.removeAllActions(withTarget: self) }
+        note = next
     }
 
     func textChanged(edit: TextEdit) {
@@ -96,6 +142,7 @@ final class NoteTableExtension: EditorExtension {
         if range.location != length || range.length > 0 { opensLast = false }
         guard isOn, !parts.isEmpty else { return }
         setTyping()
+        if parts.isTitleBlank, let title = parts.title, !(range.length == 0 && NSLocationInRange(range.location, title)) { restyleSoon(whole: true) }
         if whatIsOpen(range) != now { restyleSoon() }
     }
 
@@ -149,14 +196,25 @@ final class NoteTableExtension: EditorExtension {
             // The end of the text belongs to the last line only without a break after it.
             return end < last || end == last && last == length && !endsWithBreak
         }
-        var open = Open(title: parts.title.map(holds) ?? false)
-        if let header = parts.header {
-            // What an AI would change there has to be seen.
-            open.header = holds(header) || view.held?.marks.contains { $0.old.location < NSMaxRange(header) } == true
+        // What an AI would change there has to be seen.
+        let marks = (view.held?.marks ?? []).map(\.old)
+        func isHeld(_ lines: NSRange) -> Bool {
+            marks.contains { old in
+                if old.length > 0 { return NSIntersectionRange(old, lines).length > 0 }
+                return NSLocationInRange(old.location, lines) || old.location == length && NSMaxRange(lines) == length && !endsWithBreak
+            }
         }
-        if isShowingTables, let table = parts.tables.firstIndex(where: { holds($0.lines) }) {
+        var open = Open(title: parts.title.map { holds($0) || isHeld($0) } ?? false)
+        if let header = parts.header {
+            // Also when all is selected: the next letter takes the front matter
+            // with it, and `private: true` may be in there.
+            open.header = holds(header) || isHeld(header) || range.length > 0 && range.location < NSMaxRange(header)
+        }
+        if isShowingTables {
             let isBehind = range.length == 0 && isLastTable(at: range.location, length) && !opensLast
-            if !isBehind { open.table = table }
+            for (index, table) in parts.tables.enumerated() where isHeld(table.lines) || holds(table.lines) && !(isBehind && index == parts.tables.count - 1) {
+                open.tables.insert(index)
+            }
         }
         return open
     }
@@ -192,72 +250,100 @@ final class NoteTableExtension: EditorExtension {
         ]
     }
 
-    private func apply(to storage: NSTextStorage, in lines: NSRange?) {
-        guard !parts.isEmpty else { return }
-        let whole = NSRange(location: 0, length: storage.length)
-        func concerns(_ range: NSRange) -> Bool { lines.map { NSIntersectionRange($0, range).length > 0 } ?? true }
-        storage.beginEditing()
-        defer { storage.endEditing() }
-        if let header = parts.header { style(header: header, storage, whole, concerns) }
-        guard isShowingTables else { return }
-        for (index, table) in parts.tables.enumerated() where concerns(table.lines) && NSMaxRange(table.lines) <= whole.length {
-            style(table: index, table.lines, storage)
+    /// While the front matter is there as text, it isn't said again below the title.
+    private var shownHeight: CGFloat { now.header ? 0 : propertyHeight }
+    /// The note is front matter so far, and what comes next is its title.
+    private var isTitleDue: Bool { parts.header.map { NSMaxRange($0) == length } ?? false }
+
+    private var pieces: [(piece: Piece, range: NSRange)] {
+        var all: [(Piece, NSRange)] = []
+        if let header = parts.header { all.append((.header, header)) }
+        if let title = parts.title { all.append((.title, title)) }
+        if let blank = parts.blankAfterTitle { all.append((.blank, blank)) }
+        if isShowingTables { all += parts.tables.enumerated().map { (.table($0.offset), $0.element.lines) } }
+        return all
+    }
+
+    private func wanted(_ piece: Piece) -> Dress {
+        switch piece {
+        case .header: Dress(isOpen: now.header, height: parts.title == nil && !isTitleDue ? shownHeight : 0)
+        case .title: Dress(isOpen: now.title, height: shownHeight)
+        case .blank: Dress(height: shownHeight)
+        case .table(let index): Dress(isOpen: now.tables.contains(index), height: tableHeights.indices.contains(index) ? tableHeights[index] : 0)
         }
     }
 
-    private func style(header: NSRange, _ storage: NSTextStorage, _ whole: NSRange, _ concerns: (NSRange) -> Bool) {
-        guard NSMaxRange(header) <= whole.length else { return }
-        if concerns(header) {
-            storage.setAttributes(now.header ? opened() : hidden(), range: header)
-            // The last line, before the title or where the title will be.
-            let last = storage.mutableString.lineRange(for: NSRange(location: NSMaxRange(header) - 1, length: 0))
-            if now.header {
-                storage.setAttributes(opened(after: 18 * scale), range: last)
-            } else if parts.title == nil, propertyHeight > 0 {
-                storage.setAttributes(hidden(height: propertyHeight + 12 * scale), range: last)
+    /// The parts that don't look as they should by now.
+    private var stale: [(piece: Piece, range: NSRange)] { pieces.filter { dressed[$0.piece] != wanted($0.piece) } }
+
+    /// Those in `lines`, which were just set plain; without lines the stale
+    /// ones. Never the rest of the note, however long it is.
+    private func dress(_ storage: NSTextStorage, in lines: NSRange?) {
+        let some = lines.map { lines in pieces.filter { NSIntersectionRange($0.range, lines).length > 0 } } ?? stale
+        guard !some.isEmpty else { return }
+        storage.beginEditing()
+        defer { storage.endEditing() }
+        for (piece, range) in some where NSMaxRange(range) <= storage.length {
+            let look = wanted(piece)
+            switch piece {
+            case .header: style(header: range, look, storage)
+            case .title: style(title: range, look, storage)
+            case .blank: style(blank: range, look, storage)
+            case .table: style(table: range, look, storage)
             }
+            dressed[piece] = look
         }
-        guard let title = parts.title, concerns(title) else { return styleBlank(storage, concerns) }
+    }
+
+    private func style(header: NSRange, _ look: Dress, _ storage: NSTextStorage) {
+        storage.setAttributes(look.isOpen ? opened() : hidden(), range: header)
+        // The last line, before the title or where the title will be.
+        let last = storage.mutableString.lineRange(for: NSRange(location: NSMaxRange(header) - 1, length: 0))
+        if look.isOpen { storage.setAttributes(opened(after: 18 * scale), range: last) } else if look.height > 0 {
+            storage.setAttributes(hidden(height: look.height + 12 * scale), range: last)
+        }
+    }
+
+    /// The text below the title starts 20 below the properties, as the board
+    /// has it: a part of that is an empty line where there is one, and the rest
+    /// is always there. So the line stays where it is when it gets words.
+    private static let blankLine: CGFloat = 14, spaceBelowProperties: CGFloat = 6
+
+    private func style(title: NSRange, _ look: Dress, _ storage: NSTextStorage) {
         let paragraph = ContextTheme.titleParagraph.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
-        // The line of properties stands in the space below the title. The
-        // first of its lines needs 20 more than there is.
-        let more = propertyHeight > 0 ? propertyHeight - 21 * scale : 0
         // The first line of a page has no space above it, and the title is
         // where it would be without the front matter.
         paragraph.paragraphSpacing += paragraph.paragraphSpacingBefore
         (paragraph.paragraphSpacingBefore, paragraph.lineSpacing) = (0, 0)
-        paragraph.paragraphSpacing += more + (propertyHeight > 0 && parts.blankAfterTitle == nil ? 20 * scale : 0)
+        // The line of properties stands in the space below the title.
+        if look.height > 0 { paragraph.paragraphSpacing += look.height - 21 * scale + Self.spaceBelowProperties * scale }
         storage.setAttributes([.font: ContextTheme.titleFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: paragraph], range: title)
         let hashes = MarkdownMark.heading(storage.mutableString, title)
-        if hashes > 0 {
-            let marks = NSRange(location: title.location, length: hashes)
-            if now.title {
-                storage.addAttribute(.foregroundColor, value: ContextTheme.color(.tertiary), range: marks)
-            } else {
-                storage.addAttributes([.font: NSFont.systemFont(ofSize: 0.5), .foregroundColor: NSColor.clear], range: marks)
-            }
+        guard hashes > 0 else { return }
+        let marks = NSRange(location: title.location, length: hashes)
+        if look.isOpen {
+            storage.addAttribute(.foregroundColor, value: ContextTheme.color(.tertiary), range: marks)
+        } else {
+            storage.addAttributes([.font: NSFont.systemFont(ofSize: 0.5), .foregroundColor: NSColor.clear], range: marks)
         }
-        styleBlank(storage, concerns)
     }
 
-    /// An empty line below the title is 20 high while the properties stand
-    /// there, so that the text starts where it would without it.
-    private func styleBlank(_ storage: NSTextStorage, _ concerns: (NSRange) -> Bool) {
-        guard propertyHeight > 0, let blank = parts.blankAfterTitle, concerns(blank), NSMaxRange(blank) <= storage.length else { return }
+    private func style(blank: NSRange, _ look: Dress, _ storage: NSTextStorage) {
+        guard look.height > 0 else {
+            return storage.addAttributes([.paragraphStyle: ContextTheme.bodyParagraph(prose: true), .font: ContextTheme.bodyFont], range: blank)
+        }
         let style = NSMutableParagraphStyle()
-        style.minimumLineHeight = 20 * scale
-        style.maximumLineHeight = 20 * scale
-        storage.addAttributes([.paragraphStyle: style, .font: NSFont.systemFont(ofSize: 14 * scale)], range: blank)
+        style.minimumLineHeight = Self.blankLine * scale
+        style.maximumLineHeight = Self.blankLine * scale
+        storage.addAttributes([.paragraphStyle: style, .font: NSFont.systemFont(ofSize: 11 * scale)], range: blank)
     }
 
     /// The table stands above its own line, in the space before it. That space
     /// is there also for the last line of a note, and the caret behind the
     /// table is then below it.
-    private func style(table index: Int, _ lines: NSRange, _ storage: NSTextStorage) {
-        let text = storage.mutableString
-        let height = tableHeights.indices.contains(index) ? tableHeights[index] : 0
-        let room = gapAbove(lines, text) + height + gapBelow(lines, text)
-        let isOpen = now.table == index
+    private func style(table lines: NSRange, _ look: Dress, _ storage: NSTextStorage) {
+        let text = storage.mutableString, isOpen = look.isOpen
+        let room = (lines.location > 0 ? gapAbove : 0) + look.height + gapBelow
         storage.setAttributes(isOpen ? opened() : hidden(), range: lines)
         let first = text.lineRange(for: NSRange(location: lines.location, length: 0)), last = text.lineRange(for: NSRange(location: NSMaxRange(lines) - 1, length: 0))
         let isEnd = NSMaxRange(lines) == text.length && !endsWithBreak
@@ -279,35 +365,30 @@ final class NoteTableExtension: EditorExtension {
         }
     }
 
-    private func gapAbove(_ lines: NSRange, _ text: NSString) -> CGFloat {
-        guard lines.location > 0 else { return 0 }
-        let before = text.lineRange(for: NSRange(location: lines.location - 1, length: 0))
-        return (PageParts.isBlank(text, before) ? 7 : 45) * scale
-    }
-
-    private func gapBelow(_ lines: NSRange, _ text: NSString) -> CGFloat {
-        guard NSMaxRange(lines) < text.length else { return 8 * scale }
-        let next = text.lineRange(for: NSRange(location: NSMaxRange(lines), length: 0))
-        return PageParts.isBlank(text, next) ? 6 * scale : 38 * scale
-    }
+    /// The same with an empty line beside the table and without one: that
+    /// changes with a letter typed there, and the table must not move then.
+    private var gapAbove: CGFloat { 7 * scale }
+    private var gapBelow: CGFloat { 10 * scale }
 
     /// What is typed behind small and clear letters is not small and clear.
     private func setTyping() {
         guard let view = textView, let length = view.textStorage?.length, length > 0, view.selectedRange() == NSRange(location: length, length: 0) else { return }
         if let header = parts.header, parts.title == nil, NSMaxRange(header) == length, !now.header {
             view.typingAttributes = [.font: ContextTheme.titleFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: ContextTheme.titleParagraph]
-        } else if isShowingTables, let last = parts.tables.last, NSMaxRange(last.lines) == length, now.table == nil {
+        } else if isShowingTables, let last = parts.tables.last, NSMaxRange(last.lines) == length, now.tables.isEmpty {
             view.typingAttributes = [.font: ContextTheme.bodyFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: ContextTheme.bodyParagraph(prose: true)]
         }
     }
 
     private var willRestyle = false
 
-    /// Not at once: this can be asked for in the middle of an edit.
-    private func restyleSoon() {
+    /// Not at once: this can be asked for in the middle of an edit. And not
+    /// while the mouse is selecting: the lines would move away under it.
+    private func restyleSoon(whole: Bool = false) {
+        if whole { needsWhole = true }
         guard !willRestyle else { return }
         willRestyle = true
-        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+        RunLoop.main.perform(inModes: [textView?.isMouseBusy == true ? .default : .common]) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.willRestyle = false
@@ -317,8 +398,17 @@ final class NoteTableExtension: EditorExtension {
     }
 
     private func restyle() {
-        guard let view = textView, !view.hasMarkedText() else { return }
-        view.standStill(from: 0) { view.refreshStyling() }
+        guard let view = textView, let storage = view.textStorage, !view.hasMarkedText() else { return }
+        if needsWhole {
+            needsWhole = false
+            wholeStyles += 1
+            view.standStill(from: 0) { view.refreshStyling() }
+        } else {
+            now = whatIsOpen(view.selectedRange())
+            guard let first = stale.map(\.range.location).min() else { return }
+            view.standStill(from: first) { dress(storage, in: nil) }
+            setTyping()
+        }
         view.needsLayout = true
     }
 
@@ -356,15 +446,15 @@ final class NoteTableExtension: EditorExtension {
             lookForLinks()
         }
         drawn = (scale, width, ContextTheme.current)
-        var needsRoom = wasShowing != isShowingTables
+        // Their lines are text again.
+        if wasShowing, !isShowingTables, !parts.tables.isEmpty { needsWhole = true }
 
-        let height = showProperties()
-        if abs(height - propertyHeight) > 0.5 { (propertyHeight, needsRoom) = (height, true) }
+        propertyHeight = showProperties()
         syncTables()
-        let heights = tables.map { metrics.height($0.model) }
-        if heights != tableHeights { (tableHeights, needsRoom) = (heights, true) }
+        tableHeights = tables.map { metrics.height($0.model) }
         showLinks()
-        if needsRoom { restyle() }
+        now = whatIsOpen(view.selectedRange())
+        if needsWhole || !stale.isEmpty { restyle() }
         view.needsLayout = true
     }
 
@@ -373,9 +463,19 @@ final class NoteTableExtension: EditorExtension {
             properties.isHidden = true
             return 0
         }
-        let line = PropertyLine(properties: parts.properties, scale: scale, width: width) { [weak self] in self?.goTo($0) }
-        properties.isHidden = false
-        return properties.show(line, width: width)
+        properties.isHidden = now.header
+        // Measured again only for other words or another look: this is on each key.
+        let key = LineKey(texts: parts.properties.map { [$0.key, $0.text] }, scale: scale, width: width, theme: ContextTheme.current)
+        if properties.key as? LineKey == key { return propertyHeight }
+        properties.key = key
+        return properties.show(PropertyLine(properties: parts.properties, scale: scale, width: width) { [weak self] in self?.goTo($0) }, width: width)
+    }
+
+    private struct LineKey: Equatable {
+        var texts: [[String]]
+        var scale: CGFloat
+        var width: CGFloat
+        var theme: ColorTheme
     }
 
     /// The property itself, in the note, with the caret behind its value.
@@ -459,7 +559,7 @@ final class NoteTableExtension: EditorExtension {
         }
         guard !isSwitch else { return menu }
         menu.addItem(.separator())
-        menu.addItem(ActionMenuItem("Another Word…") { model.editing = cell })
+        menu.addItem(ActionMenuItem("Another Word…") { model.edit(cell) })
         if !now.isEmpty { menu.addItem(ActionMenuItem("Clear") { model.set("", cell) }) }
         return menu
     }
@@ -491,7 +591,9 @@ final class NoteTableExtension: EditorExtension {
 
     private func showLinks() {
         guard let view = textView else { return }
-        if links.isEmpty { linked.isHidden = true } else {
+        let key = LineKey(texts: [links], scale: scale, width: width, theme: ContextTheme.current)
+        if links.isEmpty { linked.isHidden = true } else if linked.key as? LineKey != key {
+            linked.key = key
             linkedHeight = linked.show(LinkedFromLine(paths: links, scale: scale, width: width) { [weak self] path in
                 guard let self else { return }
                 self.source?.open(path, self.isInLibrary)
@@ -514,18 +616,22 @@ final class NoteTableExtension: EditorExtension {
             if drawn != (scale, width, ContextTheme.current) { syncSoon() } else { restyleSoon() }
         }
         let left = view.textContainerOrigin.x
+        properties.isHidden = parts.properties.isEmpty || now.header
         if !properties.isHidden, let y = propertyTop(view) { properties.place(NSRect(x: left, y: y, width: width, height: propertyHeight)) }
         guard let text = view.textStorage?.mutableString else { return }
         for (index, table) in tables.enumerated() where parts.tables.indices.contains(index) && tableHeights.indices.contains(index) {
             let lines = parts.tables[index].lines
             guard NSMaxRange(lines) <= text.length, let top = view.top(of: lines.location) else { continue }
             let height = tableHeights[index]
-            var y = top - gapBelow(lines, text) - height
+            var y = top - gapBelow - height
             if lines.location == 0 {
                 let isEnd = NSMaxRange(lines) == text.length && !endsWithBreak
-                y = now.table == index || isEnd ? view.rect(forCharacterRange: lines).map { max($0.maxY, top + 28 * scale) + 8 * scale } ?? top : top
+                y = now.tables.contains(index) || isEnd ? view.rect(forCharacterRange: lines).map { max($0.maxY, top + 28 * scale) + 8 * scale } ?? top : top
             }
             table.host.isHidden = false
+            // An AI would take the table away: its line is struck, and it is faint.
+            let isGoing = view.held?.marks.contains { $0.old.location <= lines.location && NSMaxRange($0.old) >= NSMaxRange(lines) - 1 && !$0.new.contains(".base") } == true
+            table.host.alphaValue = isGoing ? 0.4 : 1
             table.host.place(NSRect(x: left - metrics.inset, y: y, width: width + 2 * metrics.inset, height: height))
         }
         placeLinks(view, text, left)
@@ -535,7 +641,7 @@ final class NoteTableExtension: EditorExtension {
     /// The page's height is known only after its lines are set, and it isn't
     /// asked again when only their spaces changed.
     private func makeRoom(_ view: ContextTextView) {
-        let bottom = max(linked.isHidden ? 0 : linked.frame.maxY, tables.map { $0.host.isHidden ? 0 : $0.host.frame.maxY }.max() ?? 0)
+        let bottom = max(linked.isHidden ? 0 : linked.frame.maxY, properties.isHidden ? 0 : properties.frame.maxY, tables.map { $0.host.isHidden ? 0 : $0.host.frame.maxY }.max() ?? 0)
         guard bottom > view.bounds.height + 0.5, roomTried != bottom else { return }
         roomTried = bottom
         RunLoop.main.perform(inModes: [.common]) { [weak view] in
@@ -546,6 +652,8 @@ final class NoteTableExtension: EditorExtension {
     private func propertyTop(_ view: ContextTextView) -> CGFloat? {
         guard let title = parts.title else {
             guard let header = parts.header, NSMaxRange(header) > 0 else { return nil }
+            // Below the title that will be typed there, where they will be then.
+            if isTitleDue { return view.top(of: length).map { $0 + ContextTheme.naturalLine(ContextTheme.titleFont) + 9 * scale } }
             return view.top(of: NSMaxRange(header) - 1)
         }
         guard let box = view.rect(forCharacterRange: NSRange(location: title.location, length: max(1, title.length - 1))) else { return nil }
@@ -558,16 +666,16 @@ final class NoteTableExtension: EditorExtension {
         // The last line with something on it, or the table that stands there.
         var last = text.length
         while last > 0, [0x20, 0x09, 0x0A, 0x0D].contains(text.character(at: last - 1)) { last -= 1 }
-        if let index = parts.tables.indices.last(where: { NSLocationInRange(last - 1, parts.tables[$0].lines) }), tables.indices.contains(index), now.table != index {
+        if let index = parts.tables.indices.last(where: { NSLocationInRange(last - 1, parts.tables[$0].lines) }), tables.indices.contains(index), !now.tables.contains(index) {
             end = tables[index].host.frame.maxY
         } else if last > 0 {
             guard let box = view.rect(forCharacterRange: NSRange(location: last - 1, length: 1)) else { return linked.isHidden = true }
             end = max(box.maxY, properties.isHidden ? 0 : properties.frame.maxY)
         }
         // Never on the empty lines the person has made at the end.
-        let caret = (view.top(of: text.length) ?? end) + (text.length > last || now.table == nil ? 28 : 0) * scale
+        let caret = (view.top(of: text.length) ?? end) + (text.length > last || now.tables.isEmpty ? 28 : 0) * scale
         linked.isHidden = false
-        linked.place(NSRect(x: left, y: max(end + 38 * scale, caret + 6 * scale), width: width, height: linkedHeight))
+        linked.place(NSRect(x: left, y: max(end + 38 * scale, caret + 2 * scale), width: width, height: linkedHeight))
     }
 
     // MARK: - While writing
