@@ -18,7 +18,7 @@ enum FilePaneMakers {
     static var table: [DocumentKind: FilePaneMaker] = [:]
 
     static func pane(for file: FoundFile, host: FileHost) -> FilePane? {
-        table[file.format.kind]?(file, host)
+        (host.makers ?? table)[file.format.kind]?(file, host)
     }
 }
 

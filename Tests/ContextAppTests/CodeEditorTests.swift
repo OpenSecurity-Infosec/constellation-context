@@ -20,15 +20,20 @@ import Testing
     }
 
     func desk(_ files: [String: String]) throws -> FileDesk {
-        CodeFilePane.install()
-        return try FileDesk { root in
+        let desk = try FileDesk { root in
             for (path, text) in files { try SampleFiles.write(Data(text.utf8), path, in: root) }
         }
+        // This Library's own table: other suites fill theirs at the same time.
+        desk.model.file.makers = [.code: { CodeFilePane.make($0, $1) }]
+        return desk
     }
 
-    func end(_ desk: FileDesk) {
-        desk.end()
-        FilePaneMakers.table = [:]
+    func end(_ desk: FileDesk) { desk.end() }
+
+    /// The color of a kind of token, in whichever theme: a test that takes a
+    /// picture can have changed the theme after the page was painted.
+    func isColored(_ color: Any?, as kind: CodeTokenKind) -> Bool {
+        ColorTheme.allCases.contains { ContextTheme.color(CodeLook.token(for: kind), in: $0) == color as? NSColor }
     }
 
     /// The page of the file with this name; one that was just closed may still
@@ -85,12 +90,11 @@ import Testing
         #expect(tv.string == text)
         // Only the screen and its margin were colored on opening, not the file.
         let storage = try #require(tv.textStorage)
-        let base = ContextTheme.ink
         var painted = 0, index = 0
         while index < storage.length {
             var range = NSRange()
             let color = storage.attribute(.foregroundColor, at: index, effectiveRange: &range) as? NSColor
-            if color != nil, color != base { painted += range.length }
+            if color != nil, !isColored(color, as: .plain) { painted += range.length }
             index = NSMaxRange(range)
         }
         #expect(painted < 2 * CodeExtension.margin + 20_000, "painted \(painted) of \(storage.length)")
@@ -132,7 +136,7 @@ import Testing
             #expect(zip(rows, rows.dropFirst()).allSatisfy { $1.top - $0.top >= CodeLook.lineHeight - 1 })
             for row in rows where row.line > 0 && row.line <= 3000 {
                 let key = (text as NSString).range(of: "\"lk-\(row.line - 1)\"").location
-                #expect(storage.attribute(.foregroundColor, at: key, effectiveRange: nil) as? NSColor == CodeLook.color(.string))
+                #expect(isColored(storage.attribute(.foregroundColor, at: key, effectiveRange: nil), as: .string))
             }
         }
         check(0)
@@ -154,11 +158,12 @@ import Testing
             let at = text.range(of: word).location
             return storage.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor
         }
-        #expect(color(of: "\"name\"") == CodeLook.color(.key))
-        #expect(color(of: "\"lk-dc-01\"") == CodeLook.color(.string))
-        #expect(color(of: "18") == CodeLook.color(.number))
-        #expect(color(of: "true") == CodeLook.color(.keyword))
-        #expect(storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == CodeLook.font)
+        #expect(isColored(color(of: "\"name\""), as: .key))
+        #expect(isColored(color(of: "\"lk-dc-01\""), as: .string))
+        #expect(isColored(color(of: "18"), as: .number))
+        #expect(isColored(color(of: "true"), as: .keyword))
+        let font = try #require(storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        #expect(font.isFixedPitch && font == tv.font)
         // No link, no Markdown heading size, whatever the text says.
         #expect(storage.attribute(.link, at: 0, effectiveRange: nil) == nil)
     }
@@ -405,7 +410,7 @@ import Testing
         tv.redo(nil)
         #expect(tv.string == after && code.highlighter.lines == LineIndex(text: after))
         let storage = try #require(tv.textStorage), at = (after as NSString).range(of: "\"text\"").location
-        #expect(storage.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor == CodeLook.color(.string))
+        #expect(isColored(storage.attribute(.foregroundColor, at: at, effectiveRange: nil), as: .string))
     }
 
     /// An input method is composing when the file changes outside.
@@ -552,8 +557,9 @@ import Testing
     }
 
     @Test func theFeatureRegistersTheMakerForCodeFiles() {
+        let saved = FilePaneMakers.table
         FilePaneMakers.table = [:]
-        defer { FilePaneMakers.table = [:] }
+        defer { FilePaneMakers.table = saved }
         _ = FeatureRegistry.makeHost([CodeFeature.self])
         #expect(FilePaneMakers.table[.code] != nil && FilePaneMakers.table[.table] == nil)
     }

@@ -307,6 +307,9 @@ final class FileHost {
     @ObservationIgnored var onFollowed: (String) -> Void = { _ in }
     /// Where a board's copies go. Tests give it one of their own.
     @ObservationIgnored var pasteboard: () -> NSPasteboard = { .general }
+    /// Asked in place of `FilePaneMakers.table`, for tests: that one is the
+    /// whole app's, and tests of several Libraries run side by side.
+    @ObservationIgnored var makers: [DocumentKind: FilePaneMaker]?
     /// It has another path in the vault now.
     @ObservationIgnored var onMoved: (String) -> Void = { _ in }
     /// Something happened to it, so a list may be out of date.

@@ -26,13 +26,14 @@ import Testing
         // Over a megabyte a code file is not opened as a note, so the table decides.
         let big = Data(repeating: UInt8(ascii: "x"), count: 1_100_000)
         let desk = try desk { try SampleFiles.write(big, "Work/big.py", in: $0) }
-        defer { desk.end(); FilePaneMakers.table = [:] }
+        defer { desk.end() }
+        desk.model.file.makers = [:]
         try await desk.open("Work/big.py")
         #expect(desk.model.file.pane?.takesKeys == false) // the plain facts first
         desk.model.selection = nil
 
         var asked: [String] = []
-        FilePaneMakers.table[.code] = { file, _ in
+        desk.model.file.makers?[.code] = { file, _ in
             asked.append(file.name)
             return FilePane(view: AnyView(Text("fake code")), takesKeys: true)
         }
@@ -45,8 +46,8 @@ import Testing
 
     @Test func aMakerThatSaysNilLeavesTheKindAlone() async throws {
         let desk = try desk()
-        defer { desk.end(); FilePaneMakers.table = [:] }
-        FilePaneMakers.table[.table] = { _, _ in nil }
+        defer { desk.end() }
+        desk.model.file.makers = [.table: { _, _ in nil }]
         try await desk.open("Work/a.csv")
         #expect(desk.model.file.pane != nil && desk.model.file.message == nil)
     }
