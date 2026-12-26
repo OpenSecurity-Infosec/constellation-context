@@ -278,6 +278,7 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         try Data("A second note about the VPN renewal\n".utf8).write(to: docs.appendingPathComponent("Renewal.md"))
         try Data("---\nprivate: true\n---\nTop secret plan\n".utf8).write(to: docs.appendingPathComponent("Secret.md"))
+        try Data("---\ntype: pack\nclient_data: true\nallowed_ais: [claude-code]\nitems: []\n---\nFor the made-up client only\n".utf8).write(to: docs.appendingPathComponent("Pack.md"))
         let tap = AskTap(reply: "ANSWER\nOk.")
         desk.controller.aiClient = { ModelClient(apiKey: "made-up", transport: tap) }
         desk.controller.switchPad(.project("Marsh"))
@@ -290,6 +291,7 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         let first = try #require(tap.sent.first)
         #expect(first.contains("A second note about the VPN renewal"))
         #expect(!first.contains("Top secret plan"), "a private project note stays at home")
+        #expect(!first.contains("For the made-up client only"), "a Client data pack goes only to the AIs it lists")
         box.alongOn = false
         ask("again", in: desk)
         await until("answered again") { !box.isWorking && tap.sent.count == 2 }

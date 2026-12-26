@@ -447,7 +447,9 @@ final class PromptBox: ObservableObject {
         for url in alongFiles(project: name, vault: vault) {
             guard let data = try? Data(contentsOf: url), data.count <= maxAlongBytes, let text = String(data: data, encoding: .utf8),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !hidden.hides(url, data), rule.verdict(for: url, bytes: data) == .whole, !hidden.hides(text: text)
+                  !hidden.hides(url, data), rule.verdict(for: url, bytes: data) == .whole, !hidden.hides(text: text),
+                  // A pack marked Client data never goes along unasked.
+                  PackManifest.mayOpen(text, ai: nil)
             else { continue }
             out.append(Along(url: url, title: String(url.deletingPathExtension().lastPathComponent.prefix(80)), text: text))
         }
