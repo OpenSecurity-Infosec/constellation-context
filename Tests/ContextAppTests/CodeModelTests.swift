@@ -62,7 +62,7 @@ final class CodeBench {
 }
 
 @MainActor
-func until(_ what: String, _ condition: () -> Bool) async throws {
+func codeUntil(_ what: String, _ condition: () -> Bool) async throws {
     let end = ContinuousClock.now + .seconds(600)
     while ContinuousClock.now < end {
         if condition() { return }
@@ -100,7 +100,7 @@ func until(_ what: String, _ condition: () -> Bool) async throws {
         try bench.write(compact, "Work/a.json")
         let model = try bench.model("Work/a.json")
         model.typed("{\"a\":1,\"b\":[1,2,3,4]}")
-        try await until("saved") { (try? bench.bytes("Work/a.json")) == Data("{\"a\":1,\"b\":[1,2,3,4]}".utf8) }
+        try await codeUntil("saved") { (try? bench.bytes("Work/a.json")) == Data("{\"a\":1,\"b\":[1,2,3,4]}".utf8) }
         // Still one line: saving never lays the text out.
         #expect(try String(decoding: bench.bytes("Work/a.json"), as: UTF8.self).contains("\n") == false)
         await model.close()
@@ -278,10 +278,10 @@ func until(_ what: String, _ condition: () -> Bool) async throws {
         #expect(model.report.isEmpty)
         model.typed("{\n  \"a\": 1\n  \"b\": 2\n}")
         #expect(model.report.isEmpty) // an old answer never stands for new text
-        try await until("the check") { model.report.error != nil }
+        try await codeUntil("the check") { model.report.error != nil }
         #expect(model.report.error?.line == 2 && model.report.summary == "1 problem")
         model.typed("{\n  \"a\": 1,\n  \"b\": 2\n}")
-        try await until("the check clears") { model.report.isEmpty }
+        try await codeUntil("the check clears") { model.report.isEmpty }
         await model.close()
     }
 
@@ -295,7 +295,7 @@ func until(_ what: String, _ condition: () -> Bool) async throws {
         try await Task.sleep(for: .milliseconds(200))
         // The last text is valid, so whatever arrived says so.
         #expect(model.text == "[1, 2]")
-        try await until("settled") { model.report.isEmpty }
+        try await codeUntil("settled") { model.report.isEmpty }
         await model.close()
     }
 
@@ -304,7 +304,7 @@ func until(_ what: String, _ condition: () -> Bool) async throws {
         defer { bench.end() }
         try bench.write("{\"a\":1,\"b\":[1,2]}", "Work/a.json")
         let model = try bench.model("Work/a.json")
-        guard case .text(let laid) = model.formatted() else { return Issue.record("expected text") }
+        guard case .text(let laid) = model.formatted() else { Issue.record("expected text"); return }
         #expect(laid == (try JSONFormat.format("{\"a\":1,\"b\":[1,2]}")))
         // What Foundation reads from both is the same.
         let a = try JSONSerialization.jsonObject(with: Data("{\"a\":1,\"b\":[1,2]}".utf8)) as? NSDictionary

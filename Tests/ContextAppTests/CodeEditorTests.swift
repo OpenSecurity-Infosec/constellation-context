@@ -88,7 +88,7 @@ import Testing
         }
         #expect(painted < 2 * CodeExtension.margin + 20_000, "painted \(painted) of \(storage.length)")
         // The reader finishes the rest a step at a time and the text never changes.
-        try await until("the reader is done") { code.isFinished }
+        try await codeUntil("the reader is done") { code.isFinished }
         #expect(tv.string == text)
     }
 
@@ -147,7 +147,7 @@ import Testing
         defer { end(desk) }
         try await desk.open("Work/big.json")
         let (tv, code) = try page(desk, "big.json")
-        try await until("the check") { code.model.report.error != nil }
+        try await codeUntil("the check") { code.model.report.error != nil }
         // Object N is on line N + 2 (line 1 is the bracket).
         let error = try #require(code.model.report.error)
         #expect(error.line == missing + 2)
@@ -160,7 +160,7 @@ import Testing
         #expect(code.caretLine == error.line - 1)
         let storage = try #require(tv.textStorage)
         let under = try #require(CodeLook.underline(error.range, textLength: storage.length))
-        try await until("the mark is drawn") {
+        try await codeUntil("the mark is drawn") {
             code.paint()
             return storage.attribute(.underlineStyle, at: under.location, effectiveRange: nil) != nil
         }
@@ -179,12 +179,12 @@ import Testing
         defer { end(desk) }
         try await desk.open("Work/hosts.json")
         let (tv, code) = try page(desk, "hosts.json")
-        try await until("the check") { code.model.report.error != nil }
+        try await codeUntil("the check") { code.model.report.error != nil }
         let error = try #require(code.model.report.error)
         tv.setSelectedRange(NSRange(location: NSMaxRange(error.range), length: 0))
         tv.insertText(",", replacementRange: tv.selectedRange())
         #expect(code.model.report.isEmpty) // forgotten at once
-        try await until("the check clears") { code.model.report.isEmpty && code.model.text == tv.string }
+        try await codeUntil("the check clears") { code.model.report.isEmpty && code.model.text == tv.string }
         await code.model.saveNow()
         let saved = try String(contentsOf: desk.url("Work/hosts.json"), encoding: .utf8)
         #expect(saved == Self.hosts(40))
@@ -197,7 +197,7 @@ import Testing
         defer { end(desk) }
         try await desk.open("Work/bad.json")
         var (tv, code) = try page(desk, "bad.json")
-        try await until("the check") { code.model.report.error != nil }
+        try await codeUntil("the check") { code.model.report.error != nil }
         let f8 = try key(100, String(UnicodeScalar(NSF8FunctionKey) ?? " "), in: desk.window)
         #expect(code.keyDown(f8))
         #expect(code.isShowingProblems && code.caretLine == 1)
@@ -211,11 +211,15 @@ import Testing
         #expect(tv.string == "{\"a\": 1}\n")
     }
 
-    @Test func theProblemListSaysWhatVoiceOverSays() {
-        let error = CodeProblem(line: 7, range: NSRange(location: 3, length: 1), message: "A comma is missing after line 7.")
-        let warning = CodeProblem(line: 9, range: NSRange(location: 40, length: 6), message: "This escape is half a character.")
-        #expect(ProblemPopover.spoken(.init(problem: error, isError: true)) == "Problem on line 7: A comma is missing after line 7.")
-        #expect(ProblemPopover.spoken(.init(problem: warning, isError: false)).hasPrefix("Warning on line 9"))
+    @Test func theProblemListSaysWhatVoiceOverSays() throws {
+        // A half character on line 1 is a warning; a missing comma on line 2 is the error.
+        let check = JSONCheck("[\"\\ud800\",\n1\n2]")
+        let error = try #require(check.error), warning = try #require(check.warnings.first)
+        #expect(error.line == 2 && warning.line == 1)
+        #expect(ProblemPopover.spoken(.init(problem: error, isError: true)) == "Problem on line 2: \(error.message)")
+        #expect(ProblemPopover.spoken(.init(problem: warning, isError: false)) == "Warning on line 1: \(warning.message)")
+        let report = CodeReport.check("[\"\\ud800\",\n1\n2]", language: .json, fileName: "a.json")
+        #expect(report.marks.map(\.isError) == [false, true] && report.summary == "1 problem · 1 warning")
     }
 
     // MARK: - Format
@@ -280,7 +284,7 @@ import Testing
             tv.insertText(round % 3 == 0 ? "\n" : "x", replacementRange: NSRange(location: at, length: 0))
         }
         #expect(code.highlighter.lines == LineIndex(text: tv.string))
-        try await until("the file has it") {
+        try await codeUntil("the file has it") {
             (try? String(contentsOf: desk.url("Work/a.json"), encoding: .utf8)) == tv.string
         }
     }
@@ -298,7 +302,7 @@ import Testing
         tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: "\"b\"").location, length: 0))
         try SampleFiles.write(Data("{\n  \"first\": 0,\n  \"a\": 1,\n  \"b\": 2\n}\n".utf8), "Work/a.json", in: desk.vault.root)
         desk.model.file.check()
-        try await until("the page follows") { tv.string.contains("\"first\"") }
+        try await codeUntil("the page follows") { tv.string.contains("\"first\"") }
         #expect((tv.string as NSString).substring(from: tv.selectedRange().location).hasPrefix("\"b\""))
     }
 
@@ -312,7 +316,7 @@ import Testing
         #expect(code.menuItems().map(\.title) == ["Format JSON", ""])
         try await desk.open("Work/bad.json")
         (_, code) = try page(desk, "bad.json")
-        try await until("the check") { code.model.report.error != nil }
+        try await codeUntil("the check") { code.model.report.error != nil }
         #expect(code.menuItems().map(\.title) == ["Show Problems", "Format JSON", ""])
         try await desk.open("Work/a.py")
         (_, code) = try page(desk, "a.py")
