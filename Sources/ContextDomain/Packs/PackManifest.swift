@@ -91,9 +91,9 @@ public struct PackManifest: Equatable, Sendable {
         var items: [PackItem] = []
         var clientData = false
         var allowed: [String] = []
-        for entry in header.entries() {
+        for entry in Header.entries(in: header.lines) {
             switch entry.key {
-            case "type": isPack = isPack || Self.unquoted(entry.value).lowercased() == "pack"
+            case "type": isPack = isPack || Self.isPack(entry.value)
             case _ where Self.isClientDataKey(entry.key):
                 // Two lines that disagree, or one that is not plainly
                 // false, close the pack to everyone not listed. A near-miss
@@ -108,6 +108,12 @@ public struct PackManifest: Equatable, Sendable {
             default: break
             }
         }
+        // "..." ends a header, but some apps read on to the "---". What they
+        // would call a Client data pack is one here too, closed to everyone
+        // not listed above the "...".
+        let after = Header.entries(in: header.after)
+        if after.contains(where: { Self.isClientDataKey($0.key) && !Self.isFalse($0.value) }) { clientData = true }
+        if clientData, after.contains(where: { $0.key == "type" && Self.isPack($0.value) }) { isPack = true }
         guard isPack else { return nil }
         self.init(items: items, clientData: clientData, allowedAIs: allowed)
     }
@@ -262,6 +268,8 @@ public struct PackManifest: Equatable, Sendable {
         return value
     }
 
+    private static func isPack(_ value: String) -> Bool { unquoted(value).lowercased() == "pack" }
+
     private static func isFalse(_ text: String) -> Bool { ["false", "no"].contains(unquoted(text).lowercased()) }
 
     private static func list(_ entry: Header.Entry) -> [String] {
@@ -296,34 +304,49 @@ public struct PackManifest: Equatable, Sendable {
         let body: String
         /// The first line as it was, with its line break.
         let opening: String
+        /// After a "..." and before the next "---": body, unless an app does
+        /// not know "..." and reads on. Empty after any other end.
+        let after: [String]
 
         init?(_ text: String) {
             guard text.hasPrefix("---") else { return nil }
             var text = text
             text.makeContiguousUTF8()
-            // Lines are cut at the byte: to Swift "\r\n" is one character,
-            // which is neither "\n" nor white space.
-            var raw: [(line: String, end: String.Index)] = []
-            var start = text.startIndex
-            var close: Int?, indented: Int?
-            while close == nil, start < text.endIndex {
-                let end = text.utf8[start...].firstIndex(of: 0x0A).map { text.utf8.index(after: $0) } ?? text.endIndex
-                let line = String(text[start..<end]), word = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                if raw.isEmpty {
-                    guard word == "---" else { return nil }
-                } else if word == "---" || word == "..." {
-                    // An indented one counts only when there is no other.
-                    if line.hasPrefix(word) { close = raw.count } else if indented == nil { indented = raw.count }
-                }
-                raw.append((line, end))
-                start = end
-            }
-            guard let close = close ?? indented else { return nil }
+            guard let first = Self.line(of: text, from: text.startIndex), first.word == "---",
+                  let head = Self.lines(of: text, from: first.end, to: ["---", "..."]) else { return nil }
             lineEnding = text.utf8.contains(0x0D) && text.contains("\r\n") ? "\r\n" : "\n"
-            opening = raw[0].line
-            lines = raw[1..<close].map { $0.line.last?.isNewline == true ? String($0.line.dropLast()) : $0.line }
-            closing = raw[close].line
-            body = String(text[raw[close].end...])
+            opening = first.line
+            lines = head.lines
+            closing = head.closing.line
+            body = String(text[head.closing.end...])
+            after = head.closing.word == "..." ? Self.lines(of: text, from: head.closing.end, to: ["---"])?.lines ?? [] : []
+        }
+
+        private typealias Line = (line: String, word: String, end: String.Index)
+
+        /// One line with its break. Cut at the byte: to Swift "\r\n" is one
+        /// character, which is neither "\n" nor white space.
+        private static func line(of text: String, from start: String.Index) -> Line? {
+            guard start < text.endIndex else { return nil }
+            let end = text.utf8[start...].firstIndex(of: 0x0A).map { text.utf8.index(after: $0) } ?? text.endIndex
+            let line = String(text[start..<end])
+            return (line, line.trimmingCharacters(in: .whitespacesAndNewlines), end)
+        }
+
+        /// The lines before the first that is one of `fences`, without their
+        /// breaks, and that line. Nil when there is none.
+        private static func lines(of text: String, from start: String.Index, to fences: Set<String>) -> (lines: [String], closing: Line)? {
+            var found: [String] = [], indented: (count: Int, line: Line)?, start = start
+            while let next = line(of: text, from: start) {
+                if fences.contains(next.word) {
+                    if next.line.hasPrefix(next.word) { return (found, next) }
+                    // An indented one counts only when there is no other.
+                    if indented == nil { indented = (found.count, next) }
+                }
+                found.append(next.line.last?.isNewline == true ? String(next.line.dropLast()) : next.line)
+                start = next.end
+            }
+            return indented.map { (Array(found[..<$0.count]), $0.line) }
         }
 
         struct Entry { var key: String; var value: String; var block: [String] }
@@ -341,7 +364,7 @@ public struct PackManifest: Equatable, Sendable {
             return line.hasPrefix("- ") || line == "-"
         }
 
-        func entries() -> [Entry] {
+        static func entries(in lines: [String]) -> [Entry] {
             var result: [Entry] = []
             var index = 0
             while index < lines.count {

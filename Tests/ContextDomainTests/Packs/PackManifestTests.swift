@@ -175,6 +175,30 @@ import Testing
         #expect(PackManifest(parsing: later)?.clientData == true)
     }
 
+    /// An app that doesn't know "..." reads on to the "---", so what is said
+    /// on either side of it can close a pack, and nothing there opens one.
+    @Test(arguments: ["\n", "\r\n"]) func clientDataIsSeenOnEitherSideOfTheOtherEnd(eol: String) throws {
+        func pack(_ lines: String...) -> PackManifest? { PackManifest(parsing: lines.joined(separator: eol) + eol) }
+        #expect(pack("---", "type: pack", "...", "client_data: true", "---", "Body")?.clientData == true)
+        #expect(pack("---", "type: pack", "client_data: false", "...", "Client-Data: maybe", "---")?.clientData == true)
+        #expect(pack("---", "type: pack", " ...", "client_data: true", " ---", "Body")?.clientData == true)
+        #expect(pack("---", "type: pack", "...", "note:", "  ---", "client_data: true", "---", "Body")?.clientData == true)
+        let late = try #require(pack("---", "title: x", "...", "type: pack", "client_data: true", "allowed_ais: [claude-code]", "---"))
+        #expect(late.clientData && !late.lists("claude-code") && late.items.isEmpty)
+        // The rest of a body is only a body.
+        #expect(pack("---", "type: pack", "...", "Body", "---", "client_data: true", "---")?.clientData == false)
+        #expect(pack("---", "type: pack", "...", "client_data: true", "Body")?.clientData == false)
+        #expect(pack("---", "type: pack", "---", "client_data: true", "---")?.clientData == false)
+        #expect(pack("---", "title: x", "...", "type: pack", "---") == nil)
+        // Writing leaves the body alone, so the pack stays closed.
+        let text = ["---", "type: pack", "...", "client_data: true", "---", "Body", ""].joined(separator: eol)
+        var open = try #require(PackManifest(parsing: text))
+        open.clientData = false
+        let written = open.writing(into: text)
+        #expect(written.hasSuffix(["...", "client_data: true", "---", "Body", ""].joined(separator: eol)))
+        #expect(PackManifest(parsing: written)?.clientData == true)
+    }
+
     @Test func pathsWithOddCharactersRoundTrip() throws {
         let manifest = PackManifest(items: [
             .note(path: "Projects/A \"quoted\" & b/c: d.md"), .table(path: "t.csv", query: "line one\nline \u{1F600} two"),

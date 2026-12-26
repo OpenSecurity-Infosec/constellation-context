@@ -86,25 +86,27 @@ public struct ReadNoteTool: ContextTool {
             file = workspace.project(project).docs.appendingPathComponent(fileName)
         }
         let companionNames = await context.companionNames(beside: file)
+        /// The text in these bytes, or nil when an AI may not have it.
+        /// Private answers exactly as if the note did not exist; whatever
+        /// the check cannot read is private.
+        func shared(_ data: Data, _ names: @escaping @Sendable (URL) -> [String]?) -> String? {
+            guard let hidden = try? workspace.vault.hiddenFromAIs(), !hidden.hides(file, data),
+                  let text = NoteFileText.decode(data),
+                  // It lists what was left out of a file, and so where to look.
+                  !Companion.isCompanion(text),
+                  FileGate.mayOpenPack(text, agent: context.agent),
+                  // A companion file beside the note can mark it private or leave
+                  // parts out, as `FileGate` judges for every other tool.
+                  CompanionRule(vault: workspace.vault, companionNames: names).verdict(for: file, bytes: data) == .whole else { return nil }
+            return text
+        }
         // Read once, check those bytes, answer from those bytes.
-        // Private answers exactly as if the note did not exist; whatever
-        // the check cannot read is private, and so is whatever cannot be
-        // read here.
-        guard let data = try? Data(contentsOf: file),
-              let hidden = try? workspace.vault.hiddenFromAIs(), !hidden.hides(file, data),
-              let text = NoteFileText.decode(data),
-              // It lists what was left out of a file, and so where to look.
-              !Companion.isCompanion(text),
-              // A companion file beside the note can mark it private or leave
-              // parts out, as `FileGate` judges for every other tool.
-              CompanionRule(vault: workspace.vault, companionNames: companionNames).verdict(for: file, bytes: data) == .whole else { throw notFound() }
+        guard let data = try? Data(contentsOf: file), let text = shared(data, companionNames) else { throw notFound() }
 
         // Pictures and skills take a while, and the note may have become private.
         func stillAllowed(_ reply: ToolReply) async throws -> ToolReply {
             let namesNow = await context.companionNames(beside: file)
-            guard let now = try? Data(contentsOf: file), let hiddenNow = try? workspace.vault.hiddenFromAIs(), !hiddenNow.hides(file, now),
-                  let nowText = NoteFileText.decode(now), !Companion.isCompanion(nowText),
-                  CompanionRule(vault: workspace.vault, companionNames: namesNow).verdict(for: file, bytes: now) == .whole else { throw notFound() }
+            guard let now = try? Data(contentsOf: file), shared(now, namesNow) != nil else { throw notFound() }
             return reply
         }
 

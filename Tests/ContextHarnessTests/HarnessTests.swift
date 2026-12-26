@@ -512,6 +512,26 @@ func linkedVault() throws -> ObsidianConnector {
         }
     }
 
+    /// The kept-current file is there for any AI, so a pack marked Client data
+    /// goes in only when the context is made for one AI that it lists.
+    @Test func aClientDataPackIsOnlyForTheAIsItLists() async throws {
+        let b = try Bench()
+        defer { b.done() }
+        let pack = "---\ntype: pack\nclient_data: true\nallowed_ais: [helper]\n---\nclient words\n"
+        try b.put(pack, "Projects/Mill/docs/Pack.md")
+        try b.put(pack, "Linked/Pack.md")
+        let linked = ObsidianConnector(id: "obs", displayName: "Notes", root: b.folder.appendingPathComponent("vault/Linked"))
+        try b.ws.apply(.attachReference(project: "Mill", ProjectReference(ref: VaultNoteRef(vaultID: "obs", noteID: "Pack.md"), title: "Pack")))
+        for (ai, opens) in [(nil, false), ("other", false), ("Helper", true)] as [(String?, Bool)] {
+            let made = await ContextAssembler().assemble(b.mill, connectors: ["obs": linked], ai: ai)
+            #expect(made.text.contains("open words") && made.text.contains("client words") == opens)
+            #expect(made.text.contains("Pack") == opens && made.privateNotesLeftOut == (opens ? 0 : 2))
+        }
+        // The project's own page may be such a pack too.
+        try b.put(pack, "Projects/Mill/context.md")
+        #expect(await !ContextAssembler().assemble(b.mill).text.contains("client words"))
+    }
+
     /// A linked note by its tag, and by its place when its vault lies in a
     /// hidden folder.
     @Test func linkedNotesAreAskedToo() async throws {
