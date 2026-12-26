@@ -508,8 +508,9 @@ struct CodeFileView: View {
                     .accessibilityIdentifier("library.code.problems")
             }
         }
-        // The button would touch the text above it.
+        // With the button it would touch the text above it and the window's edge.
         .padding(.top, model.problemIsInFoot ? 10 : 0)
+        .padding(.bottom, model.problemIsInFoot ? 14 : 0)
         .font(.system(size: 14))
         .foregroundStyle(Color.ctx(.secondary))
         .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
