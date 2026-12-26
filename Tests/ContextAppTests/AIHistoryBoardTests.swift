@@ -347,7 +347,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         #expect(try row("t-gone").title == "Changed 1 note")
         for (id, title) in [("t-link", "Tagged 2 notes"), ("t-words", "Changed 2 notes"), ("t-gone", "Changed 1 note")] {
             model.select(id)
-            await ready(model)
+            await until("its words") { model.detail?.id == id }
             #expect(model.detail?.title == title)
         }
     }
