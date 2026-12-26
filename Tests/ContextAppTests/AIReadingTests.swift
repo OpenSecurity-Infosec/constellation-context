@@ -267,6 +267,36 @@ import Testing
         try await compare(desk, "Work/log.txt")
     }
 
+    /// A look that read the file before the answer was saved must never put its
+    /// old reading back. The order is forced: that look is held until the save
+    /// has ended. It only changes what the panel shows; what an AI gets is
+    /// worked out from the files each time it asks, never from the panel, so
+    /// no left-out words can go out in between.
+    @Test func aLookThatReadBeforeTheAnswerNeverReplacesTheNewerReading() async throws {
+        let desk = try FileDesk { try SampleFiles.write(Data(Self.list.utf8), "Work/log.txt", in: $0) }
+        defer { desk.end() }
+        let old = try await panel(desk, "Work/log.txt")
+        let first = try #require(old.pages.all.first), last = try #require(old.pages.all.last)
+        try write(desk, companion("log.txt", old.hash, [first.mark, last.mark]), "Work/log.txt.md")
+        try write(desk, Self.list.replacingOccurrences(of: "Charlie is public.", with: "Delta is public."), "Work/log.txt")
+        try await again(desk, "changed") { $0.standing == .changed(lost: 1) }
+        let ai = desk.model.ai
+        ai.toggle(last.id)
+        await ai.settle()
+
+        let held = Hold()
+        await ai.desk.hold { await held.pause() }
+        ai.look()
+        while !(await held.isWaiting) { try await Task.sleep(for: .milliseconds(20)) }
+        // The held look has read the file as it was: still "changed".
+        ai.useMarks()
+        await ai.desk.hold(nil)
+        await held.release()
+        await ai.settle()
+        #expect(ai.reading?.standing == .shared && ai.leftOut == [first.id, last.id])
+        try await compare(desk, "Work/log.txt")
+    }
+
     @Test(arguments: [true, false]) func marksOfARenamedFileAreAskedAboutOnce(isYes: Bool) async throws {
         let desk = try FileDesk { try SampleFiles.write(Data(Self.list.utf8), "Work/new.txt", in: $0) }
         defer { desk.end() }
@@ -517,5 +547,27 @@ import Testing
                 try shots.snap(desk.window, "ai-\(title)-\(name)")
             }
         }
+    }
+}
+
+
+/// Holds one caller until it is let go.
+private actor Hold {
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var isReleased = false
+    private var isUsed = false
+    var isWaiting: Bool { waiting != nil }
+
+    func pause() async {
+        guard !isUsed else { return }
+        isUsed = true
+        guard !isReleased else { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func release() {
+        isReleased = true
+        waiting?.resume()
+        waiting = nil
     }
 }

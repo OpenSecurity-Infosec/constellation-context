@@ -95,6 +95,10 @@ final class AIReadingModel {
                 guard let workspace = workspace() else { return }
                 let current = number
                 looking = Task { [desk] in
+                    // What is being saved lands first, so a look never reads
+                    // the file from before the person's answer.
+                    await settleSaves()
+                    guard current == number, !Task.isCancelled else { return }
                     let new = await desk.read(next, in: workspace, shown: document)
                     guard current == number, !Task.isCancelled else { return }
                     show(new)
@@ -254,6 +258,13 @@ final class AIReadingModel {
 
     /// Everything the person decided is on disk, or they were told.
     func settle() async {
+        repeat {
+            await settleSaves()
+            await looking?.value
+        } while unsaved > 0
+    }
+
+    private func settleSaves() async {
         while let saving, unsaved > 0 { await saving.value }
     }
 
@@ -261,6 +272,10 @@ final class AIReadingModel {
     private func enqueue(_ work: @escaping @MainActor () async -> Void) {
         let before = saving
         unsaved += 1
+        // A look that is already reading may hold the file from before this
+        // change. It is dropped; the save shows what is on disk when it ends.
+        number += 1
+        looking?.cancel()
         saving = Task {
             await before?.value
             await work()

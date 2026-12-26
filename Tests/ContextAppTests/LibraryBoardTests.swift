@@ -101,6 +101,9 @@ extension FileDesk {
         // A shape somebody else took out for good doesn't come back, and the
         // file is theirs, byte for byte.
         let view = try await desk.openBoard(path)
+        // A change made while the watch is being put on is found only by
+        // looking, which is slow on a busy Mac. Write once it is listening.
+        try await desk.until("listening") { desk.model.file.isListening }
         view.editor.camera.pan(by: Point2D(x: 40, y: 0))
         let camera = view.editor.camera
         let theirs = Data(SampleBoards.json([SampleBoards.box("two", 400)]).utf8)

@@ -423,9 +423,18 @@ struct WhiteboardInputTests {
             fresh.cacheDisplay(in: fresh.bounds, to: other)
             let count = rep.bytesPerRow * rep.pixelsHigh
             let (one, two) = (try #require(rep.bitmapData), try #require(other.bitmapData))
-            var worst = 0
-            for index in 0..<count { worst = max(worst, abs(Int(one[index]) - Int(two[index]))) }
-            #expect(worst <= 8, "after \(x), \(y)")
+            // Edges of curves are smoothed a little differently when they are
+            // moved than when they are drawn there: measured at 7 of 255 on a
+            // quiet Mac and 10 on a very busy one, on a few edge values. A
+            // strip left behind is whole strokes and fills, off by 50 or more
+            // over many values, so it fails this by a wide margin.
+            var worst = 0, above = 0
+            for index in 0..<count {
+                let difference = abs(Int(one[index]) - Int(two[index]))
+                worst = max(worst, difference)
+                if difference > 8 { above += 1 }
+            }
+            #expect(worst <= 16 && above <= 64, "after \(x), \(y): worst \(worst), \(above) values over 8")
         }
     }
 
