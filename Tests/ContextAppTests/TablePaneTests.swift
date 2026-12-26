@@ -410,10 +410,7 @@ private actor Gate {
         for (name, appearance) in [("table-pane-light", NSAppearance(named: .aqua)),
                                    ("table-pane-dark", NSAppearance(named: .darkAqua))] {
             window.appearance = appearance
-            try await Task.sleep(for: .milliseconds(600))
-            let view = try #require(window.contentView?.superview ?? window.contentView)
-            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-            view.cacheDisplay(in: view.bounds, to: rep)
+            let rep = try windowPicture(window)
             let png = try #require(rep.representation(using: .png, properties: [:]))
             try png.write(to: dir.appendingPathComponent("\(name).png"))
         }

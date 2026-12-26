@@ -207,32 +207,7 @@ import Testing
         #expect(chosen.contains(.pad(.scratch)) && chosen.contains(.pad(.clipboard)))
     }
 
-    // MARK: - Board 10, SQLite
-
-    /// The Library showing a database, as board 10 draws it: the name in the
-    /// title row and the three tiles.
-    @Test(.enabled(if: boardPicturesEnabled)) func board10Sqlite() async throws {
-        let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
-        defer { ContextSettings.shared.fontSize = saved.0; ContextSettings.shared.colorTheme = saved.1; ContextTheme.themeChanged() }
-        ContextSettings.shared.fontSize = 18
-        ContextSettings.shared.colorTheme = .navy
-        ContextTheme.themeChanged()
-        let sql = """
-        CREATE TABLE hosts(name TEXT, address TEXT, system TEXT, open_ports INTEGER, last_seen TEXT);
-        INSERT INTO hosts VALUES('lk-dc-01','10.20.0.10','Windows Server 2019',18,'Dec 24'),('lk-files-02','10.20.0.31','Windows Server 2016',14,'Dec 24'),('lk-print-01','10.20.4.8','Windows 10',9,'Dec 23');
-        CREATE TABLE ports(host TEXT, port INTEGER); CREATE TABLE scans(at TEXT);
-        """
-        let desk = try FileDesk { root in try SampleFiles.database("hosts.sqlite", in: root, sql) }
-        defer { desk.end() }
-        var frame = desk.window.frame
-        frame.origin = NSPoint(x: 80, y: 80)
-        desk.window.setFrame(frame, display: true)
-        try await desk.open("hosts.sqlite")
-        desk.model.pointer(CGPoint(x: 600, y: 10))
-        try await Task.sleep(for: .seconds(1))
-        let url = try boardPicture(desk.window, 10)
-        #expect(FileManager.default.fileExists(atPath: url.path))
-    }
+    // MARK: - A picture
 
     /// For looking at: the sources and the list beside a file.
     @Test(.enabled(if: boardPicturesEnabled)) func librarySourcesLook() async throws {

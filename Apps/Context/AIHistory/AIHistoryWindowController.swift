@@ -43,6 +43,7 @@ final class AIHistoryWindowController {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
+        TrafficLights.attach(to: window)
         window.backgroundColor = ContextTheme.editorBackground
         window.contentView = NSHostingView(rootView: AIHistoryView(model: model) { [weak window] in window?.close() })
         window.center()

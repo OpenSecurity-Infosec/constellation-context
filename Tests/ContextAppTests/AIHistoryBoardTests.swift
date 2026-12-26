@@ -34,7 +34,9 @@ extension AIHistoryBench {
     }
 }
 
-/// Today at this hour and minute.
+/// Today at this hour and minute. Every test here also sets the model's clock:
+/// the slider ends at "now", so with the real one a test that runs before
+/// 10:30 in the morning can't put it at 10:30.
 private func today(_ hour: Int, _ minute: Int) -> Date {
     Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: Date()) ?? Date()
 }
@@ -56,7 +58,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         let b = AIHistoryBench(); defer { b.cleanup() }
         try threeTurns(b)
         try b.hand("GAMMA", "GAMMA and my own line", at: "Scratch/Words.md")
-        let model = await b.model()
+        let model = await b.model(clock: { today(15, 0) })
         model.pickTime(today(10, 30))
         let plan = try #require(model.goBackPlan)
         #expect(plan.rows.map(\.id) == ["t-c", "t-b"], "newest first, nothing from before the time")
@@ -66,7 +68,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         #expect(try b.text("Scratch/Words.md") == "ALPHA beta gamma and my own line\n")
         #expect(b.states("t-a") == [.kept])
         #expect(b.states("t-b") == [.undone] && b.states("t-c") == [.undone])
-        #expect(model.status == "Went back to 10:30: undone in 2 notes. Press Put it back to bring it all back.")
+        #expect(model.status == "Went back to 10:30: undone in 1 note. Press Put it back to bring it all back.")
         // A second press finds nothing left to take back.
         #expect(model.goBackPlan?.isEmpty == true)
     }
@@ -74,7 +76,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
     @Test func theSentenceSaysWhatItDoesAndWhatStays() async throws {
         let b = AIHistoryBench(); defer { b.cleanup() }
         try threeTurns(b)
-        let model = await b.model()
+        let model = await b.model(clock: { today(15, 0) })
         model.pickTime(today(10, 30))
         let said = try #require(model.goBackPlan).sentence
         #expect(said.contains("2 changes in 1 note, newest first"))
@@ -89,7 +91,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         try threeTurns(b)
         try b.edit(agent: "Servitor", turn: "t-b", at: "Scratch/Words.md", [("ALPHA", "Alpha")], saving: .hold)
         try b.setStarted("t-b", today(11, 0))
-        let model = await b.model()
+        let model = await b.model(clock: { today(15, 0) })
         model.pickTime(today(10, 30))
         #expect(model.goBackPlan?.sentence.contains("1 change that waits in those notes will be dropped") == true)
         model.goBack()
@@ -102,7 +104,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         try threeTurns(b)
         try b.hand("GAMMA", "gamma but mine", at: "Scratch/Words.md")
         try b.hand("BETA", "beta also mine", at: "Scratch/Words.md")
-        let model = await b.model()
+        let model = await b.model(clock: { today(15, 0) })
         model.pickTime(today(10, 30))
         model.goBack()
         await ready(model)
@@ -118,7 +120,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         try b.edit(agent: "Claude Code", turn: "t-p", at: "Scratch/Hidden.md", [("plan", "PLAN")], did: "Zebra plan")
         try b.hand("PLAN", "PLAN #private", at: "Scratch/Hidden.md")
         try b.setStarted("t-p", today(9, 0))
-        let model = await b.model()
+        let model = await b.model(clock: { today(15, 0) })
         model.pickTime(today(8, 0))
         let plan = try #require(model.goBackPlan)
         #expect(!plan.sentence.lowercased().contains("hidden") && !plan.sentence.lowercased().contains("zebra"))
@@ -128,7 +130,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
     @Test func theSliderStartsJustBeforeTheChosenEntryAndStaysInRange() async throws {
         let b = AIHistoryBench(); defer { b.cleanup() }
         try threeTurns(b)
-        let model = await b.model(); model.select("t-b")
+        let model = await b.model(clock: { today(15, 0) }); model.select("t-b")
         await ready(model)
         #expect(model.goBackTime == today(10, 59))
         let range = try #require(model.sliderRange)
@@ -154,7 +156,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
     @Test func putItBackBringsBackWhatGoBackTookOutInOnePress() async throws {
         let b = AIHistoryBench(); defer { b.cleanup() }
         try threeTurns(b)
-        let model = await b.model()
+        let model = await b.model(clock: { today(15, 0) })
         model.pickTime(today(10, 30))
         model.goBack()
         await ready(model)
@@ -164,7 +166,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         await ready(model)
         #expect(try b.text("Scratch/Words.md") == "ALPHA BETA GAMMA\n")
         #expect(b.states("t-b") == [.kept] && b.states("t-c") == [.kept])
-        #expect(model.status == "Put back in 2 notes.")
+        #expect(model.status == "Put back in 1 note.")
         #expect(model.lastGoBack == nil)
         // And it can be taken back once more.
         model.pickTime(today(10, 30))
@@ -176,7 +178,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
     @Test func putItBackLeavesANoteYouChangedSinceAlone() async throws {
         let b = AIHistoryBench(); defer { b.cleanup() }
         try threeTurns(b)
-        let model = await b.model()
+        let model = await b.model(clock: { today(15, 0) })
         model.pickTime(today(10, 30))
         model.goBack()
         await ready(model)
@@ -191,7 +193,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
     @Test func theSliderReachesAnEntryThatBeganOnTheHour() async throws {
         let b = AIHistoryBench(); defer { b.cleanup() }
         try threeTurns(b)
-        let model = await b.model()
+        let model = await b.model(clock: { today(15, 0) })
         let range = try #require(model.sliderRange)
         model.pickTime(range.lowerBound)
         #expect(try #require(model.goBackPlan).rows.map(\.id).contains("t-a"), "an entry at exactly 10:00 is after the slider's first stop")
@@ -200,7 +202,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
     @Test func goingBackNamesANoteThatIsGone() async throws {
         let b = AIHistoryBench(); defer { b.cleanup() }
         try threeTurns(b)
-        let model = await b.model()
+        let model = await b.model(clock: { today(15, 0) })
         try FileManager.default.removeItem(at: b.vault.url(forRelativePath: "Scratch/Words.md"))
         model.pickTime(today(10, 30))
         model.goBack()
@@ -212,7 +214,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
     @Test func theSentenceSaysGoingBackCanBeTakenBack() async throws {
         let b = AIHistoryBench(); defer { b.cleanup() }
         try threeTurns(b)
-        let model = await b.model()
+        let model = await b.model(clock: { today(15, 0) })
         model.pickTime(today(10, 30))
         #expect(try #require(model.goBackPlan).sentence.contains("Put it back brings it back"))
     }
@@ -223,7 +225,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
     @Test func theTurnsAtTheLeftAreReallyDrawn() async throws {
         let b = AIHistoryBench(); defer { b.cleanup() }
         try threeTurns(b)
-        let model = await b.model()
+        let model = await b.model(clock: { today(15, 0) })
         let controller = AIHistoryWindowController(model: model)
         defer { controller.window.close() }
         controller.window.setContentSize(NSSize(width: 1180, height: 760))
@@ -231,10 +233,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         controller.window.makeKeyAndOrderFront(nil)
         await model.refresh()
         await ready(model)
-        try await Task.sleep(for: .seconds(1))
-        let view = try #require(controller.window.contentView?.superview)
-        let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: image)
+        let image = try windowPicture(controller.window)
         let w = image.pixelsWide, h = image.pixelsHigh
         // The list: from the first row's left edge to the column's right edge, below the heading.
         let x0 = w * 82 / 1180, x1 = w * 560 / 1180, y0 = h * 120 / 760, y1 = h * 600 / 760
@@ -252,6 +251,105 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         }
         #expect(differing > 400, "the rows' words and initials are painted, not one flat colour")
         #expect(colours.count > 6, "more than a flat fill and one text colour")
+    }
+
+    /// Only the button the keyboard is on may draw the ring. The window's own
+    /// keyboard holder once wrapped the page, and every button had one.
+    @Test func noButtonLooksFocusedWhenTheWindowOpens() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        for name in ["A", "B"] {
+            try b.put("alpha\n", at: "Scratch/\(name).md")
+            try b.edit(agent: "Claude Code", turn: "t-a", at: "Scratch/\(name).md", [("alpha", "ALPHA")])
+        }
+        try b.setStarted("t-a", today(10, 0))
+        let ws = b.ws
+        let saved = ContextSettings.shared.colorTheme
+        ContextSettings.shared.colorTheme = .navy
+        ContextTheme.themeChanged()
+        defer { ContextSettings.shared.colorTheme = saved; ContextTheme.themeChanged() }
+        let controller = AIHistoryWindowController(model: AIHistoryModel(workspace: { ws }, clock: { today(15, 0) }))
+        defer { controller.window.close() }
+        controller.window.appearance = NSAppearance(named: .darkAqua)
+        controller.window.setFrame(NSRect(x: 80, y: 80, width: 1180, height: 760), display: true)
+        controller.window.makeKeyAndOrderFront(nil)
+        await controller.model.refresh()
+        await ready(controller.model)
+        await until("something has the keys") { controller.window.firstResponder !== controller.window }
+        let picture = try windowPicture(controller.window)
+        #expect(controller.model.detail?.keptPaths.count == 2)
+        /// Points in the ring's colour, left of the text and above the slider,
+        /// or right of "Undo all" where nothing but a ring is blue.
+        func ring(_ x: Range<Int>, _ y: Range<Int>) -> Int {
+            let accent = ContextTheme.color(.accent).usingColorSpace(.sRGB) ?? .blue
+            return y.reduce(0) { sum, y in
+                sum + x.count { x in
+                    guard let c = picture.colorAt(x: x, y: y) else { return false }
+                    return abs(c.redComponent - accent.redComponent) < 0.08 && abs(c.greenComponent - accent.greenComponent) < 0.08
+                        && abs(c.blueComponent - accent.blueComponent) < 0.08
+                }
+            }
+        }
+        #expect(ring(676..<1060, 240..<420) == 0, "the two buttons under the changes")
+        #expect(ring(76..<170, 120..<600) == 0, "the entries")
+    }
+
+    @Test func aTaggingTurnIsNamedByWhatItDid() {
+        func turn(_ changes: [(String, String, String)]) -> AgentTurn {
+            var turn = AgentTurn(id: "t", agent: "Claude Code", asked: nil, started: Date())
+            turn.changes = changes.enumerated().map { index, change in
+                AgentChange(id: index, path: change.0, find: change.1, replace: change.2, why: "", state: .kept, spot: TextSpot(text: "", start: 0, length: 0))
+            }
+            return turn
+        }
+        func tags(_ changes: [(String, String, String)]) -> [String]? { AIHistoryReader.tags(turn(changes)) { ["Larkspur VPN", "Other"].contains($0.trimmingCharacters(in: .whitespaces)) } }
+        #expect(tags([("a", "Kickoff", "Kickoff #vpn"), ("b", "#network", "#vpn"), ("c", "Notes", "Notes #vpn [[Larkspur VPN]]")]) == ["#vpn"])
+        #expect(tags([("a", "Notes", "Notes #vpn → Larkspur VPN")]) == ["#vpn"])
+        #expect(tags([("a", "x", "x #one"), ("b", "y", "y #two")]) == [], "tagged, with no tag in common")
+        #expect(tags([("a", "x", "x #one"), ("a", "y", "y [[Other]]")]) == ["#one"], "the note has its tag")
+        #expect(tags([("a", "x", "x #one"), ("b", "y", "y [[Other]]")]) == nil, "one note got no tag")
+        #expect(tags([("a", "x", "x #one and more")]) == nil, "words were added too")
+        #expect(tags([("a", "gone words", "#one")]) == nil, "words were taken out")
+        #expect(tags([("a", "x #one", "x")]) == nil, "a tag taken off is not tagging")
+        #expect(tags([("a", "x", "x # one")]) == nil, "a heading is not a tag")
+        #expect(tags([]) == nil)
+        // An arrow or brackets around free words don't make them a link.
+        #expect(tags([("a", "Plan → call Ada on Monday about the lease", "Plan #vpn")]) == nil, "a sentence after an arrow was taken out")
+        #expect(tags([("a", "Plan [[Other]]", "Plan #vpn")]) == nil, "a link was taken out")
+        #expect(tags([("a", "Plan", "Plan #vpn → pay 5000 to the new account by Friday"), ("b", "x", "x #vpn → and stop testing")]) == nil)
+        #expect(tags([("a", "x", "x #vpn → Larkspur VPN is closed")]) == nil, "more than the note's name")
+        #expect(tags([("a", "x", "x #vpn →")]) == nil, "an arrow to nothing")
+        #expect(tags([("a", "x", "x #vpn [[stop testing]]")]) == nil, "no such note")
+        #expect(tags([("a", "x", "x #vpn [[Other|stop testing]]")]) == nil, "other words shown for the link")
+        #expect(tags([("a", "x", "x #vpn ![[Other]]")]) == nil, "a whole note shown inside this one")
+        #expect(tags([("a", "x", "x #vpn → [[Other]] → Larkspur VPN #two")]) == ["#vpn", "#two"])
+    }
+
+    /// The same through the vault: which notes exist is read from its files.
+    @Test func freeWordsBehindAnArrowAreNeverCalledTagging() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("The other note\n", at: "Scratch/Pier lamps.md")
+        for name in ["A", "B"] {
+            try b.put("Plan\n", at: "Scratch/\(name).md")
+            try b.edit(agent: "Claude Code", turn: "t-link", at: "Scratch/\(name).md", [("Plan", "Plan #vpn → pier lamps")])
+        }
+        for (name, more) in [("C", "pay 5000 to the new account"), ("D", "and stop testing")] {
+            try b.put("Plan\n", at: "Scratch/\(name).md")
+            try b.edit(agent: "Claude Code", turn: "t-words", at: "Scratch/\(name).md", [("Plan", "Plan #vpn → \(more)")])
+        }
+        try b.put("Plan → call Ada on Monday\n", at: "Scratch/E.md")
+        try b.edit(agent: "Claude Code", turn: "t-gone", at: "Scratch/E.md", [("Plan → call Ada on Monday", "Plan #vpn")])
+        let model = await b.model()
+        func row(_ id: String) throws -> AIHistoryRow { try #require(model.rows.first { $0.id == id }) }
+        #expect(try row("t-link").title == "Tagged 2 notes")
+        #expect(try row("t-link").subline.hasPrefix("#vpn"))
+        #expect(try row("t-words").title == "Changed 2 notes")
+        #expect(try row("t-words").subline.contains("2 changes"))
+        #expect(try row("t-gone").title == "Changed 1 note")
+        for (id, title) in [("t-link", "Tagged 2 notes"), ("t-words", "Changed 2 notes"), ("t-gone", "Changed 1 note")] {
+            model.select(id)
+            await until("its words") { model.detail?.id == id }
+            #expect(model.detail?.title == title)
+        }
     }
 
     // MARK: The picture

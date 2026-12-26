@@ -199,7 +199,8 @@ final class AIHistoryModel {
         generation += 1
         isBusy = true
         beforeChange()
-        var undone = 0, gone = 0, asks: [TurnConflict] = [], stopped: String?
+        // Notes, counted once however many entries changed them.
+        var undoneNotes = Set<String>(), goneNotes = Set<String>(), asks: [TurnConflict] = [], stopped: String?
         var taken: [AIHistoryPutBack.Entry] = []
         for row in plan.rows {
             do {
@@ -211,14 +212,15 @@ final class AIHistoryModel {
                 conflicts += report.conflicts
                 asks += report.conflicts
                 let saved = report.notes.compactMap { note -> String? in if case .saved = note.outcome { note.path } else { nil } }
-                undone += saved.count
-                gone += report.notes.count { $0.outcome == .missing }
+                undoneNotes.formUnion(saved)
+                goneNotes.formUnion(report.notes.filter { $0.outcome == .missing }.map(\.path))
                 if !saved.isEmpty { taken.append(.init(turn: row.id, paths: Set(saved))) }
             } catch {
                 stopped = Self.refusalLine(error)
                 break
             }
         }
+        let undone = undoneNotes.count, gone = goneNotes.count
         var line = undone == 0 ? "Nothing was changed." : "Went back to \(AIHistoryGoBack.clock(plan.time)): undone in \(undone == 1 ? "1 note" : "\(undone) notes")."
         if gone > 0 { line += " \(gone == 1 ? "1 note is" : "\(gone) notes are") gone, so nothing was changed there." }
         lastGoBack = taken.isEmpty ? nil : AIHistoryPutBack(time: plan.time, entries: taken.reversed())
@@ -248,7 +250,7 @@ final class AIHistoryModel {
         generation += 1
         isBusy = true
         beforeChange()
-        var restored = 0, changed = 0, stopped: String?
+        var restoredNotes = Set<String>(), changedNotes = Set<String>(), stopped: String?
         for entry in back.entries {
             do {
                 guard case .turn(let report) = try workspace.apply(
@@ -256,8 +258,8 @@ final class AIHistoryModel {
                 ) else { continue }
                 for note in report.notes {
                     switch note.outcome {
-                    case .saved: restored += 1
-                    case .missing, .readOnly, .notSaved, .conflict, .unchanged: changed += 1
+                    case .saved: restoredNotes.insert(note.path)
+                    case .missing, .readOnly, .notSaved, .conflict, .unchanged: changedNotes.insert(note.path)
                     }
                 }
             } catch {
@@ -267,6 +269,7 @@ final class AIHistoryModel {
         }
         lastGoBack = nil
         pickedTime = nil
+        let restored = restoredNotes.count, changed = changedNotes.count
         var line = restored == 0 ? "Nothing was put back." : "Put back in \(restored == 1 ? "1 note" : "\(restored) notes")."
         if changed > 0 { line += " \(changed == 1 ? "1 note was" : "\(changed) notes were") changed since, so it stays as it is." }
         if let stopped { line += " It stopped early. " + stopped }

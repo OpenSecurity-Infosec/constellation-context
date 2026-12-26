@@ -62,10 +62,11 @@ final class AIHistoryBench {
 
     /// A model that has read once and shows the newest entry.
     func model(
-        beforeChange: @escaping () -> Void = {}, afterChange: @escaping () -> Void = {}, reader: AIHistoryReader = .init()
+        beforeChange: @escaping () -> Void = {}, afterChange: @escaping () -> Void = {}, reader: AIHistoryReader = .init(),
+        clock: @escaping () -> Date = { Date() }
     ) async -> AIHistoryModel {
         let ws = ws
-        let model = AIHistoryModel(workspace: { ws }, beforeChange: beforeChange, afterChange: afterChange, reader: reader)
+        let model = AIHistoryModel(workspace: { ws }, beforeChange: beforeChange, afterChange: afterChange, reader: reader, clock: clock)
         await model.refresh()
         return model
     }
@@ -152,7 +153,7 @@ private final class ReadLog: @unchecked Sendable {
             let end = [2, 3].contains(i) ? "here, edited by hand." : "here."
             #expect(try b.text("Scratch/Note \(i).md") == "Sample note \(i)\n\nbody \(i) \(end)\n")
         }
-        #expect(model.rows.first?.subline == "7 notes \u{00A0}·\u{00A0} 7 changes \u{00A0}·\u{00A0} Undone")
+        #expect(model.rows.first?.subline == "#sampletag \u{00A0}·\u{00A0} 7 notes \u{00A0}·\u{00A0} Undone")
     }
 
     @Test func oneChangeKeptAndOneDropped() async throws {
@@ -692,6 +693,29 @@ private final class ReadLog: @unchecked Sendable {
         #expect(model.detail == nil && model.sections.isEmpty)
     }
 
+    /// The keyboard counts like the pointer. The rule alone: whether Tab stops
+    /// at buttons is a system setting that a test process can't turn on.
+    @Test func whatGoBackDoesIsSaidBeforeAnyWayOfPressingIt() {
+        func says(waiting: Int = 0, picked: Bool = false, over: Bool = false, focused: Bool = false) -> Bool {
+            AIHistoryView.saysWhatGoBackDoes(waiting: waiting, picked: picked, over: over, focused: focused)
+        }
+        #expect(!says(), "not on the canvas until it is asked for")
+        #expect(says(focused: true), "the keyboard is on the button")
+        #expect(says(over: true) && says(picked: true) && says(waiting: 1))
+    }
+
+    /// Dropping what waits is said before anybody goes near the button.
+    @Test func aWarningAboutWaitingChangesIsAlwaysThere() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("alpha bravo\n", at: "Scratch/A.md")
+        try b.edit([("alpha", "ALPHA")], at: "Scratch/A.md", saving: .rightAway)
+        try b.edit([("bravo", "BRAVO")], at: "Scratch/A.md")
+        let controller = await open(b)
+        defer { controller.window.close() }
+        #expect(controller.model.goBackPlan?.waiting == 1)
+        await until("the sentence") { Self.labels(in: controller.window, "accessibilityIdentifier").contains("ai-history.goBackSentence") }
+    }
+
     @Test func voiceOverFindsEveryButtonAndBothSides() async throws {
         let b = AIHistoryBench(); defer { b.cleanup() }
         try b.conflictNote()
@@ -717,7 +741,8 @@ private final class ReadLog: @unchecked Sendable {
         #expect(Set(wanted).subtracting(labels).isEmpty)
     }
 
-    static func labels(in window: NSWindow) -> Set<String> {
+    static func labels(in window: NSWindow, _ names: String...) -> Set<String> {
+        let names = names.isEmpty ? ["accessibilityLabel", "accessibilityTitle"] : names
         let enhanced = NSSelectorFromString("setAccessibilityEnhancedUserInterface:")
         _ = NSApp.perform(enhanced, with: NSNumber(value: true))
         defer { _ = NSApp.perform(enhanced, with: NSNumber(value: false)) }
@@ -728,7 +753,7 @@ private final class ReadLog: @unchecked Sendable {
         }
         func visit(_ any: Any) {
             guard let object = any as? NSObject, seen.insert(ObjectIdentifier(object)).inserted else { return }
-            for name in ["accessibilityLabel", "accessibilityTitle"] {
+            for name in names {
                 if let text = value(object, name) as? String { out.insert(text) }
             }
             (value(object, "accessibilityChildren") as? [Any])?.forEach(visit)

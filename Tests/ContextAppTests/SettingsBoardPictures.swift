@@ -106,11 +106,7 @@ import Testing
             defer { window.orderOut(nil) }
             window.setFrame(NSRect(x: 80, y: 80, width: 900, height: 560), display: true)
             window.makeKeyAndOrderFront(nil)
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-            let view = try #require(window.contentView?.superview ?? window.contentView)
-            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-            view.cacheDisplay(in: view.bounds, to: rep)
-            let png = try #require(rep.representation(using: .png, properties: [:]))
+            let png = try #require(try windowPicture(window).representation(using: .png, properties: [:]))
             let dir = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["CONTEXT_BOARD_DIR"]))
             try png.write(to: dir.appendingPathComponent("small-paper-\(tab.rawValue).png"))
         }
