@@ -58,20 +58,24 @@ import Testing
         Issue.record("Waited too long: \(what)")
     }
 
-    /// True when the left 220 points of the picture hold more than one colour of
-    /// text-sized marks: the list of tables, not a flat gray.
-    static func sidebarIsDrawn(_ url: URL) -> Bool {
-        guard let rep = NSBitmapImageRep(data: (try? Data(contentsOf: url)) ?? Data()) else { return false }
+    /// How many pixels in this part of a picture stand out from its first one:
+    /// words and lines, not a flat colour.
+    static func marks(in picture: URL, x: Range<Int>, y: Range<Int>) -> Int {
+        guard let rep = NSBitmapImageRep(data: (try? Data(contentsOf: picture)) ?? Data()) else { return 0 }
+        return marks(in: rep, x: x, y: y)
+    }
+
+    static func marks(in rep: NSBitmapImageRep, x: Range<Int>, y: Range<Int>) -> Int {
         var first: [Int]?, different = 0
-        for y in stride(from: 70, to: 200, by: 1) {
-            for x in stride(from: 20, to: 200, by: 1) {
+        for y in y {
+            for x in x {
                 guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
                 let value = [Int(color.redComponent * 255), Int(color.greenComponent * 255), Int(color.blueComponent * 255)]
                 if first == nil { first = value }
                 if let first, zip(first, value).contains(where: { abs($0 - $1) > 40 }) { different += 1 }
             }
         }
-        return different > 300
+        return different
     }
 
     static func grid(in view: NSView?) -> NSTableView? {
@@ -119,50 +123,27 @@ import Testing
         ContextSettings.shared.fontSize = 18
         ContextSettings.shared.colorTheme = .navy
         ContextTheme.themeChanged()
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("table-board-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let url = try Self.makeDatabase(in: folder)
-        let model = TablePaneModel(url: url, pasteboard: PrivateTablePasteboard())
-        await model.load()
+        // In the Library, where the app shows it: its header has the name and the tiles.
+        let desk = try FileDesk { root in _ = try Self.makeDatabase(in: root) }
+        defer { desk.end() }
+        desk.window.setFrame(NSRect(origin: NSPoint(x: 100, y: 100), size: boardWindowSize), display: true)
+        desk.window.makeKeyAndOrderFront(nil)
+        try await desk.open("hosts.sqlite")
+        let model = try #require(desk.model.file.pane?.table)
         try await Self.until("counts") { model.totals.count == 3 }
         await model.applyFilter(TableFilter(column: "system", op: .contains, value: "Windows"))
         await model.applySort(TableSort(column: "open ports", direction: .descending))
-        try await Self.until("matching") { model.matching != nil }
-        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1180, height: 760), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.orderOut(nil) }
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.contentView = NSHostingView(rootView: TablePane(model: model, title: "hosts.sqlite"))
-        // SwiftUI only draws into a window that is on screen (the test windows are click-through).
-        window.makeKeyAndOrderFront(nil)
-        try await Self.until("columns") { window.layoutIfNeeded(); return Self.grid(in: window.contentView)?.numberOfColumns == 5 }
-        try await Self.until("the first rows") { model.cell(row: 0, column: 0) != nil && model.totals.count == 3 }
-        try await Self.until("the rows drawn") {
-            window.contentView?.layoutSubtreeIfNeeded()
-            window.contentView?.displayIfNeeded()
-            return (Self.grid(in: window.contentView)?.numberOfRows ?? 0) > 0
-        }
-        Self.grid(in: window.contentView)?.selectRowIndexes([2], byExtendingSelection: false)
-        // The picture is taken again until the list of tables shows in it: SwiftUI
-        // draws a moment after the layout, and slower the busier the machine is.
-        var picture: URL?
-        for _ in 0..<8 {
-            window.setFrame(NSRect(origin: window.frame.origin, size: boardWindowSize), display: true)
-            window.contentView?.layoutSubtreeIfNeeded()
-            window.contentView?.displayIfNeeded()
-            try await Task.sleep(for: .milliseconds(1000))
-            let taken = try boardPicture(window, 10)
-            picture = taken
-            if Self.sidebarIsDrawn(taken) { break }
-        }
+        try await Self.until("matching") { model.matching != nil && model.cell(row: 0, column: 0) != nil }
+        try await Self.until("the rows") { desk.window.layoutIfNeeded(); return desk.grid?.numberOfRows == 61 }
+        desk.grid?.selectRowIndexes([2], byExtendingSelection: false)
+        desk.model.pointer(CGPoint(x: 600, y: 10)) // the tiles
         #expect(model.footerText == "61 of 214 rows")
         #expect(model.cell(row: 0, column: 0) == .text("lk-dc-01"))
-        #expect(picture.map(Self.sidebarIsDrawn) == true, "The picture has no list of tables in it.")
-        await model.close()
-        window.contentView = nil
+        let picture = try boardPicture(desk.window, 10)
+        #expect(Self.marks(in: picture, x: 20..<200, y: 65..<180) > 300, "the names and counts of the tables")
+        #expect(Self.marks(in: picture, x: 245..<500, y: 60..<92) > 100, "the filter")
+        #expect(Self.marks(in: picture, x: 250..<1100, y: 155..<650) > 3000, "the rows")
+        #expect(Self.marks(in: picture, x: 1050..<1160, y: 22..<50) > 60, "the tiles")
     }
 
     /// A real CSV of 100,000 rows: the grid is told the true count, a page is
@@ -177,7 +158,9 @@ import Testing
         text.reserveCapacity(4_000_000)
         for index in 0..<100_000 { text += "\(index),lk-\(index % 1000),\(index % 7 == 0 ? "seven" : "other")\n" }
         try Data(text.utf8).write(to: url)
-        let model = TablePaneModel(url: url, pasteboard: PrivateTablePasteboard())
+        // The app counts for two seconds and then says "more than …". This test is
+        // about the exact answer, and a debug build on a busy Mac needs longer.
+        let model = TablePaneModel(pasteboard: PrivateTablePasteboard()) { try await CSVTableFile.open(url, timeLimit: .seconds(600)) }
         await model.load()
         try await Self.until("count") { model.totals["big"] == .exact(100_000) || model.totals.values.contains(.exact(100_000)) }
         #expect(model.visibleRowCount == 100_000)

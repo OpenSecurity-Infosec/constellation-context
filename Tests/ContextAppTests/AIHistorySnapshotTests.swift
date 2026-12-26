@@ -21,10 +21,7 @@ private let aiHistorySnapshots = ProcessInfo.processInfo.environment["CONTEXT_SN
         await ready(controller.model)
         for (look, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             controller.window.appearance = NSAppearance(named: appearance)
-            try await Task.sleep(for: .seconds(1))
-            let view = try #require(controller.window.contentView?.superview)
-            let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-            view.cacheDisplay(in: view.bounds, to: image)
+            let image = try windowPicture(controller.window)
             try #require(image.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("ai-history-\(name)-\(look).png"))
         }
     }
