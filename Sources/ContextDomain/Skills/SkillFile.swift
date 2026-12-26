@@ -73,7 +73,7 @@ public struct SkillFile: Equatable, Sendable {
             found.append(.noName)
         } else {
             if name.count > Self.nameLengths.upperBound { found.append(.nameTooLong) }
-            if !Self.isSkillName(name) { found.append(.nameBadCharacters) }
+            if !Self.hasNameShape(name) { found.append(.nameBadCharacters) }
             if let folder, folder != name { found.append(.nameNotFolder) }
         }
         if description.isEmpty { found.append(.noDescription) } else if description.count > Self.descriptionLimit { found.append(.descriptionTooLong) }
@@ -87,7 +87,12 @@ public struct SkillFile: Equatable, Sendable {
 
     /// Lowercase letters and digits, single hyphens, none at either end.
     public static func isSkillName(_ text: String) -> Bool {
-        guard nameLengths.contains(text.count), !text.hasPrefix("-"), !text.hasSuffix("-"), !text.contains("--") else { return false }
+        nameLengths.contains(text.count) && hasNameShape(text)
+    }
+
+    /// The letters and hyphens of a name, whatever its length.
+    private static func hasNameShape(_ text: String) -> Bool {
+        guard !text.hasPrefix("-"), !text.hasSuffix("-"), !text.contains("--") else { return false }
         return text.allSatisfy { $0 == "-" || ($0.isLetter && $0.isLowercase) || $0.isNumber }
     }
 
