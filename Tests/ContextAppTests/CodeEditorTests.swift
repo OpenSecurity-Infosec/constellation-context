@@ -20,12 +20,12 @@ import Testing
     }
 
     func desk(_ files: [String: String]) throws -> FileDesk {
-        let desk = try FileDesk { root in
+        // It stays in the app's table: tests of other suites that install the
+        // app's features run at the same time.
+        CodeFilePane.install()
+        return try FileDesk { root in
             for (path, text) in files { try SampleFiles.write(Data(text.utf8), path, in: root) }
         }
-        // This Library's own table: other suites fill theirs at the same time.
-        desk.model.file.makers = [.code: { CodeFilePane.make($0, $1) }]
-        return desk
     }
 
     func end(_ desk: FileDesk) { desk.end() }
@@ -101,6 +101,18 @@ import Testing
         // The reader finishes the rest a step at a time and the text never changes.
         try await codeUntil("the reader is done") { code.isFinished }
         #expect(tv.string == text)
+        // Measuring the page changes its height, which asks for another look.
+        // That comes to an end, at the top and far down in the file.
+        for place in [0, storage.length / 2, storage.length] {
+            tv.scrollRangeToVisible(NSRange(location: place, length: 0))
+            var looks = -1, quiet = 0
+            try await codeUntil("the page is at rest") {
+                quiet = looks == code.looks ? quiet + 1 : 0
+                looks = code.looks
+                return quiet >= 5
+            }
+            #expect(!code.visibleLines().isEmpty)
+        }
     }
 
     @Test func theTextIsNeverChangedByColoringOrScrolling() async throws {
