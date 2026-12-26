@@ -299,7 +299,7 @@ public actor IndexReader {
     ///
     /// For an AI some may turn out to be hidden by now. Then it goes on with
     /// all the others, until there are enough or the time is up.
-    private func find(
+    func find(
         _ call: Call, includePrivate: Bool, limit: Int,
         rows: (SQLiteDatabase, _ most: Int64) throws -> [SQLiteRow],
         stillFits: (IndexRecord) -> Bool
@@ -335,7 +335,7 @@ public actor IndexReader {
 
     // MARK: - For an AI
 
-    private struct Shown: Sendable {
+    struct Shown: Sendable {
         var item: IndexedItem
         /// Of the version that was looked at.
         var stamp: String
