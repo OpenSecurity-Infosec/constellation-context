@@ -85,7 +85,7 @@ See [automation usage and limits](../Plans/active/context-automation.md).
   - `Scratch/` and `Clipboard/`;
   - `Projects/<name>/` with `context.md`, `docs/`, and `project.json`;
   - `.trash/`, Obsidian's own trash name, with per-pad subfolders;
-  - `.context/`, which is derived and safe to delete: the indexes, `projects/<name>.md` (the assembled context), and `deliveries.jsonl`.
+  - `.context/`, which is derived and safe to delete: the indexes, `projects/<name>.md` (the assembled context), and `deliveries.jsonl`. Two folders in it are not: `turns/` (what the AIs changed, for undo) and `stretched/` (the full text of paragraphs pulled shorter).
 - **App data:** `~/Library/Application Support/ConstellationContext/` holds `settings.json`, `vaults.json` (linked vaults), `Extensions/`, the currency cache, `usage.sqlite` (tokens used), `index.sqlite` (the search index, safe to delete), and `notes.json.migrated-*` (the pre-vault backup).
 - **Secrets:** the Keychain, service `app.constellation.Context`, with accounts `anytype.apiKey` and `ai.apiKey`.
 - **Bundle and scheme:** bundle id `app.constellation.Context`; URL scheme `context://` (`open`, `new`, `search`, `append`).
