@@ -39,12 +39,12 @@ CONTEXT_REBUILD=1 ./Scripts/run-app.sh       # package, codesign, install /Appli
 
 ## Test machine: cortex02
 
-cortex02 is the default computer-use and testing machine. It is a dedicated MacBook Pro (Intel x86_64, 32 GB, macOS 26), reachable at `cortex02.local` (192.168.123.153) over SSH as `oz`.
+cortex02 is the default computer-use and testing machine. It is a dedicated MacBook Pro (Intel x86_64, 32 GB, macOS 26), reachable at `cortex02.local` over SSH as `oz` (use the name: its address changes).
 
 - **Checkout:** `~/Projects/constellation-context`, tracking `origin/master`. A LaunchAgent (`~/bin/context-ci-watch.sh`) pulls `master` every 2 minutes, builds, runs the tests with the Testing framework flags, and installs and relaunches `/Applications/Context.app` when `CFBundleVersion` differs from `origin/master`. After you push, run it by hand and report its result line:
 
   ```bash
-  ssh oz@192.168.123.153 ~/bin/context-ci.sh && ssh oz@192.168.123.153 tail -1 ~/context-ci.log
+  ssh oz@cortex02.local ~/bin/context-ci.sh && ssh oz@cortex02.local tail -1 ~/context-ci.log
   ```
 
   The old `~/Projects/context` checkout on branch `pivot` is retired; do not push to it.
