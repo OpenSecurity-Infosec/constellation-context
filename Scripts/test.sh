@@ -65,18 +65,22 @@ if [[ "${CONTEXT_TEST_HERE:-}" != 1 && "$(hostname -s)" != "${host%%.*}" ]]; the
   exit "$status"
 fi
 
-# On the test machine, or here when asked. With full Xcode this is plain
-# `swift test`. With Command Line Tools only (cortex02), SwiftPM can't find the
-# Testing module, so point it at the CLT frameworks.
+# On the test machine, or here when asked. With Command Line Tools only, SwiftPM
+# can't find the Testing module, so point it at the CLT frameworks.
+flags=()
 dev="$(xcode-select -p 2>/dev/null || true)"
 if [[ "$dev" == *CommandLineTools* ]]; then
   clt="$dev/Library/Developer"
   export DYLD_LIBRARY_PATH="$clt/usr/lib:$clt/Frameworks${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
-  exec swift test \
-    -Xswiftc -F -Xswiftc "$clt/Frameworks" \
-    -Xlinker -F"$clt/Frameworks" \
-    -Xlinker -rpath -Xlinker "$clt/usr/lib" \
-    -Xlinker -rpath -Xlinker "$clt/Frameworks" \
-    "$@"
+  flags=(
+    -Xswiftc -F -Xswiftc "$clt/Frameworks"
+    -Xlinker -F"$clt/Frameworks"
+    -Xlinker -rpath -Xlinker "$clt/usr/lib"
+    -Xlinker -rpath -Xlinker "$clt/Frameworks"
+  )
 fi
-exec swift test "$@"
+# All suites: in several processes, minutes instead of over an hour.
+if (( $# == 0 )); then
+  exec python3 -u Scripts/test-shards.py -- ${flags[@]+"${flags[@]}"}
+fi
+exec swift test ${flags[@]+"${flags[@]}"} "$@"

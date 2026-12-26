@@ -35,7 +35,7 @@ CONTEXT_REBUILD=1 ./Scripts/run-app.sh       # package, codesign, install /Appli
 
 `run-app.sh` stamps `Contents/Resources/ContextRevision` with `git rev-parse --short HEAD`. If the stamp does not match HEAD, the installed app is stale.
 
-**Tests run on cortex02, not on the Mac you are working on.** `./Scripts/test.sh` copies this checkout there, runs the tests and gives you the result; at most two runs go at once, so yours may wait. Do not run bare `swift test` on a Mac someone is using. `CONTEXT_TEST_HERE=1 ./Scripts/test.sh` runs on this Mac: only for a test that needs Apple silicon, or a live key (keys are never sent to cortex02).
+**Tests run on cortex02, not on the Mac you are working on.** `./Scripts/test.sh` copies this checkout there, runs the tests and gives you the result; at most two runs go at once, so yours may wait. A full run is split over several processes (`Scripts/test-shards.py`) and takes minutes; logs stay in `.build/shards` there. Do not run bare `swift test` on a Mac someone is using. `CONTEXT_TEST_HERE=1 ./Scripts/test.sh` runs on this Mac: only for a test that needs Apple silicon, or a live key (keys are never sent to cortex02).
 
 ## Test machine: cortex02
 
@@ -48,7 +48,7 @@ cortex02 is the default computer-use and testing machine. It is a dedicated MacB
   ```
 
   The old `~/Projects/context` checkout on branch `pivot` is retired; do not push to it.
-- **Toolchain:** Command Line Tools only (Swift 6.3.3, no Xcode). `./Scripts/test.sh` adds the Testing framework flags. The hosted editor tests run there because `oz` is logged into its desktop.
+- **Toolchain:** Xcode 26.5 is selected; the automatic check uses the Command Line Tools (Swift 6.3.3). `./Scripts/test.sh` works with either. The hosted editor tests run there because `oz` is logged into its desktop.
 - **T3 Code:** the desktop app v0.1.9 (x64). There is no `t3` background service for Intel, so the app must stay running. The server is network-accessible on port 3773 and is paired with a pairing code from `~/.t3/bin/t3 pair`.
 - **Claude Code:** `~/.local/bin/claude`.
 - **Needs the owner once, at the machine:**
