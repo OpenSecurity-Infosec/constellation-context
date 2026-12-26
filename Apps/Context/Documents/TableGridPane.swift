@@ -166,6 +166,7 @@ struct TablePane: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .ctxFocusRing(radius: 6)
                     .accessibilityLabel("Clear filter")
                     .accessibilityIdentifier("clearFilter")
                 }
@@ -233,6 +234,7 @@ struct TablePane: View {
                 .onSubmit { applyEditorFilter() }
             Button("Filter") { applyEditorFilter() }
                 .buttonStyle(.ctxPrimary)
+                .disabled(!Self.canApplyFilter(value: filterValue))
                 .accessibilityIdentifier("tableFilterApply")
             Button("Cancel") { showFilterEditor = false }
                 .buttonStyle(.ctxOutline)
@@ -240,9 +242,12 @@ struct TablePane: View {
         }
     }
 
+    /// An empty value would make a chip that reads "system contains" and nothing else.
+    static func canApplyFilter(value: String) -> Bool { !value.isEmpty }
+
     private func applyEditorFilter() {
         let column = filterColumn.isEmpty ? (model.columns.first?.name ?? "") : filterColumn
-        guard !column.isEmpty else { return }
+        guard !column.isEmpty, Self.canApplyFilter(value: filterValue) else { return }
         showFilterEditor = false
         Task {
             await model.applyFilter(TableFilter(column: column, op: filterOperator, value: filterValue))

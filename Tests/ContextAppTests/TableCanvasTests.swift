@@ -58,6 +58,22 @@ import Testing
         Issue.record("Waited too long: \(what)")
     }
 
+    /// True when the left 220 points of the picture hold more than one colour of
+    /// text-sized marks: the list of tables, not a flat gray.
+    static func sidebarIsDrawn(_ url: URL) -> Bool {
+        guard let rep = NSBitmapImageRep(data: (try? Data(contentsOf: url)) ?? Data()) else { return false }
+        var first: [Int]?, different = 0
+        for y in stride(from: 70, to: 200, by: 1) {
+            for x in stride(from: 20, to: 200, by: 1) {
+                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                let value = [Int(color.redComponent * 255), Int(color.greenComponent * 255), Int(color.blueComponent * 255)]
+                if first == nil { first = value }
+                if let first, zip(first, value).contains(where: { abs($0 - $1) > 40 }) { different += 1 }
+            }
+        }
+        return different > 300
+    }
+
     static func grid(in view: NSView?) -> NSTableView? {
         guard let view else { return nil }
         if let table = view as? NSTableView { return table }
@@ -120,9 +136,31 @@ import Testing
         window.titleVisibility = .hidden
         window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = NSHostingView(rootView: TablePane(model: model, title: "hosts.sqlite"))
+        // SwiftUI only draws into a window that is on screen (the test windows are click-through).
+        window.makeKeyAndOrderFront(nil)
         try await Self.until("columns") { window.layoutIfNeeded(); return Self.grid(in: window.contentView)?.numberOfColumns == 5 }
+        try await Self.until("the first rows") { model.cell(row: 0, column: 0) != nil && model.totals.count == 3 }
+        try await Self.until("the rows drawn") {
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.contentView?.displayIfNeeded()
+            return (Self.grid(in: window.contentView)?.numberOfRows ?? 0) > 0
+        }
         Self.grid(in: window.contentView)?.selectRowIndexes([2], byExtendingSelection: false)
-        try boardPicture(window, 10)
+        // The picture is taken again until the list of tables shows in it: SwiftUI
+        // draws a moment after the layout, and slower the busier the machine is.
+        var picture: URL?
+        for _ in 0..<8 {
+            window.setFrame(NSRect(origin: window.frame.origin, size: boardWindowSize), display: true)
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.contentView?.displayIfNeeded()
+            try await Task.sleep(for: .milliseconds(1000))
+            let taken = try boardPicture(window, 10)
+            picture = taken
+            if Self.sidebarIsDrawn(taken) { break }
+        }
+        #expect(model.footerText == "61 of 214 rows")
+        #expect(model.cell(row: 0, column: 0) == .text("lk-dc-01"))
+        #expect(picture.map(Self.sidebarIsDrawn) == true, "The picture has no list of tables in it.")
         await model.close()
         window.contentView = nil
     }
@@ -159,5 +197,33 @@ import Testing
         #expect(model.matching == .exact(14_286))
         #expect(model.cell(row: 0, column: 0) == .text("0"))
         await model.close()
+    }
+
+    /// Sorting or filtering never changes which columns are fixed-width: the
+    /// first unfiltered page decides, as long as the same table stays open.
+    @Test func columnFacesSurviveSortAndFilter() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("table-faces-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("faces.csv")
+        var text = "tag,label\n"
+        for index in 0..<400 { text += index < 300 ? "t\(index),word\n" : "two words \(index),two words\n" }
+        try Data(text.utf8).write(to: url)
+        let model = TablePaneModel(url: url, pasteboard: PrivateTablePasteboard())
+        await model.load()
+        try await Self.until("rows") { model.cell(row: 0, column: 0) != nil }
+        #expect(model.monospacedColumns == [0, 1])
+        await model.applyFilter(TableFilter(column: "tag", op: .contains, value: "two"))
+        try await Self.until("filtered rows") { model.cell(row: 0, column: 0) == .text("two words 300") }
+        #expect(model.monospacedColumns == [0, 1])
+        await model.applySort(TableSort(column: "tag", direction: .descending))
+        try await Self.until("sorted rows") { model.cell(row: 0, column: 0) != nil }
+        #expect(model.monospacedColumns == [0, 1])
+        await model.close()
+    }
+
+    @Test func anEmptyFilterValueIsRefused() {
+        #expect(!TablePane.canApplyFilter(value: ""))
+        #expect(TablePane.canApplyFilter(value: "Windows"))
     }
 }

@@ -217,7 +217,7 @@ public final class TablePaneModel: ObservableObject {
     public func applyFilter(_ filter: TableFilter?) async {
         self.filter = filter
         guard file != nil else { return await reopenGivenUp() }
-        startOver()
+        startOver(keepingFaces: true)
         await firstPage()
     }
 
@@ -225,7 +225,7 @@ public final class TablePaneModel: ObservableObject {
         let count = matching
         self.sort = sort
         guard file != nil else { return await reopenGivenUp() }
-        startOver()
+        startOver(keepingFaces: true)
         matching = count // sorting doesn't change it
         await firstPage()
     }
@@ -286,7 +286,9 @@ public final class TablePaneModel: ObservableObject {
     // MARK: - Fetching
 
     /// Forgets the rows and stops everything under way.
-    private func startOver() {
+    private var facesChosen = false
+
+    private func startOver(keepingFaces: Bool = false) {
         generation += 1
         counting?.cancel()
         counting = nil
@@ -295,7 +297,7 @@ public final class TablePaneModel: ObservableObject {
         pages = [:]
         failedPages = [:]
         knownEnd = nil
-        monospacedColumns = []
+        if !keepingFaces { monospacedColumns = []; facesChosen = false }
         matching = nil
         errorMessage = nil
         notice = nil
@@ -331,7 +333,8 @@ public final class TablePaneModel: ObservableObject {
         guard token == generation else { return }
         loading[start] = nil
         pages[start] = page.rows
-        if start == 0 { monospacedColumns = Self.monospaced(page.rows, columns: columns) }
+        // Chosen once per table, so sorting or filtering never changes a column's face.
+        if start == 0, !facesChosen { monospacedColumns = Self.monospaced(page.rows, columns: columns); facesChosen = true }
         if let problem = page.problem {
             errorMessage = problem.message
             knownEnd = start + page.rows.count
