@@ -45,7 +45,9 @@ final class ContextWindowController {
     private var hosting: NSHostingView<ContextEditorRoot>?
     /// Every open editor, here and in the Library, kept in step with the files.
     private(set) lazy var openNotes = OpenNotes(workspace: { [weak self, workspace] in self?.workspace ?? workspace })
-    private lazy var editor = OpenEditor(notes: openNotes)
+    lazy var editor = OpenEditor(notes: openNotes)
+    /// The prompt box, ⌘J. See `Prompt/PromptWiring.swift`.
+    let prompt = PromptBox()
     /// The open note was moved out of the pads by another program. It stays
     /// open here until the person goes to another one.
     private var movedAway: (from: LibraryItemID, to: LibraryItemID)?
@@ -133,6 +135,7 @@ final class ContextWindowController {
         }
         projects.registry = { [weak self] in self?.libraryRegistry }
         render()
+        installPrompt()
         applyLook()
         updatePin()
     }
