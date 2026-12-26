@@ -178,7 +178,7 @@ private func call(_ json: String, _ api: Automation) async -> Data? {
     defer { try? FileManager.default.removeItem(at: root) }
     let reply = await call(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, api)
     let tools = try #require(try callResult(reply)["tools"]?.arrayValue)
-    #expect(tools.count == 11)
+    #expect(tools.count == 12)
     for entry in tools {
         let tool = try #require(entry.objectValue)
         #expect(tool["title"]?.stringValue?.isEmpty == false)
@@ -201,7 +201,9 @@ private func call(_ json: String, _ api: Automation) async -> Data? {
     #expect(hint("search_context") == true)
     #expect(hint("edit") == false)
     #expect(hint("undo") == false)
-    #expect(api.registry.names == ["list_projects", "print_context", "add_document", "create_note", "show_note", "read_note", "read_file", "search_context", "edit", "undo", "read_skill"])
+    #expect(hint("read_pack") == true)
+    #expect(hint("read_skill") == true)
+    #expect(api.registry.names == ["list_projects", "print_context", "add_document", "create_note", "show_note", "read_note", "read_file", "search_context", "edit", "undo", "read_pack", "read_skill"])
 }
 
 @Test func malformedEmptyBatchNotificationAndIdShapesSurvive() async throws {

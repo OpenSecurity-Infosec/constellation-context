@@ -45,7 +45,7 @@ public struct PrintContextTool: ContextTool {
         let project = try arguments.requiredString("project")
         let name = try existingProjectName(project, workspace: context.workspace)
         let files = context.workspace.project(name)
-        let assembled = await ContextAssembler().assemble(files, ai: context.agent)
+        let assembled = await ContextAssembler().assemble(files, for: context.agent)
         switch assembled.withheld {
         case .hidden: throw ToolError.unknownProject(name: name, available: projectsForAI(context.workspace))
         case .unknown: throw ToolError.message(HiddenListError.message)

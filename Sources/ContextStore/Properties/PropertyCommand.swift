@@ -4,10 +4,16 @@ import Foundation
 
 /// What a property of a note becomes.
 public enum PropertyValue: Equatable, Sendable {
+    /// `true` or `false` stays a checkbox where the file has a checkbox, and is
+    /// a word in quotes anywhere else.
     case text(String)
     case list([String])
     /// The key goes, with its lines.
     case remove
+    /// The key's own lines, as a file had them. Only an undo has these
+    /// (`CommandResult.changed`), where `text` or `list` would not put back the
+    /// same bytes: a checkbox, `null`, other quotes, a list on one line.
+    case asWritten([String])
 }
 
 /// Changing one property in one note's front matter: the edit behind a cell of
@@ -57,6 +63,10 @@ extension Workspace {
         case .text(let text): guard Self.isPropertyValue(text) else { throw PropertyError.badValue }
         case .list(let items): guard items.allSatisfy(Self.isPropertyValue) else { throw PropertyError.badValue }
         case .remove: break
+        case .asWritten(let lines):
+            // Lines of one key and no other, or they could add a key.
+            var trial = MarkdownDocument(body: "")
+            guard trial.setLines(lines, for: fresh), trial.existingKey(matching: names) != nil else { throw PropertyError.badValue }
         }
         /// The key is the one the file already spells (any letter case, quoted
         /// or not, `tag` for `tags`); only when there is none is it the
@@ -65,16 +75,31 @@ extension Workspace {
             var document = MarkdownDocument(parsing: text)
             let existing = document.existingKey(matching: names)
             let key = existing ?? fresh
-            let before: PropertyValue
+            let name = Self.unquoted(key)
+            let written = existing.flatMap { document.lines(for: $0) }
+            var before: PropertyValue
             if existing == nil { before = .remove }
             else if document.holdsList(for: key) { before = .list(document.list(for: key)) }
             else { before = .text(document.value(for: key) ?? "") }
-            switch value {
-            case .text(let text): document.setValue(text, for: key)
-            case .list(let items): document.setList(items, for: key)
-            case .remove: document.setValue(nil, for: key)
+            func set(_ value: PropertyValue, in document: inout MarkdownDocument) {
+                // Where an undo, which is given `name`, will find it.
+                let key = document.existingKey(matching: names) ?? Self.columnNames(name).fresh
+                switch value {
+                case .text(let text):
+                    if document.isFlag(for: key), let isOn = Bool(text.lowercased()) { document.setFlag(isOn, for: key) } else { document.setValue(text, for: key) }
+                case .list(let items): document.setList(items, for: key)
+                case .remove: document.setValue(nil, for: key)
+                case .asWritten(let lines): _ = document.setLines(lines, for: key)
+                }
             }
-            return (document.text, Self.unquoted(key), before)
+            set(value, in: &document)
+            // An undo puts back what was there, byte for byte.
+            if let written {
+                var undone = document
+                set(before, in: &undone)
+                if undone.lines(for: key) != written { before = .asWritten(written) }
+            }
+            return (document.text, name, before)
         }
         guard Self.isNotePath(path) else { throw WorkspaceError.noSuchNote }
         if case .note(let pad, let id)? = locate(relativePath: path) {
@@ -135,6 +160,7 @@ extension Workspace {
                 guard items.allSatisfy(Self.isPropertyValue) else { throw PropertyError.badValue }
                 document.setList(items, for: key)
             case .remove: break
+            case .asWritten: throw PropertyError.badValue
             }
         }
         let place = folder.isEmpty ? vault.root : vault.url(forRelativePath: folder)

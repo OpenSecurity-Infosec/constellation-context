@@ -95,14 +95,27 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
         ("Files/Deep/Down.md", "lantern helddown\n"),
         ("Projects/Acme/context.md", "# Acme\n\nlantern heldacme\n"),
         ("Projects/Acme/docs/Terms.md", "lantern heldterms\n"),
+        ("Skills/quiet-way/SKILL.md", "---\nname: quiet-way\ndescription: lantern heldskill\nmetadata:\n  context-tags: clients\n---\nheldsteps #client\n"),
+        ("Clients/Pack.md", "---\ntype: pack\nitems:\n  - {\"note\": \"Files/Beside.md\"}\n---\nheldpack\n"),
+        // An item that names a hidden tag hides the pack as a tag of its own would.
+        ("Files/By tag.md", "---\ntype: pack\nitems:\n  - {\"tag\": \"client\"}\n---\nheldbytag\n"),
     ]
+
+    /// A pack in the open that carries every hidden file, each way there is.
+    private static let pack = packText(hidden.map(\.path) + ["Files/Beside.md"], tags: ["clients"])
+
+    private static func packText(_ paths: [String], tags: [String] = []) -> String {
+        "---\ntype: pack\nitems:\n" + paths.map { "  - {\"note\": \"\($0)\"}\n  - {\"file\": \"\($0)\", \"words_only\": true}\n  - {\"table\": \"\($0)\", \"query\": \"which\"}\n" }.joined()
+            + tags.map { "  - {\"tag\": \"\($0)\"}\n" }.joined() + "---\nPacked\n"
+    }
 
     private func open(_ desk: Desk) throws {
         try desk.put("# Open\n\nlantern for all, not a #clients thing\n", "Scratch/Open.md")
         try desk.put("# Mill\n\nlantern of the mill\n", "Projects/Mill/context.md")
         try desk.put("lantern in the open\n", "Projects/Mill/docs/Open.md")
         try desk.put("lantern beside it\n", "Files/Beside.md")
-        for folder in ["Clients/2027", "Files/Deep"] {
+        try desk.put(Self.pack, "Files/Pack.md")
+        for folder in ["Clients/2027", "Files/Deep", "Skills/quiet-way"] {
             try FileManager.default.createDirectory(at: desk.url(folder), withIntermediateDirectories: true)
         }
         // For the vault without them, Acme is a folder with nothing in it.
@@ -126,6 +139,7 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
                 answers.append(try await ai.call("read_note", ["path": .string(path), "page": .integer(9)]))
                 answers.append(try await ai.call("read_file", ["path": .string(path)]))
                 answers.append(try await ai.call("read_file", ["path": .string(path), "forms": .array([.string("data")])]))
+                answers.append(try await ai.call("read_pack", ["path": .string(path)]))
                 answers.append(try await ai.call("show_note", ["path": .string(path)]))
                 answers.append(try await ai.edit(path, String(repeating: "0", count: 16), "lantern", "lamp", turn: "t-x"))
             }
@@ -133,6 +147,10 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
         }
         answers.append(try await ai.call("add_document", ["project": .string("Acme"), "file": .string(desk.url("Scratch/Open.md").path)]))
         answers.append(try await ai.call("undo", ["turn": .string("t-x")]))
+        answers.append(try await ai.call("read_pack", ["path": .string("Files/Pack.md")]))
+        // The hidden skill comes with this note.
+        answers.append(try await ai.call("read_note", ["path": .string("Scratch/Open.md")]))
+        answers.append(try await ai.call("read_skill", ["name": .string("quiet-way"), "note": .string("Scratch/Open.md")]))
         return answers
     }
 
@@ -148,6 +166,8 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
         #expect(desk.shown.withLock { $0 }.isEmpty)
         #expect(!with.contains { $0.contains("held") }, "a hidden word came out")
         #expect(with[0].contains("Mill") && !with[0].contains("Acme"))
+        let last = with.suffix(3)
+        #expect(last.first?.contains("lantern beside it") == true && last.dropFirst().first?.contains("lantern for all") == true)
         #expect(with[1].contains("lantern of the mill") && with[5...].contains { $0.contains("Scratch/Open.md") })
 
         for (path, _) in Self.hidden { try FileManager.default.removeItem(at: desk.url(path)) }
@@ -162,13 +182,21 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
         let desk = try Desk(["#private"])
         try open(desk)
         for (path, text) in Self.hidden { try desk.put(text, path) }
-        let ai = await desk.ai()
+        try await desk.buildIndex()
+        let ai = await desk.ai(indexed: true)
         #expect(try await ai.call("list_projects").contains("Acme"))
         #expect(try await ai.call("print_context", ["project": .string("Acme")]).contains("heldacme"))
         for (path, text) in Self.hidden where path != "Projects/Mill/docs/Plan.txt" {
             let word = try #require(text.firstMatch(of: /held\w+/)).0
             #expect(try await ai.call("read_file", ["path": .string(path)]).contains(word), "\(path)")
+            if path.hasSuffix(".md") { #expect(try await ai.call("read_note", ["path": .string(path)]).contains(word), "\(path)") }
         }
+        let pack = try await ai.call("read_pack", ["path": .string("Files/Pack.md")])
+        for word in ["heldtag", "heldcsv", "heldoffer", "helddown", "heldacme", "heldsteps", "heldpack"] { #expect(pack.contains(word), "\(word)") }
+        #expect(try await ai.call("read_pack", ["path": .string("Clients/Pack.md")]).contains("lantern beside it"))
+        #expect(try await ai.call("read_pack", ["path": .string("Files/By tag.md")]).contains("heldtag"))
+        #expect(try await ai.call("read_note", ["path": .string("Scratch/Open.md")]).contains("heldskill"))
+        #expect(try await ai.call("read_skill", ["name": .string("quiet-way")]).contains("heldsteps"))
         #expect(try await ai.call("search_context", ["query": .string("lantern"), "limit": .integer(20)]).contains("heldoffer"))
     }
 
@@ -195,18 +223,21 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
                 let found = try await ai.call("search_context", ["query": .string("lantern")])
                 let note = try await ai.call("read_note", ["path": .string("Scratch/Tagged.md")])
                 let file = try await ai.call("read_file", ["path": .string("Clients/Offer.md")])
-                return [found.contains("heldtag"), found.contains("heldoffer"), note.contains("heldtag"), file.contains("heldoffer")]
+                let pack = try await ai.call("read_pack", ["path": .string("Files/Pack.md")])
+                #expect(pack.contains("lantern beside it"))
+                return [found.contains("heldtag"), found.contains("heldoffer"), note.contains("heldtag"), file.contains("heldoffer"),
+                        pack.contains("heldtag"), pack.contains("heldoffer")]
             }
             try desk.hide(nil)
-            #expect(try await words() == [true, true, true, true])
+            #expect(try await words() == [true, true, true, true, true, true])
             try desk.hide(["#client"])
-            #expect(try await words() == [false, true, false, true])
+            #expect(try await words() == [false, true, false, true, false, true])
             try desk.hide(["Clients/"])
-            #expect(try await words() == [true, false, true, false])
+            #expect(try await words() == [true, false, true, false, true, false])
             try desk.hide(["#client/", "./Clients//"])
-            #expect(try await words() == [false, false, false, false])
+            #expect(try await words() == [false, false, false, false, false, false])
             try desk.hide([])
-            #expect(try await words() == [true, true, true, true])
+            #expect(try await words() == [true, true, true, true, true, true])
         }
     }
 
@@ -227,6 +258,99 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
         }
     }
 
+    /// The next AI is not on the pack's list, so the pack is not there: by any
+    /// tool, in any folder.
+    @Test func aClientDataPackIsMissingForWhoIsNotListed() async throws {
+        for path in ["Scratch/Kit.md", "Files/Kit.md", "Projects/Mill/docs/Kit.md", "Projects/Mill/docs/kit.txt", "Projects/Mill/docs/kit.yaml", "Projects/Mill/context.md"] {
+            let desk = try Desk(nil)
+            try open(desk)
+            // An empty live context and one kept back answer the same.
+            if path.hasSuffix("context.md") { try FileManager.default.removeItem(at: desk.url(path)) }
+            let isNote = path.hasSuffix(".md")
+            func answers() async throws -> [String] {
+                let ai = await desk.ai()
+                return [
+                    try await ai.call("read_note", ["path": .string(path)]), try await ai.call("read_file", ["path": .string(path)]),
+                    try await ai.edit(path, desk.version(path), "heldkit", "x", turn: "t-1"),
+                    try await ai.call("search_context", ["query": .string("heldkit")]),
+                    try await ai.call("print_context", ["project": .string("Mill")]), try await ai.call("show_note", ["path": .string(path)]),
+                    try await ai.call("read_pack", ["path": .string("Files/Carrier.md")]),
+                    try await ai.call("add_document", ["project": .string("Mill"), "file": .string(desk.url(path).path)]),
+                    try await ai.call("list_projects"),
+                ]
+            }
+            func kit(_ ai: String) -> String {
+                "---\ntype: pack\nclient_data: true\nallowed_ais: [\"\(ai)\"]\nitems:\n  - {\"note\": \"Files/Beside.md\"}\n---\nheldkit\n"
+            }
+            try desk.put(Self.packText([path]), "Files/Carrier.md")
+            let missing = try await answers()
+            try desk.put(kit("other"), path)
+            for (number, pair) in zip(try await answers(), missing).enumerated() { #expect(pair.0 == pair.1, "\(path), answer \(number)") }
+            #expect(desk.shown.withLock { $0 }.isEmpty)
+            // `read_pack` alone says why, and nothing of what is in it.
+            let refused = try await desk.ai().call("read_pack", ["path": .string(path)])
+            #expect(refused.contains("Client data") && !refused.contains("heldkit") && !refused.contains("lantern") && !refused.contains("other"))
+            try desk.put(kit("helper"), path)
+            #expect(try await desk.ai().call(isNote ? "read_note" : "read_file", ["path": .string(path)]).contains("heldkit"))
+            #expect(try await desk.ai().call("read_pack", ["path": .string(path)]).contains("lantern beside it"))
+            if path.hasPrefix("Projects/") {
+                #expect(try await desk.ai().call("print_context", ["project": .string("Mill")]).contains(path.hasSuffix(".yaml") ? "kit.yaml" : "heldkit"))
+            }
+            if isNote, !path.hasPrefix("Files/") {
+                #expect(try await desk.ai().call("show_note", ["path": .string(path)]).contains("Note opened"))
+                #expect(desk.shown.withLock { $0.count } == 1)
+            }
+        }
+    }
+
+    /// A note a tool can't open but `read_note` can is not called missing, and
+    /// one that is hidden still is.
+    @Test func aNoteOutsideThePadsIsReadableNotMissing() async throws {
+        let desk = try Desk(["#client"])
+        try open(desk)
+        try desk.put("one #client\n", "Files/Hidden.md")
+        let ai = await desk.ai()
+        #expect(try await ai.call("read_note", ["path": .string("Files/Beside.md")]).contains("lantern beside it"))
+        let show = try await ai.call("show_note", ["path": .string("Files/Beside.md")])
+        let edit = try await ai.edit("Files/Beside.md", desk.version("Files/Beside.md"), "lantern", "lamp", turn: "t-1")
+        #expect(show.contains("can be read with read_note, but not opened here") && edit.contains("can be read with read_note, but not edited here"))
+        for answer in [try await ai.call("show_note", ["path": .string("Files/Hidden.md")]),
+                       try await ai.edit("Files/Hidden.md", desk.version("Files/Hidden.md"), "one", "1", turn: "t-1")] {
+            #expect(answer.contains("No note called"))
+        }
+        #expect(desk.shown.withLock { $0 }.isEmpty)
+        #expect(try String(contentsOf: desk.url("Files/Beside.md"), encoding: .utf8) == "lantern beside it\n")
+    }
+
+    /// The panel tells the person that AIs can't read a text over 20 MB, and
+    /// `read_note` reads any folder. Every tool says such a file is missing.
+    @Test func aNoteOverTheTextLimitIsMissing() async throws {
+        let desk = try Desk(nil)
+        for path in ["Files/Big.md", "Scratch/Big.md", "Projects/Mill/docs/Big.md"] {
+            func answers() async throws -> [String] {
+                let ai = await desk.ai()
+                return [try await ai.call("read_note", ["path": .string(path)]), try await ai.call("read_note", ["path": .string(path), "page": .integer(2)]),
+                        try await ai.call("read_file", ["path": .string(path)])]
+            }
+            let missing = try await answers()
+            #expect(missing[0].contains("No note called"))
+            // Holes, so it takes no space. One byte over.
+            try desk.put("heldbig\n", path)
+            let file = try FileHandle(forWritingTo: desk.url(path))
+            try file.truncate(atOffset: UInt64(FileGate.largestText) + 1)
+            try file.close()
+            #expect(try await answers() == missing, "\(path)")
+            try FileManager.default.removeItem(at: desk.url(path))
+        }
+        // The limit itself, not a smaller one.
+        #expect(ReadNoteTool.bytes(of: desk.url("Files/None.md")) == nil)
+        try desk.put("", "Files/Edge.md")
+        let edge = try FileHandle(forWritingTo: desk.url("Files/Edge.md"))
+        try edge.truncate(atOffset: UInt64(FileGate.largestText))
+        try edge.close()
+        #expect(ReadNoteTool.bytes(of: desk.url("Files/Edge.md"))?.count == FileGate.largestText)
+    }
+
     // MARK: - When nobody knows
 
     @Test(arguments: ["", "{", "[]", ##"{"ais": 3}"##, ##"{"ais": {"noAIEverSees": "lost"}}"##, ##"{"ais": {"noAIEverSees": ["#a", 5]}}"##,
@@ -243,7 +367,7 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
             ("read_file", ["path": .string("Files/Beside.md")]), ("search_context", ["query": .string("lantern")]),
             ("show_note", ["path": .string("Scratch/Open.md")]), ("create_note", ["text": .string("# New")]),
             ("add_document", ["project": .string("Mill"), "file": .string(desk.url("Files/Beside.md").path)]), ("undo", ["turn": .string("t-1")]),
-            ("read_skill", ["name": .string("client-report")]),
+            ("read_skill", ["name": .string("client-report")]), ("read_pack", ["path": .string("Files/Pack.md")]),
             ("edit", ["path": .string("Scratch/Open.md"), "base": .string(desk.version("Scratch/Open.md")),
                       "changes": .array([.object(["find": .string("for"), "replace": .string("4")])])]),
         ]
@@ -260,6 +384,8 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: desk.settings.path)
         try desk.hide(["#private"])
         #expect(try await ai.call("list_projects").contains("Mill"))
+        // The pack does hold something to give out.
+        #expect(try await ai.call("read_pack", ["path": .string("Files/Pack.md")]).contains("lantern beside it"))
         // No file at all is somebody who never chose anything.
         try FileManager.default.removeItem(at: desk.settings)
         try desk.put("lantern heldown #private\n", "Scratch/Own.md")
@@ -348,8 +474,10 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
                 try desk.hide(listed.map(\.line))
             }
             guard step % 4 == 3 else { continue }
+            try desk.put("---\ntype: pack\nitems:\n" + notes.map { "  - {\"note\": \"\($0.path)\"}\n" }.joined() + "---\n", "Files/Pack.md")
             for indexed in [false, true] {
                 let ai = await desk.ai(indexed: indexed)
+                let pack = try await ai.call("read_pack", ["path": .string("Files/Pack.md")])
                 let found = try await ai.call("search_context", ["query": .string("lantern"), "limit": .integer(20)])
                 let packs = try await ai.call("print_context", ["project": .string("Mill")]) + ai.call("print_context", ["project": .string("Acme")])
                 for note in notes {
@@ -360,13 +488,14 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
                     if isHidden {
                         stayed += 1
                         let edit = try await ai.edit(note.path, String(repeating: "0", count: 16), note.word, "x", turn: "t-1")
-                        #expect(![found, packs, read, page, edit].contains { $0.contains(note.word) }, "\(note) \(listed)")
+                        #expect(![found, packs, read, page, edit, pack].contains { $0.contains(note.word) }, "\(note) \(listed)")
                         // The query itself is never repeated in the answer.
                         #expect(!one.contains(note.word) && !one.contains(note.path), "\(note) \(listed)")
                         #expect(read.contains("No note called"))
                     } else {
                         cameOut += 1
-                        #expect(read.contains(note.word) && one.contains(note.word), "\(note) \(listed)")
+                        #expect(read.contains(note.word) && one.contains(note.word) && pack.contains(note.word), "\(note) \(listed)")
+                        #expect(page.contains(note.word) == note.path.hasSuffix(".md"), "\(note) \(listed)")
                     }
                 }
             }

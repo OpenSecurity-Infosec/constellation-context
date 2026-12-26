@@ -301,7 +301,7 @@ public struct CompanionStore: Sendable {
         document.setValue(file.lastPathComponent, for: "source")
         document.setValue(hash, for: "source_hash")
         if !ids.isEmpty { document.setList(ids, for: "leave_out") }
-        if isKept { document.setValue("true", for: Self.privateKey) }
+        if isKept { document.setFlag(true, for: Self.privateKey) }
         document.body = note
         let name = file.lastPathComponent
         let companion = Companion(url: try location(for: file), document: document, source: Companion.asWritten(name) ?? name, sourceHash: hash, leaveOut: ids)
@@ -325,7 +325,9 @@ public struct CompanionStore: Sendable {
         case .markAgain(let list, let fileHash):
             (ids, hash) = (list, fileHash)
         case .keepFromAIs(let isOn, _):
-            if isOn != NotePrivacy.isPrivate(document) { document.setValue(isOn ? "true" : nil, for: Self.privateKey) }
+            if isOn != NotePrivacy.isPrivate(document) {
+                if isOn { document.setFlag(true, for: Self.privateKey) } else { document.setValue(nil, for: Self.privateKey) }
+            }
         }
         try Self.check(ids, hash)
         if ids != old.leaveOut { document.setList(ids, for: "leave_out") }
