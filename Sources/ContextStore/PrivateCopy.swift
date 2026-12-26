@@ -8,7 +8,7 @@ extension NotePrivacy {
     static func marking(_ text: String) -> String {
         var document = MarkdownDocument(parsing: text)
         if document.header != nil, document.text.utf8.elementsEqual(text.utf8) {
-            document.setValue("true", for: "private")
+            document.setFlag(true, for: "private")
             if isPrivate(text: document.text) { return document.text }
         }
         let newline = text.first(where: \.isNewline) == "\r\n" ? "\r\n" : "\n"
