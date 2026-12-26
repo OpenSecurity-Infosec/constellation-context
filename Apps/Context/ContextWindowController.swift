@@ -755,7 +755,7 @@ final class ContextWindowController {
     /// missing note leaves it exactly as it was. Returns true when a
     /// note was shown.
     @discardableResult
-    func showNote(path: String) -> Bool {
+    func showNote(path: String, openedBy: String? = nil) -> Bool {
         if openNote(path: path) { return true }
         let message = "That note isn't in Context anymore."
         if let missingNoteAlert { missingNoteAlert(message) } else { alert(message) }

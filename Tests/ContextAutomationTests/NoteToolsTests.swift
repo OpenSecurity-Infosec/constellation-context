@@ -1,4 +1,5 @@
 import CryptoKit
+import ContextDomain
 import Foundation
 import Testing
 @testable import ContextAutomation
@@ -102,7 +103,7 @@ private func scratchFiles(in root: URL) -> [URL] {
         "text": .string("# x\n"), "bogus": .string("y"),
     ])
     #expect(create.contains("Unknown argument(s): bogus"))
-    #expect(create.contains("Known arguments: key, sources, text"))
+    #expect(create.contains("Known arguments: key, request, sources, text"))
 
     let list = await errorMessage(api, "list_projects", ["bogus": .string("y")])
     #expect(list.contains("Unknown argument(s): bogus"))
@@ -252,7 +253,7 @@ func aKeyThatCannotBeCheckedMakesNoSecondNote(unreadable: String) async throws {
     #expect(scratchFiles(in: root).count == 1)
 }
 
-@Test func crashedBetweenNoteAndKeyRecordIsAdoptedOnRetry() async throws {
+@Test(arguments: [true, false]) func crashedBetweenNoteAndKeyRecordIsAdoptedOnRetry(newDraft: Bool) async throws {
     let (api, root) = makeVault()
     defer { try? FileManager.default.removeItem(at: root) }
     let text = "# Crashed\n\nWritten before the key record.\n"
@@ -272,7 +273,7 @@ func aKeyThatCannotBeCheckedMakesNoSecondNote(unreadable: String) async throws {
     try ledger.save(to: BaseVault(root: root).state.appendingPathComponent("create-note-keys.json"))
 
     let retry = try structured(try await api.call("create_note", arguments: [
-        "text": .string(text), "key": .string("crash-key"),
+        "text": .string(newDraft ? "# Different draft" : text), "key": .string("crash-key"),
     ]))
     #expect(retry["created"] == .bool(false))
     #expect(retry["path"] == .string(path))
@@ -292,6 +293,47 @@ func aKeyThatCannotBeCheckedMakesNoSecondNote(unreadable: String) async throws {
 
     let message = await errorMessage(api, "create_note", ["text": .string("# No room\n")])
     #expect(message.contains("could not be saved to disk"))
+}
+
+@Test func noteDeliveryKeepsCreatorAndOpenerSeparate() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let recorder = Recorder()
+    let api = Automation(vault: BaseVault(root: root), openLink: { recorder.record($0) }, indexURL: root.appendingPathComponent(".context/index.sqlite"))
+    let hello = #"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"clientInfo":{"name":"servitor"}}}"#
+    _ = await MCP.respond(Data(hello.utf8), automation: api)
+    let request = "Write up the example: \"A & B\" and open it."
+    let args: [String: JSONValue] = ["key": .string("turn"), "text": .string("# Example\n"), "request": .string(request)]
+    let created = try structured(try await api.call("create_note", arguments: args))
+    let path = try #require(created["path"]?.stringValue)
+    let url = root.appendingPathComponent(path)
+    let text = try String(contentsOf: url, encoding: .utf8)
+    let document = MarkdownDocument(parsing: text)
+    #expect(document.value(for: "request") == request)
+    #expect(document.value(for: "opened_by") == "Servitor")
+    #expect(document.body == "# Example\n")
+    #expect(recorder.count == 0)
+    #expect(created["open_url"]?.stringValue == NotePath.showURL(path)?.absoluteString)
+    let edited = text + "My correction.\n"
+    try edited.write(to: url, atomically: true, encoding: .utf8)
+    let retry = try structured(try await api.call("create_note", arguments: args))
+    #expect(retry["path"] == .string(path) && retry["created"] == .bool(false))
+    let other = Automation(vault: BaseVault(root: root), openLink: { recorder.record($0) }, indexURL: root.appendingPathComponent(".context/index.sqlite"))
+    _ = await MCP.respond(Data(hello.replacingOccurrences(of: "servitor", with: "app-two").utf8), automation: other)
+    _ = try await other.call("show_note", arguments: ["path": .string(path)])
+    #expect(recorder.urls.compactMap(URLScheme.parse) == [.show(path: path, openedBy: "app-two")])
+    #expect(try String(contentsOf: url, encoding: .utf8) == edited)
+    #expect(scratchFiles(in: root).count == 1)
+}
+
+@Test func unsafeRequestsAreRefusedBeforeSaving() async throws {
+    let (api, root) = makeVault()
+    defer { try? FileManager.default.removeItem(at: root) }
+    for bad in ["", "a\nprivate: true", "a\u{202E}b", "[blacked out]", String(repeating: "a", count: 513)] {
+        let error = await errorMessage(api, "create_note", ["text": .string("# Demo"), "request": .string(bad)])
+        #expect(error.contains("`request`"))
+    }
+    #expect(scratchFiles(in: root).isEmpty)
 }
 
 @Test func showPassesTheExactLinkAndNeverForAMissingNote() async throws {

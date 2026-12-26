@@ -12,7 +12,7 @@ public enum URLScheme: Sendable {
         case search(query: String)
         case append(text: String)
         /// Show one existing note, named by its path inside the vault.
-        case show(path: String)
+        case show(path: String, openedBy: String? = nil)
     }
 
     /// Parses `context://host?params` URLs into intents.
@@ -21,7 +21,7 @@ public enum URLScheme: Sendable {
     /// - `context://new?text=...` — create a note, optionally prefilled
     /// - `context://search?query=...` — open search with a query
     /// - `context://append?text=...` — append to the current note
-    /// - `context://show?path=...` — show one existing note by vault-relative path
+    /// - `context://show?path=...&by=...` — an optional display label, never authority
     public static func parse(_ url: URL) -> Intent? {
         guard url.scheme?.lowercased() == scheme else { return nil }
         let host = (url.host ?? "").lowercased()
@@ -35,13 +35,13 @@ public enum URLScheme: Sendable {
         let items = components.queryItems ?? []
         let names = items.map { $0.name.lowercased() }
         guard Set(names).count == names.count,
-              names.allSatisfy({ ["text", "query", "q", "path"].contains($0) }),
+              names.allSatisfy({ ["text", "query", "q", "path", "by"].contains($0) }),
               items.allSatisfy({ $0.value != nil }),
               (components.percentEncodedQuery?.removingPercentEncoding != nil || items.isEmpty) else { return nil }
         let params = queryItems(url)
         // `path` belongs to `show` alone; the older links keep their exact
         // shapes and never carry it.
-        guard action == "show" || params["path"] == nil else { return nil }
+        guard action == "show" || (params["path"] == nil && params["by"] == nil) else { return nil }
         switch action {
         case "", "open":
             return .open
@@ -54,8 +54,11 @@ public enum URLScheme: Sendable {
             guard let t = params["text"], !t.isEmpty else { return nil }
             return .append(text: t)
         case "show":
-            guard items.count == 1, let path = params["path"], NotePath.isSafe(path) else { return nil }
-            return .show(path: path)
+            guard names.allSatisfy({ $0 == "path" || $0 == "by" }),
+                  let path = params["path"], NotePath.isSafe(path) else { return nil }
+            let label = params["by"]
+            guard label == AgentName.clean(label) else { return nil }
+            return .show(path: path, openedBy: label)
         default:
             return nil
         }
@@ -92,10 +95,16 @@ public enum NotePath: Sendable {
     /// `%`, emoji and non-Latin names round-trip through `URLScheme.parse`
     /// (URLComponents leaves `+` bare, which form-style decoders read as a
     /// space, so the encoding is done explicitly here).
-    public static func showURL(_ path: String) -> URL? {
+    public static func showURL(_ path: String, openedBy: String? = nil) -> URL? {
         guard isSafe(path) else { return nil }
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~/"))
         guard let encoded = path.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
-        return URL(string: "\(URLScheme.scheme)://show?path=\(encoded)")
+        var link = "\(URLScheme.scheme)://show?path=\(encoded)"
+        if let openedBy {
+            guard AgentName.clean(openedBy) == openedBy,
+                  let name = openedBy.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+            link += "&by=\(name)"
+        }
+        return URL(string: link)
     }
 }

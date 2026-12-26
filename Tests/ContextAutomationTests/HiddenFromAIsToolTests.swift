@@ -269,6 +269,8 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
                 return [
                     try await ai.call("read_note", ["path": .string(path)]), try await ai.call("read_file", ["path": .string(path)]),
                     try await ai.edit(path, desk.version(path), "heldkit", "x", turn: "t-1"),
+                    try await ai.call("show_note", ["path": .string(path)]),
+                    try await ai.call("create_note", ["text": .string("# Draft"), "sources": .array([.string(path)])]),
                     try await ai.call("search_context", ["query": .string("heldkit")]),
                 ]
             }

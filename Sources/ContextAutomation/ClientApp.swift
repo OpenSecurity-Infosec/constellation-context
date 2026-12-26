@@ -16,6 +16,7 @@ public struct ClientApp: Sendable, Equatable {
     public let size: PictureSize
 
     var takesPictures: Bool { pictures != .no }
+    var titleForDisplay: String? { self == .unknown ? nil : title }
 
     public static let unknown = ClientApp(title: "Unknown", clientName: "", pictures: .unknown, size: .standard)
 
@@ -27,9 +28,8 @@ public struct ClientApp: Sendable, Equatable {
         // https://code.claude.com/docs/en/mcp
         // The name was read from the `initialize` of version 2.1.352.
         ClientApp(title: "Claude Code", clientName: "claude-code", pictures: .yes, size: .large),
-        // Reads text only today (sprint card A1). The name is a guess until
-        // it connects. If it is wrong, the app gets the safe answer.
-        ClientApp(title: "Servitor", clientName: "servitor", pictures: .no, size: .standard),
+        // The external tool client forwards image blocks to the model.
+        ClientApp(title: "Servitor", clientName: "servitor", pictures: .yes, size: .standard),
     ]
 
     static func named(_ name: String?) -> ClientApp {

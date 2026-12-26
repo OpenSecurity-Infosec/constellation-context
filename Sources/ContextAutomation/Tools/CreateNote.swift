@@ -32,13 +32,15 @@ public struct CreateNoteTool: ContextTool {
         vault-relative path. Pass `key` to make retries safe: the same key \
         returns the first note (created: false) instead of a second one. Pass \
         `sources`, the paths of the notes and files you made it from, and the \
-        note will show "Made from" them. The note also records which AI opened it.
+        note will show "Made from" them. With permission, include the person's \
+        one-line `request`. Saving does not open the note. Call show_note separately.
         """
     public let readOnlyHint = false
 
     static let maxTextCharacters = 200_000
     static let maxKeyCharacters = 128
     static let maxSources = 20
+    static let maxRequest = 512
     static let keyLifetime: TimeInterval = 30 * 24 * 3600
 
     public var inputSchema: JSONValue {
@@ -53,6 +55,10 @@ public struct CreateNoteTool: ContextTool {
                     "type": .string("string"),
                     "description": .string("Optional idempotency key, 1 to 128 characters."),
                 ]),
+                "request": .object([
+                    "type": .string("string"), "maxLength": .integer(Int64(Self.maxRequest)),
+                    "description": .string("Optional original request. Saved in the note and shared with it. Omit sensitive requests."),
+                ]),
                 "sources": .object([
                     "type": .string("array"),
                     "items": .object(["type": .string("string")]),
@@ -66,7 +72,7 @@ public struct CreateNoteTool: ContextTool {
     }
 
     public func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply {
-        try arguments.rejectedUnknownArguments(["text", "key", "sources"])
+        try arguments.rejectedUnknownArguments(["text", "key", "sources", "request"])
         let text = try arguments.requiredString("text")
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ToolError.message(
@@ -87,8 +93,16 @@ public struct CreateNoteTool: ContextTool {
             }
         }
 
+        let request = try arguments.optionalString("request")
+        if let request {
+            guard !request.isEmpty, request.unicodeScalars.count <= Self.maxRequest,
+                  CleanText.line(request, limit: Self.maxRequest + 1) == request,
+                  !BlackOut.holdsMark(request), BlackOut.cover(request).text == request else {
+                throw ToolError.message("Omit `request` or use one line of up to 512 characters without secrets or hidden text.")
+            }
+        }
         let sources = try Self.sources(arguments, context: context)
-        let stamped = Self.stamped(text, sources: sources, origin: Self.origin(context))
+        let stamped = Self.stamped(text, sources: sources, origin: context.displayName, request: request)
         let workspace = context.workspace
         let result: (path: String, created: Bool)
         if let key {
@@ -124,13 +138,13 @@ public struct CreateNoteTool: ContextTool {
         guard items.count <= maxSources else {
             throw ToolError.message("Argument `sources` has \(items.count) paths; the limit is \(maxSources). Name the main ones.")
         }
-        guard var check = LookupPath(vault: context.workspace.vault) else { throw ToolError.message(HiddenListError.message) }
+        let gate = FileGate(vault: context.workspace.vault, agent: context.agent)
         var out: [String] = []
         for item in items {
             guard let raw = item.stringValue else {
                 throw ToolError.wrongType(argument: "sources", expected: "an array of paths", actual: item.typeName)
             }
-            guard let path = LookupPath.clean(raw), check.isVisible(path) else {
+            guard let clean = LookupPath.clean(raw), let path = try? gate.open(clean).path else {
                 throw ToolError.message(NoteNotFound.message(path: raw))
             }
             if !out.contains(path) { out.append(path) }
@@ -138,21 +152,15 @@ public struct CreateNoteTool: ContextTool {
         return out
     }
 
-    /// Who is opening the note: the app when it is a known one, else the name
-    /// the AI gave itself.
-    static func origin(_ context: ToolContext) -> String? {
-        if context.app != .unknown { return context.app.title }
-        return context.agent.flatMap { $0.isEmpty ? nil : $0 }
-    }
-
     /// The text with `made_from` and `opened_by` in its front matter, which
     /// Obsidian reads as properties. Every other key, and the body, are kept as
     /// they were. With nothing to add the text is returned as it came.
-    static func stamped(_ text: String, sources: [String], origin: String?) -> String {
-        guard !sources.isEmpty || origin != nil else { return text }
+    static func stamped(_ text: String, sources: [String], origin: String?, request: String?) -> String {
+        guard !sources.isEmpty || origin != nil || request != nil else { return text }
         var document = MarkdownDocument(parsing: text)
         if !sources.isEmpty { document.setList(sources.map(Self.wikilink), for: "made_from") }
         if let origin { document.setValue(origin, for: "opened_by") }
+        if let request { document.setValue(request, for: "request") }
         return document.text
     }
 
@@ -216,9 +224,10 @@ public struct CreateNoteTool: ContextTool {
                 if file.entries != before { try file.save(to: keysURL) }
                 return (path, false)
             }
-            if let adopted = adopt(textHash: textHash, workspace: workspace) {
+            // A rerun can yield different words. Recover the original intent
+            // after an interrupted write, even if the new draft differs.
+            if let adopted = adopt(textHash: entry.textHash, workspace: workspace) {
                 entry.path = adopted
-                entry.textHash = textHash
                 file.entries[keyHash] = entry
                 try file.save(to: keysURL)
                 return (adopted, false)

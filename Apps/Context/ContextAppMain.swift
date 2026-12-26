@@ -147,8 +147,8 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         case .append(let text):
             main?.appendToCurrent(text)
             return true
-        case .show(let path):
-            return main?.showNote(path: path) ?? false
+        case .show(let path, let openedBy):
+            return main?.showNote(path: path, openedBy: openedBy) ?? false
         }
     }
 

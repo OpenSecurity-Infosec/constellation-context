@@ -62,13 +62,15 @@ public struct ShowNoteTool: ContextTool {
         // the opener is never called. With parts left out for AIs it can
         // still be shown: only the person sees it.
         let companions = CompanionRule(vault: workspace.vault, companionNames: await context.companionNames(beside: file))
-        guard let data = try? Data(contentsOf: file),
+        guard FileGate(vault: workspace.vault).locate(path) != nil,
+              let data = try? Data(contentsOf: file), let text = NoteFileText.decode(data),
+              !Companion.isCompanion(text), FileGate.mayOpenPack(text, agent: context.agent),
               let hidden = try? workspace.vault.hiddenFromAIs(), !hidden.hides(file, data),
               ![.hidden, .unclear].contains(companions.verdict(for: file, bytes: data)) else {
             throw ToolError.message(NoteNotFound.message(path: path))
         }
         let canonical = workspace.vault.relativePath(of: file) ?? path
-        guard let link = NotePath.showURL(canonical) else {
+        guard let link = NotePath.showURL(canonical, openedBy: context.displayName) else {
             throw ToolError.message(NoteNotFound.message(path: path))
         }
         do {

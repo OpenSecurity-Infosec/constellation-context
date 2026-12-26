@@ -371,8 +371,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         await made.hello("claude-code")
         #expect(try size(Reply(try await made.ask(ask)).firstPicture())[0] == 2576)
         await made.hello("servitor")
-        let words = try Reply(try await made.ask(ask))
-        #expect(words.pictures.isEmpty && words.text.contains("takes text only"))
+        #expect(try size(Reply(try await made.ask(ask)).firstPicture())[0] == 1568)
         // Only the exact name counts.
         for name in ["claude-code-lookalike", "Claude-Code", "servitor2", ""] {
             await made.hello(name)
