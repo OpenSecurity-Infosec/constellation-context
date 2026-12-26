@@ -20,6 +20,13 @@ struct ModelsTabView: View {
         ("fillIn", "Write in a note", "For Summarize, Tidy and Compact"),
         ("read", "Read a note", "For Extract"),
         ("ask", "Ask my notes", "For the connection test above"),
+        ("stretch", "Stretch a note", "Make a short note longer"),
+        ("lens", "Look through a lens", "Read a note a chosen way"),
+        ("drop", "Drop something in", "File a dropped item"),
+        ("offer", "Offer a next step", "Suggestions in the background"),
+        ("goBig", "Go big", "A larger rewrite"),
+        ("onCall", "On call", "Background answers"),
+        ("style", "How I write", "Learn my writing style"),
     ]
 
     var body: some View {

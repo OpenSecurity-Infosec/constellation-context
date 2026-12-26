@@ -5,11 +5,17 @@ import Foundation
 /// pause first at the meter limit (card M2).
 public enum ModelJob: String, Codable, CaseIterable, Sendable {
     case suggest, fillIn, livingNote, ask, read, embed, voice, summarize
+    /// Added with the canvas boards: pull a paragraph longer or shorter
+    /// (26), a lens over a passage (25), one thing dropped on another
+    /// (27), the rest of a thing done twice (28), a run on a copy (31),
+    /// cards beside you on a call (32), and learning how you write.
+    /// Circling something and asking (15) is `ask`, with a picture.
+    case stretch, lens, drop, offer, goBig, onCall, style
 
     public var isBackground: Bool {
         switch self {
-        case .suggest, .fillIn, .ask, .read: false
-        case .livingNote, .embed, .voice, .summarize: true
+        case .suggest, .fillIn, .ask, .read, .stretch, .lens, .drop, .goBig: false
+        case .livingNote, .embed, .voice, .summarize, .offer, .onCall, .style: true
         }
     }
 }

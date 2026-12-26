@@ -18,12 +18,18 @@ public struct ModelConfig: Equatable, Sendable {
     /// Output cap used when a call does not name one. Nil means no cap
     /// is sent, matching the pre-meter behaviour of whole-note actions.
     public var maxOutputTokens: Int?
+    /// How hard the model thinks: sent as `reasoning_effort` (`low`,
+    /// `medium`, `high`). Nil sends nothing, which is also what
+    /// "instant" means.
+    public var reasoningEffort: String?
 
     public init(
         baseURL: URL, model: String,
         outputCapField: OutputCapField = .maxCompletionTokens,
-        maxOutputTokens: Int? = nil
+        maxOutputTokens: Int? = nil,
+        reasoningEffort: String? = nil
     ) {
+        self.reasoningEffort = reasoningEffort
         self.baseURL = baseURL
         self.model = model
         self.outputCapField = outputCapField
@@ -75,6 +81,17 @@ public enum ModelError: Error, Equatable, Sendable {
     case answered(status: Int)
     case unavailable(String)
     case badResponse(String)
+
+    /// Whether a second model may be tried after this failure: the
+    /// endpoint could not answer, as opposed to refusing the person
+    /// (key, meter, limits) or the person cancelling.
+    public var allowsFallback: Bool {
+        switch self {
+        case .rateLimited, .timedOut, .unreachable, .answered, .unavailable, .badResponse: true
+        case .missingKey, .unauthorized, .gateRefused, .waitsUntil, .backgroundWaitsUntilTomorrow,
+             .tooLargeNeedsApproval, .usageStoreUnavailable: false
+        }
+    }
 
     public var message: String {
         switch self {
@@ -291,12 +308,18 @@ public struct ModelClient: Sendable {
     public var transport: any ModelTransport
     public var usageSink: UsageSink?
     public var gate: ModelGate?
+    /// Tried once, with the same request, when the first model cannot
+    /// answer (see `ModelError.allowsFallback`). Each attempt is its
+    /// own call: its own gate pass and its own usage row.
+    public var fallbackModel: String?
 
     public init(
         config: ModelConfig = .standard, apiKey: String?,
         transport: any ModelTransport = URLSessionModelTransport(),
-        usageSink: UsageSink? = nil, gate: ModelGate? = nil
+        usageSink: UsageSink? = nil, gate: ModelGate? = nil,
+        fallbackModel: String? = nil
     ) {
+        self.fallbackModel = fallbackModel
         self.config = config
         self.apiKey = apiKey
         self.transport = transport
@@ -314,9 +337,50 @@ public struct ModelClient: Sendable {
         job: ModelJob, system: String, user: String,
         maxOutputTokens: Int? = nil, timeout: TimeInterval = 120, noteID: UUID? = nil
     ) async throws -> ModelReply {
+        try await complete(
+            job: job, system: system, parts: [.text(user)], imageTokens: 0,
+            maxOutputTokens: maxOutputTokens, timeout: timeout, noteID: noteID)
+    }
+
+    /// Like `complete(job:system:user:...)`, with words and pictures.
+    /// `imageTokens` is the caller's estimate for all the pictures
+    /// together (`PictureSize.tokens` summed); ContextAI does not
+    /// compute it. A call with only one text part sends the same body
+    /// as the plain call.
+    public func complete(
+        job: ModelJob, system: String, parts: [ModelPart], imageTokens: Int,
+        maxOutputTokens: Int? = nil, timeout: TimeInterval = 120, noteID: UUID? = nil
+    ) async throws -> ModelReply {
+        do {
+            return try await completeOnce(
+                job: job, system: system, parts: parts, imageTokens: imageTokens,
+                maxOutputTokens: maxOutputTokens, timeout: timeout, noteID: noteID)
+        } catch let error as ModelError where error.allowsFallback {
+            guard let backup = fallbackClient() else { throw error }
+            return try await backup.completeOnce(
+                job: job, system: system, parts: parts, imageTokens: imageTokens,
+                maxOutputTokens: maxOutputTokens, timeout: timeout, noteID: noteID)
+        }
+    }
+
+    /// This client pointed at its fallback model, or nil when there is
+    /// none (or it is the model already in use).
+    private func fallbackClient() -> ModelClient? {
+        guard let name = fallbackModel, !name.isEmpty, name != config.model else { return nil }
+        var copy = self
+        copy.config.model = name
+        copy.fallbackModel = nil
+        return copy
+    }
+
+    private func completeOnce(
+        job: ModelJob, system: String, parts: [ModelPart], imageTokens: Int,
+        maxOutputTokens: Int?, timeout: TimeInterval, noteID: UUID?
+    ) async throws -> ModelReply {
+        let user = ModelPart.text(of: parts)
         guard let apiKey, !apiKey.isEmpty else { throw ModelError.missingKey }
         let callID = UUID()
-        let estimate = Self.estimatedTokens(system: system, user: user, cap: effectiveCap(maxOutputTokens))
+        let estimate = Self.estimatedTokens(system: system, user: user, cap: effectiveCap(maxOutputTokens), imageTokens: imageTokens)
         // What a timeout or cancellation stores: the full reserved
         // estimate, estimated -- never a prompt-only count with 0
         // output, which repeated timeouts would slip past limits.
@@ -336,7 +400,7 @@ public struct ModelClient: Sendable {
         }
         let body: Data
         do {
-            body = try makeBody(system: system, user: user, stream: false, cap: effectiveCap(maxOutputTokens))
+            body = try makeBody(system: system, parts: parts, stream: false, cap: effectiveCap(maxOutputTokens))
         } catch {
             // A body that cannot be built never reached the transport.
             throw ModelError.badResponse("The request couldn't be prepared.")
@@ -395,13 +459,62 @@ public struct ModelClient: Sendable {
         job: ModelJob, system: String, user: String,
         maxOutputTokens: Int? = nil, timeout: TimeInterval = 120, noteID: UUID? = nil
     ) -> AsyncThrowingStream<ModelStreamEvent, Error> {
+        completeStreaming(
+            job: job, system: system, parts: [.text(user)], imageTokens: 0,
+            maxOutputTokens: maxOutputTokens, timeout: timeout, noteID: noteID)
+    }
+
+    /// Streaming twin of `complete(job:system:parts:...)`. The fallback
+    /// model is tried only when the first one failed before any text
+    /// reached the caller.
+    public func completeStreaming(
+        job: ModelJob, system: String, parts: [ModelPart], imageTokens: Int,
+        maxOutputTokens: Int? = nil, timeout: TimeInterval = 120, noteID: UUID? = nil
+    ) -> AsyncThrowingStream<ModelStreamEvent, Error> {
+        let primary = streamOnce(
+            job: job, system: system, parts: parts, imageTokens: imageTokens,
+            maxOutputTokens: maxOutputTokens, timeout: timeout, noteID: noteID)
+        guard let backup = fallbackClient() else { return primary }
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                var sawText = false
+                do {
+                    for try await event in primary {
+                        if case .delta = event { sawText = true }
+                        continuation.yield(event)
+                    }
+                    continuation.finish()
+                } catch let error as ModelError where error.allowsFallback && !sawText && !Task.isCancelled {
+                    do {
+                        for try await event in backup.streamOnce(
+                            job: job, system: system, parts: parts, imageTokens: imageTokens,
+                            maxOutputTokens: maxOutputTokens, timeout: timeout, noteID: noteID) {
+                            continuation.yield(event)
+                        }
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func streamOnce(
+        job: ModelJob, system: String, parts: [ModelPart], imageTokens: Int,
+        maxOutputTokens: Int?, timeout: TimeInterval, noteID: UUID?
+    ) -> AsyncThrowingStream<ModelStreamEvent, Error> {
+        let user = ModelPart.text(of: parts)
         let config = self.config
         let transport = self.transport
         let sink = usageSink
         let gate = self.gate
         let apiKey = self.apiKey
         let cap = effectiveCap(maxOutputTokens)
-        let estimate = Self.estimatedTokens(system: system, user: user, cap: cap)
+        let estimate = Self.estimatedTokens(system: system, user: user, cap: cap, imageTokens: imageTokens)
         let spent = OnceFlag()
         // One id per call, minted here so the gate, the sink record and
         // the completed reply all carry the same callID.
@@ -450,7 +563,7 @@ public struct ModelClient: Sendable {
                         gateRelease.install(try await gate(job, config.model, estimate, callID))
                     }
                     try Task.checkCancellation()
-                    let body = try makeBody(system: system, user: user, stream: true, cap: cap)
+                    let body = try makeBody(system: system, parts: parts, stream: true, cap: cap)
                     let url = config.baseURL.appendingPathComponent("chat/completions")
                     let stream = transport.stream(url, headers: [
                         "Authorization": "Bearer \(apiKey)",
@@ -562,15 +675,21 @@ public struct ModelClient: Sendable {
         return cap
     }
 
-    private func makeBody(system: String, user: String, stream: Bool, cap: Int?) throws -> Data {
+    private func makeBody(system: String, parts: [ModelPart], stream: Bool, cap: Int?) throws -> Data {
+        for case .image(_, let mime, _) in parts where !ModelPart.acceptedMimeTypes.contains(mime) {
+            throw ModelError.badResponse("That picture format can't be sent.")
+        }
         var object: [String: Any] = [
             "model": config.model,
             "stream": stream,
             "messages": [
                 ["role": "system", "content": system],
-                ["role": "user", "content": user],
+                ["role": "user", "content": ModelPart.content(of: parts)],
             ],
         ]
+        if let effort = config.reasoningEffort, !effort.isEmpty {
+            object["reasoning_effort"] = effort
+        }
         if let cap {
             object[config.outputCapField.rawValue] = cap
         }
@@ -589,8 +708,8 @@ public struct ModelClient: Sendable {
     /// so an over-generous allowance costs a prompt, not tokens.
     public static let uncappedOutputAllowance = 4096
 
-    private static func estimatedTokens(system: String, user: String, cap: Int?) -> Int {
-        (system.count + user.count + 3) / 4 + (cap ?? uncappedOutputAllowance)
+    private static func estimatedTokens(system: String, user: String, cap: Int?, imageTokens: Int = 0) -> Int {
+        (system.count + user.count + 3) / 4 + max(0, imageTokens) + (cap ?? uncappedOutputAllowance)
     }
 
     /// A non-streaming reply: text, serving model and token use. With
