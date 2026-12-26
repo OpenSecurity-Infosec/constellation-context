@@ -18,10 +18,19 @@ struct AIHistoryRow: Identifiable, Equatable, Sendable {
     var started: Date?
     var title = "Can't be read"
     var subline = "This record is damaged."
+    /// For "Go back to": what this entry saved that can still be taken back.
+    /// Which notes (by a number that only means something inside this run, so
+    /// no name or path sits in the list) and how many waiting changes in
+    /// those notes an undo would drop.
+    var keptNotes: Set<Int> = []
+    var waitingInKept = 0
+    var keptChanges = 0
+    /// The states on screen when the list was read, for the engine to check.
+    var seen: [Int: AgentChange.State] = [:]
 
     var initial: String { isDamaged ? "!" : agent.first.map { String($0).uppercased() } ?? "?" }
     var time: String { started?.formatted(date: .omitted, time: .shortened) ?? "" }
-    var spoken: String { isDamaged ? "\(title). \(subline)" : "\(time). \(title). \(subline)" }
+    var spoken: String { isDamaged ? "\(title). \(subline)" : "\(time). \(agent). \(title). \(subline)" }
 }
 
 struct AIHistorySection: Identifiable, Equatable, Sendable {
@@ -161,13 +170,33 @@ struct AIHistoryReader: Sendable {
             let id = "day-\(day.timeIntervalSince1970)"
             if out.last?.id != id { out.append(AIHistorySection(id: id, title: dayTitle(day), rows: [])) }
             out[out.count - 1].rows.append(AIHistoryRow(
-                id: turn.id, agent: agentName(turn), started: turn.started, title: title(turn), subline: subline(turn, sight: sight)
+                id: turn.id, agent: agentName(turn), started: turn.started, title: rowTitle(turn, sight: sight), subline: subline(turn, sight: sight),
+                keptNotes: Set(keptPaths(turn).map(\.hashValue)), waitingInKept: waitingInKept(turn), keptChanges: turn.changes.count { $0.state == .kept },
+                seen: Dictionary(turn.changes.map { ($0.id, $0.state) }) { first, _ in first }
             ))
         }
         if !list.damaged.isEmpty {
             out.append(AIHistorySection(id: "damaged", title: "Can't be read", rows: list.damaged.map { AIHistoryRow(id: $0, isDamaged: true) }))
         }
         return out
+    }
+
+    /// What the AI says it did, when it said and every note is one to show;
+    /// else our own words. Either could name what is in a note that is not.
+    static func rowTitle(_ turn: AgentTurn, sight: (String) -> NoteSight) -> String {
+        guard turn.paths.allSatisfy({ sight($0) == .open }) else { return title(turn) }
+        let did = CleanText.line(turn.did ?? "", limit: 120)
+        return did.isEmpty ? title(turn) : did
+    }
+
+    static func keptPaths(_ turn: AgentTurn) -> Set<String> {
+        Set(turn.changes.filter { $0.state == .kept }.map(\.path))
+    }
+
+    /// An undo drops what waits in the notes it undoes.
+    static func waitingInKept(_ turn: AgentTurn) -> Int {
+        let paths = keptPaths(turn)
+        return turn.changes.count { $0.state == .waiting && paths.contains($0.path) }
     }
 
     static func dayTitle(_ day: Date) -> String {
@@ -197,12 +226,13 @@ struct AIHistoryReader: Sendable {
 
     static func subline(_ turn: AgentTurn, sight: (String) -> NoteSight) -> String {
         let paths = turn.paths, count = turn.changes.count
+        // The round initial names the AI, and "Kept" is the usual case.
+        let states = turn.changes.map(\.state)
         return [
-            agentName(turn),
             paths.count == 1 ? noteName(paths[0], sight(paths[0])) : "\(paths.count) notes",
             count == 1 ? "1 change" : "\(count) changes",
-            stateText(turn.changes.map(\.state)),
-        ].joined(separator: " · ")
+            states.allSatisfy { $0 == .kept } ? "" : stateText(states),
+        ].filter { !$0.isEmpty }.joined(separator: " \u{00A0}·\u{00A0} ")
     }
 
     static func stateText(_ states: [AgentChange.State]) -> String {
@@ -262,12 +292,40 @@ struct AIHistoryReader: Sendable {
 
     static func words(old: String, new: String) -> AIHistoryWords {
         let pair = CleanText.visiblePair(old, new)
-        let oldStart = CleanText.cut(pair.a, limit: shownStart), newStart = CleanText.cut(pair.b, limit: shownStart)
+        // Word by word: what both sides share is left out, so "kickoff" to
+        // "kickoff #vpn" reads as the new "#vpn". "Show all" has the whole.
+        let changed = pair.looksSame ? (a: pair.a, b: pair.b) : changedWords(pair.a, pair.b)
+        let oldStart = CleanText.cut(changed.a, limit: shownStart), newStart = CleanText.cut(changed.b, limit: shownStart)
         return AIHistoryWords(
             old: pair.a, new: pair.b,
-            oldStart: oldStart.isCut ? oldStart.text + "…" : pair.a, newStart: newStart.isCut ? newStart.text + "…" : pair.b,
-            hint: hint(pair), shown: oldStart.text.count + newStart.text.count, total: pair.a.count + pair.b.count
+            oldStart: oldStart.isCut ? oldStart.text + "…" : changed.a, newStart: newStart.isCut ? newStart.text + "…" : changed.b,
+            hint: hint(pair), shown: oldStart.text.count + newStart.text.count, total: changed.a.count + changed.b.count
         )
+    }
+
+    /// The words that differ, found by cutting the longest shared start and
+    /// end at word borders. The whole of both when that leaves nothing.
+    static func changedWords(_ a: String, _ b: String) -> (a: String, b: String) {
+        func tokens(_ text: String) -> [Substring] {
+            var out: [Substring] = [], start = text.startIndex
+            var space = text.first?.isWhitespace
+            for index in text.indices {
+                let now = text[index].isWhitespace
+                if now != space { out.append(text[start..<index]); start = index; space = now }
+            }
+            if start < text.endIndex { out.append(text[start...]) }
+            return out
+        }
+        let x = tokens(a), y = tokens(b)
+        var head = 0
+        while head < x.count, head < y.count, x[head] == y[head] { head += 1 }
+        var tail = 0
+        while tail < x.count - head, tail < y.count - head, x[x.count - 1 - tail] == y[y.count - 1 - tail] { tail += 1 }
+        guard head > 0 || tail > 0 else { return (a, b) }
+        let trim = CharacterSet.whitespacesAndNewlines
+        let left = x[head..<(x.count - tail)].joined().trimmingCharacters(in: trim)
+        let right = y[head..<(y.count - tail)].joined().trimmingCharacters(in: trim)
+        return left.isEmpty && right.isEmpty ? (a, b) : (left, right)
     }
 
     static func hint(_ pair: (a: String, b: String, looksSame: Bool)) -> String? {

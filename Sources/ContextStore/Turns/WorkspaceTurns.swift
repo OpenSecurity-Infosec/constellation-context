@@ -59,6 +59,13 @@ extension Workspace {
                     guard paths.isSubset(of: Set(turn.paths)) else { throw AgentEditError.noSuchPath }
                 }
                 return undo(turn, by: .person, files, only: paths)
+            case .redo(let id, let paths):
+                let turn = try existing(id, files)
+                if let paths {
+                    guard !paths.isEmpty else { throw AgentEditError.nothingChosen }
+                    guard paths.isSubset(of: Set(turn.paths)) else { throw AgentEditError.noSuchPath }
+                }
+                return redo(turn, files, only: paths)
             case .settle(let conflict, let choice):
                 return try settle(conflict, choice, files)
             }
@@ -76,7 +83,7 @@ extension Workspace {
         case .keep(let id, let changes), .drop(let id, let changes):
             turn = try existing(id, files)
             paths = touched(by: changes)
-        case .undo(let id, let some):
+        case .undo(let id, let some), .redo(let id, let some):
             turn = try existing(id, files)
             paths = some ?? touched(by: nil)
         case .settle(let conflict, _):
@@ -194,6 +201,45 @@ extension Workspace {
             report.notes.append(note(path, outcome, from: before, to: turn))
         }
         return report
+    }
+
+    private func redo(_ turn: AgentTurn, _ files: TurnFiles, only paths: Set<String>?) -> TurnReport {
+        var turn = turn
+        var report = TurnReport(turn: turn.id)
+        for path in turn.paths where paths?.contains(path) ?? true {
+            guard let entry = turn.undone?.last(where: { $0.path == path }) else {
+                if paths != nil { report.notes.append(.init(path: path, outcome: .unchanged)) }
+                continue
+            }
+            let before = turn
+            let outcome = redo(entry, of: &turn, files)
+            report.notes.append(note(path, outcome, from: before, to: turn))
+        }
+        return report
+    }
+
+    private func redo(_ entry: TurnUndo, of turn: inout AgentTurn, _ files: TurnFiles) -> TurnOutcome {
+        guard let note = turnNote(entry.path, for: .person) else { return .missing }
+        guard note.bytes.count == entry.wroteSize, NoteVersion.fullHash(note.bytes) == entry.wrote else { return .unchanged }
+        if note.isReadOnly { return .readOnly }
+        let bytes = turn.text(entry.from)
+        guard NoteVersion.fullHash(bytes) == entry.from else { return .notSaved }
+        // The record first, as `keep` does: a crash in between leaves saves
+        // that `recovered` sees through.
+        let before = turn
+        turn.saves += entry.saves
+        turn.set(.kept, Set(entry.changes))
+        turn.undone?.removeAll { $0 == entry }
+        guard (try? files.save(turn)) != nil else {
+            turn = before
+            return .notSaved
+        }
+        guard write(bytes, to: note) else {
+            turn = before
+            try? files.save(turn)
+            return .notSaved
+        }
+        return .saved(version: NoteVersion.of(bytes))
     }
 
     private func settle(_ conflict: TurnConflict, _ choice: TurnChoice, _ files: TurnFiles) throws -> TurnReport {
@@ -332,6 +378,14 @@ extension Workspace {
         // still be undone, and doing that again finds nothing left to do.
         if !same, !write(bytes, to: note) { return .notSaved }
         turn.saves.removeAll { $0.path == path }
+        if !same, !saves.isEmpty {
+            // Enough to put it back while the note is as this undo left it.
+            let key = turn.remember(note.bytes)
+            turn.undone = (turn.undone ?? []).filter { $0.path != path } + [TurnUndo(
+                path: path, saves: saves, changes: Set(saves.flatMap(\.changes)).sorted(),
+                wrote: NoteVersion.fullHash(bytes), wroteSize: bytes.count, from: key
+            )]
+        }
         turn.set(.undone, Set(saves.flatMap(\.changes)))
         turn.set(.dropped, Set(turn.waiting(at: path)))
         if (try? files.save(turn)) == nil {

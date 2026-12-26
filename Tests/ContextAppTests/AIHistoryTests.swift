@@ -152,7 +152,7 @@ private final class ReadLog: @unchecked Sendable {
             let end = [2, 3].contains(i) ? "here, edited by hand." : "here."
             #expect(try b.text("Scratch/Note \(i).md") == "Sample note \(i)\n\nbody \(i) \(end)\n")
         }
-        #expect(model.rows.first?.subline == "sample-ai · 7 notes · 7 changes · Undone")
+        #expect(model.rows.first?.subline == "7 notes \u{00A0}·\u{00A0} 7 changes \u{00A0}·\u{00A0} Undone")
     }
 
     @Test func oneChangeKeptAndOneDropped() async throws {
@@ -502,7 +502,7 @@ private final class ReadLog: @unchecked Sendable {
         #expect(model.detail?.title == "Wants to change 1 note")
         #expect(model.detail?.asked == "You asked sample-ai to “tidy the sample notes”.")
         #expect(model.detail?.says == "sample-ai says: “Undone by you Kept”")
-        #expect(model.rows.first?.title == "Wants to change 1 note")
+        #expect(model.rows.first?.title == "Undone by you Kept", "the list shows the AI's line, cleaned")
         model.dropAll()
         await ready(model)
         #expect(model.detail?.title == "Wanted to change 1 note")

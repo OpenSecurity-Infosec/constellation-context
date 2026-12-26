@@ -91,6 +91,9 @@ import Testing
         tv.setSelectedRange(NSRange(location: 0, length: 0))
         try desk.ask("t-a", [("never expires", "is good for an hour"), ("ask about scope", "ask about scope or dates"), ("last line of the note", "one\ntwo\nthree")])
         await desk.settleHeld()
+        // A gap made for another font is made again before its chip shows.
+        let until = Date().addingTimeInterval(60)
+        while chips(tv).count < 2, Date() < until { desk.pump(0.02) }
         let text = tv.string as NSString, words = text.range(of: "never expires")
         func x(_ index: Int) -> CGFloat { tv.window?.convertFromScreen(tv.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)).minX ?? 0 }
         let chip = try #require(chips(tv).first), left = tv.convert(chip.frame, to: nil).minX
@@ -112,6 +115,77 @@ import Testing
         tv.setSelectedRange(NSRange(location: NSMaxRange(words), length: 0))
         tv.moveRight(nil)
         #expect(tv.selectedRange().location == NSMaxRange(words) + 1)
+    }
+
+    /// The room is made when TextKit asks for the paragraph; if the font is
+    /// another one when the chip is placed, the room is made again and the
+    /// chip never lies on the words behind it.
+    @Test func aGapMadeForAnotherFontIsMadeAgain() async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        try desk.ask("t-a", [("never expires", "is good for an hour")])
+        await desk.settleHeld()
+        let until = Date().addingTimeInterval(60)
+        while chips(tv).isEmpty, Date() < until { desk.pump(0.02) }
+        let chip = try #require(chips(tv).first)
+        // The room was made for another width, as a restyle or a resize between
+        // the paragraph and the placing would leave it.
+        let held = try #require(tv.held)
+        held.roomFor[chip.mark.key] = chip.width - 9
+        held.placeChips()
+        #expect(chip.isHidden, "not shown on words while the room is too narrow")
+        let again = Date().addingTimeInterval(60)
+        while chip.isHidden, Date() < again { desk.pump(0.02) }
+        let text = tv.string as NSString, end = NSMaxRange(text.range(of: "never expires"))
+        func x(_ index: Int) -> CGFloat { tv.window?.convertFromScreen(tv.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)).minX ?? 0 }
+        #expect(!chip.isHidden)
+        #expect(abs(x(end) - tv.convert(chip.frame, to: nil).minX) < 1)
+        #expect(x(end + 1) - x(end) > chip.width - 1)
+    }
+
+    /// While an input method has marked text the page must not be touched, and
+    /// a gap that is too narrow must not keep the run loop busy: it waits for
+    /// the end of the composing and is then made again.
+    @Test func aStaleGapWaitsForTheInputMethodWithoutSpinning() async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        try desk.ask("t-a", [("never expires", "is good for an hour")])
+        await desk.settleHeld()
+        let until = Date().addingTimeInterval(60)
+        while chips(tv).isEmpty, Date() < until { desk.pump(0.02) }
+        let chip = try #require(chips(tv).first)
+        let held = try #require(tv.held)
+        // Composing at the end of the page, away from the chip.
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+        tv.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0), replacementRange: tv.selectedRange())
+        #expect(tv.hasMarkedText())
+        held.roomFor[chip.mark.key] = chip.width - 9
+        let before = held.roomRedraws
+        held.placeChips()
+        desk.pump(0.5)
+        #expect(held.roomRedraws == before, "nothing is sent again while the input method composes")
+        #expect(chip.isHidden)
+        tv.unmarkText()
+        let again = Date().addingTimeInterval(60)
+        while chip.isHidden, Date() < again { desk.pump(0.02) }
+        #expect(!chip.isHidden, "made again once the composing is over")
+    }
+
+    @Test func aGapForAMarkThatIsGoneIsForgotten() async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        try desk.ask("t-a", [("never expires", "is good for an hour")])
+        await desk.settleHeld()
+        let held = try #require(tv.held)
+        held.roomFor[HeldKey(turn: "gone", change: 7)] = 40
+        held.roomFor[HeldKey(turn: "gone", change: 8)] = 40
+        held.placeChips()
+        #expect(held.roomFor.keys.allSatisfy { $0.turn != "gone" })
     }
 
     @Test func whatDiffersIsShownInOnePiece() {

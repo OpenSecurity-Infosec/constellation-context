@@ -33,12 +33,17 @@ final class AIHistoryWindowController {
         self.model = model
         let window = AIHistoryWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false
         )
         self.window = window
         window.model = model
         window.isReleasedWhenClosed = false
         window.title = "What the AIs changed"
+        // The canvas look: no visible title bar, the traffic lights stay.
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.backgroundColor = ContextTheme.editorBackground
         window.contentView = NSHostingView(rootView: AIHistoryView(model: model) { [weak window] in window?.close() })
         window.center()
         model.window = window
