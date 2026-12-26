@@ -145,7 +145,7 @@ struct PromptBoxView: View {
                             .buttonStyle(.ctxOutline).accessibilityIdentifier("prompt.copy")
                         Button("Insert") { box.insertAnswer() }
                             .buttonStyle(.ctxPrimary).accessibilityIdentifier("prompt.insert")
-                            .accessibilityHint("Puts the answer in the note at the caret, or below the selection")
+                            .accessibilityHint("Puts the answer in the note at the caret, or below the selection. Command Return does the same")
                     }
                 }
             }

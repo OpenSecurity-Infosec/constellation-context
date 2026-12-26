@@ -87,6 +87,9 @@ final class PromptBox: ObservableObject {
     private var savedSelection = NSRange(location: 0, length: 0)
     /// What the last question was about.
     private(set) var lastSubject: AskSubject?
+    /// The note the last answer, and the exchange behind it, belong to.
+    private var answerTarget: (pad: Pad, id: UUID)?
+    private var escapeMonitor: Any?
 
     /// Running: waiting for the model, or its answer is still coming in.
     var isWorking: Bool {
@@ -123,7 +126,17 @@ final class PromptBox: ObservableObject {
         field.onEscape = { [weak self] in self?.escape() }
         field.onEarlier = { [weak self] in self?.earlier() }
         field.onLater = { [weak self] in self?.later() }
-        field.onTab = { [weak self] in self?.switchModel() }
+        field.onTab = { [weak self] in self?.switchModel() ?? false }
+        field.onInsert = { [weak self] in
+            guard let self, case .answer(_, false) = outcome else { return false }
+            insertAnswer()
+            return true
+        }
+        field.onCopy = { [weak self] in
+            guard let self, case .answer(_, false) = outcome else { return false }
+            copyAnswer()
+            return true
+        }
         field.onFocus = { [weak self] in self?.focusChanged($0) }
         field.onHeight = { [weak self] in
             guard let self, abs(fieldHeight - $0) > 0.5 else { return }
@@ -179,6 +192,25 @@ final class PromptBox: ObservableObject {
         overlay.hosting = hosting
         refreshModel()
         watchNote()
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated { self?.noteEscape(event) == true } ? nil : event
+        }
+    }
+
+    /// Esc in the note closes an answer or a message that is showing over it.
+    func noteEscape(_ event: NSEvent) -> Bool {
+        guard event.keyCode == 53, !isFocused, let view = env?.editor.view, event.window === view.window,
+              view.window?.firstResponder === view, !view.hasMarkedText() else { return false }
+        switch outcome {
+        case .answer(_, isStreaming: false), .failed:
+            outcome = .idle
+            exchange = []
+            settle()
+            return true
+        default:
+            return false
+        }
     }
 
     /// Follows the page's text view. Call again when the page gets another one.
@@ -294,7 +326,10 @@ final class PromptBox: ObservableObject {
     func noteTyped() {
         pointerInBand = false
         if isFocused { return }
-        if case .held = outcome { outcome = .idle }
+        switch outcome {
+        case .held, .failed, .answer(_, isStreaming: false): outcome = .idle
+        default: break
+        }
         settle()
     }
 
@@ -351,6 +386,7 @@ final class PromptBox: ObservableObject {
 
     func refreshSubject() {
         guard let env else { return }
+        dropIfNoteMoved()
         // While the box has the keyboard the page's selection is what it was.
         if let view = env.editor.view, view.selectedRange().length > 0, let subject = captureSubject(), subject.kind == .selection {
             let count = wordCount(subject.text)
@@ -358,6 +394,22 @@ final class PromptBox: ObservableObject {
         } else {
             subjectLine = ""
         }
+    }
+
+    /// The note on the page is not the one the answer was for: the answer is
+    /// dropped, with the exchange behind it, and the person is told.
+    @discardableResult
+    func dropIfNoteMoved() -> Bool {
+        guard let target = answerTarget, let now = env?.note(), now.pad != target.pad || now.id != target.id else { return false }
+        answerTarget = nil
+        exchange = []
+        switch outcome {
+        case .answer(_, isStreaming: false), .held:
+            outcome = .failed("You are in another note now, so the answer was not inserted. Ask again here.", needsSettings: false)
+            settle()
+        default: break
+        }
+        return true
     }
 
     /// A project's own notes are the Markdown and text files in its `docs/`.
@@ -409,12 +461,14 @@ final class PromptBox: ObservableObject {
     }
 
     /// ⇥ goes to the next model that is set up; with one, it does nothing.
-    func switchModel() {
-        guard let env else { return }
+    @discardableResult
+    func switchModel() -> Bool {
+        guard let env else { return false }
         let models = env.models()
-        guard models.count > 1 else { return }
+        guard models.count > 1 else { return false }
         modelIndex = (modelIndex + 1) % models.count
         refreshModel()
+        return true
     }
 
     // MARK: - Earlier questions
@@ -467,6 +521,8 @@ final class PromptBox: ObservableObject {
         let models = env.models()
         var client = env.client()
         if modelIndex < models.count { client.config = models[modelIndex] }
+        if let kept = answerTarget, kept.pad != target.pad || kept.id != target.id { exchange = [] }
+        answerTarget = target
         let earlier = exchange
         let canChange = Self.canHold(target, workspace)
         lastSubject = subject
@@ -609,7 +665,9 @@ final class PromptBox: ObservableObject {
 
     static func sentence(_ error: AgentEditError) -> String {
         switch error {
-        case .notFound, .stale, .foundSeveral, .changesOverlap:
+        case .foundSeveral:
+            "Some of those words appear more than once in the note, so the change was not held. Select the part you mean, or ask with more of the words. Nothing was changed."
+        case .notFound, .stale, .changesOverlap:
             "The note changed while the AI was working, so its change no longer fits. Nothing was changed. Ask again."
         case .wouldShowSecret:
             "That change would have shown a hidden password. Nothing was changed."
@@ -623,6 +681,7 @@ final class PromptBox: ObservableObject {
 
     /// Puts the answer at the caret, or below the selection, as one undo step.
     func insertAnswer() {
+        if dropIfNoteMoved() { return }
         guard case .answer(let text, false) = outcome, let view = env?.editor.view, let window = view.window else { return }
         let ns = view.string as NSString
         let selection = clamped(savedSelectionIfBoxHasKeys(view), in: view)
@@ -667,6 +726,8 @@ final class PromptBox: ObservableObject {
 
     /// Cancels what runs; for a window that closes.
     func tearDown() {
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        escapeMonitor = nil
         task?.cancel()
         task = nil
     }

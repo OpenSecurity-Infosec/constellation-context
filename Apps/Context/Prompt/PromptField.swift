@@ -14,7 +14,10 @@ final class PromptTextView: NSTextView {
     var onEscape: (() -> Void)?
     var onEarlier: (() -> Void)?
     var onLater: (() -> Void)?
-    var onTab: (() -> Void)?
+    /// Returns whether it took the Tab (a model was switched).
+    var onTab: (() -> Bool)?
+    var onInsert: (() -> Bool)?
+    var onCopy: (() -> Bool)?
     var onFocus: ((Bool) -> Void)?
     var onHeight: ((CGFloat) -> Void)?
     var placeholder = "" { didSet { needsDisplay = true } }
@@ -43,7 +46,9 @@ final class PromptTextView: NSTextView {
             if hasMarkedText() { return super.keyDown(with: event) }
             onEscape?()
         case 48: // Tab
-            onTab?()
+            // With nothing to switch, Tab goes on to the next control, so the
+            // answer's buttons can be reached from the keyboard.
+            if onTab?() != true { window?.selectNextKeyView(self) }
         case 126 where string.isEmpty && flags.isDisjoint(with: [.command, .option, .control, .shift]):
             onEarlier?()
         case 125 where string.isEmpty && flags.isDisjoint(with: [.command, .option, .control, .shift]):
@@ -61,6 +66,10 @@ final class PromptTextView: NSTextView {
             onEscape?()
             return true
         }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // ⌘↩ puts a finished answer in the note; ⇧⌘C copies it.
+        if flags == .command, event.keyCode == 36 || event.keyCode == 76, onInsert?() == true { return true }
+        if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "c", onCopy?() == true { return true }
         return super.performKeyEquivalent(with: event)
     }
 
