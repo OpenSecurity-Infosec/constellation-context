@@ -47,6 +47,8 @@ final class ZenChrome: ObservableObject {
     private var keyboardPinned = false
     /// What "What the AI gets" shows; non-nil while its popover is open.
     @Published var aiGets: AIGets?
+    /// Whether the small panel under the more tile is open. It keeps the header drawn.
+    @Published var morePanel = false { didSet { refreshHeader() } }
     /// The Share tile's view, so the share picker can anchor to it.
     let shareAnchor = ViewBox()
 
@@ -86,7 +88,7 @@ final class ZenChrome: ObservableObject {
     }
 
     private func refreshHeader() {
-        let visible = pointerHeader || keyboardPinned
+        let visible = pointerHeader || keyboardPinned || morePanel
         guard header != visible else { return }
         header = visible
     }

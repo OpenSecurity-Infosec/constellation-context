@@ -39,12 +39,17 @@ extension ContextWindowController {
             }
         }
         items.append(ActionMenuItem.submenu("Export", exportMenuItems()))
-        items.append(ActionMenuItem("What the AI Gets", key: "a", modifiers: [.command, .shift], identifier: "note.aiGets") { [weak self] in self?.showAIGets() })
+        items.append(ActionMenuItem("What the AI Gets", key: "i", modifiers: [.command, .option], identifier: "note.aiGets") { [weak self] in self?.showAIGets() })
         items.append(ActionMenuItem("Share…", identifier: "note.share") { [weak self] in self?.shareNote() })
         items.append(ActionMenuItem(
             inspectorOpen ? "Hide Inspector" : "Show Inspector",
-            key: "i", modifiers: [.command, .option], identifier: "note.inspector"
+            identifier: "note.inspector"
         ) { [weak self] in self?.toggleInspector() })
+        for feature in features.noteMenuItems where feature.places.contains(place) {
+            items.append(ActionMenuItem(feature.title, key: feature.key, modifiers: feature.modifiers, identifier: "feature." + feature.id) { [weak self] in
+                if let self { feature.run(self) }
+            })
+        }
         items.append(.separator())
         items.append(ActionMenuItem("Move to Trash", key: "\u{8}", modifiers: [.command], identifier: "note.trash") { [weak self] in self?.trashCurrent() })
         if place == .more {
@@ -55,6 +60,11 @@ extension ContextWindowController {
             items.append(ActionMenuItem("Settings…") { [weak self] in self?.openSettings() })
         }
         return items
+    }
+
+    /// Opens or closes the small panel under the more tile.
+    func toggleMorePanel() {
+        chrome.morePanel.toggle()
     }
 
     /// Pops the full note menu under the header's ⋯ button.
