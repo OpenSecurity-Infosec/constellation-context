@@ -105,7 +105,7 @@ public struct RegionRequest: Sendable {
         }
         for note in notes { text += note + "\n" }
         if !notes.isEmpty { text += "\n" }
-        text += "Shapes of the circled part (\(inCircle) in the circle, the rest only seen in the picture), as data:\n"
+        text += "Shapes in the circled part (\(inCircle) of them), as data:\n"
         text += "<<<SHAPES\n\(shapesJSON())\nSHAPES>>>\n\nThe person's question: \(question)"
         return text
     }

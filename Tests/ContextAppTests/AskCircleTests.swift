@@ -525,6 +525,113 @@ import Testing
         #expect(host.noteMenuItems.isEmpty && host.headerTiles.isEmpty && host.editMenuItems.isEmpty)
     }
 
+    // MARK: - Review fixes: nothing outside the loop goes as data, the switch is reachable, Esc and the board leaving
+
+    /// A triangle round the VPN portal. Its box also holds the spot where "n" is, which the loop does not.
+    static let triangle = Lasso(points: [LassoPoint(x: 325, y: 125), LassoPoint(x: 560, y: 125), LassoPoint(x: 325, y: 205)])
+
+    @Test func wordsOfAShapeInTheLoopsBoxButOutsideTheLoopAreNeverSent() async throws {
+        let tap = AskTap(reply: "ANSWER\nok")
+        let neighbour = SampleBoards.words("n", "Q3 layoffs: forty percent", 520, 185, order: "a8")
+        let desk = try desk(Self.board(extra: [neighbour]))
+        defer { desk.end() }
+        let ask = try await circled(desk, tap, loop: Self.triangle)
+        defer { ask.close() }
+        let region = try #require(ask.region)
+        #expect(region.shapes.contains { $0.id == "a" } && region.shapes.allSatisfy { $0.id != "n" && $0.text?.contains("layoffs") != true })
+        self.ask("What is this?", ask)
+        try await untilAnswered(ask, desk)
+        #expect(body(tap).contains("VPN portal"))
+        #expect(!body(tap).contains("layoffs") && !body(tap).contains("forty"))
+    }
+
+    @Test func theLoopRoundASelectionDoesNotTakeInANeighbourBesideIt() async throws {
+        let tap = AskTap(reply: "ANSWER\nok")
+        let neighbour = SampleBoards.words("n", "Spare budget", 490, 140, order: "a8")
+        let desk = try desk(Self.board(extra: [neighbour]))
+        defer { desk.end() }
+        let view = try await desk.openBoard(Self.path)
+        view.send(.key(.zoomFit))
+        view.editor.setSelection(["a"])
+        let ask = AskCircle(board: try #require(desk.board), environment: environment(desk, tap))
+        ask.begin()
+        defer { ask.close() }
+        let region = try #require(ask.region)
+        #expect(region.shapes.contains { $0.id == "a" } && region.shapes.allSatisfy { $0.id != "n" })
+        self.ask("What is this?", ask)
+        try await untilAnswered(ask, desk)
+        #expect(!body(tap).contains("Spare budget"))
+    }
+
+    @Test func theModelsTheWindowOffersAreTheRouterOnesAndTypedModelsStandAlone() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        // The window's own environment asks the settings, not the one-model default.
+        #expect(ContextWindowController(workspace: desk.workspace, live: false).askEnvironment().models() == AskEnvironment.models(settings: ContextSettings.shared))
+        let offered = AskEnvironment.models(settings: ContextSettings())
+        #expect(offered.count > 1, "tab has something to switch to")
+        #expect(offered.first?.model == "claude-opus-5-6" && offered.contains { $0.model == "muse-ember-1.1" })
+        #expect(Set(offered.map(\.model)).count == offered.count)
+        var typed = ContextSettings()
+        typed.aiModel = "my-own-model"
+        #expect(AskEnvironment.models(settings: typed).map(\.model) == ["my-own-model"])
+        var custom = ContextSettings()
+        custom.aiBaseURL = "https://models.example.invalid/v1"
+        #expect(AskEnvironment.models(settings: custom).count == 1)
+    }
+
+    @Test func switchingModelKeepsTheClientsOwnOutputSettings() async throws {
+        let tap = AskTap(reply: "ANSWER\nok")
+        let desk = try desk()
+        defer { desk.end() }
+        var env = environment(desk, tap, models: ["gpt-6.1-terra", "muse-ember-1.1"])
+        env.client = { ModelClient(config: ModelConfig(baseURL: URL(string: "https://example.invalid/v1") ?? URL(fileURLWithPath: "/"), model: "gpt-6.1-terra", outputCapField: .maxTokens), apiKey: "made-up", transport: tap) }
+        let view = try await desk.openBoard(Self.path)
+        view.send(.key(.zoomFit))
+        let ask = AskCircle(board: try #require(desk.board), environment: env)
+        ask.begin()
+        ask.circled(try #require(Self.loop))
+        defer { ask.close() }
+        ask.switchModel()
+        self.ask("What would break?", ask)
+        try await untilAnswered(ask, desk)
+        #expect(body(tap).contains("muse-ember-1.1"))
+        #expect(body(tap).contains("max_tokens") && !body(tap).contains("max_completion_tokens"))
+    }
+
+    @Test func escapeClosesTheCardWhenTheQuestionFieldNoLongerHasTheKeyboard() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let ask = try await circled(desk, AskTap(reply: ""))
+        let host = try #require(ask.host)
+        let window = try #require(host.window)
+        #expect(window.makeFirstResponder(host))
+        #expect(!(window.firstResponder is PromptTextView))
+        host.keyDown(with: try key(53))
+        #expect(!ask.isOpen && host.superview == nil)
+        let second = try await circled(desk, AskTap(reply: ""))
+        let again = try #require(second.host)
+        #expect(window.makeFirstResponder(again))
+        again.cancelOperation(nil)
+        #expect(!second.isOpen)
+    }
+
+    @Test func theCardGoesWhenTheBoardLeavesTheWindowAndItsAskStops() async throws {
+        let tap = AskTap(reply: "ANSWER\nlate")
+        let desk = try desk()
+        defer { desk.end() }
+        let ask = try await circled(desk, tap)
+        let board = try #require(desk.board)
+        var closed = 0
+        ask.onClose = { closed += 1 }
+        self.ask("What would break?", ask)
+        board.container.removeFromSuperview()
+        try await desk.until("the card to go") { !ask.isOpen }
+        #expect(closed == 1)
+        #expect(ask.host == nil && ask.overlay == nil)
+        #expect(ask.model.stage != .answer("late", streaming: false))
+    }
+
     // MARK: - Helpers
 
     private func mouse(_ type: NSEvent.EventType, _ viewPoint: NSPoint, in view: WhiteboardView) throws -> NSEvent {

@@ -98,9 +98,10 @@ struct AskRegion {
         let elements = part.shapes.filter { !$0.isDeleted }
         let secret = secretShapes(elements.compactMap { element in words(of: element).map { (element.id, $0) } })
         let inside = elements.filter { lasso.touches(box($0)) }
-        let others = elements.filter { element in !inside.contains { $0.id == element.id } }
+        // Only what the loop holds goes as data. The rest of the board is
+        // neither in the picture (it is blanked) nor in the words.
         var shapes: [AskShape] = []
-        for element in inside + others {
+        for element in inside {
             let frame = box(element)
             let text = words(of: element).map { secret.contains(element.id) ? BlackOut.mark : $0 }
             shapes.append(AskShape(

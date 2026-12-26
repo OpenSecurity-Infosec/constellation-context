@@ -40,7 +40,7 @@ final class AskCircle {
     private weak var open: OpenBoard?
     private let container: WhiteboardContainerView
     private(set) var overlay: LassoOverlay?
-    private(set) var host: NSHostingView<AskBarView>?
+    private(set) var host: AskHostingView?
     private(set) var region: AskRegion?
     private(set) var lasso: Lasso?
     private var task: Task<Void, Never>?
@@ -48,6 +48,7 @@ final class AskCircle {
     private var modelIndex = 0
     private var constraints: [NSLayoutConstraint] = []
     private var watch: AnyCancellable?
+    private var leaving: [AnyCancellable] = []
     private(set) var isOpen = false
     /// Said when the card closes. Tests use it.
     var onClose: () -> Void = {}
@@ -74,8 +75,17 @@ final class AskCircle {
         overlay.onCircled = { [weak self] lasso in self?.circled(lasso) }
         overlay.onCircleSeen = { [weak self] in self?.circleWhatIsThere() }
         self.overlay = overlay
+        // The card goes with its board: when the board's view leaves the
+        // window (another board or file was opened) the ask is over.
+        leaving = [
+            container.publisher(for: \.window, options: []).filter { $0 == nil }.map { _ in () }
+                .receive(on: DispatchQueue.main).sink { [weak self] in
+                    // Looked at again once the move is over: a view that was only re-parented has a window.
+                    MainActor.assumeIsolated { if self?.container.window == nil { self?.close() } }
+                },
+        ]
         refreshModel()
-        if !view.editor.selection.isEmpty, let bounds = view.editor.selectionBounds, let loop = Self.loop(round: bounds) {
+        if !view.editor.selection.isEmpty, let bounds = view.editor.selectionBounds, let loop = Self.loop(round: bounds, room: 2) {
             overlay.show(loop)
             circled(loop)
         } else {
@@ -136,7 +146,8 @@ final class AskCircle {
     }
 
     private func showCard() {
-        let hosting = NSHostingView(rootView: AskBarView(model: model))
+        let hosting = AskHostingView(rootView: AskBarView(model: model))
+        hosting.onEscape = { [weak self] in self?.escape() }
         hosting.sizingOptions = [.intrinsicContentSize]
         hosting.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(hosting, positioned: .above, relativeTo: overlay)
@@ -235,7 +246,12 @@ final class AskCircle {
         let path = board.place?.path
         var client = env.client()
         let models = env.models()
-        if modelIndex < models.count { client.config = models[modelIndex] }
+        // Only the model and its thinking change: the endpoint and the output
+        // settings stay the client's own.
+        if modelIndex < models.count {
+            client.config.model = models[modelIndex].model
+            client.config.reasoningEffort = models[modelIndex].reasoningEffort
+        }
         let request = RegionRequest(
             question: question, what: "board", picture: region.picture, shapes: region.shapes, inCircle: region.inCircle,
             earlier: exchange, notes: region.notes)
@@ -336,6 +352,7 @@ final class AskCircle {
         task?.cancel()
         task = nil
         watch = nil
+        leaving = []
         // The keyboard goes back to the board before its views go.
         let responder = container.window?.firstResponder
         if responder === model.field || responder === overlay { container.window?.makeFirstResponder(view) }
@@ -345,5 +362,20 @@ final class AskCircle {
         host = nil
         overlay = nil
         onClose()
+    }
+}
+
+/// The card's view. Esc closes the ask from anywhere inside the card, also
+/// when the question field no longer has the keyboard (the answer was
+/// selected, or a button was pressed).
+final class AskHostingView: NSHostingView<AskBarView> {
+    var onEscape: () -> Void = {}
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func cancelOperation(_ sender: Any?) { onEscape() }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { onEscape() } else { super.keyDown(with: event) }
     }
 }
