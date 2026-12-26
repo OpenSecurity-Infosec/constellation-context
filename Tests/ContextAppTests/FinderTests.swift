@@ -8,18 +8,24 @@ import Testing
 
 /// A vault and an index in a temporary folder, removed at the end.
 @MainActor
-private final class FinderVault {
+final class FinderVault {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-finder-\(UUID().uuidString)", isDirectory: true)
     var root: URL { folder.appendingPathComponent("vault", isDirectory: true) }
     var database: URL { folder.appendingPathComponent("support/index.sqlite") }
-    private(set) lazy var index = AppIndex(databaseURL: database, registry: DocumentRegistry.standard.adding(PagesReader()))
+    private(set) lazy var index = AppIndex(databaseURL: database, registry: registry ?? DocumentRegistry.standard.adding(PagesReader()))
+    private let registry: DocumentRegistry?
 
-    init() throws { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) }
+    /// `registry` is for tests that need the app's own readers (real PDFs).
+    init(registry: DocumentRegistry? = nil) throws {
+        self.registry = registry
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) }
 
-    func write(_ path: String, _ text: String, daysAgo: Double = 0) throws {
+    func write(_ path: String, _ text: String, daysAgo: Double = 0) throws { try write(path, pdf: Data(text.utf8), daysAgo: daysAgo) }
+
+    func write(_ path: String, pdf data: Data, daysAgo: Double = 0) throws {
         let url = root.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(text.utf8).write(to: url, options: .atomic)
+        try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-daysAgo * 86_400)], ofItemAtPath: url.path)
     }
 
@@ -45,13 +51,13 @@ private final class FinderVault {
     }
 }
 
-private extension FinderController {
+extension FinderController {
     /// Another test's window may take the keyboard, and then it would close.
     func staysOpen() { panel.delegate = nil }
 }
 
 /// Stands in for the PDF reader: each form feed starts a page.
-private struct PagesReader: DocumentReader {
+struct PagesReader: DocumentReader {
     var formats: Set<DocumentFormat> { [.pdf] }
 
     func passages(of file: DocumentFile) async throws -> [Passage] {
@@ -491,9 +497,9 @@ The site office is the contact for access.
         let plain = FinderView(model: model(), actions: FinderActions(open: { _, _ in }))
         plain.model.begin(project: nil)
         #expect(await finderWait { plain.model.markedItem != nil })
-        #expect(plain.keys.stringValue.contains("↵ open") && plain.keys.stringValue.contains("⌥⌘A For my AIs"))
+        #expect(plain.keys.stringValue.contains("↵ open") && !plain.keys.stringValue.contains("⌥⌘A"))
         #expect(try titles(plain) == ["Open"])
-        #expect(plain.field.placeholderString == "Find")
+        #expect(plain.field.placeholderAttributedString?.string == "Find")
 
         var did: [String] = []
         var all = FinderActions(open: { _, _ in })

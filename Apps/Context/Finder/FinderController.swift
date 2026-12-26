@@ -30,6 +30,8 @@ final class FinderController: NSObject, NSWindowDelegate {
     let panel: NSPanel
     let model: FinderModel
     let view: FinderView
+    /// Fills the panel: the dimmed page, with `view` on it.
+    let scrim: FinderScrim
     private weak var page: NSWindow?
     private weak var index: AppIndex?
     private var opening = 0
@@ -47,6 +49,7 @@ final class FinderController: NSObject, NSWindowDelegate {
                 return await FinderPreview.load(item, vaultRoot: root, registry: index.registry, terms: terms)
             })
         view = FinderView(model: model, actions: actions)
+        scrim = FinderScrim(card: view)
         let panel = FinderPanel(contentRect: view.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         self.panel = panel
         super.init()
@@ -54,10 +57,12 @@ final class FinderController: NSObject, NSWindowDelegate {
         panel.title = "Find"
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        // The scrim draws the shadow of the panel it holds.
+        panel.hasShadow = false
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .none
-        panel.contentView = view
+        panel.contentView = scrim
+        scrim.onClose = { [weak self] in self?.close() }
         panel.initialFirstResponder = view.field
         panel.delegate = self
         panel.onClose = { [weak self] in self?.close() }
@@ -114,7 +119,12 @@ final class FinderController: NSObject, NSWindowDelegate {
         model.begin(text: text, project: project)
         view.reset()
         panel.appearance = page.appearance
-        panel.setFrame(Self.frame(over: page.frame, on: page.screen?.visibleFrame ?? page.frame), display: false)
+        // Below the title bar, which stays the page's: its buttons are never covered.
+        let content = page.convertToScreen(page.contentLayoutRect)
+        let frame = Self.frame(over: content, on: page.screen?.visibleFrame ?? content)
+        panel.setFrame(frame, display: false)
+        scrim.titleBar = max(0, page.frame.maxY - frame.maxY)
+        scrim.needsLayout = true
         if panel.parent !== page { page.addChildWindow(panel, ordered: .above) }
         panel.level = page.level
         panel.makeKeyAndOrderFront(nil)
@@ -134,12 +144,26 @@ final class FinderController: NSObject, NSWindowDelegate {
         if hadKeyboard { page?.makeKey() }
     }
 
-    /// Over the upper part of the page, whole on the screen.
+    /// The part of the page it dims: the page's own area, kept on the screen.
     static func frame(over page: NSRect, on screen: NSRect) -> NSRect {
-        let size = NSSize(width: min(960, screen.width - 32), height: min(610, screen.height - 32))
-        let x = min(max(page.midX - size.width / 2, screen.minX + 16), screen.maxX - 16 - size.width)
-        let y = min(max(page.maxY - 46 - size.height, screen.minY + 16), screen.maxY - 16 - size.height)
-        return NSRect(origin: NSPoint(x: x.rounded(), y: y.rounded()), size: size)
+        let frame = page.intersection(screen)
+        if !frame.isNull, frame.width > 0, frame.height > 0 { return frame }
+        // A page that is not on the screen at all: its size, on the screen.
+        let size = NSSize(width: min(page.width, screen.width), height: min(page.height, screen.height))
+        return NSRect(
+            x: min(max(page.minX, screen.minX), screen.maxX - size.width),
+            y: min(max(page.minY, screen.minY), screen.maxY - size.height), width: size.width, height: size.height)
+    }
+
+    /// Where the panel sits in a window `width` wide and `height` tall (the
+    /// title bar counts), `titleBar` of it above the dimmed area: 110 from
+    /// the left and 76 from the top of a 1180 by 760 window, 960 by 610. A
+    /// window too small for that gives the whole area to it.
+    static func card(in area: NSSize, titleBar: CGFloat) -> NSRect {
+        let size = FinderView.size
+        let (minWidth, minHeight) = (size.width + 40, size.height + 76 + 24)
+        guard area.width >= minWidth, area.height + titleBar >= minHeight else { return NSRect(origin: .zero, size: area) }
+        return NSRect(x: ((area.width - size.width) / 2).rounded(), y: max(0, 76 - titleBar), width: size.width, height: size.height)
     }
 
     /// A click elsewhere closes it, but not a question it asked itself, such
@@ -204,4 +228,60 @@ private final class FinderPanel: NSPanel {
 
     /// Esc, wherever the cursor is.
     override func cancelOperation(_ sender: Any?) { onClose() }
+}
+
+/// The page behind the finder, dimmed, and the panel on it. A click on the
+/// page closes the finder.
+@MainActor
+final class FinderScrim: NSView {
+    let card: FinderView
+    /// How much of the window is above this view.
+    var titleBar: CGFloat = 0
+    var onClose: () -> Void = {}
+
+    init(card: FinderView) {
+        self.card = card
+        super.init(frame: .zero)
+        addSubview(card)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+
+    /// Where the panel is, in this view.
+    var cardFrame: NSRect { FinderController.card(in: bounds.size, titleBar: titleBar) }
+
+    override func layout() {
+        super.layout()
+        card.frame = cardFrame
+    }
+
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let frame = cardFrame
+        guard frame.size != bounds.size else { return }
+        // The page, but only a fraction of itself shows through.
+        ContextTheme.editorBackground.withAlphaComponent(0.72).setFill()
+        bounds.fill()
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.5)
+        shadow.shadowBlurRadius = 60
+        shadow.shadowOffset = NSSize(width: 0, height: -24)
+        shadow.set()
+        FinderView.card.setFill()
+        NSBezierPath(roundedRect: frame, xRadius: 14, yRadius: 14).fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if !cardFrame.contains(convert(event.locationInWindow, from: nil)) { onClose() }
+    }
 }
