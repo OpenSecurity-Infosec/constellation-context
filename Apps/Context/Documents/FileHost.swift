@@ -309,7 +309,7 @@ final class FileHost {
     @ObservationIgnored var pasteboard: () -> NSPasteboard = { .general }
     /// Asked in place of `FilePaneMakers.table`, for tests: that one is the
     /// whole app's, and tests of several Libraries run side by side.
-    @ObservationIgnored var makers: [DocumentKind: FilePaneMaker]?
+    @ObservationIgnored var makers: [ContextDomain.DocumentKind: FilePaneMaker]?
     /// It has another path in the vault now.
     @ObservationIgnored var onMoved: (String) -> Void = { _ in }
     /// Something happened to it, so a list may be out of date.
