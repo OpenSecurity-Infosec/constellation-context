@@ -101,8 +101,8 @@ def chrome_shot(url, out, width, height, profile):
         time.sleep(0.4)
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    except (ProcessLookupError, PermissionError):  # already ended, or its group is ending
+        proc.kill()
     proc.wait()
     return os.path.exists(out)
 
