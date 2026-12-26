@@ -959,7 +959,10 @@ struct CanvasReader: View {
 
     @ViewBuilder
     private func image(target: String, alt: String) -> some View {
-        if let url = imageURL(target) {
+        if PageParts.embed("![[\(target)]]") != nil {
+            // The table itself is on the page that is written on.
+            Text("The table “\(NoteTableSource.name(target))” is shown while you edit (⌘E).").font(.caption).foregroundStyle(Color.ctx(.secondary))
+        } else if let url = imageURL(target) {
             if url.isFileURL, let image = NSImage(contentsOf: url) {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 420)
                     .accessibilityLabel(alt)

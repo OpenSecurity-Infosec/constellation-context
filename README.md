@@ -42,6 +42,7 @@ CONTEXT_REBUILD=1 ./Scripts/run-app.sh
 | **AIs through `contextctl mcp`**: read notes and files (Word, tables, PDFs, pictures), search, make notes, and edit or undo by level. An AI nobody has set only reads (Settings → AIs). Private notes are never shown, and passwords and keys of common shapes are blacked out | Partial (reading was tried with Claude Code on a made-up vault; editing only in tests) |
 | **Files in the Library**: tables, CSV, Word, PDFs and pictures open in place, read-only. After a new version macOS needs some minutes before words in pictures can be read | Partial |
 | **Whiteboards** in the Library: open, draw on and save Excalidraw boards (`.excalidraw`, and Obsidian's `.excalidraw.md`), joined with what another program saved meanwhile | Partial (not tried by hand; no way yet to make a new board; saved boards not yet opened in Excalidraw or Obsidian) |
+| **Tables of notes in a note**: a line `![[Name.base]]` or a `base` block (Obsidian's format) is shown as a table or a board; cells change the notes' properties and "+ New" makes one, each with one ⌘Z; the note's properties stand under its title and the notes that link to it below the text | Partial (not in the Library's Read view; Table/Board and a chosen sort last until Context quits) |
 | **Usage and limits** for AI tokens (Settings → Usage) | Partial (not tried against the live router) |
 | **Library**: sources, search across all of them, Read view with images inline, Edit view (⌘E), Add to Project | Partial |
 | Paste keeps Markdown (lists, quotes, tables, code) | Partial |
