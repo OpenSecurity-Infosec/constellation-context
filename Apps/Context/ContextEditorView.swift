@@ -62,9 +62,26 @@ struct ContextEditorRoot: View {
                 .padding(.bottom, 10)
             }
         }
+        .overlay { morePanel }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: chrome.header)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: chrome.footer)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: chrome.positionFlash)
+    }
+
+    /// The small panel under the more tile. A click anywhere else closes it.
+    @ViewBuilder
+    private var morePanel: some View {
+        if chrome.morePanel, let controller {
+            ZStack(alignment: .topTrailing) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { chrome.morePanel = false }
+                    .accessibilityHidden(true)
+                MorePanel(controller: controller, switches: controller.moreSwitches, close: { chrome.morePanel = false })
+                    .padding(.top, MorePanel.top)
+                    .padding(.trailing, HeaderMetrics.tileTrailing)
+            }
+        }
     }
 
     /// The `::` list has the keys, unless an input method is using them.
@@ -94,6 +111,10 @@ struct ContextEditorRoot: View {
                 if composing { controller?.chrome.typing() }
             }, contextMenuItems: {
                 controller?.noteMenuItems(for: .canvas) ?? []
+            }, onEscape: {
+                guard chrome.morePanel else { return false }
+                chrome.morePanel = false
+                return true
             })
                 .font(.system(size: ContextSettings.shared.fontSize))
             if let fragment = slashFragment, !SlashCommand.completions(matching: fragment, extensions: []).isEmpty {
@@ -287,6 +308,8 @@ struct PlainTextEditor: NSViewRepresentable {
     /// Reports input-method composition starting and ending.
     var onComposing: ((Bool) -> Void)?
     var contextMenuItems: (() -> [NSMenuItem])?
+    /// Esc in the text: true when something over the page took it.
+    var onEscape: (() -> Bool)?
 
     func makeNSView(context: Context) -> NSScrollView {
         let tv = ContextTextView()
@@ -301,6 +324,7 @@ struct PlainTextEditor: NSViewRepresentable {
         tv.onImagePaste = { image in onImagePaste?(image) }
         tv.onComposing = { composing in onComposing?(composing) }
         tv.contextMenuItems = contextMenuItems
+        tv.onEscape = onEscape
         tv.isAutomaticLinkDetectionEnabled = false
         tv.font = ContextTheme.bodyFont
         tv.titlesFirstLine = titlesFirstLine
@@ -333,6 +357,7 @@ struct PlainTextEditor: NSViewRepresentable {
         guard let tv = scroll.documentView as? ContextTextView else { return }
         tv.onComposing = { composing in onComposing?(composing) }
         tv.contextMenuItems = contextMenuItems
+        tv.onEscape = onEscape
         // Restyle when the text size, theme, or pad changes. Renders run
         // several times a second, so only on a real change.
         let key = ContextTheme.typographyKey
@@ -470,6 +495,8 @@ final class ContextTextView: NSTextView {
     var onComposing: ((Bool) -> Void)?
     /// Note actions shown above the standard text items on right-click.
     var contextMenuItems: (() -> [NSMenuItem])?
+    /// Esc in the text: true when something over the page took it.
+    var onEscape: (() -> Bool)?
     /// Whether a prose note's first line is set as a title.
     var titlesFirstLine = true
     /// All of the text has its styling.
@@ -1100,6 +1127,7 @@ final class ContextTextView: NSTextView {
         {
             if openURLAtCaret() { return }
         }
+        if event.keyCode == 53, onEscape?() == true { return }
         if vim?.takes(event) == true { return }
         super.keyDown(with: event)
     }

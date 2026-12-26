@@ -3,6 +3,7 @@ import ContextIndex
 import ContextVault
 import Darwin
 import Foundation
+import PDFKit
 
 /// The right half of the finder, already cut into pieces the main thread can
 /// draw one at a time.
@@ -25,6 +26,9 @@ struct FinderPreview: Equatable, Sendable {
         case plain([Piece])
         /// A few passages of a page that Context doesn't draw itself.
         case passage(Piece)
+        /// A skill, prompt, voice, pack or rules file: what it is for and
+        /// what it comes with.
+        case kind(FinderKindFacts)
         /// Name, kind and size are all there is to say.
         case facts(String)
     }
@@ -43,7 +47,9 @@ struct FinderPreview: Equatable, Sendable {
     /// Never on the main thread. Reads the file again: the index may be behind.
     nonisolated static func load(_ item: FinderItem, vaultRoot: URL, registry: DocumentRegistry, terms: [String]) async -> FinderPreview {
         let facts = await QuickLookPane.summary(name: (item.path as NSString).lastPathComponent, kind: item.kind, size: Int(item.size))
-        var preview = FinderPreview(path: item.path, title: item.name, detail: item.spokenDay, body: .facts(facts))
+        // "Yesterday": the day of the file, not its time.
+        let day = DayNames(calendar: .current, now: Date()).word(of: item.modified)
+        var preview = FinderPreview(path: item.path, title: item.name, detail: day, body: .facts(facts))
         let url = vaultRoot.appendingPathComponent(item.path)
         let words = FoundWords(terms)
         guard let format = try? DocumentRecognizer.recognize(url).format else { return preview }
@@ -56,7 +62,10 @@ struct FinderPreview: Equatable, Sendable {
             preview.body = .passage(around)
             if let hit {
                 preview.place = Place(id: hit.id, name: hit.place)
-                preview.detail = [hit.place, item.spokenDay].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+                // Only a real page count: pages without text have no passages.
+                let pages = format == .pdf ? PDFDocument(url: url)?.pageCount : nil
+                let place = pages.map { $0 > 1 && hit.place.hasPrefix("Page ") ? "\(hit.place) of \($0)" : hit.place } ?? hit.place
+                preview.detail = [place, day].filter { !$0.isEmpty }.joined(separator: "  ·  ")
             }
         case .plainText, .sourceCode, .csv, .tsv:
             guard let text = try? start(of: url), let pieces = try? pieces(of: text, words) else { return preview }
@@ -66,6 +75,10 @@ struct FinderPreview: Equatable, Sendable {
             let document = MarkdownDocument(parsing: text)
             let people = ["person", "people"].flatMap { document.list(for: $0) }
             if !people.isEmpty { preview.detail += "  ·  " + people.joined(separator: ", ") }
+            if item.aiKind != nil {
+                preview.body = .kind(FinderKindFacts(summary: FinderKindFacts.summary(of: document.body), tags: document.tags))
+                return preview
+            }
             // The first line is above the detail already.
             text = String(document.body.drop(while: \.isWhitespace))
             let line = text.prefix { !$0.isNewline }

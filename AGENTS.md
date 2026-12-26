@@ -97,7 +97,7 @@ Known deviation from the one mutation path: The Void window still calls `NoteSto
 2. For work that crosses modules, create or update a plan in `Plans/active/`. For a new architectural decision, add an ADR under `Docs/ADR/` with the same sections as ADR-0001.
 3. Define types and contracts before UI.
 4. Add deterministic tests.
-5. Run `swift test`.
+5. Run `./Scripts/test.sh` (add `--filter <Suite>` while working). It runs on cortex02. Never run bare `swift test` on a Mac someone is using.
 6. Do the close-out.
 
 ## Close-out: build and run before declaring done

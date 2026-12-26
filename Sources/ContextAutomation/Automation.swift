@@ -19,6 +19,8 @@ public struct Automation: Sendable {
     let indexURL: URL
     let docRegistry: DocumentRegistry
     let levels: AILevels
+    /// One per connection: it numbers that reader's steps.
+    let lookups = ToolObserver()
 
     public init(
         vault: BaseVault,
@@ -82,7 +84,7 @@ public struct Automation: Sendable {
 
     public var toolContext: ToolContext {
         ToolContext(workspace: workspace, openLink: linkOpener, now: clock, app: session.app,
-                    indexURL: indexURL, registry: docRegistry, agent: session.agent, levels: levels)
+                    indexURL: indexURL, registry: docRegistry, agent: session.agent, levels: levels, lookups: lookups)
     }
 
     /// Opens a link with `/usr/bin/open`, giving up after the timeout so a

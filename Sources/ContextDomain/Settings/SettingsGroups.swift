@@ -188,6 +188,13 @@ public struct ModelsSettings: SettingsGroup {
         "embed": .init(model: ModelID.embed, thinking: .instant, maxTokens: 30_000),
         "voice": .init(model: ModelID.sonnet, thinking: .low, maxTokens: 30_000),
         "summarize": .init(model: ModelID.sonnet, thinking: .low, maxTokens: 30_000),
+        "stretch": .init(model: ModelID.sonnet, thinking: .low, maxTokens: 30_000),
+        "lens": .init(model: ModelID.sonnet, thinking: .low, maxTokens: 30_000),
+        "drop": .init(model: ModelID.opus, thinking: .low, maxTokens: 30_000),
+        "offer": .init(model: ModelID.ember, thinking: .instant, maxTokens: 30_000),
+        "goBig": .init(model: ModelID.opus, thinking: .medium, maxTokens: 30_000),
+        "onCall": .init(model: ModelID.ember, thinking: .instant, maxTokens: 30_000),
+        "style": .init(model: ModelID.sonnet, thinking: .low, maxTokens: 30_000),
     ]
 
     /// Nil for a job with neither a default nor a chosen model.

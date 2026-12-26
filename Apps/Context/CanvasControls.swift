@@ -23,11 +23,17 @@ struct CanvasHeader: View {
     var shareAnchor = ViewBox()
     var onKeyboardFocus: (Bool) -> Void = { _ in }
 
-    private enum Field: Hashable { case pad, aiReads, share, more }
+    private enum Field: Hashable { case pad, aiReads, share, more, feature(String) }
     @FocusState private var focused: Field?
 
-    /// Width of the three tiles and their gaps, so the centred name keeps clear of them.
-    private static let tilesWidth = 3 * CtxMetrics.tile + 2 * CtxMetrics.tileGap
+    /// Tiles features added, left of the eye.
+    private var extraTiles: [FeatureTile] { controller?.features.headerTiles ?? [] }
+
+    /// Width of the tiles and their gaps, so the centred name keeps clear of them.
+    private var tilesWidth: CGFloat {
+        let count = CGFloat(3 + extraTiles.count)
+        return count * CtxMetrics.tile + (count - 1) * CtxMetrics.tileGap
+    }
 
     /// Scratch has no name to show.
     private var showsName: Bool { visible && pad != .scratch }
@@ -36,7 +42,14 @@ struct CanvasHeader: View {
         ZStack(alignment: .top) {
             HStack(spacing: CtxMetrics.tileGap) {
                 Spacer(minLength: 0)
-                CtxHeaderTile(icon: .eye, label: "What the AI Gets", help: "What the AI Gets (⇧⌘A)", visible: visible, lit: aiGets.wrappedValue != nil) { controller?.showAIGets() }
+                ForEach(extraTiles, id: \.id) { tile in
+                    CtxHeaderTile(icon: tile.icon, label: tile.label, help: tile.help, visible: visible) {
+                        if let controller { tile.run(controller) }
+                    }
+                    .accessibilityIdentifier("overlay.feature." + tile.id)
+                    .focused($focused, equals: .feature(tile.id))
+                }
+                CtxHeaderTile(icon: .eye, label: "What the AI Gets", help: "What the AI Gets (⌥⌘I)", visible: visible, lit: aiGets.wrappedValue != nil) { controller?.showAIGets() }
                     .accessibilityIdentifier("overlay.aiReads")
                     .focused($focused, equals: .aiReads)
                     .popover(isPresented: Binding(get: { aiGets.wrappedValue != nil }, set: { if !$0 { aiGets.wrappedValue = nil } }), arrowEdge: .bottom) {
@@ -46,7 +59,7 @@ struct CanvasHeader: View {
                     .accessibilityIdentifier("overlay.share")
                     .focused($focused, equals: .share)
                     .background(ViewAnchor(box: shareAnchor))
-                CtxHeaderTile(icon: .more, label: "More", help: "Note actions", visible: visible) { controller?.showMoreMenu() }
+                CtxHeaderTile(icon: .more, label: "More", help: "Note actions", visible: visible, lit: controller?.chrome.morePanel ?? false) { controller?.toggleMorePanel() }
                     .accessibilityIdentifier("overlay.more")
                     .focused($focused, equals: .more)
                     .overlay(alignment: .topTrailing) {
@@ -66,7 +79,7 @@ struct CanvasHeader: View {
             padMenu
                 // Equal room on both sides keeps the name centred in the
                 // window and clear of the lights and the tiles.
-                .padding(.horizontal, Self.tilesWidth + HeaderMetrics.tileTrailing + 12)
+                .padding(.horizontal, tilesWidth + HeaderMetrics.tileTrailing + 12)
                 .padding(.top, HeaderMetrics.titleTop)
         }
         .onChange(of: focused) { _, value in onKeyboardFocus(value != nil) }

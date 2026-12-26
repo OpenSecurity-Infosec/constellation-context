@@ -1,3 +1,4 @@
+import ContextDomain
 import ContextVault
 import Observation
 import SwiftUI
@@ -21,10 +22,14 @@ final class LinkedVaultsModel {
     var message: String?
     var busy = false
 
-    private let registry = LinkedVaultRegistry.standard
-    private let secrets: SecretStore = KeychainSecretStore()
+    private let registry: LinkedVaultRegistry?
+    private let secrets: SecretStore
 
-    init() {
+    /// Tests hand over a temp registry and a memory store; the app uses
+    /// the standard registry and the Keychain.
+    init(registry: LinkedVaultRegistry? = .standard, secrets: SecretStore = KeychainSecretStore()) {
+        self.registry = registry
+        self.secrets = secrets
         reload()
     }
 
@@ -136,81 +141,58 @@ final class LinkedVaultsModel {
     }
 }
 
-struct LinkedVaultsSection: View {
-    @State private var model = LinkedVaultsModel()
+/// The steps of linking an Anytype space, and the line saying what went
+/// wrong. Shown in the Knowledge page's right column while a link is being
+/// made. The key goes to the Keychain through `LinkedVaultsModel`.
+struct LinkedVaultsFlow: View {
+    @Bindable var model: LinkedVaultsModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Linked vaults")
-                Spacer()
-                Button("Link Obsidian…") { model.linkObsidian() }
-                    .accessibilityIdentifier("settings.linked.obsidian")
-                    .accessibilityLabel("Link an Obsidian vault")
-                Button("Link Anytype…") { model.linkAnytype() }
-                    .disabled(model.busy)
-                    .accessibilityIdentifier("settings.linked.anytype")
-                    .accessibilityLabel("Link an Anytype space")
-            }
-            if model.vaults.isEmpty {
-                Text("None. Linked vaults are sources Context can read, edit, and attach to projects.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            ForEach(model.vaults) { vault in
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(vault.name)
-                        Text("\(vault.kind == .anytype ? "Anytype" : "Obsidian") · \(model.status[vault.id] ?? "")")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Unlink") { model.unlink(vault) }
-                        .font(.caption)
-                        .accessibilityIdentifier("settings.linked.unlink.\(vault.id)")
-                        .accessibilityLabel("Unlink \(vault.name)")
-                }
-            }
+        VStack(alignment: .leading, spacing: 10) {
             switch model.step {
             case .idle:
                 EmptyView()
             case .needsCode:
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Enter the 4-digit code Anytype is showing.")
-                        .font(.caption)
-                    HStack {
-                        TextField("Code", text: $model.code)
-                            .frame(width: 80)
-                            .onSubmit { model.submitCode() }
-                            .accessibilityIdentifier("settings.linked.anytype.code")
-                            .accessibilityLabel("Anytype linking code")
-                        Button("Link") { model.submitCode() }.disabled(model.busy || model.code.count < 4)
-                            .accessibilityLabel("Link with this code")
-                        Button("Cancel") { model.cancel() }
-                            .accessibilityLabel("Cancel linking")
-                    }
-                    HStack {
-                        SecureField("Or paste an API key from Anytype → Settings → API Keys", text: $model.pastedKey)
-                            .onSubmit { model.submitPastedKey() }
-                            .accessibilityLabel("Anytype API key")
-                        Button("Use Key") { model.submitPastedKey() }.disabled(model.pastedKey.isEmpty)
-                            .accessibilityLabel("Use this Anytype API key")
-                    }
-                    .font(.caption)
-                }
-            case .pickSpace(let spaces):
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Choose a space to link.").font(.caption)
-                    ForEach(spaces, id: \.id) { space in
-                        Button(space.name) { model.link(space: space) }
-                            .disabled(model.vaults.contains { $0.spaceID == space.id })
-                            .accessibilityLabel("Link \(space.name)")
-                    }
-                    Button("Cancel") { model.cancel() }.font(.caption)
+                Text("Enter the 4-digit code Anytype is showing.").ctxLine(15)
+                HStack {
+                    TextField("Code", text: $model.code)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                        .onSubmit { model.submitCode() }
+                        .accessibilityIdentifier("settings.linked.anytype.code")
+                        .accessibilityLabel("Anytype linking code")
+                    Button("Link") { model.submitCode() }
+                        .buttonStyle(.ctxPrimary)
+                        .disabled(model.busy || model.code.count < 4)
+                        .accessibilityLabel("Link with this code")
+                    Button("Cancel") { model.cancel() }
+                        .buttonStyle(.ctxOutline)
                         .accessibilityLabel("Cancel linking")
                 }
+                HStack {
+                    SecureField("Or paste an API key from Anytype → Settings → API Keys", text: $model.pastedKey)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { model.submitPastedKey() }
+                        .accessibilityLabel("Anytype API key")
+                    Button("Use Key") { model.submitPastedKey() }
+                        .buttonStyle(.ctxOutline)
+                        .disabled(model.pastedKey.isEmpty)
+                        .accessibilityLabel("Use this Anytype API key")
+                }
+            case .pickSpace(let spaces):
+                Text("Choose a space to link.").ctxLine(15)
+                ForEach(spaces, id: \.id) { space in
+                    Button(space.name) { model.link(space: space) }
+                        .buttonStyle(.ctxOutline)
+                        .disabled(model.vaults.contains { $0.spaceID == space.id })
+                        .accessibilityLabel("Link \(space.name)")
+                }
+                Button("Cancel") { model.cancel() }
+                    .buttonStyle(.ctxOutline)
+                    .accessibilityLabel("Cancel linking")
             }
             if let message = model.message {
-                Text(message).font(.caption).foregroundStyle(.red)
+                Text(message).ctxLine(14, .warn).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

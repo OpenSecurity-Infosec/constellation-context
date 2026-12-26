@@ -1,4 +1,5 @@
 import AppKit
+import ContextDomain
 import ImageIO
 import InkCore
 import Testing
@@ -428,7 +429,17 @@ struct WhiteboardInputTests {
         }
     }
 
+    /// Light paper: navy stays dark in every appearance.
+    private func onPaper() -> () -> Void {
+        let saved = ContextSettings.shared.colorTheme
+        ContextSettings.shared.colorTheme = .paper
+        ContextTheme.themeChanged()
+        return { ContextSettings.shared.colorTheme = saved; ContextTheme.themeChanged() }
+    }
+
     @Test func anOpenLineIsNotClosedOnScreen() throws {
+        let restore = onPaper()
+        defer { restore() }
         let json = #"{"type":"excalidraw","elements":[{"id":"l","type":"line","x":100,"y":100,"width":200,"height":200,"index":"a0","points":[[0,0],[200,0],[200,200]]}]}"#
         try editor.applyRemote(data: Data(json.utf8))
         view.appearance = NSAppearance(named: .aqua)
@@ -438,6 +449,8 @@ struct WhiteboardInputTests {
     }
 
     @Test func anArrowFlippedInMidDragIsDrawnWhereItIs() throws {
+        let restore = onPaper()
+        defer { restore() }
         view.appearance = NSAppearance(named: .aqua)
         #expect(view.handleKey(try key("a")))
         try mouse(.leftMouseDown, 300, 200)

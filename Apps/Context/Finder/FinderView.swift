@@ -1,5 +1,6 @@
 import AppKit
 import ContextDomain
+import ContextIndex
 
 /// The finder as it is drawn: the field, the list, the preview and one quiet
 /// line of keys. AppKit, because a letter may not hold the main thread: only
@@ -28,17 +29,23 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     private let glass = NSImageView()
     private let list = NSScrollView()
     private let previewScroll = NSScrollView()
+    let kinds = FinderKindPane()
     private var drawn: [FinderRow] = []
     private var filling: Task<Void, Never>?
     private var isMarking = false
 
-    private static let top: CGFloat = 62
-    private static let foot: CGFloat = 46
+    static let top: CGFloat = 62
+    static let listGap: CGFloat = 12
+    static let foot: CGFloat = 46
+    /// The list is 430 of a 960 wide panel.
+    static func split(of width: CGFloat) -> CGFloat { (width * 430 / 960).rounded() }
+    /// The panel as drawn, in a window big enough.
+    static let size = NSSize(width: 960, height: 610)
 
     init(model: FinderModel, actions: FinderActions) {
         self.model = model
         self.actions = actions
-        super.init(frame: NSRect(x: 0, y: 0, width: 960, height: 610))
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
         build()
         model.onChange = { [weak self] in self?.show($0) }
         model.onReady = { [weak self] in self?.open($0, beside: $1) }
@@ -57,8 +64,8 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         setAccessibilityLabel("Find")
 
         glass.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 17, weight: .regular))
-        glass.contentTintColor = .secondaryLabelColor
+            .withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
+        glass.contentTintColor = ContextTheme.color(.secondary)
         glass.setAccessibilityElement(false)
 
         field.isBordered = false
@@ -66,7 +73,10 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 20)
         field.textColor = ContextTheme.ink
-        field.placeholderString = actions.ask == nil ? "Find" : "Find or ask"
+        field.usesSingleLineMode = true
+        field.placeholderAttributedString = NSAttributedString(string: actions.ask == nil ? "Find" : "Find or ask", attributes: [
+            .font: NSFont.systemFont(ofSize: 20), .foregroundColor: ContextTheme.color(.tertiary),
+        ])
         field.cell?.isScrollable = true
         field.delegate = self
         field.setAccessibilityLabel("Find")
@@ -105,12 +115,12 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         menu.delegate = self
         table.menu = menu
         list.documentView = table
-        list.contentInsets = NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+        list.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
 
         previewText.isEditable = false
         previewText.isRichText = true
         previewText.drawsBackground = false
-        previewText.textContainerInset = NSSize(width: 27, height: 22)
+        previewText.textContainerInset = NSSize(width: 26, height: 27)
         previewText.isVerticallyResizable = true
         previewText.autoresizingMask = .width
         previewText.textContainer?.widthTracksTextView = true
@@ -125,37 +135,41 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             scroll.automaticallyAdjustsContentInsets = false
         }
 
-        message.textColor = .secondaryLabelColor
+        message.textColor = ContextTheme.color(.secondary)
         message.alignment = .center
         message.setAccessibilityIdentifier("finder.message")
         for label in [keys, notice] {
             label.font = .systemFont(ofSize: 13)
-            label.textColor = .secondaryLabelColor
+            label.textColor = ContextTheme.color(.secondary)
             label.lineBreakMode = .byTruncatingTail
         }
         notice.alignment = .right
         notice.setAccessibilityIdentifier("finder.notice")
-        [glass, field, chip, aiChip, list, message, previewScroll, keys, notice].forEach(addSubview)
+        [glass, field, chip, aiChip, list, message, previewScroll, kinds, keys, notice].forEach(addSubview)
+        kinds.isHidden = true
     }
 
     override func layout() {
         super.layout()
         let (width, height) = (bounds.width, bounds.height)
-        let split = (width * 0.45).rounded()
+        let split = Self.split(of: width)
         let body = NSRect(x: 0, y: Self.top + 1, width: width, height: height - Self.top - Self.foot - 2)
-        glass.frame = NSRect(x: 20, y: 21, width: 22, height: 20)
+        glass.frame = NSRect(x: 22, y: 21, width: 20, height: 20)
         let chipWidth = chip.isHidden ? 0 : min(chip.intrinsicContentSize.width, 220)
         let aiWidth = aiChip.isHidden ? 0 : min(aiChip.intrinsicContentSize.width, 220)
         let gap: CGFloat = chipWidth > 0 && aiWidth > 0 ? 8 : 0
-        chip.frame = NSRect(x: width - 22 - chipWidth, y: 19, width: chipWidth, height: 26)
-        aiChip.frame = NSRect(x: width - 22 - chipWidth - gap - aiWidth, y: 19, width: aiWidth, height: 26)
-        field.frame = NSRect(x: 54, y: 18, width: width - 54 - 36 - chipWidth - gap - aiWidth, height: 26)
-        list.frame = NSRect(x: 0, y: body.minY, width: split, height: body.height)
+        chip.frame = NSRect(x: width - 22 - chipWidth, y: 16, width: chipWidth, height: 30)
+        aiChip.frame = NSRect(x: width - 22 - chipWidth - gap - aiWidth, y: 16, width: aiWidth, height: 30)
+        field.frame = NSRect(x: 56, y: 19, width: max(0, width - 56 - 36 - chipWidth - gap - aiWidth), height: 30)
+        // The board leaves 12 above the first day. A scroll view will not rest
+        // at a top inset when its content is short, so the frame starts lower.
+        list.frame = NSRect(x: 0, y: body.minY + Self.listGap, width: split, height: max(0, body.height - Self.listGap))
         message.frame = NSRect(x: 24, y: body.minY + 40, width: split - 48, height: 80)
         previewScroll.frame = NSRect(x: split + 1, y: body.minY, width: width - split - 2, height: body.height)
+        kinds.frame = previewScroll.frame
         let noticeWidth = notice.stringValue.isEmpty ? 0 : min(notice.intrinsicContentSize.width + 4, width * 0.6)
         notice.frame = NSRect(x: width - 22 - noticeWidth, y: height - 33, width: noticeWidth, height: 20)
-        keys.frame = NSRect(x: 20, y: height - 33, width: width - 60 - noticeWidth, height: 20)
+        keys.frame = NSRect(x: 22, y: height - 33, width: max(0, width - 66 - noticeWidth), height: 20)
         // A narrower window may no longer fit every hint (see showKeys).
         if hintSpace != shownHintWidth { showKeys() }
     }
@@ -163,23 +177,28 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     /// Room for the hint line: the keys frame in `layout`, before it is set.
     private var hintSpace: CGFloat {
         let noticeWidth = notice.stringValue.isEmpty ? 0 : min(notice.intrinsicContentSize.width + 4, bounds.width * 0.6)
-        return max(0, bounds.width - 60 - noticeWidth)
+        return max(0, bounds.width - 66 - noticeWidth)
     }
 
     private var shownHintWidth: CGFloat = -1
 
     override func draw(_ dirtyRect: NSRect) {
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
-        ContextTheme.editorBackground.setFill()
+        Self.card.setFill()
         shape.fill()
-        NSColor.separatorColor.setStroke()
+        ContextTheme.color(.faint).setStroke()
         shape.stroke()
-        NSColor.separatorColor.setFill()
+        ContextTheme.color(.line).setFill()
         let bottom = bounds.height - Self.foot - 1
         NSRect(x: 1, y: Self.top, width: bounds.width - 2, height: 1).fill(using: .sourceOver)
         NSRect(x: 1, y: bottom, width: bounds.width - 2, height: 1).fill(using: .sourceOver)
-        NSRect(x: (bounds.width * 0.45).rounded(), y: Self.top + 1, width: 1, height: bottom - Self.top - 1).fill(using: .sourceOver)
+        NSRect(x: Self.split(of: bounds.width), y: Self.top + 1, width: 1, height: bottom - Self.top - 1).fill(using: .sourceOver)
     }
+
+    /// The panel sits between the page and a raised surface.
+    static var card: NSColor { ContextTheme.color(.window).blended(withFraction: 0.5, of: ContextTheme.color(.panel)) ?? ContextTheme.color(.panel) }
+    /// The marked row, between the chosen row and a raised surface.
+    static var mark: NSColor { ContextTheme.color(.selected).blended(withFraction: 0.5, of: ContextTheme.color(.panelRaised)) ?? ContextTheme.color(.selected) }
 
     // MARK: - Showing the model
 
@@ -207,12 +226,13 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
                 chip.contentTintColor = ContextTheme.ink
                 chip.setAccessibilityLabel("In \(project). Search everything.")
             }
+            // Off, it is no chip: the board draws it only while it filters.
+            aiChip.isHidden = !model.forMyAIs
             let aiTitle = model.forMyAIs ? "For my AIs ×" : "For my AIs"
             if aiChip.title != aiTitle || aiChip.isOn != model.forMyAIs {
                 aiChip.title = aiTitle
                 aiChip.isOn = model.forMyAIs
-                // Off is quiet: secondary text, no fill. On keeps the ink fill.
-                aiChip.contentTintColor = model.forMyAIs ? ContextTheme.ink : .secondaryLabelColor
+                aiChip.contentTintColor = model.forMyAIs ? ContextTheme.ink : ContextTheme.color(.secondary)
                 aiChip.setAccessibilityLabel(model.forMyAIs
                     ? "For my AIs, on. Search everything."
                     : "For my AIs, off. Show only skills, prompts, voices, packs and rules.")
@@ -256,12 +276,11 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         }
         if wouldTrash { hints.append(("⌘⌫", "move to trash")) }
         if actions.ask != nil { hints.append(("⇥", "ask")) }
-        hints.append(("⌥⌘A", model.forMyAIs ? "everything" : "For my AIs"))
         func line(_ hints: [(key: String, does: String)]) -> NSAttributedString {
             let line = NSMutableAttributedString()
             for (index, hint) in hints.enumerated() {
                 line.append(NSAttributedString(string: hint.key, attributes: [.foregroundColor: ContextTheme.ink]))
-                line.append(NSAttributedString(string: " \(hint.does)\(index < hints.count - 1 ? "      " : "")", attributes: [.foregroundColor: NSColor.secondaryLabelColor]))
+                line.append(NSAttributedString(string: " \(hint.does)\(index < hints.count - 1 ? "      " : "")", attributes: [.foregroundColor: ContextTheme.color(.secondary)]))
             }
             line.addAttribute(.font, value: NSFont.systemFont(ofSize: 13), range: NSRange(location: 0, length: line.length))
             return line
@@ -269,9 +288,6 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         // The newest hint is the first to go: at the narrowest window, and
         // with a notice taking its share, it would otherwise be cut in half.
         shownHintWidth = hintSpace
-        if line(hints).size().width > hintSpace, hints.last?.key == "⌥⌘A" {
-            hints.removeLast()
-        }
         keys.attributedStringValue = line(hints)
     }
 
@@ -289,12 +305,24 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         guard let storage = previewText.textStorage else { return }
         storage.setAttributedString(NSAttributedString())
         previewText.scroll(NSPoint(x: 0, y: 0))
-        guard let preview = model.preview else { return }
+        guard let preview = model.preview else {
+            kinds.isHidden = true
+            previewScroll.isHidden = false
+            return
+        }
+        if case .kind(let facts) = preview.body {
+            let kind = model.markedItem?.path == preview.path ? model.markedItem?.kindName ?? "" : ""
+            kinds.show(title: preview.title, kind: kind, facts)
+            (kinds.isHidden, previewScroll.isHidden) = (false, true)
+            return
+        }
+        (kinds.isHidden, previewScroll.isHidden) = (true, false)
         let (pieces, style): ([FinderPreview.Piece], FinderType.Style) = switch preview.body {
         case .note(let pieces): (pieces, .note)
         case .plain(let pieces): (pieces, .plain)
         case .passage(let piece): ([piece], .page)
         case .facts(let text): ([.init(text: text, found: [])], .facts)
+        case .kind: ([], .facts)
         }
         storage.append(FinderType.heading(preview.title, preview.detail, isNote: style == .note))
         var hasShownWord = false
@@ -468,7 +496,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         switch drawn[row] {
-        case .day: 30
+        case .day: 26
         case .item(let item): item.snippet.isEmpty ? 38 : 58
         }
     }
@@ -500,13 +528,17 @@ final class FinderChip: NSButton {
     }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: ceil(attributedTitle.size().width) + 24, height: 26)
+        NSSize(width: ceil(attributedTitle.size().width) + 24, height: 30)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         if isOn {
-            ContextTheme.ink.withAlphaComponent(isHighlighted ? 0.18 : 0.09).setFill()
+            ContextTheme.color(.panel).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+            if isHighlighted {
+                ContextTheme.ink.withAlphaComponent(0.1).setFill()
+                NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+            }
         }
         super.draw(dirtyRect)
     }
@@ -523,10 +555,13 @@ private final class FinderRowView: NSTableRowView {
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     override var isEmphasized: Bool { get { false } set {} }
+    override var isSelected: Bool {
+        didSet { if oldValue != isSelected { subviews.forEach { $0.needsDisplay = true } } }
+    }
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        ContextTheme.ink.withAlphaComponent(0.1).setFill()
+        FinderView.mark.setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 10, dy: 0), xRadius: 8, yRadius: 8).fill()
     }
 }
@@ -583,50 +618,55 @@ final class FinderCell: NSView {
         case .day(let name):
             let dayWidth = bounds.width - 44
             if dayWidth > 0 {
-                Self.text(name, 13, .secondaryLabelColor).draw(with: NSRect(x: 22, y: bounds.height - 22, width: dayWidth, height: 18), options: Self.oneLine)
+                Self.text(name, 13, ContextTheme.color(.secondary)).draw(with: NSRect(x: 22, y: 4, width: dayWidth, height: 20), options: Self.oneLine)
             }
         case .item(let item):
             draw(item)
         }
     }
 
-    private func draw(_ item: FinderItem) {
-        Self.sign(of: item.kind).map { Self.draw($0, centeredIn: NSRect(x: 22, y: 9, width: 20, height: 20)) }
-        let day = Self.text(item.day, 13, .secondaryLabelColor)
-        let dayWidth = ceil(day.size().width)
-        // The day, then the kind word, give way before they would
-        // reach the title: a narrow list keeps the name readable.
-        var limit = bounds.width - 26
-        if limit - dayWidth >= 54 + 24 {
-            let right = limit - dayWidth
-            day.draw(with: NSRect(x: right, y: 11, width: dayWidth + 1, height: 18), options: Self.oneLine)
-            limit = right
-        }
+    private var isMarked: Bool { (superview as? NSTableRowView)?.isSelected == true }
 
-        // A file for the person's AIs says which kind, in one word.
-        if item.aiKind != nil {
-            let kindText = Self.text(item.kindName, 13, .secondaryLabelColor)
-            let kindWidth = ceil(kindText.size().width)
-            if limit - 8 - kindWidth >= 54 + 24 {
-                kindText.draw(with: NSRect(x: limit - 8 - kindWidth, y: 11, width: kindWidth + 1, height: 18), options: Self.oneLine)
-                limit -= 8 + kindWidth
-            }
+    private func draw(_ item: FinderItem) {
+        let color = item.aiKind.map(Self.color) ?? (isMarked ? ContextTheme.accent : ContextTheme.color(.secondary))
+        Self.sign(of: item, color, isMarked).map { Self.draw($0, centeredIn: NSRect(x: 24, y: 9, width: 18, height: 18)) }
+        // A file for the person's AIs says which kind, where the day would be.
+        let when = Self.text(item.aiKind != nil ? item.kindName : item.day.replacingOccurrences(of: "\u{202F}", with: " "), 13, ContextTheme.color(.secondary))
+        let whenWidth = ceil(when.size().width)
+        // The day gives way before it would reach the title: a narrow list
+        // keeps the name readable.
+        var limit = bounds.width - 26
+        if limit - whenWidth >= 54 + 24 {
+            let right = limit - whenWidth
+            when.draw(with: NSRect(x: right, y: 7, width: whenWidth + 1, height: 20), options: Self.oneLine)
+            limit = right
         }
 
         let title = Self.text(item.name, 16, ContextTheme.ink)
         let width = max(0, min(ceil(title.size().width) + 1, limit - 54 - 10 - (item.isPrivate ? 18 : 0)))
         // A width of 0 still draws the whole string: draw nothing.
         if width > 0 {
-            title.draw(with: NSRect(x: 54, y: 8, width: width, height: 21), options: Self.oneLine)
+            title.draw(with: NSRect(x: 54, y: 6, width: width, height: 24), options: Self.oneLine)
             if item.isPrivate { Self.lock.map { Self.draw($0, centeredIn: NSRect(x: 54 + width + 4, y: 12, width: 12, height: 13)) } }
         }
 
         guard !item.snippet.isEmpty else { return }
         let snippetWidth = bounds.width - 54 - 26
         guard snippetWidth > 0 else { return }
-        let snippet = Self.text(item.snippet, 14, .secondaryLabelColor)
-        for range in item.found { snippet.addAttributes(FinderType.mark, range: range) }
-        snippet.draw(with: NSRect(x: 54, y: 31, width: snippetWidth, height: 19), options: Self.oneLine)
+        let snippet = Self.text(item.snippet, 14, ContextTheme.color(.secondary))
+        for range in FinderType.merged(item.found, in: item.snippet) { snippet.addAttributes(FinderType.mark, range: range) }
+        snippet.draw(with: NSRect(x: 54, y: 29, width: snippetWidth, height: 21), options: Self.oneLine)
+    }
+
+    /// One color for each kind of thing for the person's AIs.
+    private static func color(_ kind: AIFileKind) -> NSColor {
+        switch kind {
+        case .skill: ContextTheme.color(.strategy)
+        case .voice: ContextTheme.color(.live)
+        case .prompt: ContextTheme.accent
+        case .rules: ContextTheme.color(.good)
+        case .pack: ContextTheme.color(.warn)
+        }
     }
 
     private static let oneLine: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
@@ -649,17 +689,35 @@ final class FinderCell: NSView {
             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
-    private static func symbol(_ name: String, _ size: CGFloat) -> NSImage? {
-        NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(
-            .init(pointSize: size, weight: .regular).applying(.init(paletteColors: [.secondaryLabelColor])))
+    private static var symbols: [String: NSImage] = [:]
+
+    /// Made once for each name, size, theme and tone.
+    private static func symbol(_ name: String, _ size: CGFloat, _ color: NSColor? = nil, tone: String = "") -> NSImage? {
+        let key = "\(name)|\(size)|\(ContextTheme.current.rawValue)|\(tone)"
+        if let known = symbols[key] { return known }
+        let image = made(name, size, color)
+        symbols[key] = image
+        return image
     }
 
-    private static let lock = symbol("lock.fill", 10)
-    private static var signs: [DocumentKind: NSImage] = [:]
+    private static func made(_ name: String, _ size: CGFloat, _ color: NSColor?) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(
+            .init(pointSize: size, weight: .regular).applying(.init(hierarchicalColor: color ?? ContextTheme.color(.secondary))))
+    }
 
-    private static func sign(of kind: DocumentKind) -> NSImage? {
-        if let known = signs[kind] { return known }
-        let name = switch kind {
+    private static var lock: NSImage? { symbol("lock.fill", 10) }
+
+    private static func sign(of item: FinderItem, _ color: NSColor, _ isMarked: Bool) -> NSImage? {
+        let name = if let aiKind = item.aiKind {
+            switch aiKind {
+            case .skill: "sparkle"
+            case .prompt: "text.bubble"
+            case .voice: "waveform"
+            case .pack: "shippingbox"
+            case .rules: "checklist"
+            }
+        } else {
+            switch item.kind {
         case .note: "note.text"
         case .text: "doc.plaintext"
         case .code: "chevron.left.forwardslash.chevron.right"
@@ -667,12 +725,11 @@ final class FinderCell: NSView {
         case .pdf: "doc.richtext"
         case .word: "doc.text"
         case .table: "tablecells"
-        case .board: "scribble"
-        case .other: "doc"
+            case .board: "scribble"
+            case .other: "doc"
+            }
         }
-        let image = symbol(name, 14)
-        signs[kind] = image
-        return image
+        return symbol(name, 15, color, tone: item.aiKind?.rawValue ?? (isMarked ? "on" : "off"))
     }
 }
 
@@ -685,54 +742,141 @@ enum FinderType {
         [.backgroundColor: ContextTheme.accent.withAlphaComponent(0.32), .foregroundColor: ContextTheme.ink]
     }
 
+    /// A note's title is set in the serif, 24 on a 32 line. Anything else
+    /// has a plain, bold name.
     static func heading(_ title: String, _ detail: String, isNote: Bool) -> NSAttributedString {
+        let titleFont: NSFont
+        let titleStyle: NSParagraphStyle
+        if isNote {
+            let sans = NSFont.systemFont(ofSize: 24, weight: .regular)
+            titleFont = sans.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: 24) } ?? sans
+            titleStyle = line(titleFont, 32, after: 6)
+        } else {
+            titleFont = .systemFont(ofSize: 18, weight: .semibold)
+            let plain = NSMutableParagraphStyle()
+            plain.setParagraphStyle(line(titleFont, 25, after: 1))
+            plain.paragraphSpacingBefore += 3
+            titleStyle = plain
+        }
         let out = NSMutableAttributedString(string: title + "\n", attributes: [
-            .font: isNote ? ContextTheme.titleFont : NSFont.systemFont(ofSize: 18, weight: .semibold), .foregroundColor: ContextTheme.ink,
+            .font: titleFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: titleStyle,
         ])
-        let below = NSMutableParagraphStyle()
-        below.paragraphSpacingBefore = 4
-        below.paragraphSpacing = 18
+        let small = NSFont.systemFont(ofSize: 13)
         out.append(NSAttributedString(string: detail + "\n", attributes: [
-            .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: below,
+            .font: small, .foregroundColor: ContextTheme.color(.secondary), .paragraphStyle: line(small, 20, after: isNote ? 22 : 16),
         ]))
         return out
     }
+
+    /// "jump box" is marked as one phrase, not as two words with a gap.
+    static func merged(_ ranges: [NSRange], in text: String) -> [NSRange] {
+        let string = text as NSString
+        var out: [NSRange] = []
+        for range in ranges.sorted(by: { $0.location < $1.location }) {
+            if let last = out.last, range.location >= NSMaxRange(last), range.location - NSMaxRange(last) <= 1,
+               range.location == NSMaxRange(last) || string.substring(with: NSRange(location: NSMaxRange(last), length: range.location - NSMaxRange(last))) == " " {
+                out[out.count - 1] = NSRange(location: last.location, length: NSMaxRange(range) - last.location)
+            } else {
+                out.append(range)
+            }
+        }
+        return out
+    }
+
+    /// A short first line without a full stop is the page's own heading.
+    private static func heading(of text: NSMutableAttributedString) {
+        let string = text.string as NSString
+        let line = string.lineRange(for: NSRange(location: 0, length: 0))
+        let words = string.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty, words.count <= 40, !".:;,".contains(words.last ?? "."), line.length < string.length else { return }
+        let style = NSMutableParagraphStyle()
+        style.textBlocks = (text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.textBlocks ?? []
+        style.minimumLineHeight = 28
+        style.maximumLineHeight = 28
+        style.paragraphSpacing = 10
+        text.addAttributes([.font: NSFont.systemFont(ofSize: 19, weight: .semibold), .paragraphStyle: style], range: line)
+    }
+
+    /// A blank line takes no room (the paragraph spacing is the space between
+    /// two paragraphs), and the marks of bold and italics are not drawn.
+    private static func squeeze(_ text: NSMutableAttributedString) {
+        let string = text.string as NSString
+        var start = 0
+        while start < string.length {
+            let line = string.lineRange(for: NSRange(location: start, length: 0))
+            start = NSMaxRange(line)
+            guard string.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = 1
+            style.maximumLineHeight = 1
+            text.addAttributes([.font: NSFont.systemFont(ofSize: 1), .paragraphStyle: style], range: line)
+        }
+        guard let marks = try? NSRegularExpression(pattern: #"(\*\*|__)(?=\S)(.+?)(?<=\S)\1"#) else { return }
+        for match in marks.matches(in: text.string, range: NSRange(location: 0, length: string.length)).reversed() {
+            for range in [NSRange(location: match.range.location, length: 2), NSRange(location: NSMaxRange(match.range) - 2, length: 2)] {
+                text.addAttributes([.foregroundColor: NSColor.clear, .font: NSFont.systemFont(ofSize: 0.01)], range: range)
+            }
+        }
+    }
+
+    /// A line `height` high, with the text in the middle of it.
+    private static func line(_ font: NSFont, _ height: CGFloat, after: CGFloat) -> NSParagraphStyle {
+        ContextTheme.rhythm(font: font, lineHeight: height, after: after)
+    }
+
+    /// The preview's own size: 16 on a 24 line, whatever the page's text size.
+    private static let previewSize: CGFloat = 16
 
     static func body(_ piece: FinderPreview.Piece, _ style: Style) -> NSAttributedString {
         let whole = NSRange(location: 0, length: (piece.text as NSString).length)
         let text = NSTextStorage(string: piece.text)
         switch style {
         case .note:
+            let font = NSFont.systemFont(ofSize: previewSize)
             text.setAttributes([
-                .font: ContextTheme.bodyFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: ContextTheme.bodyParagraph(prose: true),
+                .font: font, .foregroundColor: ContextTheme.ink, .paragraphStyle: line(font, 24, after: 9),
             ], range: whole)
             MarkdownStyling.apply(to: text)
+            // The editor's sizes follow the text size; here they follow 16.
+            let scale = previewSize / ContextTheme.bodyFont.pointSize
+            if scale != 1 {
+                text.enumerateAttribute(.font, in: whole) { value, range, _ in
+                    if let font = value as? NSFont, font.pointSize != previewSize {
+                        text.addAttribute(.font, value: NSFont(descriptor: font.fontDescriptor, size: (font.pointSize * scale).rounded()) ?? font, range: range)
+                    }
+                }
+            }
+            squeeze(text)
         case .plain:
             text.setAttributes([.font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular), .foregroundColor: ContextTheme.ink], range: whole)
         case .page:
             text.setAttributes([.font: NSFont.systemFont(ofSize: 15), .foregroundColor: pageInk, .paragraphStyle: page], range: whole)
         case .facts:
-            text.setAttributes([.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.secondaryLabelColor], range: whole)
+            text.setAttributes([.font: NSFont.systemFont(ofSize: 15), .foregroundColor: ContextTheme.color(.secondary)], range: whole)
         }
-        for range in piece.found {
-            text.addAttributes(style == .page ? [.backgroundColor: ContextTheme.hex("F9D698")] : mark, range: range)
+        for range in merged(piece.found, in: piece.text) {
+            text.addAttributes(style == .page ? [.backgroundColor: pageMark] : mark, range: range)
         }
+        if style == .page { heading(of: text) }
         return text
     }
 
-    /// Paper is paper, in the dark too.
-    private static let pageInk = ContextTheme.hex("23242C")
-    private static let page: NSParagraphStyle = {
+    /// Paper is paper, in the dark too: navy's colors, whatever the theme.
+    private static var pageInk: NSColor { ContextTheme.resolved(.window, in: .navy, dark: true) }
+    private static var pageMark: NSColor { ContextTheme.resolved(.warn, in: .navy, dark: true) }
+    private static var page: NSParagraphStyle {
         let sheet = NSTextBlock()
         sheet.setContentWidth(100, type: .percentageValueType)
-        sheet.backgroundColor = ContextTheme.hex("F4F3EF")
-        sheet.setWidth(24, type: .absoluteValueType, for: .padding)
-        sheet.setBorderColor(ContextTheme.hex("D9D6CC"))
-        sheet.setWidth(1, type: .absoluteValueType, for: .border)
+        sheet.backgroundColor = ContextTheme.resolved(.paperPage, in: .navy, dark: true)
+        sheet.setWidth(24, type: .absoluteValueType, for: .padding, edge: .minY)
+        sheet.setWidth(24, type: .absoluteValueType, for: .padding, edge: .maxY)
+        sheet.setWidth(34, type: .absoluteValueType, for: .padding, edge: .minX)
+        sheet.setWidth(34, type: .absoluteValueType, for: .padding, edge: .maxX)
         let style = NSMutableParagraphStyle()
         style.textBlocks = [sheet]
-        style.lineSpacing = 4
-        style.paragraphSpacing = 12
+        style.minimumLineHeight = 24
+        style.maximumLineHeight = 24
+        style.paragraphSpacing = 14
         return style
-    }()
+    }
 }

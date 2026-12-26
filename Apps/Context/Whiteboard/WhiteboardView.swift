@@ -34,6 +34,7 @@ public final class WhiteboardView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         registerForDraggedTypes([.fileURL, .png, .tiff])
+        themeWatch = WhiteboardThemeWatch { [weak self] in self?.needsDisplay = true }
     }
 
     @available(*, unavailable)
@@ -60,6 +61,8 @@ public final class WhiteboardView: NSView {
         needsDisplay = true
     }
 
+    private var themeWatch: WhiteboardThemeWatch?
+
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
@@ -79,9 +82,22 @@ public final class WhiteboardView: NSView {
 
     public override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        painter.isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        painter.follow(effectiveAppearance)
         painter.increasesContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         painter.draw(editor, in: ctx, size: bounds.size)
+    }
+
+    // MARK: - A part of the board, for whoever asks
+
+    /// What is in one part of the board, in board coordinates: the shapes that
+    /// touch it, and a picture of it as it is drawn here (PNG, longest side at
+    /// most `longestSide` pixels, never drawn larger than the board is). Only
+    /// reads. A caller that hands either to a model sends it through the
+    /// privacy check first.
+    public func region(_ rect: Rect2D, longestSide: Int = 1600) -> WhiteboardRegion {
+        let shapes = editor.shapes(in: rect)
+        painter.follow(effectiveAppearance)
+        return WhiteboardRegion(rect: rect, shapes: shapes, picture: painter.picture(of: editor, in: rect, longestSide: longestSide))
     }
 
     // MARK: - Coordinates
@@ -90,7 +106,8 @@ public final class WhiteboardView: NSView {
         editor.camera.screenToWorld(Point2D(x: viewPoint.x, y: viewPoint.y))
     }
 
-    func viewRect(_ rect: Rect2D) -> NSRect {
+    /// Where a part of the board is in this view, and in `WhiteboardContainerView.overlay`.
+    public func viewRect(_ rect: Rect2D) -> NSRect {
         let corner = editor.camera.worldToScreen(x: rect.minX, y: rect.minY)
         return NSRect(x: corner.x, y: corner.y, width: rect.width * editor.camera.zoom, height: rect.height * editor.camera.zoom)
     }
@@ -388,4 +405,12 @@ extension WhiteboardView: NSMenuItemValidation {
         default: return true
         }
     }
+}
+
+/// One part of a board: where it is, the shapes in it, and a picture of it.
+public struct WhiteboardRegion: Sendable {
+    public let rect: Rect2D
+    public let shapes: [CanvasElement]
+    /// PNG. Nil when the part has no size.
+    public let picture: Data?
 }

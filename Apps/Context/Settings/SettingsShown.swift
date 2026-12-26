@@ -1,19 +1,22 @@
 import ContextDomain
 
 /// The settings the app really acts on today (D36: never show a switch that
-/// does nothing). Later cards add one id here when their feature lands.
+/// does nothing). Later cards add one id here, or register it in
+/// `SettingsContributions`, when their feature lands.
+@MainActor
 enum SettingsShown {
-    static let ids: Set<String> = [
+    static let base: Set<String> = [
         "general.vimMode",
         "general.theme",
+        "general.keys",
+        "hotKeyCode",
         "fontSize",
-        "pinOnTop",
         "showMenuBarExtra",
-        "showInDock",
         "baseVaultPath",
         "clipboardHistory",
         "aiModel",
         "aiBaseURL",
+        "models.jobs",
         "usage.dailyLimit",
         "usage.askOver",
         "usage.atLimit",
@@ -22,6 +25,9 @@ enum SettingsShown {
         "ais.trustedEditsSaveRightAway",
         "ais.noAIEverSees",
     ]
+
+    /// Everything shown: the base and what cards contributed.
+    static var ids: Set<String> { base.union(SettingsContributions.shownIDs) }
 
     /// Linked vaults live outside `ContextSettings`, so they are a custom
     /// section on Knowledge rather than a registry row. `SettingInfo`'s
