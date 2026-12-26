@@ -7,9 +7,11 @@ import Testing
 @MainActor
 private final class Spy: EditorExtension {
     var installed = 0, keys = 0, edits: [TextEdit] = [], selections: [NSRange] = [], stylings: [NSRange?] = []
-    var takesKey = false
+    var takesKey = false, takesEscape = false, escapes = 0, layouts = 0
     func install(textView: ContextTextView, scroll: NSScrollView) { installed += 1 }
     func keyDown(_ event: NSEvent) -> Bool { keys += 1; return takesKey }
+    func escape() -> Bool { escapes += 1; return takesEscape }
+    func laidOut() { layouts += 1 }
     func textChanged(edit: TextEdit) { edits.append(edit) }
     func selectionChanged(_ range: NSRange) { selections.append(range) }
     func styling(storage: NSTextStorage, lines: NSRange?) { stylings.append(lines) }
@@ -46,6 +48,28 @@ private final class Spy: EditorExtension {
         let text = tv.string
         desk.type("q", into: tv)
         #expect(tv.string == text && spy.keys == 2)
+    }
+
+    @Test func escAsksTheExtensionsThenThePageAndNeverWhileComposing() throws {
+        let desk = try Desk("Title\nbody")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        let spy = Spy()
+        tv.install([spy], scroll: try #require(tv.enclosingScrollView))
+        var asked = 0
+        tv.onEscape = { asked += 1; return true }
+        let escape = key("\u{1B}", code: 53, in: try #require(tv.window))
+        spy.takesEscape = true
+        tv.keyDown(with: escape)
+        #expect(spy.escapes == 1 && asked == 0 && spy.keys == 0)
+        spy.takesEscape = false
+        tv.keyDown(with: escape)
+        #expect(spy.escapes == 2 && asked == 1)
+        tv.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: tv.selectedRange())
+        try #require(tv.hasMarkedText())
+        tv.keyDown(with: escape)
+        #expect(spy.escapes == 2, "the press belongs to the input method")
+        tv.unmarkText()
     }
 
     /// The page keeps this many steps and lets the oldest go.

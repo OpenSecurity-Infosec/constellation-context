@@ -56,6 +56,19 @@ public struct MarkdownDocument: Equatable, Sendable {
         }
     }
 
+    /// The value of `key` when it is YAML's own true or false, a checkbox in
+    /// Obsidian. Nil for the word in quotes, which is text.
+    public func flag(for key: String) -> Bool? {
+        guard let yaml else { return nil }
+        let lines = yaml.components(separatedBy: "\n")
+        guard let span = Self.spans(lines).first(where: { $0.key == key }), let colon = lines[span.start].firstIndex(of: ":") else { return nil }
+        switch lines[span.start][colon...].dropFirst().trimmingCharacters(in: .whitespaces) {
+        case "true", "True", "TRUE": return true
+        case "false", "False", "FALSE": return false
+        default: return nil
+        }
+    }
+
     public var keys: [String] { entries().map(\.key) }
 
     /// The first top-level key, spelled as the file spells it (quotes kept, so

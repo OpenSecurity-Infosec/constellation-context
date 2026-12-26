@@ -4,8 +4,12 @@ import Foundation
 
 /// What a property of a note becomes.
 public enum PropertyValue: Equatable, Sendable {
+    /// Words, whatever they say: `true` is written in quotes. Only a checkbox
+    /// the note already has stays one when it is set to `true` or `false`.
     case text(String)
     case list([String])
+    /// A checkbox: YAML's own `true` or `false`.
+    case flag(Bool)
     /// The key goes, with its lines.
     case remove
 }
@@ -56,7 +60,7 @@ extension Workspace {
         switch value {
         case .text(let text): guard Self.isPropertyValue(text) else { throw PropertyError.badValue }
         case .list(let items): guard items.allSatisfy(Self.isPropertyValue) else { throw PropertyError.badValue }
-        case .remove: break
+        case .flag, .remove: break
         }
         /// The key is the one the file already spells (any letter case, quoted
         /// or not, `tag` for `tags`); only when there is none is it the
@@ -67,11 +71,14 @@ extension Workspace {
             let key = existing ?? fresh
             let before: PropertyValue
             if existing == nil { before = .remove }
+            else if let isOn = document.flag(for: key) { before = .flag(isOn) }
             else if document.holdsList(for: key) { before = .list(document.list(for: key)) }
             else { before = .text(document.value(for: key) ?? "") }
             switch value {
-            case .text(let text): document.setValue(text, for: key)
+            case .text(let text):
+                if document.flag(for: key) != nil, let isOn = Bool(text.lowercased()) { document.setFlag(isOn, for: key) } else { document.setValue(text, for: key) }
             case .list(let items): document.setList(items, for: key)
+            case .flag(let isOn): document.setFlag(isOn, for: key)
             case .remove: document.setValue(nil, for: key)
             }
             return (document.text, Self.unquoted(key), before)
@@ -134,6 +141,7 @@ extension Workspace {
             case .list(let items):
                 guard items.allSatisfy(Self.isPropertyValue) else { throw PropertyError.badValue }
                 document.setList(items, for: key)
+            case .flag(let isOn): document.setFlag(isOn, for: key)
             case .remove: break
             }
         }

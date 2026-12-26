@@ -95,6 +95,14 @@ import Testing
         #expect(doc.text == text)
     }
 
+    @Test func aFlagIsYAMLsOwnTrueOrFalseAndNotTheWord() {
+        var doc = MarkdownDocument(parsing: "---\na: true\nb: \"true\"\nc: FALSE\nd: yes\ne:\n---\n")
+        #expect(["a", "b", "c", "d", "e", "f"].map { doc.flag(for: $0) } == [true, nil, false, nil, nil, nil])
+        doc.setFlag(false, for: "a")
+        doc.setFlag(true, for: "f")
+        #expect(doc.text == "---\na: false\nb: \"true\"\nc: FALSE\nd: yes\ne:\nf: true\n---\n")
+    }
+
     @Test func quotesAndBackslashesReadBackAsWritten() {
         let value = #"She said "C:\temp" twice: \\"#
         var doc = MarkdownDocument(body: "")

@@ -349,6 +349,144 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         #expect(w.tv.string == page)
     }
 
+    /// SwiftUI sets the page's own Esc again on every update.
+    @Test func escStillClearsAfterThePageWasUpdatedAndAPanelStaysForTheNextPress() async throws {
+        let w = try WriterDesk(page)
+        defer { w.close() }
+        await w.until("shown") { w.shown != nil }
+        let chrome = w.desk.controller.chrome
+        // With the panel open the page's own Esc closes it: then the update
+        // has been here, and the one set here is gone.
+        w.tv.onEscape = { false }
+        chrome.morePanel = true
+        await w.until("updated") { !chrome.morePanel || w.tv.onEscape?() == true }
+        #expect(!chrome.morePanel && w.shown != nil)
+        w.escape()
+        #expect(w.shown == nil && w.ext.ghost.isHidden)
+        #expect(w.tv.window?.isVisible == true)
+
+        w.tv.keyDown(with: w.key(42, "\\", flags: .option))
+        await w.until("shown again") { w.shown != nil }
+        chrome.morePanel = true
+        w.desk.pump(0.1)
+        w.escape()
+        #expect(w.shown == nil && chrome.morePanel, "one press, one thing")
+        w.escape()
+        #expect(!chrome.morePanel && w.tv.window?.isVisible == true)
+        #expect(w.tv.string == page)
+    }
+
+    /// The words and the model row stay at the caret when the page is styled
+    /// again or gets another width, with and without text below them.
+    @Test(arguments: [true, false]) func theSuggestionStaysAtTheCaretWhenThePageIsRestyled(isLast: Bool) async throws {
+        let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
+        defer {
+            (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = saved
+            ContextTheme.themeChanged()
+        }
+        (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = (18, .navy)
+        ContextTheme.themeChanged()
+        let above = "What we found\nMost of it held up.\n## Two things\n- [x] done task here\n- [ ] open task here\nThe team patches fast."
+        let text = isLast ? above : above + "\nWhat comes after."
+        let w = try WriterDesk(text, models: ["muse-ember-1.1", "claude-opus-5-6"]) { transport, _ in
+            transport.reply = { model, _ in " They also answer every letter they get, and they keep the notes from each one where all can read them (\(model))." }
+        }
+        defer { w.close() }
+        let window = try #require(w.tv.window)
+        window.setFrame(NSRect(x: 80, y: 80, width: 1000, height: 760), display: true)
+        w.desk.pump(0.2)
+        let caret = (above as NSString).length
+        w.tv.setSelectedRange(NSRange(location: caret, length: 0))
+        await w.until("shown") { w.shown != nil }
+        w.tv.keyDown(with: w.key(48, "\t", flags: .control))
+        await w.until("both") { w.ext.suggester?.choices.count == 2 }
+
+        func place(_ index: Int) -> NSRect {
+            let onScreen = w.tv.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)
+            return w.tv.convert(window.convertFromScreen(onScreen), from: nil)
+        }
+        func check(_ note: String) async {
+            await w.until("\(note): at the caret") {
+                abs(w.ext.ghost.frame.minY - place(caret).minY) < 0.5
+                    && abs(w.ext.ghost.firstIndent + w.ext.ghost.frame.minX - place(caret).minX) < 0.5
+            }
+            #expect(!w.ext.ghost.isHidden && !w.ext.strip.isHidden, "\(note)")
+            #expect(w.ext.strip.frame.minY >= w.ext.ghost.frame.maxY, "\(note)")
+            #expect(w.ext.ghost.frame.height >= w.ext.ghost.height(forWidth: w.ext.ghost.frame.width), "\(note)")
+            if !isLast {
+                await w.until("\(note): room below") { place(caret + 1).minY >= w.ext.strip.frame.maxY }
+            }
+            #expect(w.tv.string == text, "\(note)")
+        }
+        await check("first")
+
+        ContextSettings.shared.colorTheme = .paper
+        ContextTheme.themeChanged()
+        await w.until("paper") { w.tv.insertionPointColor == ContextTheme.color(.accent, in: .paper) }
+        w.desk.pump(0.3)
+        await check("theme")
+
+        // What the Settings window does for a new text size.
+        ContextSettings.shared.fontSize = 24
+        w.tv.placePage()
+        w.tv.refreshStyling()
+        w.desk.pump(0.3)
+        #expect(w.ext.ghost.font.pointSize == 24)
+        await check("size")
+
+        let wide = w.ext.ghost.frame.width
+        window.setFrame(NSRect(x: 80, y: 80, width: 640, height: 760), display: true)
+        await w.until("narrow") { (w.tv.textContainer?.size.width ?? wide) < wide }
+        w.desk.pump(0.3)
+        await check("width")
+    }
+
+    /// In every theme the faded words can be read, and are not the color of
+    /// text that is only quiet.
+    @Test func theSuggestionHasAColorOfItsOwnInEveryTheme() throws {
+        for theme in ColorTheme.allCases {
+            for dark in theme.followsSystem ? [true, false] : [true] {
+                let seen = try Lab(WriterExtension.ghostColor(in: theme), dark: dark)
+                func token(_ token: ThemeToken) throws -> Lab { try Lab(ContextTheme.resolved(token, in: theme, dark: dark), dark: dark) }
+                let note = "\(theme) \(dark ? "dark" : "light")"
+                for quiet in [ThemeToken.text, .textSoft, .secondary, .tertiary] {
+                    #expect(try seen.distance(to: token(quiet)) > 14, "\(note), \(quiet)")
+                }
+                #expect(try seen.contrast(with: token(.window)) >= 4.5, "\(note)")
+            }
+        }
+        // The board's.
+        #expect(try Lab(WriterExtension.ghostColor(in: .navy), dark: true).distance(to: Lab(ContextTheme.hex("939CD6"), dark: true)) < 6)
+    }
+
+    /// The Mac turns light or dark while the models show.
+    @Test func theModelRowFollowsTheAppearance() async throws {
+        let saved = ContextSettings.shared.colorTheme
+        defer {
+            ContextSettings.shared.colorTheme = saved
+            ContextTheme.themeChanged()
+        }
+        ContextSettings.shared.colorTheme = .paper
+        ContextTheme.themeChanged()
+        let w = try WriterDesk(page, models: ["muse-ember-1.1", "claude-opus-5-6"])
+        defer { w.close() }
+        let window = try #require(w.tv.window)
+        await w.until("shown") { w.shown != nil }
+        w.tv.keyDown(with: w.key(48, "\t", flags: .control))
+        await w.until("both") { w.ext.suggester?.choices.count == 2 }
+        let filled = try #require(w.ext.strip.subviews.compactMap { $0 as? StripButton }.first { $0.title.contains("Take it") })
+        for dark in [true, false, true] {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            w.desk.pump(0.05)
+            func gap(_ view: NSView, _ token: ThemeToken) throws -> Double {
+                let color = try #require(view.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)))
+                return try Lab(color, dark: dark).distance(to: Lab(ContextTheme.resolved(token, in: .paper, dark: dark), dark: dark))
+            }
+            #expect(try gap(w.ext.strip.well, .window) < 5, "\(dark)")
+            #expect(try gap(filled, .text) < 1, "\(dark)")
+        }
+    }
+
     @Test func aPassedSuggestionIsMarkedPassed() async throws {
         let w = try WriterDesk(page)
         defer { w.close() }
@@ -357,6 +495,26 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         w.escape()
         #expect(w.passed == [id] && w.taken.isEmpty)
     }
+}
+
+/// A color as the eye has it (CIELAB, D65), for how far apart two are.
+private struct Lab {
+    var l, a, b, luminance: Double
+
+    init(_ color: NSColor, dark: Bool) throws {
+        var fixed: NSColor?
+        try #require(NSAppearance(named: dark ? .darkAqua : .aqua)).performAsCurrentDrawingAppearance { fixed = color.usingColorSpace(.sRGB) }
+        let c = try #require(fixed)
+        func linear(_ v: CGFloat) -> Double { v <= 0.04045 ? Double(v) / 12.92 : pow((Double(v) + 0.055) / 1.055, 2.4) }
+        func f(_ t: Double) -> Double { t > 0.008856 ? cbrt(t) : 7.787 * t + 16.0 / 116 }
+        let r = linear(c.redComponent), g = linear(c.greenComponent), u = linear(c.blueComponent)
+        luminance = 0.2126 * r + 0.7152 * g + 0.0722 * u
+        let x = f((0.4124 * r + 0.3576 * g + 0.1805 * u) / 0.9505), y = f(luminance), z = f((0.0193 * r + 0.1192 * g + 0.9505 * u) / 1.089)
+        (l, a, b) = (116 * y - 16, 500 * (x - y), 200 * (y - z))
+    }
+
+    func distance(to o: Lab) -> Double { ((l - o.l) * (l - o.l) + (a - o.a) * (a - o.a) + (b - o.b) * (b - o.b)).squareRoot() }
+    func contrast(with o: Lab) -> Double { (max(luminance, o.luminance) + 0.05) / (min(luminance, o.luminance) + 0.05) }
 }
 
 // MARK: - Parts

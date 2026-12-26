@@ -338,6 +338,30 @@ import Testing
         }
     }
 
+    @Test func aCheckboxStaysACheckboxAndUndoGivesItBack() throws {
+        let file = "---\ndone: false\nword: \"false\"\nTold: True # not one\n---\nbody\n"
+        let (workspace, root) = try bench(["Findings/Box.md": file])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let box = "Findings/Box.md"
+        func set(_ key: String, _ value: PropertyValue) throws -> CommandResult { try workspace.apply(.property(.set(path: box, key: key, value: value))) }
+        for (value, line) in [(PropertyValue.text("true"), "done: true"), (.flag(true), "done: true"), (.text("maybe"), "done: maybe"), (.list(["a"]), "done:\n  - a"), (.text(""), "done: \"\"")] {
+            #expect(try set("Done", value) == .changed(path: box, key: "done", before: .flag(false)))
+            #expect(try text(workspace, box) == file.replacingOccurrences(of: "done: false", with: line))
+            _ = try set("done", .flag(false))
+            #expect(try text(workspace, box) == file)
+        }
+        #expect(try set("done", .text("false")) == .none)
+        // The word in quotes is text, and stays text.
+        #expect(try set("word", .text("true")) == .changed(path: box, key: "word", before: .text("false")))
+        #expect(try text(workspace, box).contains("word: \"true\"\n"))
+        // A new row says which of the two it means.
+        let made = try workspace.apply(.property(.create(folder: "Findings", name: "New", properties: [
+            PropertyEntry(key: "done", value: .flag(true)), PropertyEntry(key: "word", value: .text("true")),
+        ])))
+        guard case .row(let row) = made else { Issue.record("no row"); return }
+        #expect(try text(workspace, row) == "---\ndone: true\nword: \"true\"\n---\n")
+    }
+
     @Test func aNewRowNameThatIsTooLongInBytesOrBreaksALinkIsRefused() throws {
         let (workspace, root) = try bench()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -1175,7 +1175,11 @@ final class ContextTextView: NSTextView {
         {
             if openURLAtCaret() { return }
         }
-        if event.keyCode == 53, onEscape?() == true { return }
+        if event.keyCode == 53 {
+            // An extension's first: a panel over the page stays for the next press.
+            if !hasMarkedText(), extensions.contains(where: { $0.escape() }) { return }
+            if onEscape?() == true { return }
+        }
         if vim?.takes(event) == true { return }
         // While an input method has marked text the keys are its own: Tab and
         // Return choose a candidate, and nothing here may take them.
@@ -1295,6 +1299,7 @@ final class ContextTextView: NSTextView {
         held?.placeChips()
         if heightForPlace > 0 { heightForPlace = 0 }
         vim?.placeCursor()
+        for part in extensions { part.laidOut() }
     }
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
