@@ -655,7 +655,7 @@ final class PromptBox: ObservableObject {
         do {
             _ = try workspace.apply(.agent(.edit(request, saving: .hold)))
         } catch let error as AgentEditError {
-            return .failure(Self.sentence(error))
+            return .failure(Self.sentence(error, selection: lastSubject?.kind == .selection))
         } catch {
             return .failure("The change could not be held. Nothing was changed.")
         }
@@ -663,8 +663,10 @@ final class PromptBox: ObservableObject {
         return .success
     }
 
-    static func sentence(_ error: AgentEditError) -> String {
+    static func sentence(_ error: AgentEditError, selection: Bool = false) -> String {
         switch error {
+        case .foundSeveral where selection:
+            "Some of the selected words also appear elsewhere in the note, so the change was not held. Select a little more around them and ask again. Nothing was changed."
         case .foundSeveral:
             "Some of those words appear more than once in the note, so the change was not held. Select the part you mean, or ask with more of the words. Nothing was changed."
         case .notFound, .stale, .changesOverlap:

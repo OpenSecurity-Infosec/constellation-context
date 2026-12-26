@@ -132,4 +132,28 @@ import Testing
         #expect(!said.contains("changed while"))
         #expect(said.contains("more than once"))
     }
+
+    @Test func aSelectedPhraseThatRepeatsElsewhereIsToldPlainly() async throws {
+        let text = "Larkspur kickoff\nstart Jan 11, two weeks\nreview in two weeks\n"
+        let json = #"{"summary":"x","changes":[{"find":"two weeks","replace":"three weeks"}]}"#
+        let desk = try Desk(text)
+        defer { desk.close() }
+        desk.controller.aiClient = { ModelClient(apiKey: "made-up", transport: AskTap(reply: "CHANGE\n" + json)) }
+        let view = try desk.overlayView()
+        view.setSelectedRange((view.string as NSString).range(of: "start Jan 11, two weeks"))
+        let box = desk.controller.prompt
+        box.open()
+        box.words = "three weeks"
+        box.field.string = "three weeks"
+        box.send()
+        await until("done") { !box.isWorking }
+        guard case .failed(let message, _) = box.outcome else {
+            Issue.record("expected a plain sentence, got \(box.outcome)")
+            return
+        }
+        #expect(message.contains("elsewhere in the note"))
+        #expect(!message.contains("changed while"))
+        #expect(try desk.file() == text)
+        #expect(desk.workspace.agentTurns().turns.isEmpty)
+    }
 }
