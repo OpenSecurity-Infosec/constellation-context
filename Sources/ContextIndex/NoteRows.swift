@@ -88,9 +88,19 @@ public struct NoteRowQuery: Equatable, Sendable {
 
     private static func filter(_ filter: BaseFilter, _ unsupported: inout [String]) -> NoteRowFilter? {
         switch filter {
-        case .and(let items): return .all(items.compactMap { Self.filter($0, &unsupported) })
-        case .or(let items): return .any(items.compactMap { Self.filter($0, &unsupported) })
-        case .not(let items): return .nor(items.compactMap { Self.filter($0, &unsupported) })
+        // A part Context can't run is left out in the direction that shows
+        // more rows, never fewer: in `and` and `not` it is simply gone; in `or`
+        // one lost part makes the whole `or` true. A group left with nothing
+        // is no filter at all (nil), never an empty `any` that hides every row.
+        case .and(let items):
+            let parsed = items.compactMap { Self.filter($0, &unsupported) }
+            return parsed.isEmpty ? nil : .all(parsed)
+        case .or(let items):
+            let parsed = items.compactMap { Self.filter($0, &unsupported) }
+            return parsed.isEmpty || parsed.count < items.count ? nil : .any(parsed)
+        case .not(let items):
+            let parsed = items.compactMap { Self.filter($0, &unsupported) }
+            return parsed.isEmpty ? nil : .nor(parsed)
         case .expression(let text):
             if let parsed = expression(text) { return parsed }
             unsupported.append(text)
@@ -212,7 +222,7 @@ struct NoteRowSource {
         case "file.path": return [path]
         case "file.folder": return [(path as NSString).deletingLastPathComponent]
         case "file.ext": return [(path as NSString).pathExtension]
-        case "file.mtime": return [ISO8601DateFormatter().string(from: modified)]
+        case "file.mtime": return [modified.ISO8601Format()]
         default: return props[key] ?? []
         }
     }
@@ -258,10 +268,27 @@ struct NoteRowSource {
         }
     }
 
+    /// A plain decimal number, not `nan`, `inf` or `0x10`.
+    static func number(_ text: String) -> Double? {
+        guard !text.isEmpty, text.allSatisfy({ "0123456789+-.eE".contains($0) }), let x = Double(text), x.isFinite else { return nil }
+        return x
+    }
+
+    /// A total order for sorting: numbers first by value, then words. Unlike
+    /// `compare` it is a strict weak order whatever the cells hold.
+    static func sortOrder(_ a: String, _ b: String) -> ComparisonResult {
+        switch (number(a), number(b)) {
+        case let (x?, y?): return x == y ? .orderedSame : (x < y ? .orderedAscending : .orderedDescending)
+        case (_?, nil): return .orderedAscending
+        case (nil, _?): return .orderedDescending
+        case (nil, nil): return a.localizedStandardCompare(b)
+        }
+    }
+
     /// Numbers as numbers, anything else as words. Nil when one has no value.
     static func compare(_ a: String, _ b: String) -> ComparisonResult? {
         guard !a.isEmpty, !b.isEmpty else { return nil }
-        if let x = Double(a), let y = Double(b) { return x == y ? .orderedSame : (x < y ? .orderedAscending : .orderedDescending) }
+        if let x = number(a), let y = number(b) { return x == y ? .orderedSame : (x < y ? .orderedAscending : .orderedDescending) }
         return a.localizedStandardCompare(b)
     }
 }
@@ -278,7 +305,7 @@ extension IndexReader {
         let folder = query.folder.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/")).precomposedStringWithCanonicalMapping }.flatMap { $0.isEmpty ? nil : $0 }
         // What the index can narrow to. The same tests run again on what comes
         // back, because the index may be behind the files.
-        var sql = " AND i.kind = 'note'"
+        var sql = " AND i.kind = 'note' AND i.path NOT LIKE 'Clipboard/%'"
         var values: [SQLiteValue] = []
         if let folder, folder.utf8.allSatisfy({ $0 < 0x80 }) {
             sql += " AND i.path LIKE ? ESCAPE '\\'"
@@ -322,6 +349,7 @@ extension IndexReader {
             } else {
                 props = stored[one.item.path] ?? [:]
             }
+            if one.item.path.hasPrefix("Clipboard/") { continue }
             let source = NoteRowSource(path: one.item.path, modified: one.item.modified, props: props)
             if let folder {
                 let own = (one.item.path as NSString).deletingLastPathComponent.precomposedStringWithCanonicalMapping
@@ -330,18 +358,22 @@ extension IndexReader {
             guard source.matches(query.filter) else { continue }
             sources.append((one.item, source))
         }
+        // Sort keys are worked out once per row, not at every comparison.
         let order = query.sort
-        sources.sort { a, b in
-            for key in order {
-                let x = a.source.values(key.key).first ?? "", y = b.source.values(key.key).first ?? ""
+        var decorated = sources.map { one in
+            (one: one, keys: order.map { IndexQuery.fold(one.source.values($0.key).first ?? "") })
+        }
+        decorated.sort { a, b in
+            for (index, key) in order.enumerated() {
+                let x = a.keys[index], y = b.keys[index]
                 // Rows without a value come last, whichever way it goes.
                 if x.isEmpty != y.isEmpty { return y.isEmpty }
-                if let result = NoteRowSource.compare(IndexQuery.fold(x), IndexQuery.fold(y)), result != .orderedSame {
-                    return (result == .orderedAscending) != key.descending
-                }
+                let result = NoteRowSource.sortOrder(x, y)
+                if result != .orderedSame { return (result == .orderedAscending) != key.descending }
             }
-            return a.item.path.localizedStandardCompare(b.item.path) == .orderedAscending
+            return a.one.item.path.localizedStandardCompare(b.one.item.path) == .orderedAscending
         }
+        sources = decorated.map(\.one)
         let from = min(max(query.offset, 0), sources.count)
         let to = min(from + min(max(query.limit, 0), NoteRowQuery.mostPerPage), sources.count)
         let rows = sources[from..<to].map { one in
@@ -351,7 +383,7 @@ extension IndexReader {
                 path: one.item.path, name: IndexRecord.plainName(one.item.path), modified: one.item.modified,
                 isHiddenFromAI: one.item.isHiddenFromAI, values: cells)
         }
-        return NoteRowsPage(rows: Array(rows), total: sources.count, isTruncated: shown.count >= scan && scan > 0, unsupported: query.unsupported)
+        return NoteRowsPage(rows: Array(rows), total: sources.count, isTruncated: scan == 0 || shown.count >= scan, unsupported: query.unsupported)
     }
 
     private static func escapeLike(_ text: String) -> String {

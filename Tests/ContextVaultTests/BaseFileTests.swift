@@ -157,4 +157,38 @@ import Testing
         }
         #expect(base.text == obsidian)
     }
+
+    @Test func propertyNamesInAnyScriptDoNotCutTheViewsOff() {
+        let file = """
+        properties:
+          note.Größe:
+            displayName: Größe
+          note.Статус:
+            displayName: Статус
+          "note.it's/odd":
+            displayName: Odd
+          note.O'Neil:
+            displayName: O'Neil
+        views:
+          - type: table
+            name: Findings
+            order:
+              - file.name
+              - note.Größe
+              - note.Статус
+            sort:
+              - property: note.Größe
+                direction: DESC
+        """
+        let base = BaseFile(parsing: file)
+        #expect(base.views.count == 1)
+        #expect(base.views[0].order == ["file.name", "note.Größe", "note.Статус"])
+        #expect(base.views[0].sort == [BaseSort(property: "note.Größe", descending: true)])
+        #expect(base.displayNames["note.Статус"] == "Статус")
+        #expect(base.displayNames["note.O'Neil"] == "O'Neil")
+        var changed = base
+        let renamed = changed.setName("Renamed", inView: 0)
+        #expect(renamed)
+        #expect(changed.text.contains("name: Renamed"))
+    }
 }

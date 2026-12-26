@@ -51,55 +51,81 @@ extension Workspace {
     func applyProperty(_ command: PropertyCommand) throws -> CommandResult {
         if case .create(let folder, let name, let properties) = command { return try createRow(folder: folder, name: name, properties: properties) }
         guard case .set(let path, let rawKey, let value) = command else { return .none }
-        let key = rawKey.trimmingCharacters(in: .whitespaces)
-        guard Self.isPropertyKey(key) else { throw PropertyError.badKey }
+        let (names, fresh) = Self.columnNames(rawKey)
+        guard Self.isPropertyKey(fresh) else { throw PropertyError.badKey }
         switch value {
         case .text(let text): guard Self.isPropertyValue(text) else { throw PropertyError.badValue }
         case .list(let items): guard items.allSatisfy(Self.isPropertyValue) else { throw PropertyError.badValue }
         case .remove: break
         }
-        func edit(_ text: String) -> String {
+        /// The key is the one the file already spells (any letter case, quoted
+        /// or not, `tag` for `tags`); only when there is none is it the
+        /// column's own name. `before` is what undoes the edit.
+        func edit(_ text: String) -> (text: String, key: String, before: PropertyValue) {
             var document = MarkdownDocument(parsing: text)
+            let existing = document.existingKey(matching: names)
+            let key = existing ?? fresh
+            let before: PropertyValue
+            if existing == nil { before = .remove }
+            else if document.holdsList(for: key) { before = .list(document.list(for: key)) }
+            else { before = .text(document.value(for: key) ?? "") }
             switch value {
             case .text(let text): document.setValue(text, for: key)
             case .list(let items): document.setList(items, for: key)
             case .remove: document.setValue(nil, for: key)
             }
-            return document.text
+            return (document.text, Self.unquoted(key), before)
         }
         guard Self.isNotePath(path) else { throw WorkspaceError.noSuchNote }
         if case .note(let pad, let id)? = locate(relativePath: path) {
             let s = store(for: pad)
             guard let base = s.note(id: id)?.text else { throw WorkspaceError.noSuchNote }
-            let new = edit(base)
-            if new != base { try s.update(id: id, text: new, from: base) }
-            return .note(id)
+            let made = edit(base)
+            guard made.text != base else { return .note(id) }
+            try s.update(id: id, text: made.text, from: base)
+            return .changed(path: path, key: made.key, before: made.before)
         }
         let url = vault.url(forRelativePath: path)
         guard Self.isInsideVault(url, root: vault.root) else { throw WorkspaceError.noSuchNote }
         guard let data = try? Data(contentsOf: url) else { throw WorkspaceError.noSuchNote }
         guard let base = NoteStore.decode(data) else { throw WorkspaceError.notWritable }
-        let new = edit(base)
-        guard new != base else { return .none }
-        do { try FileSave(vault: vault, url: url, swap: swap).save(new, base: base) } catch FileSave.Failure.missing {
+        let made = edit(base)
+        guard made.text != base else { return .none }
+        do { try FileSave(vault: vault, url: url, swap: swap).save(made.text, base: base) } catch FileSave.Failure.missing {
             throw WorkspaceError.noSuchNote
         } catch FileSave.Failure.locked {
             throw WorkspaceError.notWritable
         } catch FileSave.Failure.notSaved {
             throw WorkspaceError.changedSince
         }
-        return .none
+        return .changed(path: path, key: made.key, before: made.before)
+    }
+
+    /// The names a column may have in a file, and the key a new one gets.
+    /// Obsidian writes `note.severity` in a view's `order`; the index calls the
+    /// tags `tag`.
+    static func columnNames(_ raw: String) -> (names: [String], fresh: String) {
+        var key = unquoted(raw.trimmingCharacters(in: .whitespaces))
+        if key.lowercased().hasPrefix("note.") { key.removeFirst(5) }
+        if ["tag", "tags", "file.tags"].contains(key.lowercased()) { return (["tags", "tag"], "tags") }
+        return ([key], key)
+    }
+
+    private static func unquoted(_ key: String) -> String {
+        guard key.count >= 2, let q = key.first, q == key.last, q == "\"" || q == "'" else { return key }
+        return String(key.dropFirst().dropLast())
     }
 
     private func createRow(folder: String, name rawName: String, properties: [PropertyEntry]) throws -> CommandResult {
         let name = rawName.trimmingCharacters(in: .whitespaces)
         let folder = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !name.isEmpty, name.count <= 150, !name.hasPrefix("."), !name.contains(where: { $0.isNewline || "/\\:\0".contains($0) }),
+        guard !name.isEmpty, name.count <= 150, name.utf8.count <= 200, !name.hasPrefix("."),
+              !name.contains(where: { $0.isNewline || "/\\:\0#^[]|".contains($0) }),
               Self.isNotePath(folder.isEmpty ? name + ".md" : folder + "/" + name + ".md")
         else { throw PropertyError.badPlace }
         var document = MarkdownDocument(body: "")
         for entry in properties {
-            let key = entry.key.trimmingCharacters(in: .whitespaces)
+            let key = Self.columnNames(entry.key).fresh
             guard Self.isPropertyKey(key) else { throw PropertyError.badKey }
             switch entry.value {
             case .text(let text):

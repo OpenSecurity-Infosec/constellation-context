@@ -270,4 +270,80 @@ import Testing
         let (_, reader) = try await vault.built()
         #expect(names(try await reader.rows(NoteRowQuery(), includePrivate: true)) == ["a"])
     }
+
+    // MARK: Expressions Context can't run
+
+    @Test func anOrWithALostPartShowsEveryRowNeverNone() async throws {
+        let vault = try findings()
+        let (_, reader) = try await vault.built()
+        let everything = try await reader.rows(NoteRowQuery(columns: []), includePrivate: true).total
+        // Every part of the `or` is one Context can't run.
+        let allLost = NoteRowQuery(base: BaseFile(parsing: "filters:\n  or:\n    - formula.x > 3\n    - note.a.contains(b)\n"))
+        #expect(allLost.filter == nil)
+        #expect(allLost.unsupported.count == 2)
+        #expect(try await reader.rows(allLost, includePrivate: true).total == everything)
+        // Only one is: the rows Obsidian would show are all still there.
+        let oneLost = NoteRowQuery(base: BaseFile(parsing: "filters:\n  or:\n    - 'status == \"Fixed\"'\n    - formula.x > 3\n"))
+        #expect(oneLost.filter == nil)
+        #expect(oneLost.unsupported == ["formula.x > 3"])
+        #expect(try await reader.rows(oneLost, includePrivate: true).total == everything)
+        // An `and` or `not` of nothing Context can run is no filter, and one
+        // with a part left still filters by it.
+        for group in ["and", "not"] {
+            let none = NoteRowQuery(base: BaseFile(parsing: "filters:\n  \(group):\n    - formula.x > 3\n"))
+            #expect(none.filter == nil)
+            #expect(try await reader.rows(none, includePrivate: true).total == everything)
+        }
+        let part = NoteRowQuery(base: BaseFile(parsing: "filters:\n  or:\n    - 'status == \"Fixed\"'\n    - 'owner == \"Ada\"'\n"))
+        #expect(try await reader.rows(part, includePrivate: true).total == 3)
+    }
+
+    // MARK: Sorting
+
+    @Test func sortingAnOddCellNeverBreaksTheOrderAndPagesAgree() async throws {
+        let vault = try TempVault()
+        let cells = ["nan", "inf", "0x10", "9", "10", "", "-2", "1e1", "apple", "Banana", "9a", "NaN", "10"]
+        for (index, cell) in cells.enumerated() {
+            try vault.write("T/n\(String(format: "%02d", index)).md", note(cell.isEmpty ? [:] : ["size": cell]))
+        }
+        let (_, reader) = try await vault.built()
+        for descending in [false, true] {
+            let sort = [NoteRowSort(key: "size", descending: descending)]
+            let all = try await reader.rows(NoteRowQuery(columns: ["size"], sort: sort), includePrivate: true).rows
+            // Numbers come before words, by value; no value is last.
+            let numbers = all.compactMap { NoteRowSource.number($0.cell("size")) }
+            #expect(numbers == numbers.sorted(by: descending ? (>) : (<)))
+            #expect(all.last?.cell("size") == "")
+            #expect(all.count == cells.count)
+            // The same rows come on pages of three as in one go.
+            var paged: [String] = []
+            for offset in stride(from: 0, to: cells.count, by: 3) {
+                paged += try await reader.rows(NoteRowQuery(columns: [], sort: sort, offset: offset, limit: 3), includePrivate: true).rows.map(\.path)
+            }
+            #expect(paged == all.map(\.path))
+        }
+        #expect(NoteRowSource.number("nan") == nil && NoteRowSource.number("inf") == nil && NoteRowSource.number("0x10") == nil)
+        #expect(NoteRowSource.number("-2.5e1") == -25)
+    }
+
+    @Test func aLargeTableSortsByModifiedTimeAndByColumn() async throws {
+        let vault = try TempVault()
+        for index in 0..<1_200 { try vault.write("Big/n\(index).md", note(["rank": "\(1_200 - index)"])) }
+        let (_, reader) = try await vault.built()
+        let byRank = try await reader.rows(NoteRowQuery(columns: ["rank"], sort: [NoteRowSort(key: "rank")], limit: 5), includePrivate: true)
+        #expect(byRank.total == 1_200)
+        #expect(byRank.rows.map { $0.cell("rank") } == ["1", "2", "3", "4", "5"])
+        let byTime = try await reader.rows(NoteRowQuery(columns: ["file.mtime"], sort: [NoteRowSort(key: "file.mtime", descending: true)], limit: 3), includePrivate: true)
+        #expect(byTime.rows.count == 3)
+        #expect(byTime.rows[0].cell("file.mtime").hasSuffix("Z"))
+    }
+
+    @Test func aScanOfNothingSaysRowsMayBeMissingAndClipboardIsNoRow() async throws {
+        let vault = try TempVault()
+        try vault.write("a.md", note(["status": "Open"]))
+        try vault.write("Clipboard/copy.md", note(["status": "Open"]))
+        let (_, reader) = try await vault.built()
+        #expect(try await reader.rows(NoteRowQuery(columns: [], scanLimit: 0), includePrivate: true).isTruncated)
+        #expect(names(try await reader.rows(NoteRowQuery(), includePrivate: true)) == ["a"])
+    }
 }

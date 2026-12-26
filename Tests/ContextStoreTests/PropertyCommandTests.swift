@@ -271,6 +271,84 @@ import Testing
         }
         #expect(try text(workspace, path) == settled)
     }
+
+    // MARK: Keys as the file spells them
+
+    @Test func aCellEditFindsTheKeyWhateverItsLetterCaseQuotesOrPrefix() throws {
+        let file = "---\nSeverity: High\n\"Due date\": 2026-01-22\nowner: Ada\ntags:\n  - finding\n---\nbody\n"
+        let (workspace, root) = try bench(["Findings/Odd.md": file])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let odd = "Findings/Odd.md"
+        try workspace.apply(.property(.set(path: odd, key: "severity", value: .text("Low"))))
+        try workspace.apply(.property(.set(path: odd, key: "Due Date", value: .text("2026-03-01"))))
+        try workspace.apply(.property(.set(path: odd, key: "note.owner", value: .text("Priya"))))
+        try workspace.apply(.property(.set(path: odd, key: "tag", value: .list(["finding", "retest"]))))
+        #expect(try text(workspace, odd) == "---\nSeverity: Low\n\"Due date\": 2026-03-01\nowner: Priya\ntags:\n  - finding\n  - retest\n---\nbody\n")
+        // A key the file does not have goes in under the column's own name.
+        try workspace.apply(.property(.set(path: odd, key: "note.status", value: .text("Open"))))
+        try workspace.apply(.property(.set(path: odd, key: "file.tags", value: .list(["a"]))))
+        let after = MarkdownDocument(parsing: try text(workspace, odd))
+        #expect(after.keys == ["Severity", "\"Due date\"", "owner", "tags", "status"])
+        #expect(after.list(for: "tags") == ["a"])
+    }
+
+    @Test func aNewTagKeyIsCalledTags() throws {
+        let (workspace, root) = try bench(["Findings/Bare.md": "---\na: 1\n---\n"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        try workspace.apply(.property(.set(path: "Findings/Bare.md", key: "tag", value: .list(["x"]))))
+        #expect(try text(workspace, "Findings/Bare.md") == "---\na: 1\ntags:\n  - x\n---\n")
+    }
+
+    // MARK: Undo
+
+    @Test func aCellEditGivesBackWhatPutsItBack() throws {
+        let (workspace, root) = try bench()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func change(_ key: String, _ value: PropertyValue) throws -> CommandResult { try workspace.apply(.property(.set(path: path, key: key, value: value))) }
+        let original = Self.finding
+        // A text, a list, a key that was not there, and a key that goes.
+        let steps: [(String, PropertyValue, String, PropertyValue)] = [
+            ("Status", .text("Retest"), "status", .text("Open")),
+            ("tag", .list(["x"]), "tags", .list(["finding", "web"])),
+            ("brand new", .text("v"), "brand new", .remove),
+        ]
+        for (column, value, key, before) in steps {
+            let result = try change(column, value)
+            #expect(result == .changed(path: path, key: key, before: before))
+            guard case .changed(let p, let k, let b) = result else { continue }
+            try workspace.apply(.property(.set(path: p, key: k, value: b)))
+            #expect(try text(workspace, path) == original)
+        }
+        // A key that goes comes back with its value (at the end of the front matter).
+        let gone = try change("note.Owner", .remove)
+        #expect(gone == .changed(path: path, key: "owner", before: .text("Priya Nair")))
+        try workspace.apply(.property(.set(path: path, key: "owner", value: .text("Priya Nair"))))
+        #expect(MarkdownDocument(parsing: try text(workspace, path)).value(for: "owner") == "Priya Nair")
+        // Nothing changed, nothing to undo.
+        #expect(try change("status", .text("Open")) == .none)
+    }
+
+    @Test func aTextThatYAMLReadsAsSomethingElseStaysText() throws {
+        let (workspace, root) = try bench()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for value in ["null", "~", "true", "No", "? x", "a"] {
+            try workspace.apply(.property(.set(path: path, key: "status", value: .text(value))))
+            #expect(MarkdownDocument(parsing: try text(workspace, path)).value(for: "status") == value)
+            if value != "a" { #expect(try text(workspace, path).contains("status: \"\(value)\"\n")) }
+        }
+    }
+
+    @Test func aNewRowNameThatIsTooLongInBytesOrBreaksALinkIsRefused() throws {
+        let (workspace, root) = try bench()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cjk = String(repeating: "漢", count: 100)
+        for name in [cjk, "a#b", "a^b", "a[b", "a]b", "a|b"] {
+            #expect(throws: PropertyError.badPlace) { try workspace.apply(.property(.create(folder: "Findings", name: name, properties: []))) }
+        }
+        let fine = try workspace.apply(.property(.create(folder: "Findings", name: String(repeating: "漢", count: 60), properties: [PropertyEntry(key: "note.Severity", value: .text("x"))])))
+        guard case .row(let made) = fine else { Issue.record("no row"); return }
+        #expect(MarkdownDocument(parsing: try text(workspace, made)).value(for: "Severity") == "x")
+    }
 }
 
 /// True once.

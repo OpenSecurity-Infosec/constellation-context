@@ -58,6 +58,20 @@ public struct MarkdownDocument: Equatable, Sendable {
 
     public var keys: [String] { entries().map(\.key) }
 
+    /// The first top-level key, spelled as the file spells it (quotes kept, so
+    /// it can be given to `setValue`), that is one of `names` without regard to
+    /// letter case and quotes.
+    public func existingKey(matching names: [String]) -> String? {
+        let wanted = Set(names.map { $0.lowercased() })
+        return keys.first { wanted.contains(Self.unquote($0).lowercased()) }
+    }
+
+    /// True when the key (as `keys` spells it) holds a list.
+    public func holdsList(for key: String) -> Bool {
+        if case .list? = entries().first(where: { $0.key == key })?.value { return true }
+        return false
+    }
+
     /// Tags from frontmatter (`tags:`) plus inline `#tags` in the body.
     public var tags: [String] {
         var out: [String] = list(for: "tags").map { $0.hasPrefix("#") ? String($0.dropFirst()) : $0 }
@@ -231,7 +245,8 @@ public struct MarkdownDocument: Equatable, Sendable {
     static func quoteIfNeeded(_ s: String) -> String {
         let special = CharacterSet(charactersIn: ":#[]{},&*!|>'\"%@`")
         let needs = s.isEmpty || s.unicodeScalars.contains { special.contains($0) }
-            || s.hasPrefix(" ") || s.hasSuffix(" ") || s.hasPrefix("-")
+            || s.hasPrefix(" ") || s.hasSuffix(" ") || s.hasPrefix("-") || s.hasPrefix("?")
+            || ["null", "~", "true", "false", "yes", "no", "on", "off"].contains(s.lowercased())
         guard needs else { return s }
         return "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }

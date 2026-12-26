@@ -63,6 +63,11 @@ public enum CommandResult: Equatable, Sendable {
     case turn(TurnReport)
     /// A new row of a table of notes, vault-relative (`PropertyCommand.create`).
     case row(path: String)
+    /// A cell changed (`PropertyCommand.set`): the note, the key as the file
+    /// spells it, and what puts it back: `.set(path:, key:, value: before)`
+    /// (`.remove` when the key was new). Also the undo step for a note that is
+    /// not open in a pad.
+    case changed(path: String, key: String, before: PropertyValue)
     case none
 }
 

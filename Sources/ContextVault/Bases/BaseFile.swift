@@ -332,7 +332,7 @@ enum YAML {
         return (unquote(String(text[key])), rest.trimmingCharacters(in: .whitespaces))
     }
 
-    private static let keyPattern = try? NSRegularExpression(pattern: #"^("[^"]*"|'[^']*'|[A-Za-z0-9_][A-Za-z0-9_. \-]*?)\s*:(?:\s+(.*))?$"#)
+    private static let keyPattern = try? NSRegularExpression(pattern: #"^("[^"]*"|'[^']*'|[^\s:'"\-#\[\]{},&*!|>%@`?][^:]*?)\s*:(?:\s+(.*))?$"#)
 
     static func stripComment(_ text: String) -> String {
         var quote: Character?
