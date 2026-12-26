@@ -4,7 +4,16 @@ import ContextDomain
 /// One pair of Markdown marks, or the marks in front of a heading. Every part
 /// of it carries the same object, so that they come and go together.
 /// `QuietMarks` leaves them out of the drawing; the text always has them.
-final class QuietMark: NSObject, Sendable {}
+final class QuietMark: NSObject, Sendable {
+    /// Where it starts in its line. No two in one line start at one place, and
+    /// a line that is styled again has the same marks as before.
+    let start: Int
+
+    init(start: Int) { self.start = start }
+
+    override func isEqual(_ object: Any?) -> Bool { (object as? QuietMark)?.start == start }
+    override var hash: Int { start }
+}
 
 extension NSAttributedString.Key {
     static let quietMark = NSAttributedString.Key("ContextQuietMark")
@@ -111,7 +120,8 @@ enum MarkdownStyling {
         func matches(_ pattern: NSRegularExpression?) -> [NSTextCheckingResult] { pattern?.matches(in: string, range: lines) ?? [] }
         func set(_ attributes: [NSAttributedString.Key: Any], _ range: NSRange) { storage.addAttributes(attributes, range: shift(range, by: part.location)) }
         func quiet(_ marks: NSRange...) {
-            let mark = QuietMark()
+            guard let first = marks.first?.location else { return }
+            let mark = QuietMark(start: first - text.lineRange(for: NSRange(location: first, length: 0)).location)
             for range in marks { set([.quietMark: mark], range) }
         }
         func edge(_ range: NSRange, _ length: Int, atEnd: Bool = false) -> NSRange {

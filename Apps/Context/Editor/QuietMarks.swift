@@ -149,9 +149,17 @@ final class QuietMarks: NSObject {
         view.textLayoutManager?.textViewportLayoutController.layoutViewport()
     }
 
-    /// Before and after marks that aren't drawn is one place on the screen.
-    /// The caret goes to the side of the letter that was clicked.
-    func place(ofClickAt point: NSPoint, near index: Int) -> Int {
+    /// The click put the caret somewhere. Before and after marks that aren't
+    /// drawn is one place on the screen, and it goes to the side of the letter
+    /// that was clicked.
+    func didClick(at point: NSPoint) {
+        let caret = view.selectedRange()
+        guard caret.length == 0 else { return }
+        let place = place(ofClickAt: point, near: caret.location)
+        if place != caret.location { view.setSelectedRange(NSRange(location: place, length: 0)) }
+    }
+
+    private func place(ofClickAt point: NSPoint, near index: Int) -> Int {
         guard let marks = hidden(around: index), let text = storage?.mutableString,
               let frame = view.rect(forCharacterRange: NSRange(location: marks.location, length: 1)) else { return index }
         let hasLetterBefore = marks.location > text.paragraphRange(for: NSRange(location: marks.location, length: 0)).location
@@ -196,15 +204,15 @@ extension QuietMarks: @preconcurrency NSTextContentStorageDelegate {
         guard !marks.isEmpty else { return drawn }
         let copy = NSMutableAttributedString(attributedString: drawn?.attributedString ?? storage.attributedSubstring(from: range))
         // Marks an AI would change, or that make the room for its words, show.
-        var changing: Set<ObjectIdentifier> = []
+        var changing: Set<QuietMark> = []
         if drawn != nil {
             for (mark, part) in marks {
                 copy.enumerateAttributes(in: part) { attributes, _, _ in
-                    if attributes[.attachment] != nil || attributes[.strikethroughStyle] != nil { changing.insert(ObjectIdentifier(mark)) }
+                    if attributes[.attachment] != nil || attributes[.strikethroughStyle] != nil { changing.insert(mark) }
                 }
             }
         }
-        for (mark, part) in marks where !changing.contains(ObjectIdentifier(mark)) {
+        for (mark, part) in marks where !changing.contains(mark) {
             var nothing = Self.nothing
             nothing[.paragraphStyle] = copy.attribute(.paragraphStyle, at: part.location, effectiveRange: nil)
             copy.setAttributes(nothing, range: part)

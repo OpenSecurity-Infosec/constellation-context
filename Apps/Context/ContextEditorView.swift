@@ -1168,10 +1168,7 @@ final class ContextTextView: NSTextView {
         // Comes back when the button is up, or a drag has begun.
         isMouseSelecting = true
         super.mouseDown(with: event)
-        if event.clickCount == 1, selectedRange().length == 0, !event.modifierFlags.contains(.shift) {
-            let caret = selectedRange().location, place = quiet.place(ofClickAt: convert(event.locationInWindow, from: nil), near: caret)
-            if place != caret { setSelectedRange(NSRange(location: place, length: 0)) }
-        }
+        if event.clickCount == 1, !event.modifierFlags.contains(.shift) { quiet.didClick(at: convert(event.locationInWindow, from: nil)) }
         isMouseSelecting = false
     }
 

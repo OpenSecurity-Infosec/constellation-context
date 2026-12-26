@@ -361,16 +361,27 @@ import Testing
 
     // MARK: - The mouse
 
+    /// What `mouseDown` does, without AppKit's own loop that waits for the
+    /// button: that can stop the main run loop, and then the whole test run
+    /// ends early. With CONTEXT_REAL_CLICKS=1 real events go through it; do
+    /// that with this suite alone.
     func click(_ tv: ContextTextView, at point: NSPoint, count: Int = 1) throws {
+        guard ProcessInfo.processInfo.environment["CONTEXT_REAL_CLICKS"] == nil else { return try reallyClick(tv, at: point, count: count) }
+        tv.quiet.willClick(count)
+        tv.isMouseSelecting = true
+        let caret = NSRange(location: tv.characterIndexForInsertion(at: point), length: 0)
+        tv.setSelectedRange(count == 1 ? caret : tv.selectionRange(forProposedRange: caret, granularity: .selectByWord))
+        if count == 1 { tv.quiet.didClick(at: point) }
+        tv.isMouseSelecting = false
+    }
+
+    func reallyClick(_ tv: ContextTextView, at point: NSPoint, count: Int) throws {
         let window = try #require(tv.window)
         func event(_ type: NSEvent.EventType) throws -> NSEvent {
             try #require(NSEvent.mouseEvent(with: type, location: tv.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: type == .leftMouseDown ? 1 : 0))
         }
         nonisolated(unsafe) let down = try event(.leftMouseDown), up = try event(.leftMouseUp)
-        // The text view waits for the button in a loop of its own, and that
-        // stops the run loop around it. It must be one of ours: with the
-        // outermost one the test process ends.
         var isDone = false
         RunLoop.main.perform {
             MainActor.assumeIsolated {
