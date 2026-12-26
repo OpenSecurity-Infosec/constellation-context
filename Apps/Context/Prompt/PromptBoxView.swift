@@ -43,20 +43,25 @@ struct PromptBoxView: View {
         .padding(.vertical, 13)
         .background { surface }
         .overlay {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
+            shape
                 .strokeBorder(Color.ctx(.faint).opacity(isSolid ? 1 : 0.55), lineWidth: 1)
                 .allowsHitTesting(false)
         }
-        .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .contentShape(shape)
         .padding(.horizontal, 1)
         .accessibilityElement(children: .contain)
     }
 
-    private var radius: CGFloat { isPill ? (box.fieldHeight + 26) / 2 : CtxMetrics.popoverRadius }
+    /// A pill's ends are plain half circles: at that radius a continuous corner
+    /// leaves its border with a stray line beside each end.
+    private var shape: RoundedRectangle {
+        isPill
+            ? RoundedRectangle(cornerRadius: (box.fieldHeight + 26) / 2, style: .circular)
+            : RoundedRectangle(cornerRadius: CtxMetrics.popoverRadius, style: .continuous)
+    }
 
     @ViewBuilder
     private var surface: some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         if isSolid {
             shape.fill(Color.ctx(.panel)).shadow(color: .black.opacity(0.45), radius: 20, y: 16)
         } else {
