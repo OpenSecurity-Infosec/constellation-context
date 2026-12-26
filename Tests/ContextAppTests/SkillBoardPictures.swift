@@ -87,16 +87,23 @@ import Testing
 
     @Test(.enabled(if: boardPicturesEnabled)) func board43() async throws {
         try await onTheBoard {
-            let bench = try await TagBench("Birch retest\nBirch \u{00B7} \n\nthree fixed, one still open\nreset link now dies after 15 min, tested twice\nguest wifi still reaches the admin page")
+            let bench = try await TagBench("# Birch retest\nBirch \u{00B7} \n\nthree fixed, one still open\nreset link now dies after 15 min, tested twice\nguest wifi still reaches the admin page")
             defer { bench.end() }
             let window = bench.desk.controller.window
             window.setFrame(NSRect(x: 100, y: 100, width: 1180, height: 760), display: true)
             bench.desk.pump(0.3)
-            bench.tv.setSelectedRange(NSRange(location: ("Birch retest\nBirch \u{00B7} " as NSString).length, length: 0))
+            bench.tv.setSelectedRange(NSRange(location: ("# Birch retest\nBirch \u{00B7} " as NSString).length, length: 0))
             try await bench.open("#ret")
             try await bench.until("the count") { bench.list.list.counts["retest"] == "in 6 notes" }
             bench.desk.pump(0.5)
             try boardPicture(window, 43)
+            // One skill left out: what the note looks like then.
+            try bench.key(48, "\t")
+            bench.type(" #report")
+            try await bench.until("the list") { bench.list.isOpen }
+            bench.click(skill: 0)
+            bench.desk.pump(0.5)
+            try boardPicture(window, 146)
         }
     }
 }

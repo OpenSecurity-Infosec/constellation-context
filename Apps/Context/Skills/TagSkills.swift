@@ -87,7 +87,18 @@ enum TagSkills {
         list += off.subtracting(list.map(name)).sorted()
         guard list != had else { return text }
         document.setList(list.isEmpty ? nil : list, for: key)
+        // Two bare lines are left when this was all there was.
+        if list.isEmpty, document.yaml?.allSatisfy(\.isWhitespace) == true { return document.body }
         return document.text
+    }
+
+    /// The front matter alone: a long note is not read through for each key.
+    static func skillsOff(in text: NSString) -> Set<String> {
+        guard text.hasPrefix("---") else { return [] }
+        let end = text.range(of: "\n---", options: .literal, range: NSRange(location: 3, length: text.length - 3))
+        guard end.location != NSNotFound else { return [] }
+        let header = text.substring(to: NSMaxRange(text.lineRange(for: NSRange(location: NSMaxRange(end), length: 0))))
+        return Set(IndexReader.facts(path: "", text: header).skillsOff)
     }
 
     static func count(_ notes: Int, isMore: Bool) -> String {
@@ -97,7 +108,9 @@ enum TagSkills {
 
 /// Board 43: while a tag is typed, what it brings along, before it is picked.
 /// Drawn on the page layer; the text changes only when the person picks, in
-/// one step for ⌘Z.
+/// one step for ⌘Z. A tag that stands there whole brings its skills already,
+/// so a tick then is written at once: nothing that ends the list (another
+/// line, another note, Esc, quitting) can lose it.
 @MainActor
 final class TagSkillsExtension: EditorExtension {
     private weak var textView: ContextTextView?
@@ -117,8 +130,11 @@ final class TagSkillsExtension: EditorExtension {
     private var countReading: Task<Void, Never>?
     private var monitor = KeyMonitor()
     private var scrolling = NoticeBox()
-    /// Skills the note had switched off when the list opened, and now.
+    /// Skills the note's text has switched off. `list.off` differs only while
+    /// the tag is not whole.
     private var wasOff: Set<String> = []
+    private var willSave = false
+    private var isWriting = false
 
     init(_ shelfFor: @escaping @MainActor (URL) -> SkillShelf? = { SkillShelves.shelf(for: $0) }) { self.shelfFor = shelfFor }
 
@@ -134,6 +150,7 @@ final class TagSkillsExtension: EditorExtension {
         }
         list.onPick = { [weak self] in self?.pick(tag: $0) }
         list.onToggle = { [weak self] in self?.toggle($0) }
+        list.onMark = { [weak self] in self?.save() }
         list.onSize = { [weak self] in self?.place() }
         // Vim takes Return and the arrows before an extension is asked.
         monitor.token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -156,6 +173,8 @@ final class TagSkillsExtension: EditorExtension {
     func laidOut() { place() }
 
     private func look() {
+        // In the middle of its own edit the caret is nowhere yet.
+        guard !isWriting else { return }
         guard let view = textView, let storage = view.textStorage, view.stylesAsMarkdown, !view.hasMarkedText(),
               view.selectedRange().length == 0, view.vim.map({ $0.engine.mode == .insert }) ?? true,
               isTyped || isOpen, let root = root(), let shelf = shelfFor(root),
@@ -196,16 +215,38 @@ final class TagSkillsExtension: EditorExtension {
     private func show(_ shelf: SkillShelf) {
         guard let token, let skills, let view = textView else { return hide() }
         let choices = TagSkills.choices(token.fragment, among: skills.entries)
-        guard !choices.isEmpty else { return hide() }
+        guard !choices.isEmpty, let text = view.textStorage?.mutableString else { return hide() }
+        // What the text says, also after ⌘Z, and what is ticked but not in it.
+        let off = TagSkills.skillsOff(in: text)
         if !isOpen {
-            wasOff = Set(IndexReader.facts(path: "", text: view.string).skillsOff)
-            list.off = wasOff
             footer.isKept = !mayBeRead()
+            list.off = off
+        } else if off != wasOff {
+            list.off = off.union(list.off.subtracting(wasOff)).subtracting(wasOff.subtracting(list.off))
         }
+        wasOff = off
         list.show(choices, counts: counts)
         (list.isHidden, footer.isHidden) = (false, false)
         place()
         count(shelf)
+        // "#ret" was ticked and is "#retest" now.
+        if isWhole, changes != nil { saveSoon() }
+    }
+
+    /// The chosen tag stands in the text, letter for letter.
+    private var isWhole: Bool { token.map { SkillFile.cleanTag($0.fragment) } == list.chosenTag }
+
+    /// Not at once: the page is in the middle of telling about an edit.
+    private func saveSoon() {
+        guard !willSave else { return }
+        willSave = true
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.willSave = false
+                self.save()
+            }
+        }
     }
 
     private func mayBeRead() -> Bool {
@@ -255,6 +296,7 @@ final class TagSkillsExtension: EditorExtension {
 
     func escape() -> Bool {
         guard isOpen else { return false }
+        save()
         isQuiet = true
         hide()
         // In Vim the same press goes on to Normal.
@@ -275,8 +317,9 @@ final class TagSkillsExtension: EditorExtension {
             if let skill = list.markedSkill, event.keyCode != 48 { toggle(skill.name); return true }
             // Tab takes the tag from a skill's row too.
             guard let tag = list.chosenTag else { return false }
-            if tag == SkillFile.cleanTag(token.fragment), changes == nil {
+            if isWhole {
                 // The tag is there already: Return is a new line again.
+                save()
                 isQuiet = true
                 hide()
                 return event.keyCode == 48
@@ -287,11 +330,8 @@ final class TagSkillsExtension: EditorExtension {
             if let skill = list.markedSkill { toggle(skill.name) }
             return true
         default:
-            // Typing on behind a finished tag keeps what was ticked.
-            if changes != nil, let tag = list.chosenTag, tag == SkillFile.cleanTag(token.fragment),
-               let unit = event.characters?.utf16.first, event.characters?.utf16.count == 1, unit >= 0x20, unit < 0xF700, unit != 0x7F, !TagSkills.isTagUnit(unit) {
-                pick(tag: tag)
-            }
+            // Any key that ends the tag or leaves it.
+            if let unit = event.characters?.utf16.first, unit != 0x7F, !TagSkills.isTagUnit(unit) { save() }
             return false
         }
     }
@@ -304,6 +344,15 @@ final class TagSkillsExtension: EditorExtension {
 
     private func toggle(_ skill: String) {
         if list.off.contains(skill) { list.off.remove(skill) } else { list.off.insert(skill) }
+        save()
+    }
+
+    /// The ticks under a tag that is there already. The list stays.
+    private func save() {
+        guard isOpen, isWhole, let view = textView, let token, let changes, NSMaxRange(token.range) <= (view.string as NSString).length, !view.hasMarkedText() else { return }
+        let end = NSMaxRange(token.range), before = (view.string as NSString).substring(to: end)
+        replace(NSRange(location: 0, length: end), with: TagSkills.switched(before, off: changes.off, on: changes.on), "Skills for This Note")
+        look()
     }
 
     /// The tag goes in whole, and with it what was unticked for this note.
@@ -323,16 +372,27 @@ final class TagSkillsExtension: EditorExtension {
         isQuiet = true
         hide()
         guard text.substring(with: range) != new else { return }
-        view.closeUndoStep()
-        view.breakUndoCoalescing()
-        view.insertText(new, replacementRange: range)
-        view.nameLastStep("Tag")
-        view.closeUndoStep()
-        view.breakUndoCoalescing()
+        replace(range, with: new, "Tag")
         // The picked tag is under the caret now: it is not offered again.
         self.token = view.textStorage.flatMap { TagSkills.token(in: $0.mutableString, caret: view.selectedRange().location) }
         isQuiet = true
         hide()
+    }
+
+    /// One step for ⌘Z, of its own.
+    private func replace(_ range: NSRange, with new: String, _ name: String) {
+        guard let view = textView else { return }
+        isWriting = true
+        defer { isWriting = false }
+        view.closeUndoStep()
+        view.breakUndoCoalescing()
+        view.insertText(new, replacementRange: range)
+        // The text that was written again took the look of its first letter,
+        // and the page restyles only the lines that say something else.
+        if range.location == 0 { view.refreshStyling() }
+        view.nameLastStep(name)
+        view.closeUndoStep()
+        view.breakUndoCoalescing()
     }
 }
 

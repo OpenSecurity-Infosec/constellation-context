@@ -14,6 +14,8 @@ struct SkillPage: View {
 
     /// Narrower than this and the two columns stand one under the other.
     static let twoColumns: CGFloat = 860
+    /// From the window's side to the text.
+    static let side: CGFloat = 70
 
     init(path: String, library: LibraryModel) {
         self.library = library
@@ -25,12 +27,12 @@ struct SkillPage: View {
         GeometryReader { proxy in
             if proxy.size.width >= Self.twoColumns {
                 HStack(spacing: 0) {
-                    left(file, height: proxy.size.height).frame(width: (proxy.size.width * 720 / 1180).rounded())
+                    left(file, height: proxy.size.height, isWide: true).frame(width: (proxy.size.width * 720 / 1180).rounded())
                     Rectangle().fill(Color.ctx(.line)).frame(width: 1).accessibilityHidden(true)
                     ScrollView { SkillPlacesColumn(model: model, file: file).padding(.leading, 39).padding(.trailing, 52).padding(.vertical, 32) }
                 }
             } else if library.editing {
-                left(file, height: proxy.size.height)
+                left(file, height: proxy.size.height, isWide: false)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -59,17 +61,22 @@ struct SkillPage: View {
     }
 
     @ViewBuilder
-    private func left(_ file: SkillFile?, height: CGFloat) -> some View {
+    private func left(_ file: SkillFile?, height: CGFloat, isWide: Bool) -> some View {
         if library.editing {
             VStack(spacing: 0) {
-                PlainTextEditor(editor: library.editor, vim: vim)
+                // The front matter is a skill's first lines: no title there.
+                PlainTextEditor(editor: library.editor, vim: vim, titlesFirstLine: false)
                     .accessibilityIdentifier("library.editor")
                     .overlay(alignment: .bottom) { heldRow() }
+                    // The words stay where they were read.
+                    .frame(maxWidth: isWide ? CanvasTypography.columnWidthRatio * ContextSettings.shared.fontSize + 2 * CanvasTypography.minSideMargin : .infinity)
+                    .padding(.leading, isWide ? Self.side - CanvasTypography.minSideMargin : 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 VimLine(status: vim)
             }
         } else {
             ScrollView {
-                words(file, height: height - 64).padding(.leading, 70).padding(.trailing, 40).padding(.vertical, 32)
+                words(file, height: height - 64).padding(.leading, Self.side).padding(.trailing, 40).padding(.vertical, 32)
             }
             .overlay(alignment: .bottom) { heldRow { library.editing = true } }
         }
@@ -84,14 +91,14 @@ struct SkillPage: View {
     private func words(_ file: SkillFile?, height: CGFloat) -> some View {
         let warning = SkillPageModel.warning(file, folder: model.skill)
         return VStack(alignment: .leading, spacing: 0) {
-            CtxPageTitle(text: name(file), size: 36).lineLimit(2).frame(minHeight: 46).offset(y: -3)
+            CtxPageTitle(text: name(file), size: 36 * SkillBody.scale).lineLimit(2).frame(minHeight: 46 * SkillBody.scale).offset(y: -3)
             Text(Self.subtitle(file, isRight: warning == nil))
-                .font(.system(size: 14)).foregroundStyle(Color.ctx(.secondary))
-                .modifier(SkillLine(size: 14, height: 21))
+                .font(.system(size: small)).foregroundStyle(Color.ctx(.secondary))
+                .modifier(SkillLine(size: small, height: small * 1.5))
                 .padding(.top, 6)
             if let warning {
-                Text(warning).font(.system(size: 14)).foregroundStyle(Color.ctx(.live))
-                    .modifier(SkillLine(size: 14, height: 21))
+                Text(warning).font(.system(size: small)).foregroundStyle(Color.ctx(.live))
+                    .modifier(SkillLine(size: small, height: small * 1.5))
                     .padding(.top, 8)
                     .accessibilityIdentifier("skill.warning")
             }
@@ -108,8 +115,8 @@ struct SkillPage: View {
             Spacer(minLength: 32)
             if warning == nil {
                 Text("It\u{2019}s an ordinary SKILL.md folder, so any AI that reads skills can use it.")
-                    .font(.system(size: 14)).foregroundStyle(Color.ctx(.secondary))
-                    .modifier(SkillLine(size: 14, height: 21))
+                    .font(.system(size: small)).foregroundStyle(Color.ctx(.secondary))
+                    .modifier(SkillLine(size: small, height: small * 1.5))
                     .padding(.bottom, 7)
             }
         }
@@ -117,6 +124,9 @@ struct SkillPage: View {
         .frame(maxWidth: 468 * SkillBody.scale, minHeight: max(0, height), alignment: .topLeading)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    /// The small lines on this side grow with the text beside them.
+    private var small: CGFloat { 14 * SkillBody.scale }
 
     private func name(_ file: SkillFile?) -> String {
         file.map(\.name).flatMap { $0.isEmpty ? nil : $0 } ?? model.skill
@@ -143,17 +153,17 @@ struct SkillPage: View {
     private func withIt(_ card: SkillCard) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("With it")
-                .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.ctx(.text))
-                .modifier(SkillLine(size: 14, height: 21))
+                .font(.system(size: small, weight: .semibold)).foregroundStyle(Color.ctx(.text))
+                .modifier(SkillLine(size: small, height: small * 1.5))
                 .accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200, maximum: 220), spacing: 0, alignment: .leading)], alignment: .leading, spacing: 6) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200 * SkillBody.scale, maximum: 220 * SkillBody.scale), spacing: 0, alignment: .leading)], alignment: .leading, spacing: 6) {
                 ForEach(card.files, id: \.self) { file in
                     Button { model.open(beside: file) } label: {
                         HStack(spacing: 8) {
                             Image(nsImage: KindIcon.document.image(18)).foregroundStyle(Color.ctx(.accent)).accessibilityHidden(true)
-                            Text(file).font(.system(size: 15)).foregroundStyle(Color.ctx(.text)).lineLimit(1).truncationMode(.middle)
+                            Text(file).font(.system(size: 15 * SkillBody.scale)).foregroundStyle(Color.ctx(.text)).lineLimit(1).truncationMode(.middle)
                         }
-                        .frame(height: 24)
+                        .frame(minHeight: 24 * SkillBody.scale)
                         .padding(.trailing, 12)
                         .contentShape(Rectangle())
                         .ctxFocusRing(radius: 4)
@@ -165,7 +175,7 @@ struct SkillPage: View {
             }
             .padding(.top, 6)
             if card.moreFiles > 0 {
-                Text("and \(card.moreFiles) more").font(.system(size: 14)).foregroundStyle(Color.ctx(.secondary)).padding(.top, 6)
+                Text("and \(card.moreFiles) more").font(.system(size: small)).foregroundStyle(Color.ctx(.secondary)).padding(.top, 6)
             }
         }
         .padding(.top, 32)

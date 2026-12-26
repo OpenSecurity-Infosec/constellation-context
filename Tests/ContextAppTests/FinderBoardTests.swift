@@ -196,7 +196,7 @@ private struct PictureWords: DocumentReader {
             // The best name first and marked, then skills before the rest.
             #expect(finder.model.markedItem?.name == "client-report")
             #expect(finder.model.rows.compactMap(\.item).map(\.kindName) == ["Skill", "Skill", "Voice", "Prompt", "Rules", "Pack"])
-            #expect(finder.model.rows.first?.item?.snippet == "comes with #report, #retest, Clients/")
+            #expect(finder.model.rows.first?.item?.snippet == "comes with #report, #retest, Clients/, in 1 app")
             try boardPicture(window, 41)
         }
     }
@@ -337,7 +337,17 @@ private struct PictureWords: DocumentReader {
         // Not there and never read: neither is said.
         var now = try #require(await facts())
         #expect(now.livesIn.map(\.name) == ["Context"] && now.used.isEmpty && now.tokens > 0)
+        #expect(await shelf.apps(with: ["client-report"]).isEmpty)
         try await shelf.put("client-report", in: "claude-code")
+        // The row says it too, among the things for the AIs.
+        #expect(await shelf.apps(with: ["client-report", "other"]) == ["client-report": 1])
+        var hit = finderHit("Skills/client-report/SKILL.md", title: "client-report", aiKind: .skill)
+        hit.comesWith = ["#report"]
+        func line(_ apps: [String: Int]) async -> String? {
+            await FinderModel.rows(for: PersonAnswer(hits: [hit], terms: ["x"]), forMyAIs: true, apps: apps).first?.item?.snippet
+        }
+        #expect(await line(["client-report": 1]) == "comes with #report, in 1 app")
+        #expect(await line([:]) == "comes with #report")
         let ledger = try SkillLedger(path: places.uses.path)
         try ledger.record(SkillUse(skill: "client-report", note: "Clients/Halden report.md", reader: "claude-code", at: Date()))
         now = try #require(await facts())

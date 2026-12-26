@@ -62,9 +62,13 @@ struct SkillCopyLine: Equatable, Sendable, Identifiable {
     var state: CopyState?
     /// Context put this copy there. Only such a copy is ever taken away.
     var isOurs: Bool
+    /// Why the copy over there can't be read, in words: a link, for one.
+    /// There is nothing to compare then.
+    var unreadable: String?
 
     var words: String {
-        switch state {
+        if let unreadable { return unreadable }
+        return switch state {
         case .same: "same as here"
         case .behind: "one edit behind"
         case .gone: "not there"
@@ -93,7 +97,7 @@ struct SkillCopyLine: Equatable, Sendable, Identifiable {
         }
     }
 
-    var canCompare: Bool { state == .editedThere || state == .bothEdited }
+    var canCompare: Bool { unreadable == nil && (state == .editedThere || state == .bothEdited) }
 }
 
 /// Everything on a skill's page that is not in its file.
@@ -243,7 +247,10 @@ final class SkillShelf: Sendable {
             if let made { return made }
             let new = SkillCopies(
                 ledger: try SkillCopyLedger(url: places.copies), targets: [ClaudeCodeSkillTarget(skillsRoot: places.claude)],
-                hides: { [vault] file, data in (try? vault.hiddenFromAIs())?.hides(file, data) ?? true })
+                hides: { [vault] file, data in
+                    guard let hidden = try? vault.hiddenFromAIs() else { return true }
+                    return data.map { hidden.hides(file, $0) } ?? hidden.hides(at: file)
+                })
             made = new
             return new
         }
@@ -262,7 +269,34 @@ final class SkillShelf: Sendable {
         }
         return copies.rows(for: source(skill)).map { row in
             let record = try? copies.ledger.record(skill: skill, target: row.target)
-            return SkillCopyLine(id: row.target, name: row.displayName, state: row.state, isOurs: record != nil)
+            var line = SkillCopyLine(id: row.target, name: row.displayName, state: row.state, isOurs: record != nil)
+            if line.canCompare, let there = copies.targets.first(where: { $0.id == row.target })?.folder(for: skill) { line.unreadable = Self.unreadable(there) }
+            return line
+        }
+    }
+
+    /// Nil for a copy that can be read. A skill that is a link to a folder
+    /// elsewhere is somebody's own arrangement, and Context doesn't follow it.
+    private static func unreadable(_ folder: URL) -> String? {
+        do {
+            _ = try SkillSnapshot.read(folder)
+            return nil
+        } catch SkillCopyError.containsLink {
+            return (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path)) == nil ? "has a link in it" : "a link is there"
+        } catch SkillCopyError.tooBig { return "too big to compare" } catch { return "can\u{2019}t read it" }
+    }
+
+    /// In how many apps each of these skills is, by Context's own list and
+    /// what is really there. It waits for no copy that is being made: the
+    /// finder asks for every answer it shows.
+    func apps(with skills: [String]) async -> [String: Int] {
+        guard !skills.isEmpty, FileManager.default.fileExists(atPath: places.copies.path), let copies = try? copies() else { return [:] }
+        let wanted = Set(skills)
+        return copies.targets.reduce(into: [:]) { counts, target in
+            for record in (try? copies.ledger.records(target: target.id)) ?? [] where wanted.contains(record.skill) {
+                guard let folder = target.folder(for: record.skill), FileManager.default.fileExists(atPath: folder.appendingPathComponent("SKILL.md").path) else { continue }
+                counts[record.skill, default: 0] += 1
+            }
         }
     }
 
@@ -295,7 +329,7 @@ final class SkillShelf: Sendable {
 
     private func text(of skill: String, in app: String, _ copies: SkillCopies) throws -> String {
         guard let folder = copies.targets.first(where: { $0.id == app })?.folder(for: skill) else { throw SkillCopyError.unknownTarget(app) }
-        return try Self.text(folder)
+        do { return try Self.text(folder) } catch { throw SkillPageError.cantReadThere }
     }
 
     private static func text(_ folder: URL) throws -> String {
@@ -333,4 +367,6 @@ final class SkillShelf: Sendable {
 enum SkillPageError: Error, Equatable {
     /// The file is not right by the skill format, so no app would take it.
     case notRight
+    /// The copy over there can't be read any more.
+    case cantReadThere
 }

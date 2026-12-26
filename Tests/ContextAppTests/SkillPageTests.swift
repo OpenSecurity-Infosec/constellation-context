@@ -2,6 +2,7 @@ import AppKit
 @testable import ContextApp
 import ContextDocuments
 import ContextDomain
+import ContextHarness
 import ContextIndex
 @testable import ContextStore
 import ContextVault
@@ -98,7 +99,7 @@ final class SkillBench {
         - [ ] Every finding has evidence, or says it\u{2019}s missing
 
         """
-    static let words = "---\nname: severity-words\ndescription: One meaning for each rating.\nmetadata:\n  context-tags: \"retest\"\n---\nCritical, high, medium.\n"
+    static let words = "---\nname: severity-words\ndescription: one meaning for each rating.\nmetadata:\n  context-tags: \"retest\"\n---\nCritical, high, medium.\n"
 }
 
 private extension SkillPageModel {
@@ -218,6 +219,61 @@ private extension SkillPageModel {
         #expect(page.claude?.words == "same as here" && page.claude?.isOn(canGo: true) == nil)
     }
 
+    @Test func aSkillThatIsALinkOverThereSaysSo() async throws {
+        let bench = try await bench()
+        defer { bench.end() }
+        let elsewhere = bench.folder.appendingPathComponent("elsewhere", isDirectory: true)
+        try SampleFiles.write(Data("---\nname: client-report\ndescription: Another.\n---\n".utf8), "SKILL.md", in: elsewhere)
+        try FileManager.default.createDirectory(at: bench.claude, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: bench.claude.appendingPathComponent("client-report"), withDestinationURL: elsewhere)
+        let page = try await bench.open("client-report")
+        let linked = try #require(page.claude)
+        #expect(linked.words == "a link is there" && !linked.canCompare && linked.isOn(canGo: true) == nil, "nothing to press that can't work")
+        // Whoever presses anyway is told about the right place.
+        await page.showMe(linked)
+        #expect(page.choice == nil && page.problem?.contains("over there") == true)
+        try FileManager.default.removeItem(at: bench.claude.appendingPathComponent("client-report"))
+        try bench.write("client-report/SKILL.md", SkillBench.report, in: bench.claude)
+        try FileManager.default.createSymbolicLink(at: bench.claude.appendingPathComponent("client-report/more.md"), withDestinationURL: elsewhere)
+        await page.look()
+        #expect(page.claude?.words == "has a link in it" && page.claude?.canCompare == false)
+    }
+
+    @Test func theSameEditOnBothSidesCanStillBeSwitchedOff() async throws {
+        let bench = try await bench()
+        defer { bench.end() }
+        let page = try await bench.open("client-report")
+        await page.put(in: try #require(page.claude))
+        let edited = SkillBench.report.replacingOccurrences(of: "Worst first.", with: "Worst first, always.")
+        try bench.write("client-report/SKILL.md", edited, in: bench.claude)
+        try bench.write("Skills/client-report/SKILL.md", edited)
+        await page.look()
+        let same = try #require(page.claude)
+        #expect(same.words == "same as here" && same.isOn(canGo: true) == true)
+        await page.takeAway(from: same)
+        #expect(page.problem == nil && page.claude?.words == "not there")
+        #expect(bench.text("client-report/SKILL.md", in: bench.claude) == nil)
+    }
+
+    /// The person's list names a folder inside the skill's own.
+    @Test func aWordFileInAFolderKeptFromAIsIsNotCopied() async throws {
+        let settings = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-hidden-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: settings) }
+        try Data("[\"Skills/client-report/Halden/\"]".utf8).write(to: settings)
+        let bench = try await bench {
+            try SampleFiles.write(Data(), "Skills/client-report/Halden/secret.docx", in: $0)
+            try SampleFiles.word("Skills/client-report/Halden/secret.docx", in: $0)
+        }
+        defer { bench.end() }
+        let claude = bench.folder.appendingPathComponent("claude2/skills")
+        var places = SkillPlaces(index: bench.folder.appendingPathComponent("support2/index.sqlite"), claude: claude, registry: .standard)
+        places.hiddenList = HiddenList(settingsURL: settings) { try JSONDecoder().decode([String].self, from: $0) }
+        let shelf = SkillShelf(root: bench.root, places: places)
+        defer { shelf.close() }
+        await #expect(throws: SkillCopyError.hiddenFromAIs) { try await shelf.put("client-report", in: "claude-code") }
+        #expect(!FileManager.default.fileExists(atPath: claude.appendingPathComponent("client-report").path))
+    }
+
     @Test func scriptsGoOnlyAfterAYes() async throws {
         let bench = try await bench { try SampleFiles.write(Data("#!/bin/sh\necho hello\n".utf8), "Skills/client-report/scripts/count.sh", in: $0) }
         defer { bench.end() }
@@ -246,6 +302,67 @@ private extension SkillPageModel {
         #expect(SkillPageModel.warning(SkillFile(parsing: bench.desk.model.text), folder: "broken") != nil)
         await broken.put(in: try #require(broken.claude))
         #expect(broken.problem != nil && bench.text("broken/SKILL.md", in: bench.claude) == nil)
+    }
+
+    /// The page's model goes when another note is opened. Its steps stay.
+    @Test func undoWorksAfterThePageIsGone() async throws {
+        let bench = try await bench { try SampleFiles.write(Data("# Halden report\n".utf8), "Clients/Halden report.md", in: $0) }
+        defer { bench.end() }
+        let undo = try #require(bench.desk.window.undoManager)
+        undo.removeAllActions()
+        undo.groupsByEvent = false
+        weak var gone: SkillPageModel?
+        func change() async throws {
+            let page = try await bench.open("client-report")
+            gone = page
+            undo.beginUndoGrouping()
+            page.remove(tag: "report")
+            undo.endUndoGrouping()
+        }
+        try await change()
+        #expect(bench.text("Skills/client-report/SKILL.md")?.contains("\"retest\"") == true)
+        let library = bench.desk.model
+        library.selection = SkillPageModel.itemID("Clients/Halden report.md", in: library)
+        try await bench.until("the note") { library.text == "# Halden report\n" }
+        library.selection = SkillPageModel.itemID("Skills/severity-words/SKILL.md", in: library)
+        try await bench.until("the other skill") { library.text == SkillBench.words }
+        try await bench.until("the page's model to go") { gone == nil }
+        #expect(undo.canUndo && undo.undoActionName == "Remove from Skill")
+        undo.undo()
+        #expect(bench.text("Skills/client-report/SKILL.md") == SkillBench.report, "byte for byte")
+        #expect(library.text == SkillBench.words, "the open skill is left alone")
+        undo.redo()
+        #expect(bench.text("Skills/client-report/SKILL.md")?.contains("\"retest\"") == true)
+    }
+
+    /// The step after Show me too, and it is not a step to go back to again.
+    @Test func undoAfterShowMeWorksOnceThePageIsGone() async throws {
+        let bench = try await bench()
+        defer { bench.end() }
+        let undo = try #require(bench.desk.window.undoManager)
+        weak var gone: SkillPageModel?
+        func change() async throws {
+            let page = try await bench.open("client-report")
+            gone = page
+            await page.put(in: try #require(page.claude))
+            try bench.write("client-report/SKILL.md", SkillBench.report.replacingOccurrences(of: "Worst first.", with: "Worst first, always."), in: bench.claude)
+            await page.look()
+            undo.removeAllActions()
+            await page.showMe(try #require(page.claude))
+            var choice = try #require(page.choice)
+            choice.theirs = Set(choice.differing.map(\.id))
+            await page.use(choice)
+            #expect(page.problem == nil)
+        }
+        try await change()
+        #expect(bench.text("Skills/client-report/SKILL.md")?.contains("always") == true)
+        bench.desk.model.selection = SkillPageModel.itemID("Skills/severity-words/SKILL.md", in: bench.desk.model)
+        try await bench.until("the other skill") { bench.desk.model.text == SkillBench.words }
+        try await bench.until("the page's model to go") { gone == nil }
+        #expect(undo.canUndo)
+        undo.undo()
+        try await bench.until("the text from before") { bench.text("Skills/client-report/SKILL.md") == SkillBench.report }
+        #expect(!undo.canUndo)
     }
 
     // MARK: - What it comes with

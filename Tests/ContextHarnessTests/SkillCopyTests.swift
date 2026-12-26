@@ -199,6 +199,32 @@ private final class Bench {
         #expect(bench.copies.rows(for: skill).first?.state == .editedThere)
     }
 
+    /// One edit made on both sides by hand: looking is enough to know the copy
+    /// again, so it can be taken away, and the next edit here is one edit.
+    @Test func aCopyThatIsTheSameAgainCanBeTakenAway() throws {
+        let bench = try Bench()
+        var skill = try bench.skill()
+        try bench.copies.setEnabled("claude-code", true)
+        _ = bench.copies.sync(skill)
+        func editBoth(_ body: String) throws {
+            skill = try bench.skill(body: body)
+            try FileManager.default.removeItem(at: bench.claude.appendingPathComponent("client-report"))
+            try FileManager.default.copyItem(at: skill.folder, to: bench.claude.appendingPathComponent("client-report"))
+        }
+        try editBoth("Changed.")
+        #expect(bench.copies.rows(for: skill).first?.state == .same)
+        skill = try bench.skill(body: "Changed again.")
+        #expect(bench.copies.rows(for: skill).first?.state == .behind)
+        try editBoth("Changed a third time.")
+        #expect(bench.copies.rows(for: skill).first?.state == .same)
+        #expect(try bench.copies.remove("client-report", target: "claude-code"))
+        #expect(!FileManager.default.fileExists(atPath: bench.there().path))
+        // One Context never wrote is not learned by looking.
+        try FileManager.default.copyItem(at: skill.folder, to: bench.claude.appendingPathComponent("client-report"))
+        #expect(bench.copies.rows(for: skill).first?.state == .same)
+        #expect(try !bench.copies.remove("client-report", target: "claude-code"))
+    }
+
     @Test func anAppThatIsOffGetsNoFilesFromUpdateOrReplace() throws {
         let bench = try Bench()
         let skill = try bench.skill()
@@ -248,6 +274,22 @@ private final class Bench {
         let bare = try bench.skill("bare")
         try bench.write("bare/NOTES", "Larkspur #private", in: bench.here)
         #expect(bench.copies.sync(bare)["claude-code"] == .refused(.hiddenFromAIs))
+    }
+
+    /// A Word file or a picture has no text to look in; where it is counts.
+    @Test func aFileWithoutTextInAHiddenFolderStopsTheCopy() throws {
+        let bench = try Bench(hides: { file, data in data == nil && file.pathComponents.contains("Halden") })
+        let skill = try bench.skill()
+        try bench.copies.setEnabled("claude-code", true)
+        for name in ["secret.docx", "plan.xlsx", "scan.pdf", "photo.png"] {
+            try bench.write("client-report/Halden/x", "", in: bench.here)
+            let file = bench.here.appendingPathComponent("client-report/Halden/\(name)")
+            try Data([0x50, 0x4B, 0x03, 0x04, 0xFF, 0x00]).write(to: file)
+            #expect(bench.copies.sync(skill)["claude-code"] == .refused(.hiddenFromAIs), "\(name)")
+            #expect(!FileManager.default.fileExists(atPath: bench.there().path))
+            try FileManager.default.removeItem(at: file)
+        }
+        #expect(bench.copies.sync(skill)["claude-code"] == .copied)
     }
 
     @Test func aFileThatIsNeitherTextNorAKnownTypeIsRefused() throws {
@@ -378,7 +420,7 @@ private final class Bench {
         defer { try? FileManager.default.removeItem(at: settings) }
         try Data("[\"#client\"]".utf8).write(to: settings)
         let hidden = HiddenList(settingsURL: settings) { try JSONDecoder().decode([String].self, from: $0) }.tags()
-        let bench = try Bench(hides: { hidden.hides($0, $1) })
+        let bench = try Bench(hides: { file, data in data.map { hidden.hides(file, $0) } ?? hidden.hides(at: file) })
         let tagged = try bench.skill("tagged", body: "About #client work.")
         let fine = try bench.skill("fine")
         try bench.copies.setEnabled("claude-code", true)

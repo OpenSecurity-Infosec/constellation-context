@@ -100,27 +100,41 @@ final class SkillPageModel {
             problem = "The metadata lines in this file are written in a way Context leaves alone. Change them in the text (\u{2318}E)."
             return false
         }
-        return set(value, name)
-    }
-
-    private func set(_ value: PropertyValue, _ name: String) -> Bool {
         do {
-            library.notes.beforeChange()
-            let result = try library.notes.workspace().apply(.property(.set(path: path, key: "metadata", value: value)))
-            library.notes.afterChange()
-            // While editing, the page's own ⌘Z has the step.
-            if case .changed(_, _, let before) = result { undo(name) { _ = $0.set(before, name) } }
+            try Self.set(value, name, path, in: library)
             Task { await look() }
             return true
         } catch {
-            problem = "Couldn\u{2019}t change the skill. It may be locked, or another app changed the same lines."
+            problem = Self.unchanged
             return false
         }
     }
 
-    private func undo(_ name: String, _ work: @escaping @MainActor (SkillPageModel) -> Void) {
+    private static let unchanged = "Couldn\u{2019}t change the skill. It may be locked, or another app changed the same lines."
+
+    // What ⌘Z does outlives this page: a step stays when the person goes to
+    // another note, and this model goes with the page. So the Library has the
+    // step, as it has every other, and the step knows the file.
+
+    private static func set(_ value: PropertyValue, _ name: String, _ path: String, in library: LibraryModel) throws {
+        library.notes.beforeChange()
+        let result = try library.notes.workspace().apply(.property(.set(path: path, key: "metadata", value: value)))
+        library.notes.afterChange()
+        guard case .changed(_, _, let before) = result else { return }
+        undo(name, in: library) { try set(before, name, path, in: $0) }
+    }
+
+    private static func undo(_ name: String, in library: LibraryModel, _ work: @escaping @MainActor (LibraryModel) throws -> Void) {
+        // While editing, the page's own ⌘Z has the step.
         guard library.editor.view == nil, let manager = library.editor.window?.undoManager else { return }
-        manager.registerUndo(withTarget: self) { model in MainActor.assumeIsolated { work(model) } }
+        let root = library.notes.workspace().vault.root
+        manager.registerUndo(withTarget: library) { library in
+            MainActor.assumeIsolated {
+                // Another vault can have a skill of the same name.
+                guard library.notes.workspace().vault.root == root else { return }
+                do { try work(library) } catch { library.status = unchanged }
+            }
+        }
         manager.setActionName(name)
     }
 
@@ -154,18 +168,22 @@ final class SkillPageModel {
         }
         self.choice = nil
         await act { [self] shelf in
-            if text != choice.sides.here { try await write(text, over: choice.sides.here) }
+            if text != choice.sides.here { try await Self.write(text, over: choice.sides.here, path, in: library) }
             try await approving(choice.app) { try await shelf.settle(self.skill, choice.app.id, seen: choice.sides.there, scripts: $0) }
         }
     }
 
-    private func write(_ text: String, over base: String) async throws {
+    private static func write(_ text: String, over base: String, _ path: String, in library: LibraryModel, isUndo: Bool = false) async throws {
         library.notes.beforeChange()
         let note = VaultNote(ref: VaultNoteRef(vaultID: Workspace.baseSourceID, noteID: path), document: MarkdownDocument(parsing: text))
         _ = try await library.notes.workspace().apply(BaseVaultCommand.write(note, base: base))
         library.notes.afterChange()
-        undo("Use the Other App\u{2019}s Text") { model in
-            Task { await model.act { _ in try await model.write(base, over: text) } }
+        // A step back that takes a while can't be stepped forward again, and
+        // must not become a new step.
+        if isUndo { return }
+        undo("Use the Other App\u{2019}s Text", in: library) { library in
+            library.saveNow()
+            Task { do { try await write(base, over: text, path, in: library, isUndo: true) } catch { library.status = unchanged } }
         }
     }
 
@@ -198,7 +216,12 @@ final class SkillPageModel {
         case .unknownFile(let name): "Context can\u{2019}t look inside \((name as NSString).lastPathComponent), so the skill isn\u{2019}t copied."
         case .wouldOverwrite, .changedMeanwhile: "The copy over there was edited a moment ago, so it is left as it is. Look again."
         case .badName, .missing, .unreadable: "Context can\u{2019}t read this skill, so nothing was changed."
-        default: error is SkillPageError ? "This skill isn\u{2019}t right by the format yet, so it isn\u{2019}t copied." : "That didn\u{2019}t work. Nothing over there was changed."
+        default:
+            switch error as? SkillPageError {
+            case .notRight: "This skill isn\u{2019}t right by the format yet, so it isn\u{2019}t copied."
+            case .cantReadThere: "Context can\u{2019}t read the copy over there, so it is left as it is."
+            case nil: "That didn\u{2019}t work. Nothing over there was changed."
+            }
         }
     }
 

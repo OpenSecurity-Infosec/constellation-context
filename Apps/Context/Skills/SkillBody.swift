@@ -49,6 +49,8 @@ struct SkillBody: View {
                 line(words, size: Self.size, height: 24 * Self.scale)
             }
             .padding(.leading, CGFloat(depth) * 24)
+            // Not a switch: a tick here would be in the skill for every AI.
+            .help("For the AI to go through. \u{2318}E changes the list.")
         case .item(let mark, let words, let depth):
             HStack(alignment: .top, spacing: 10) {
                 line(mark, size: Self.size, height: 28 * Self.scale).foregroundStyle(Color.ctx(.secondary)).frame(minWidth: 16, alignment: .leading).fixedSize()

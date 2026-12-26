@@ -19,6 +19,8 @@ final class TagSkillsList: NSView {
     private(set) var marked: Row = .tag(0)
     var onPick: ((String) -> Void)?
     var onToggle: ((String) -> Void)?
+    /// Another row has the mark, so another tag may be the chosen one.
+    var onMark: (() -> Void)?
     /// It needs another height now.
     var onSize: (() -> Void)?
 
@@ -75,6 +77,7 @@ final class TagSkillsList: NSView {
         marked = all[at + by]
         refresh()
         speak()
+        onMark?()
     }
 
     // MARK: - Where things are
@@ -178,14 +181,20 @@ final class TagSkillsList: NSView {
         press(row)
     }
 
-    /// A tag that is not the chosen one shows what it brings first.
+    /// A tag that is not the chosen one shows what it brings first. A tick
+    /// leaves the mark on the tag: on a skill, the next space or Return would
+    /// tick it again, and a person who clicked goes on typing.
     private func press(_ row: Row) {
         let wasChosen = chosen
-        marked = row
-        refresh()
         switch row {
-        case .tag(let index): if index == wasChosen { onPick?(choices[index].tag) }
-        case .skill(let tag, let index): onToggle?(choices[tag].skills[index].name)
+        case .tag(let index):
+            marked = row
+            refresh()
+            if index == wasChosen { onPick?(choices[index].tag) } else { onMark?() }
+        case .skill(let tag, let index):
+            marked = .tag(tag)
+            refresh()
+            onToggle?(choices[tag].skills[index].name)
         }
     }
 
