@@ -2,6 +2,12 @@ import ContextDomain
 import ContextVault
 import Foundation
 
+/// From byte `at` (UTF-8) of a file's stored text on, it is `name`: "Page 3".
+struct TextPlace: Equatable, Sendable {
+    var at: Int
+    var name: String
+}
+
 /// Everything the index keeps about one file.
 struct IndexRecord: Sendable {
     var path: String
@@ -23,8 +29,20 @@ struct IndexRecord: Sendable {
     var companionOf = ""
     var props: [(key: String, text: String)] = []
     var links: [String] = []
+    /// Where in the stored text a page or a table begins, in order.
+    var places: [TextPlace] = []
     /// What the file is for the person's AIs, if anything.
     var aiKind: AIFileKind?
+
+    /// The first three lines, without the front matter and the title: only
+    /// the words, folded, with a space on both sides of each. What a skill is
+    /// for is in its front matter, so of a skill it is the first eight.
+    var lead: String {
+        let isSkill = aiKind == .skill
+        let text = isSkill ? body[...] : body[TextMatcher.afterTitle(in: body, title)...]
+        let lines = text.prefix(2_000).split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }
+        return " " + TextMatcher.folded(lines.prefix(isSkill ? 8 : 3).joined(separator: "\n")) + " "
+    }
 
     /// The file's name without its extension.
     static func plainName(_ path: String) -> String {
@@ -50,7 +68,7 @@ struct IndexRecord: Sendable {
 struct IndexExtractor: Sendable {
     /// Goes up when the same bytes would now give another record. Every file
     /// is then read again.
-    static let version = 3
+    static let version = 4
 
     /// Larger files are listed by name only, and never shown to an AI.
     static let largestFile = 100 * 1_048_576
@@ -88,7 +106,10 @@ struct IndexExtractor: Sendable {
             }
             let opened = try await registry.open(url)
             record.hash = opened.file.hash
-            if !opened.isNameOnly { record.body = Self.joined(opened.passagesForPerson) }
+            if !opened.isNameOnly {
+                record.body = Self.joined(opened.passagesForPerson)
+                if format == .pdf || format == .sqlite { record.places = Self.places(of: opened.passagesForPerson) }
+            }
             try describe(&record, opened)
         } catch let error as CancellationError {
             throw error
@@ -103,6 +124,7 @@ struct IndexExtractor: Sendable {
             default: record.wasRead = false
             }
             record.body = ""
+            record.places = []
             record.hash = ""
             record.isHiddenFromAI = true
         }
@@ -152,6 +174,22 @@ struct IndexExtractor: Sendable {
             text += passage.text
         }
         return text
+    }
+
+    /// Where each page or table begins in `joined`, as it is stored.
+    private static func places(of passages: [Passage]) -> [TextPlace] {
+        var places: [TextPlace] = []
+        var stored = 0, size = 0, last: UInt8?
+        for passage in passages {
+            let gap = last == nil || last == UInt8(ascii: "\n") ? 0 : 1
+            guard size + gap + passage.text.utf8.count <= mostText else { break }
+            size += gap + passage.text.utf8.count
+            stored += gap
+            if places.last?.name != passage.place { places.append(TextPlace(at: stored, name: passage.place)) }
+            stored += TextMatcher.composed(passage.text).utf8.count
+            last = passage.text.utf8.last ?? (gap == 1 ? UInt8(ascii: "\n") : last)
+        }
+        return places
     }
 
     static func isText(_ format: DocumentFormat) -> Bool {

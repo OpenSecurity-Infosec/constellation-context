@@ -109,8 +109,8 @@ private func fixed(_ hits: @escaping (String, String?, Bool) -> [SearchHit]) -> 
         let hits = [
             finderHit("a/Offer.pdf", kind: .pdf, daysAgo: 400, snippet: "one jump box in the 🐦 DMZ", isPrivate: true),
             finderHit("b.bin", kind: .other, isPrivate: true),
-            finderHit("c.md", title: "Plan", snippet: "# Plan and more"),
-            finderHit("d.md", title: "Plan", snippet: "# Plan the jump box"),
+            finderHit("c.md", title: "Plan", snippet: "and more"),
+            finderHit("d.md", title: "Plan", snippet: "the jump box"),
         ]
         let items = await FinderModel.rows(for: PersonAnswer(hits: hits, terms: ["jump box"])).compactMap(\.item)
         try #require(items.count == 4)
@@ -119,6 +119,35 @@ private func fixed(_ hits: @escaping (String, String?, Bool) -> [SearchHit]) -> 
         #expect(!items[1].isPrivate, "nobody marked an unknown file")
         #expect(items[2].name == "Plan" && items[2].snippet == "and more")
         #expect(items[3].snippet == "the jump box" && items[3].found == [NSRange(location: 4, length: 8)])
+    }
+
+    /// A whiteboard's sign says what it is. The search has left the title out
+    /// already, so words like it are the text's own.
+    @Test func namesAreShort() async throws {
+        let hits = [
+            finderHit("a/Larkspur network.excalidraw", kind: .board),
+            finderHit("a/Plan.excalidraw.md", kind: .board),
+            finderHit("a/hosts.sqlite", kind: .table),
+            finderHit("jump.md", title: "jump box", snippet: "jump box access ends Friday, ask Tom."),
+            finderHit("p.md", title: "Plan", snippet: "Planning the jump box"),
+        ]
+        let items = await FinderModel.rows(for: PersonAnswer(hits: hits, terms: ["jump box"])).compactMap(\.item)
+        #expect(items.map(\.name) == ["Larkspur network", "Plan", "hosts.sqlite", "jump box", "Plan"])
+        #expect(items[3].snippet == "jump box access ends Friday, ask Tom." && items[3].found == [NSRange(location: 0, length: 8)])
+        #expect(items[4].snippet == "Planning the jump box" && items[4].found == [NSRange(location: 13, length: 8)])
+    }
+
+    @Test func aSkillSaysWhatBringsItAlongOnlyAmongTheThingsForAIs() async throws {
+        var skill = finderHit("Skills/s/SKILL.md", title: "s", snippet: "the jump box", aiKind: .skill)
+        skill.comesWith = ["#report", "Clients/"]
+        let plain = finderHit("Skills/t/SKILL.md", title: "t", snippet: "the jump box", aiKind: .skill)
+        for terms in [[], ["jump box"]] {
+            let answer = PersonAnswer(hits: [skill, plain], terms: terms)
+            let mine = await FinderModel.rows(for: answer, forMyAIs: true).compactMap(\.item)
+            #expect(mine.map(\.snippet) == ["comes with #report, Clients/", "the jump box"] && mine[0].found.isEmpty)
+            let all = await FinderModel.rows(for: answer).compactMap(\.item)
+            #expect(all.map(\.snippet) == ["the jump box", "the jump box"])
+        }
     }
 
     @Test func oldRowsStayUntilTheNewOnesAndLateAnswersAreDropped() async throws {

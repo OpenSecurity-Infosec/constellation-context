@@ -52,6 +52,9 @@ public struct SearchHit: Equatable, Sendable {
     /// Empty when the hit came from filters only.
     public var snippet = ""
     public var matches: [SnippetMatch] = []
+    /// What brings a skill along, as it is written: `#report`, `Clients/`.
+    /// Only the finder's search says it, and only of a skill that is right.
+    public var comesWith: [String] = []
     public var path: String { item.path }
     public var title: String { item.title }
     /// What the file is for the person's AIs, if anything.

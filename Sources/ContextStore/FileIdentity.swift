@@ -18,20 +18,23 @@ public struct FileIdentity: Hashable, Sendable {
         number = info.st_ino
     }
 
+    /// Opens the file whatever it is called now, on volumes that can.
+    public var path: String { "/.vol/\(volume)/\(number)" }
+
     /// Where the file is now, if that is a Markdown file in `vault`. Costs one
     /// open; nothing is searched.
     public func location(in vault: BaseVault) -> URL? {
-        let descriptor = open("/.vol/\(volume)/\(number)", O_EVTONLY | O_CLOEXEC)
+        let descriptor = open(path, O_EVTONLY | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(descriptor, F_GETPATH, &buffer) != -1 else { return nil }
-        let path = buffer.withUnsafeBufferPointer { $0.baseAddress.map { String(cString: $0) } } ?? ""
+        let place = buffer.withUnsafeBufferPointer { $0.baseAddress.map { String(cString: $0) } } ?? ""
         guard let root = realpath(vault.root.path, nil) else { return nil }
         defer { free(root) }
         let prefix = String(cString: root) + "/"
-        guard path.hasPrefix(prefix), path.lowercased().hasSuffix(".md") else { return nil }
-        return vault.url(forRelativePath: String(path.dropFirst(prefix.count)))
+        guard place.hasPrefix(prefix), place.lowercased().hasSuffix(".md") else { return nil }
+        return vault.url(forRelativePath: String(place.dropFirst(prefix.count)))
     }
 }
 

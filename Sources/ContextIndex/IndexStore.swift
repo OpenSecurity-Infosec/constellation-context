@@ -546,14 +546,18 @@ public actor IndexStore {
         guard let id = row.first?[0] else { return }
         try db.execute(
             """
-            INSERT INTO item_text(id, title, name, body) VALUES(?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET title = excluded.title, name = excluded.name, body = excluded.body
+            INSERT INTO item_text(id, title, name, body, lead) VALUES(?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET title = excluded.title, name = excluded.name, body = excluded.body, lead = excluded.lead
             """,
-            bindings: [id] + [record.title, IndexRecord.plainName(record.path), record.body].map { .text(TextMatcher.composed($0)) })
+            bindings: [id] + [record.title, IndexRecord.plainName(record.path), record.body].map { .text(TextMatcher.composed($0)) } + [.text(record.lead)])
         try db.execute(
             "DELETE FROM kept_opened WHERE path = ? AND vault = (SELECT value FROM meta WHERE key = 'vault')", bindings: [.text(record.path)])
         try db.execute("DELETE FROM prop WHERE item = ?", bindings: [id])
         try db.execute("DELETE FROM link WHERE source = ?", bindings: [id])
+        try db.execute("DELETE FROM place WHERE item = ?", bindings: [id])
+        for place in record.places {
+            try db.execute("INSERT INTO place(item, at, name) VALUES(?, ?, ?)", bindings: [id, .int(Int64(place.at)), .text(place.name)])
+        }
         for prop in record.props {
             try db.execute(
                 "INSERT INTO prop(item, key, text, fold, number) VALUES(?, ?, ?, ?, ?)",

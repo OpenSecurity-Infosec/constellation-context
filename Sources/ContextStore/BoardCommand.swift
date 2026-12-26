@@ -18,8 +18,13 @@ public struct SavedBoard: Equatable, Sendable {
     /// Relative to the vault.
     public let path: String
     public let version: String
+    /// The file that was put there. It is known before anybody else can move
+    /// it, so a rename right after the save can still be followed.
+    public let identity: FileIdentity?
 
-    public init(path: String, version: String) { (self.path, self.version) = (path, version) }
+    public init(path: String, version: String, identity: FileIdentity? = nil) {
+        (self.path, self.version, self.identity) = (path, version, identity)
+    }
 }
 
 extension Workspace {
@@ -39,20 +44,26 @@ extension Workspace {
             let old = try boardBytes(at: target)
             guard !FileManager.default.isReadOnlyFile(at: target) else { throw WorkspaceError.notWritable }
             guard Self.boardVersion(old) == version else { throw WorkspaceError.changedSince }
-            if old != data, !FileSave.replace(old, with: data, at: target, hidden: vault.hiddenList.tags(), swap: swap) {
+            var identity = FileIdentity(of: target)
+            let swap = swap
+            if old != data, !FileSave.replace(old, with: data, at: target, hidden: vault.hiddenList.tags(), swap: { draft, file in
+                identity = FileIdentity(of: draft)
+                return swap(draft, file)
+            }) {
                 // Another program was there in the same moment, or the disk
                 // refused. Which one, the file says.
                 guard Self.boardVersion(try boardBytes(at: target)) == version else { throw WorkspaceError.changedSince }
                 throw CocoaError(.fileWriteUnknown)
             }
-            return SavedBoard(path: path, version: Self.boardVersion(data))
+            return SavedBoard(path: path, version: Self.boardVersion(data), identity: identity)
         case .writeCopy(let path, let data):
             let url = try boardURL(path)
             let (stem, ending) = Self.boardName(url.lastPathComponent)
             let copy = try VaultFile.create(data, stem: stem + " (copy)", ext: ending, in: url.deletingLastPathComponent())
             let folder = (path as NSString).deletingLastPathComponent
             return SavedBoard(
-                path: folder.isEmpty ? copy.lastPathComponent : folder + "/" + copy.lastPathComponent, version: Self.boardVersion(data))
+                path: folder.isEmpty ? copy.lastPathComponent : folder + "/" + copy.lastPathComponent, version: Self.boardVersion(data),
+                identity: FileIdentity(of: copy))
         }
     }
 

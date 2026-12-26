@@ -24,6 +24,10 @@ public struct FoundWords: Sendable {
     private let matcher: TextMatcher
 
     public init(_ terms: [String]) { matcher = TextMatcher(forPerson: terms) }
+    private init(_ matcher: TextMatcher) { self.matcher = matcher }
+
+    /// All of the words together, as they were typed.
+    public var asPhrase: FoundWords { FoundWords(matcher.asPhrase) }
 
     public var isEmpty: Bool { matcher.isEmpty }
 
@@ -98,11 +102,119 @@ extension IndexQuery.Filter {
     }
 }
 
+/// Where the words are, the best first. The index counts the same numbers in
+/// SQL, before it leaves anything out.
+private enum FinderPlace: Int {
+    case exactTitle, titleStarts, phraseInTitle, wordsInTitle, phraseInFirstLines, text
+}
+
+extension AIFileKind {
+    /// A skill is something to use now, a pack holds many things: that is the
+    /// order of the kinds when nothing else says which is better.
+    fileprivate var finderOrder: Int {
+        switch self {
+        case .skill: 0
+        case .voice: 1
+        case .prompt: 2
+        case .rules: 3
+        case .pack: 4
+        }
+    }
+}
+
+/// What was typed, looked for in one file's title and text.
+private struct FinderWords {
+    private let all: TextMatcher
+    private let phrase: TextMatcher
+    private let title: String
+
+    init(_ matcher: TextMatcher) { (all, phrase, title) = (matcher, matcher.asPhrase, matcher.foldedText) }
+
+    func place(in note: IndexRecord) -> FinderPlace {
+        let names = [note.title, IndexRecord.plainName(note.path)]
+        guard all.signs.isEmpty else { return all.allMatch(names: names, text: "") ? .wordsInTitle : .text }
+        let folded = TextMatcher.folded(note.title)
+        if folded == title { return .exactTitle }
+        if folded.hasPrefix(title) { return .titleStarts }
+        if phrase.allMatch(names: names, text: "") { return .phraseInTitle }
+        if all.allMatch(names: names, text: "") { return .wordsInTitle }
+        return note.lead.contains(all.leadText) ? .phraseInFirstLines : .text
+    }
+
+    /// The words around what was found, without the title: that is on the row
+    /// already. When the words are only there, it is how the text begins, with
+    /// nothing marked in it.
+    func snippet(of body: String, title: String, places: [TextPlace]) -> (text: String, matches: [SnippetMatch]) {
+        if let placed = placed(body, places) { return placed }
+        let rest = String(body[TextMatcher.afterTitle(in: body, title)...])
+        let front = String(body[..<TextMatcher.bodyStart(of: body)])
+        let isInFront = all.matches(in: rest, most: 1).isEmpty && !all.matches(in: front, most: 1).isEmpty
+        return all.snippet(of: isInFront ? front : rest, phrase: phrase)
+    }
+
+    /// "Page 3: one jump box in the DMZ", "hosts: lk-jump-01".
+    private func placed(_ body: String, _ places: [TextPlace]) -> (text: String, matches: [SnippetMatch])? {
+        guard !places.isEmpty, let match = phrase.matches(in: body, most: 1).first ?? all.matches(in: body, most: 1).first,
+              let number = places.lastIndex(where: { $0.at <= match.lowerBound }), places.last.map({ $0.at <= body.utf8.count }) == true
+        else { return nil }
+        let bytes = body.utf8
+        let found = bytes.index(bytes.startIndex, offsetBy: match.lowerBound)
+        let lower = bytes.index(bytes.startIndex, offsetBy: places[number].at)
+        let upper = number + 1 < places.count ? bytes.index(bytes.startIndex, offsetBy: places[number + 1].at) : body.endIndex
+        guard lower <= found, found < upper else { return nil }
+        let name = places[number].name
+        var from = lower, to = upper, start = name
+        if name.hasPrefix("Page ") {
+            start = String(name.prefix { $0 != "," }) + ": "
+            // One word before it is enough: the row is short.
+            let words = body[lower..<found].split(whereSeparator: \.isWhitespace)
+            if let last = words.last { from = last.startIndex }
+            to = body.index(found, offsetBy: 120, limitedBy: upper) ?? upper
+            if to < upper, let gap = body[found..<to].lastIndex(where: \.isWhitespace) { to = gap }
+        } else if name.hasSuffix(Self.rows) {
+            // One cell of "name: lk-jump-01; address: 10.9.0.4".
+            start = String(name.dropLast(Self.rows.count)) + ": "
+            let line = body[lower..<found].lastIndex(where: \.isNewline).map(body.index(after:)) ?? lower
+            let cell = body[line..<found].range(of: "; ", options: .backwards)?.upperBound ?? line
+            from = body[cell..<found].range(of: ": ")?.upperBound ?? cell
+            to = body[found..<upper].firstIndex { $0 == ";" || $0.isNewline } ?? upper
+            // Of a long cell, only a few words before it.
+            if let near = body.index(found, offsetBy: -Self.mostBefore, limitedBy: from), near > from {
+                from = body[near..<found].firstIndex(where: \.isWhitespace) ?? found
+                start += "…"
+            }
+        } else { return nil }
+        let words = body[from..<to].split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return (start + words + (name.hasPrefix("Page ") && to < upper ? "…" : ""),
+                all.marks(in: words).map { SnippetMatch(location: $0.location + start.count, length: $0.length) })
+    }
+
+    /// How the reader of databases calls the first rows of a table.
+    private static let rows = ", sample rows"
+    /// A row shows about fifty letters, so what was found is always seen.
+    private static let mostBefore = 24
+}
+
+extension SearchHit {
+    /// Of a skill's own file. Nothing brings along one that isn't right.
+    fileprivate static func comesWith(_ path: String, _ body: String) -> [String] {
+        guard let folder = IndexExtractor.skillFolder(path), let skill = SkillFile(parsing: body), skill.isValid(folder: folder) else { return [] }
+        return skill.contextTags.map { "#" + $0 } + skill.contextFolders.map { $0 + "/" }
+    }
+}
+
 extension IndexReader {
+    /// Fewer finds than this, and what has only some of the words is shown
+    /// after them, up to so many in all. Nothing with all of them is nothing
+    /// found: the finder says so, and ↵ looks further.
+    static let fewFinds = 10
+
     /// What the finder shows for `text`. Nothing typed: everything lately, the
     /// last touched first. Otherwise an exact title, titles that start with
-    /// the words, then text. The recent win ties, and matches in the text that
-    /// are about as good count as a tie.
+    /// the words, titles with the words in them, notes that begin with them,
+    /// then the rest of the text, and at the end what has only some of the
+    /// words. The recent win ties, and matches in the text that are about as
+    /// good count as a tie.
     /// - Parameter aiKinds: only files that are for the person's AIs in one
     ///   of these kinds. Hidden notes stay in, with their lock: this is the
     ///   person's own view, and no AI gets anything from it. Nil is no limit; an empty
@@ -134,9 +246,36 @@ extension IndexReader {
             let (aiSQL, aiValues) = Self.aiKindSQL(aiKinds)
             let sql = conditions.map { " AND " + $0.sql }.joined() + aiSQL
             let values = conditions.flatMap(\.values) + aiValues
-            let touched = "max(coalesce(i.opened, 0), i.modified) DESC, i.id"
+            // Among the things for the person's AIs, the kind goes before the date.
+            let kinds = AIFileKind.allCases.map { "WHEN '\($0.rawValue)' THEN \($0.finderOrder)" }.joined(separator: " ")
+            let touched = (aiKinds == nil || matcher.isEmpty ? "" : "CASE i.ai_kind \(kinds) END, ") + "max(coalesce(i.opened, 0), i.modified) DESC, i.id"
 
+            // The words found by the text search, best first. All of the order
+            // is in here, so the fifty that stay are the best fifty.
+            func ranked(_ expression: String, most: Int) throws -> [SQLiteRow] {
+                let title = matcher.foldedText
+                let isNamed = "i.id IN (SELECT rowid FROM item_fts WHERE item_fts MATCH ?)"
+                return try db.query(
+                    """
+                    SELECT \(Self.columns),
+                           CASE WHEN i.title_fold = ? THEN \(FinderPlace.exactTitle.rawValue)
+                                WHEN i.title_fold >= ? AND i.title_fold < ? THEN \(FinderPlace.titleStarts.rawValue)
+                                WHEN \(isNamed) THEN \(FinderPlace.phraseInTitle.rawValue)
+                                WHEN \(isNamed) THEN \(FinderPlace.wordsInTitle.rawValue)
+                                WHEN instr((SELECT t.lead FROM item_text t WHERE t.id = i.id), ?) THEN \(FinderPlace.phraseInFirstLines.rawValue)
+                                ELSE \(FinderPlace.text.rawValue) END AS place,
+                           round(bm25(item_fts, 8.0, 4.0, 1.0)) AS score
+                      FROM item_fts f JOIN item i ON i.id = f.rowid
+                     WHERE item_fts MATCH ? AND i.companion = 0\(sql)
+                     ORDER BY place, CASE WHEN place < \(FinderPlace.text.rawValue) THEN 0 ELSE score END, \(touched)
+                     LIMIT \(most)
+                    """,
+                    bindings: [title, title, title + "\u{10FFFF}", matcher.asPhrase.ftsTitleExpression, matcher.ftsTitleExpression, matcher.leadText, expression]
+                        .map(SQLiteValue.text) + values)
+            }
             var rows: [SQLiteRow]
+            var some: [SQLiteRow] = []
+            let telling = matcher.telling
             if matcher.isEmpty {
                 rows = try db.query("SELECT \(Self.columns) FROM item i WHERE i.companion = 0\(sql) ORDER BY \(touched) LIMIT 200", bindings: values)
             } else if !matcher.signs.isEmpty {
@@ -146,41 +285,43 @@ extension IndexReader {
                     """
                     SELECT \(Self.columns) FROM item i JOIN item_text t ON t.id = i.id WHERE i.companion = 0\(sql)
                     \(signs.map { _ in " AND (instr(t.title, ?) OR instr(t.name, ?) OR instr(t.body, ?))" }.joined())
-                     ORDER BY \(signs.map { _ in "instr(t.title, ?) = 0" }.joined(separator: " OR ")), \(touched) LIMIT 50
+                     ORDER BY \(signs.map { _ in "(instr(t.title, ?) = 0 AND instr(t.name, ?) = 0)" }.joined(separator: " OR ")), \(touched) LIMIT 50
                     """,
-                    bindings: values + signs.flatMap { [$0, $0, $0] } + signs)
+                    bindings: values + signs.flatMap { [$0, $0, $0] } + signs.flatMap { [$0, $0] })
             } else {
-                let title = matcher.foldedText
-                rows = try db.query(
-                    """
-                    SELECT \(Self.columns),
-                           CASE WHEN i.title_fold = ? THEN 0 WHEN i.title_fold >= ? AND i.title_fold < ? THEN 1 ELSE 2 END AS place
-                      FROM item_fts f JOIN item i ON i.id = f.rowid
-                     WHERE item_fts MATCH ? AND i.companion = 0\(sql)
-                     ORDER BY place, CASE WHEN place < 2 THEN 0 ELSE round(bm25(item_fts, 8.0, 4.0, 1.0)) END, \(touched)
-                     LIMIT 50
-                    """,
-                    bindings: [.text(title), .text(title), .text(title + "\u{10FFFF}"), .text(matcher.ftsExpression)] + values)
+                rows = try ranked(matcher.ftsExpression, most: 50)
+                if !rows.isEmpty, rows.count < Self.fewFinds, let telling { some = try ranked(telling.ftsAnyExpression, most: 2 * Self.fewFinds) }
                 // The index has names without their extension.
                 let typed = query.terms.joined(separator: " ")
                 if typed.contains(".") {
-                    rows = try db.query(
+                    let files = try db.query(
                         "SELECT \(Self.columns) FROM item i WHERE i.companion = 0 AND i.path LIKE ? ESCAPE '\\'\(sql) ORDER BY \(touched) LIMIT 20",
-                        bindings: [.text("%\(Self.escaped(typed))%")] + values) + rows
+                        bindings: [.text("%\(Self.escaped(typed))%")] + values)
+                    rows = files + rows
                 }
             }
             var seen = Set<String>()
-            for var item in rows.map({ Row($0).item }) where seen.insert(item.path).inserted {
+            let words = FinderWords(matcher), someWords = FinderWords(telling ?? matcher)
+            for (number, row) in (rows + some).enumerated() {
+                let isWhole = number < rows.count
+                guard isWhole || answer.hits.count < Self.fewFinds else { break }
+                var item = Row(row).item
+                guard seen.insert(item.path).inserted else { continue }
                 try Task.checkCancellation()
                 var body = ""
-                if !matcher.isEmpty || hidden.needsText {
+                if !matcher.isEmpty || hidden.needsText || item.aiKind == .skill {
                     body = try db.query("SELECT t.body FROM item i JOIN item_text t ON t.id = i.id WHERE i.path = ?", bindings: [.text(item.path)])
                         .first?.text(at: 0) ?? ""
                 }
                 item.isHiddenFromAI = item.isHiddenFromAI || hidden.holds(item.path, body)
-                guard !matcher.isEmpty else { answer.hits.append(SearchHit(item: item)); continue }
-                let snippet = matcher.snippet(of: body)
-                answer.hits.append(SearchHit(item: item, snippet: snippet.text, matches: snippet.matches))
+                var hit = SearchHit(item: item)
+                if item.aiKind == .skill { hit.comesWith = SearchHit.comesWith(item.path, body) }
+                if !matcher.isEmpty {
+                    let places = try db.query("SELECT p.at, p.name FROM place p JOIN item i ON i.id = p.item WHERE i.path = ? ORDER BY p.at", bindings: [.text(item.path)])
+                        .map { TextPlace(at: Int($0.int(at: 0) ?? 0), name: $0.text(at: 1) ?? "") }
+                    (hit.snippet, hit.matches) = (isWhole ? words : someWords).snippet(of: body, title: item.title, places: places)
+                }
+                answer.hits.append(hit)
             }
             if answer.hits.isEmpty {
                 answer.unknownFilter = try query.filters.first {
@@ -266,30 +407,40 @@ public actor NoteFiles {
             filter.isFolder(of: note.path) || note.answers(everything, [filter])
         }
         let filters = query.filters + (project.map { [IndexQuery.Filter(key: "project", value: $0)] } ?? [])
-        let title = matcher.foldedText
-        var ranked: [(place: Int, note: IndexRecord)] = []
+        let telling = matcher.telling
+        let words = FinderWords(matcher), someWords = FinderWords(telling ?? matcher)
+        var ranked: [(place: Int, kind: Int, number: Int, note: IndexRecord)] = []
+        var some: [(count: Int, note: IndexRecord)] = []
         func kindFits(_ note: IndexRecord) -> Bool {
             guard let aiKinds else { return true }
             return note.aiKind.map { aiKinds.contains($0) } ?? false
         }
         func isHidden(_ note: IndexRecord) -> Bool { note.isHiddenFromAI || hidden.holds(note.path, note.body) }
-        for note in found where filters.allSatisfy({ fits(note, $0) }) && kindFits(note) {
+        found.sort { (-$0.stamp.modified, $0.path) < (-$1.stamp.modified, $1.path) }
+        for (number, note) in found.enumerated() where filters.allSatisfy({ fits(note, $0) }) && kindFits(note) {
             try Task.checkCancellation()
-            guard !matcher.isEmpty else { ranked.append((0, note)); continue }
-            guard note.answers(matcher, []) else { continue }
-            if !matcher.signs.isEmpty {
-                ranked.append((matcher.allMatch(names: [note.title], text: "") ? 0 : 1, note))
+            guard !matcher.isEmpty else { ranked.append((0, 0, number, note)); continue }
+            guard note.answers(matcher, []) else {
+                let count = telling?.countOfTerms(names: [note.title, IndexRecord.plainName(note.path)], text: note.body) ?? 0
+                if count > 0 { some.append((count, note)) }
                 continue
             }
-            let name = TextMatcher.folded(note.title)
-            ranked.append((name == title ? 0 : name.hasPrefix(title) ? 1 : 2, note))
+            ranked.append((words.place(in: note).rawValue, aiKinds == nil ? 0 : note.aiKind?.finderOrder ?? 0, number, note))
         }
-        ranked.sort { ($0.place, -$0.note.stamp.modified, $0.note.path) < ($1.place, -$1.note.stamp.modified, $1.note.path) }
-        answer.hits = ranked.prefix(matcher.isEmpty ? 200 : 50).map { _, note in
-            let snippet = matcher.isEmpty ? ("", []) : matcher.snippet(of: note.body)
-            return SearchHit(item: IndexedItem(
+        ranked.sort { ($0.place, $0.kind, $0.number) < ($1.place, $1.kind, $1.number) }
+        var shown = ranked.prefix(matcher.isEmpty ? 200 : 50).map { (note: $0.note, words: words) }
+        if !matcher.isEmpty, !shown.isEmpty, shown.count < IndexReader.fewFinds {
+            // More of the words first; `some` is by date already.
+            let order = some.enumerated().sorted { (-$0.element.count, $0.offset) < (-$1.element.count, $1.offset) }
+            shown += order.prefix(IndexReader.fewFinds - shown.count).map { (note: $0.element.note, words: someWords) }
+        }
+        answer.hits = shown.map { note, words in
+            let snippet = matcher.isEmpty ? ("", []) : words.snippet(of: note.body, title: note.title, places: [])
+            var hit = SearchHit(item: IndexedItem(
                 path: note.path, kind: note.kind, title: note.title, modified: Date(timeIntervalSince1970: note.stamp.modified),
                 isHiddenFromAI: isHidden(note), size: note.stamp.size, aiKind: note.aiKind), snippet: snippet.0, matches: snippet.1)
+            if note.aiKind == .skill { hit.comesWith = SearchHit.comesWith(note.path, note.body) }
+            return hit
         }
         if answer.hits.isEmpty {
             answer.unknownFilter = query.filters.first { filter in !found.contains { fits($0, filter) } }?.forPerson
