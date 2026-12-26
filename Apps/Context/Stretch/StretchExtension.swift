@@ -48,6 +48,9 @@ final class StretchExtension: EditorExtension {
         /// Who "Everything" is for. Pulling there always gives the person's
         /// own words; only the slider asks for others.
         var fullLevel = StretchRequest.ownWords
+        /// `original` was kept for another note, which may be private: it
+        /// comes back here, but no AI gets it.
+        var isFromElsewhere = false
         /// The edge while it is pulled, and where the pull began.
         var pulled: CGFloat?
         var grab: (pointer: CGFloat, edge: CGFloat)?
@@ -206,10 +209,12 @@ final class StretchExtension: EditorExtension {
 
     private var ledger: StretchLedger? { vault.map(environment.ledger) }
 
-    /// The note's place in the base vault, to know its paragraphs by.
+    /// The note's place, to know its paragraphs by.
     private var path: String? {
-        guard let editor = textView?.heldPage?.openEditor, let note = editor.note, let url = editor.notes.url(of: note) else { return nil }
-        return vault?.relativePath(of: url)
+        guard let editor = textView?.heldPage?.openEditor, let note = editor.note else { return nil }
+        if let url = editor.notes.url(of: note) { return vault?.relativePath(of: url) }
+        guard case .linked(let ref) = note else { return nil }
+        return "vault:\(ref.vaultID):\(ref.noteID)"
     }
 
     /// The page can be pulled at all: a note in prose that can be typed in, no
@@ -235,7 +240,7 @@ final class StretchExtension: EditorExtension {
         return has
     }
 
-    private var canAsk: Bool { hasKey && mayAsk() }
+    private var canAsk: Bool { session?.isFromElsewhere != true && hasKey && mayAsk() }
 
     private func paragraphs() -> [NSRange] {
         guard let view = textView, let text = view.textStorage?.mutableString else { return [] }
@@ -319,10 +324,11 @@ final class StretchExtension: EditorExtension {
         // Faded words of the writer make room in the same lines.
         for part in view.extensions where part !== self { _ = part.escape() }
         let words = text.substring(with: range), record = record(of: range)
-        let stop = record?.stop ?? .everything, level = record?.level ?? StretchRequest.ownWords
+        let stop = record?.stop ?? .everything, level = record?.level ?? StretchRequest.ownWords, path = path
         session = Session(
             note: noteID, range: range, page: words, original: record?.original ?? words, startStop: stop, startLevel: level,
-            stop: stop, level: level, fullLevel: stop == .everything ? level : StretchRequest.ownWords, last: words)
+            stop: stop, level: level, fullLevel: stop == .everything ? level : StretchRequest.ownWords,
+            isFromElsewhere: record.map { path == nil || $0.path != path } ?? false, last: words)
         hovered = nil
         scrolled = view.enclosingScrollView.map { ($0.contentView.bounds.minY, $0.contentView.bounds.minY) }
         view.window?.makeFirstResponder(view)

@@ -8,7 +8,7 @@ import Foundation
 /// it had.
 struct StretchRecord: Codable, Equatable, Sendable {
     var at: Date
-    /// The note, inside the base vault. Nil for a note somewhere else.
+    /// The note's place in the base vault, or its vault and id in another one.
     var path: String?
     /// What stands in the note.
     var text: String

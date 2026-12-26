@@ -247,6 +247,20 @@ private let page = "# Call with Priya\n\n\(stretchParagraph)\n\nwho owns the jum
         #expect(d.ext.stops == [.everything])
     }
 
+    /// The same short line in two notes: the full text may be of a private one.
+    @Test func wordsKeptForAnotherNoteComeBackButNoAIGetsThem() async throws {
+        let d = try StretchDesk("# Copy\n\n\(stretchLine)\n")
+        defer { d.close() }
+        #expect(StretchLedger.shared(for: d.desk.vault).keep(StretchRecord(
+            at: Date(), path: "Scratch/Somebody.md", text: stretchLine, original: stretchParagraph, stop: .oneLine, level: 5)))
+        #expect(d.ext.open(d.range(stretchLine)))
+        #expect(d.ext.stops == [.oneLine, .everything] && d.ext.canvas.picture?.layout.hasSlider == false)
+        d.ext.step(1)
+        #expect(!d.ext.isAsking && d.transport.bodies.isEmpty)
+        d.ext.finish()
+        #expect(d.tv.string == "# Copy\n\n\(stretchParagraph)\n")
+    }
+
     @Test func withoutAKeyThereIsNoGripButKeptWordsStillComeBack() async throws {
         let d = try StretchDesk(page)
         defer { d.close() }
