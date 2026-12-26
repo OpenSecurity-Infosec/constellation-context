@@ -42,3 +42,87 @@ import Testing
         window.appearance = nil
     }
 }
+
+/// Board 1 with notes as they really are: marks in them, and made by the app.
+/// Numbers from 101 are more pictures of board 1.
+@MainActor
+@Suite(.serialized) struct EditorNotePictures {
+    static let kickoff = "# Larkspur kickoff\nPriya, Tom and Ada on the call\nstart Jan 11, two weeks\nweb app + VPN portal, **not** payroll\ntests after 8pm only\nreport to Priya, not the board\nwho owns the jump box? ask To"
+    static let obsidian = """
+    # Larkspur findings
+
+    Two of these chain together: the old VPN build **leaks its version**, and the reset link *never expires*. See [the statement of work](https://example.com/files/statement) and [[Rules of engagement|the rules]].
+
+    ## Findings
+    - [ ] Password reset link never expires
+    - [x] Verbose error on `/login`
+    1. Session survives sign-out
+
+    ### Always check
+    > Every finding has __evidence__
+
+    ```sh
+    # not a heading
+    curl -I portal.example
+    ```
+    last line
+    """
+
+    func take(_ number: Int, size: CGFloat = 18, dark: Bool = true, open: (ContextWindowController) throws -> Void, then: (ContextTextView) -> Void = { _ in }) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-board-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
+        defer {
+            ContextSettings.shared.fontSize = saved.0
+            ContextSettings.shared.colorTheme = saved.1
+            ContextTheme.themeChanged()
+        }
+        ContextSettings.shared.fontSize = size
+        ContextSettings.shared.colorTheme = dark ? .navy : .paper
+        ContextTheme.themeChanged()
+        let controller = ContextWindowController(workspace: Workspace(vault: BaseVault(root: root)), live: false)
+        let window = controller.window
+        defer { window.orderOut(nil) }
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.setFrame(NSRect(origin: NSPoint(x: 80, y: 80), size: boardWindowSize), display: true)
+        window.makeKeyAndOrderFront(nil)
+        try open(controller)
+        controller.render()
+        controller.chrome.pointer(nil, height: boardWindowSize.height)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        let tv = try #require(ContextTextView.active)
+        window.makeFirstResponder(tv)
+        then(tv)
+        if dark {
+            #expect(FileManager.default.fileExists(atPath: try boardPicture(window, number).path))
+        } else {
+            let folder = try #require(ProcessInfo.processInfo.environment["CONTEXT_BOARD_DIR"])
+            try windowPicture(window).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent("board-\(number).png"))
+        }
+        window.appearance = nil
+    }
+
+    @Test(.enabled(if: boardPicturesEnabled)) func board1WithMarks() throws {
+        try take(101) { $0.newNoteWithText(Self.kickoff) }
+    }
+
+    /// Today's note, exactly as the app makes it.
+    @Test(.enabled(if: boardPicturesEnabled)) func board1AsTheAppMakesIt() throws {
+        for (number, size) in [(102, 18.0), (103, 22)] {
+            try take(number, size: size) { $0.openDailyNote() }
+        }
+    }
+
+    @Test(.enabled(if: boardPicturesEnabled)) func aNoteFromObsidian() throws {
+        try take(104) { $0.newNoteWithText(Self.obsidian) }
+        try take(105, size: 22) { $0.newNoteWithText(Self.obsidian) }
+        try take(106, dark: false) { $0.newNoteWithText(Self.obsidian) }
+        // With the caret on the line with the links, which shows its marks.
+        try take(107, open: { $0.newNoteWithText(Self.obsidian) }) { $0.setSelectedRange(NSRange(location: 60, length: 0)) }
+    }
+
+    @Test(.enabled(if: boardPicturesEnabled)) func anEmptyNoteAndItsTitleBeingTyped() throws {
+        try take(108) { $0.newNote() }
+        try take(109, open: { $0.newNote() }) { $0.insertText("# Larkspur kick", replacementRange: $0.selectedRange()) }
+    }
+}

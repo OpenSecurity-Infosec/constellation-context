@@ -55,7 +55,7 @@ import Testing
         defer { desk.close() }
         let tv = try desk.overlayView()
         #expect(tv.held == nil)
-        #expect(tv.textContentStorage?.delegate == nil && tv.textLayoutManager?.delegate == nil)
+        #expect(!(tv.textContentStorage?.delegate is EditorHeld) && tv.textLayoutManager?.delegate == nil)
         try desk.ask("t-a", agent: "Sample Agent", [("link never expires", "link is good for an hour"), ("about scope", "about scope and dates")])
         await desk.settleHeld()
 

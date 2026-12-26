@@ -16,6 +16,15 @@ public enum CanvasTypography {
     public static let paragraphSpacing: CGFloat = 10 / 18
     /// Space between the title and the body (30 at 18).
     public static let titleSpacing: CGFloat = 30 / 18
+    /// A heading below the title is about as large as the text and semibold
+    /// (18 beside 17 on the canvas); a second top heading in one note is a
+    /// little larger.
+    public static func headingScale(_ level: Int) -> CGFloat { level == 1 ? 22 / 18 : level == 2 ? 19 / 18 : 1 }
+    /// Line height of a heading below the title.
+    public static func headingLineHeight(_ level: Int) -> CGFloat { level == 1 ? 32 / 18 : 28 / 18 }
+    /// More room above a heading than above a line, and less below it.
+    public static let headingAbove: CGFloat = 8 / 18
+    public static let headingBelow: CGFloat = 6 / 18
     /// Width of the column of text (640 at 18).
     public static let columnWidthRatio: CGFloat = 640 / 18
     /// The column never comes closer than this to a side of the window.
@@ -49,14 +58,37 @@ public enum CanvasTypography {
     public static func isProse(_ text: String) -> Bool { true }
 
     /// The range of a prose note's first line, including its line break, so
-    /// it can be set as the title. Nil for a blank first line.
+    /// it can be set as the title. Nil for a blank first line. In a note with
+    /// properties at the top it is the first line below them.
     public static func titleRange(in text: String) -> NSRange? {
         guard isProse(text) else { return nil }
         let ns = text as NSString
         guard ns.length > 0 else { return nil }
-        let line = ns.lineRange(for: NSRange(location: 0, length: 0))
+        var line = ns.lineRange(for: NSRange(location: 0, length: 0))
+        if let properties = propertiesRange(in: ns) {
+            let words = ns.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, range: NSRange(location: NSMaxRange(properties), length: ns.length - NSMaxRange(properties)))
+            guard words.location != NSNotFound else { return nil }
+            line = ns.lineRange(for: words)
+        }
         let content = ns.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines)
         return content.isEmpty ? nil : line
     }
 
+    /// The lines from `---` to `---` at the very top of a note, where
+    /// Obsidian keeps its properties. Nil when there are none.
+    public static func propertiesRange(in text: NSString) -> NSRange? {
+        guard text.length > 4, text.hasPrefix("---") else { return nil }
+        func isRule(_ line: NSRange) -> Bool { text.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines) == "---" }
+        var line = text.lineRange(for: NSRange(location: 0, length: 0))
+        guard isRule(line) else { return nil }
+        for _ in 0..<200 {
+            let next = NSMaxRange(line)
+            guard next < text.length else { return nil }
+            line = text.lineRange(for: NSRange(location: next, length: 0))
+            // A blank line means that the first one was only a rule.
+            if text.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+            if isRule(line) { return NSRange(location: 0, length: NSMaxRange(line)) }
+        }
+        return nil
+    }
 }

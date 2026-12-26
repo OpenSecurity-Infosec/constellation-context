@@ -110,11 +110,32 @@ enum ContextTheme {
     static var bodyFont: NSFont { .systemFont(ofSize: ContextSettings.shared.fontSize) }
 
     /// A prose note's first line: the system serif (New York), regular.
-    static var titleFont: NSFont {
+    static var titleFont: NSFont { titleFont(.regular) }
+
+    private static func titleFont(_ weight: NSFont.Weight) -> NSFont {
         let size = (ContextSettings.shared.fontSize * CanvasTypography.titleScale).rounded()
-        let sans = NSFont.systemFont(ofSize: size, weight: .regular)
+        let sans = NSFont.systemFont(ofSize: size, weight: weight)
         guard let serif = sans.fontDescriptor.withDesign(.serif) else { return sans }
         return NSFont(descriptor: serif, size: size) ?? sans
+    }
+
+    /// A heading below the title: the text's own type, semibold.
+    static func headingFont(_ level: Int, weight: NSFont.Weight = .semibold) -> NSFont {
+        .systemFont(ofSize: (ContextSettings.shared.fontSize * CanvasTypography.headingScale(level)).rounded(), weight: weight)
+    }
+
+    /// Bold words on a line set in `font`, at the same size.
+    static func strongFont(on font: NSFont) -> NSFont {
+        guard font != bodyFont else { return .systemFont(ofSize: font.pointSize, weight: .semibold) }
+        if font == titleFont { return titleFont(.semibold) }
+        // A heading is semibold already.
+        return .systemFont(ofSize: font.pointSize, weight: .bold)
+    }
+
+    /// The italic of a font. TextKit doesn't draw `.obliqueness`.
+    static func slantedFont(on font: NSFont) -> NSFont {
+        let traits = font.fontDescriptor.symbolicTraits.union(.italic)
+        return NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(traits), size: font.pointSize) ?? font
     }
 
     /// The height AppKit gives one line of a font with no extra room.
@@ -157,6 +178,17 @@ enum ContextTheme {
             font: titleFont, lineHeight: size * CanvasTypography.titleLineHeight,
             after: size * CanvasTypography.titleSpacing
         )
+    }
+
+    static func headingParagraph(_ level: Int) -> NSParagraphStyle {
+        let size = ContextSettings.shared.fontSize
+        let plain = rhythm(
+            font: headingFont(level), lineHeight: size * CanvasTypography.headingLineHeight(level),
+            after: size * CanvasTypography.headingBelow, lift: size / CanvasTypography.referenceSize
+        )
+        guard let style = plain.mutableCopy() as? NSMutableParagraphStyle else { return plain }
+        style.paragraphSpacingBefore += size * CanvasTypography.headingAbove
+        return style
     }
 
     /// Changes when anything the typography depends on changes.

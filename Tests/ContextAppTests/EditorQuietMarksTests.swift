@@ -1,0 +1,442 @@
+import AppKit
+@testable import ContextApp
+import ContextDomain
+import ContextStore
+import ContextVault
+import Foundation
+import Testing
+
+/// Markdown marks are drawn only on the lines the caret or the selection is
+/// on. What is asked here is what TextKit was given to draw and where it put
+/// it, never what `QuietMarks` thinks it did.
+@MainActor
+@Suite(.serialized) struct EditorQuietMarksTests {
+    // MARK: - What is on screen
+
+    /// A line as it is drawn: every letter that has a width.
+    func drawn(_ tv: ContextTextView, _ line: Int) -> String {
+        let text = tv.string as NSString
+        var at = 0
+        for _ in 0..<line { at = NSMaxRange(text.lineRange(for: NSRange(location: at, length: 0))) }
+        let range = text.paragraphRange(for: NSRange(location: at, length: 0))
+        var out = ""
+        for index in range.location..<NSMaxRange(range) where text.character(at: index) != 0x0A {
+            if width(tv, NSRange(location: index, length: 1)) > 0.05 { out += text.substring(with: NSRange(location: index, length: 1)) }
+        }
+        return out
+    }
+
+    func width(_ tv: ContextTextView, _ range: NSRange) -> CGFloat {
+        lay(tv)
+        return tv.rect(forCharacterRange: range)?.width ?? -1
+    }
+
+    func lay(_ tv: ContextTextView) {
+        if let layout = tv.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
+    }
+
+    /// Top and height of every paragraph.
+    func frames(_ tv: ContextTextView) -> [NSRect] {
+        lay(tv)
+        var out: [NSRect] = []
+        tv.textLayoutManager?.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
+            func round(_ value: CGFloat) -> CGFloat { (value * 1000).rounded() / 1000 }
+            out.append(NSRect(x: 0, y: round(fragment.layoutFragmentFrame.minY), width: 0, height: round(fragment.layoutFragmentFrame.height)))
+            return true
+        }
+        return out
+    }
+
+    func put(_ tv: ContextTextView, _ words: String, after offset: Int = 0) {
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: words).location + offset, length: 0))
+    }
+
+    /// A page by itself, with `text` and the caret on an empty last line.
+    func page(_ text: String) -> ContextTextView {
+        let tv = ContextTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 500))
+        tv.string = text + "\n"
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+        tv.refreshStyling()
+        return tv
+    }
+
+    func sized(_ size: CGFloat, _ body: () throws -> Void) rethrows {
+        let was = ContextSettings.shared.fontSize
+        defer { ContextSettings.shared.fontSize = was }
+        ContextSettings.shared.fontSize = size
+        try body()
+    }
+
+    static let obsidian = """
+    # Larkspur kickoff
+    Priya, Tom and Ada on the call
+    web app + VPN portal, **not** payroll
+    ## Scope and *dates*
+    - [ ] ask **Tom** for the `jump box` name
+    see [the statement of work](https://example.com/files/a_long_name_(v2)) and [[Rules of engagement|the rules]]
+    > quoted _words_ stay quoted
+    ### Later
+    one more line
+
+    """
+
+    // MARK: - Type
+
+    @Test func theTitleOfANoteTheAppMakesIsSetAsATitle() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-quiet-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = Workspace(vault: BaseVault(root: root))
+        guard case .note(let id) = try workspace.apply(.openDailyNote(date: Date(timeIntervalSince1970: 1_798_200_000), timeZone: .gmt)) else { throw WorkspaceError.noSuchNote }
+        let text = try #require(workspace.store(for: .scratch).liveNotes.first { $0.id == id }).text
+        #expect(text.hasPrefix("# 20"))
+        for size in [18.0, 22] {
+            sized(size) {
+                let tv = page(text)
+                for index in 0..<12 { #expect(tv.textStorage?.attribute(.font, at: index, effectiveRange: nil) as? NSFont == ContextTheme.titleFont) }
+                #expect(drawn(tv, 0) == String(text.prefix(12).dropFirst(2)))
+                let quiet = frames(tv)
+                tv.setSelectedRange(NSRange(location: 4, length: 0))
+                #expect(drawn(tv, 0) == String(text.prefix(12)))
+                #expect(tv.textStorage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == ContextTheme.color(.tertiary))
+                #expect(frames(tv) == quiet)
+            }
+        }
+    }
+
+    @Test func boldKeepsTheTypeOfItsLine() throws {
+        let tv = page("# A **strong** title\n## A **strong** heading\na **strong** word\n# Another")
+        let text = tv.string as NSString, storage = try #require(tv.textStorage)
+        func font(_ words: String, _ line: Int) -> NSFont? {
+            var at = 0
+            for _ in 0..<line { at = NSMaxRange(text.lineRange(for: NSRange(location: at, length: 0))) }
+            return storage.attribute(.font, at: text.range(of: words, range: text.lineRange(for: NSRange(location: at, length: 0))).location, effectiveRange: nil) as? NSFont
+        }
+        #expect(font("title", 0) == ContextTheme.titleFont)
+        #expect(font("strong", 0)?.pointSize == ContextTheme.titleFont.pointSize)
+        #expect(font("strong", 0)?.familyName == ContextTheme.titleFont.familyName && font("strong", 0) != ContextTheme.titleFont)
+        #expect(font("heading", 1) == ContextTheme.headingFont(2))
+        #expect(font("strong", 1)?.pointSize == ContextTheme.headingFont(2).pointSize)
+        #expect(font("word", 2) == ContextTheme.bodyFont && font("strong", 2)?.pointSize == ContextTheme.bodyFont.pointSize && font("strong", 2) != ContextTheme.bodyFont)
+        #expect(font("Another", 3) == ContextTheme.headingFont(1))
+    }
+
+    @Test func propertiesAtTheTopAreNoTitle() throws {
+        let tv = page("---\ntags: [a, b]\nname: __x__\n---\n\n# Larkspur\nbody")
+        let storage = try #require(tv.textStorage), text = tv.string as NSString
+        func font(_ words: String) -> NSFont? { storage.attribute(.font, at: text.range(of: words).location, effectiveRange: nil) as? NSFont }
+        #expect(font("---") == ContextTheme.bodyFont && font("Larkspur") == ContextTheme.titleFont && font("body") == ContextTheme.bodyFont)
+        #expect(drawn(tv, 0) == "---" && drawn(tv, 2) == "name: __x__" && drawn(tv, 5) == "Larkspur")
+        // Without the last rule there are none, and the first line is the title.
+        tv.insertText("x", replacementRange: NSRange(location: text.range(of: "---\n\n").location, length: 0))
+        #expect(storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == ContextTheme.titleFont)
+        #expect(storage.attribute(.font, at: (tv.string as NSString).range(of: "Larkspur").location, effectiveRange: nil) as? NSFont == ContextTheme.headingFont(1))
+    }
+
+    @Test func emphasisLooksDifferentWithoutItsMarks() throws {
+        let tv = page("# A *slanted* title\n*one* __two__ ***three*** _four **five**_ **six *seven***")
+        let storage = try #require(tv.textStorage), text = tv.string as NSString
+        func traits(_ word: String) -> NSFontDescriptor.SymbolicTraits { (storage.attribute(.font, at: text.range(of: word).location, effectiveRange: nil) as? NSFont)?.fontDescriptor.symbolicTraits.intersection([.bold, .italic]) ?? [] }
+        #expect(traits("slanted") == .italic && traits("title") == [] && traits("one") == .italic && traits("two") == .bold)
+        #expect(traits("three") == [.bold, .italic] && traits("four") == .italic && traits("five") == [.bold, .italic])
+        #expect((storage.attribute(.font, at: text.range(of: "slanted").location, effectiveRange: nil) as? NSFont)?.familyName == ContextTheme.titleFont.familyName)
+    }
+
+    // MARK: - Which marks
+
+    @Test(arguments: [
+        ("**not** payroll", "not payroll"), ("__not__ payroll", "not payroll"), ("*it* and _it_", "it and it"), ("***both***", "both"), ("**_both_**", "both"),
+        ("**bold *and slanted* words**", "bold and slanted words"), ("`code` and ``co`de``", "code and co`de"), ("**the `x` flag**", "the x flag"),
+        ("## Heading", "Heading"), ("###### Six", "Six"), ("####### Seven", "####### Seven"), ("#tag", "#tag"), ("## ", "## "), ("#  ", "#  "),
+        ("[[Note]] and [[Folder/Note|this]]", "Note and this"), ("[words](https://example.com/a_(b)) end", "words end"), ("[**bold**](x.md)", "bold"),
+        ("![[picture.png]] ![alt](a.png)", "![[picture.png]] ![alt](a.png)"), ("[ ](x)", "[ ](x)"), ("- [x] done **now**", "- [x] done now"), ("* one *two*", "* one two"),
+        ("1. **one**", "1. one"), ("> **said**", "> said"), ("***", "***"), ("---", "---"), ("****", "****"),
+        // No marks at all.
+        ("2 * 3 * 4", "2 * 3 * 4"), ("2*(a+b)*c", "2*(a+b)*c"), ("a_snake_name and b_c", "a_snake_name and b_c"), (#"\*not\* so \`this\`"#, #"\*not\* so \`this\`"#),
+        ("** no ** and * no *", "** no ** and * no *"), ("price* and cost*", "price* and cost*"), ("https://example.com/_a_/b", "https://example.com/_a_/b"),
+        ("`**code**` ` `", "**code** ` `"), ("[[_private_ list]]", "_private_ list"), ("**open", "**open"), ("[a] (b) [c]", "[a] (b) [c]"),
+        // Beyond ASCII, where a letter can be more than one unit.
+        ("**größe** 👩‍👩‍👧 *é*", "größe 👩‍👩‍👧 é"),
+    ])
+    func marksThatAreLeftOut(line: String, expected: String) throws {
+        let tv = page("Title\n" + line + "\nend")
+        let storage = try #require(tv.textStorage), content = try #require(tv.textContentStorage)
+        let range = (tv.string as NSString).lineRange(for: NSRange(location: 6, length: 0))
+        let paragraph = content.delegate?.textContentStorage?(content, textParagraphWith: range)?.attributedString ?? storage.attributedSubstring(from: range)
+        #expect(paragraph.length == range.length, "of the same length, or the caret would count wrong")
+        let out = NSMutableString()
+        paragraph.enumerateAttribute(.font, in: NSRange(location: 0, length: paragraph.length)) { font, part, _ in
+            if (font as? NSFont)?.pointSize ?? 18 > 1 { out.append((paragraph.string as NSString).substring(with: part)) }
+        }
+        #expect((out as String).trimmingCharacters(in: .newlines) == expected)
+        // And with the caret there all of it is back.
+        tv.setSelectedRange(NSRange(location: 6, length: 0))
+        #expect(content.delegate?.textContentStorage?(content, textParagraphWith: (tv.string as NSString).lineRange(for: NSRange(location: 6, length: 0))) == nil)
+    }
+
+    @Test func fencesStayAsTheyAre() {
+        let tv = page("Title\n```sh\n# a comment\n**x** `y`\n```\n# Heading")
+        #expect((1...5).map { drawn(tv, $0) } == ["```sh", "# a comment", "**x** `y`", "```", "Heading"])
+    }
+
+    // MARK: - Coming and going
+
+    @Test(arguments: [18.0, 22]) func onlyTheCaretsLineShowsItsMarksAndNothingMoves(size: Double) throws {
+        let was = ContextSettings.shared.fontSize
+        defer { ContextSettings.shared.fontSize = was }
+        ContextSettings.shared.fontSize = size
+        let desk = try Desk(Self.obsidian)
+        defer { desk.close() }
+        for tv in [try desk.overlayView(), try desk.libraryView()] {
+            let lines = Self.obsidian.components(separatedBy: "\n")
+            let quiet = ["Larkspur kickoff", lines[1], "web app + VPN portal, not payroll", "Scope and dates", "- [ ] ask Tom for the jump box name",
+                         "see the statement of work and the rules", "> quoted words stay quoted", "Later", "one more line"]
+            #expect((0..<9).map { drawn(tv, $0) } == quiet)
+            let before = frames(tv)
+            var at = 0
+            for line in 0..<9 {
+                tv.setSelectedRange(NSRange(location: at + 2, length: 0))
+                #expect((0..<9).map { drawn(tv, $0) } == quiet.enumerated().map { $0.offset == line ? lines[line] : $0.element })
+                // The long link needs a second line on a narrow page.
+                if line != 5 { #expect(frames(tv) == before, "line \(line)") }
+                at += (lines[line] as NSString).length + 1
+            }
+            // A selection shows every line it is on, and no other.
+            tv.setSelectedRange(NSRange(location: 3, length: (Self.obsidian as NSString).range(of: "## Scope").location - 3 + 1))
+            #expect((0..<9).map { drawn(tv, $0) } == Array(lines[0...3]) + Array(quiet[4...]))
+            tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+            #expect(frames(tv) == before)
+        }
+    }
+
+    @Test func theLineBeingTypedOnKeepsItsMarks() throws {
+        let desk = try Desk("# 2026-12-25\n\n")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        desk.type("## A **bold** word", into: tv)
+        #expect(drawn(tv, 2) == "## A **bold** word" && drawn(tv, 0) == "2026-12-25")
+        tv.insertNewline(nil)
+        #expect(drawn(tv, 2) == "A bold word")
+        desk.type("- `x` and _y_", into: tv)
+        #expect(drawn(tv, 3) == "- `x` and _y_")
+        tv.moveUp(nil)
+        #expect(drawn(tv, 2) == "## A **bold** word" && drawn(tv, 3) == "- x and y")
+        // Joining two lines, and taking it back.
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: "- `x`").location, length: 0))
+        tv.deleteBackward(nil)
+        #expect(drawn(tv, 2) == "## A **bold** word- `x` and _y_")
+        tv.stepThroughHistory(undo: true)
+        #expect(tv.string == "# 2026-12-25\n\n## A **bold** word\n- `x` and _y_")
+        #expect(drawn(tv, 2) == "A bold word" && drawn(tv, 3) == "- `x` and _y_")
+        // Text from elsewhere above it moves the caret's line, which still shows.
+        tv.show("# 2026-12-25\n\n**new**\n## A **bold** word\n- `x` and _y_", asStep: false)
+        #expect((2...4).map { drawn(tv, $0) } == ["new", "A bold word", "- `x` and _y_"])
+    }
+
+    @Test func everythingElseSeesTheWholeText() throws {
+        let desk = try Desk(Self.obsidian)
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        let steps = tv.stepCount
+        for at in stride(from: 0, to: (Self.obsidian as NSString).length, by: 7) { tv.setSelectedRange(NSRange(location: at, length: at % 3)) }
+        #expect(tv.string == Self.obsidian && tv.accessibilityValue() as? String == Self.obsidian && tv.stepCount == steps)
+        #expect(try desk.file() == Self.obsidian)
+        let board = NSPasteboard(name: .init("context-quiet-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        tv.setSelectedRange(NSRange(location: 0, length: (Self.obsidian as NSString).length))
+        tv.writeSelection(to: board, types: tv.writablePasteboardTypes)
+        #expect(board.string(forType: .string) == Self.obsidian)
+        // Nothing small or clear is in the text to be typed on with.
+        tv.textStorage?.enumerateAttributes(in: NSRange(location: 0, length: (Self.obsidian as NSString).length)) { attributes, _, _ in
+            #expect((attributes[.font] as? NSFont)?.pointSize ?? 0 > 10 && attributes[.foregroundColor] as? NSColor != .clear)
+        }
+    }
+
+    @Test func anInputMethodIsLeftAlone() throws {
+        let desk = try Desk("# Title\n**one** two\n**three** ")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        tv.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: tv.selectedRange())
+        #expect(drawn(tv, 2) == "**three** ni" && drawn(tv, 1) == "one two" && tv.hasMarkedText())
+        tv.insertText("你", replacementRange: tv.markedRange())
+        #expect(tv.string.hasSuffix("**three** 你") && drawn(tv, 2) == "**three** 你" && drawn(tv, 1) == "one two")
+    }
+
+    @Test func vimMovesThroughTheWholeText() throws {
+        let desk = try Desk(Self.obsidian)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), window = try #require(tv.window)
+        tv.setVim(on: true)
+        defer { tv.setVim(on: false) }
+        for key in VimEditor.keys("<Esc>3G0") { VimPage.event(key, in: window).map(tv.keyDown) }
+        #expect(drawn(tv, 2) == "web app + VPN portal, **not** payroll" && drawn(tv, 3) == "Scope and dates")
+        for key in VimEditor.keys("f*") { VimPage.event(key, in: window).map(tv.keyDown) }
+        #expect(tv.selectedRange().location == (tv.string as NSString).range(of: "**not").location)
+        for key in VimEditor.keys("lllj") { VimPage.event(key, in: window).map(tv.keyDown) }
+        // The column counts letters of the text, 25 of them, and that line has 20.
+        #expect(tv.selectedRange().location == (tv.string as NSString).range(of: "*dates*").location + 6)
+        #expect(drawn(tv, 2) == "web app + VPN portal, not payroll" && drawn(tv, 3) == "## Scope and *dates*")
+        for key in VimEditor.keys("Vj") { VimPage.event(key, in: window).map(tv.keyDown) }
+        #expect(drawn(tv, 4) == "- [ ] ask **Tom** for the `jump box` name")
+    }
+
+    @Test func marksAnAIWouldChangeAreDrawn() async throws {
+        let desk = try Desk("# Title\nthe **link never** expires, _or_ so\n**other** words\nlast\n")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        try desk.ask("t-a", [("**link never**", "**link always**"), ("last", "**last**")])
+        await desk.settleHeld()
+        #expect(tv.held?.marks.count == 2)
+        #expect(drawn(tv, 0) == "Title" && drawn(tv, 2) == "other words")
+        #expect(!drawn(tv, 1).contains("_"))
+        #expect(tv.string.contains("the **link never** expires"))
+        // The change kept, the page is an ordinary one again.
+        tv.heldPage?.keep()
+        await desk.settleHeld()
+        #expect(tv.string.contains("**link always**"))
+        #expect(drawn(tv, 1) == "the link always expires, or so")
+    }
+
+    // MARK: - The mouse
+
+    func click(_ tv: ContextTextView, at point: NSPoint, count: Int = 1) throws {
+        let window = try #require(tv.window)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: tv.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: type == .leftMouseDown ? 1 : 0))
+        }
+        nonisolated(unsafe) let down = try event(.leftMouseDown), up = try event(.leftMouseUp)
+        // The text view waits for the button in a loop of its own, and that
+        // stops the run loop around it. It must be one of ours: with the
+        // outermost one the test process ends.
+        var isDone = false
+        RunLoop.main.perform {
+            MainActor.assumeIsolated {
+                NSApplication.shared.postEvent(up, atStart: true)
+                tv.mouseDown(with: down)
+                isDone = true
+            }
+        }
+        while !isDone { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
+    }
+
+    @Test(arguments: [18.0, 22]) func aClickGoesToTheLetterThatWasClicked(size: Double) throws {
+        let was = ContextSettings.shared.fontSize
+        defer { ContextSettings.shared.fontSize = was }
+        ContextSettings.shared.fontSize = size
+        let desk = try Desk(Self.obsidian)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), text = tv.string as NSString
+        let end = NSRange(location: text.length, length: 0)
+        desk.pump(0.2)
+        for (words, line) in [("Larkspur kickoff", 0), ("not", 2), ("payroll", 2), ("Scope and", 3), ("dates", 3), ("Tom", 4), ("jump box", 4), ("name", 4), ("the statement of work", 5), ("Later", 7)] {
+            let place = text.range(of: words, range: text.range(of: Self.obsidian.components(separatedBy: "\n")[line]))
+            for index in place.location..<NSMaxRange(place) {
+                for isLeft in [true, false] {
+                    tv.setSelectedRange(end)
+                    tv.scrollRangeToVisible(place)
+                    lay(tv)
+                    let letter = try #require(tv.rect(forCharacterRange: NSRange(location: index, length: 1)))
+                    try click(tv, at: NSPoint(x: isLeft ? letter.minX + letter.width * 0.2 : letter.maxX - letter.width * 0.2, y: letter.midY))
+                    #expect(tv.selectedRange() == NSRange(location: isLeft ? index : index + 1, length: 0), "\(words), letter \(index - place.location), \(isLeft ? "left" : "right") half")
+                    #expect(drawn(tv, line) == Self.obsidian.components(separatedBy: "\n")[line])
+                }
+            }
+        }
+    }
+
+    @Test func aDoubleClickTakesTheWordThatWasClicked() throws {
+        let desk = try Desk(Self.obsidian)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), text = tv.string as NSString
+        desk.pump(0.2)
+        for words in ["kickoff", "not", "payroll", "dates", "rules"] {
+            tv.setSelectedRange(NSRange(location: text.length, length: 0))
+            tv.scrollRangeToVisible(text.range(of: words, options: .backwards))
+            lay(tv)
+            let place = text.range(of: words, options: .backwards), letter = try #require(tv.rect(forCharacterRange: NSRange(location: place.location + 1, length: 1)))
+            let point = NSPoint(x: letter.midX, y: letter.midY)
+            try click(tv, at: point)
+            try click(tv, at: point, count: 2)
+            #expect(tv.selectedRange() == place, "\(words)")
+        }
+    }
+
+    @Test func theAddressOpensFromTheWords() throws {
+        let tv = page(Self.obsidian)
+        var opened: [String] = []
+        tv.onOpenURL = { opened.append($0.absoluteString) }
+        put(tv, "statement of work")
+        #expect(tv.openURLAtCaret())
+        #expect(opened == ["https://example.com/files/a_long_name_(v2)"])
+        put(tv, "payroll")
+        #expect(!tv.openURLAtCaret())
+    }
+
+    // MARK: - Long notes
+
+    /// Only the line the caret left and the one it came to are laid out anew.
+    @Test func aBigNoteCostsTwoLines() throws {
+        let line = "a line with **bold** words and `code`\n", count = 100_000
+        let desk = try Desk("# Title\n" + String(repeating: line, count: count) + "end")
+        defer { desk.close() }
+        let tv = try desk.overlayView(), storage = try #require(tv.textStorage)
+        final class Seen: @unchecked Sendable { var letters = 0, edits = 0 }
+        let seen = Seen()
+        let token = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: storage, queue: nil) { note in
+            let storage = note.object as? NSTextStorage
+            seen.letters += storage?.editedRange.length ?? 0
+            seen.edits += 1
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        let size = (line as NSString).length
+        for place in [count / 2, count / 2 + 1, 3, count - 1] {
+            seen.letters = 0
+            seen.edits = 0
+            tv.setSelectedRange(NSRange(location: 8 + place * size + 5, length: 0))
+            #expect(seen.letters <= 2 * size && seen.edits <= 2)
+        }
+        /// One thing timed a few times, the quickest counts: the Mac is shared.
+        func time(_ name: String, _ count: Int = 5, _ body: (Int) -> Void) {
+            var best = Double.infinity
+            for n in 0..<count {
+                let started = Date()
+                body(n)
+                best = min(best, Date().timeIntervalSince(started))
+            }
+            print("bench \(name): \(Int(best * 1_000_000)) us")
+        }
+        time("caret far away") { tv.setSelectedRange(NSRange(location: 8 + ($0 % 2 == 0 ? 50_000 : 3 + $0) * size, length: 0)) }
+        time("caret one line down", 20) { tv.setSelectedRange(NSRange(location: 8 + (50_000 + $0) * size, length: 0)) }
+        time("everything selected and not", 3) { _ in
+            tv.setSelectedRange(NSRange(location: 0, length: (tv.string as NSString).length))
+            tv.setSelectedRange(NSRange(location: 8 + 50_000 * size, length: 0))
+        }
+        time("a key", 8) { _ in desk.type("x", into: tv) }
+        time("return and back", 3) { _ in tv.insertNewline(nil); tv.deleteBackward(nil) }
+        time("all of it styled", 2) { _ in tv.refreshStyling() }
+    }
+
+    /// Above the caret a long address goes away and its line gets shorter:
+    /// the caret's line stays where it is on the screen.
+    @Test func theCaretsLineStandsStillInTheMiddleOfALongNote() throws {
+        let filler = String(repeating: "a line of plain words\n", count: 60)
+        let link = "read [the words](https://example.com/" + String(repeating: "a-long-path/", count: 12) + ") now"
+        let desk = try Desk("# Title\n" + filler + link + "\nbelow it\n" + filler)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), clip = try #require(tv.enclosingScrollView?.contentView)
+        put(tv, "below it")
+        let below = tv.selectedRange().location
+        put(tv, "the words")
+        lay(tv)
+        clip.scroll(to: NSPoint(x: 0, y: try #require(tv.top(of: tv.selectedRange().location)) - 150))
+        desk.pump(0.2)
+        func top() throws -> CGFloat { try #require(tv.top(of: below)) - clip.bounds.minY }
+        let before = try top()
+        try #require(before > 150 && before < clip.bounds.height, "\(before)")
+        put(tv, "below it")
+        desk.pump(0.1)
+        let after = try top()
+        #expect(abs(after - before) < 1.5, "\(before) \(after)")
+        #expect(drawn(tv, 61) == "read the words now")
+    }
+}
