@@ -15,6 +15,7 @@ enum WalkthroughContent: Sendable {
     case sentence(String)
 
     static let gone = "This isn’t in Context anymore."
+    static let notReady = "Context is getting ready to read pictures on this Mac. This can take a few minutes."
 }
 
 /// The rows of one table, after the filter.
@@ -54,7 +55,9 @@ actor WalkthroughLoader {
         guard let allowed = gate.open(pane.path) else { return .sentence(WalkthroughContent.gone) }
         guard let file = allowed.file else { return .sentence("This file is too large to show here.") }
         let content: WalkthroughContent
-        do { content = try await read(file, pane) } catch is CancellationError { throw CancellationError() } catch {
+        do { content = try await read(file, pane) } catch is CancellationError { throw CancellationError() } catch VisualDocumentError.visionNotReady {
+            content = .sentence(WalkthroughContent.notReady)
+        } catch {
             // Never a system message, which could name a path.
             content = .sentence((error as? DocumentError)?.message ?? (error as? VisualDocumentError)?.message
                 ?? (error as? TableError)?.message ?? (error as? BoardFileError)?.errorDescription ?? "Context can’t open this file.")
@@ -106,6 +109,8 @@ actor WalkthroughLoader {
             guard document.file.hash == file.hash else { throw DocumentError.changedWhileReading }
             known[path] = document
             return document
+        // The finder tells errors as sentences only.
+        case .problem(VisualDocumentError.visionNotReady.message): throw VisualDocumentError.visionNotReady
         case .problem(let sentence): throw TableError(sentence)
         default: throw DocumentError.changedWhileReading
         }

@@ -31,6 +31,12 @@ final class WalkthroughModel {
     var progress: String { "\(index + 1) of \(walkthrough.steps.count)" }
     var isReady: Bool { contents.allSatisfy { $0 != nil } }
 
+    /// The Mac isn't ready to open pictures yet.
+    func isWaiting(_ number: Int) -> Bool {
+        guard contents.indices.contains(number), case .sentence(WalkthroughContent.notReady)? = contents[number] else { return false }
+        return true
+    }
+
     /// The project all files of this step are in, for the top of the window.
     var place: String {
         let projects = Set(step.panes.map { pane -> String in
@@ -64,6 +70,15 @@ final class WalkthroughModel {
                 for await found in group {
                     guard let self, !Task.isCancelled, let (number, content) = found else { continue }
                     self.contents[number] = content
+                }
+            }
+            // On a new Mac a picture can't be opened for the first minutes.
+            // The pane says so, and shows it as soon as it can.
+            for (number, pane) in panes.enumerated() {
+                while !Task.isCancelled, self?.isWaiting(number) == true {
+                    try? await Task.sleep(for: .seconds(3))
+                    guard !Task.isCancelled, let content = try? await loader.load(pane), !Task.isCancelled else { break }
+                    self?.contents[number] = content
                 }
             }
             // Finding the words in a picture is slow, so the next one is

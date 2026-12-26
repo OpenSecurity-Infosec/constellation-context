@@ -91,10 +91,10 @@ public struct ShowTool: ContextTool {
     static func checked(_ arguments: [String: JSONValue], _ context: ToolContext) async throws -> ShowRequest {
         // Everything about the call is checked before any file is looked for,
         // so a mistake reads the same whether or not the file is there.
-        let request = try request(arguments)
+        let asked = try request(arguments)
         var allowed: [(gate: FileGate, file: FileGate.Allowed)] = []
         let checked: ShowRequest
-        switch request {
+        switch asked {
         case .original(let path):
             checked = .original(path: try await original(path, context, &allowed))
         case .walkthrough(var walkthrough):
@@ -103,10 +103,10 @@ public struct ShowTool: ContextTool {
                 for (number, pane) in step.panes.enumerated() {
                     let file: FileGate.Allowed
                     if let found = known[pane.path] { file = found } else {
-                        let asked = await gate(pane.path, context)
-                        file = try open(pane.path, asked)
+                        let look = await gate(pane.path, context)
+                        file = try open(pane.path, look)
                         known[pane.path] = file
-                        allowed.append((asked, file))
+                        allowed.append((look, file))
                     }
                     if let problem = pane.mismatch(with: file.file.kind) { throw ToolError.message("Step \(index + 1): " + problem) }
                     // With parts left out, a word about its columns could be one of those parts.

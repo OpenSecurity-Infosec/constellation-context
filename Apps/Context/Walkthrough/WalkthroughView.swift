@@ -65,7 +65,13 @@ struct WalkthroughView: View {
 
     @ViewBuilder
     private func panes(_ size: CGSize) -> some View {
-        let count = model.step.panes.count
+        // Taken once: SwiftUI can ask for an old pane again after the step has
+        // changed, and the new one may have fewer.
+        let (step, contents, index) = (model.step, model.contents, model.index)
+        let count = step.panes.count
+        let pane = { (number: Int) in
+            self.pane(number, of: step, content: contents.indices.contains(number) ? contents[number] : nil, index: index)
+        }
         if count == 1 {
             pane(0)
         } else if size.width < WalkthroughLook.narrow {
@@ -90,15 +96,15 @@ struct WalkthroughView: View {
         }
     }
 
-    private func pane(_ number: Int) -> some View {
+    private func pane(_ number: Int, of step: Walkthrough.Step, content: WalkthroughContent?, index: Int) -> some View {
         WalkthroughPaneView(
-            pane: model.step.panes[number],
-            content: model.contents.indices.contains(number) ? model.contents[number] : nil,
-            caption: number == 0 ? model.step.caption : nil,
-            isAtFoot: number == model.step.panes.count - 1 || number == 0)
+            pane: step.panes[number],
+            content: content,
+            caption: number == 0 ? step.caption : nil,
+            isAtFoot: number == step.panes.count - 1 || number == 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // Another step is another pane, also when it shows the same file.
-        .id("\(model.index)-\(number)")
+        .id("\(index)-\(number)")
     }
 
     // MARK: The pill
@@ -391,7 +397,8 @@ final class BoardStillView: NSView {
     private var themeWatch: WhiteboardThemeWatch?
 
     init(file: BoardFile, shape: String?, zoom: Double) {
-        editor = BoardEditor(file: file)
+        let editor = BoardEditor(file: file)
+        self.editor = editor
         self.zoom = zoom
         marked = shape.flatMap { id in
             guard editor.visibleElements.contains(where: { $0.id == id }) else { return nil }

@@ -42,7 +42,7 @@ import Testing
         try SampleFiles.write(WhiteboardBoardTests.network(), "Projects/Larkspur/Larkspur network.excalidraw", in: root)
         try SampleFiles.write(SampleFiles.pdf(), "Projects/Larkspur/Scope.pdf", in: root)
         try SampleFiles.database("Projects/Larkspur/hosts.sqlite", in: root, """
-        CREATE TABLE scans(id INTEGER, finished TEXT); INSERT INTO scans VALUES(1, 'Dec 24');
+        CREATE TABLE batches(id INTEGER, finished TEXT); INSERT INTO batches VALUES(1, 'Dec 24');
         CREATE TABLE hosts(name TEXT, address TEXT, ports TEXT);
         INSERT INTO hosts VALUES('lk-dc-01','10.20.0.10','88, 445'),('lk-vpn-01','10.20.9.2','443, 8443'),('lk-admin-01','10.20.9.7','443'),
         ('lk-jump-01','10.20.9.5','22, 443'),('lk-twin','10.20.9.8','80'),('lk-twin','10.20.9.9','80');
@@ -120,7 +120,8 @@ import Testing
         #expect(!shown.takes(try key(12, "q", .command, in: window)))
         #expect(shown.takes(try key(124, in: window)))
         #expect(shown.model.index == 1)
-        #expect(shown.takes(try key(123, in: window)) && shown.takes(try key(123, in: window)))
+        #expect(shown.takes(try key(123, in: window)))
+        #expect(shown.takes(try key(123, in: window)))
         #expect(shown.model.index == 0)
         for _ in 0..<9 { shown.model.next() }
         #expect(shown.model.index == 3)
@@ -134,8 +135,9 @@ import Testing
         #expect(scroll.contentView.bounds.origin == place)
         #expect(window.frame == size)
         #expect(try desk.file() == text)
-        // And typing works as before.
-        #expect(!shown.takes(try key(0, "a", in: window)) || shown.view == nil)
+        // And what is typed goes into it again.
+        page.insertText("Typed", replacementRange: page.selectedRange())
+        #expect(page.string.contains("Typed"))
     }
 
     @Test func anotherOneTakesItsPlaceAndAHiddenWindowHidesAgain() async throws {
@@ -240,15 +242,15 @@ import Testing
         let hosts = try await WalkthroughLoader.table(url, Self.tablePane)
         #expect(hosts.rows.map { $0[0].displayText } == ["lk-vpn-01", "lk-admin-01", "lk-jump-01"])
         #expect(hosts.marked == 1 && hosts.remark == nil && hosts.monospaced.contains(1))
-        func hosts(_ row: String, _ value: String) async throws -> WalkthroughTable {
+        func look(_ row: String, _ value: String) async throws -> WalkthroughTable {
             try await WalkthroughLoader.table(url, .init(path: "", point: .row(row), filter: .init(column: "ports", comparison: .isEqual, value: value)))
         }
-        let twins = try await hosts("lk-twin", "80")
+        let twins = try await look("lk-twin", "80")
         #expect(twins.marked == nil && twins.remark?.contains("2 rows") == true)
-        let missing = try await hosts("lk-none", "80")
+        let missing = try await look("lk-none", "80")
         #expect(missing.marked == nil && missing.remark != nil)
         // A value is only ever a value.
-        #expect(try await hosts("x", "80' OR '1'='1").rows.isEmpty)
+        #expect(try await look("x", "80' OR '1'='1").rows.isEmpty)
         #expect(try await WalkthroughLoader.table(url, .init(path: "", point: .row("1"))).marked == 0, "the `id` column of the first table")
     }
 
@@ -291,13 +293,13 @@ import Testing
         // 117, 317 and 417 are the other steps, 517 a narrow window, 617 a light theme.
         for (step, number) in [(0, 117), (1, 17), (2, 317), (3, 417)] {
             while model.index < step { model.next() }
-            try await until("step \(step)") { model.isReady }
+            try await until("step \(step)") { model.isReady && !model.contents.indices.contains(where: model.isWaiting) }
             for content in model.contents { if case .sentence(let text)? = content { Issue.record("step \(step): \(text)") } }
             try await Task.sleep(for: .milliseconds(400))
             try boardPicture(window, number)
         }
         while model.index > 1 { model.previous() }
-        try await until("the second step again") { model.isReady }
+        try await until("the second step again") { model.isReady && !model.contents.indices.contains(where: model.isWaiting) }
         ContextSettings.shared.colorTheme = try #require(ColorTheme.allCases.first { $0 != .navy })
         ContextTheme.themeChanged()
         window.appearance = NSAppearance(named: .aqua)

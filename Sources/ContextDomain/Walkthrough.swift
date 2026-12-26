@@ -192,6 +192,8 @@ extension Walkthrough.Filter {
         var value = rest.trimmingCharacters(in: .whitespaces)
         if value.count >= 2, value.first == "\"", value.last == "\"" {
             value = String(value.dropFirst().dropLast())
+            // "a" or "b" is two values.
+            guard !value.contains("\"") else { throw Mistake(message: help) }
         } else {
             // More than one condition, or a query. Neither means what it says here.
             let words = value.lowercased().split(whereSeparator: \.isWhitespace)
