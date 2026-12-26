@@ -257,7 +257,7 @@ final class EditorVim: NSObject {
         let isVisual = engine.mode.isVisual
         if isVisual != isShowingVisual {
             isShowingVisual = isVisual
-            view.selectedTextAttributes = isVisual ? [.backgroundColor: ContextTheme.accent.withAlphaComponent(0.3)] : plainSelection
+            view.selectedTextAttributes = isVisual ? [.backgroundColor: ContextTheme.color(.strategy).withAlphaComponent(0.28)] : plainSelection
         }
         placeCursor()
     }
@@ -325,7 +325,7 @@ extension ContextTextView {
         let baseline = isBlank ? place.frame.maxY + font.descender.rounded() : place.frame.minY + place.baseline
         var letter: NSAttributedString?
         if !isBlank {
-            letter = NSAttributedString(string: text.substring(with: character), attributes: [.font: font, .foregroundColor: ContextTheme.editorBackground])
+            letter = NSAttributedString(string: text.substring(with: character), attributes: [.font: font, .foregroundColor: ContextTheme.color(.deep)])
         }
         // Before some letters a wide one gets less room than it takes.
         // A character with an AI's words in front of it takes their room too.
@@ -337,7 +337,7 @@ extension ContextTextView {
     }
 }
 
-/// Ink with the letter in the colour of the paper. It lies over the text and
+/// Ink with the letter in the colour of the deepest well. It lies over the text and
 /// draws the letter again, so the text's own attributes stay as they are.
 final class VimCursorView: NSView {
     private var block = VimBlock(frame: .zero, baseline: 0)
@@ -353,7 +353,7 @@ final class VimCursorView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        ContextTheme.accent.setFill()
+        ContextTheme.ink.setFill()
         bounds.fill()
         guard let letter = block.letter, let context = NSGraphicsContext.current?.cgContext else { return }
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)

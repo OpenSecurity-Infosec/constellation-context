@@ -140,7 +140,7 @@ private enum TestFeature: Feature {
     }
 
     @Test func onlySwitchesThatDoSomethingAreShown() {
-        #expect(MoreSwitch.shown == [.vim])
+        #expect(MoreSwitch.shown == [.vim, .typewriter, .spelling], "all three act: see EditorExtensionTests")
     }
 
     // MARK: Board 4

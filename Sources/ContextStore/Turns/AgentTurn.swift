@@ -89,6 +89,9 @@ public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
     public internal(set) var changes: [AgentChange] = []
     /// Every save this turn made, oldest first.
     var saves: [TurnSave] = []
+    /// What the last undo of each note took out, so that `redo` can put it
+    /// back. Nil in records written before the field existed.
+    var undone: [TurnUndo]?
     /// Note texts that `changes` and `saves` point into, by full hash.
     var texts: [String: Data] = [:]
 
@@ -148,6 +151,20 @@ struct TextSpot: Codable, Equatable, Sendable {
     var length: Int
 
     var range: Range<Int> { start..<(start + length) }
+}
+
+/// A note's saves that were taken back, and what is needed to put them back:
+/// the note's text before the undo, and a proof of the text the undo wrote.
+struct TurnUndo: Codable, Equatable, Sendable {
+    var path: String
+    var saves: [TurnSave]
+    var changes: [Int]
+    /// Full hash and size of what the undo wrote. Redo happens only while the
+    /// file is still exactly that.
+    var wrote: String
+    var wroteSize: Int
+    /// Key in `texts` of the note as it was before the undo.
+    var from: String
 }
 
 /// One write to one note, with the edits that reverse it.

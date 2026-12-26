@@ -8,10 +8,9 @@ enum MoreSwitch: String, CaseIterable {
     case typewriter = "general.typewriterScroll"
     case spelling = "general.spelling"
 
-    /// The switches the panel shows. Typewriter scroll and Spelling are left
-    /// out until feat/editor-extensions makes the editor react to them: a
-    /// control that does nothing is never shown. Add them back here then.
-    static let shown: [MoreSwitch] = [.vim]
+    /// The switches the panel shows. All three act: Vim in `VimSwitch`, the
+    /// other two in the editor (`EditorSwitches`).
+    static let shown: [MoreSwitch] = [.vim, .typewriter, .spelling]
 
     var title: String {
         switch self {
@@ -46,30 +45,33 @@ struct MoreSwitches {
 }
 
 extension MoreSwitch {
-    // FALLBACK, drop on merge with feat/editor-extensions: that branch adds
-    // `general.typewriterScroll` and `general.spelling` to `GeneralSettings`.
-    // Then these two read and write `ContextSettings.shared.general` like
-    // vim does, and `fallbackKey` and `defaults` go.
-    private static var defaults: UserDefaults { .standard }
-    private var fallbackKey: String { "ContextMoreSwitch." + rawValue }
-
     @MainActor var liveValue: Bool {
         switch self {
         case .vim: ContextSettings.shared.general.vimMode
-        case .typewriter: Self.defaults.bool(forKey: fallbackKey)
-        case .spelling: Self.defaults.object(forKey: fallbackKey) as? Bool ?? true
+        case .typewriter: ContextSettings.shared.general.typewriterScroll
+        case .spelling: ContextSettings.shared.general.spelling
+        }
+    }
+
+    /// Sets the value in the live settings and tells what reads it. Does not
+    /// save, so a test can use it.
+    @MainActor func store(_ on: Bool) {
+        switch self {
+        case .vim:
+            ContextSettings.shared.general.vimMode = on
+            VimSwitch.isOn = on
+        case .typewriter:
+            ContextSettings.shared.general.typewriterScroll = on
+            EditorSwitches.didChange()
+        case .spelling:
+            ContextSettings.shared.general.spelling = on
+            EditorSwitches.didChange()
         }
     }
 
     @MainActor func setLive(_ on: Bool) {
-        switch self {
-        case .vim:
-            ContextSettings.shared.general.vimMode = on
-            ContextSettings.shared.save()
-            VimSwitch.isOn = on
-        case .typewriter, .spelling:
-            Self.defaults.set(on, forKey: fallbackKey)
-        }
+        store(on)
+        ContextSettings.shared.save()
         NotificationCenter.default.post(name: MoreSwitches.changed, object: self)
     }
 }
