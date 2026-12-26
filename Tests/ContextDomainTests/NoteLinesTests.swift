@@ -46,7 +46,9 @@ import Testing
 
     @Test func followsAReworded() {
         #expect(found(2, list, list.replacingOccurrences(of: "the bank", with: "the bank before Friday")) == "- [ ] Call the bank before Friday")
-        #expect(found(2, list, list.replacingOccurrences(of: "Call the bank", with: "Ring the bank")) == "- [ ] Ring the bank")
+        #expect(found(2, list, list.replacingOccurrences(of: "Call the", with: "Call up the")) == "- [ ] Call up the bank")
+        // As different as another task would be.
+        #expect(found(2, list, list.replacingOccurrences(of: "the bank", with: "the plumber")) == nil)
     }
 
     @Test func aLineThatIsGoneIsNotFound() {

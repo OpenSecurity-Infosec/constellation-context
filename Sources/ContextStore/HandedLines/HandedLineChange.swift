@@ -3,7 +3,7 @@ import Foundation
 
 enum HandedLineChange {
     /// An insertion as an edit can say it: the fewest words before that place
-    /// that are in the note only once, and otherwise the lines after it. Words
+    /// that are in the note only once, otherwise the lines after it, or both. Words
     /// that reach into a password can't be named.
     static func make(adding new: String, at place: Int, in bytes: [UInt8]) -> AgentReplacement? {
         let secrets = BlackOut.cover(String(decoding: bytes, as: UTF8.self)).spots.map(\.source)
@@ -36,6 +36,7 @@ enum HandedLineChange {
         if let start = starts.first(where: { isOnlyOne($0..<place) }) {
             return AgentReplacement(find: text(start..<place), replace: text(start..<place) + new)
         }
+        var ends: [Int] = []
         at = place
         lines = 1
         while at < bytes.count {
@@ -46,7 +47,12 @@ enum HandedLineChange {
             }
             let end = at < bytes.count && at > place && bytes[at - 1] == 0x0D ? at - 1 : at
             if isOnlyOne(place..<end) { return AgentReplacement(find: text(place..<end), replace: new + text(place..<end)) }
+            ends.append(end)
             lines *= 2
+        }
+        for i in 0..<(ends.isEmpty ? 0 : max(starts.count, ends.count)) {
+            let start = starts[min(i, starts.count - 1)], end = ends[min(i, ends.count - 1)]
+            if isOnlyOne(start..<end) { return AgentReplacement(find: text(start..<end), replace: text(start..<place) + new + text(place..<end)) }
         }
         return nil
     }

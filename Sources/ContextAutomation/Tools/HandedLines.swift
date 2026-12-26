@@ -47,7 +47,8 @@ public struct TakeTool: ContextTool {
 
             let grant = context.levels.grant(for: agent)
             let answers = grant.level == .reads ? "refused" : grant.savesRightAway ? "saved" : "wait"
-            let how = taken.isFinished ? "You have already answered this one. Use a new key for the next." : switch answers {
+            let how = switch answers {
+            case _ where taken.isFinished: "You have already answered this one. Use a new key for the next."
             case "refused": "You may only read, so report will be refused. Tell the person that they can allow it in Context, under Settings, AIs."
             case "saved": "Answer with report. It is saved below the line."
             default: "Answer with report. It waits below the line until the person keeps it."
@@ -175,13 +176,15 @@ enum HandedLineTools {
     /// Never holds words of the note.
     static func message(_ error: any Error) -> ToolError {
         if let error = error as? AgentEditError { return .message(error.message) }
-        return .message(switch error as? HandedLineError {
+        let words = switch error as? HandedLineError {
         case .noSuchLine: "You have no line with that id. Call take for the next one. Nothing was changed."
         case .lineGone: "That line can't be found in the note any more, or there are several like it now. Nothing was changed. Tell the person instead."
         case .finished: "You have already finished this line. Nothing was changed. Call take with a new key for the next one."
         case .keyUsed: "You used that `key` for another report on this line. Nothing was changed. Use a new key."
         case .badText: "Argument `text` must be 1 to \(HandedLineReport.maxCharacters) characters of plain Markdown. Nothing was changed."
+        case .besideSecret: "The line ends with a password or key and is the last in the note, so nothing can be written there. Nothing was changed. Tell the person instead."
         case .notCheckbox, .ticked, .changed, .notShared, .couldNotSave, nil: AgentEditError.couldNotSave.message
-        })
+        }
+        return .message(words)
     }
 }

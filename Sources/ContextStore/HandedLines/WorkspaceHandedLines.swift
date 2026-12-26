@@ -154,7 +154,7 @@ extension Workspace {
             let lines = NoteLines(note.bytes)
             guard let here = lines.place(of: index, from: base) else { throw HandedLineError.lineGone }
             let answer = lines.answer(report.text, by: Self.heading(report), below: here)
-            guard let change = HandedLineChange.make(adding: answer, at: lines.end(ofItem: here), in: note.bytes) else { throw HandedLineError.couldNotSave }
+            guard let change = HandedLineChange.make(adding: answer, at: lines.end(ofItem: here), in: note.bytes) else { throw HandedLineError.besideSecret }
             let words = Self.covered(lines, here)
             let request = AgentEditRequest(
                 path: note.path, base: note.version, changes: [change], turn: entry.turn, agent: line.agent,

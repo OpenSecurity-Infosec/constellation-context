@@ -150,6 +150,8 @@ public enum HandedLineError: Error, Equatable, Sendable {
     case finished
     case keyUsed
     case badText
+    /// Only a password or key stands where the answer would go.
+    case besideSecret
 
     case couldNotSave
 }

@@ -341,7 +341,7 @@ private let list = "# Trip\n- [ ] Find a venue\n- [ ] Call the bank\nplain words
     // MARK: Naming the place
 
     @Test(arguments: [
-        "- [ ] a", "- [ ] a\n- [ ] a\n- [ ] a\n", "a\r\na\r\na", "e\u{301}\ne\n", "password: hunter2horse9\nplain\n", "plain\npassword: hunter2horse9\n",
+        "- [ ] a", "- [ ] a\n- [ ] a\n- [ ] a\n", "a\r\na\r\na", "e\u{301}\ne\n", "password: hunter2horse9\nplain\n",
         "  x", "\n\nx\n\n",
     ])
     func anInsertionIsTheSameAsAnEdit(text: String) throws {
@@ -356,6 +356,16 @@ private let list = "# Trip\n- [ ] Find a venue\n- [ ] Call the bank\nplain words
             let out = Array(bytes[..<range.lowerBound]) + Array(change.replace.utf8) + Array(bytes[range.upperBound...])
             #expect(out == Array(bytes[..<at]) + Array("\n  - X".utf8) + Array(bytes[at...]))
         }
+    }
+
+    @Test func nothingIsWrittenWhereOnlyASecretMarksThePlace() throws {
+        let text = "plain\n- [ ] use password: hunter2horse9\n"
+        let b = try HandBench(text)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        #expect(throws: HandedLineError.besideSecret) { try b.report(claim, "Yes") }
+        #expect(try b.text() == text)
+        #expect(b.ws.agentTurns().turns.isEmpty)
     }
 
     /// Random edits by the person between reports: every line of theirs is
