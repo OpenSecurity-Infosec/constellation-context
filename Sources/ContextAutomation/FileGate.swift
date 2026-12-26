@@ -137,6 +137,12 @@ struct FileGate {
         guard let data = try? file.data(limit: Self.largestText), let hidden = try? vault.hiddenFromAIs(), !hidden.hides(data: data),
               let text = NoteFileText.decode(data), !Companion.isCompanion(text)
         else { throw Refusal.notFound }
-        if !opensClientPacks, let pack = PackManifest(parsing: text), pack.clientData, !pack.lists(agent) { throw Refusal.notFound }
+        guard opensClientPacks || Self.mayOpenPack(text, agent: agent) else { throw Refusal.notFound }
+    }
+
+    /// False only for a pack marked Client data that does not list `agent`.
+    static func mayOpenPack(_ text: String, agent: String?) -> Bool {
+        guard let pack = PackManifest(parsing: text), pack.clientData else { return true }
+        return pack.lists(agent)
     }
 }

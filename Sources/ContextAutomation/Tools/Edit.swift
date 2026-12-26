@@ -72,7 +72,8 @@ public struct EditTool: ContextTool {
             did: try arguments.optionalString("did")
         )
 
-        // The notes read_note reads, less those with parts left out for AIs.
+        // Notes of pads and projects' documents, less those with parts left
+        // out for AIs. `read_note` reads notes in other folders too.
         let vault = context.workspace.vault
         guard context.workspace.locate(relativePath: path) != nil else { throw Self.notFound(path) }
         let gate = FileGate(vault: vault, companionNames: await context.companionNames(beside: vault.url(forRelativePath: path)), agent: context.agent)
