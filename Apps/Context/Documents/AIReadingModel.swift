@@ -68,6 +68,7 @@ final class AIReadingModel {
         number += 1
         looking?.cancel()
         looking = nil
+        (isLooking, owesLook) = (false, false)
         guard isOpen else {
             clear()
             path = nil
@@ -94,6 +95,7 @@ final class AIReadingModel {
                 shown = document
                 guard let workspace = workspace() else { return }
                 let current = number
+                isLooking = true
                 looking = Task { [desk] in
                     // What is being saved lands first, so a look never reads
                     // the file from before the person's answer.
@@ -101,6 +103,7 @@ final class AIReadingModel {
                     guard current == number, !Task.isCancelled else { return }
                     let new = await desk.read(next, in: workspace, shown: document)
                     guard current == number, !Task.isCancelled else { return }
+                    isLooking = false
                     show(new)
                 }
             }
@@ -254,6 +257,9 @@ final class AIReadingModel {
     /// The undo manager doesn't keep them.
     @ObservationIgnored private var changes: [Change] = []
     @ObservationIgnored private var saving: Task<Void, Never>?
+    /// A look is under way, and one was dropped for a save.
+    @ObservationIgnored private var isLooking = false
+    @ObservationIgnored private var owesLook = false
     private(set) var unsaved = 0
 
     /// Everything the person decided is on disk, or they were told.
@@ -273,13 +279,16 @@ final class AIReadingModel {
         let before = saving
         unsaved += 1
         // A look that is already reading may hold the file from before this
-        // change. It is dropped; the save shows what is on disk when it ends.
+        // change. It is dropped, and made up for when the saves are over: what
+        // is saved can be about another file than the one on the screen.
         number += 1
         looking?.cancel()
+        if isLooking { (isLooking, owesLook) = (false, true) }
         saving = Task {
             await before?.value
             await work()
             unsaved -= 1
+            if unsaved == 0, owesLook { look() }
         }
     }
 

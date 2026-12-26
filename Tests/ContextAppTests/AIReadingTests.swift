@@ -297,6 +297,32 @@ import Testing
         try await compare(desk, "Work/log.txt")
     }
 
+    /// ⌘Z takes back a mark on one file while another file's panel is still
+    /// being read: that panel must still come.
+    @Test func takingBackAMarkElsewhereNeverLeavesThePanelEmpty() async throws {
+        let desk = try FileDesk { root in
+            try SampleFiles.write(Data(Self.list.utf8), "Work/one.txt", in: root)
+            try SampleFiles.write(Data("Something else.\n".utf8), "Work/two.txt", in: root)
+        }
+        defer { desk.end() }
+        let ai = desk.model.ai
+        ai.toggle(try #require(try await panel(desk, "Work/one.txt").pages.all.first).id)
+        await ai.settle()
+        let marked = text(desk, "Work/one.txt.md")
+
+        let held = Hold()
+        await ai.desk.hold { await held.pause() }
+        try await desk.open("Work/two.txt")
+        while !(await held.isWaiting) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(ai.reading == nil)
+        try #require(desk.window.undoManager).undo()
+        await held.release()
+        await ai.settle()
+        await ai.desk.hold(nil)
+        #expect(ai.reading?.path == "Work/two.txt")
+        #expect(marked != nil && text(desk, "Work/one.txt.md") != marked)
+    }
+
     @Test(arguments: [true, false]) func marksOfARenamedFileAreAskedAboutOnce(isYes: Bool) async throws {
         let desk = try FileDesk { try SampleFiles.write(Data(Self.list.utf8), "Work/new.txt", in: $0) }
         defer { desk.end() }
