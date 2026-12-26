@@ -174,6 +174,7 @@ private final class Bench {
     @Test func aCopyContextDidNotWriteIsNotAdoptedAndSurvivesTurningOff() throws {
         let bench = try Bench()
         let skill = try bench.skill()
+        try FileManager.default.createDirectory(at: bench.claude, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: skill.folder, to: bench.claude.appendingPathComponent("client-report"))
         try bench.copies.setEnabled("claude-code", true)
         #expect(bench.copies.sync(skill)["claude-code"] == .unchanged)
@@ -442,6 +443,10 @@ private final class Bench {
         for i in 0..<3 { try bench.write("client-report/x\(i).md", "x", in: bench.claude) }
         #expect(bench.copies.rows(for: skill).first?.state == .editedThere)
         #expect(bench.copies.sync(skill)["claude-code"] == .kept(.editedThere))
+        #expect(throws: SkillCopyError.wouldOverwrite(.editedThere)) { try bench.copies.update(skill, target: "claude-code") }
+        // It can't be read whole, so not even a yes replaces it.
+        #expect(throws: SkillCopyError.wouldOverwrite(.editedThere)) { try bench.copies.replaceThere(skill, target: "claude-code", confirmed: true) }
+        #expect(try bench.copies.backups(for: "client-report", target: "claude-code").isEmpty)
         #expect(try bench.copies.setEnabled("claude-code", false).isEmpty)
         #expect(FileManager.default.fileExists(atPath: bench.there(file: "x2.md").path))
     }

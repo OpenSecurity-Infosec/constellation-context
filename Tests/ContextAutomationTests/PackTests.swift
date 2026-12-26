@@ -24,7 +24,7 @@ private final class Made {
         (limits.seconds, limits.readerSeconds) = (7_200, 7_200)
         let maker = HandoverMaker(registry: registry, limits: limits, abandoned: AbandonedWork())
         let assembler = PackAssembler(maker: maker) { tag, _, _ in tags[tag] ?? [] }
-        api = Automation(vault: BaseVault(root: root), tools: ToolRegistry([ReadPackTool(assembler: assembler), ReadFileTool(maker: maker)]),
+        api = Automation(vault: BaseVault(root: root), tools: ToolRegistry([ReadPackTool(assembler: assembler), ReadFileTool(maker: maker), ReadNoteTool(maker: maker), PrintContextTool()]),
                          registry: registry, levels: AILevels(settingsURL: settings))
         if !hide.isEmpty {
             try JSONSerialization.data(withJSONObject: ["ais": ["noAIEverSees": hide]]).write(to: settings)
@@ -120,14 +120,16 @@ private func png(_ lines: [String]) -> Data {
     return data as Data
 }
 
-/// One page, with each line on its own.
-private func pdf(_ lines: [String]) -> Data {
+/// Each page the same, with each line on its own.
+private func pdf(_ lines: [String], pages: Int = 1) -> Data {
     let data = NSMutableData()
     var box = CGRect(x: 0, y: 0, width: 612, height: 792)
     let context = CGContext(consumer: CGDataConsumer(data: data)!, mediaBox: &box, nil)!
-    context.beginPDFPage(nil)
-    drawn(context, lines, top: 120, height: 792)
-    context.endPDFPage()
+    for _ in 1...pages {
+        context.beginPDFPage(nil)
+        drawn(context, lines, top: 120, height: 792)
+        context.endPDFPage()
+    }
     context.closePDF()
     return data as Data
 }
@@ -155,7 +157,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
 
     @Test func eachItemsCostAddsUpToTheNumberShown() async throws {
         let long = (1...200).map { "Line \($0) of the long note about the portal and its fees." }.joined(separator: "\n")
-        let made = try Made(tags: ["vpn": ["Files/c.md", "Files/d.md", "Secret/p.md"]])
+        let made = try Made(hide: ["Secret/"], tags: ["vpn": ["Files/c.md", "Files/d.md", "Secret/p.md"]])
         try made.put("# Alpha\nFirst note.\n", "Files/a.md")
         try made.put("# Beta\nSecond note.\n", "Files/b.md")
         try made.put("#vpn\n" + long, "Files/c.md")
@@ -202,10 +204,13 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         let result = try await made.assembler.assemble(packPath: "Files/Pack.md", context: made.context(), budget: 1_000)
         #expect(result.total <= 1_000)
         #expect(result.items[0].isIncluded)
-        #expect(result.items[1].state == .overBudget && result.items[1].pieces.isEmpty && result.items[1].tokens > 0)
+        #expect(result.items[1].state == .overBudget && result.items[1].pieces.isEmpty)
+        // The note's own price, not that of the pages that would have fitted.
+        #expect(result.items[1].tokens >= big.utf8.count / 3)
+        #expect(result.items[2].isIncluded)
         #expect(result.total == result.items.filter(\.isIncluded).reduce(0) { $0 + $1.tokens })
         let reply = try Reply(try await made.ask(["path": .string("Files/Pack.md"), "max_tokens": .integer(1_000)]))
-        #expect(reply.text.contains("2. left out: over the limit of 1000 tokens"))
+        #expect(reply.text.contains("2. left out: over the limit of 1000 tokens") && reply.text.contains("ask again with a larger `max_tokens`"))
         #expect(reply.text.count < big.count)
     }
 
@@ -216,8 +221,38 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         try made.pack(["{\"note\": \"Files/first.md\"}", "{\"note\": \"Files/big.md\"}"])
         let result = try await made.assembler.assemble(packPath: "Files/Pack.md", context: made.context(), budget: 1_000)
         #expect(result.items[0].isIncluded)
-        #expect(result.items[1].state == .overBudget && result.items[1].tokens > 0 && result.items[1].pieces.isEmpty)
+        #expect(result.items[1].state == .overBudget && result.items[1].tokens > 10_000 && result.items[1].pieces.isEmpty)
         #expect(result.total == result.items[0].tokens)
+    }
+
+    /// Every page isn't drawn to find that a PDF does not fit, but one that
+    /// does is the same as with room to spare, and the price is close.
+    @Test(arguments: [nil, [2, 4, 5]]) func aLongPDFComesWholeOrNotAtAll(pages: [Int]?) async throws {
+        let passages = (1...8).map {
+            Passage(id: "p\($0)#1", text: "Harbour plan \($0)", place: "Page \($0)", areas: [PassageArea(page: $0, x: 0.05, y: 0.1, width: 0.8, height: 0.08)])
+        }
+        let made = try Made(passages: passages, format: .pdf)
+        try made.put(pdf(["Harbour plan"], pages: 8), "Files/s.pdf")
+        let line = "{\"file\": \"Files/s.pdf\"" + (pages.map { ", \"pages\": \($0)" } ?? "") + "}"
+        try made.pack([line, line])
+        func items(_ budget: Int) async throws -> [PackItemResult] {
+            try await made.assembler.assemble(packPath: "Files/Pack.md", context: made.context(), budget: budget).items
+        }
+        let free = try await items(200_000)
+        let price = free[0].tokens, count = pages?.count ?? 8
+        #expect(free.allSatisfy { $0.isIncluded } && free[0].pictures == count && price > count * 1_000)
+        // Just enough for both, and then one token short.
+        let exact = try await items(price * 2)
+        #expect(exact.allSatisfy { $0.isIncluded })
+        #expect(exact.map(\.pieces) == free.map(\.pieces) && exact.map(\.wordsOnlySaving) == free.map(\.wordsOnlySaving))
+        let short = try await items(price * 2 - 1)
+        #expect(short[0].isIncluded && short[1].state == .overBudget && short[1].tokens == price && short[1].pieces.isEmpty)
+        // No room at all: the price is worked out from the first pages.
+        for budget in [1_000, price + 10] {
+            let last = try #require(try await items(budget).last)
+            #expect(last.state == .overBudget && last.pieces.isEmpty && last.wordsOnlySaving == nil)
+            #expect(abs(last.tokens - price) < price / 10, "\(last.tokens) for \(price)")
+        }
     }
 
     @Test func aTagStopsReadingOnceThePackCannotHoldMore() async throws {
@@ -292,6 +327,11 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         let missing = try Reply(try await made.ask(["path": .string("Files/Nothing.md")], tool: "read_file"))
         #expect(refused.isError && !refused.sent("Files/a.md") && !refused.sent("Claude Code"))
         #expect(refused.text.replacingOccurrences(of: "Pack", with: "Nothing") == missing.text)
+        // The same for one saved with Windows line endings.
+        let windows = "---\r\ntype: pack\r\nclient_data: true\r\nallowed_ais: [Claude Code]\r\nitems:\r\n  - {\"note\": \"Files/a.md\"}\r\n---\r\n"
+        try made.put(windows, "Files/Win.md")
+        let win = try Reply(try await made.ask(["path": .string("Files/Win.md")], tool: "read_file"))
+        #expect(win.isError && !win.sent("Files/a.md") && !win.sent("Claude Code"))
         // No name at all is not listed.
         let made2 = try Made()
         try made2.pack(clientData: true, allowed: ["Claude Code"], ["{\"note\": \"Files/a.md\"}"])
@@ -302,6 +342,31 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         await listed.hello("claude-code")
         let opened = try Reply(try await listed.ask(["path": .string("Files/Pack.md")], tool: "read_file"))
         #expect(!opened.isError && opened.sent("Files/a.md"))
+    }
+
+    /// `read_note` and `print_context` reach packs in Scratch and in a project.
+    @Test func noteToolsDoNotShowAClientDataPackToWhoIsNotListed() async throws {
+        for (client, opens) in [("claude-code", true), ("other-ai", false), ("", false)] {
+            let made = try Made()
+            try made.api.workspace.apply(.createProject(name: "Mill"))
+            try made.put("Open words.\n", "Projects/Mill/docs/Open.md")
+            if !client.isEmpty { await made.hello(client) }
+            for (eol, end) in [("\n", "---"), ("\r\n", "---"), ("\n", "...")] {
+                let text = ["---", "type: pack", "client_data: true", "allowed_ais: [\"claude-code\"]", "items:", "  - {\"note\": \"Files/a.md\"}", end, "CLIENT-BODY", ""].joined(separator: eol)
+                for path in ["Scratch/Pack.md", "Projects/Mill/docs/Pack.md"] {
+                    try made.put(text, path)
+                    let reply = try Reply(try await made.ask(["path": .string(path)], tool: "read_note"))
+                    #expect(reply.isError != opens && reply.sent("CLIENT-BODY") == opens, "\(client) \(path)")
+                    guard !opens else { continue }
+                    #expect(!reply.sent("Files/a.md") && !reply.sent("allowed_ais"))
+                    let missing = try Reply(try await made.ask(["path": .string(path.replacingOccurrences(of: "Pack", with: "Nothing"))], tool: "read_note"))
+                    #expect(reply.text.replacingOccurrences(of: "Pack", with: "Nothing") == missing.text)
+                }
+                let context = try Reply(try await made.ask(["project": .string("Mill")], tool: "print_context"))
+                #expect(!context.isError && context.sent("Open words.") && context.sent("CLIENT-BODY") == opens, "\(client)")
+                if !opens { #expect(!context.sent("Pack") && !context.text.lowercased().contains("private note")) }
+            }
+        }
     }
 
     @Test func aClientDataPackBroughtInAsAnItemIsNotThereForWhoIsNotListed() async throws {

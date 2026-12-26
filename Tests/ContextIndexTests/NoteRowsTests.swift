@@ -124,9 +124,9 @@ import Testing
         let byDue = ["Session survives sign-out", "Password reset link never expires", "VPN portal shows its version", "Admin page reachable from guest Wi-Fi", "Verbose error on login"]
         #expect(try await order([NoteRowSort(key: "due")]) == byDue)
         #expect(try await order([NoteRowSort(key: "due", descending: true)]) == ["Admin page reachable from guest Wi-Fi", "VPN portal shows its version", "Password reset link never expires", "Session survives sign-out", "Verbose error on login"])
-        // Two keys: owner, then severity high to low.
+        // Two keys: owner, then status from A to Z. The same in both: by name.
         #expect(try await order([NoteRowSort(key: "owner"), NoteRowSort(key: "status")]) == [
-            "Admin page reachable from guest Wi-Fi", "Session survives sign-out", "Verbose error on login",
+            "Session survives sign-out", "Admin page reachable from guest Wi-Fi", "Verbose error on login",
             "Password reset link never expires", "VPN portal shows its version",
         ])
     }
@@ -177,20 +177,30 @@ import Testing
             sort:
               - property: cost
                 direction: DESC
-            limit: 3
+            limit: 2
         """)
         let query = NoteRowQuery(base: base)
         #expect(query.columns == ["file.name", "severity", "cost"])
         #expect(query.unsupported == ["someFunction(owner)"])
         let page = try await reader.rows(query, includePrivate: true)
-        #expect(names(page) == ["Admin page reachable from guest Wi-Fi", "Session survives sign-out", "Password reset link never expires"])
-        #expect(page.total == 4)
+        // Costs 40, 12 and 7 pass; 3 is too low and 100 is Fixed. The view shows two.
+        #expect(names(page) == ["Admin page reachable from guest Wi-Fi", "Password reset link never expires"])
+        #expect(page.total == 3)
         #expect(page.unsupported == ["someFunction(owner)"])
         #expect(page.rows[0].cell("cost") == "40")
         // A view with nothing in it asks for names.
         #expect(NoteRowQuery(base: BaseFile(parsing: "")).columns == ["file.name"])
         // Expressions it can't run are said so, never guessed at.
-        #expect(NoteRowQuery.expression("a.b(c) && d") == nil)
+        for lost in [
+            "a.b(c) && d", "status == \"Open\" && owner == \"Ada\"", "file.hasTag(\"a\") || file.hasTag(\"b\")",
+            "owner.contains(\"a\") || owner.contains(\"b\")", "formula.x.isEmpty()", "formula.x.contains(\"a\")", "this.owner == \"Ada\"",
+            "file.size > 100", "note.a.b == 1", "cost - paid > 3",
+        ] {
+            #expect(NoteRowQuery.expression(lost) == nil, "\(lost)")
+        }
+        #expect(NoteRowQuery.expression("file.name != \"a\"") == .test(key: "file.name", op: .notEquals, value: "a"))
+        #expect(NoteRowQuery.expression(#"owner == "a \"b\" c""#) == .test(key: "owner", op: .equals, value: "a \"b\" c"))
+        #expect(NoteRowQuery.expression("due-date == 'x'") == .test(key: "due-date", op: .equals, value: "x"))
         #expect(NoteRowQuery.expression("note.status == \"x\"") == .test(key: "note.status", op: .equals, value: "x"))
         #expect(NoteRowQuery.expression("file.hasTag(\"a\", \"b\")") == .any([.test(key: "", op: .hasTag, value: "a"), .test(key: "", op: .hasTag, value: "b")]))
         #expect(NoteRowQuery.expression("!owner.isEmpty()") == .test(key: "owner", op: .isNotEmpty, value: ""))

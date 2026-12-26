@@ -74,6 +74,34 @@ import Testing
         await watcher.stop()
     }
 
+    /// Files that go by other names for as long as the first scan runs: the
+    /// scan's own list of them is old before it ends.
+    @Test func renamesDuringTheFirstScanLoseNothing() async throws {
+        let vault = try TempVault()
+        for number in 0..<600 { try vault.write("Rest/n\(number).md", "other \(number)\n") }
+        var names = (0..<60).map { "Moving/n\($0).md" }
+        for name in names { try vault.write(name, "movedword\n") }
+        let scanned = Mutex(false)
+        let watcher = IndexWatcher(store: vault.store(), vaultRoot: vault.root) { event in
+            if case .scanned = event { scanned.withLock { $0 = true } }
+        }
+        let reader = vault.reader()
+        watcher.start()
+        var moves = 0
+        #expect(try await eventually {
+            for _ in 0..<20 {
+                let place = moves % names.count, name = "Moving/m\(moves).md"
+                try vault.rename(names[place], name)
+                names[place] = name
+                moves += 1
+            }
+            return scanned.withLock { $0 }
+        })
+        let all = names.sorted()
+        #expect(try await eventually { try await reader.person("movedword").sorted() == all })
+        await watcher.stop()
+    }
+
     @Test func droppedEventsAndAFailureLoseNothing() async throws {
         let vault = try TempVault()
         for number in 0..<3 { try vault.write("n\(number).md", "keptword\n") }

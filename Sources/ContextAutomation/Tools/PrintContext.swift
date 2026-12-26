@@ -7,7 +7,8 @@ import Foundation
 ///
 /// Private sources never enter (D37): `ContextAssembler` checks the
 /// bytes it is about to include and leaves private notes out before
-/// the budget, for every output. The count-only "private note left
+/// the budget, for every output. A pack marked Client data enters only for an
+/// AI it lists, and is otherwise left out the same way. The count-only "private note left
 /// out" warning is for the person; an AI caller sees nothing about it,
 /// and it never makes this call fail. Other warnings (a reference
 /// that cannot be read) still fail with nothing returned.
@@ -44,7 +45,7 @@ public struct PrintContextTool: ContextTool {
         let project = try arguments.requiredString("project")
         let name = try existingProjectName(project, workspace: context.workspace)
         let files = context.workspace.project(name)
-        let assembled = await ContextAssembler().assemble(files)
+        let assembled = await ContextAssembler().assemble(files, ai: context.agent)
         switch assembled.withheld {
         case .hidden: throw ToolError.unknownProject(name: name, available: projectsForAI(context.workspace))
         case .unknown: throw ToolError.message(HiddenListError.message)

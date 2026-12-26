@@ -142,7 +142,9 @@ public final class SkillCopies: Sendable {
         turn.lock(); defer { turn.unlock() }
         let target = try find(id)
         guard (try? ledger.isEnabled(id)) == true else { throw SkillCopyError.targetOff(id) }
-        let (here, there, _) = try look(skill, target)
+        let (here, there, state) = try look(skill, target)
+        // A copy too big to read whole can't be kept aside or checked.
+        guard there != nil || state == .gone else { throw SkillCopyError.wouldOverwrite(state) }
         // Keep the edited copy first, outside the app's skills folder.
         if there != nil, let folder = target.folder(for: skill.name) {
             let fm = FileManager.default
@@ -222,14 +224,21 @@ public final class SkillCopies: Sendable {
         } catch { return "unreadable-" + UUID().uuidString }
     }
 
+    /// The copy over there is nil when there is none (`.gone`), and when it has
+    /// grown past the limits: that is somebody's edit, as `state` says too.
     private func look(_ skill: SkillSource, _ target: any SkillTarget) throws -> (SkillSnapshot, SkillSnapshot?, CopyState) {
         guard let folder = target.folder(for: skill.name) else { throw SkillCopyError.badName }
         let here = try SkillSnapshot.read(skill.folder, limits: limits)
         let there: SkillSnapshot?
-        do { there = try SkillSnapshot.read(folder, limits: limits) } catch SkillCopyError.missing { there = nil }
-        catch { throw SkillCopyError.wouldOverwrite(.bothEdited) }
+        var found: String?
+        do {
+            there = try SkillSnapshot.read(folder, limits: limits)
+            found = there?.fingerprint
+        } catch SkillCopyError.missing { there = nil } catch SkillCopyError.tooBig {
+            (there, found) = (nil, "too-big")
+        } catch { throw SkillCopyError.wouldOverwrite(.bothEdited) }
         let sent = try ledger.record(skill: skill.name, target: target.id)?.sentHash ?? ""
-        return (here, there, copyState(here: here.fingerprint, sent: sent, there: there?.fingerprint))
+        return (here, there, copyState(here: here.fingerprint, sent: sent, there: found))
     }
 
     private func syncOne(_ skill: SkillSource, _ target: any SkillTarget) throws -> SkillCopyOutcome {

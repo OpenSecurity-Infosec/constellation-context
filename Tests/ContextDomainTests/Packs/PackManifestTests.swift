@@ -151,6 +151,52 @@ import Testing
         #expect(written.contains("keep: me\r\n"))
         #expect(!written.replacingOccurrences(of: "\r\n", with: "").contains("\n"))
         #expect(PackManifest(parsing: written) == manifest)
+        // A header made for a file that had none ends its lines the same way.
+        let new = manifest.writing(into: "Body\r\n")
+        #expect(!new.replacingOccurrences(of: "\r\n", with: "").contains("\n"))
+        #expect(PackManifest(parsing: new) == manifest)
+    }
+
+    /// Read as "not a pack", a Client data pack would open for every AI.
+    @Test func clientDataIsSeenWhateverEndsTheLinesAndTheHeader() throws {
+        for (eol, fence) in [("\n", "---"), ("\r\n", "---"), ("\n", "..."), ("\r\n", "..."), ("\n", "--- ")] {
+            let text = ["---", "type: pack", "client_data: true", "allowed_ais: [claude-code]", fence, "Body", "---", "More", ""].joined(separator: eol)
+            let pack = try #require(PackManifest(parsing: text), "\(eol.utf8.count) \(fence)")
+            #expect(pack.clientData && pack.allowedAIs == ["claude-code"])
+            let written = pack.writing(into: text)
+            #expect(written.hasSuffix(eol + fence + eol + "Body" + eol + "---" + eol + "More" + eol))
+            #expect(PackManifest(parsing: written) == pack)
+        }
+        // An indented end counts when there is no other, and stays as it was.
+        let indented = "---\ntype: pack\nclient_data: true\n ---\nBody\n"
+        let pack = try #require(PackManifest(parsing: indented))
+        #expect(pack.clientData && pack.writing(into: indented).hasSuffix("\n ---\nBody\n"))
+        let later = "---\ntype: pack\nnote:\n  ---\nclient_data: true\n---\n"
+        #expect(PackManifest(parsing: later)?.clientData == true)
+    }
+
+    /// An app that doesn't know "..." reads on to the "---", so what is said
+    /// on either side of it can close a pack, and nothing there opens one.
+    @Test(arguments: ["\n", "\r\n"]) func clientDataIsSeenOnEitherSideOfTheOtherEnd(eol: String) throws {
+        func pack(_ lines: String...) -> PackManifest? { PackManifest(parsing: lines.joined(separator: eol) + eol) }
+        #expect(pack("---", "type: pack", "...", "client_data: true", "---", "Body")?.clientData == true)
+        #expect(pack("---", "type: pack", "client_data: false", "...", "Client-Data: maybe", "---")?.clientData == true)
+        #expect(pack("---", "type: pack", " ...", "client_data: true", " ---", "Body")?.clientData == true)
+        #expect(pack("---", "type: pack", "...", "note:", "  ---", "client_data: true", "---", "Body")?.clientData == true)
+        let late = try #require(pack("---", "title: x", "...", "type: pack", "client_data: true", "allowed_ais: [claude-code]", "---"))
+        #expect(late.clientData && !late.lists("claude-code") && late.items.isEmpty)
+        // The rest of a body is only a body.
+        #expect(pack("---", "type: pack", "...", "Body", "---", "client_data: true", "---")?.clientData == false)
+        #expect(pack("---", "type: pack", "...", "client_data: true", "Body")?.clientData == false)
+        #expect(pack("---", "type: pack", "---", "client_data: true", "---")?.clientData == false)
+        #expect(pack("---", "title: x", "...", "type: pack", "---") == nil)
+        // Writing leaves the body alone, so the pack stays closed.
+        let text = ["---", "type: pack", "...", "client_data: true", "---", "Body", ""].joined(separator: eol)
+        var open = try #require(PackManifest(parsing: text))
+        open.clientData = false
+        let written = open.writing(into: text)
+        #expect(written.hasSuffix(["...", "client_data: true", "---", "Body", ""].joined(separator: eol)))
+        #expect(PackManifest(parsing: written)?.clientData == true)
     }
 
     @Test func pathsWithOddCharactersRoundTrip() throws {

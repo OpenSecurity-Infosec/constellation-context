@@ -46,7 +46,8 @@ public struct PackItemResult: Sendable, Equatable {
     /// "pages 3 and 4", "words only", "Everything tagged #vpn".
     public let detail: String
     /// What it costs, with the line that names it. It counts toward `total`
-    /// only when `state` is `.included`.
+    /// only when `state` is `.included`. For one past the limit it is what it
+    /// would have cost, estimated from the first pages for a PDF too long to fit.
     public let tokens: Int
     public let state: State
     /// What it is made of, ready to send. Empty unless `.included`.
@@ -59,6 +60,8 @@ public struct PackItemResult: Sendable, Equatable {
     public let wordsOnlySaving: Int?
 
     public var isIncluded: Bool { state == .included }
+
+    var pictures: Int { pieces.count { if case .picture = $0 { true } else { false } } }
 }
 
 /// A pack as an AI gets it, and as the pack's screen draws it.
@@ -91,6 +94,9 @@ public struct PackAssembler: Sendable {
     /// How much of a note a tag brings in.
     public static let shortCharacters = 500
     static let largestPack = 1_048_576
+    /// The most tokens one item may bring. A longer one brings its first
+    /// pages, says which are missing, and costs what those pages cost.
+    static let largestItem = 25_000
 
     public init(maker: HandoverMaker = HandoverMaker(), tags: TagLookup? = nil) {
         self.maker = maker
@@ -159,35 +165,35 @@ public struct PackAssembler: Sendable {
             PackItemResult(index: index, item: item, label: label ?? nothing, detail: item.detail, tokens: tokens, state: state,
                            pieces: pieces, markedOut: marked, notes: notes, wordsOnlySaving: saving)
         }
-        // Measured even when nothing is left, so the screen shows what it
-        // would have cost. The sum afterwards turns it away.
+        // Made as large as an item may be, whatever is left, so that what the
+        // pack has room for never decides how much of an item comes. The sum
+        // afterwards turns it away, and the screen shows its price.
         var request = HandoverRequest(size: context.app.size, takesPictures: context.app.takesPictures)
-        request.maxTokens = min(max(remaining, 500), 25_000)
+        request.maxTokens = Self.largestItem
 
         switch item {
         case .unknown:
             return result(.left(reason: "This version of Context can't read this line of the pack."))
         case .note(let path):
-            return await single(path, request, item, index, context)
+            return await drawn(path, request, item, index, remaining: remaining, context)
         case .file(let path, let pages, let wordsOnly):
             if let pages { request.part = .pages(pages) }
             if wordsOnly { request.forms = [.words] }
-            var made = await single(path, request, item, index, context)
+            var made = await drawn(path, request, item, index, remaining: remaining, context)
+            guard made.isIncluded, made.tokens <= remaining, !wordsOnly, made.pictures > 0 else { return made }
             // Offer to leave the pictures out when they are what costs.
-            if made.isIncluded, !wordsOnly, made.pieces.contains(where: { if case .picture = $0 { true } else { false } }) {
-                var words = request
-                words.forms = [.words]
-                let cheaper = await single(path, words, item, index, context)
-                if cheaper.isIncluded, cheaper.tokens < made.tokens {
-                    made = made.with(saving: made.tokens - cheaper.tokens)
-                }
+            var words = request
+            words.forms = [.words]
+            let cheaper = await single(path, words, item, index, context)
+            if cheaper.isIncluded, cheaper.tokens < made.tokens {
+                made = made.with(saving: made.tokens - cheaper.tokens)
             }
             return made
         case .board(let path, let region):
             if let region {
                 request.part = .region(PassageArea(page: 1, x: region.x, y: region.y, width: region.width, height: region.height))
             }
-            let made = await single(path, request, item, index, context)
+            let made = await drawn(path, request, item, index, remaining: remaining, context)
             // The part of a board is cut by the board editor, which the
             // engine doesn't have. The whole board would show what the person
             // meant to leave out, so none of it goes.
@@ -201,12 +207,44 @@ public struct PackAssembler: Sendable {
             if made.isIncluded, let query {
                 // Words from the pack's author are reference too.
                 let line = Handover.text("Question to ask of it: \(flattened(query))")
-                made = made.with(pieces: made.pieces + [line], addingTokens: PackManifest.tokens(ofText: flattened(query)) + 12)
+                made = made.with(adding: line)
             }
             return made
         case .tag(let tag, let limit):
-            return await tagged(tag, limit: limit, request, item, index, context)
+            return await tagged(tag, limit: limit, remaining: remaining, request, item, index, context)
         }
+    }
+
+    /// A file that may have pages to draw, which is what takes time. Drawing
+    /// stops soon after the pack is full, and the price of the rest is
+    /// estimated. What does fit is just as it would be with room to spare.
+    private func drawn(_ path: String, _ request: HandoverRequest, _ item: PackItem, _ index: Int, remaining: Int,
+                       _ context: ToolContext) async -> PackItemResult {
+        guard request.takesPictures, request.forms == nil else { return await single(path, request, item, index, context) }
+        // Room for two pictures more than fit, so that none is made smaller.
+        var short = request
+        short.maxTokens = min(request.maxTokens, max(remaining, 500) + 2 * request.size.maxTokens)
+        let made = await single(path, short, item, index, context)
+        guard short.maxTokens < request.maxTokens, made.isIncluded, Self.isCut(made.pieces) else { return made }
+        // Not cut by the limit, or only words, which take no time: in full.
+        guard made.tokens > remaining, made.pictures > 0 else { return await single(path, request, item, index, context) }
+        var pages = made.pictures
+        if case .pages(let list) = request.part { pages = list.count } else {
+            var facts = request
+            facts.forms = [.data]
+            struct Facts: Decodable { let pages: Int }
+            for case .data(let data) in await single(path, facts, item, index, context).pieces {
+                pages = (try? JSONDecoder().decode(Facts.self, from: data))?.pages ?? pages
+            }
+        }
+        let price = made.tokens * max(made.pictures, min(pages, maker.limits.pictures)) / made.pictures
+        return made.with(state: .overBudget, tokens: max(made.tokens, min(price, request.maxTokens)))
+    }
+
+    /// Whether the handover says that some of the file is missing. A file with
+    /// these words in it is only made once more.
+    static func isCut(_ pieces: [Handover]) -> Bool {
+        pieces.contains { if case .text(let text) = $0 { text.hasPrefix("Not sent: ") || text.contains("[Cut here: ") } else { false } }
     }
 
     /// One file as the pack's item.
@@ -228,7 +266,7 @@ public struct PackAssembler: Sendable {
         }
     }
 
-    private func tagged(_ rawTag: String, limit: Int?, _ request: HandoverRequest, _ item: PackItem, _ index: Int,
+    private func tagged(_ rawTag: String, limit: Int?, remaining: Int, _ request: HandoverRequest, _ item: PackItem, _ index: Int,
                         _ context: ToolContext) async -> PackItemResult {
         func left(_ reason: String) -> PackItemResult {
             PackItemResult(index: index, item: item, label: "Item \(index + 1)", detail: item.detail, tokens: 0,
@@ -248,7 +286,7 @@ public struct PackAssembler: Sendable {
         var seen = Set<String>()
         for path in paths where count < most && seen.insert(path).inserted {
             // Past what the pack can hold, the rest would only be thrown away.
-            if count > 0, Self.tokens(pieces) > request.maxTokens { break }
+            if count > 0, Self.tokens(pieces) > max(remaining, 500) { break }
             if case .made(let made, let m, let name) = await fetch(path, request, context) {
                 let label = flattened(name)
                 pieces.append(.text("Short version of \(label)"))
@@ -334,9 +372,9 @@ extension PackItemResult {
     }
 
     /// Now over the limit: its words are not kept.
-    fileprivate func with(state: State) -> PackItemResult { PackItemResult(copying: self, state: state, pieces: []) }
+    fileprivate func with(state: State, tokens: Int? = nil) -> PackItemResult { PackItemResult(copying: self, state: state, pieces: [], tokens: tokens) }
     fileprivate func with(saving: Int) -> PackItemResult { PackItemResult(copying: self, saving: .some(saving)) }
-    fileprivate func with(pieces: [Handover], addingTokens extra: Int) -> PackItemResult {
-        PackItemResult(copying: self, pieces: pieces, tokens: tokens + extra)
+    fileprivate func with(adding piece: Handover) -> PackItemResult {
+        PackItemResult(copying: self, pieces: pieces + [piece], tokens: tokens + PackAssembler.tokens([piece]))
     }
 }

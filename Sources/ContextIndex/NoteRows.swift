@@ -113,7 +113,7 @@ public struct NoteRowQuery: Equatable, Sendable {
         let t = text.trimmingCharacters(in: .whitespaces)
         func strings(_ arguments: String) -> [String]? {
             let items = split(arguments)
-            guard !items.isEmpty, items.allSatisfy({ $0.first == "\"" || $0.first == "'" }) else { return nil }
+            guard !items.isEmpty, items.allSatisfy(isLiteral) else { return nil }
             return items.map { unquote($0) }
         }
         for (name, op) in [("file.hasTag", NoteRowFilter.Op.hasTag), ("file.inFolder", .inFolder)] {
@@ -121,13 +121,13 @@ public struct NoteRowQuery: Equatable, Sendable {
                 return .any(values.map { .test(key: "", op: op, value: $0) })
             }
         }
-        if let m = match(#"^(!?)\s*([A-Za-z_][\w.\- ]*?)\.(isEmpty)\(\)$"#, t) {
+        if let m = match(#"^(!?)\s*([A-Za-z_][\w.\- ]*?)\.(isEmpty)\(\)$"#, t), isProperty(m[2]) {
             return .test(key: m[2], op: m[1].isEmpty ? .isEmpty : .isNotEmpty, value: "")
         }
-        if let m = match(#"^([A-Za-z_][\w.\- ]*?)\.contains\((.+)\)$"#, t), let values = strings(m[2]), values.count == 1 {
+        if let m = match(#"^([A-Za-z_][\w.\- ]*?)\.contains\((.+)\)$"#, t), isProperty(m[1]), let values = strings(m[2]), values.count == 1 {
             return .test(key: m[1], op: .contains, value: values[0])
         }
-        if let m = match(#"^([A-Za-z_][\w.\- ]*?)\s*(==|!=|>=|<=|>|<)\s*(.+)$"#, t) {
+        if let m = match(#"^([A-Za-z_][\w.\- ]*?)\s*(==|!=|>=|<=|>|<)\s*(.+)$"#, t), isProperty(m[1]) {
             let rhs = m[3]
             let value: String
             if let quoted = strings(rhs), quoted.count == 1, rhs.first == "\"" || rhs.first == "'" { value = quoted[0] }
@@ -137,6 +137,26 @@ public struct NoteRowQuery: Equatable, Sendable {
             return ops[m[2]].map { .test(key: m[1], op: $0, value: value) }
         }
         return nil
+    }
+
+    /// Whether a row has the value `key` names. A formula, `this`, a part of a
+    /// property (`a.b`), a sum (`a - b`) or a fact about the file that Context
+    /// doesn't keep would look empty in every row and so hide them all.
+    private static func isProperty(_ key: String) -> Bool {
+        var key = key.trimmingCharacters(in: .whitespaces).lowercased()
+        if NoteRowSource.fileKeys.contains(key) { return true }
+        if key.hasPrefix("note.") { key.removeFirst(5) }
+        return !key.contains(".") && !key.contains(" - ")
+    }
+
+    /// One quoted text and nothing after it, unlike `"a" && b == "c"`.
+    private static func isLiteral(_ text: String) -> Bool {
+        guard text.count >= 2, let quote = text.first, quote == "\"" || quote == "'", text.last == quote else { return false }
+        var isEscaped = false
+        for c in text.dropFirst().dropLast() {
+            if isEscaped { isEscaped = false } else if c == "\\" { isEscaped = true } else if c == quote { return false }
+        }
+        return !isEscaped
     }
 
     private static func unquote(_ text: String) -> String {
@@ -207,6 +227,9 @@ struct NoteRowSource {
     let path: String
     let modified: Date
     let props: [String: [String]]
+
+    /// What `values` knows about the file itself.
+    static let fileKeys: Set<String> = ["file.name", "file.path", "file.folder", "file.ext", "file.mtime", "file.tags"]
 
     static func key(_ raw: String) -> String {
         var key = raw.trimmingCharacters(in: .whitespaces).lowercased()
