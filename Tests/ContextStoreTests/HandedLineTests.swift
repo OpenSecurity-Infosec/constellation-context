@@ -1,0 +1,396 @@
+import ContextDomain
+@testable import ContextStore
+import ContextVault
+import Foundation
+import Testing
+
+/// A made-up vault with one note, handled as the app and an AI would.
+private final class HandBench {
+    let vault = tempVault()
+    var ws: Workspace
+    let note: UUID
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    init(_ text: String) throws {
+        ws = Workspace(vault: vault)
+        guard case .note(let id) = try ws.apply(.createNote(.scratch, text: text)) else { throw WorkspaceError.noSuchNote }
+        note = id
+        ws.flushAll()
+    }
+
+    deinit { try? FileManager.default.removeItem(at: vault.root) }
+
+    var url: URL { ws.store(for: .scratch).fileURL(id: note) ?? vault.scratch }
+    func text() throws -> String { String(decoding: try Data(contentsOf: url), as: UTF8.self) }
+    /// Another program saves the note.
+    func put(_ text: String) throws { try Data(text.utf8).write(to: url, options: .atomic) }
+
+    @discardableResult
+    func hand(_ line: Int, to agent: String = "helper") throws -> Bool {
+        let text = try text().components(separatedBy: "\n")[line]
+        guard case .handedLine(.handed(let isNew)) = try ws.apply(.handedLine(.hand(.scratch, note: note, line: line, text: text, to: agent, at: now))) else { return false }
+        return isNew
+    }
+
+    func take(_ key: String = "k", as agent: String = "helper") throws -> TakenLine? {
+        for place in ws.handedLines(for: agent, key: key, at: now) {
+            if case .handedLine(.taken(let line))? = try? ws.apply(.handedLine(.take(id: place.id, agent: agent, key: key, at: now))) { return line }
+        }
+        return nil
+    }
+
+    @discardableResult
+    func report(
+        _ claim: String, _ text: String, _ progress: HandedLineReport.Progress = .done, key: String = "r", as agent: String = "helper",
+        saving: AgentEditSaving = .rightAway
+    ) throws -> ReportedLine {
+        let report = HandedLineReport(claim: claim, agent: agent, label: "Helper", key: key, progress: progress, text: text)
+        guard case .handedLine(.reported(let line)) = try ws.apply(.handedLine(.report(report, saving: saving, at: now))) else { throw HandedLineError.couldNotSave }
+        return line
+    }
+
+    var records: [HandedLine] { HandedLineFiles(vault: vault).all() }
+}
+
+private let list = "# Trip\n- [ ] Find a venue\n- [ ] Call the bank\nplain words\n- [x] Pack\n"
+
+@Suite struct HandedLineTests {
+    // MARK: Handing over
+
+    @Test func onlyAnOpenCheckboxLineThatIsStillThere() throws {
+        let b = try HandBench(list)
+        #expect(throws: HandedLineError.notCheckbox) { try b.hand(0) }
+        #expect(throws: HandedLineError.notCheckbox) { try b.hand(3) }
+        #expect(throws: HandedLineError.ticked) { try b.hand(4) }
+        #expect(throws: HandedLineError.changed) {
+            try b.ws.apply(.handedLine(.hand(.scratch, note: b.note, line: 2, text: "- [ ] Find a venue", to: "helper", at: b.now)))
+        }
+        #expect(b.records.isEmpty)
+        #expect(try b.hand(1))
+        #expect(try !b.hand(1))
+        #expect(try b.hand(1, to: "other"))
+        #expect(b.records.count == 2)
+        #expect(try b.text() == list)
+    }
+
+    @Test func aNoteNoAIMaySeeCannotBeHandedOver() throws {
+        let b = try HandBench("#private\n- [ ] Secret plan\n")
+        #expect(throws: HandedLineError.notShared) { try b.hand(1) }
+        guard case .note(let clip) = try b.ws.apply(.captureClip(text: "- [ ] copied")) else { return }
+        #expect(throws: HandedLineError.notShared) {
+            try b.ws.apply(.handedLine(.hand(.clipboard, note: clip, line: 0, text: "- [ ] copied", to: "helper", at: b.now)))
+        }
+        #expect(b.records.isEmpty)
+    }
+
+    // MARK: Taking
+
+    @Test func eachAIGetsItsOwnLinesOldestFirstAndARetryTheSame() throws {
+        let b = try HandBench(list)
+        try b.hand(2)
+        b.now += 1
+        try b.hand(1)
+        #expect(try b.take(as: "other") == nil)
+        #expect(try b.take(as: "Helper") == nil)
+        let first = try #require(try b.take("a"))
+        #expect(first.text == "Call the bank")
+        #expect(try b.take("a") == first)
+        #expect(try b.take("b")?.text == "Find a venue")
+        #expect(try b.take("c") == nil)
+        // A new process knows the same.
+        b.ws = Workspace(vault: b.vault)
+        #expect(try b.take("a") == first)
+    }
+
+    @Test func eachVaultHasItsOwn() throws {
+        let a = try HandBench(list), b = try HandBench(list)
+        try a.hand(1)
+        #expect(try b.take() == nil)
+        #expect(try a.take() != nil)
+    }
+
+    @Test func aSilentSessionLosesTheLine() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let first = try #require(try b.take("a"))
+        b.now += HandedLine.patience - 1
+        #expect(try b.take("b") == nil)
+        try b.report(first.claim, "Looking", .working)
+        b.now += HandedLine.patience
+        #expect(try b.take("b") == nil)
+        b.now += 2
+        let second = try #require(try b.take("b"))
+        #expect(second.claim != first.claim)
+        #expect(throws: HandedLineError.noSuchLine) { try b.report(first.claim, "Late", key: "late") }
+    }
+
+    @Test func tickedOrRemovedLinesAreNotGivenOut() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        try b.put(list.replacingOccurrences(of: "[ ] Find", with: "[x] Find"))
+        #expect(try b.take() == nil)
+        try b.put(list.replacingOccurrences(of: "- [ ] Find a venue\n", with: ""))
+        #expect(try b.take() == nil)
+        try b.put(list)
+        #expect(try b.take() != nil)
+    }
+
+    @Test func aSecretIsBlackedOutAsInTheWholeNote() throws {
+        let b = try HandBench("- [ ] Log in with password: hunter2horse9 and look\n")
+        try b.hand(0)
+        let taken = try #require(try b.take())
+        #expect(!taken.text.contains("hunter2horse9"))
+        #expect(taken.text.contains(BlackOut.mark))
+        #expect(try b.report(taken.claim, "Looked").state == .saved)
+        #expect(try b.text() == "- [ ] Log in with password: hunter2horse9 and look\n  - Helper: Looked\n")
+    }
+
+    // MARK: Reporting
+
+    @Test func progressAndAnswerGoBelowTheLineAndNothingElseChanges() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        #expect(try b.report(claim, "Looking", .working, key: "1") == ReportedLine(path: b.records[0].path, state: .saved, reworded: nil, isFinished: false))
+        #expect(try b.report(claim, "The old mill\n\nIt has parking.", key: "2").isFinished)
+        #expect(try b.text() == list.replacingOccurrences(of: "venue\n", with: """
+        venue
+          - Helper (working): Looking
+          - Helper: The old mill
+
+            It has parking.
+
+        """))
+        #expect(throws: HandedLineError.finished) { try b.report(claim, "More", key: "3") }
+        #expect(try b.take()?.isFinished == true)
+        #expect(try b.hand(1))
+    }
+
+    @Test func aRetryWritesOnce() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        let first = try b.report(claim, "Yes"), text = try b.text()
+        b.ws = Workspace(vault: b.vault)
+        #expect(try b.report(claim, "Yes") == first)
+        #expect(try b.text() == text)
+        #expect(throws: HandedLineError.keyUsed) { try b.report(claim, "No") }
+        #expect(throws: HandedLineError.keyUsed) { try b.report(claim, "Yes", .stopped) }
+    }
+
+    /// The process dies after the note was written and before that was noted.
+    @Test(arguments: [AgentEditSaving.rightAway, .hold])
+    func aRetryAfterACrashWritesOnce(saving: AgentEditSaving) throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        try b.report(claim, "Yes", saving: saving)
+        let text = try b.text()
+        var line = b.records[0]
+        line.reports[0].placed = false
+        (line.closed, line.base, line.line) = (nil, Data(list.utf8), 1)
+        try HandedLineFiles(vault: b.vault).save(line)
+        #expect(try b.report(claim, "Yes", saving: saving).isFinished)
+        #expect(try b.text() == text)
+        #expect(b.ws.agentTurns().turns.count == 1)
+    }
+
+    /// It dies between the turn's record and the note.
+    @Test func aRetryAfterACrashBeforeTheNoteWritesIt() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        try b.report(claim, "Yes")
+        let text = try b.text()
+        try b.put(list)
+        var line = b.records[0]
+        line.reports[0].placed = false
+        (line.closed, line.base, line.line) = (nil, Data(list.utf8), 1)
+        try HandedLineFiles(vault: b.vault).save(line)
+        #expect(try b.report(claim, "Yes").state == .saved)
+        #expect(try b.text() == text)
+        #expect(b.ws.agentTurns().turns.flatMap(\.waiting).isEmpty)
+    }
+
+    @Test func suggestionsWaitAndAnAnswerReplacesProgress() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        #expect(try b.report(claim, "Looking", .working, key: "1", saving: .hold).state == .waiting)
+        #expect(try b.report(claim, "The old mill", key: "2", saving: .hold).state == .waiting)
+        #expect(try b.text() == list)
+        let waiting = b.ws.agentTurns().turns.filter { !$0.waiting.isEmpty }
+        #expect(waiting.count == 1)
+        // The person goes on writing, ticks the line and keeps the answer.
+        try b.put("Hello\n" + list.replacingOccurrences(of: "[ ] Find", with: "[x] Find"))
+        guard case .turn(let report) = try b.ws.apply(.turn(.keep(turn: try #require(waiting.first).id))) else { return }
+        #expect(report.conflicts.isEmpty)
+        #expect(try b.text() == "Hello\n" + list.replacingOccurrences(of: "[ ] Find a venue\n", with: "[x] Find a venue\n  - Helper: The old mill\n"))
+        #expect(try b.report(claim, "Looking", .working, key: "1", saving: .hold).state == .withdrawn)
+    }
+
+    @Test func whatThePersonDidMeanwhileStays() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        // Moved, indented, ticked, with a note of their own, and still unsaved typing.
+        let theirs = "# Trip\n- [ ] Call the bank, now\nplain words, more\n  - [x] Find a venue\n    - near the sea\n- [x] Pack\n"
+        try b.ws.apply(.stageText(.scratch, id: b.note, text: theirs))
+        #expect(try b.report(claim, "The old mill").reworded == nil)
+        #expect(try b.text() == theirs.replacingOccurrences(of: "near the sea\n", with: "near the sea\n    - Helper: The old mill\n"))
+    }
+
+    @Test func aRewordedLineIsAnsweredAndTheAIIsTold() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        try b.put(list.replacingOccurrences(of: "a venue", with: "a venue for twenty"))
+        #expect(try b.report(claim, "Yes").reworded == "Find a venue for twenty")
+    }
+
+    @Test func aLineThatIsGoneOrDoubledStopsTheAnswer() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        for now in ["# Trip\n- [ ] Call the bank\n", list.replacingOccurrences(of: "- [ ] Find a venue\n", with: "- [ ] Find a venue\n- [ ] Find a venue\n")] {
+            try b.put(now)
+            #expect(throws: HandedLineError.lineGone) { try b.report(claim, "Yes") }
+            #expect(try b.text() == now)
+        }
+        // Undone by the person: the same key works.
+        try b.put(list)
+        #expect(try b.report(claim, "Yes").state == .saved)
+    }
+
+    @Test func aRenamedNoteIsFollowedAndATrashedOneIsGone() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        try b.ws.apply(.renameNote(.scratch, id: b.note, name: "Other name"))
+        #expect(try b.report(claim, "One", .working, key: "1").path == "Scratch/Other name.md")
+        try b.ws.apply(.trash(.scratch, id: b.note))
+        #expect(throws: HandedLineError.noSuchLine) { try b.report(claim, "Two", key: "2") }
+        #expect(try b.take() == nil)
+        try b.ws.apply(.restore(.scratch, id: b.note))
+        #expect(try b.report(claim, "Two", key: "2").state == .saved)
+    }
+
+    @Test func aNoteThatTurnsPrivateIsAsIfItNeverWas() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        try b.hand(2)
+        let claim = try #require(try b.take("a")).claim
+        try b.put("#private\n" + list)
+        #expect(throws: HandedLineError.noSuchLine) { try b.report(claim, "Yes") }
+        #expect(throws: HandedLineError.noSuchLine) { try b.report("w-nothing", "Yes") }
+        #expect(try b.take("a") == nil)
+        #expect(try b.take("b") == nil)
+        #expect(try b.text() == "#private\n" + list)
+        try b.put(list)
+        #expect(try b.report(claim, "Yes").state == .saved)
+    }
+
+    @Test func aLockedNoteIsLeftAlone() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: b.url.path)
+        #expect(throws: AgentEditError.readOnly) { try b.report(claim, "Yes") }
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: b.url.path)
+        #expect(try b.report(claim, "Yes").state == .saved)
+        #expect(try b.text() == list.replacingOccurrences(of: "venue\n", with: "venue\n  - Helper: Yes\n"))
+    }
+
+    @Test func thePersonCanTakeAnAnswerBackAndARetryLeavesItOut() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        try b.report(claim, "Yes")
+        try b.ws.apply(.turn(.undo(turn: try #require(b.ws.agentTurns().turns.first).id)))
+        #expect(try b.text() == list)
+        #expect(try b.report(claim, "Yes").state == .withdrawn)
+        #expect(try b.text() == list)
+    }
+
+    @Test(arguments: ["", " \n", "a\u{0}b", "see [blacked out]", String(repeating: "a", count: HandedLineReport.maxCharacters + 1)])
+    func textThatCannotGoInANoteIsRefused(text: String) throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let claim = try #require(try b.take()).claim
+        #expect(throws: HandedLineError.badText) { try b.report(claim, text) }
+        #expect(try b.text() == list)
+    }
+
+    @Test func aDamagedRecordIsLeftOut() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        try Data("{".utf8).write(to: b.vault.state.appendingPathComponent("handed/h-1.json"))
+        #expect(try b.take() != nil)
+    }
+
+    @Test func finishedOnesGoAfterAMonth() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        try b.report(try #require(try b.take()).claim, "Yes")
+        #expect(b.records.map(\.base) == [Data()])
+        b.now += HandedLine.lifetime + 1
+        try b.hand(try b.text().components(separatedBy: "\n").firstIndex(of: "- [ ] Call the bank") ?? 0)
+        #expect(b.records.count == 1)
+    }
+
+    // MARK: Naming the place
+
+    @Test(arguments: [
+        "- [ ] a", "- [ ] a\n- [ ] a\n- [ ] a\n", "a\r\na\r\na", "e\u{301}\ne\n", "password: hunter2horse9\nplain\n", "plain\npassword: hunter2horse9\n",
+        "  x", "\n\nx\n\n",
+    ])
+    func anInsertionIsTheSameAsAnEdit(text: String) throws {
+        let bytes = Array(text.utf8)
+        let secrets = BlackOut.cover(text).spots.map(\.source)
+        for line in NoteLines(bytes).lines where !line.isBlank {
+            let at = line.range.upperBound
+            let change = try #require(HandedLineChange.make(adding: "\n  - X", at: at, in: bytes))
+            let request = AgentEditRequest(path: "Scratch/a.md", base: NoteVersion.of(bytes), changes: [change], turn: "t", agent: "a")
+            let range = try #require(try request.place(in: bytes).first)
+            #expect(!secrets.contains { $0.overlaps(range) })
+            let out = Array(bytes[..<range.lowerBound]) + Array(change.replace.utf8) + Array(bytes[range.upperBound...])
+            #expect(out == Array(bytes[..<at]) + Array("\n  - X".utf8) + Array(bytes[at...]))
+        }
+    }
+
+    /// Random edits by the person between reports: every line of theirs is
+    /// there afterwards, in order, and the answers are below the right line.
+    @Test func theirWordsAlwaysStay() throws {
+        var random = Seeded(state: 7)
+        for _ in 0..<40 {
+            let b = try HandBench("Top\n- [ ] one task\n- [ ] the handed line\n- [ ] one task\nEnd\n")
+            try b.hand(2)
+            let claim = try #require(try b.take()).claim
+            for n in 0..<3 {
+                var lines = try b.text().components(separatedBy: "\n")
+                for _ in 0..<Int.random(in: 0...3, using: &random) {
+                    switch Int.random(in: 0..<3, using: &random) {
+                    case 0: lines.insert("words \(Int.random(in: 0..<9999, using: &random))", at: 0)
+                    case 1: lines.append("- [ ] one task")
+                    default: lines = lines.map { $0.replacingOccurrences(of: "[ ] the handed", with: "[x] the handed") }
+                    }
+                }
+                try b.put(lines.joined(separator: "\n"))
+                try b.report(claim, "answer \(n)", .working, key: "\(n)")
+                var after = try b.text().components(separatedBy: "\n")
+                let at = try #require(after.firstIndex { $0.hasSuffix("the handed line") })
+                #expect(after[at + 1 + n] == "  - Helper (working): answer \(n)")
+                after.remove(at: at + 1 + n)
+                #expect(after == lines)
+            }
+        }
+    }
+}
+
+private struct Seeded: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return state ^ (state >> 29)
+    }
+}

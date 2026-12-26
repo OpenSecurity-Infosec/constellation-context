@@ -50,6 +50,8 @@ public enum ContextCommand: Equatable, Sendable {
     case turn(TurnCommand, seen: [Int: AgentChange.State]? = nil)
     /// One property of one note's front matter (Properties/).
     case property(PropertyCommand)
+    /// A checkbox line handed to an AI, and its answer (HandedLines/).
+    case handedLine(HandedLineCommand)
 }
 
 public enum CommandResult: Equatable, Sendable {
@@ -61,6 +63,7 @@ public enum CommandResult: Equatable, Sendable {
     case companion(CompanionSaved)
     case agent(AgentReply)
     case turn(TurnReport)
+    case handedLine(HandedLineReply)
     /// A new row of a table of notes, vault-relative (`PropertyCommand.create`).
     case row(path: String)
     /// A cell changed (`PropertyCommand.set`): the note, the key as the file
@@ -144,8 +147,8 @@ public final class Workspace: @unchecked Sendable {
         for s in lock.withLock({ Array(stores.values) }) { s.flush() }
     }
 
-    /// `patience` is how long an `.agent` or `.turn` command waits while another
-    /// process changes the turns. A button on the main thread passes a short one.
+    /// `patience` is how long an `.agent`, `.turn` or `.handedLine` command waits
+    /// while another process changes the same records. A button on the main thread passes a short one.
     @discardableResult
     public func apply(_ command: ContextCommand, patience: Duration = .seconds(5)) throws -> CommandResult {
         switch command {
@@ -309,6 +312,8 @@ public final class Workspace: @unchecked Sendable {
             return .turn(try applyTurn(command, seen: seen, patience: patience))
         case .property(let command):
             return try applyProperty(command)
+        case .handedLine(let command):
+            return .handedLine(try applyHandedLine(command, patience: patience))
         }
     }
 

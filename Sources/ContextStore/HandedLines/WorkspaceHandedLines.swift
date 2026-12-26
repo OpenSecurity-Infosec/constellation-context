@@ -1,0 +1,243 @@
+import ContextDomain
+import ContextVault
+import Foundation
+
+extension Workspace {
+    /// Call through `apply(.handedLine(…))`, on the thread that stages typing.
+    func applyHandedLine(_ command: HandedLineCommand, patience: Duration) throws -> HandedLineReply {
+        let files = HandedLineFiles(vault: vault, patience: patience)
+        switch command {
+        case .hand(let pad, let note, let line, let text, let agent, let now):
+            return try files.locked { try hand(pad, note, line, text, to: agent, at: now, files) }
+        case .take(let id, let agent, let key, let now):
+            return .taken(try files.locked { try take(id, agent, NoteVersion.fullHash(key.utf8), at: now, files) })
+        case .report(let report, let saving, let now):
+            return .reported(try files.locked { try self.report(report, saving, at: now, files) })
+        }
+    }
+
+    /// Lines `agent` could take with this key, the one it already has first.
+    /// Look at each note before asking for its line; `take` decides.
+    public func handedLines(for agent: String, key: String, at now: Date) -> [HandedLinePlace] {
+        let key = NoteVersion.fullHash(key.utf8)
+        let free = HandedLineFiles(vault: vault).all().filter { $0.agent == agent && $0.isFree(for: key, at: now) }
+        return (free.filter { $0.claim?.key == key } + free.filter { $0.claim?.key != key }).compactMap(place)
+    }
+
+    /// The line behind what `take` gave this AI, whatever became of it.
+    public func handedLine(claim: String, of agent: String) -> HandedLinePlace? {
+        HandedLineFiles(vault: vault).all().first { $0.claim?.id == claim && $0.agent == agent }.flatMap(place)
+    }
+
+    private func place(_ line: HandedLine) -> HandedLinePlace? {
+        path(of: line).map { HandedLinePlace(id: line.id, path: $0) }
+    }
+
+    // MARK: - The three commands
+
+    private func hand(
+        _ pad: Pad, _ id: UUID, _ index: Int, _ text: String, to agent: String, at now: Date, _ files: HandedLineFiles
+    ) throws -> HandedLineReply {
+        guard let seen = NoteLines(text).lines.first, seen.box != .none, !seen.words.isEmpty else { throw HandedLineError.notCheckbox }
+        guard seen.box == .open else { throw HandedLineError.ticked }
+        guard let path = turnPath(of: store(for: pad).fileURL(id: id)), let note = sharedNote(path, with: agent) else {
+            throw HandedLineError.notShared
+        }
+        let lines = NoteLines(note.bytes)
+        guard lines.lines.indices.contains(index), case let line = lines.lines[index], line.box == seen.box, line.words == seen.words else {
+            throw HandedLineError.changed
+        }
+        files.tidy(at: now)
+        for known in files.all() where known.agent == agent && known.closed == nil && self.path(of: known) == note.path {
+            if lines.place(of: known.line, from: NoteLines(Array(known.base))) == index { return .handed(isNew: false) }
+        }
+        try files.save(HandedLine(
+            id: Self.freshID("h"), agent: agent, path: note.path, pad: pad, note: id, base: Data(note.bytes), line: index, handed: now
+        ))
+        return .handed(isNew: true)
+    }
+
+    private func take(_ id: String, _ agent: String, _ key: String, at now: Date, _ files: HandedLineFiles) throws -> TakenLine {
+        guard var line = files.all().first(where: { $0.id == id && $0.agent == agent }), line.isFree(for: key, at: now),
+              let path = path(of: line), let note = sharedNote(path, with: agent) else { throw HandedLineError.noSuchLine }
+        if let claim = line.claim, line.closed != nil {
+            return TakenLine(claim: claim.id, path: note.path, text: line.given, isFinished: true)
+        }
+        let lines = NoteLines(note.bytes)
+        let isMine = line.claim?.key == key
+        // The person has done it, or took the line away.
+        guard let index = lines.place(of: line.line, from: NoteLines(Array(line.base))),
+              isMine || lines.lines[index].box != .ticked else { throw HandedLineError.noSuchLine }
+        let claim = isMine ? line.claim : nil
+        let taken = claim ?? HandedLine.Claim(id: Self.freshID("w"), key: key, at: now)
+        line.claim = taken
+        line.given = Self.covered(lines, index)
+        (line.path, line.base, line.line) = (note.path, Data(note.bytes), index)
+        try files.save(line)
+        return TakenLine(claim: taken.id, path: note.path, text: line.given, isFinished: false)
+    }
+
+    private func report(_ report: HandedLineReport, _ saving: AgentEditSaving, at now: Date, _ files: HandedLineFiles) throws -> ReportedLine {
+        guard !report.text.allSatisfy(\.isWhitespace), report.text.unicodeScalars.count <= HandedLineReport.maxCharacters,
+              !BlackOut.holdsMark(report.text),
+              !report.text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control && !["\n", "\r", "\t"].contains($0) })
+        else { throw HandedLineError.badText }
+        guard var line = files.all().first(where: { $0.claim?.id == report.claim && $0.agent == report.agent }),
+              let path = path(of: line), sharedNote(path, with: report.agent) != nil else { throw HandedLineError.noSuchLine }
+        let key = NoteVersion.fullHash(report.key.utf8), content = NoteVersion.fullHash((report.progress.rawValue + "\n" + report.text).utf8)
+        let n: Int
+        if let known = line.reports.firstIndex(where: { $0.key == key }) {
+            guard line.reports[known].content == content else { throw HandedLineError.keyUsed }
+            n = known
+        } else {
+            guard line.closed == nil else { throw HandedLineError.finished }
+            line.reports.append(.init(key: key, content: content, turn: Self.freshID("t"), held: saving == .hold, at: now))
+            n = line.reports.count - 1
+        }
+
+        var reworded: String?
+        if !line.reports[n].placed {
+            try settle(n, of: &line)
+            if !line.reports[n].placed {
+                line.reports[n].held = saving == .hold
+                try files.save(line)
+                do { reworded = try insert(report, line.reports[n], of: &line, saving) } catch {
+                    // Told that nothing changed, the AI may send it under
+                    // another key. Then this one must not come back.
+                    line.reports.remove(at: n)
+                    try? files.save(line)
+                    throw error
+                }
+                line.reports[n].placed = true
+            }
+            if report.progress != .working {
+                line.closed = now
+                line.base = Data()
+            }
+            // If this fails, a retry sees in the turn that it is done.
+            try? files.save(line)
+        }
+        // Progress that nobody has kept yet is old news now.
+        for old in line.reports[..<n] where old.held && state(of: old) == .waiting {
+            _ = try? applyAgent(.withdraw(turn: old.turn, agent: line.agent), patience: files.patience)
+        }
+        return ReportedLine(path: line.path, state: state(of: line.reports[n]), reworded: reworded, isFinished: line.closed != nil)
+    }
+
+    // MARK: - Putting an answer in the note
+
+    /// After a crash: whether the report got into its turn, and all the way.
+    private func settle(_ n: Int, of line: inout HandedLine) throws {
+        let turn: AgentTurn?
+        do { turn = try agentTurn(line.reports[n].turn) } catch {
+            // It is there, though damaged. Never answer twice.
+            line.reports[n].placed = true
+            return
+        }
+        guard let change = turn?.changes.first else { return }
+        if change.state == .waiting, !line.reports[n].held {
+            // The record was made and the note never written.
+            _ = try applyAgent(.withdraw(turn: line.reports[n].turn, agent: line.agent), patience: .seconds(5))
+            line.reports[n].turn = Self.freshID("t")
+        } else {
+            line.reports[n].placed = true
+        }
+    }
+
+    /// Returns the line as it reads now when that isn't what the AI was given.
+    private func insert(
+        _ report: HandedLineReport, _ entry: HandedLine.Report, of line: inout HandedLine, _ saving: AgentEditSaving
+    ) throws -> String? {
+        let base = NoteLines(Array(line.base)), index = line.line
+        for _ in 0..<4 {
+            guard let path = path(of: line), let note = sharedNote(path, with: line.agent) else { throw HandedLineError.noSuchLine }
+            let lines = NoteLines(note.bytes)
+            guard let here = lines.place(of: index, from: base) else { throw HandedLineError.lineGone }
+            let answer = lines.answer(report.text, by: Self.heading(report), below: here)
+            guard let change = HandedLineChange.make(adding: answer, at: lines.end(ofItem: here), in: note.bytes) else { throw HandedLineError.couldNotSave }
+            let words = Self.covered(lines, here)
+            let request = AgentEditRequest(
+                path: note.path, base: note.version, changes: [change], turn: entry.turn, agent: line.agent,
+                did: "Answer to “\(CleanText.line(words, limit: 80))”"
+            )
+            do { _ = try applyAgent(.edit(request, saving: saving), patience: .seconds(5)) } catch let error as AgentEditError {
+                switch error {
+                // The person typed just there, just now. Look again.
+                case .stale, .notFound, .foundSeveral: continue
+                case .noSuchNote: throw HandedLineError.noSuchLine
+                default: throw error
+                }
+            }
+            // From the note as it is now, so the next report starts closer.
+            (line.path, line.base, line.line) = (note.path, Data(note.bytes), here)
+            if let after = turnNote(note.path), case let new = NoteLines(after.bytes), let now = new.place(of: here, from: lines) {
+                (line.base, line.line) = (Data(after.bytes), now)
+            }
+            return words == line.given ? nil : words
+        }
+        throw AgentEditError.busy
+    }
+
+    private static func heading(_ report: HandedLineReport) -> String {
+        // It goes into Markdown, and an AI picks its own name.
+        let plain = report.label.filter { !"[]()<>*_`#|\\!~$:".contains($0) }
+        let name = CleanText.line(plain, limit: 40)
+        let who = name.isEmpty ? "AI" : name
+        return switch report.progress {
+        case .working: who + " (working)"
+        case .done: who
+        case .stopped: who + " (stopped)"
+        }
+    }
+
+    // MARK: - Looking
+
+    private func state(of report: HandedLine.Report) -> ReportedLine.State {
+        guard let change = (try? agentTurn(report.turn))?.changes.first else { return .saved }
+        return switch change.state {
+        case .kept: .saved
+        case .waiting where report.held: .waiting
+        case .waiting, .dropped, .undone: .withdrawn
+        }
+    }
+
+    /// Where the line's note is now. Nil for one in the trash.
+    private func path(of line: HandedLine) -> String? {
+        guard let pad = line.pad, let id = line.note else { return resolve(line.path)?.path }
+        if case .project(let name) = pad, !projects.contains(name) { return nil }
+        let store = store(for: pad)
+        store.reloadFromDisk()
+        // An id is lost with the pad's index. The line itself is looked for later.
+        guard let note = store.note(id: id) else { return resolve(line.path)?.path }
+        return note.isTrashed ? nil : turnPath(of: store.fileURL(id: id))
+    }
+
+    /// The note, if this AI may know of it at this moment. Tools ask
+    /// `FileGate` before, which also looks for companions that moved.
+    private func sharedNote(_ path: String, with agent: String) -> TurnNote? {
+        guard let hidden = try? vault.hiddenFromAIs(), let note = turnNote(path),
+              !hidden.hides(at: vault.url(forRelativePath: path)), !hidden.hides(note.url, Data(note.bytes)),
+              case let text = note.text, !Companion.isCompanion(text), CompanionRule(vault: vault).noneIsPrivate(for: note.url)
+        else { return nil }
+        if let pack = PackManifest(parsing: text), pack.clientData, !pack.lists(agent) { return nil }
+        return note
+    }
+
+    /// A line's words with secrets blacked out as the whole note tells them:
+    /// what makes one a secret may stand on the line before.
+    private static func covered(_ lines: NoteLines, _ index: Int) -> String {
+        let range = lines.lines[index].range
+        var out: [UInt8] = [], at = range.lowerBound
+        for spot in BlackOut.cover(String(decoding: lines.bytes, as: UTF8.self)).spots.map(\.source) where spot.overlaps(range) {
+            if spot.lowerBound > at { out += lines.bytes[at..<spot.lowerBound] }
+            out += Array(BlackOut.mark.utf8)
+            at = min(spot.upperBound, range.upperBound)
+        }
+        out += lines.bytes[at..<range.upperBound]
+        return NoteLines(out).lines[0].words
+    }
+
+    private static func freshID(_ kind: String) -> String {
+        kind + "-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
+    }
+}
