@@ -139,7 +139,8 @@ public struct PackManifest: Equatable, Sendable {
     public func writing(into text: String) -> String {
         let block = lines()
         guard let header = Header(text) else {
-            return (["---", "type: pack"] + block + ["---"]).joined(separator: "\n") + "\n" + text
+            let eol = text.contains("\r\n") ? "\r\n" : "\n"
+            return (["---", "type: pack"] + block + ["---"]).map { $0 + eol }.joined() + text
         }
         var out: [String] = []
         var placed = false
@@ -162,7 +163,7 @@ public struct PackManifest: Equatable, Sendable {
             index += 1
         }
         if !placed { out += (["type: pack"] + block).map { $0 + eol } }
-        return header.opening + out.joined() + "---" + header.closingRest + header.body
+        return header.opening + out.joined() + header.closing + header.body
     }
 
     private func lines() -> [String] {
@@ -290,26 +291,39 @@ public struct PackManifest: Equatable, Sendable {
     struct Header {
         let lines: [String]
         let lineEnding: String
-        /// What follows the closing fence's three dashes up to the end of its
-        /// line, including the line break.
-        let closingRest: String
+        /// The closing fence as it was, with its line break.
+        let closing: String
         let body: String
         /// The first line as it was, with its line break.
         let opening: String
 
         init?(_ text: String) {
             guard text.hasPrefix("---") else { return nil }
-            let eol = text.contains("\r\n") ? "\r\n" : "\n"
-            var all = text.components(separatedBy: "\n")
-            guard let first = all.first, first.trimmingCharacters(in: .whitespaces) == "---" else { return nil }
-            opening = first + "\n"
-            all.removeFirst()
-            guard let close = all.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) else { return nil }
-            lineEnding = eol
-            lines = all[..<close].map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
-            let fence = all[close]
-            closingRest = String(fence.dropFirst(3)) + (all.count > close + 1 ? "\n" : "")
-            body = all.count > close + 1 ? all[(close + 1)...].joined(separator: "\n") : ""
+            var text = text
+            text.makeContiguousUTF8()
+            // Lines are cut at the byte: to Swift "\r\n" is one character,
+            // which is neither "\n" nor white space.
+            var raw: [(line: String, end: String.Index)] = []
+            var start = text.startIndex
+            var close: Int?, indented: Int?
+            while close == nil, start < text.endIndex {
+                let end = text.utf8[start...].firstIndex(of: 0x0A).map { text.utf8.index(after: $0) } ?? text.endIndex
+                let line = String(text[start..<end]), word = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if raw.isEmpty {
+                    guard word == "---" else { return nil }
+                } else if word == "---" || word == "..." {
+                    // An indented one counts only when there is no other.
+                    if line.hasPrefix(word) { close = raw.count } else if indented == nil { indented = raw.count }
+                }
+                raw.append((line, end))
+                start = end
+            }
+            guard let close = close ?? indented else { return nil }
+            lineEnding = text.utf8.contains(0x0D) && text.contains("\r\n") ? "\r\n" : "\n"
+            opening = raw[0].line
+            lines = raw[1..<close].map { $0.line.last?.isNewline == true ? String($0.line.dropLast()) : $0.line }
+            closing = raw[close].line
+            body = String(text[raw[close].end...])
         }
 
         struct Entry { var key: String; var value: String; var block: [String] }

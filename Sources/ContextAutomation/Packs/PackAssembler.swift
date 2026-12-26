@@ -91,6 +91,8 @@ public struct PackAssembler: Sendable {
     /// How much of a note a tag brings in.
     public static let shortCharacters = 500
     static let largestPack = 1_048_576
+    /// The most tokens one item may bring. A longer one says what is missing.
+    static let largestItem = 25_000
 
     public init(maker: HandoverMaker = HandoverMaker(), tags: TagLookup? = nil) {
         self.maker = maker
@@ -159,10 +161,11 @@ public struct PackAssembler: Sendable {
             PackItemResult(index: index, item: item, label: label ?? nothing, detail: item.detail, tokens: tokens, state: state,
                            pieces: pieces, markedOut: marked, notes: notes, wordsOnlySaving: saving)
         }
-        // Measured even when nothing is left, so the screen shows what it
-        // would have cost. The sum afterwards turns it away.
+        // Made at its full size whatever is left, so that an item is never cut
+        // to fit without a word, and the screen shows what it would have cost.
+        // The sum afterwards turns it away.
         var request = HandoverRequest(size: context.app.size, takesPictures: context.app.takesPictures)
-        request.maxTokens = min(max(remaining, 500), 25_000)
+        request.maxTokens = Self.largestItem
 
         switch item {
         case .unknown:
@@ -201,11 +204,11 @@ public struct PackAssembler: Sendable {
             if made.isIncluded, let query {
                 // Words from the pack's author are reference too.
                 let line = Handover.text("Question to ask of it: \(flattened(query))")
-                made = made.with(pieces: made.pieces + [line], addingTokens: PackManifest.tokens(ofText: flattened(query)) + 12)
+                made = made.with(adding: line)
             }
             return made
         case .tag(let tag, let limit):
-            return await tagged(tag, limit: limit, request, item, index, context)
+            return await tagged(tag, limit: limit, remaining: remaining, request, item, index, context)
         }
     }
 
@@ -228,7 +231,7 @@ public struct PackAssembler: Sendable {
         }
     }
 
-    private func tagged(_ rawTag: String, limit: Int?, _ request: HandoverRequest, _ item: PackItem, _ index: Int,
+    private func tagged(_ rawTag: String, limit: Int?, remaining: Int, _ request: HandoverRequest, _ item: PackItem, _ index: Int,
                         _ context: ToolContext) async -> PackItemResult {
         func left(_ reason: String) -> PackItemResult {
             PackItemResult(index: index, item: item, label: "Item \(index + 1)", detail: item.detail, tokens: 0,
@@ -248,7 +251,7 @@ public struct PackAssembler: Sendable {
         var seen = Set<String>()
         for path in paths where count < most && seen.insert(path).inserted {
             // Past what the pack can hold, the rest would only be thrown away.
-            if count > 0, Self.tokens(pieces) > request.maxTokens { break }
+            if count > 0, Self.tokens(pieces) > max(remaining, 500) { break }
             if case .made(let made, let m, let name) = await fetch(path, request, context) {
                 let label = flattened(name)
                 pieces.append(.text("Short version of \(label)"))
@@ -336,7 +339,7 @@ extension PackItemResult {
     /// Now over the limit: its words are not kept.
     fileprivate func with(state: State) -> PackItemResult { PackItemResult(copying: self, state: state, pieces: []) }
     fileprivate func with(saving: Int) -> PackItemResult { PackItemResult(copying: self, saving: .some(saving)) }
-    fileprivate func with(pieces: [Handover], addingTokens extra: Int) -> PackItemResult {
-        PackItemResult(copying: self, pieces: pieces, tokens: tokens + extra)
+    fileprivate func with(adding piece: Handover) -> PackItemResult {
+        PackItemResult(copying: self, pieces: pieces + [piece], tokens: tokens + PackAssembler.tokens([piece]))
     }
 }

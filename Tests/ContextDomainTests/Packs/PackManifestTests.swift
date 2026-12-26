@@ -151,6 +151,28 @@ import Testing
         #expect(written.contains("keep: me\r\n"))
         #expect(!written.replacingOccurrences(of: "\r\n", with: "").contains("\n"))
         #expect(PackManifest(parsing: written) == manifest)
+        // A header made for a file that had none ends its lines the same way.
+        let new = manifest.writing(into: "Body\r\n")
+        #expect(!new.replacingOccurrences(of: "\r\n", with: "").contains("\n"))
+        #expect(PackManifest(parsing: new) == manifest)
+    }
+
+    /// Read as "not a pack", a Client data pack would open for every AI.
+    @Test func clientDataIsSeenWhateverEndsTheLinesAndTheHeader() throws {
+        for (eol, fence) in [("\n", "---"), ("\r\n", "---"), ("\n", "..."), ("\r\n", "..."), ("\n", "--- ")] {
+            let text = ["---", "type: pack", "client_data: true", "allowed_ais: [claude-code]", fence, "Body", "---", "More", ""].joined(separator: eol)
+            let pack = try #require(PackManifest(parsing: text), "\(eol.utf8.count) \(fence)")
+            #expect(pack.clientData && pack.allowedAIs == ["claude-code"])
+            let written = pack.writing(into: text)
+            #expect(written.hasSuffix(eol + fence + eol + "Body" + eol + "---" + eol + "More" + eol))
+            #expect(PackManifest(parsing: written) == pack)
+        }
+        // An indented end counts when there is no other, and stays as it was.
+        let indented = "---\ntype: pack\nclient_data: true\n ---\nBody\n"
+        let pack = try #require(PackManifest(parsing: indented))
+        #expect(pack.clientData && pack.writing(into: indented).hasSuffix("\n ---\nBody\n"))
+        let later = "---\ntype: pack\nnote:\n  ---\nclient_data: true\n---\n"
+        #expect(PackManifest(parsing: later)?.clientData == true)
     }
 
     @Test func pathsWithOddCharactersRoundTrip() throws {
