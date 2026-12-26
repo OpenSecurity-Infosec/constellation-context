@@ -49,6 +49,9 @@ struct BoardCommandTests {
         #expect(try workspace.apply(.writeCopy(path: path, data: Data("a".utf8))).path == "Work/Plan (copy).excalidraw.md")
         #expect(try workspace.apply(.writeCopy(path: path, data: Data("b".utf8))).path == "Work/Plan (copy) 2.excalidraw.md")
         #expect(try workspace.apply(.writeCopy(path: "Top.excalidraw", data: Data("c".utf8))).path == "Top (copy).excalidraw")
+        // A file with no ending (a script, a Makefile) gets a copy with no ending.
+        #expect(try workspace.apply(.writeCopy(path: "Work/deploy", data: Data("d".utf8))).path == "Work/deploy (copy)")
+        #expect(try workspace.apply(.writeCopy(path: "Work/deploy", data: Data("e".utf8))).path == "Work/deploy (copy) 2")
         for bad in ["../x.excalidraw", ".trash/x.excalidraw", "Work/.x.excalidraw", "", "/etc/x", "Work//x"] {
             #expect(throws: WorkspaceError.noSuchDocument) { try workspace.apply(.write(path: bad, data: Data(), version: "")) }
             #expect(throws: WorkspaceError.noSuchDocument) { try workspace.apply(.writeCopy(path: bad, data: Data())) }

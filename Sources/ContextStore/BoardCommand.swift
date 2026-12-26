@@ -63,7 +63,8 @@ extension Workspace {
             return (String(name.dropLast(whole.count)), String(name.suffix(whole.count - 1)))
         }
         let ending = (name as NSString).pathExtension
-        return ((name as NSString).deletingPathExtension, ending.isEmpty ? "excalidraw" : ending)
+        // A file with no ending (a Makefile, a script) keeps none.
+        return ((name as NSString).deletingPathExtension, ending)
     }
 
     /// Only places a person sees, and only in the vault.
