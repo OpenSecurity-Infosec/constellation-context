@@ -60,6 +60,7 @@ extension ContextWindowController {
             items.append(ActionMenuItem("Library") { [weak self] in self?.openLibrary() })
             items.append(ActionMenuItem("Settings…") { [weak self] in self?.openSettings() })
         }
+        KeyBindings.apply(ContextSettings.shared, to: items)
         return items
     }
 

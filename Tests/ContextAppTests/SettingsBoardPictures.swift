@@ -5,7 +5,7 @@ import Foundation
 import Testing
 
 /// Pictures of the settings window for `Scripts/compare-boards.py`: boards 33
-/// (General), 34 (Models) and 44 (AIs). Opt-in with CONTEXT_BOARD_DIR. Text
+/// (General), 34 (Models), 40 (Writing) and 44 (AIs). Opt-in with CONTEXT_BOARD_DIR. Text
 /// size and theme are set in memory and put back; nothing is saved.
 @MainActor
 @Suite(.serialized) struct SettingsBoardPictures {
@@ -60,6 +60,10 @@ import Testing
         try picture(34, tab: .models, settings: settings) { $0.selectedJob = "fillIn" }
     }
 
+    @Test(.enabled(if: boardPicturesEnabled)) func board40Writing() throws {
+        try picture(40, tab: .writing, settings: ContextSettings())
+    }
+
     @Test(.enabled(if: boardPicturesEnabled)) func board44Ais() throws {
         var settings = ContextSettings()
         settings.ais.known["Servitor"] = AIAccess(may: .writes)
@@ -91,7 +95,7 @@ import Testing
         var settings = ContextSettings()
         settings.general.theme = .paper
         settings.ais.known["Claude Code"] = AIAccess(may: .writes)
-        for tab in [SettingTab.general, .models, .ais] {
+        for tab in [SettingTab.general, .writing, .models, .ais] {
             let model = SettingsPanelModel(
                 store: BoxSettingsStore(value: settings) { _ in },
                 relayers: SettingsPanelModel.Relayers(

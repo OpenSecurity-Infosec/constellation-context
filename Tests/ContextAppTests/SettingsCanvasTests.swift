@@ -125,7 +125,7 @@ import Testing
         #expect(model.keyError == "⌘Space belongs to macOS for Spotlight. Pick another key.")
 
         // A good one clears the sentence.
-        #expect(model.setKey(.findOrDo, KeyChord(command: true, key: "j")))
+        #expect(model.setKey(.findOrDo, KeyChord(command: true, key: "y")))
         #expect(model.keyError == nil)
         #expect(bench.saves.count == 1)
     }
@@ -144,7 +144,7 @@ import Testing
     @Test func resetAllKeysBringsEveryKeyBackAsOneUndo() {
         let bench = Bench()
         let model = bench.model
-        model.setKey(.findOrDo, KeyChord(command: true, key: "j"))
+        model.setKey(.findOrDo, KeyChord(command: true, key: "y"))
         model.setKey(.openSettings, KeyChord(command: true, shift: true, key: "p"))
         model.setKey(.openContext, KeyChord(option: true, key: "z"))
         #expect(!model.keysAreDefault)
@@ -160,7 +160,7 @@ import Testing
         #expect(bench.keyRelays == relays + 1)
 
         model.undoManager.undo()
-        #expect(model.chord(.findOrDo) == KeyChord(command: true, key: "j"))
+        #expect(model.chord(.findOrDo) == KeyChord(command: true, key: "y"))
         #expect(model.chord(.openContext) == KeyChord(option: true, key: "z"))
     }
 
@@ -201,6 +201,70 @@ import Testing
         #expect(!bench.model.setKey(.openSettings, KeyChord(command: true, key: "q")), "⌘Q is Quit")
     }
 
+    /// Every key the column shows belongs to one group and starts as shipped.
+    @Test func theGroupsHoldEveryKeyOnce() {
+        #expect(KeySlot.groups.flatMap(\.slots) == KeySlot.allCases)
+        #expect(KeySlot.groups.map(\.title) == [nil, "While you write", "With an AI"])
+        let shown = KeySlot.allCases.map(\.defaultChord.display)
+        #expect(shown == ["⌥A", "⌘K", "⌘,", "⇥", "⌥→", "⌃⇥", "⌥\\", "⌘⇧A", "⌘J", "⌥⌘I"])
+        #expect(KeyState(ContextSettings()).isDefault)
+    }
+
+    /// The keys of items that are made again each time their menu opens.
+    @Test func changedKeysReachTheItemsMadeOnTheFly() throws {
+        let saved = ContextSettings.shared.general.keys
+        defer { ContextSettings.shared.general.keys = saved }
+        ContextSettings.shared.general.keys = SettingsMap()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-keys-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controller = ContextWindowController(workspace: Workspace(vault: BaseVault(root: root)), live: false)
+        defer { controller.window.orderOut(nil) }
+        let delegate = ContextAppDelegate()
+        let window = NSMenu(title: "Window")
+        func key(_ id: String) -> String? {
+            window.removeAllItems()
+            controller.noteMenuItems(for: .menuBar).forEach(window.addItem)
+            delegate.refreshFeatureItems(in: window, from: controller.features.windowMenuItems)
+            return window.items.first { $0.accessibilityIdentifier() == id || $0.identifier?.rawValue == id }
+                .flatMap(KeyBindings.chord(of:))?.canonical
+        }
+        #expect(key("feature.ask.circle") == "command+shift+a")
+        #expect(key("note.ask") == "command+j" && key("note.aiGets") == "option+command+i" && key("note.search") == "command+k")
+
+        for (slot, id) in [(KeySlot.circleAndAsk, "feature.ask.circle"), (.askHere, "note.ask"), (.whatTheAIGets, "note.aiGets"), (.findOrDo, "note.search")] {
+            var state = KeyState(ContextSettings.shared)
+            state.set(KeyChord(control: true, command: true, key: "u"), for: slot)
+            state.write(to: &ContextSettings.shared)
+            #expect(key(id) == "control+command+u", "\(slot)")
+            // One already in an open menu changes too, and back.
+            ContextSettings.shared.general.keys = SettingsMap()
+            KeyBindings.applyMenu(ContextSettings.shared, to: window)
+            let item = window.items.first { $0.accessibilityIdentifier() == id || $0.identifier?.rawValue == id }
+            #expect(item.flatMap(KeyBindings.chord(of:)) == slot.defaultChord, "\(slot)")
+        }
+    }
+
+    @Test func aKeyForSuggestionsMayBeTabAloneAndNothingElseMay() {
+        let bench = Bench()
+        let model = bench.model
+        #expect(model.setKey(.takeSuggestion, KeyChord(control: true, key: "space")))
+        #expect(bench.saves.last?.general.keys["takeSuggestion"] == "control+space")
+        #expect(model.setKey(.takeSuggestion, KeyChord(key: "tab")), "back to ⇥ by pressing it")
+        #expect(bench.saves.last?.general.keys["takeSuggestion"] == nil)
+        #expect(!model.setKey(.takeSuggestion, KeyChord(key: "e")))
+        #expect(!model.setKey(.suggestNow, KeyChord(key: "tab")), "it would take ⇥ away from the page")
+        #expect(!model.setKey(.takeOneWord, KeyChord(key: "tab")))
+        #expect(model.keyError == "⇥ is already “Take the suggestion”. Pick another key.")
+        #expect(!model.setKey(.takeOneWord, KeyChord(control: true, shift: true, key: "tab")))
+        #expect(model.keyError == "⌃⇧⇥ already goes back one model. Pick another key.")
+        // An item's own key is no clash, another's is.
+        bench.menu = [
+            MenuKey(title: "Ask…", chord: KeyChord(command: true, key: "u"), selector: "fire:", identifiers: ["note.ask"]),
+        ]
+        #expect(!model.setKey(.circleAndAsk, KeyChord(command: true, key: "u")))
+        #expect(model.setKey(.askHere, KeyChord(command: true, key: "u")))
+    }
+
     // MARK: Contributions
 
     @Test func aContributedSettingIsShownChangedAndUndone() {
@@ -223,13 +287,12 @@ import Testing
 
     @Test func aTabWithNoViewAndNoSettingsStaysHidden() {
         let model = Bench().model
-        #expect(!model.visibleTabs.contains(.writing))
         #expect(!model.visibleTabs.contains(.refresh))
-        SettingsContributions.tabViews[.writing] = { _ in AnyView(Text("w")) }
-        defer { SettingsContributions.tabViews[.writing] = nil }
-        #expect(model.visibleTabs.contains(.writing), "a tab that has a view appears")
-        #expect(SettingsContributions.tabView(.writing, model) != nil)
         #expect(SettingsContributions.tabView(.refresh, model) == nil)
+        SettingsContributions.tabViews[.refresh] = { _ in AnyView(Text("r")) }
+        defer { SettingsContributions.tabViews[.refresh] = nil }
+        #expect(model.visibleTabs.contains(.refresh), "a tab that has a view appears")
+        #expect(SettingsContributions.tabView(.refresh, model) != nil)
     }
 
     // MARK: Models
@@ -275,7 +338,7 @@ import Testing
 
     @Test func theModelsTabListsOnlyJobsTheAppCalls() {
         let raws = ModelsTabView.jobs.map(\.raw)
-        #expect(raws == ["fillIn", "read", "ask"])
+        #expect(raws == ["suggest", "fillIn", "read", "ask"], "circle and ask sends its picture as `ask`, so nothing calls a job for pictures")
         #expect(ModelsTabView.displayName("claude-opus-5-6") == "Opus 5.6")
         #expect(ModelsTabView.displayName("some-other-model") == "some-other-model")
         #expect(ModelsTabView.tokensText(30_000) == "30k tokens")
@@ -386,6 +449,19 @@ import Testing
         #expect(window.performKeyEquivalent(with: event), "⌘F is the settings find, ahead of the menu's")
         #expect(bench.model.finding)
         bench.model.endFind()
+
+        // And the find key itself, as the foot of General says, also when changed.
+        func press(_ character: String, _ code: UInt16) throws -> Bool {
+            window.performKeyEquivalent(with: try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: code)))
+        }
+        #expect(try press("k", 40) && bench.model.finding)
+        bench.model.endFind()
+        bench.model.setKey(.findOrDo, KeyChord(command: true, key: "y"))
+        #expect(try !press("k", 40) && !bench.model.finding)
+        #expect(try press("y", 16) && bench.model.finding)
+        bench.model.endFind()
         #expect(!bench.model.finding)
 
         let typed = try #require(NSEvent.keyEvent(
@@ -411,9 +487,54 @@ import Testing
         #expect(model.query.isEmpty)
     }
 
+    /// The window at its smallest, where most keys are below the fold.
+    @Test func findingAKeyMarksItsRowAndBringsItIntoView() async throws {
+        let bench = Bench()
+        let model = bench.model
+        model.selectedTab = .general
+        let controller = SettingsWindowController(model: model)
+        let window = controller.window
+        defer { window.orderOut(nil) }
+        window.setFrame(NSRect(x: 80, y: 80, width: 900, height: 560), display: true)
+        window.makeKeyAndOrderFront(nil)
+        func moved() -> Bool {
+            var views = [window.contentView].compactMap(\.self)
+            while let view = views.popLast() {
+                if let scroll = view as? NSScrollView, scroll.contentView.bounds.minY > 1 { return true }
+                views += view.subviews
+            }
+            return false
+        }
+        #expect(!moved())
+
+        model.query = "what the ai gets"
+        #expect(model.results.map(\.id).contains("general.keys"))
+        model.reveal("general.keys")
+        #expect(model.highlightedID == KeySlot.whatTheAIGets.rowID)
+        let end = ContinuousClock.now + .seconds(60)
+        while !moved(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(moved(), "the row is scrolled to")
+
+        model.query = "keys"
+        model.reveal("general.keys")
+        #expect(model.highlightedID == "general.keys", "no one key is meant, so all are marked")
+    }
+
+    @Test func aRefusalStandsUnderTheKeyItIsAbout() {
+        let bench = Bench()
+        let model = bench.model
+        #expect(!model.setKey(.askHere, KeyChord(key: "e")))
+        #expect(model.keyError != nil)
+        #expect(model.keyErrorSlot == .askHere)
+    }
+
     @Test func keysAreFindableByName() {
         let model = Bench().model
         model.query = "open context"
         #expect(model.results.map(\.id).contains("hotKeyCode"))
+        for slot in KeySlot.allCases {
+            model.query = slot.title
+            #expect(model.results.map(\.id).contains(slot.settingID), "\(slot.title)")
+        }
     }
 }

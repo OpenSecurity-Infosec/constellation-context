@@ -45,10 +45,56 @@ enum SettingsContributions {
 
     static func binding(for id: String) -> Binding? {
         if let own = bindings[id] { return own }
-        return jobBinding(id)
+        return writingBinding(id) ?? jobBinding(id)
+    }
+
+    // MARK: Writing
+
+    /// The Writing tab's settings, which the writer reads as they are now
+    /// (`WriterExtension.sync`), so nothing needs to be told.
+    private static func writingBinding(_ id: String) -> Binding? {
+        func bool(_ path: WritableKeyPath<WritingSettings, Bool>) -> Binding {
+            made({ .bool($0[keyPath: path]) }, { if case .bool(let v) = $1 { $0[keyPath: path] = v } })
+        }
+        func number(_ path: WritableKeyPath<WritingSettings, Int>) -> Binding {
+            made({ .number(Double($0[keyPath: path])) }, {
+                if case .number(let v) = $1, v.isFinite { $0[keyPath: path] = Int(min(max(v.rounded(), 0), 60_000)) }
+            })
+        }
+        func choice<C: RawRepresentable<String>>(_ path: WritableKeyPath<WritingSettings, C>) -> Binding {
+            made({ .text($0[keyPath: path].rawValue) }, {
+                if case .text(let v) = $1, let value = v.flatMap(C.init(rawValue:)) { $0[keyPath: path] = value }
+            })
+        }
+        func made(_ get: @escaping (WritingSettings) -> Value, _ set: @escaping (inout WritingSettings, Value) -> Void) -> Binding {
+            Binding(title: SettingsRegistry.info(id)?.title ?? id, get: { get($0.writing) }, set: { set(&$0.writing, $1) })
+        }
+        return switch id {
+        case "writing.on": bool(\.on)
+        case "writing.atSentenceEnd": bool(\.atSentenceEnd)
+        case "writing.midSentence": bool(\.midSentence)
+        case "writing.onEmptyLine": bool(\.onEmptyLine)
+        case "writing.onlyWhenAsked": bool(\.onlyWhenAsked)
+        case "writing.waitMS": number(\.waitMS)
+        case "writing.quietAfterPasses": number(\.quietAfterPasses)
+        case "writing.length": choice(\.length)
+        case "writing.askOthers": choice(\.askOthers)
+        // One name on each line.
+        case "writing.models":
+            made({ .text($0.models.joined(separator: "\n")) }, {
+                if case .text(let v) = $1 { $0.models = (v ?? "").split(separator: "\n").map(String.init) }
+            })
+        case "writing.instructions":
+            made({ .text($0.instructions) }, { if case .text(let v) = $1 { $0.instructions = v } })
+        default: nil
+        }
     }
 
     // MARK: Per-job models
+
+    /// The writer's job. Its model is the first of `writing.models`, which is
+    /// what the writer asks first; its thinking is saved like any job's.
+    static let suggestJob = "suggest"
 
     static func jobID(_ job: String, _ field: String) -> String { "models.\(job).\(field)" }
 

@@ -24,6 +24,7 @@ extension SettingsPanelModel {
         }
         if let refusal = KeyBindings.refusal(for: chord, slot: slot, state: before, menu: menuKeysProvider()) {
             keyError = refusal
+            keyErrorSlot = slot
             return false
         }
         keyError = nil
@@ -95,10 +96,56 @@ extension SettingsPanelModel {
     // MARK: Models
 
     /// What a job really uses now: the person's choice, or the job's own.
-    func resolvedJob(_ job: String) -> ResolvedModel? { settings.models.resolved(job) }
+    func resolvedJob(_ job: String) -> ResolvedModel? {
+        var resolved = settings.models.resolved(job)
+        if job == SettingsContributions.suggestJob, let first = writerModels.first { resolved?.model = first }
+        return resolved
+    }
 
     func setJobModel(_ job: String, _ model: String?) {
-        setText(SettingsContributions.jobID(job, "model"), model)
+        if job == SettingsContributions.suggestJob {
+            setWriterModel(at: 0, model ?? WritingSettings().models[0])
+        } else {
+            setText(SettingsContributions.jobID(job, "model"), model)
+        }
+    }
+
+    // MARK: Writing
+
+    /// The writer's models in ⌃⇥ order, as it asks them.
+    var writerModels: [String] { WriterSettingsMap.models(settings.writing, pinned: nil) }
+
+    /// One model typed for every job (under Change on the Models tab).
+    var modelForEveryJob: String? { settings.aiModel.flatMap { $0.isEmpty ? nil : $0 } }
+
+    /// Puts a model at one place in the order. One that is listed already
+    /// changes places with it, so none is listed twice.
+    func setWriterModel(at place: Int, _ model: String) {
+        var models = writerModels
+        guard models.indices.contains(place) else { return }
+        if let other = models.firstIndex(of: model) { models.swapAt(place, other) } else { models[place] = model }
+        setText("writing.models", models.joined(separator: "\n"))
+    }
+
+    func addWriterModel(_ model: String) {
+        guard !writerModels.contains(model) else { return }
+        setText("writing.models", (writerModels + [model]).joined(separator: "\n"))
+    }
+
+    /// The last one stays: the writer needs somebody to ask.
+    func removeWriterModel(at place: Int) {
+        var models = writerModels
+        guard models.count > 1, models.indices.contains(place) else { return }
+        models.remove(at: place)
+        setText("writing.models", models.joined(separator: "\n"))
+    }
+
+    /// Saves what was typed into "What it's told". Nothing typed is nothing told.
+    func commitInstructions() {
+        guard let draft = instructionsDraft else { return }
+        instructionsDraft = nil
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        setText("writing.instructions", text.isEmpty ? nil : text)
     }
 
     func setJobThinking(_ job: String, _ thinking: Thinking) {

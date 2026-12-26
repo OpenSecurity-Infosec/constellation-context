@@ -244,9 +244,10 @@ final class WriterExtension: EditorExtension {
         suggester = nil
         guard WriterSettingsMap.isOn(next.writing, hasKey: next.hasKey), let privacy else { return }
         let models = WriterSettingsMap.models(next.writing, pinned: next.aiModel)
-        let clients = WriterClients.make(models: models, base: environment.baseClient())
+        let base = environment.baseClient()
+        let clients = WriterClients.make(models: models, base: base)
         let suggester = Suggester(
-            clients: clients, settings: WriterSettingsMap.suggest(from: next.writing), clock: environment.clock,
+            clients: clients, settings: WriterSettingsMap.suggest(from: next.writing, effort: base.config.reasoningEffort), clock: environment.clock,
             mayRead: { privacy.mayRead() },
             mayReadAtSend: { privacy.mayReadNow() },
             isBlackedOut: { BlackOut.holdsMark($0) },

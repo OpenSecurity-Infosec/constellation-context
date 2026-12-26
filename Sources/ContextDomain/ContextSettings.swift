@@ -116,7 +116,11 @@ public struct ContextSettings: SettingsGroup {
         do {
             let data = try Data(contentsOf: url)
             var settings = try JSONDecoder().decode(ContextSettings.self, from: data)
-            if !hasEachKeyOnce(data) { settings.loseNoAIList() }
+            if let listed = noAIListInDoubt(data) {
+                settings.ais.holdNoAIListInDoubt(adding: listed)
+                // Or a group that is otherwise at its defaults is not saved.
+                settings.leftovers.present.insert("ais")
+            }
             return settings
         } catch {
             var settings = ContextSettings(), info = stat()
@@ -131,12 +135,23 @@ public struct ContextSettings: SettingsGroup {
         leftovers.present.insert("ais")
     }
 
+    /// Nil when nothing in the file puts the list "No AI ever sees" in doubt.
+    /// A key that stands twice does when it is the AIs' own, or when nobody can
+    /// say where it is; twice in another group it says nothing about the list.
+    /// Else every line that any copy of the list holds, so that none is lost.
+    private static func noAIListInDoubt(_ data: Data) -> [String]? {
+        guard !hasEachKeyOnce(data) else { return nil }
+        let walk = JSONKeyWalk(data, wanted: ["ais", "noAIEverSees"])
+        if walk.isComplete, !walk.repeated.isEmpty, !walk.repeated.contains(where: { $0.first == "ais" }) { return nil }
+        return walk.found.flatMap { keepingReadableTags($0, and: []) ?? [] }
+    }
+
     /// The list "No AI ever sees" in the bytes of a settings file. Throws when
     /// the file or the list is damaged in any way, where `load` would go on
     /// with a default.
     public static func noAIEverSees(in data: Data) throws -> [String] {
         let settings = try JSONDecoder().decode(ContextSettings.self, from: data)
-        guard hasEachKeyOnce(data), settings.leftovers.unread["ais"] == nil, settings.ais.knowsWhatNoAISees else {
+        guard noAIListInDoubt(data) == nil, settings.leftovers.unread["ais"] == nil, settings.ais.knowsWhatNoAISees else {
             throw CocoaError(.fileReadCorruptFile)
         }
         return settings.ais.noAIEverSees
@@ -166,22 +181,24 @@ public struct ContextSettings: SettingsGroup {
 
     public func save() { try? save(to: Self.fileURL) }
 
-    /// A file already there that cannot be read is copied beside itself first.
-    /// If that copy fails, this throws and leaves the file alone.
+    /// A file already there that cannot be read, or that holds a key twice (one
+    /// of the two is lost here), is copied beside itself first. If that copy
+    /// fails, this throws and leaves the file alone.
     public func save(to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(self)
         let files = FileManager.default
         try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if files.fileExists(atPath: url.path), (try? Self.read(url)) == nil {
+        if files.fileExists(atPath: url.path), !Self.readsWhole(url) {
             try Self.setAside(url)
         }
         try data.write(to: url, options: .atomic)
     }
 
-    private static func read(_ url: URL) throws -> ContextSettings {
-        try JSONDecoder().decode(ContextSettings.self, from: Data(contentsOf: url))
+    private static func readsWhole(_ url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url) else { return false }
+        return (try? JSONDecoder().decode(ContextSettings.self, from: data)) != nil && hasEachKeyOnce(data)
     }
 
     /// Copies to `settings.json.unreadable-1`, or the next free number.

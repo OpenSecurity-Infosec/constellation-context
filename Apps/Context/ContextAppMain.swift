@@ -212,6 +212,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             item.identifier = NSUserInterfaceItemIdentifier("feature." + feature.id)
             menu.addItem(item)
         }
+        KeyBindings.apply(ContextSettings.shared, to: menu.items)
     }
 
     /// Internal (not private) so EditMenuTests can build the real menu.

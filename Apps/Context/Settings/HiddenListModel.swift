@@ -263,11 +263,16 @@ final class HiddenListWatcher {
     }
 
     /// The list from the file into the settings in memory, and nothing else.
-    /// True when it was another one.
+    /// True when it was another one. A list that can't be read there takes
+    /// nothing away: what was listed until now stays, waiting for the person.
     static func adopt(from url: URL, into settings: inout ContextSettings) -> Bool {
-        let list = ContextSettings.load(from: url).ais.savedList
-        guard list != settings.ais.savedList else { return false }
-        settings.ais.savedList = list
-        return true
+        let file = ContextSettings.load(from: url).ais, before = settings.ais.savedList
+        if file.knowsWhatNoAISees || Set(file.noAIEverSees).isSuperset(of: settings.ais.noAIEverSees) {
+            guard file.savedList != before else { return false }
+            settings.ais.savedList = file.savedList
+        } else {
+            settings.ais.holdNoAIListInDoubt(adding: file.noAIEverSees)
+        }
+        return settings.ais.savedList != before
     }
 }

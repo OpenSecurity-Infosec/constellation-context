@@ -18,9 +18,12 @@ struct ModelsTabView: View {
     /// The jobs called today, in the order the list draws them. A feature adds
     /// its row here when it makes its first call.
     static let jobs: [Job] = [
+        Job(
+            raw: SettingsContributions.suggestJob, title: "Suggest as I write",
+            detail: "For the faded words as you type. When and how much is under Writing.", glyph: .pencil, hasLimit: false),
         Job(raw: "fillIn", title: "Write in a note", detail: "For Summarize, Tidy and Compact", glyph: .document),
         Job(raw: "read", title: "Read a note", detail: "For Extract", glyph: nil),
-        Job(raw: "ask", title: "Ask my notes", detail: "For the connection test", glyph: .search),
+        Job(raw: "ask", title: "Ask my notes", detail: "For circling part of a board and asking", glyph: .search),
     ]
 
     /// The older name for `jobs`.
@@ -31,6 +34,8 @@ struct ModelsTabView: View {
         var title: String
         var detail: String
         var glyph: SettingsGlyph?
+        /// False for the writer: how much it may use is set under Writing.
+        var hasLimit = true
         var id: String { raw }
     }
 
@@ -40,7 +45,7 @@ struct ModelsTabView: View {
         ("Muse Ember 1.1", "muse-ember-1.1"),
         ("Opus 5.6", "claude-opus-5-6"),
         ("Sonnet 5.6", "claude-sonnet-5-6"),
-        ("Terra 6.1", "gpt-6.1-terra"),
+        ("GPT 6.1 Terra", "gpt-6.1-terra"),
     ]
 
     static func displayName(_ id: String) -> String {
@@ -78,6 +83,10 @@ struct ModelsTabView: View {
             CtxPageTitle(text: "Which model does what").frame(height: 40, alignment: .leading).offset(y: -2)
             Spacer().frame(height: 18)
             routerCard
+            if let only = model.modelForEveryJob {
+                Text("Every job uses \(Self.displayName(only)), set under Change.")
+                    .ctxLine(14, .secondary).lineLimit(1).truncationMode(.middle).padding(.top, 10)
+            }
             Spacer().frame(height: 22)
             HStack(spacing: 0) {
                 Text("Job").ctxLine(13, .secondary).frame(maxWidth: .infinity, alignment: .leading)
@@ -185,10 +194,18 @@ struct ModelsTabView: View {
             SettingsBlockLabel(text: "Thinking")
             Spacer().frame(height: 7)
             thinkingChoices(job, current: resolved?.thinking ?? .low)
-            Spacer().frame(height: 26)
-            SettingsBlockLabel(text: "Most it may use each time")
-            Spacer().frame(height: 14)
-            TokenSlider(model: model, job: job.raw, tokens: resolved?.maxTokens ?? 30_000)
+            if job.hasLimit {
+                Spacer().frame(height: 26)
+                SettingsBlockLabel(text: "Most it may use each time")
+                Spacer().frame(height: 14)
+                SettingsSlider(
+                    model: model, id: SettingsContributions.jobID(job.raw, "maxTokens"), value: Double(resolved?.maxTokens ?? 30_000),
+                    range: Double(Self.tokenRange.lowerBound)...Double(Self.tokenRange.upperBound), step: 1_000,
+                    label: "Most it may use each time", text: { Self.tokensText(Int($0)) }
+                )
+                .frame(maxWidth: 440)
+                .accessibilityIdentifier("settings.models.maxTokens")
+            }
         }
         .frame(maxWidth: 440, alignment: .leading)
         .id(job.raw)
@@ -216,132 +233,35 @@ struct ModelsTabView: View {
         .accessibilityValue(Self.displayName(current))
         .accessibilityHint("Choose another model")
         .popover(isPresented: $showingModels, arrowEdge: .bottom) {
-            ModelPicker(model: model, job: job.raw, current: current) { showingModels = false }
+            ModelPicker(current: current) {
+                model.setJobModel(job.raw, $0)
+                showingModels = false
+            }
         }
     }
 
     private func thinkingChoices(_ job: Job, current: Thinking) -> some View {
-        HStack(spacing: 6) {
-            ForEach(Thinking.allCases, id: \.self) { level in
-                let picked = level == current
-                Button {
-                    model.setJobThinking(job.raw, level)
-                } label: {
-                    Text(level.rawValue.capitalized)
-                        .ctxLine(14, picked ? .text : .secondary)
-                        .frame(maxWidth: 104, minHeight: 32, maxHeight: 32)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.ctx(picked ? .panelRaised : .panel))
-                        )
-                        .contentShape(Rectangle())
-                        .ctxFocusRing(radius: 7)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("settings.models.thinking.\(level.rawValue)")
-                .accessibilityLabel(level.rawValue.capitalized)
-                .accessibilityAddTraits(picked ? [.isSelected] : [])
-            }
-        }
+        SettingsChoices(
+            options: Thinking.allCases, current: current, width: 104,
+            title: { $0.rawValue.capitalized }, identifier: { "settings.models.thinking.\($0.rawValue)" }
+        ) { model.setJobThinking(job.raw, $0) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Thinking for \(job.title)")
-    }
-}
-
-/// A line to drag, 330 wide when there is room, the knob where the limit is.
-/// One drag is one undo step. Arrow keys move it by one thousand; VoiceOver
-/// adjusts it.
-private struct TokenSlider: View {
-    @Bindable var model: SettingsPanelModel
-    let job: String
-    let tokens: Int
-    @State private var dragging = false
-    @State private var trackWidth: CGFloat = 330
-    @FocusState private var focused: Bool
-
-    private var id: String { SettingsContributions.jobID(job, "maxTokens") }
-    private var range: ClosedRange<Int> { ModelsTabView.tokenRange }
-
-    var body: some View {
-        let fraction = max(0, min(1, CGFloat(tokens - range.lowerBound) / CGFloat(range.upperBound - range.lowerBound)))
-        HStack(spacing: 0) {
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.ctx(.faint)).frame(height: 4)
-                Capsule().fill(Color.ctx(.accent)).frame(width: fraction * trackWidth, height: 4)
-                Circle().fill(Color.ctx(.text)).frame(width: 16, height: 16)
-                    .offset(x: fraction * trackWidth - 8)
-            }
-            .frame(maxWidth: 330, minHeight: 16, maxHeight: 16)
-            .background(GeometryReader { proxy in
-                Color.clear.onAppear { trackWidth = proxy.size.width }
-                    .onChange(of: proxy.size.width) { _, width in trackWidth = width }
-            })
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { drag in
-                        if !dragging {
-                            dragging = true
-                            model.beginSlider(id)
-                        }
-                        model.updateSlider(id, Double(value(at: drag.location.x)))
-                    }
-                    .onEnded { _ in
-                        dragging = false
-                        model.endSlider(id)
-                    }
-            )
-            Spacer(minLength: 8)
-            Text(ModelsTabView.tokensText(tokens)).ctxLine(15)
-                .frame(width: 100, alignment: .trailing)
-        }
-        .frame(maxWidth: 440, minHeight: 22, maxHeight: 22, alignment: .leading)
-        // Like the buttons, reached by Tab only with Full Keyboard Access.
-        .focusable(NSApp?.isFullKeyboardAccessEnabled ?? false)
-        .focused($focused)
-        .ctxFocusRing(radius: 4)
-        .onKeyPress(.leftArrow) { step(-1); return .handled }
-        .onKeyPress(.rightArrow) { step(1); return .handled }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Most it may use each time")
-        .accessibilityValue(ModelsTabView.tokensText(tokens))
-        .accessibilityIdentifier("settings.models.maxTokens")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: step(1)
-            case .decrement: step(-1)
-            @unknown default: break
-            }
-        }
-    }
-
-    private func value(at x: CGFloat) -> Int {
-        let fraction = max(0, min(1, x / max(trackWidth, 1)))
-        let raw = Double(range.lowerBound) + Double(fraction) * Double(range.upperBound - range.lowerBound)
-        return min(max(Int((raw / 1000).rounded()) * 1000, range.lowerBound), range.upperBound)
-    }
-
-    private func step(_ direction: Int) {
-        model.setJobMaxTokens(job, min(max(tokens + direction * 1000, range.lowerBound), range.upperBound))
     }
 }
 
 /// The models to choose from for one job, the job's usual one, and a field
 /// for any other name the router knows.
 private struct ModelPicker: View {
-    @Bindable var model: SettingsPanelModel
-    let job: String
     let current: String
-    var done: () -> Void
+    /// Nil is the usual one.
+    var choose: (String?) -> Void
     @State private var typed = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(ModelsTabView.knownModels, id: \.id) { choice in
-                Button {
-                    model.setJobModel(job, choice.id)
-                    done()
-                } label: {
+                Button { choose(choice.id) } label: {
                     HStack {
                         Text(choice.name).ctxLine(15)
                         Spacer()
@@ -360,17 +280,12 @@ private struct ModelPicker: View {
                 .textFieldStyle(.roundedBorder)
                 .onSubmit {
                     let name = typed.trimmingCharacters(in: .whitespaces)
-                    guard !name.isEmpty else { return }
-                    model.setJobModel(job, name)
-                    done()
+                    if !name.isEmpty { choose(name) }
                 }
                 .accessibilityLabel("Another model's name")
-            Button("Use the usual one") {
-                model.setJobModel(job, nil)
-                done()
-            }
-            .buttonStyle(.ctxOutline)
-            .padding(.top, 4)
+            Button("Use the usual one") { choose(nil) }
+                .buttonStyle(.ctxOutline)
+                .padding(.top, 4)
         }
         .padding(14)
         .frame(width: 280)
