@@ -93,8 +93,10 @@ final class WriterDesk {
 
     /// Until the suggester has nothing left to wait for.
     func quiet() async {
-        await until("quiet") { (ext.suggester?.unfinishedTasks ?? 0) <= 1 || ext.suggester == nil }
-        desk.pump(0.02)
+        // Each model that is asked keeps one task for its answer limit.
+        let held = WriterSettingsMap.models(settings.value.writing, pinned: nil).count
+        await until("quiet") { (ext.suggester?.unfinishedTasks ?? 0) <= held }
+        desk.pump(0.05)
     }
 
     func key(_ code: UInt16, _ characters: String = "", flags: NSEvent.ModifierFlags = []) -> NSEvent {
