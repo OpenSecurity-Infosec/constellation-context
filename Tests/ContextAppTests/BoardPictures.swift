@@ -210,4 +210,3 @@ private struct WindowServer {
         #expect(throws: BoardPictureError.self) { try boardPicture(window, 99) }
     }
 }
-
