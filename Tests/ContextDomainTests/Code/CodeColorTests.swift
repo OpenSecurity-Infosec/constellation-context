@@ -49,7 +49,10 @@ import Testing
         Case("x = \"a // b\"", "// b", .string),
         Case("/* a\n b */ let c", "/* a", .comment),
         Case("\u{FEFF}import a", "import", .keyword),
-        Case("a.from(b)", "from", .plain),
+        Case("a.from(b)", "from", .function),
+        Case("function stale(days) {}", "stale", .function),
+        Case("a.b", "b", .plain),
+        Case("const open = 1", "open", .plain),
         Case("import a from './b'", "from", .keyword),
         Case("const el = <p>Don't `</p>;\nconst a = 1", "const", .keyword),
         Case("const el = <p>see http://a.b</p>; const a = 1", "const", .keyword),
@@ -68,6 +71,9 @@ import Testing
         Case("type F = <T>(x: T) => T;\nconst b = 1", "const", .keyword),
         Case("const a = <Row<Key>\n  b=\"c\"\n/>; const d = 1", "const", .keyword),
         Case("const a = { type: 1 }", "type", .plain),
+        Case("db.all<Host>(q)", "all", .function),
+        Case("f(a<b, c)", "a", .plain),
+        Case("if (a<b && c>(d)) {}", "a", .plain),
         Case("a!/b; let c = '/'", "let", .keyword),
     ])
     func typescript(_ one: Case) { check(one, .tsx) }
@@ -77,6 +83,7 @@ import Testing
         Case("fileprivate let a", "fileprivate", .keyword),
         Case("deinit {}", "deinit", .keyword),
         Case("f(for: a, in: b)", "for", .plain),
+        Case("rows.filter(isOpen)", "filter", .function),
         Case("let a = \"x \\(b) y\"", " y\"", .string),
         Case("let a = \"x \\(d[\"k\"] ?? \"none\") y\"", "\"k\"", .string),
         Case("let u = \"\\(p(\"http://x\"))\"; let b = 1", "let", .keyword),
@@ -105,7 +112,7 @@ import Testing
         Case("a = r\"\\\"\" # c", "# c", .comment),
         Case("a = \"# no\"", "# no", .string),
         Case("class A: pass", "class", .keyword),
-        Case("match = re.match(a)", "match", .plain),
+        Case("match = re.match(a)", "match", .function),
         Case("match a:", "match", .keyword),
     ])
     func python(_ one: Case) { check(one, .python) }

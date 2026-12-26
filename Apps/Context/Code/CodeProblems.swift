@@ -32,6 +32,14 @@ struct CodeReport: Equatable, Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    /// The summary, and what the warning says when there is one alone: an
+    /// error's own sentence stands under its line.
+    var sentence: String? {
+        guard let summary else { return nil }
+        guard marks.count == warningCount + errorCount, warningCount == 1, let only = marks.first(where: { !$0.isError }) else { return summary }
+        return "\(summary): \(only.problem.message)"
+    }
+
     /// Checks the text. Pure and `Sendable`, so it runs off the main thread.
     static func check(_ text: String, language: CodeLanguage, fileName: String) -> CodeReport {
         guard language == .json else { return .none }

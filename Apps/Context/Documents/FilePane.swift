@@ -13,6 +13,9 @@ struct FilePane {
     /// Reads a changed file again and keeps the person's place. Without it
     /// the pane is made anew.
     var refresh: (() async -> Void)?
+    /// For a pane that is typed in, when its file is gone: the path in the
+    /// vault where typing goes on, or nil when nothing was typed.
+    var goesOnAt: (() async -> String?)?
     /// Lets go of everything it holds. May be called more than once.
     var close: () async -> Void = {}
     /// Unlike the others it can be changed, so it is saved before it goes.

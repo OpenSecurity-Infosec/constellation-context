@@ -28,7 +28,7 @@ public struct JSONCheck: Sendable {
         } catch { fault = error }
         func problem(_ fault: JSONFault) -> CodeProblem {
             CodeProblem(line: lines.line(at: fault.start) + 1,
-                        range: NSRange(location: fault.start, length: fault.end - fault.start), message: fault.message)
+                        range: NSRange(location: fault.start, length: fault.end - fault.start), message: fault.message, fix: fault.fix)
         }
         error = fault.map(problem)
         warnings = parser.scanner.warnings.map(problem)
@@ -42,6 +42,7 @@ struct JSONFault: Error {
     let start: Int
     let end: Int
     let message: String
+    var fix: CodeFix?
 }
 
 struct JSONToken {
@@ -185,7 +186,11 @@ struct JSONScanner {
     private mutating func readScalar() throws(JSONFault) {
         let start = at
         while isWordPart(at) { at += 1 }
-        func fault(_ message: String) -> JSONFault { JSONFault(start: start, end: max(at, start + 1), message: message) }
+        func fault(_ message: String, instead: String? = nil) -> JSONFault {
+            let end = max(at, start + 1)
+            let fix = instead.map { CodeFix(range: NSRange(location: start, length: end - start), text: $0) }
+            return JSONFault(start: start, end: end, message: message, fix: fix)
+        }
         guard at > start else {
             if UTF16.isLeadSurrogate(units[at]), at + 1 < end { at += 2 }
             throw fault("This character does not belong in JSON.")
@@ -195,9 +200,9 @@ struct JSONScanner {
             let word = at - start <= 9 ? String(decoding: units[start..<at], as: UTF16.self) : ""
             if ["true", "false", "null"].contains(word) { return }
             throw switch word.lowercased() {
-            case "true": fault("JSON writes this as true.")
-            case "false": fault("JSON writes this as false.")
-            case "null", "none", "nil": fault("JSON writes this as null.")
+            case "true": fault("JSON writes this as true.", instead: "true")
+            case "false": fault("JSON writes this as false.", instead: "false")
+            case "null", "none", "nil": fault("JSON writes this as null.", instead: "null")
             case "nan", "infinity", "undefined": fault("JSON has no such value.")
             default: fault("Text needs double quotes at both ends.")
             }
@@ -309,7 +314,9 @@ struct JSONParser {
             throw fault(last, "This key has no value.")
         }
         if expected == .value || expected == .key, !scanner.allowsComments, let last {
-            throw fault(last, "Nothing comes after this comma. Remove it.")
+            throw JSONFault(
+                start: last.start, end: last.end, message: "Nothing comes after this comma. Remove it.",
+                fix: CodeFix(range: NSRange(location: last.start, length: last.end - last.start), text: ""))
         }
         stack.removeLast()
     }
@@ -326,7 +333,7 @@ struct JSONParser {
             return fault(token, "Inside { }, each value needs a key in double quotes before it.")
         case .colon:
             guard isValue else { return fault(last, "This key has no value.") }
-            return after(last, "A colon is missing after this key.")
+            return after(last, "A colon is missing after this key.", missing: ":")
         case .value, .valueOrClose:
             if token.kind == .comma, last.kind != .colon { return extraComma(token, last) }
             return last.kind == .colon ? fault(last, "This key has no value.") : fault(token, "A value cannot start with a colon.")
@@ -335,7 +342,7 @@ struct JSONParser {
             let following = (try? ahead.next())?.kind
             let isKey = token.kind == .string && following == .colon
             let isObject = stack.last?.isObject == true
-            if isValue, isObject == isKey { return after(last, "A comma is missing after line \(lines.line(at: last.start) + 1).") }
+            if isValue, isObject == isKey { return after(last, "A comma is missing after line \(lines.line(at: last.start) + 1).", missing: ",") }
             if isKey, let open = stack.last {
                 return fault(token, "This key comes before the [ on line \(lineNumber(open.opener)) is closed.")
             }
@@ -348,7 +355,9 @@ struct JSONParser {
         fault(token, last.kind == .comma ? "There is nothing between these two commas." : "There is nothing before this comma.")
     }
 
-    private func after(_ token: JSONToken, _ message: String) -> JSONFault {
-        JSONFault(start: token.end - 1, end: token.end, message: message)
+    private func after(_ token: JSONToken, _ message: String, missing: String) -> JSONFault {
+        JSONFault(
+            start: token.end - 1, end: token.end, message: message,
+            fix: CodeFix(range: NSRange(location: token.end, length: 0), text: missing))
     }
 }

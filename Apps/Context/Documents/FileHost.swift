@@ -684,6 +684,14 @@ final class FileHost {
                     _ = keepsBoard()
                     break
                 }
+                // What was typed is in a copy, and the page goes on with that.
+                if let path = await pane?.goesOnAt?() {
+                    guard current == number else { return }
+                    follow(path)
+                    onChanged()
+                    break
+                }
+                guard current == number else { return }
                 pane?.board?.discard()
                 say("This file was deleted or moved out of your vault.")
                 onChanged()
