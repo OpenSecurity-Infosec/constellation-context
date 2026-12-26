@@ -106,8 +106,10 @@ final class WriterStrip: NSView {
     private var chips: [(model: String, button: StripButton)] = []
     /// What the chips say, in order.
     var chipTitles: [String] { chips.map { $0.button.title } }
-    private let take = StripButton(title: "⇥  Take it", label: "Take the suggestion", target: nil, action: #selector(takeTapped))
-    private let next = StripButton(title: "⌃⇥  Next model", label: "Show the next model's suggestion", target: nil, action: #selector(nextTapped))
+    private let take = StripButton(title: WriterStrip.takeTitle(KeySlot.takeSuggestion.defaultChord), label: "Take the suggestion", target: nil, action: #selector(takeTapped))
+    private let next = StripButton(title: WriterStrip.nextTitle(KeySlot.nextModel.defaultChord), label: "Show the next model's suggestion", target: nil, action: #selector(nextTapped))
+    /// What the two key buttons say.
+    var keyTitles: [String] { [take.title, next.title] }
     private let hint = NSTextField(labelWithString: "or keep typing, and it goes away")
 
     override var isFlipped: Bool { true }
@@ -136,6 +138,17 @@ final class WriterStrip: NSView {
     /// The text of a chip, as the board has it: "Opus 5.6, 1.1 s".
     static func title(model: String, seconds: Double) -> String {
         "\(WriterSettingsMap.displayName(model)), \(String(format: "%.1f", seconds)) s"
+    }
+
+    private static func takeTitle(_ key: KeyChord) -> String { "\(key.display)  Take it" }
+    private static func nextTitle(_ key: KeyChord) -> String { "\(key.display)  Next model" }
+
+    /// The keys as they are in Settings now.
+    func setKeys(take takeKey: KeyChord, next nextKey: KeyChord) {
+        take.title = Self.takeTitle(takeKey)
+        next.title = Self.nextTitle(nextKey)
+        for button in [take, next] { button.restyle() }
+        needsLayout = true
     }
 
     func show(_ choices: [(model: String, seconds: Double, isShown: Bool)]) {

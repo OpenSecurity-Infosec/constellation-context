@@ -113,15 +113,20 @@ final class SettingsNSWindow: NSWindow {
 
 /// Gives the panel window the model's one undo manager, so the Edit menu's
 /// Undo/Redo (⌘Z/⇧⌘Z) apply to setting changes. A text field being edited
-/// keeps its own typing undo. Closing commits any typed AI fields.
+/// keeps its own typing undo. Closing the window and quitting the app, which
+/// closes no window, both save what is typed and not saved yet.
 @MainActor
 final class SettingsWindowDelegate: NSObject, NSWindowDelegate {
     private let model: SettingsPanelModel
     private var returningTextUndo = false
 
-    init(model: SettingsPanelModel) {
+    init(model: SettingsPanelModel, center: NotificationCenter = .default) {
         self.model = model
+        super.init()
+        center.addObserver(self, selector: #selector(quitting), name: NSApplication.willTerminateNotification, object: nil)
     }
+
+    @objc private func quitting(_ notification: Notification) { model.commitAIFields() }
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
         // While a field editor is first responder, typing undo is its own.

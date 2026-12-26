@@ -74,6 +74,7 @@ extension SettingsPanelModel {
         settings = store.get()
         store.write()
         relayers.keysChanged()
+        relayers.writerChanged()
         undoManager.registerUndo(withTarget: self) { model in
             MainActor.assumeIsolated { model.changeKeys(to: before, actionName: actionName) }
         }

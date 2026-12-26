@@ -55,15 +55,19 @@ struct LibraryAccessory: Identifiable {
     var icon: CtxIcon
     var label: String
     var help: String
+    /// The key the tooltip names after `help`, as it is set now.
+    var key: KeySlot?
     var identifier: String
     var isOpen: @MainActor (LibraryModel) -> Bool
     var toggle: @MainActor (LibraryModel) -> Void
     var width: (_ window: CGFloat) -> CGFloat
     var view: @MainActor (LibraryModel) -> AnyView
 
+    var tooltip: String { key.map { "\(help) (\(KeyHints.shared.text($0)))" } ?? help }
+
     /// What the AI reads: the first one, and its tile is the eye.
     static let aiReading = LibraryAccessory(
-        id: "ai.reading", icon: .eye, label: "What the AI reads", help: "What the AI reads (⌥⌘I)",
+        id: "ai.reading", icon: .eye, label: "What the AI reads", help: "What the AI reads", key: .whatTheAIGets,
         identifier: "library.ai.button",
         isOpen: { $0.ai.isOpen }, toggle: { $0.toggleAIReading() },
         width: { AIReadingPanel.width(in: $0) },

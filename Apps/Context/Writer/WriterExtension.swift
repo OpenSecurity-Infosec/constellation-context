@@ -46,11 +46,13 @@ final class WriterExtension: EditorExtension {
     let strip = WriterStrip()
     private var privacy: WriterPrivacy?
     private(set) var suggester: Suggester?
+    private var general: GeneralSettings?
     private var keys: WriterKeys?
     private var signature: Signature?
     private var keyCheck: (at: Date, has: Bool)?
     private var monitor = MonitorBox()
     private var frameWatch: NSObjectProtocol?
+    private var settingsWatch = WatchBox()
     /// The call that was on the page and was neither taken nor passed yet.
     private var lastShown: SuggestShown?
     private var taken = Set<UUID>()
@@ -66,12 +68,15 @@ final class WriterExtension: EditorExtension {
 
     private struct Signature: Equatable {
         var writing: WritingSettings
-        var general: GeneralSettings
         var models: ModelsSettings
         var aiModel: String?
         var aiBaseURL: String?
         var hasKey: Bool
     }
+
+    /// Posted after a change in Settings, so an open page follows it at once
+    /// and not at its next key.
+    nonisolated static let settingsChanged = Notification.Name("ContextWriterSettingsChanged")
 
     init(_ environment: WriterEnvironment = .live) { self.environment = environment }
 
@@ -106,7 +111,21 @@ final class WriterExtension: EditorExtension {
         monitor.token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated { self?.preempt(event) ?? false } ? nil : event
         }
+        settingsWatch.token = NotificationCenter.default.addObserver(forName: Self.settingsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.followSettings() }
+        }
         sync()
+    }
+
+    /// Stops what the old settings started: the wait, the request on its way
+    /// and the faded words. A click in Settings asks for nothing by itself, so
+    /// the page stays quiet until the next key. Changed keys drop nothing.
+    private func followSettings() {
+        let before = suggester
+        sync()
+        guard suggester !== before else { return }
+        suggester?.clear()
+        render()
     }
 
     // MARK: - What the page tells it
@@ -212,8 +231,14 @@ final class WriterExtension: EditorExtension {
     private func sync() {
         guard let view = textView, let storage = view.textStorage else { return }
         let s = environment.settings()
+        if s.general != general {
+            general = s.general
+            let changed = WriterKeys(s.general)
+            keys = changed
+            strip.setKeys(take: changed.takeAll, next: changed.nextModel)
+        }
         let next = Signature(
-            writing: s.writing, general: s.general, models: s.models, aiModel: s.aiModel, aiBaseURL: s.aiBaseURL, hasKey: currentKeyState())
+            writing: s.writing, models: s.models, aiModel: s.aiModel, aiBaseURL: s.aiBaseURL, hasKey: currentKeyState())
         if next != signature { rebuild(next) }
         guard let suggester, isOn else {
             // Put back what was taken over, once; a writer that is off
@@ -239,7 +264,6 @@ final class WriterExtension: EditorExtension {
 
     private func rebuild(_ next: Signature) {
         signature = next
-        keys = WriterKeys(next.general)
         suggester?.close()
         suggester = nil
         guard WriterSettingsMap.isOn(next.writing, hasKey: next.hasKey), let privacy else { return }
@@ -249,7 +273,8 @@ final class WriterExtension: EditorExtension {
         let suggester = Suggester(
             clients: clients, settings: WriterSettingsMap.suggest(from: next.writing, effort: base.config.reasoningEffort), clock: environment.clock,
             mayRead: { privacy.mayRead() },
-            mayReadAtSend: { privacy.mayReadNow() },
+            // The switch too: whatever turned it off, nothing leaves after.
+            mayReadAtSend: { [environment] in environment.settings().writing.on && privacy.mayReadNow() },
             isBlackedOut: { BlackOut.holdsMark($0) },
             parts: { [writing = next.writing] in WriterSettingsMap.parts(from: writing) })
         suggester.onChange = { [weak self] in self?.render() }
@@ -392,6 +417,12 @@ final class WriterExtension: EditorExtension {
             vault: { editor()?.notes.workspace().vault },
             hasNote: { editor()?.note != nil }))
     }
+}
+
+/// Stops listening when the page goes.
+private final class WatchBox: @unchecked Sendable {
+    var token: NSObjectProtocol?
+    deinit { if let token { NotificationCenter.default.removeObserver(token) } }
 }
 
 /// Takes its monitor away when the page goes.

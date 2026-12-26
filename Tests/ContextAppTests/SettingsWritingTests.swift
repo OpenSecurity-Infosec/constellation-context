@@ -113,6 +113,10 @@ import Testing
         // The thinking level goes into the client the writer is given.
         step(model) { model.setJobThinking("suggest", .medium) }
         #expect(AIConfig.jobConfig(for: .suggest, settings: w.settings.value).config.reasoningEffort == "medium")
+        // Also with an endpoint of the person's own.
+        step(model) { model.setAIBaseURL("https://example.com/v1"); model.setJobModel("suggest", "claude-opus-5-6") }
+        #expect(model.resolvedJob("suggest")?.thinking == .medium)
+        #expect(AIConfig.jobConfig(for: .suggest, settings: w.settings.value).config.reasoningEffort == "medium")
     }
 
     /// Thinking counts as output and takes time: without room for both, a
@@ -130,20 +134,122 @@ import Testing
         }
     }
 
-    @Test func theSwitchStopsTheWriterOnThePage() async throws {
+    /// Turned off, the words go and nothing leaves, with no key in between.
+    @Test func theSwitchStopsTheWriterOnThePageAtOnce() async throws {
+        let w = try WriterDesk(page)
+        defer { w.close() }
+        let model = panel(w.settings)
+        await w.until("shown") { w.shown != nil && !w.ext.ghost.isHidden }
+        step(model) { model.setBool("writing.on", false) }
+        #expect(w.ext.suggester == nil && w.ext.ghost.isHidden && w.ext.ghost.text.isEmpty)
+
+        // Turning it on again asks for nothing until there is a key.
+        let sent = w.transport.bodies.count
+        step(model) { model.setBool("writing.on", true) }
+        #expect(w.ext.suggester != nil)
+        await w.quiet()
+        w.desk.type(" Again.", into: w.tv)
+        await w.until("on again") { w.shown != nil }
+        #expect(w.transport.bodies.dropFirst(sent).allSatisfy { $0.contains("Again.") })
+    }
+
+    @Test func turnedOffDuringTheWaitNothingIsSent() async throws {
         let w = try WriterDesk(page)
         defer { w.close() }
         let model = panel(w.settings)
         await w.until("shown") { w.shown != nil }
-        step(model) { model.setBool("writing.on", false) }
+        await w.quiet()
         let sent = w.transport.bodies.count
         w.desk.type(" It held.", into: w.tv)
-        #expect(w.ext.suggester == nil && w.ext.ghost.isHidden)
-        w.desk.pump(0.2)
-        #expect(w.transport.bodies.count == sent, "nothing is sent while it is off")
-        step(model) { model.setBool("writing.on", true) }
-        w.desk.type(" Again.", into: w.tv)
-        await w.until("on again") { w.shown != nil }
+        let waiting = try #require(w.ext.suggester)
+        #expect(waiting.unfinishedTasks > 0, "it is waiting to ask")
+        step(model) { model.setBool("writing.on", false) }
+        await w.until("the wait is over") { waiting.unfinishedTasks == 0 }
+        #expect(w.transport.bodies.count == sent)
+        #expect(w.ext.ghost.isHidden)
+    }
+
+    /// Off by a way that tells nobody: the last look before sending sees it.
+    @Test func whateverTurnsItOffNothingLeavesAfter() async throws {
+        let w = try WriterDesk(page)
+        defer { w.close() }
+        await w.until("shown") { w.shown != nil }
+        await w.quiet()
+        let sent = w.transport.bodies.count
+        w.desk.type(" It held.", into: w.tv)
+        w.settings.value.writing.on = false
+        let suggester = try #require(w.ext.suggester)
+        suggester.askByHand()
+        #expect(suggester.unfinishedTasks > 1)
+        // Only its answer limit is left: the request has ended.
+        await w.until("asked") { suggester.unfinishedTasks == 1 }
+        #expect(w.transport.bodies.count == sent)
+    }
+
+    /// The other rows count at once too: what the old ones started ends.
+    @Test func anotherRowChangedDropsWhatTheOldOneAskedFor() async throws {
+        let w = try WriterDesk(page)
+        defer { w.close() }
+        let model = panel(w.settings)
+        await w.until("shown") { w.shown != nil }
+        let sent = w.transport.bodies.count
+        step(model) { model.setText("writing.length", "words") }
+        #expect(w.shown == nil && w.ext.ghost.isHidden)
+        #expect(w.ext.suggester?.settings.maxOfferCharacters == 40)
+        await w.quiet()
+        #expect(w.transport.bodies.count == sent, "a click in Settings asks for nothing")
+    }
+
+    /// Quitting closes no window, so it saves what is typed itself.
+    @Test func quittingSavesWhatIsTypedAndNotDone() {
+        let box = SettingsBox()
+        let model = panel(box)
+        let center = NotificationCenter()
+        let delegate = SettingsWindowDelegate(model: model, center: center)
+        step(model) {
+            model.instructionsDraft = "Never use the word synergy."
+            model.endpointText = "https://example.com/v1"
+            withExtendedLifetime(delegate) { center.post(name: NSApplication.willTerminateNotification, object: nil) }
+        }
+        #expect(box.value.writing.instructions == "Never use the word synergy.")
+        #expect(box.value.aiBaseURL == "https://example.com/v1")
+
+        // Nothing typed: what was saved elsewhere since stays.
+        box.value.aiBaseURL = "https://elsewhere.example/v1"
+        box.value.aiModel = "elsewhere"
+        withExtendedLifetime(delegate) { center.post(name: NSApplication.willTerminateNotification, object: nil) }
+        #expect(box.value.aiBaseURL == "https://elsewhere.example/v1" && box.value.aiModel == "elsewhere")
+    }
+
+    /// The words that show stay, the new key takes them, and the strip names it.
+    @Test func aKeyChangedWhileWordsShowTakesThem() async throws {
+        let w = try WriterDesk(page, models: ["muse-ember-1.1", "claude-opus-5-6"])
+        defer { w.close() }
+        let model = panel(w.settings)
+        await w.until("shown") { w.shown != nil }
+        w.tv.keyDown(with: w.key(48, "\t", flags: .control))
+        await w.until("the strip") { !w.ext.strip.isHidden }
+        #expect(w.ext.strip.keyTitles == ["⇥  Take it", "⌃⇥  Next model"])
+        let offer = try #require(w.shown)
+        step(model) {
+            #expect(model.setKey(.takeSuggestion, KeyChord(control: true, key: "y")))
+            #expect(model.setKey(.nextModel, KeyChord(control: true, key: "n")))
+        }
+        #expect(w.shown == offer && !w.ext.ghost.isHidden)
+        #expect(w.ext.strip.keyTitles == ["⌃Y  Take it", "⌃N  Next model"])
+        w.tv.keyDown(with: w.key(16, "y", flags: .control))
+        #expect(w.tv.string == page + offer)
+    }
+
+    @Test func aTooltipNamesTheKeyAsItIsSet() {
+        let hints = KeyHints.shared, before = hints.state
+        defer { hints.state = before }
+        var settings = ContextSettings()
+        hints.state = KeyState(settings)
+        #expect(LibraryAccessory.aiReading.tooltip == "What the AI reads (⌥⌘I)")
+        settings.general.keys["whatTheAIReads"] = "control+g"
+        hints.state = KeyState(settings)
+        #expect(LibraryAccessory.aiReading.tooltip == "What the AI reads (⌃G)")
     }
 
     @Test func whatItIsToldGoesAlong() async throws {
@@ -175,9 +281,6 @@ import Testing
             #expect(model.setKey(.takeOneWord, KeyChord(control: true, key: "w")))
             #expect(model.setKey(.suggestNow, KeyChord(control: true, key: "g")))
         }
-        // A change of settings lets go of what showed; the next one has the new keys.
-        w.desk.type(" It held.", into: w.tv)
-        await w.until("with the new keys") { w.shown != nil }
         let typed = w.tv.string, shown = try #require(w.shown)
         w.tab()
         #expect(!w.tv.string.hasPrefix(typed + shown), "⇥ no longer takes it")

@@ -50,8 +50,8 @@ enum SettingsContributions {
 
     // MARK: Writing
 
-    /// The Writing tab's settings, which the writer reads as they are now
-    /// (`WriterExtension.sync`), so nothing needs to be told.
+    /// The Writing tab's settings. The open pages hear of every change through
+    /// `Relayers.writerChanged`, so these need no relay of their own.
     private static func writingBinding(_ id: String) -> Binding? {
         func bool(_ path: WritableKeyPath<WritingSettings, Bool>) -> Binding {
             made({ .bool($0[keyPath: path]) }, { if case .bool(let v) = $1 { $0[keyPath: path] = v } })

@@ -1,5 +1,6 @@
 import AppKit
 import ContextDomain
+import Observation
 
 /// A key and the keys held with it, as the Keys column shows and saves it.
 /// Saved as names joined by `+` in a fixed order (`command+shift+a`), the
@@ -336,6 +337,17 @@ struct MenuKey: Equatable, Sendable {
     var identifiers: Set<String> = []
 }
 
+/// The keys as tooltips name them. A view that reads one is drawn again when
+/// the key changes.
+@MainActor
+@Observable
+final class KeyHints {
+    static let shared = KeyHints()
+    var state = KeyState(ContextSettings.shared)
+
+    func text(_ slot: KeySlot) -> String { state.chord(slot).display }
+}
+
 /// Checking a chosen key and putting the chosen keys to work.
 @MainActor
 enum KeyBindings {
@@ -440,6 +452,7 @@ enum KeyBindings {
     /// at launch and after every change, so a changed key works at once.
     static func applyLive(_ settings: ContextSettings = ContextSettings.shared) {
         applyMenu(settings, to: NSApp?.mainMenu)
+        KeyHints.shared.state = KeyState(settings)
         ContextHotKeys.reload()
     }
 

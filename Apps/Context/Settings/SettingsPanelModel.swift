@@ -76,6 +76,11 @@ final class SettingsPanelModel {
         var hiddenListChanged: @MainActor () -> Void = { HiddenListRelayer.changed() }
         /// Puts the changed keys on the menu and the global hotkey.
         var keysChanged: @MainActor () -> Void = { KeyBindings.applyLive() }
+        /// Told of every change; the writer on each open page finds out by
+        /// itself whether it is one of its own.
+        var writerChanged: @MainActor () -> Void = {
+            NotificationCenter.default.post(name: WriterExtension.settingsChanged, object: nil)
+        }
     }
 
     /// What the panel shows. A cache of the store, refreshed on every
@@ -359,11 +364,13 @@ final class SettingsPanelModel {
         commit("aiBaseURL", .text(trimmed))
     }
 
-    /// Commits what is typed and not saved yet, for focus loss and window close.
+    /// Commits what is typed and not saved yet, for focus loss, window close
+    /// and quitting. A field nobody typed in is left alone, so a value saved
+    /// elsewhere since the panel last showed stays.
     func commitAIFields() {
         commitInstructions()
-        setAIBaseURL(endpointText)
-        setAIModel(modelNameText)
+        if endpointText != Self.effectiveEndpoint(settings) { setAIBaseURL(endpointText) }
+        if modelNameText != Self.effectiveModel(settings) { setAIModel(modelNameText) }
     }
 
     /// One slider drag is one undo step. Updates reach the store and the
@@ -639,6 +646,7 @@ final class SettingsPanelModel {
         if id == "aiBaseURL" { endpointText = Self.effectiveEndpoint(settings) }
         if id == "aiModel" { modelNameText = Self.effectiveModel(settings) }
         relay(id, value)
+        relayers.writerChanged()
         if write { store.write() }
     }
 
