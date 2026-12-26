@@ -145,6 +145,49 @@ import Testing
         #expect(x(end + 1) - x(end) > chip.width - 1)
     }
 
+    /// While an input method has marked text the page must not be touched, and
+    /// a gap that is too narrow must not keep the run loop busy: it waits for
+    /// the end of the composing and is then made again.
+    @Test func aStaleGapWaitsForTheInputMethodWithoutSpinning() async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        try desk.ask("t-a", [("never expires", "is good for an hour")])
+        await desk.settleHeld()
+        let until = Date().addingTimeInterval(60)
+        while chips(tv).isEmpty, Date() < until { desk.pump(0.02) }
+        let chip = try #require(chips(tv).first)
+        let held = try #require(tv.held)
+        // Composing at the end of the page, away from the chip.
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+        tv.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0), replacementRange: tv.selectedRange())
+        #expect(tv.hasMarkedText())
+        held.roomFor[chip.mark.key] = chip.width - 9
+        let before = held.roomRedraws
+        held.placeChips()
+        desk.pump(0.5)
+        #expect(held.roomRedraws == before, "nothing is sent again while the input method composes")
+        #expect(chip.isHidden)
+        tv.unmarkText()
+        let again = Date().addingTimeInterval(60)
+        while chip.isHidden, Date() < again { desk.pump(0.02) }
+        #expect(!chip.isHidden, "made again once the composing is over")
+    }
+
+    @Test func aGapForAMarkThatIsGoneIsForgotten() async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        try desk.ask("t-a", [("never expires", "is good for an hour")])
+        await desk.settleHeld()
+        let held = try #require(tv.held)
+        held.roomFor[HeldKey(turn: "gone", change: 7)] = 40
+        held.roomFor[HeldKey(turn: "gone", change: 8)] = 40
+        held.placeChips()
+        #expect(held.roomFor.keys.allSatisfy { $0.turn != "gone" })
+    }
+
     @Test func whatDiffersIsShownInOnePiece() {
         func mark(_ text: String, _ find: String, _ replace: String) -> HeldMark {
             let text = text as NSString

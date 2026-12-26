@@ -14,9 +14,15 @@ final class TrafficLights: NSObject {
     private var isPlacing = false
     private nonisolated(unsafe) static var key = 0
 
+    /// Only a window whose content runs under a hidden title, as the boards
+    /// draw it. One with a plain title bar keeps AppKit's own places.
+    static func isDrawnLikeTheBoards(_ window: NSWindow) -> Bool {
+        window.styleMask.contains(.titled) && window.styleMask.contains(.fullSizeContentView) && window.titleVisibility == .hidden
+    }
+
     /// One call per window; more are harmless.
     static func attach(to window: NSWindow?) {
-        guard let window, window.styleMask.contains(.titled), objc_getAssociatedObject(window, &key) == nil else { return }
+        guard let window, isDrawnLikeTheBoards(window), objc_getAssociatedObject(window, &key) == nil else { return }
         let lights = TrafficLights(window)
         objc_setAssociatedObject(window, &key, lights, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         lights.place()
@@ -58,14 +64,13 @@ final class TrafficLights: NSObject {
     }
 
     func place() {
-        guard !isPlacing, let window, !window.styleMask.contains(.fullScreen) else { return }
+        guard !isPlacing, let window, Self.isDrawnLikeTheBoards(window), !window.styleMask.contains(.fullScreen) else { return }
         isPlacing = true
         defer { isPlacing = false }
         for (index, kind) in Self.kinds.enumerated() {
             guard let button = window.standardWindowButton(kind), let bar = button.superview else { continue }
             // The title bar's top is the window's top.
             let origin = Self.origin(index: index, size: button.frame.size, barHeight: bar.frame.height)
-            if bar.isFlipped { continue }
             if button.frame.origin != origin { button.setFrameOrigin(origin) }
         }
     }

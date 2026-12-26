@@ -48,15 +48,35 @@ private final class Spy: EditorExtension {
         #expect(tv.string == text && spy.keys == 2)
     }
 
-    /// With nothing installed, a random run of edits gives the same text and
-    /// the same undo as one watched by an extension that does nothing.
+    /// 1,500 random edits end in the text a plain string model ends in, with
+    /// and without an extension and with typewriter scroll on, and undo takes
+    /// each back the same number of steps to the start.
     @Test func withoutAnExtensionNothingDiffers() throws {
+        let start = "Title\nsome words here\n- item"
         var rng = SystemRandomNumberGenerator()
-        func run(_ install: Bool, seed: [Int]) throws -> (String, Int) {
-            let desk = try Desk("Title\nsome words here\n- item")
+        let seed = (0..<1500).map { _ in Int.random(in: 0..<1000, using: &rng) }
+        // The model: what the same keys do to a string.
+        var model = start as NSString, caret = model.length
+        for n in seed {
+            switch n % 5 {
+            case 0, 1, 2:
+                model = model.replacingCharacters(in: NSRange(location: caret, length: 0), with: String(UnicodeScalar(UInt8(97 + n % 26)))) as NSString
+                caret += 1
+            case 3: caret = n % model.length
+            default:
+                if caret > 0 { model = model.replacingCharacters(in: NSRange(location: caret - 1, length: 1), with: "") as NSString; caret -= 1 }
+            }
+        }
+        func run(install: Bool, typewriter: Bool) throws -> (String, Int) {
+            let was = ContextSettings.shared.general.typewriterScroll
+            defer { ContextSettings.shared.general.typewriterScroll = was; EditorSwitches.didChange() }
+            ContextSettings.shared.general.typewriterScroll = typewriter
+            let desk = try Desk(start)
             defer { desk.close() }
             let tv = try desk.overlayView()
+            EditorSwitches.didChange()
             if install { tv.install([Spy()], scroll: try #require(tv.enclosingScrollView)) }
+            tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
             for n in seed {
                 switch n % 5 {
                 case 0, 1, 2: desk.type(String(UnicodeScalar(UInt8(97 + n % 26))), into: tv)
@@ -64,14 +84,91 @@ private final class Spy: EditorExtension {
                 default: tv.deleteBackward(nil)
                 }
             }
+            let text = tv.string
             var undos = 0
-            while tv.nextStep(undo: true) != nil, undos < 2000 { tv.stepThroughHistory(undo: true); undos += 1 }
-            return (tv.string, undos)
+            while tv.nextStep(undo: true) != nil, undos < 5000 { tv.stepThroughHistory(undo: true); undos += 1 }
+            #expect(tv.string == start, "everything undone")
+            return (text, undos)
         }
-        let seed = (0..<300).map { _ in Int.random(in: 0..<1000, using: &rng) }
-        let plain = try run(false, seed: seed), watched = try run(true, seed: seed)
-        #expect(plain.0 == watched.0 && plain.1 == watched.1)
-        #expect(plain.0 == "Title\nsome words here\n- item", "everything undone")
+        let plain = try run(install: false, typewriter: false)
+        let watched = try run(install: true, typewriter: true)
+        #expect(plain.0 == model as String, "the plain page is what the model says")
+        #expect(watched.0 == plain.0 && watched.1 == plain.1)
+    }
+
+    /// A key at 100 KB with typewriter scroll on. The limit is far above what
+    /// is wanted (about 9 ms a key); it only catches a cost that grows with the
+    /// page. The time is printed for the report.
+    @Test func aKeyInALongNoteStaysCheap() throws {
+        let line = "a line of words that makes the page long enough to matter\n"
+        let desk = try Desk("Title\n" + String(repeating: line, count: 1_800))
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        let was = ContextSettings.shared.general.typewriterScroll
+        defer { ContextSettings.shared.general.typewriterScroll = was; EditorSwitches.didChange() }
+        ContextSettings.shared.general.typewriterScroll = true
+        EditorSwitches.didChange()
+        #expect((tv.string as NSString).length > 100_000)
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length / 2, length: 0))
+        desk.type("a", into: tv)
+        let started = Date()
+        for _ in 0..<40 { desk.type("x", into: tv) }
+        let each = Date().timeIntervalSince(started) / 40
+        print("typewriter key at 100 KB: \(Int(each * 1000)) ms")
+        #expect(each < 0.75, "\(each)")
+    }
+
+    @Test func theInputMethodKeepsItsKeys() throws {
+        let desk = try Desk("Title\n- one")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        let spy = Spy()
+        tv.install([spy], scroll: try #require(tv.enclosingScrollView))
+        var asked = 0
+        tv.onTab = { asked += 1; return true }
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+        tv.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: tv.selectedRange())
+        #expect(tv.hasMarkedText())
+        tv.keyDown(with: key("\t", code: 48, in: try #require(tv.window)))
+        tv.keyDown(with: key("\r", code: 36, in: try #require(tv.window)))
+        #expect(asked == 0 && spy.keys == 0, "neither the :: list nor an extension sees them")
+        tv.unmarkText()
+        tv.keyDown(with: key("\t", code: 48, in: try #require(tv.window)))
+        #expect(asked == 1)
+    }
+
+    /// The panel's switches change what the editor does, through the same
+    /// setting the Settings window writes.
+    @Test func theMoreSwitchesReachTheEditor() throws {
+        let desk = try Desk("Title\nbody")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        let was = (ContextSettings.shared.general.typewriterScroll, ContextSettings.shared.general.spelling)
+        defer {
+            ContextSettings.shared.general.typewriterScroll = was.0
+            ContextSettings.shared.general.spelling = was.1
+            EditorSwitches.didChange()
+        }
+        MoreSwitch.typewriter.store(true)
+        MoreSwitch.spelling.store(false)
+        pump(0.1)
+        #expect(MoreSwitch.typewriter.liveValue && !MoreSwitch.spelling.liveValue)
+        #expect(tv.typewriterRoom > 0 && !tv.isContinuousSpellCheckingEnabled)
+        MoreSwitch.typewriter.store(false)
+        MoreSwitch.spelling.store(true)
+        pump(0.1)
+        #expect(tv.typewriterRoom == 0 && tv.isContinuousSpellCheckingEnabled)
+    }
+
+    @Test func aWindowWithAPlainTitleBarKeepsItsButtons() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        defer { window.orderOut(nil) }
+        window.orderFront(nil)
+        let before = try #require(window.standardWindowButton(.closeButton)).frame
+        TrafficLights.attach(to: window)
+        pump(0.1)
+        #expect(try #require(window.standardWindowButton(.closeButton)).frame == before)
+        #expect(!TrafficLights.isDrawnLikeTheBoards(window))
     }
 
     @Test func tabIndentsAListLineAsOneUndoableStep() throws {

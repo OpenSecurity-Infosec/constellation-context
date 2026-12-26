@@ -46,6 +46,7 @@ extension ContextTextView {
     /// where it is until it passes that height.
     func typewrite() {
         guard window != nil, let scroll = enclosingScrollView, !hasMarkedText() else { return }
+        typewriteCount += 1
         // Places far down are guesses until everything above is laid out.
         if let layout = textLayoutManager, let end = layout.location(layout.documentRange.location, offsetBy: selectedRange().location),
            let above = NSTextRange(location: layout.documentRange.location, end: end) {

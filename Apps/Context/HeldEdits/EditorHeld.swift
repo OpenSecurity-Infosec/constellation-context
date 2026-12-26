@@ -306,6 +306,8 @@ final class EditorHeld: NSObject {
     /// room is too narrow and the chip would lie on the next words.
     var roomFor: [HeldKey: CGFloat] = [:]
     private var isRedrawingRooms = false
+    /// How often a stale room was sent to be made again (for tests).
+    private(set) var roomRedraws = 0
 
     /// They move with the page. What came into sight isn't laid out yet.
     @objc private func scrolled() {
@@ -344,12 +346,17 @@ final class EditorHeld: NSObject {
 
         var barFrames: [NSRect] = [], bottom: CGFloat = 0, staleRooms: [NSRange] = []
         defer {
-            if !staleRooms.isEmpty, !isRedrawingRooms {
+            if !staleRooms.isEmpty, view.hasMarkedText() || storage.length != pageLength {
+                // Composing, or an edit not yet counted: asking again now would
+                // only be turned away and asked again. `catchUp` does it.
+                waits += staleRooms.filter { room in !waits.contains(room) }
+            } else if !staleRooms.isEmpty, !isRedrawingRooms {
                 isRedrawingRooms = true
                 let again = staleRooms
                 RunLoop.main.perform(inModes: [.common]) { [weak self] in
                     MainActor.assumeIsolated {
                         self?.isRedrawingRooms = false
+                        self?.roomRedraws += 1
                         self?.redraw(again)
                     }
                 }
@@ -414,6 +421,8 @@ final class EditorHeld: NSObject {
             addBar(frames)
         }
         for range in saved where isShown(range) { addBar(segments(range).map(\.frame)) }
+        // A gap whose mark is gone is forgotten.
+        if !roomFor.isEmpty { let keys = Set(marks.map(\.key)); if roomFor.keys.contains(where: { !keys.contains($0) }) { roomFor = roomFor.filter { keys.contains($0.key) } } }
         while bars.count > barFrames.count { bars.removeLast().removeFromSuperview() }
         while bars.count < barFrames.count {
             let bar = HeldBar()

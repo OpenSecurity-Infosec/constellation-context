@@ -425,6 +425,8 @@ final class ContextTextView: NSTextView {
     /// Typewriter scroll needs room under the last line, so that it can
     /// reach the height the caret's line stays at.
     var typewriterRoom: CGFloat = 0
+    /// How often `typewrite` has scrolled or checked; a key is followed by one.
+    var typewriteCount = 0
 
     override var textContainerOrigin: NSPoint {
         let origin = super.textContainerOrigin
@@ -1159,10 +1161,17 @@ final class ContextTextView: NSTextView {
         }
         if event.keyCode == 53, onEscape?() == true { return }
         if vim?.takes(event) == true { return }
-        if event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty, onTab?() == true { return }
-        if extensions.contains(where: { $0.keyDown(event) }) { return }
+        // While an input method has marked text the keys are its own: Tab and
+        // Return choose a candidate, and nothing here may take them.
+        if !hasMarkedText() {
+            if event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty, onTab?() == true { return }
+            if extensions.contains(where: { $0.keyDown(event) }) { return }
+        }
+        let before = typewriteCount
         super.keyDown(with: event)
-        if EditorSwitches.typewriterScroll, !hasMarkedText() { typewrite() }
+        // A key that changed the text was followed by its commit; only a move
+        // of the caret alone needs it here.
+        if EditorSwitches.typewriterScroll, !hasMarkedText(), typewriteCount == before { typewrite() }
     }
 
     // MARK: - What the AIs would change

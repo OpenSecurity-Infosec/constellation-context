@@ -12,7 +12,8 @@ protocol EditorExtension: AnyObject {
     /// Once, when the page is made: add a ruler or a layer.
     func install(textView: ContextTextView, scroll: NSScrollView)
     /// A key, after Vim has had its turn and before the text view's own.
-    /// True takes the key.
+    /// True takes the key. Not asked while an input method has marked text:
+    /// its keys (Tab, Return) belong to the candidate list.
     func keyDown(_ event: NSEvent) -> Bool
     /// The page's text changed, whoever changed it. After the page's own
     /// bookkeeping (saving, styling) is done.
