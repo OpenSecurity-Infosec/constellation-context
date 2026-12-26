@@ -295,6 +295,19 @@ func aKeyThatCannotBeCheckedMakesNoSecondNote(unreadable: String) async throws {
     #expect(message.contains("could not be saved to disk"))
 }
 
+@Test(arguments: ["{", #"{"version":99,"entries":{}}"#])
+func damagedKeyLedgerNeverCreatesASecondNote(_ broken: String) async throws {
+    let (api, root) = makeVault()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let args: [String: JSONValue] = ["text": .string("# Example"), "key": .string("example")]
+    _ = try await api.call("create_note", arguments: args)
+    let url = BaseVault(root: root).state.appendingPathComponent("create-note-keys.json")
+    try Data(broken.utf8).write(to: url)
+    #expect(await errorMessage(api, "create_note", args).contains("Could not check"))
+    #expect(scratchFiles(in: root).count == 1)
+    #expect(try Data(contentsOf: url) == Data(broken.utf8))
+}
+
 @Test func noteDeliveryKeepsCreatorAndOpenerSeparate() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

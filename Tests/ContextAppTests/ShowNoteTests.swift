@@ -96,15 +96,39 @@ import Testing
         let responder = controller.window.firstResponder
         let request = DisplayEnvelope(agent: "servitor", kind: "look", payload: Data())
         let exchange = DisplayExchange(vault)
+        let lease = try exchange.waitForAnswer(request.id)
+        defer { try? lease.close(); exchange.discard(request.id) }
         #expect(controller.pageRequests.receive(request, on: controller))
         #expect(exchange.take(request.id, reply: true) == nil)
         #expect(controller.window.firstResponder === responder)
         #expect(view.selectedRange() == selection)
         let other = DisplayEnvelope(agent: "servitor", kind: "look", payload: Data())
+        let second = try exchange.waitForAnswer(other.id)
+        defer { try? second.close(); exchange.discard(other.id) }
         #expect(controller.pageRequests.receive(other, on: controller))
         #expect(exchange.take(other.id, reply: true)?.payload.isEmpty == true)
         #expect(controller.showNote(path: "Scratch/Other.md"))
         #expect(exchange.take(request.id, reply: true)?.payload.isEmpty == true)
+    }
+
+    @Test func promptKeepsItsKeyboardWhenANoteArrives() throws {
+        let (ws, vault) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        _ = try scratchNote(ws, named: "Target", text: "Other")
+        let here = try scratchNote(ws, named: "Here", text: "Example text")
+        let controller = makeController(ws)
+        defer { putAway(controller) }
+        #expect(controller.showNote(path: "Scratch/Here.md"))
+        pump()
+        #expect(controller.prompt.open())
+        let request = DisplayEnvelope(agent: "servitor", kind: "show_note", payload: Data("Scratch/Target.md".utf8))
+        let exchange = DisplayExchange(vault)
+        let lease = try exchange.waitForAnswer(request.id)
+        defer { try? lease.close(); exchange.discard(request.id) }
+        let responder = controller.window.firstResponder
+        #expect(controller.pageRequests.receive(request, on: controller))
+        #expect(exchange.take(request.id, reply: true)?.payload == Data("waiting".utf8))
+        #expect(controller.noteID == here && controller.window.firstResponder === responder)
     }
 
     @Test func showNoteForProjectContextSwitchesPad() throws {

@@ -3,11 +3,11 @@ import ContextStore
 import Foundation
 
 extension ToolContext {
-    func present(kind: String, payload: Data) async throws -> UUID {
+    func present(kind: String, payload: Data, id: UUID = UUID()) async throws -> UUID {
         guard let agent, AgentName.clean(agent) == agent, displayName != nil else {
             throw ToolError.message("Connect with an app name before asking to use the page.")
         }
-        let envelope = DisplayEnvelope(agent: agent, kind: kind, payload: payload)
+        let envelope = DisplayEnvelope(id: id, agent: agent, kind: kind, payload: payload)
         let exchange = DisplayExchange(workspace.vault)
         guard let link = envelope.link else { throw ToolError.message("Could not prepare a display link.") }
         do {
@@ -24,8 +24,10 @@ extension ToolContext {
 
     func response(kind: String, payload: Data, seconds: Int = 90) async throws -> Data {
         let exchange = DisplayExchange(workspace.vault)
-        let id = try await present(kind: kind, payload: payload)
-        defer { exchange.discard(id) }
+        let id = UUID()
+        let lease = try exchange.waitForAnswer(id)
+        defer { try? lease.close(); exchange.discard(id) }
+        _ = try await present(kind: kind, payload: payload, id: id)
         let deadline = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()

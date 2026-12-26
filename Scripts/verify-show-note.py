@@ -329,6 +329,14 @@ def shown(reply):
     return reply.get("isError") is not True and reply.get("structuredContent") == {"shown": True}
 
 
+def confirmed(reply, is_locked):
+    if is_locked and reply.get("isError") and "could not confirm" in str(reply.get("content")):
+        print("?     the locked Mac could not confirm the key window")
+        unknown.append("confirmed editor focus")
+        return
+    check("show_note confirms editor focus", shown(reply), reply)
+
+
 def verify():
     is_locked = locked()
     print(f"screen locked: {is_locked}")
@@ -348,7 +356,7 @@ def verify():
     check("a note that isn't there is refused, and opens nothing", missing.get("isError") is True and pids() == [], missing)
     before = notes()
     reply = tool("show_note", path=first["path"], confirm=True)
-    check("show_note says it was shown", shown(reply), reply)
+    confirmed(reply, is_locked)
     now = wait(lambda s: s.get("note") == first["path"] and s.get("focus"))
     pid = now.get("pid")
     check("show_note started one app", pids() == [pid], pids())
@@ -370,7 +378,7 @@ def verify():
     check("create_note left the page alone", state().get("note") == first["path"], state())
     before = notes()
     reply = tool("show_note", path=second["path"], confirm=True)
-    check("show_note says it was shown", shown(reply), reply)
+    confirmed(reply, is_locked)
     now = wait(lambda s: s.get("note") == second["path"] and s.get("focus") and len(s["urls"]) == 3)
     on_note("running", now, second["path"], page(second["path"]), 3)
     keyboard("running: Context has the keyboard", now, is_locked)

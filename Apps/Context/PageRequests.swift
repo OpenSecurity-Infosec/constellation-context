@@ -12,7 +12,8 @@ final class PageRequests {
     private var cancel: (() -> Void)?
 
     func busy(_ page: ContextWindowController) -> Bool {
-        page.editor.view?.hasMarkedText() == true || page.editor.view?.isMouseBusy == true ||
+        page.prompt.phase == .solid || page.window.attachedSheet != nil || NSApp.modalWindow != nil ||
+            page.editor.view?.hasMarkedText() == true || page.editor.view?.isMouseBusy == true ||
             CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 1.2
     }
 
@@ -29,24 +30,45 @@ final class PageRequests {
 
     func receive(_ envelope: DisplayEnvelope, on page: ContextWindowController) -> Bool {
         let exchange = DisplayExchange(page.workspace.vault)
+        guard exchange.isWaiting(envelope.id) else { return true }
         let name = envelope.agent == "servitor" ? "Servitor" : envelope.agent
         func answer(_ data: Data = Data()) {
-            guard Date().timeIntervalSince(envelope.created) < 90 else { return }
+            guard Date().timeIntervalSince(envelope.created) < 90, exchange.isWaiting(envelope.id) else { return }
             try? exchange.send(DisplayEnvelope(id: envelope.id, agent: envelope.agent, kind: envelope.kind, payload: data), reply: true)
+            Task.detached {
+                try? await Task.sleep(for: .seconds(15))
+                exchange.discard(envelope.id)
+            }
         }
         if envelope.kind == "show_note" {
             guard Date().timeIntervalSince(envelope.created) < 16, let path = String(data: envelope.payload, encoding: .utf8),
                   panel == nil, NotePath.isSafe(path), var check = LookupPath(vault: page.workspace.vault), check.isVisible(path),
-                  page.workspace.locate(relativePath: path) != nil else { answer(); return true }
+                  let target = page.workspace.locate(relativePath: path) else { answer(); return true }
             if busy(page) {
                 let offered = offer(page, from: name) { [weak page] in
                     guard let page, var check = LookupPath(vault: page.workspace.vault), check.isVisible(path) else { return }
+                    if page.prompt.phase == .solid { page.prompt.close() }
                     page.showNote(path: path, openedBy: name)
                 }
                 answer(offered ? Data("waiting".utf8) : Data())
             } else {
-                let shown = page.showNote(path: path, openedBy: name)
-                answer(shown ? Data("presented".utf8) : Data())
+                guard page.showNote(path: path, openedBy: name) else { answer(); return true }
+                switch target {
+                case .document: answer(Data("presented".utf8))
+                case .note(let pad, let id):
+                    Task { @MainActor [weak page] in
+                        for _ in 0..<40 {
+                            guard let page, page.pad == pad, page.noteID == id, page.window.isVisible,
+                                  exchange.isWaiting(envelope.id) else { break }
+                            if let view = page.editor.view, view.window === page.window,
+                               page.window.firstResponder === view, page.window.isKeyWindow, NSApp.isActive {
+                                answer(Data("presented".utf8)); return
+                            }
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
+                        answer(Data("unconfirmed".utf8))
+                    }
+                }
             }
             return true
         }
@@ -71,7 +93,7 @@ final class PageRequests {
         default: return false
         }
         let remaining = max(1, 89 - Int(Date().timeIntervalSince(envelope.created)))
-        present(on: page, title: title, choices: choices, seconds: remaining) { [weak page] index in
+        present(on: page, title: title, choices: choices, seconds: remaining, alive: { exchange.isWaiting(envelope.id) }) { [weak page] index in
             guard let index, let page, page.workspace === workspace, page.editor.note == note, page.window.isVisible,
                   let version = Self.readable(page, path, agent: envelope.agent) else { answer(); return }
             if envelope.kind == "look" {
@@ -125,7 +147,8 @@ final class PageRequests {
 
     func close() { cancel?() }
 
-    private func present(on page: ContextWindowController, title: String, choices: [String], seconds: Int, complete: @escaping (Int?) -> Void) {
+    private func present(on page: ContextWindowController, title: String, choices: [String], seconds: Int,
+                         alive: @escaping () -> Bool = { true }, complete: @escaping (Int?) -> Void) {
         let panel = NSPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
         panel.becomesKeyOnlyIfNeeded = true
         panel.isReleasedWhenClosed = false
@@ -153,7 +176,10 @@ final class PageRequests {
         panel.hidesOnDeactivate = false
         panel.orderFrontRegardless()
         expiry = Task {
-            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            for _ in 0..<seconds {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                if !alive() { break }
+            }
             finish(nil)
         }
     }

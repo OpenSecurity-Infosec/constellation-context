@@ -28,6 +28,7 @@ import Testing
     }
 
     @Test func cancellationDiscardsAnUndeliveredQuestion() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
         let exchange = DisplayExchange(vault)
         let (stream, announced) = AsyncStream<UUID>.makeStream()
         let context = ToolContext(workspace: Workspace(vault: vault), openLink: { url in
@@ -37,9 +38,11 @@ import Testing
         let task = Task { try await context.response(kind: "look", payload: Data()) }
         var iterator = stream.makeAsyncIterator()
         let id = try #require(await iterator.next())
+        #expect(exchange.isWaiting(id))
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(exchange.take(id) == nil)
+        #expect(!exchange.isWaiting(id))
     }
 
     private func connection(_ respond: @escaping @Sendable (DisplayEnvelope) throws -> Data) async -> Automation {

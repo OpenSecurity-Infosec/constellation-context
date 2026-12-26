@@ -13,7 +13,7 @@ public struct DisplayExchange: Sendable {
     public enum Failure: Error { case unavailable }
 
     public init(_ vault: BaseVault) {
-        let key = SHA256.hash(data: Data(vault.root.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        let key = SHA256.hash(data: Data(vault.root.resolvingSymlinksInPath().path.utf8)).map { String(format: "%02x", $0) }.joined()
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("context-display-" + key, isDirectory: true)
     }
 
@@ -24,6 +24,24 @@ public struct DisplayExchange: Sendable {
     private func validFolder() -> Bool {
         var info = stat()
         return lstat(folder.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == geteuid() && info.st_mode & 0o077 == 0
+    }
+
+    /// The OS releases this lock even when a caller kills its helper.
+    public func waitForAnswer(_ id: UUID) throws -> FileHandle {
+        guard mkdir(folder.path, 0o700) == 0 || errno == EEXIST, validFolder() else { throw Failure.unavailable }
+        let path = folder.appendingPathComponent(id.uuidString + ".wait").path
+        let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
+        guard fd >= 0 else { throw Failure.unavailable }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    public func isWaiting(_ id: UUID) -> Bool {
+        guard validFolder() else { return false }
+        let path = folder.appendingPathComponent(id.uuidString + ".wait").path
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_SHLOCK | O_NONBLOCK)
+        if fd < 0 { return errno == EWOULDBLOCK }
+        close(fd)
+        return false
     }
 
     public func send(_ message: DisplayEnvelope, reply: Bool = false) throws {
@@ -56,12 +74,13 @@ public struct DisplayExchange: Sendable {
 
     public func discard(_ id: UUID) {
         guard validFolder() else { return }
+        unlink(folder.appendingPathComponent(id.uuidString + ".wait").path)
         for reply in [false, true] { unlink(file(id, reply: reply).path) }
     }
 
     private func prune() {
         let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
-        for url in files ?? [] where ["request", "answer", "tmp"].contains(url.pathExtension) {
+        for url in files ?? [] where ["request", "answer", "tmp", "wait"].contains(url.pathExtension) {
             if UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil,
                let changed = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                changed.timeIntervalSinceNow < -120 { unlink(url.path) }

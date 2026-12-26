@@ -308,7 +308,10 @@ struct CreateNoteKeys: Codable, Equatable {
         } catch {
             throw unknown
         }
-        return (try? JSONDecoder.createNoteKeys.decode(CreateNoteKeys.self, from: data)) ?? CreateNoteKeys()
+        guard let keys = try? JSONDecoder.createNoteKeys.decode(CreateNoteKeys.self, from: data), keys.version == 1 else {
+            throw unknown
+        }
+        return keys
     }
 
     func save(to url: URL) throws {
