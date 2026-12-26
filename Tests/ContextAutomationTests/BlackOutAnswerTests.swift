@@ -118,6 +118,7 @@ private func leaks(_ text: String) -> [String] {
             "show_note": [["path": missing], ["path": .string("Scratch/none \(Secret.token).md")]],
             "read_note": [["path": .string("Scratch/shop.md")], ["path": named], ["path": named, "pictures": .bool(true)], ["path": named, "page": .integer(9)], ["path": missing],
                           ["path": .string("Projects/Plain/docs/\(Secret.key).md")]],
+            "read_skill": [["name": .string("client-report")], ["name": .string(Secret.token)], [Secret.token: .bool(true)]],
             "read_file": [["path": .string("Files/shop.txt")], ["path": .string("Files/shop.csv")], ["path": file],
                           ["path": file, "forms": .array([.string("data")])], ["path": file, "max_tokens": .integer(500)], ["path": .string("Files/\(Secret.token).png")],
                           ["path": .string("Files/none \(Secret.token)")]],

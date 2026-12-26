@@ -30,7 +30,7 @@ let package = Package(
         .target(name: "ContextDomain"),
         .target(name: "ContextMath", dependencies: ["ContextDomain"]),
         .target(name: "ContextVault"),
-        .target(name: "ContextStore", dependencies: ["ContextDomain", "ContextVault"]),
+        .target(name: "ContextStore", dependencies: ["ContextDomain", "ContextVault", "ContextSQLite"]),
         .target(name: "ContextHarness", dependencies: ["ContextStore", "ContextVault", "ContextDomain"]),
         .target(name: "ContextAI"),
         .target(name: "ContextExport", dependencies: ["ContextDomain"]),

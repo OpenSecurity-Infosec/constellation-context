@@ -243,6 +243,7 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
             ("read_file", ["path": .string("Files/Beside.md")]), ("search_context", ["query": .string("lantern")]),
             ("show_note", ["path": .string("Scratch/Open.md")]), ("create_note", ["text": .string("# New")]),
             ("add_document", ["project": .string("Mill"), "file": .string(desk.url("Files/Beside.md").path)]), ("undo", ["turn": .string("t-1")]),
+            ("read_skill", ["name": .string("client-report")]),
             ("edit", ["path": .string("Scratch/Open.md"), "base": .string(desk.version("Scratch/Open.md")),
                       "changes": .array([.object(["find": .string("for"), "replace": .string("4")])])]),
         ]
