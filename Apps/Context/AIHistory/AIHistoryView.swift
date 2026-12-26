@@ -27,6 +27,7 @@ struct AIHistoryView: View {
     @State private var listHeight: CGFloat = 0
     @State private var isOverGoBack = false
     @FocusState private var pane: Pane?
+    @FocusState private var isOnGoBack: Bool
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -38,7 +39,7 @@ struct AIHistoryView: View {
                     centered("No AI changes yet.", id: "ai-history.empty")
                 } else {
                     CtxTwoColumnPage(leftInset: 82, rightInset: 35, lineTop: 48) {
-                        leftColumn
+                        listKeys(leftColumn)
                     } right: {
                         rightColumn
                     }
@@ -54,18 +55,8 @@ struct AIHistoryView: View {
         }
         .ignoresSafeArea()
         .frame(minWidth: 900, minHeight: 520)
-        .background { keys(.list) }
+        .background { listKeys(keys(.list)) }
         .onKeyPress(.escape) { onClose(); return .handled }
-        .onKeyPress(keys: [.rightArrow, .tab]) { press in
-            guard pane != .detail, pane != .slider, !press.modifiers.contains(.shift) else { return .ignored }
-            pane = .detail
-            return .handled
-        }
-        .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-            guard pane != .detail, pane != .slider else { return .ignored }
-            model.moveSelection(by: press.key == .upArrow ? -1 : 1)
-            return .handled
-        }
         .onAppear { pane = .list }
         .onChange(of: model.hasLoaded) { _, loaded in if loaded { pane = .list } }
         .onChange(of: model.detail?.id) { expanded = [] }
@@ -80,6 +71,22 @@ struct AIHistoryView: View {
             .focused($pane, equals: pane)
             .focusEffectDisabled()
             .accessibilityHidden(true)
+    }
+
+    /// The list's own keys. Not around the page: Tab on a button at the right
+    /// would go back to the changes, and never reach the next button.
+    private func listKeys(_ content: some View) -> some View {
+        content
+            .onKeyPress(keys: [.rightArrow, .tab]) { press in
+                guard pane != .slider, !press.modifiers.contains(.shift) else { return .ignored }
+                pane = .detail
+                return .handled
+            }
+            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                guard pane != .slider else { return .ignored }
+                model.moveSelection(by: press.key == .upArrow ? -1 : 1)
+                return .handled
+            }
     }
 
     private func centered(_ text: String, id: String) -> some View {
@@ -351,6 +358,7 @@ struct AIHistoryView: View {
                         .buttonStyle(.ctxOutline)
                         .disabled(model.isBusy || plan.isEmpty)
                         .onHover { isOverGoBack = $0 }
+                        .focused($isOnGoBack)
                         .accessibilityLabel("Go back to \(AIHistoryGoBack.spoken(plan.time))")
                         .accessibilityHint(plan.sentence)
                         .accessibilityIdentifier("ai-history.goBack")
@@ -358,8 +366,9 @@ struct AIHistoryView: View {
             }
             .padding(.top, detail.waiting.isEmpty ? 30 : 10)
             // In full once going back is what the person is about to do: the
-            // slider was moved, or the pointer is on the button.
-            if let plan = model.goBackPlan, model.pickedTime != nil || isOverGoBack {
+            // slider was moved, or the pointer or the keyboard is on the
+            // button. Always when it would drop changes that wait.
+            if let plan = model.goBackPlan, model.pickedTime != nil || isOverGoBack || isOnGoBack || plan.waiting > 0 {
                 Text(plan.sentence)
                     .font(.system(size: 14))
                     .foregroundStyle(Color.ctx(.secondary))

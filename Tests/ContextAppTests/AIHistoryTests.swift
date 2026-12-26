@@ -693,6 +693,43 @@ private final class ReadLog: @unchecked Sendable {
         #expect(model.detail == nil && model.sections.isEmpty)
     }
 
+    /// With "Keyboard navigation" on, Tab gets to Go back, and what it will do
+    /// is then said on screen, as it is under the pointer.
+    @Test func tabReachesGoBackAndSaysWhatItDoes() async throws {
+        let access = try #require(class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.isFullKeyboardAccessEnabled)))
+        let on: @convention(block) (NSApplication) -> Bool = { _ in true }
+        let before = method_setImplementation(access, imp_implementationWithBlock(on))
+        defer { method_setImplementation(access, before) }
+
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        for name in ["A", "B"] {
+            try b.put("alpha\n", at: "Scratch/\(name).md")
+            try b.edit([("alpha", "ALPHA")], at: "Scratch/\(name).md", saving: .rightAway)
+        }
+        let controller = await open(b)
+        defer { controller.window.close() }
+        let sentence = "ai-history.goBackSentence"
+        await until("the button") { Self.labels(in: controller.window, "accessibilityIdentifier").contains("ai-history.goBack") }
+        #expect(!Self.labels(in: controller.window, "accessibilityIdentifier").contains(sentence), "not before it is asked for")
+        try await press("\t", 48, in: controller.window) {
+            Self.labels(in: controller.window, "accessibilityIdentifier").contains(sentence)
+        }
+        #expect(controller.model.pickedTime == nil, "the slider was not moved")
+        #expect(b.states() == [.kept, .kept])
+    }
+
+    /// Dropping what waits is said before anybody goes near the button.
+    @Test func aWarningAboutWaitingChangesIsAlwaysThere() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("alpha bravo\n", at: "Scratch/A.md")
+        try b.edit([("alpha", "ALPHA")], at: "Scratch/A.md", saving: .rightAway)
+        try b.edit([("bravo", "BRAVO")], at: "Scratch/A.md")
+        let controller = await open(b)
+        defer { controller.window.close() }
+        #expect(controller.model.goBackPlan?.waiting == 1)
+        await until("the sentence") { Self.labels(in: controller.window, "accessibilityIdentifier").contains("ai-history.goBackSentence") }
+    }
+
     @Test func voiceOverFindsEveryButtonAndBothSides() async throws {
         let b = AIHistoryBench(); defer { b.cleanup() }
         try b.conflictNote()
@@ -718,7 +755,8 @@ private final class ReadLog: @unchecked Sendable {
         #expect(Set(wanted).subtracting(labels).isEmpty)
     }
 
-    static func labels(in window: NSWindow) -> Set<String> {
+    static func labels(in window: NSWindow, _ names: String...) -> Set<String> {
+        let names = names.isEmpty ? ["accessibilityLabel", "accessibilityTitle"] : names
         let enhanced = NSSelectorFromString("setAccessibilityEnhancedUserInterface:")
         _ = NSApp.perform(enhanced, with: NSNumber(value: true))
         defer { _ = NSApp.perform(enhanced, with: NSNumber(value: false)) }
@@ -729,7 +767,7 @@ private final class ReadLog: @unchecked Sendable {
         }
         func visit(_ any: Any) {
             guard let object = any as? NSObject, seen.insert(ObjectIdentifier(object)).inserted else { return }
-            for name in ["accessibilityLabel", "accessibilityTitle"] {
+            for name in names {
                 if let text = value(object, name) as? String { out.insert(text) }
             }
             (value(object, "accessibilityChildren") as? [Any])?.forEach(visit)

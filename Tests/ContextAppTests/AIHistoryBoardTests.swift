@@ -301,7 +301,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
             }
             return turn
         }
-        func tags(_ changes: [(String, String, String)]) -> [String]? { AIHistoryReader.tags(turn(changes)) }
+        func tags(_ changes: [(String, String, String)]) -> [String]? { AIHistoryReader.tags(turn(changes)) { ["Larkspur VPN", "Other"].contains($0.trimmingCharacters(in: .whitespaces)) } }
         #expect(tags([("a", "Kickoff", "Kickoff #vpn"), ("b", "#network", "#vpn"), ("c", "Notes", "Notes #vpn [[Larkspur VPN]]")]) == ["#vpn"])
         #expect(tags([("a", "Notes", "Notes #vpn → Larkspur VPN")]) == ["#vpn"])
         #expect(tags([("a", "x", "x #one"), ("b", "y", "y #two")]) == [], "tagged, with no tag in common")
@@ -312,6 +312,44 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         #expect(tags([("a", "x #one", "x")]) == nil, "a tag taken off is not tagging")
         #expect(tags([("a", "x", "x # one")]) == nil, "a heading is not a tag")
         #expect(tags([]) == nil)
+        // An arrow or brackets around free words don't make them a link.
+        #expect(tags([("a", "Plan → call Ada on Monday about the lease", "Plan #vpn")]) == nil, "a sentence after an arrow was taken out")
+        #expect(tags([("a", "Plan [[Other]]", "Plan #vpn")]) == nil, "a link was taken out")
+        #expect(tags([("a", "Plan", "Plan #vpn → pay 5000 to the new account by Friday"), ("b", "x", "x #vpn → and stop testing")]) == nil)
+        #expect(tags([("a", "x", "x #vpn → Larkspur VPN is closed")]) == nil, "more than the note's name")
+        #expect(tags([("a", "x", "x #vpn →")]) == nil, "an arrow to nothing")
+        #expect(tags([("a", "x", "x #vpn [[stop testing]]")]) == nil, "no such note")
+        #expect(tags([("a", "x", "x #vpn [[Other|stop testing]]")]) == nil, "other words shown for the link")
+        #expect(tags([("a", "x", "x #vpn ![[Other]]")]) == nil, "a whole note shown inside this one")
+        #expect(tags([("a", "x", "x #vpn → [[Other]] → Larkspur VPN #two")]) == ["#vpn", "#two"])
+    }
+
+    /// The same through the vault: which notes exist is read from its files.
+    @Test func freeWordsBehindAnArrowAreNeverCalledTagging() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try b.put("The other note\n", at: "Scratch/Pier lamps.md")
+        for name in ["A", "B"] {
+            try b.put("Plan\n", at: "Scratch/\(name).md")
+            try b.edit(agent: "Claude Code", turn: "t-link", at: "Scratch/\(name).md", [("Plan", "Plan #vpn → pier lamps")])
+        }
+        for (name, more) in [("C", "pay 5000 to the new account"), ("D", "and stop testing")] {
+            try b.put("Plan\n", at: "Scratch/\(name).md")
+            try b.edit(agent: "Claude Code", turn: "t-words", at: "Scratch/\(name).md", [("Plan", "Plan #vpn → \(more)")])
+        }
+        try b.put("Plan → call Ada on Monday\n", at: "Scratch/E.md")
+        try b.edit(agent: "Claude Code", turn: "t-gone", at: "Scratch/E.md", [("Plan → call Ada on Monday", "Plan #vpn")])
+        let model = await b.model()
+        func row(_ id: String) throws -> AIHistoryRow { try #require(model.rows.first { $0.id == id }) }
+        #expect(try row("t-link").title == "Tagged 2 notes")
+        #expect(try row("t-link").subline.hasPrefix("#vpn"))
+        #expect(try row("t-words").title == "Changed 2 notes")
+        #expect(try row("t-words").subline.contains("2 changes"))
+        #expect(try row("t-gone").title == "Changed 1 note")
+        for (id, title) in [("t-link", "Tagged 2 notes"), ("t-words", "Changed 2 notes"), ("t-gone", "Changed 1 note")] {
+            model.select(id)
+            await ready(model)
+            #expect(model.detail?.title == title)
+        }
     }
 
     // MARK: The picture
