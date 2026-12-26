@@ -256,12 +256,9 @@ final class LibraryModel {
         if ai.isOpen { ai.look() }
         let seen = paths.filter { !$0.split(separator: "/").contains { $0.hasPrefix(".") } }
         guard paths.isEmpty || !seen.isEmpty else { return }
-        if let open = shownFile?.filePath, !seen.isEmpty {
-            // The file itself, or a folder it is in.
-            if seen.contains(where: { open == $0 || open.hasPrefix($0 + "/") }) { file.check() }
-        } else {
-            file.check()
-        }
+        // Any change may be the open file's: a rename can be reported by its
+        // new place only, or as a change to a parent folder. Looking is one stat.
+        file.check()
         listSoon()
     }
 
@@ -287,6 +284,8 @@ final class LibraryModel {
 
     func windowShown() {
         isShown = true
+        // Whatever happened while it was closed went unheard.
+        listSoon()
         if let selection, !file.isOpen, selection == shownFile { open(selection) }
     }
 
@@ -737,6 +736,25 @@ final class LibraryModel {
         if case .linked(let ref) = id, id.filePath == nil, ref.vaultID != Workspace.baseSourceID { return .linked }
         guard let path = basePath(of: id) else { return .nothing }
         return .file(path, id.filePath == nil ? .read(nil) : file.reading)
+    }
+
+    /// Shows the system's share list. Tests give it a fake.
+    @ObservationIgnored var sharePresenter: ([Any], NSView, NSRect) -> Void = { items, view, rect in
+        NSSharingServicePicker(items: items).show(relativeTo: rect, of: view, preferredEdge: .minY)
+    }
+
+    /// What Share hands on: the file itself, or a note as plain text. Nothing
+    /// to hand on beeps instead of opening an empty list.
+    var shareItems: [Any] {
+        if selection?.filePath != nil { return selectedFile.map { [$0] } ?? [] }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [text]
+    }
+
+    func share(from view: NSView, in rect: NSRect) {
+        saveNow()
+        let items = shareItems
+        guard !items.isEmpty else { return NSSound.beep() }
+        sharePresenter(items, view, rect)
     }
 
     func toggleAIReading() {
