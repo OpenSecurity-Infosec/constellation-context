@@ -76,7 +76,7 @@ struct FinderPreview: Equatable, Sendable {
             let people = ["person", "people"].flatMap { document.list(for: $0) }
             if !people.isEmpty { preview.detail += "  ·  " + people.joined(separator: ", ") }
             if item.aiKind != nil {
-                preview.body = .kind(FinderKindFacts(summary: FinderKindFacts.summary(of: document.body), tags: document.tags))
+                preview.body = .kind(FinderKindFacts(of: document, isSkill: item.aiKind == .skill, path: item.path, text: text))
                 return preview
             }
             // The first line is above the detail already.
@@ -112,17 +112,24 @@ struct FinderPreview: Equatable, Sendable {
         return data.count == most ? String(text[..<(text.lastIndex { $0 != "\u{FFFD}" }.map(text.index(after:)) ?? text.startIndex)]) : text
     }
 
-    /// The passage with the most of the words, and its neighbours.
+    /// The first passage with the words as one phrase, or else the one with the
+    /// most of them, and what is around it on the same page.
     static func passages(_ all: [Passage], _ words: FoundWords) throws -> (around: Piece, hit: Passage?) {
         var best = (index: 0, count: 0)
+        let phrase = words.asPhrase
         for (index, passage) in all.enumerated() {
             try Task.checkCancellation()
             let count = words.ranges(in: passage.text).count
+            if count > 0, !phrase.ranges(in: passage.text, most: 1).isEmpty {
+                best = (index, count)
+                break
+            }
             if count > best.count { best = (index, count) }
         }
         var room = 4_000
         var around = ""
-        for passage in all[max(0, best.index - 1)..<min(all.count, best.index + 5)] where room > 0 {
+        let place = all[best.index].place
+        for passage in all[max(0, best.index - 1)..<min(all.count, best.index + 5)] where room > 0 && (passage.place == place || !place.hasPrefix("Page ")) {
             let text = (passage.id == all[best.index].id
                 ? window(passage.text, words, most: 4_000) : String(passage.text.prefix(room))).trimmingCharacters(in: .newlines)
             room -= text.utf8.count

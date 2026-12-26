@@ -69,6 +69,8 @@ final class BoardPlace {
     /// Relative to the vault. Another one after a rename, or a saved copy.
     var path: String
     private(set) var version: String
+    /// The file Context put there last, wherever somebody moved it since.
+    private(set) var identity: FileIdentity?
     /// The file on disk is another one now, because Context saved it.
     var onSaved: () -> Void = {}
     /// The board goes on in a copy.
@@ -83,7 +85,7 @@ final class BoardPlace {
     func save(_ data: Data, _ expected: String) async throws -> String {
         do {
             let saved = try await disk.apply(.write(path: path, data: data, version: expected), in: workspace)
-            version = saved.version
+            (version, identity) = (saved.version, saved.identity)
             onSaved()
             return version
         } catch WorkspaceError.changedSince {
@@ -102,7 +104,7 @@ final class BoardPlace {
 
     func saveCopy(_ data: Data) async throws -> WhiteboardDocument.Place {
         let copy = try await disk.apply(.writeCopy(path: path, data: data), in: workspace)
-        (path, version) = (copy.path, copy.version)
+        (path, version, identity) = (copy.path, copy.version, copy.identity)
         onCopied()
         return .init(version: version, save: { try await self.save($0, $1) }, load: { try await self.load() })
     }

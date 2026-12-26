@@ -42,6 +42,94 @@ import Testing
         }
     }
 
+    /// The words in a title, then a note that begins with them, then the rest.
+    /// What has only some of the words is last.
+    @Test func thePhraseInATitleOrTheFirstLinesWins() async throws {
+        let vault = try TempVault()
+        func write(_ path: String, _ text: String, _ days: Double) throws { try vault.write(path, text, modified: Self.day.addingTimeInterval(days * 86_400)) }
+        let filler = (1...20).map { "Line \($0).\n" }.joined()
+        try write("a.md", "# The jump box list\n\nnothing\n", 1)
+        try write("b.md", "# Box for a jump\n\nnothing\n", 2)
+        try write("c.md", "# Kickoff\n\nwho owns the jump box?\n", 3)
+        try write("d.md", "# Long\n\n\(filler)the jump box is here\n", 9)
+        try write("e.md", "# Hosts\n\nlk-jump-01\n", 20)
+        try write("f.md", "# Nothing\n\nof it\n", 30)
+        try write("g.md", "# Jump box\n", 0)
+        let (_, reader) = try await vault.built()
+        let files = NoteFiles(vaultRoot: vault.root, databaseURL: vault.index)
+        for find in [{ try await reader.find($0) }, { try await files.find($0) }] as [(String) async throws -> PersonAnswer] {
+            let hits = try await find("jump box").hits
+            #expect(hits.map(\.path) == ["g.md", "a.md", "b.md", "c.md", "d.md", "e.md"])
+            #expect(hits.last?.snippet == "lk-jump-01" && hits.last?.matches == [SnippetMatch(location: 3, length: 4)])
+            // One word says it all or nothing.
+            #expect(try await find("boxes").hits.isEmpty)
+        }
+        // An AI's search still needs every word.
+        #expect(try await !reader.search(query: "jump box", includePrivate: true).contains { $0.path == "e.md" })
+    }
+
+    /// The name first; on equal terms skills, voices, prompts, rules, packs.
+    @Test func forTheAIsTheBestNameIsFirstAndSkillsGoBeforePacks() async throws {
+        let vault = try TempVault()
+        func write(_ path: String, _ text: String, _ days: Double) throws { try vault.write(path, text, modified: Self.day.addingTimeInterval(days * 86_400)) }
+        func skill(_ name: String, _ more: String = "") -> String { "---\nname: \(name)\ndescription: For the report.\n\(more)---\n# \(name)\n" }
+        try write("Skills/client-report/SKILL.md", skill("client-report", "metadata:\n  context-tags: report, retest\n  context-folders: Clients\n"), 1)
+        try write("Skills/severity-words/SKILL.md", skill("severity-words"), 2)
+        try write("Skills/broken/SKILL.md", "---\nname: another\ndescription: For the report.\nmetadata:\n  context-tags: report\n---\n", 0)
+        try write("v.md", "---\ntype: voice\n---\n# How I write\n\nFor the report.\n", 3)
+        try write("p.md", "---\ntype: prompt\n---\n# Ask\n\nFor the report.\n", 4)
+        try write("AGENTS.md", "# Rules\n\nFor the report.\n", 5)
+        try write("k.md", "---\ntype: pack\n---\n# Larkspur\n\nFor the report.\n", 6)
+        let (_, reader) = try await vault.built()
+        let files = NoteFiles(vaultRoot: vault.root, databaseURL: vault.index)
+        for answer in [try await reader.find("report", aiKinds: AIFileKind.all), try await files.find("report", aiKinds: AIFileKind.all)] {
+            #expect(answer.hits.map(\.path) == ["Skills/client-report/SKILL.md", "Skills/severity-words/SKILL.md", "Skills/broken/SKILL.md", "v.md", "p.md", "AGENTS.md", "k.md"])
+            #expect(answer.hits.map(\.comesWith) == [["#report", "#retest", "Clients/"], [], [], [], [], [], []], "one that is not right comes with nothing")
+        }
+        let listed = try await reader.find("", aiKinds: [.skill])
+        #expect(listed.hits.first { $0.path == "Skills/client-report/SKILL.md" }?.comesWith.count == 3)
+    }
+
+    private struct Paged: DocumentReader {
+        var formats: Set<DocumentFormat> { [.pdf, .sqlite] }
+        func passages(of file: DocumentFile) async throws -> [Passage] {
+            func made(_ parts: [(String, String)]) -> [Passage] {
+                parts.enumerated().map { Passage(id: Passage.id("p", 1, $0 + 1), text: $1.1, place: $1.0) }
+            }
+            // "e" and an accent of its own: stored as one character.
+            return file.format == .pdf
+                ? made([("Page 1", "Cafe\u{301} Larkspur"), ("Page 2", "a box"), ("Page 3", "3. Access"), ("Page 3, part 2", "It has one jump box in the DMZ.\n"), ("Page 4", "A jump box again")])
+                : made([("hosts", "hosts has 2 rows"), ("hosts, sample rows", "Sample rows from hosts:\nname: lk-web-01; notes: web\nname: lk-jump-01; notes: DMZ")])
+        }
+    }
+
+    @Test func aPageOrATableSaysWhereTheWordsAre() async throws {
+        let vault = try TempVault()
+        try vault.write("Offer.pdf", "%PDF-1.4\n")
+        try vault.write("hosts.sqlite", Data("SQLite format 3\0".utf8) + Data(repeating: 0, count: 100))
+        let registry = DocumentRegistry.standard.adding(Paged())
+        let store = vault.store(registry: registry)
+        try await store.rebuild()
+        let reader = vault.reader(registry: registry)
+        func rows(_ text: String) async throws -> [String: String] {
+            Dictionary(try await reader.find(text).hits.map { hit in
+                for match in hit.matches {
+                    let from = hit.snippet.index(hit.snippet.startIndex, offsetBy: match.location)
+                    let word = hit.snippet[from..<hit.snippet.index(from, offsetBy: match.length)]
+                    #expect(["jump box", "jump", "box", "Larkspur"].contains(String(word)), "\(word)")
+                }
+                #expect(!hit.matches.isEmpty)
+                return (hit.path, hit.snippet)
+            }, uniquingKeysWith: { first, _ in first })
+        }
+        // The page with both words together, not the first with one of them.
+        #expect(try await rows("jump box") == ["Offer.pdf": "Page 3: one jump box in the DMZ.", "hosts.sqlite": "hosts: lk-jump-01"])
+        #expect(try await rows("larkspur") == ["Offer.pdf": "Page 1: Café Larkspur"])
+        // Read again and gone again: nothing old is left behind.
+        try await store.rebuild()
+        #expect(try await rows("jump") == ["Offer.pdf": "Page 3: one jump box in the DMZ.", "hosts.sqlite": "hosts: lk-jump-01"])
+    }
+
     @Test func nothingTypedIsEverythingLately() async throws {
         try await both { find in
             let paths = try await find("  ", nil).hits.map(\.path)

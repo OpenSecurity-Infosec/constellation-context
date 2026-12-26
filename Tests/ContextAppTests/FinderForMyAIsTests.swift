@@ -95,7 +95,9 @@ private final class SlowAISearch {
         model.setForMyAIs(true)
         #expect(await finderWait { model.message == "No skills, prompts, voices, packs or rules yet." })
         #expect(view.aiChip.title == "For my AIs ×" && !view.aiChip.isHidden)
-        #expect(view.aiChip.isOn && view.aiChip.contentTintColor == ContextTheme.ink)
+        #expect(view.aiChip.isOn)
+        // Another test may just have changed the theme; the finder follows it.
+        #expect(await finderWait { view.aiChip.contentTintColor == ContextTheme.ink })
         #expect(view.aiChip.accessibilityLabel() == "For my AIs, on. Search everything.")
         #expect(view.message.stringValue == "No skills, prompts, voices, packs or rules yet.")
 
@@ -107,6 +109,20 @@ private final class SlowAISearch {
         #expect(!view.aiChip.isOn && view.aiChip.isHidden, "off, it is no chip: the boards draw it only while it filters")
         #expect(view.aiChip.accessibilityLabel() == "For my AIs, off. Show only skills, prompts, voices, packs and rules.")
         model.end()
+    }
+
+    /// The finder is made once and shown again and again: a new theme has to
+    /// reach it, also while it is open.
+    @Test func aNewThemeRepaintsTheFinder() async throws {
+        let model = FinderModel(search: { _, _, _ in (PersonAnswer(hits: [finderHit("plain.md")]), nil) },
+                                load: { item, _ in FinderPreview(path: item.path, title: item.name, detail: "", body: .facts("")) })
+        let view = FinderView(model: model, actions: FinderActions(open: { _, _ in }))
+        let saved = ContextSettings.shared.colorTheme
+        defer { ContextSettings.shared.colorTheme = saved; ContextTheme.themeChanged() }
+        (view.aiChip.contentTintColor, view.field.textColor) = (.red, .red)
+        ContextSettings.shared.colorTheme = saved == .navy ? .paper : .navy
+        ContextTheme.themeChanged()
+        #expect(await finderWait { view.aiChip.contentTintColor == ContextTheme.ink && view.field.textColor == ContextTheme.ink })
     }
 
     @Test func turningTheFilterOffAndOnKeepsWordsAndCursor() async throws {

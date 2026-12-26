@@ -554,6 +554,10 @@ public actor IndexStore {
             "DELETE FROM kept_opened WHERE path = ? AND vault = (SELECT value FROM meta WHERE key = 'vault')", bindings: [.text(record.path)])
         try db.execute("DELETE FROM prop WHERE item = ?", bindings: [id])
         try db.execute("DELETE FROM link WHERE source = ?", bindings: [id])
+        try db.execute("DELETE FROM place WHERE item = ?", bindings: [id])
+        for place in record.places {
+            try db.execute("INSERT INTO place(item, at, name) VALUES(?, ?, ?)", bindings: [id, .int(Int64(place.at)), .text(place.name)])
+        }
         for prop in record.props {
             try db.execute(
                 "INSERT INTO prop(item, key, text, fold, number) VALUES(?, ?, ?, ?, ?)",

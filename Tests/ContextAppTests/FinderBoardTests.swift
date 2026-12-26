@@ -1,10 +1,22 @@
 import AppKit
 @testable import ContextApp
+import ContextDocuments
 import ContextDomain
 import ContextIndex
 import Foundation
 import PDFKit
+import SQLite3
 import Testing
+
+/// Stands in for the words Vision reads in a picture: it does not work on
+/// every Mac the tests run on. The index and the finder are the real ones.
+private struct PictureWords: DocumentReader {
+    let text: String
+    var formats: Set<DocumentFormat> { [.png] }
+    func passages(of file: DocumentFile) async throws -> [Passage] {
+        [Passage(id: Passage.id("i", 1, 1), text: text, place: "Image")]
+    }
+}
 
 /// Pictures of the finder for boards 5 (recent), 6 (find) and 41 (kinds of
 /// things for AIs). Opt-in with CONTEXT_BOARD_DIR, see `boardPicture`.
@@ -82,18 +94,42 @@ import Testing
         return min(6, max(2, days == 0 ? 7 : days))
     }
 
+    private static let hosts = """
+        CREATE TABLE hosts(name TEXT, address TEXT, notes TEXT);
+        INSERT INTO hosts VALUES('lk-web-01', '10.20.0.11', 'web app'), ('lk-jump-01', '10.20.0.5', 'DMZ'), ('lk-vpn-01', '10.20.0.2', 'portal');
+        """
+
+    /// A real database, made in a folder of its own.
+    private static func database(_ sql: String) throws -> Data {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-finder-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var db: OpaquePointer?
+        let isOpen = sqlite3_open(url.path, &db) == SQLITE_OK
+        let isMade = isOpen && sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK
+        sqlite3_close(db)
+        try #require(isMade)
+        return try Data(contentsOf: url)
+    }
+
+    private static func picture() throws -> Data {
+        let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 40, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        return try #require(rep.representation(using: .png, properties: [:]))
+    }
+
+    private static let offer = ["Statement of work", "2. Scope\n\nThe web app and the portal.", "3. Access\n\nLarkspur will provide one jump box in the DMZ and two standard user accounts by January 8.\n\nTesting takes place between 8 PM and 6 AM Pacific. Payroll systems are out of scope.\n\nTom Reyes is the contact for access."] + (4...9).map { _ in "" }
+
     @Test(.enabled(if: boardPicturesEnabled)) func board05() async throws {
         try await onTheBoard {
-            let vault = try FinderVault()
+            let vault = try FinderVault(registry: .context.adding(PictureWords(text: "Connect through the jump host")))
             defer { vault.finish() }
             let note = "---\nperson: [Priya, Tom, Ada]\n---\n# Larkspur kickoff\n\nPriya, Tom and Ada on the call\n\nstart Jan 11, two weeks\n\nweb app + VPN portal, **not** payroll\n\ntests after 8pm only\n\nreport to Priya, not the board\n\nwho owns the jump box? ask Tom\n"
             try vault.write("Scratch/Larkspur findings.md", "# Larkspur findings\n\nTwo of these chain together.\n", daysAgo: time(0, 9, 40) < 0 ? 0 : time(0, 9, 40))
             try vault.write("Projects/Larkspur/check-hosts.ts", "export const hosts = ['lk-jump-01']\n", daysAgo: max(0, time(0, 9, 12)))
-            try vault.write("Projects/Larkspur/Larkspur network.md", "# Larkspur network\n\nVPN portal to jump box\n", daysAgo: time(1, 16, 55))
+            try vault.write("Projects/Larkspur/Larkspur network.excalidraw", pdf: SampleBoards.network, daysAgo: time(1, 16, 55))
             try vault.write("Projects/Larkspur/Larkspur kickoff.md", note, daysAgo: time(1, 16, 30))
-            try vault.write("Projects/Larkspur/Statement of work.pdf", "%PDF-1.4\n\u{0C}Statement of work\u{0C}2. Scope\u{0C}3. Access\nLarkspur will provide one jump box.", daysAgo: time(1, 14, 5))
-            try vault.write("Projects/Larkspur/VPN portal.png", "not a picture", daysAgo: time(back(to: 3), 11, 0))
-            try vault.write("Projects/Larkspur/hosts.sqlite", "hosts: lk-jump-01\n", daysAgo: time(back(to: 2), 15, 0))
+            try vault.write("Projects/Larkspur/Statement of work.pdf", pdf: Self.pages(Self.offer), daysAgo: time(1, 14, 5))
+            try vault.write("Projects/Larkspur/VPN portal.png", pdf: Self.picture(), daysAgo: time(back(to: 3), 11, 0))
+            try vault.write("Projects/Larkspur/hosts.sqlite", pdf: Self.database(Self.hosts), daysAgo: time(back(to: 2), 15, 0))
             try vault.write("Scratch/Fernhill call script.md", "# Fernhill call script\n\nHello.\n", daysAgo: time(back(to: 2), 9, 0))
             await vault.start()
             let window = page()
@@ -108,13 +144,13 @@ import Testing
 
     @Test(.enabled(if: boardPicturesEnabled)) func board06() async throws {
         try await onTheBoard {
-            let vault = try FinderVault(registry: .context)
+            let vault = try FinderVault(registry: .context.adding(PictureWords(text: "Connect through the jump host")))
             defer { vault.finish() }
             try vault.write("Projects/Larkspur/Larkspur kickoff.md", "# Larkspur kickoff\n\nwho owns the jump box? ask Tom\n", daysAgo: 1)
-            try vault.write("Projects/Larkspur/Statement of work.pdf", pdf: Self.pages(["Statement of work", "2. Scope\nThe web app and the portal.", "3. Access\nLarkspur will provide one jump box in the DMZ and two standard user accounts by January 8.\nTesting takes place between 8 PM and 6 AM Pacific. Payroll systems are out of scope.\nTom Reyes is the contact for access."] + (4...9).map { _ in "" }), daysAgo: 1)
+            try vault.write("Projects/Larkspur/Statement of work.pdf", pdf: Self.pages(Self.offer), daysAgo: 1)
             try vault.write("Projects/Larkspur/Larkspur network.md", "# Larkspur network\n\nVPN portal -> Jump box\n", daysAgo: 1)
-            try vault.write("Projects/Larkspur/hosts.sqlite", "hosts: lk-jump-01\n", daysAgo: Double(back(to: 2)))
-            try vault.write("Projects/Larkspur/VPN portal.png", "Connect through the jump host\n", daysAgo: Double(back(to: 3)))
+            try vault.write("Projects/Larkspur/hosts.sqlite", pdf: Self.database(Self.hosts), daysAgo: Double(back(to: 2)))
+            try vault.write("Projects/Larkspur/VPN portal.png", pdf: Self.picture(), daysAgo: Double(back(to: 3)))
             await vault.start()
             let window = page()
             defer { window.orderOut(nil) }
@@ -122,6 +158,11 @@ import Testing
             finder.staysOpen()
             defer { finder.close() }
             try await show(finder, over: window, text: "jump box", project: "Larkspur", mark: "Statement of work.pdf")
+            let items = finder.model.rows.compactMap(\.item)
+            #expect(Set(items.map(\.name)) == ["Larkspur kickoff", "Statement of work.pdf", "Larkspur network", "hosts.sqlite", "VPN portal.png"])
+            // Those with only one of the two words are last.
+            #expect(Set(items.suffix(2).map(\.snippet)) == ["hosts: lk-jump-01", "Connect through the jump host"])
+            #expect(items.first { $0.kind == .pdf }?.snippet.hasPrefix("Page 3: one jump box in the DMZ") == true, "\(items.map(\.snippet))")
             try boardPicture(window, 6)
         }
     }
@@ -130,8 +171,8 @@ import Testing
         try await onTheBoard {
             let vault = try FinderVault()
             defer { vault.finish() }
-            try vault.write("Skills/client-report/SKILL.md", "# client-report\n\nWrite a client report the way we do it: lead with what it means, then the findings. Use for reports, retests and summaries.\n\n#report #retest\n")
-            try vault.write("Skills/severity-words/SKILL.md", "# severity-words\n\nThe words for a report: critical, high, medium. #findings\n")
+            try vault.write("Skills/client-report/SKILL.md", Self.skill("client-report", "Write a client report the way we do it: lead with what it means, then the findings. Use for reports, retests and summaries.", "report, retest", "Clients"))
+            try vault.write("Skills/severity-words/SKILL.md", Self.skill("severity-words", "The words for a report: critical, high, medium.", "findings"))
             try vault.write("Voice/How I write.md", "---\ntype: voice\n---\n# How I write\n\nShort report sentences.\n")
             try vault.write("Prompts/Ask for the missing evidence.md", "---\ntype: prompt\n---\n# Ask for the missing evidence\n\nBefore the report goes out.\n")
             try vault.write("Projects/Larkspur/AGENTS.md", "# AGENTS.md, constellation-context\n\nRead the report first.\n")
@@ -142,11 +183,18 @@ import Testing
             let finder = FinderController(index: vault.index, actions: FinderActions(open: { _, _ in }))
             finder.staysOpen()
             defer { finder.close() }
-            try await show(finder, over: window, text: "report", forMyAIs: true, mark: "client-report")
+            try await show(finder, over: window, text: "report", forMyAIs: true, mark: nil)
+            // The best name first and marked, then skills before the rest.
+            #expect(finder.model.markedItem?.name == "client-report")
+            #expect(finder.model.rows.compactMap(\.item).map(\.kindName) == ["Skill", "Skill", "Voice", "Prompt", "Rules", "Pack"])
+            #expect(finder.model.rows.first?.item?.snippet == "comes with #report, #retest, Clients/")
             try boardPicture(window, 41)
         }
     }
 
+    private static func skill(_ name: String, _ description: String, _ tags: String, _ folders: String = "") -> String {
+        "---\nname: \(name)\ndescription: \"\(description)\"\nmetadata:\n  context-tags: \"\(tags)\"\n  context-folders: \"\(folders)\"\n---\n# \(name)\n\n\(description)\n"
+    }
 
     /// A real PDF, one page for each text (an empty text is a blank page).
     static func pages(_ texts: [String]) -> Data {
@@ -247,13 +295,36 @@ import Testing
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-kinds-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("Skills/client-report"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        try Data("# client-report\n\nWrite a client report: lead with what it means.\n\n#report #retest\n".utf8)
+        // A tag in its text brings nothing along; its front matter does.
+        try Data(Self.skill("client-report", "Write a client report: lead with what it means.", "report, retest", "Clients").appending("\n#urgent\n").utf8)
             .write(to: folder.appendingPathComponent("Skills/client-report/SKILL.md"))
         let row = await FinderModel.rows(for: PersonAnswer(hits: [finderHit("Skills/client-report/SKILL.md", title: "client-report", aiKind: .skill)], terms: ["x"])).compactMap(\.item)
         let preview = await FinderPreview.load(try #require(row.first), vaultRoot: folder, registry: .standard, terms: [])
-        #expect(preview.body == .kind(FinderKindFacts(summary: "Write a client report: lead with what it means.", tags: ["report", "retest"])))
+        #expect(preview.body == .kind(FinderKindFacts(summary: "Write a client report: lead with what it means.", tags: ["report", "retest"], folders: ["Clients"])))
         // No copy in another app, no use, no cost is claimed.
         guard case .kind(let facts) = preview.body else { return }
         #expect(facts.livesIn.map(\.name) == ["Context"])
+        #expect(facts.comesWith == ["#report", "#retest", "Clients/"])
+        // One that is not right by the format comes with nothing.
+        try Data("# client-report\n\nWrite it. #report\n".utf8).write(to: folder.appendingPathComponent("Skills/client-report/SKILL.md"))
+        let broken = await FinderPreview.load(try #require(row.first), vaultRoot: folder, registry: .standard, terms: [])
+        #expect(broken.body == .kind(FinderKindFacts(summary: "Write it. #report", tags: [])))
+    }
+
+    @Test func everyKindHasItsOwnSign() throws {
+        let all: [KindIcon] = [.note, .document, .page, .code, .picture, .database, .grid, .board, .skill, .voice, .prompt, .rules, .pack, .search]
+        func ink(_ icon: KindIcon) throws -> Data {
+            let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 54, pixelsHigh: 54, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            icon.draw(in: NSRect(x: 3, y: 3, width: 48, height: 48), .black)
+            // Whole, with nothing cut off at an edge.
+            for at in 0..<54 {
+                for (x, y) in [(0, at), (53, at), (at, 0), (at, 53)] { #expect((rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) == 0, "\(icon)") }
+            }
+            return try #require(rep.tiffRepresentation)
+        }
+        #expect(try Set(all.map(ink)).count == all.count)
     }
 }

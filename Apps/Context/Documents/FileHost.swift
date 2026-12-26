@@ -237,10 +237,15 @@ actor FileFinder {
         (try? DocumentRecognizer.recognize(file.url).format) == file.format
     }
 
-    /// Listens to the file that is there now, and says what is in it.
-    func renew(_ file: FoundFile, at url: URL, onChange: @escaping @Sendable () -> Void) -> (file: FoundFile, version: String?) {
-        let next = file.at(url, FileWatch(url.path, onChange: onChange))
-        return (next, (try? BoardDisk.read(url))?.version)
+    /// Listens to the file that is there now, and says what is in it. When
+    /// there is none, somebody moved the one Context `saved` before anything
+    /// listened to it: that one is listened to, so its new place is known.
+    func renew(
+        _ file: FoundFile, at url: URL, saved: FileIdentity?, onChange: @escaping @Sendable () -> Void
+    ) -> (file: FoundFile, version: String?, isThere: Bool) {
+        let here = FileWatch(url.path, onChange: onChange)
+        let watch = here ?? saved.flatMap { FileWatch($0.path, onChange: onChange) }
+        return (file.at(url, watch), (try? BoardDisk.read(url))?.version, here != nil)
     }
 
     /// What became of an open file. A file of a linked vault isn't followed.
@@ -592,18 +597,18 @@ final class FileHost {
         guard let file, let url = place?.url else { return }
         guard !isRenewing else { return needsRenewing = true }
         (isRenewing, needsRenewing) = (true, false)
-        let current = number
+        let current = number, saved = pane?.board?.place?.identity
         Task { [finder] in
-            let (next, version) = await finder.renew(file, at: url) { [weak self] in
+            let (next, version, isThere) = await finder.renew(file, at: url, saved: saved) { [weak self] in
                 Task { @MainActor in self?.changed(current) }
             }
             guard current == number else { return }
             isRenewing = false
             self.file = next
             if needsRenewing { return renew() }
-            // Nothing to listen to: the file was moved or deleted before the
-            // watch was put on it, and no notice will ever come. Look now.
-            if next.watch == nil { changed(current) }
+            // The file was moved or deleted before the watch was put on it,
+            // and no notice of that will ever come. Look now.
+            if !isThere { changed(current) }
             if let board = pane?.board, let version, version != board.place?.version { board.fileMayHaveChanged() }
         }
     }

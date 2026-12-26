@@ -56,8 +56,9 @@ extension FileDesk {
     }
 }
 
+/// What never happens fails after a while. It must not hold up the others.
 @MainActor
-@Suite(.serialized) struct LibraryBoardTests {
+@Suite(.serialized, .timeLimit(.minutes(5))) struct LibraryBoardTests {
     private let path = "Work/Net.excalidraw"
 
     private func desk(_ more: (URL) throws -> Void = { _ in }) throws -> FileDesk {
@@ -501,7 +502,7 @@ extension FileDesk {
         // then, and the Library must look by itself.
         try FileManager.default.moveItem(at: desk.url(path), to: desk.url("Work/Lan.excalidraw"))
         try await desk.until("followed") { desk.model.selection == .file("Work/Lan.excalidraw") }
-        #expect(desk.boardView === view && desk.model.file.name == "Lan.excalidraw")
+        #expect(desk.boardView === view && desk.model.file.name == "Lan.excalidraw" && desk.model.file.message == nil)
         desk.drawBox(at: 600)
         try await desk.until("saved there") { desk.shapes("Work/Lan.excalidraw").count == 3 }
         #expect(!FileManager.default.fileExists(atPath: desk.url(path).path))

@@ -58,6 +58,17 @@ struct TextMatcher: Sendable {
         }.joined(separator: " AND ")
     }
 
+    /// Any of the words, for what has only some of them. Nil when there is one
+    /// word, or none that says much.
+    var ftsAnyExpression: String? {
+        let long = zip(phrases, isShort).filter { !$1 }.map(\.0)
+        guard phrases.count > 1, !long.isEmpty else { return nil }
+        return long.map { "\"\($0.joined(separator: " "))\"*" }.joined(separator: " OR ")
+    }
+
+    /// All the words, in the order they were typed and next to each other.
+    var asPhrase: TextMatcher { phrases.count < 2 ? self : TextMatcher(terms: [phrases.joined().joined(separator: " ")]) }
+
     /// Every term in the title or the file name.
     var ftsTitleExpression: String {
         phrases.map { "{title name} : \"\($0.joined(separator: " "))\"*" }.joined(separator: " AND ")
@@ -112,6 +123,20 @@ struct TextMatcher: Sendable {
         return missing.isEmpty
     }
 
+    /// How many of the longer terms are in one of the names or in the text.
+    func countOfLong(names: [String], text: String) -> Int {
+        guard signs.isEmpty else { return 0 }
+        var found = Set<Int>()
+        let all = isShort.filter { !$0 }.count
+        for (part, isText) in names.map({ ($0, false) }) + [(text, true)] where found.count < all {
+            scan(part, isText: isText) { phrase, _ in
+                if !isShort[phrase] { found.insert(phrase) }
+                return found.count < all
+            }
+        }
+        return found.count
+    }
+
     func matches(in text: String, most: Int) -> [Range<Int>] {
         guard signs.isEmpty else { return Self.places(of: signs, in: text, most: most) }
         var found: [Range<Int>] = []
@@ -149,13 +174,14 @@ struct TextMatcher: Sendable {
 
     // MARK: - Snippet
 
-    /// About 20 words around the first match, on one line.
-    func snippet(of text: String) -> (text: String, matches: [SnippetMatch]) {
+    /// About 20 words around the first match, on one line. With `phrase`, the
+    /// first place where all of it stands goes before a single word of it.
+    func snippet(of text: String, phrase: TextMatcher? = nil) -> (text: String, matches: [SnippetMatch]) {
         let body = Self.bodyStart(of: text)
         var text = text
         text.makeContiguousUTF8()
         let start: String.Index
-        if let match = matches(in: String(text[body...]), most: 1).first {
+        if let match = phrase?.matches(in: String(text[body...]), most: 1).first ?? matches(in: String(text[body...]), most: 1).first {
             start = text.utf8.index(body, offsetBy: match.lowerBound)
         } else if let match = matches(in: text, most: 1).first {
             start = text.utf8.index(text.startIndex, offsetBy: match.lowerBound)
@@ -174,14 +200,18 @@ struct TextMatcher: Sendable {
         let words = text[from..<to].split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !words.isEmpty else { return ("", []) }
         let snippet = (from > first ? "…" : "") + words + (to < text.endIndex ? "…" : "")
-        let ranges = matches(in: snippet, most: 50).map { range in
+        return (snippet, marks(in: snippet))
+    }
+
+    /// The words in a snippet, counted in characters.
+    func marks(in snippet: String) -> [SnippetMatch] {
+        matches(in: snippet, most: 50).map { range in
             let lower = snippet.utf8.index(snippet.startIndex, offsetBy: range.lowerBound)
             let upper = snippet.utf8.index(snippet.startIndex, offsetBy: range.upperBound)
             return SnippetMatch(
                 location: snippet.distance(from: snippet.startIndex, to: lower),
                 length: snippet.distance(from: lower, to: upper))
         }
-        return (snippet, ranges)
     }
 
     /// Past the front matter, if any.

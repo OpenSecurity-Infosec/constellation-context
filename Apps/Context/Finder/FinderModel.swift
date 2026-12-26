@@ -198,7 +198,7 @@ final class FinderModel {
         searching = Task { [search] in
             do {
                 let found = try await search(text, project, forMyAIs)
-                let rows = await Self.rows(for: found.answer)
+                let rows = await Self.rows(for: found.answer, forMyAIs: forMyAIs)
                 guard current == number else { return }
                 terms = found.answer.terms
                 notice = found.notice
@@ -341,39 +341,53 @@ final class FinderModel {
     // MARK: - Rows
 
     /// Off the main thread: dates in words are slow to make.
-    nonisolated static func rows(for answer: PersonAnswer, calendar: Calendar = .current, now: Date = Date()) async -> [FinderRow] {
+    nonisolated static func rows(for answer: PersonAnswer, forMyAIs: Bool = false, calendar: Calendar = .current, now: Date = Date()) async -> [FinderRow] {
         let days = DayNames(calendar: calendar, now: now)
         // Without words it is a list by day; with them, the best comes first.
-        guard answer.terms.isEmpty else { return answer.hits.map { .item(item($0, days, isUnderDay: false)) } }
+        guard answer.terms.isEmpty else { return answer.hits.map { .item(item($0, days, isUnderDay: false, forMyAIs)) } }
+        let hits = Dictionary(answer.hits.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         return RecentSection.byDay(answer.hits.map(\.item), date: \.lastTouched, calendar: calendar, now: now).flatMap { section in
-            [.day(section.name)] + section.items.map { .item(item(SearchHit(item: $0), days, isUnderDay: true)) }
+            [.day(section.name)] + section.items.map { .item(item(hits[$0.path] ?? SearchHit(item: $0), days, isUnderDay: true, forMyAIs)) }
         }
     }
 
-    private nonisolated static func item(_ hit: SearchHit, _ days: DayNames, isUnderDay: Bool) -> FinderItem {
+    private nonisolated static func item(_ hit: SearchHit, _ days: DayNames, isUnderDay: Bool, _ forMyAIs: Bool) -> FinderItem {
         let kind = DocumentKind(rawValue: hit.item.kind) ?? .other
         let (short, spoken) = days.name(of: hit.item.lastTouched, isUnderDay: isUnderDay)
-        var snippet = hit.snippet
+        var snippet = hit.snippet, matches = hit.matches
         // The title is on the line above already.
         var cut = 0
         let start = snippet.drop { $0 == "#" || $0 == " " }
-        if start.hasPrefix(hit.title) {
+        if start.hasPrefix(hit.title), start.dropFirst(hit.title.count).first.map({ $0 == " " }) ?? true {
             let rest = start.dropFirst(hit.title.count).drop { $0 == " " }
             let length = snippet.count - rest.count
-            if hit.matches.allSatisfy({ $0.location >= length }) { (snippet, cut) = (String(rest), length) }
+            matches.removeAll { $0.location < length }
+            (snippet, cut) = (String(rest), length)
         }
-        let found = hit.matches.map { match in
+        // Among the things for the AIs, what brings a skill along says more
+        // than its words do.
+        if forMyAIs, !hit.comesWith.isEmpty {
+            (snippet, matches) = ("comes with " + hit.comesWith.joined(separator: ", "), [])
+        }
+        let found = matches.map { match in
             let lower = snippet.index(snippet.startIndex, offsetBy: match.location - cut)
             return NSRange(lower..<snippet.index(lower, offsetBy: match.length), in: snippet)
         }
         let isNote = kind == .note
         return FinderItem(
             path: hit.path, kind: kind,
-            name: isNote ? (hit.title.isEmpty ? "Untitled" : hit.title) : (hit.path as NSString).lastPathComponent,
+            name: isNote ? (hit.title.isEmpty ? "Untitled" : hit.title) : Self.name(ofFile: hit.path, kind),
             day: short, spokenDay: spoken, snippet: snippet, found: found,
             // Every file of an unknown kind is kept from an AI. Nobody chose that.
             isPrivate: hit.item.isHiddenFromAI && kind != .other,
             modified: hit.item.modified, size: hit.item.size, aiKind: hit.aiKind)
+    }
+
+    /// With its ending, but for a whiteboard: the sign beside it says that.
+    private nonisolated static func name(ofFile path: String, _ kind: DocumentKind) -> String {
+        let name = (path as NSString).lastPathComponent
+        guard kind == .board, let ending = [".excalidraw.md", ".excalidraw"].first(where: { name.lowercased().hasSuffix($0) }), name.count > ending.count else { return name }
+        return String(name.dropLast(ending.count))
     }
 }
 
