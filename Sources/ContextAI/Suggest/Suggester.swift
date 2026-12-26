@@ -109,16 +109,19 @@ public struct SuggestChoice: Equatable, Sendable {
     ///     before every step, also on each key while something is shown
     ///     or asked, so it must be cheap: look up a stored answer, don't
     ///     read the note.
+    ///   - mayReadAtSend: the same question, asked right before a request
+    ///     leaves. Pass one that skips any stored answer; nil asks `mayRead`.
     ///   - isBlackedOut: whether a reply holds a blacked-out secret.
     public init(
         clients: [ModelClient], settings: SuggestSettings = SuggestSettings(), clock: any SuggestClock = SystemSuggestClock(),
         mayRead: @escaping @MainActor @Sendable () -> Bool,
+        mayReadAtSend: (@MainActor @Sendable () -> Bool)? = nil,
         isBlackedOut: @escaping @Sendable (String) -> Bool,
         parts: @escaping @MainActor () -> SuggestParts = { SuggestParts() }
     ) {
         self.clients = clients.map { client in
             var client = client
-            client.transport = PrivacyCheckedTransport(base: client.transport, mayRead: mayRead)
+            client.transport = PrivacyCheckedTransport(base: client.transport, mayRead: mayReadAtSend ?? mayRead)
             return client
         }
         self.settings = settings

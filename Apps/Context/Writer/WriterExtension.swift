@@ -57,6 +57,12 @@ final class WriterExtension: EditorExtension {
     private var reserved: (height: CGFloat, line: Int)?
     /// Styling set the paragraphs plain: room is made again on the next draw.
     private var roomLost = false
+    /// Counts the text's changes, so what is worked out from the text is kept
+    /// until the next one.
+    private var textVersion = 0
+    private var fenceCache: (version: Int, length: Int, caret: Int, inFence: Bool)?
+    /// The window and the system's prediction were changed by the writer.
+    private var tookOver = false
 
     private struct Signature: Equatable {
         var writing: WritingSettings
@@ -86,8 +92,10 @@ final class WriterExtension: EditorExtension {
         // and in Vim let the same press go on to Normal.
         let before = textView.onEscape
         textView.onEscape = { [weak self] in
-            if before?() == true { return true }
-            return self?.escape() ?? false
+            // The suggestion first: one press puts it away, and a panel
+            // stays for the next one.
+            if self?.escape() == true { return true }
+            return before?() ?? false
         }
         frameWatch = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: textView, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.render() }
@@ -104,6 +112,7 @@ final class WriterExtension: EditorExtension {
     // MARK: - What the page tells it
 
     func textChanged(edit: TextEdit) {
+        textVersion += 1
         privacy?.textChanged()
         sync()
     }
@@ -175,9 +184,13 @@ final class WriterExtension: EditorExtension {
     /// One undo step: the earlier text comes back with one ⌘Z.
     private func take(_ text: String, of shown: SuggestShown) {
         guard let view = textView, !text.isEmpty else { return }
+        // In Vim's Insert mode the page keeps one step open for everything
+        // typed since `i`: close it, so the suggestion is a step alone.
+        view.closeUndoStep()
         view.breakUndoCoalescing()
         view.insertText(text, replacementRange: view.selectedRange())
         view.nameLastStep("Suggestion")
+        view.closeUndoStep()
         view.breakUndoCoalescing()
         environment.markOutcome(shown.callID, .taken)
         // `update` reports the rest of the line, or nothing.
@@ -198,20 +211,26 @@ final class WriterExtension: EditorExtension {
 
     private func sync() {
         guard let view = textView, let storage = view.textStorage else { return }
-        view.window?.tabbingMode = .disallowed
         let s = environment.settings()
         let next = Signature(
             writing: s.writing, general: s.general, models: s.models, aiModel: s.aiModel, aiBaseURL: s.aiBaseURL, hasKey: currentKeyState())
         if next != signature { rebuild(next) }
         guard let suggester, isOn else {
-            view.inlinePredictionType = .default
+            // Put back what was taken over, once; a writer that is off
+            // changes nothing.
+            if tookOver {
+                view.inlinePredictionType = .default
+                tookOver = false
+            }
             return render()
         }
+        view.window?.tabbingMode = .disallowed
         view.inlinePredictionType = .no
+        tookOver = true
         // Not in Vim's Normal mode, not on a `::` token, not in a code fence.
         if let vim = view.vim, vim.engine.mode != .insert { suggester.close(); return render() }
         if Self.isOnToken(in: storage.mutableString, caret: view.selectedRange().location)
-            || Self.isInFence(storage.mutableString, caret: view.selectedRange().location) {
+            || isInFence(storage, caret: view.selectedRange().location) {
             suggester.close()
             return render()
         }
@@ -229,6 +248,7 @@ final class WriterExtension: EditorExtension {
         let suggester = Suggester(
             clients: clients, settings: WriterSettingsMap.suggest(from: next.writing), clock: environment.clock,
             mayRead: { privacy.mayRead() },
+            mayReadAtSend: { privacy.mayReadNow() },
             isBlackedOut: { BlackOut.holdsMark($0) },
             parts: { [writing = next.writing] in WriterSettingsMap.parts(from: writing) })
         suggester.onChange = { [weak self] in self?.render() }
@@ -321,16 +341,44 @@ final class WriterExtension: EditorExtension {
         return SlashCommand.token(at: line.distance(from: line.startIndex, to: index), in: line) != nil
     }
 
-    /// Inside a fenced code block: an odd number of fences start before it.
+    /// `isInFence` for the page, worked out once for each text and caret.
+    private func isInFence(_ storage: NSTextStorage, caret: Int) -> Bool {
+        let text = storage.mutableString
+        if let c = fenceCache, c.version == textVersion, c.length == text.length, c.caret == caret { return c.inFence }
+        let result = Self.isInFence(text, caret: caret)
+        fenceCache = (textVersion, text.length, caret, result)
+        return result
+    }
+
+    /// Inside a fenced code block, ``` or ~~~, as Markdown has it: up to
+    /// three spaces before the fence, and a fence closes with the same mark,
+    /// at least as long, and nothing after it.
     static func isInFence(_ text: NSString, caret: Int) -> Bool {
         let end = min(caret, text.length)
-        var count = 0, at = 0
+        var open: (mark: unichar, length: Int)?
+        var at = 0
         while at < end {
             let line = text.lineRange(for: NSRange(location: at, length: 0))
-            if text.substring(with: NSRange(location: line.location, length: min(3, line.length))) == "```" { count += 1 }
             at = NSMaxRange(line)
+            var i = line.location
+            let stop = NSMaxRange(line)
+            while i < stop, i - line.location < 3, text.character(at: i) == 0x20 { i += 1 }
+            guard i < stop else { continue }
+            let mark = text.character(at: i)
+            guard mark == 0x60 || mark == 0x7E else { continue }
+            var run = 0
+            while i + run < stop, text.character(at: i + run) == mark { run += 1 }
+            guard run >= 3 else { continue }
+            if let current = open {
+                guard mark == current.mark, run >= current.length else { continue }
+                var rest = i + run
+                while rest < stop, [0x20, 0x09, 0x0A, 0x0D].contains(text.character(at: rest)) { rest += 1 }
+                if rest == stop { open = nil }
+            } else {
+                open = (mark, run)
+            }
         }
-        return count % 2 == 1
+        return open != nil
     }
 
     // MARK: - The note behind a page

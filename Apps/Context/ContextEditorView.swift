@@ -842,6 +842,10 @@ final class ContextTextView: NSTextView {
     /// How many times ⌘Z has something to take back on this page.
     var stepCount: Int { steps.count }
 
+    /// What comes next is a step of its own, also in Vim's Insert mode, where
+    /// the typing since `i` is one step that stays open.
+    func closeUndoStep() { closeVimStep() }
+
     func nameLastStep(_ name: String) {
         if !steps.isEmpty { steps[steps.count - 1].name = name }
     }

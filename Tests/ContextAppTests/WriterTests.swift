@@ -186,6 +186,56 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         w.tv.setVim(on: false)
     }
 
+    @Test func inVimOneUndoTakesBackOnlyTheSuggestionNotWhatWasTypedSinceInsert() async throws {
+        let w = try WriterDesk(page)
+        defer { w.close() }
+        w.tv.setVim(on: true)
+        let end = (w.tv.string as NSString).length
+        w.tv.setSelectedRange(NSRange(location: end, length: 0))
+        let window = try #require(w.tv.window)
+        window.makeFirstResponder(w.tv)
+        w.tv.keyDown(with: w.key(6, "z"))
+        w.tv.keyDown(with: w.key(7, "x"))
+        #expect(w.tv.string == page + "zx")
+        await w.until("shown") { w.shown != nil }
+        let offer = try #require(w.shown)
+        #expect(w.ext.preempt(w.key(48, "\t")))
+        #expect(w.tv.string == page + "zx" + offer)
+        w.tv.undo(nil)
+        #expect(w.tv.string == page + "zx")
+        w.tv.setVim(on: false)
+    }
+
+    @Test func aWriterThatIsOffLeavesTheWindowAndThePredictionAlone() async throws {
+        let w = try WriterDesk(page, hasKey: false)
+        defer { w.close() }
+        w.desk.type(" and", into: w.tv)
+        w.desk.pump(0.1)
+        #expect(w.tv.window?.tabbingMode != .disallowed)
+        #expect(w.tv.inlinePredictionType != .no)
+    }
+
+    @Test func theSuggestionIsNotSentWhenTheNoteTurnsPrivateJustBeforeSending() async throws {
+        let text = "Hello there. " as NSString
+        let transport = WriterTransport()
+        for allowed in [false, true] {
+            let before = transport.bodies.count
+            let client = ModelClient(
+                config: ModelConfig(baseURL: URL(string: "https://example.invalid/v1")!, model: "m"), apiKey: "k", transport: transport)
+            var settings = WriterSettingsMap.suggest(from: ContextSettings().writing)
+            settings.waitMilliseconds = 0
+            let suggester = Suggester(
+                clients: [client], settings: settings, clock: QuickClock(), mayRead: { true }, mayReadAtSend: { allowed },
+                isBlackedOut: { _ in false })
+            suggester.update(text: text, selection: NSRange(location: text.length, length: 0), isComposing: false)
+            suggester.askByHand()
+            for _ in 0..<200 where suggester.unfinishedTasks > 1 { try await Task.sleep(for: .milliseconds(10)) }
+            try await Task.sleep(for: .milliseconds(100))
+            #expect((transport.bodies.count > before) == allowed)
+            suggester.close()
+        }
+    }
+
     @Test func aNoteWithTheTagSendsNothingAndShowsNothing() async throws {
         let w = try WriterDesk("Notes #private\nThe client's VPN portal held up. The team patches fast.")
         defer { w.close() }
@@ -457,6 +507,42 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         #expect(gate.checks == 3)
     }
 
+    @Test func typingReadsTheListOnceAndScansTheTextOnceForEachKey() {
+        let fake = Fake(), vault = tempVault()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let gate = privacy(fake, vault: vault)
+        for n in 0..<50 {
+            fake.text = "plain text \(n)"
+            gate.textChanged()
+            // The suggester and the drawing each ask, several times a key.
+            #expect(gate.mayRead()); #expect(gate.mayRead()); #expect(gate.mayRead())
+        }
+        #expect(gate.listReads == 1)
+        #expect(gate.checks == 50)
+    }
+
+    @Test func theMomentBeforeSendingNothingKeptIsUsed() {
+        let fake = Fake(), vault = tempVault()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let gate = privacy(fake, vault: vault)
+        #expect(gate.mayRead())
+        // Made private by another program: no change seen here, within the lifetime.
+        fake.text = "now #private"
+        #expect(gate.mayRead())
+        #expect(!gate.mayReadNow())
+        #expect(!gate.mayRead())
+    }
+
+    @Test func anotherFileWithTheSameTextIsAskedAgain() {
+        let fake = Fake(), vault = tempVault()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let gate = privacy(fake, vault: vault)
+        _ = gate.mayRead()
+        fake.file = vault.root.appendingPathComponent("Other.md")
+        _ = gate.mayRead()
+        #expect(gate.checks == 2)
+    }
+
     @Test func aPrivateWordIsNeverKeptFromAnEarlierPlainAnswer() {
         let fake = Fake(), vault = tempVault()
         defer { try? FileManager.default.removeItem(at: vault.root) }
@@ -509,5 +595,20 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         let token = "Some text ::sum" as NSString
         #expect(WriterExtension.isOnToken(in: token, caret: token.length))
         #expect(!WriterExtension.isOnToken(in: "Some text." as NSString, caret: 10))
+    }
+
+    @Test func tildeAndIndentedFencesAndMismatchedMarksAsMarkdownHasThem() {
+        func inside(_ t: String) -> Bool { let n = t as NSString; return WriterExtension.isInFence(n, caret: n.length) }
+        #expect(inside("a\n~~~\ncode\n"))
+        #expect(!inside("a\n~~~\ncode\n~~~\nafter"))
+        #expect(inside("a\n   ```\ncode\n"))
+        #expect(!inside("a\n    ```\nnot a fence\n"))
+        // A stray ``` inside a ~~~ block does not close it or flip it.
+        #expect(inside("~~~\n```\ncode\n"))
+        #expect(!inside("~~~\n```\ncode\n~~~\nafter"))
+        // A closing fence is at least as long, with nothing after it.
+        #expect(inside("````\n```\ncode\n"))
+        #expect(inside("```\n``` swift\ncode\n"))
+        #expect(!inside("```\ncode\n```  \nafter"))
     }
 }
