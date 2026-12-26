@@ -116,6 +116,18 @@ import Testing
         #expect(vault.relativePath(of: vault.scratch.appendingPathComponent("a.md")) == "Scratch/a.md")
     }
 
+    /// A flag stays YAML's own `true`; a text that says "true" keeps quotes.
+    @Test func aFlagIsNotAWordInQuotes() {
+        var doc = MarkdownDocument(parsing: "---\r\na: 1 # one\r\nprivate: no\r\n---\r\nbody")
+        doc.setFlag(true, for: "private")
+        #expect(doc.text == "---\r\na: 1 # one\r\nprivate: true\r\n---\r\nbody")
+        #expect(NotePrivacy.isPrivate(doc))
+        doc.setFlag(false, for: "private")
+        #expect(!NotePrivacy.isPrivate(doc))
+        doc.setValue("true", for: "note")
+        #expect(doc.header?.contains("private: false\r\nnote: \"true\"\r\n") == true && doc.value(for: "note") == "true")
+    }
+
     @Test func fileNamesAreStableAndDeduplicated() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-names-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

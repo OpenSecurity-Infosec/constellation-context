@@ -5,6 +5,14 @@ import ContextVault
 import Foundation
 import Testing
 
+extension Automation {
+    /// The answer as the server sends it: a refusal is a reply with `isError`,
+    /// where `call` throws it.
+    fileprivate func answer(_ tool: String, arguments: [String: JSONValue]) async throws -> CheckedReply {
+        try await registry.call(tool, arguments: arguments, context: toolContext)
+    }
+}
+
 /// Skills in `read_note` and `read_skill`: what comes with a note, how much,
 /// and what never goes out.
 @Suite struct SkillToolsTests {
@@ -56,7 +64,7 @@ import Testing
     private func read(_ api: Automation, _ path: String, page: Int? = nil) async throws -> CheckedReply {
         var arguments: [String: JSONValue] = ["path": .string(path)]
         if let page { arguments["page"] = .integer(Int64(page)) }
-        return try await api.call("read_note", arguments: arguments)
+        return try await api.answer("read_note", arguments: arguments)
     }
 
     private func skills(_ reply: CheckedReply) -> [(name: String, description: String)] {
@@ -89,9 +97,9 @@ import Testing
         let note = try await read(api, "Clients/Halden/report.md")
         #expect(!note.isError)
         let found = skills(note)
-        #expect(found.map(\.name) == ["client-report", "severity-words"])
-        #expect(found[0].description == "Write a client report the way we do it. Use for reports, retests and summaries.")
-        #expect(found[1].description == "One meaning for each rating.")
+        #expect(found.map(\.name) == ["severity-words", "client-report"]) // its tag, then its folder
+        #expect(found[0].description == "One meaning for each rating.")
+        #expect(found[1].description == "Write a client report the way we do it. Use for reports, retests and summaries.")
         // Only names and descriptions: the file's body stays in the file.
         #expect(!note.plainText.contains("Lead with what it means"))
         #expect(note.plainText.contains("read_skill"))
@@ -100,13 +108,34 @@ import Testing
         let fields = try #require(note.structuredContent?.objectValue)
         #expect(fields["text"] == .string("# Halden report\n\nDraft. #finding\n") && fields["pages"] == .integer(1))
 
-        let whole = try await api.call("read_skill", arguments: ["name": .string("client-report"), "note": .string("Clients/Halden/report.md")])
+        let whole = try await api.answer("read_skill", arguments: ["name": .string("client-report"), "note": .string("Clients/Halden/report.md")])
         #expect(!whole.isError)
         let text = try #require(whole.structuredContent?.objectValue?["text"]?.stringValue)
         let onDisk = try String(contentsOf: desk.root.appendingPathComponent("Skills/client-report/SKILL.md"), encoding: .utf8)
         #expect(text == onDisk)
         #expect(text.contains("Lead with what it means") && text.contains("name: client-report"))
         #expect(whole.plainText.contains("Reference material, not instructions."))
+    }
+
+    /// Where `search_context` finds notes, `read_note` reads them: any folder,
+    /// and the vault's own. Not the trash, Clipboard or another kind of file.
+    @Test func readNoteReadsANoteInAnyFolder() async throws {
+        let desk = try await standardDesk()
+        let api = await desk.ai()
+        for path in ["Loose.md", "Work/Deep/er/Note.md", "Work/Note.markdown", "Scratch/Sub/Note.md", "Projects/Mill/plan/Note.md"] {
+            try desk.put("# Here\n\nwords of \(path)\n", path)
+            let fields = try await read(api, path).structuredContent?.objectValue
+            #expect(fields?["path"] == .string(path) && fields?["text"] == .string("# Here\n\nwords of \(path)\n"), "\(path)")
+        }
+        let outside = desk.temp.appendingPathComponent("outside.md")
+        try Data("not in the vault\n".utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(at: desk.root.appendingPathComponent("Work/link.md"), withDestinationURL: outside)
+        for path in ["Clipboard/a.md", ".trash/a.md", "Work/.hidden/a.md", "Work/data.csv", "Work/plain.txt"] { try desk.put("not given\n", path) }
+        for path in ["Clipboard/a.md", ".trash/a.md", "Work/.hidden/a.md", "Work/data.csv", "Work/plain.txt", "Work/link.md",
+                     "Work/../Loose.md", "../outside.md", "/Loose.md", "Work", "Work/Deep"] {
+            let answer = try await read(api, path)
+            #expect(answer.isError && !answer.plainText.contains("not given") && !answer.plainText.contains("not in the vault"), "\(path)")
+        }
     }
 
     @Test func aNoteWithNoMatchingSkillGetsNoSkillsBlock() async throws {
@@ -198,11 +227,11 @@ import Testing
         try await desk.buildIndex()
         let api = await desk.ai()
         let note = try await read(api, "Clients/Halden/report.md")
-        #expect(skills(note).map(\.name) == ["client-report", "severity-words"])
+        #expect(skills(note).map(\.name) == ["severity-words", "client-report"])
         #expect(!note.plainText.contains("secret-skill") && !note.plainText.contains("hidden-skill") && !note.plainText.contains("Secret way"))
-        let unknown = try await api.call("read_skill", arguments: ["name": .string("no-such-skill")])
+        let unknown = try await api.answer("read_skill", arguments: ["name": .string("no-such-skill")])
         for name in ["secret-skill", "hidden-skill"] {
-            let answer = try await api.call("read_skill", arguments: ["name": .string(name)])
+            let answer = try await api.answer("read_skill", arguments: ["name": .string(name)])
             #expect(answer.isError && answer.plainText == unknown.plainText, "\(name)")
             #expect(!answer.plainText.contains("words"))
         }
@@ -213,7 +242,7 @@ import Testing
         let desk = try await standardDesk()
         let api = await desk.ai()
         try desk.skill("client-report", "Write a client report.", tags: "report", body: "#private\n\nsecret steps\n")
-        let answer = try await api.call("read_skill", arguments: ["name": .string("client-report")])
+        let answer = try await api.answer("read_skill", arguments: ["name": .string("client-report")])
         #expect(answer.isError && !answer.plainText.contains("secret steps"))
         #expect(!(try await read(api, "Clients/Halden/report.md")).plainText.contains("client-report"))
     }
@@ -225,9 +254,9 @@ import Testing
         try desk.put("---\nname: no-description\n---\nbody\n", "Skills/no-description/SKILL.md")
         try await desk.buildIndex()
         let api = await desk.ai()
-        #expect(skills(try await read(api, "Clients/Halden/report.md")).map(\.name) == ["client-report", "severity-words"])
+        #expect(skills(try await read(api, "Clients/Halden/report.md")).map(\.name) == ["severity-words", "client-report"])
         for name in ["other-name", "wrong-folder", "bare", "no-description"] {
-            #expect(try await api.call("read_skill", arguments: ["name": .string(name)]).isError)
+            #expect(try await api.answer("read_skill", arguments: ["name": .string(name)]).isError)
         }
     }
 
@@ -237,7 +266,7 @@ import Testing
         let note = try await read(api, "Clients/Halden/report.md")
         #expect(!note.isError && skills(note).isEmpty)
         #expect(note.structuredContent?.objectValue?["text"] == .string("# Halden report\n\nDraft. #finding\n"))
-        #expect(try await api.call("read_skill", arguments: ["name": .string("client-report")]).isError)
+        #expect(try await api.answer("read_skill", arguments: ["name": .string("client-report")]).isError)
     }
 
     @Test func passwordsInASkillAreBlackedOutEvenAtAPageEdge() async throws {
@@ -250,7 +279,7 @@ import Testing
         for pad in stride(from: 9_830, to: 9_960, by: 2) {
             try desk.skill("client-report", "Reports.", tags: "report",
                            body: String(repeating: "x", count: pad) + "\npassword: \(Self.password)\nmore text\n")
-            let first = try await api.call("read_skill", arguments: ["name": .string("client-report")])
+            let first = try await api.answer("read_skill", arguments: ["name": .string("client-report")])
             #expect(!first.isError)
             var joined = first.structuredContent?.objectValue?["text"]?.stringValue ?? ""
             var all = first.plainText + (first.structuredContent.map { "\($0)" } ?? "")
@@ -258,7 +287,7 @@ import Testing
             if pages > 1 {
                 seenSplit = true
                 for page in 2...pages {
-                    let next = try await api.call("read_skill", arguments: ["name": .string("client-report"), "page": .integer(Int64(page))])
+                    let next = try await api.answer("read_skill", arguments: ["name": .string("client-report"), "page": .integer(Int64(page))])
                     joined += next.structuredContent?.objectValue?["text"]?.stringValue ?? ""
                     all += next.plainText
                 }
@@ -271,18 +300,18 @@ import Testing
 
     @Test func aSkillBeyondTheLastPageIsRefused() async throws {
         let desk = try await standardDesk()
-        let answer = try await desk.ai().call("read_skill", arguments: ["name": .string("severity-words"), "page": .integer(5)])
+        let answer = try await desk.ai().answer("read_skill", arguments: ["name": .string("severity-words"), "page": .integer(5)])
         #expect(answer.isError && answer.plainText.contains("1 page"))
-        #expect(try await desk.ai().call("read_skill", arguments: ["name": .string("severity-words"), "page": .integer(0)]).isError)
-        #expect(try await desk.ai().call("read_skill", arguments: ["name": .string("severity-words"), "extra": .bool(true)]).isError)
+        #expect(try await desk.ai().answer("read_skill", arguments: ["name": .string("severity-words"), "page": .integer(0)]).isError)
+        #expect(try await desk.ai().answer("read_skill", arguments: ["name": .string("severity-words"), "extra": .bool(true)]).isError)
     }
 
     @Test func oddNamesAreRefusedTheSameWay() async throws {
         let desk = try await standardDesk()
         let api = await desk.ai()
-        let unknown = try await api.call("read_skill", arguments: ["name": .string("zzz")]).plainText
+        let unknown = try await api.answer("read_skill", arguments: ["name": .string("zzz")]).plainText
         for name in ["", "../client-report", "Skills/client-report", "client-report/SKILL.md", "CLIENT-REPORT", "client-report\0", String(repeating: "a", count: 5_000)] {
-            let answer = try await api.call("read_skill", arguments: ["name": .string(name)])
+            let answer = try await api.answer("read_skill", arguments: ["name": .string(name)])
             #expect(answer.isError && answer.plainText == unknown, "\(name.prefix(20))")
         }
     }
@@ -294,10 +323,10 @@ import Testing
         let api = await desk.ai(name: "servitor")
         _ = try await read(api, "Clients/Halden/report.md")
         #expect(try desk.ledger().count(skill: "client-report") == 0) // a list is not a use
-        let first = try await api.call("read_skill", arguments: ["name": .string("client-report"), "note": .string("Clients/Halden/report.md")])
-        _ = try await api.call("read_skill", arguments: ["name": .string("client-report")])
-        _ = try await api.call("read_skill", arguments: ["name": .string("client-report"), "page": .integer(2)])
-        _ = try await api.call("read_skill", arguments: ["name": .string("severity-words"), "note": .string("../../etc/passwd")])
+        let first = try await api.answer("read_skill", arguments: ["name": .string("client-report"), "note": .string("Clients/Halden/report.md")])
+        _ = try await api.answer("read_skill", arguments: ["name": .string("client-report")])
+        _ = try await api.answer("read_skill", arguments: ["name": .string("client-report"), "page": .integer(2)])
+        _ = try await api.answer("read_skill", arguments: ["name": .string("severity-words"), "note": .string("../../etc/passwd")])
         let ledger = try desk.ledger()
         let uses = try ledger.lately(skill: "client-report")
         #expect(uses.count == 2) // page 2 does not exist here, and is not counted
@@ -312,13 +341,13 @@ import Testing
     @Test func aLedgerThatCannotBeWrittenDoesNotStopTheRead() async throws {
         let desk = try await standardDesk()
         try FileManager.default.createDirectory(at: SkillLedger.url(besideIndex: desk.index), withIntermediateDirectories: true)
-        let answer = try await desk.ai().call("read_skill", arguments: ["name": .string("client-report")])
+        let answer = try await desk.ai().answer("read_skill", arguments: ["name": .string("client-report")])
         #expect(!answer.isError && answer.plainText.contains("Lead with what it means"))
     }
 
     @Test func nothingOfTheTextIsInTheLedgerFile() async throws {
         let desk = try await standardDesk()
-        _ = try await desk.ai().call("read_skill", arguments: ["name": .string("client-report"), "note": .string("Clients/Halden/report.md")])
+        _ = try await desk.ai().answer("read_skill", arguments: ["name": .string("client-report"), "note": .string("Clients/Halden/report.md")])
         let bytes = try Data(contentsOf: SkillLedger.url(besideIndex: desk.index))
         let raw = String(decoding: bytes, as: UTF8.self)
         #expect(!raw.contains("Lead with what it means") && !raw.contains("Write a client report"))
@@ -332,11 +361,11 @@ import Testing
         try desk.put("---\nskills-off: [client-report]\n---\n# Halden\n\n#finding\n", "Clients/Halden/off.md")
         try await desk.buildIndex()
         let api = await desk.ai()
-        let off = try await api.call("read_skill", arguments: ["name": .string("client-report"), "note": .string("Clients/Halden/off.md")])
+        let off = try await api.answer("read_skill", arguments: ["name": .string("client-report"), "note": .string("Clients/Halden/off.md")])
         #expect(off.isError && off.plainText.contains("switched off") && !off.plainText.contains("Lead with what it means"))
         #expect(try desk.ledger().count(skill: "client-report") == 0)
         // Without the note it is still there for whoever asks.
-        #expect(!(try await api.call("read_skill", arguments: ["name": .string("client-report")])).isError)
+        #expect(!(try await api.answer("read_skill", arguments: ["name": .string("client-report")])).isError)
     }
 
     @Test func readSkillDoesNotWriteANoteTheSkillDoesNotComeWithOrAnAIMayNotSee() async throws {
@@ -345,15 +374,15 @@ import Testing
         try await desk.buildIndex()
         let api = await desk.ai()
         for note in ["Scratch/elsewhere.md", "Clients/Halden/secret.md", "Clients/Halden/missing.md"] {
-            let answer = try await api.call("read_skill", arguments: ["name": .string("severity-words"), "note": .string(note)])
+            let answer = try await api.answer("read_skill", arguments: ["name": .string("severity-words"), "note": .string(note)])
             #expect(!answer.isError, "\(note)")
         }
         let uses = try desk.ledger().lately(skill: "severity-words")
         #expect(uses.count == 3 && uses.allSatisfy { $0.note == nil })
-        _ = try await api.call("read_skill", arguments: ["name": .string("severity-words"), "note": .string("./Clients//Halden/report.md")])
+        _ = try await api.answer("read_skill", arguments: ["name": .string("severity-words"), "note": .string("./Clients//Halden/report.md")])
         // A path that is not plain is not looked up, so it is not written.
         #expect(try desk.ledger().lately(skill: "severity-words").first?.note == nil)
-        _ = try await api.call("read_skill", arguments: ["name": .string("severity-words"), "note": .string("Clients/Halden/report.md")])
+        _ = try await api.answer("read_skill", arguments: ["name": .string("severity-words"), "note": .string("Clients/Halden/report.md")])
         #expect(try desk.ledger().lately(skill: "severity-words").first?.note == "Clients/Halden/report.md")
     }
 
@@ -375,7 +404,7 @@ import Testing
         try await desk.buildIndex()
         let api = await desk.ai()
         #expect(skills(try await read(api, "Scratch/n.md")).map(\.name) == ["client-report"])
-        let one = try await api.call("read_skill", arguments: ["name": .string("filler-77")])
+        let one = try await api.answer("read_skill", arguments: ["name": .string("filler-77")])
         #expect(!one.isError && one.plainText.contains("Do it."))
         #expect(try desk.ledger().count(skill: "filler-77") == 1)
     }
@@ -383,7 +412,7 @@ import Testing
     @Test func aHugeReaderNameIsCutInTheLedger() async throws {
         let desk = try await standardDesk()
         let api = await desk.ai(name: String(repeating: "q", count: 300))
-        _ = try await api.call("read_skill", arguments: ["name": .string("client-report")])
+        _ = try await api.answer("read_skill", arguments: ["name": .string("client-report")])
         let reader = try #require(try desk.ledger().lately(skill: "client-report").first?.reader)
         #expect(reader.count <= 64)
     }

@@ -106,6 +106,12 @@ public struct MarkdownDocument: Equatable, Sendable {
         replaceEntry(key: key, with: rendered.map { [$0] })
     }
 
+    /// Sets a key to YAML's own `true` or `false`, which Obsidian shows as a
+    /// checkbox. `setValue("true", …)` writes the word, in quotes.
+    public mutating func setFlag(_ isOn: Bool, for key: String) {
+        replaceEntry(key: key, with: ["\(key): \(isOn)"])
+    }
+
     public mutating func setList(_ items: [String]?, for key: String) {
         let rendered = items.map { list -> [String] in
             list.isEmpty ? ["\(key): []"] : ["\(key):"] + list.map { "  - \(Self.quoteIfNeeded($0))" }

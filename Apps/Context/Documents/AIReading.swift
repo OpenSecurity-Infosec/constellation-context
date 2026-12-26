@@ -53,7 +53,7 @@ struct AIReading: Sendable {
 
     let path: String
     let kind: DocumentKind
-    /// `read_note` knows it: a note of a pad or a project's document.
+    /// `read_note` reads it: any Markdown file.
     var isNote = false
     var hash = ""
     var standing: Standing
@@ -151,7 +151,7 @@ actor AIReadingDesk {
             let document = try await document(at: url, shown: shown)
             try Task.checkCancellation()
             var reading = AIReading(path: path, kind: document.file.kind, hash: document.file.hash, standing: .shared)
-            reading.isNote = url.pathExtension.lowercased() == "md" && workspace.locate(relativePath: path) != nil
+            reading.isNote = ["md", "markdown"].contains(url.pathExtension.lowercased())
             reading.isNameOnly = document.isNameOnly
             if let sentence = Self.ownText(of: document.file) {
                 reading.standing = sentence

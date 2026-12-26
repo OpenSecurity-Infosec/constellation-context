@@ -62,6 +62,21 @@ public struct ReadNoteTool: ContextTool {
         ])
     }
 
+    /// The file `read_note` reads for `path`: a note of a pad, a project's
+    /// document, or any other Markdown file in the vault that `read_file`
+    /// finds, as `search_context` names them. Nil when there is none. Whether
+    /// an AI may have its words is asked afterwards, of its bytes.
+    static func file(_ path: String, in workspace: Workspace) -> URL? {
+        switch workspace.locate(relativePath: path) {
+        case .note(let pad, let id)?: return workspace.store(for: pad).fileURL(id: id)
+        case .document(let project, let fileName)?: return workspace.project(project).docs.appendingPathComponent(fileName)
+        case nil:
+            guard ["md", "markdown"].contains((path as NSString).pathExtension.lowercased()),
+                  let place = FileGate(vault: workspace.vault).locate(path) else { return nil }
+            return workspace.vault.url(forRelativePath: place.path)
+        }
+    }
+
     public func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply {
         try arguments.rejectedUnknownArguments(["path", "page", "pictures"])
         let path = try arguments.requiredString("path")
@@ -76,35 +91,29 @@ public struct ReadNoteTool: ContextTool {
         let workspace = context.workspace
         func notFound() -> ToolError { .message(NoteNotFound.message(path: path)) }
 
-        guard let location = workspace.locate(relativePath: path) else { throw notFound() }
-        let file: URL
-        switch location {
-        case .note(let pad, let id):
-            guard let url = workspace.store(for: pad).fileURL(id: id) else { throw notFound() }
-            file = url
-        case .document(let project, let fileName):
-            file = workspace.project(project).docs.appendingPathComponent(fileName)
-        }
+        guard let file = Self.file(path, in: workspace) else { throw notFound() }
         let companionNames = await context.companionNames(beside: file)
+        /// The text in these bytes, or nil when an AI may not have it.
+        /// Private answers exactly as if the note did not exist; whatever
+        /// the check cannot read is private.
+        func shared(_ data: Data, _ names: @escaping @Sendable (URL) -> [String]?) -> String? {
+            guard let hidden = try? workspace.vault.hiddenFromAIs(), !hidden.hides(file, data),
+                  let text = NoteFileText.decode(data),
+                  // It lists what was left out of a file, and so where to look.
+                  !Companion.isCompanion(text),
+                  FileGate.mayOpenPack(text, agent: context.agent),
+                  // A companion file beside the note can mark it private or leave
+                  // parts out, as `FileGate` judges for every other tool.
+                  CompanionRule(vault: workspace.vault, companionNames: names).verdict(for: file, bytes: data) == .whole else { return nil }
+            return text
+        }
         // Read once, check those bytes, answer from those bytes.
-        // Private answers exactly as if the note did not exist; whatever
-        // the check cannot read is private, and so is whatever cannot be
-        // read here.
-        guard let data = try? Data(contentsOf: file),
-              let hidden = try? workspace.vault.hiddenFromAIs(), !hidden.hides(file, data),
-              let text = NoteFileText.decode(data),
-              // It lists what was left out of a file, and so where to look.
-              !Companion.isCompanion(text),
-              // A companion file beside the note can mark it private or leave
-              // parts out, as `FileGate` judges for every other tool.
-              CompanionRule(vault: workspace.vault, companionNames: companionNames).verdict(for: file, bytes: data) == .whole else { throw notFound() }
+        guard let data = try? Data(contentsOf: file), let text = shared(data, companionNames) else { throw notFound() }
 
         // Pictures and skills take a while, and the note may have become private.
         func stillAllowed(_ reply: ToolReply) async throws -> ToolReply {
             let namesNow = await context.companionNames(beside: file)
-            guard let now = try? Data(contentsOf: file), let hiddenNow = try? workspace.vault.hiddenFromAIs(), !hiddenNow.hides(file, now),
-                  let nowText = NoteFileText.decode(now), !Companion.isCompanion(nowText),
-                  CompanionRule(vault: workspace.vault, companionNames: namesNow).verdict(for: file, bytes: now) == .whole else { throw notFound() }
+            guard let now = try? Data(contentsOf: file), shared(now, namesNow) != nil else { throw notFound() }
             return reply
         }
 
@@ -134,7 +143,7 @@ public struct ReadNoteTool: ContextTool {
         // The skills that come with the note: names and descriptions only, and
         // from the note's first page, so a long note does not repeat them.
         var withSkills = false
-        if page == 1, let block = await SkillCatalog(context: context, gate: FileGate(vault: workspace.vault, largestFile: maker.limits.fileBytes))
+        if page == 1, let block = await SkillCatalog(context: context, gate: FileGate(vault: workspace.vault, largestFile: maker.limits.fileBytes, agent: context.agent))
             .block(forNote: canonical, text: text) {
             withSkills = true
             BlackOutTally.current?.add(block.secrets)

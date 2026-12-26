@@ -42,6 +42,11 @@ private final class Vault {
         try put(body, "Files/\(Secret.token).txt")
         try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")!
             .write(to: root.appendingPathComponent("Files/\(Secret.token).png"))
+        let pack = "---\ntype: pack\nitems:\n" + ["{\"note\": \"Scratch/shop.md\"}", "{\"note\": \"Scratch/\(Secret.token).md\"}", "{\"file\": \"Files/\(Secret.token).txt\", \"words_only\": true}",
+                    "{\"table\": \"Files/shop.csv\", \"query\": \"is \(Secret.token) there\"}", "{\"note\": \"Files/none \(Secret.token).md\"}", "{\"tag\": \"\(Secret.token)\"}",
+                    "{\"file\": \"Files/\(Secret.token).png\"}"].map { "  - \($0)\n" }.joined() + "---\n" + body
+        try put(pack, "Files/pack.md")
+        try put(pack, "Files/pack \(Secret.token).md")
         for name in [project, "Plain"] {
             try body.write(to: workspace.project(name).contextFile, atomically: true, encoding: .utf8)
             try body.write(to: workspace.project(name).docs.appendingPathComponent("\(Secret.key).md"), atomically: true, encoding: .utf8)
@@ -119,6 +124,8 @@ private func leaks(_ text: String) -> [String] {
             "read_note": [["path": .string("Scratch/shop.md")], ["path": named], ["path": named, "pictures": .bool(true)], ["path": named, "page": .integer(9)], ["path": missing],
                           ["path": .string("Projects/Plain/docs/\(Secret.key).md")]],
             "read_skill": [["name": .string("client-report")], ["name": .string(Secret.token)], [Secret.token: .bool(true)]],
+            "read_pack": [["path": .string("Files/pack.md")], ["path": .string("Files/pack \(Secret.token).md")], ["path": .string("Files/pack.md"), "max_tokens": .integer(1_000)],
+                          ["path": named], ["path": .string("Files/none \(Secret.token).md")], ["path": .string("Files/pack.md"), "max_tokens": .integer(1)], [Secret.token: .bool(true)]],
             "read_file": [["path": .string("Files/shop.txt")], ["path": .string("Files/shop.csv")], ["path": file],
                           ["path": file, "forms": .array([.string("data")])], ["path": file, "max_tokens": .integer(500)], ["path": .string("Files/\(Secret.token).png")],
                           ["path": .string("Files/none \(Secret.token)")]],
@@ -145,7 +152,7 @@ private func leaks(_ text: String) -> [String] {
             #expect(leaks(text).isEmpty, "\(line): \(text)")
         }
         // Every tool that hands over words said how many it covered.
-        for name in ["print_context", "read_note", "read_file", "list_projects", "search_context"] {
+        for name in ["print_context", "read_note", "read_file", "read_pack", "list_projects", "search_context"] {
             let index = try #require(lines.firstIndex { $0.0 == name })
             var text = String(decoding: answers[index + 1], as: UTF8.self)
             // On a busy Mac a search may run out of its two seconds and say so.
