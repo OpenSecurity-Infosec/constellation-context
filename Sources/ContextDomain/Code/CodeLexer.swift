@@ -419,8 +419,27 @@ struct CodeLexer {
             || (language != .json && units[at] >= 65 && units[at] <= 90) {
             take(.type, to: close)
         } else {
-            take(.plain, to: close)
+            take(!isLabel && language != .json && isCalled(at: close) ? .function : .plain, to: close)
         }
+    }
+
+    /// A `(` stands right behind the name, or behind its `<Types>`.
+    private func isCalled(at offset: Int) -> Bool {
+        if unit(offset) == 40 { return true }
+        guard unit(offset) == 60 else { return false }
+        // Types are names, dots, commas and brackets: not `a<b && c>(d)`.
+        var depth = 0
+        for place in offset..<min(end, offset + 80) {
+            switch units[place] {
+            case 60: depth += 1
+            case 62:
+                depth -= 1
+                if depth == 0 { return unit(place + 1) == 40 }
+            case let here where isWordPart(here) || [32, 44, 46, 91, 93].contains(here): break
+            default: return false
+            }
+        }
+        return false
     }
 
     /// `type` in `type A = B`, but not in `type = 5`, `type(x)` or `a, type)`.

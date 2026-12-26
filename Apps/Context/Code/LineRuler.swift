@@ -1,8 +1,9 @@
 import AppKit
 import ContextDomain
 
-/// One mark in the ruler: a dot on the line of a problem. A button for the
-/// mouse and for VoiceOver; the keyboard has F8 and the context menu.
+/// One mark in the ruler: the number of a line with a problem, which has the
+/// problem's color. A button for the mouse and for VoiceOver; the keyboard has
+/// F8 and the context menu.
 @MainActor
 final class ProblemMarkView: NSView {
     private(set) var mark: CodeReport.Mark
@@ -17,12 +18,7 @@ final class ProblemMarkView: NSView {
 
     func set(_ mark: CodeReport.Mark) {
         self.mark = mark
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        ContextTheme.color(mark.isError ? .bad : .warn).setFill()
-        NSBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2)).fill()
+        toolTip = mark.problem.message
     }
 
     override func mouseDown(with event: NSEvent) { onPress(mark) }
@@ -35,7 +31,18 @@ final class ProblemMarkView: NSView {
     }
 }
 
-/// Line numbers beside the text, and a dot on a line with a problem. The
+/// The tint across the page behind the row of the first problem.
+@MainActor
+final class ProblemBand: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        ContextTheme.color(.bad).withAlphaComponent(0.1).setFill()
+        bounds.fill()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// Line numbers beside the text, colored on a line with a problem. The
 /// numbers are the file's lines, not the wrapped rows, and they are drawn
 /// only for the lines on screen: a million-line file costs the same as ten.
 @MainActor
@@ -47,21 +54,23 @@ final class LineRuler: NSRulerView {
         self.code = code
         super.init(scrollView: scroll, orientation: .verticalRuler)
         clientView = scroll.documentView
+        clipsToBounds = true
         ruleThickness = Self.thickness(lines: 1)
         setAccessibilityElement(false)
     }
 
     required init(coder: NSCoder) { fatalError("not from a nib") }
 
-    private static func font() -> NSFont {
-        .monospacedDigitSystemFont(ofSize: max(10, ContextTheme.monoFont.pointSize * 0.8), weight: .regular)
-    }
+    private static func font() -> NSFont { .monospacedSystemFont(ofSize: max(9, CodeLook.scaled(14)), weight: .regular) }
+    /// From the last digit to the text's own margin.
+    private static let gap: CGFloat = 12
 
-    /// Wide enough for the biggest number, with room for the dot.
+    /// Up to three digits it is as wide as on the design, 112 at text size 18,
+    /// so the text of most files starts at the same place.
     static func thickness(lines: Int) -> CGFloat {
-        let digits = max(3, String(lines).count)
+        let more = max(0, String(lines).count - 3)
         let width = ("0" as NSString).size(withAttributes: [.font: font()]).width
-        return (CGFloat(digits) * width + 32).rounded(.up)
+        return (CodeLook.scaled(112) + CGFloat(more) * width).rounded()
     }
 
     override var isOpaque: Bool { false }
@@ -78,18 +87,16 @@ final class LineRuler: NSRulerView {
     override func draw(_ dirtyRect: NSRect) {
         guard let code else { return }
         let font = Self.font()
-        let caretLine = code.caretLine
-        let error = code.model.report.error?.line, warnings = Set(code.model.report.marks.filter { !$0.isError }.map(\.problem.line))
+        let error = code.shownProblem.map { code.line(at: $0.at) }
+        let warnings = Set(code.model.report.marks.filter { !$0.isError }.map { $0.problem.line - 1 })
+        let plain = ContextTheme.color(.tertiary).withAlphaComponent(0.76)
         for row in code.visibleLines() {
-            let number = row.line + 1
-            let token: ThemeToken = number == error ? .bad : warnings.contains(number) ? .warn : row.line == caretLine ? .text : .tertiary
-            let text = NSAttributedString(string: String(number), attributes: [.font: font, .foregroundColor: ContextTheme.color(token)])
+            let color = row.line == error ? ContextTheme.color(.bad) : warnings.contains(row.line) ? ContextTheme.color(.warn) : plain
+            let text = NSAttributedString(string: String(row.line + 1), attributes: [.font: font, .foregroundColor: color])
             let size = text.size()
             let y = convert(NSPoint(x: 0, y: row.top), from: code.textView).y + (row.height - size.height) / 2
-            text.draw(at: NSPoint(x: bounds.width - 10 - size.width, y: y))
+            text.draw(at: NSPoint(x: bounds.width - Self.gap - size.width, y: y))
         }
-        ContextTheme.color(.lineSoft).setFill()
-        NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
     }
 
     private func layoutMarks() {
@@ -108,7 +115,8 @@ final class LineRuler: NSRulerView {
             view.set(mark)
             guard let row = rows[mark.problem.line] else { continue }
             let y = convert(NSPoint(x: 0, y: row.top), from: code.textView).y
-            view.frame = NSRect(x: 5, y: y + (row.height - 12) / 2, width: 12, height: 12)
+            let height = CodeLook.lineHeight
+            view.frame = NSRect(x: 0, y: y + (row.height - height) / 2, width: bounds.width, height: height)
         }
     }
 }

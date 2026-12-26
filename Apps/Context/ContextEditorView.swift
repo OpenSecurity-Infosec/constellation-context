@@ -899,6 +899,7 @@ final class ContextTextView: NSTextView {
         setSelectedRange(NSRange(location: start, length: min(wanted.length, length - start)))
         refreshStyling(after: edit)
         vim?.refresh()
+        for part in extensions { part.textChanged(edit: edit) }
         scrollRangeToVisible(selectedRange())
         onChange?(page)
     }
@@ -1356,8 +1357,12 @@ final class ContextTextView: NSTextView {
     var shownRange: NSRange? {
         guard let visible = enclosingScrollView?.contentView.bounds else { return nil }
         let x = textContainerOrigin.x
-        let first = characterIndexForInsertion(at: NSPoint(x: x, y: visible.minY + 1))
-        let last = characterIndexForInsertion(at: NSPoint(x: x, y: visible.maxY - 1))
+        // For a place in the space above the first line AppKit answers with one
+        // near the end of the text, so ask no higher than the first line. A
+        // page that has no height yet ends above it too.
+        let top = max(visible.minY, textContainerOrigin.y) + 1
+        let first = characterIndexForInsertion(at: NSPoint(x: x, y: top))
+        let last = characterIndexForInsertion(at: NSPoint(x: x, y: max(top, visible.maxY - 1)))
         return NSRange(location: first, length: max(0, last - first))
     }
 

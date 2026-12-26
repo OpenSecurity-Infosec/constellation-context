@@ -46,6 +46,7 @@ final class CodeBench {
             io: io ?? relative.map { CodeIO.vault(workspace, path: $0, url: url) })
         model.saveDelay = .milliseconds(5)
         model.checkDelay = .milliseconds(5)
+        model.returnDelay = .milliseconds(5)
         return model
     }
 
@@ -59,6 +60,14 @@ final class CodeBench {
         var info = stat()
         return lstat(url(path).path, &info) == 0 ? UInt64(info.st_ino) : 0
     }
+}
+
+/// What a test changes from inside a fake disk.
+@MainActor
+private final class Hand {
+    var type: (String) -> Void = { _ in }
+    /// It is the first time; or, for a full disk, it still is full.
+    var isFirst = true
 }
 
 @MainActor
@@ -147,7 +156,58 @@ func codeUntil(_ what: String, _ condition: () -> Bool) async throws {
         #expect(try bench.bytes("Work/a.json") == Data(Self.sample.utf8))
     }
 
+    /// After a save that failed the person undoes what they typed.
+    @Test func goingBackToTheSavedTextTakesTheComplaintAway() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write("[1]", "Work/a.json")
+        struct Refused: Error {}
+        var io = CodeIO.vault(bench.workspace, path: "Work/a.json", url: bench.url("Work/a.json"))
+        io.save = { _, _ in throw Refused() }
+        let model = try bench.model("Work/a.json", io: io)
+        model.typed("[1, 2]")
+        await model.saveNow()
+        #expect(model.status?.contains("couldn’t save") == true)
+        model.typed("[1]")
+        await model.saveNow()
+        #expect(!model.isDirty && model.status == nil)
+        await model.close()
+    }
+
     // MARK: - Another program
+
+    /// The program that writes the file takes it away first, or has written
+    /// half of it, and a save falls in that moment.
+    @Test(arguments: [true, false]) func aFileThatIsBackInAMomentWasNotDeleted(isAway: Bool) async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let url = bench.url("Work/a.json"), hand = Hand()
+        var io = CodeIO.vault(bench.workspace, path: "Work/a.json", url: url), wentOn: [String] = []
+        let load = io.load
+        io.load = {
+            let found = await load()
+            if hand.isFirst {
+                hand.isFirst = false
+                #expect(found == nil)
+                try? bench.write("{\"theirs\": 2}", "Work/a.json")
+            }
+            return found
+        }
+        let model = try bench.model("Work/a.json", io: io)
+        model.saveDelay = .seconds(3600)
+        model.onGoesOn = { wentOn.append($0) }
+        model.typed("{\"mine\": 1}")
+        if isAway { try FileManager.default.removeItem(at: url) } else { try bench.write(Data([0x7B, 0xE2, 0x80]), "Work/a.json") }
+        await model.saveNow()
+        #expect(model.text == "{\"theirs\": 2}" && wentOn.isEmpty)
+        #expect(try bench.bytes("Work/a.json") == Data("{\"theirs\": 2}".utf8))
+        let copies = try bench.siblings(of: "Work/a.json")
+        #expect(copies.count == 1)
+        #expect(try bench.bytes("Work/" + (copies.first ?? "")) == Data("{\"mine\": 1}".utf8))
+        #expect(model.status == "This file changed outside Context. Your version is saved as “\(copies.first ?? "")”.")
+        await model.close()
+    }
 
     @Test func aFileChangedUnderTypingKeepsBothVersions() async throws {
         let bench = try CodeBench()
@@ -199,7 +259,7 @@ func codeUntil(_ what: String, _ condition: () -> Bool) async throws {
         for round in 0..<20 {
             model.typed(Self.sample + String(repeating: " ", count: round + 1))
             async let saved: Void = model.saveNow()
-            async let refreshed: Void = model.refresh()
+            async let refreshed: Bool = model.refresh()
             _ = await (saved, refreshed)
         }
         #expect(try bench.siblings(of: "Work/a.json").isEmpty)
@@ -373,6 +433,215 @@ func codeUntil(_ what: String, _ condition: () -> Bool) async throws {
         #expect(try bench.bytes("Work/a.json") == Data("{\"first\": 1, \"last\": 2}".utf8))
         release.finish()
         await save.value
+        // The save that ended last was the older one: nothing goes back to it.
+        #expect(!model.isDirty)
+        await model.close()
+        #expect(try bench.bytes("Work/a.json") == Data("{\"first\": 1, \"last\": 2}".utf8))
+        #expect(try bench.siblings(of: "Work/a.json").isEmpty)
+    }
+
+    /// The page is gone and its save is under way when Context quits.
+    @Test func quittingRightAfterClosingKeepsTheLastKeys() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let url = bench.url("Work/a.json"), center = NotificationCenter()
+        var io = CodeIO.vault(bench.workspace, path: "Work/a.json", url: url)
+        let real = io.save
+        let (begun, tell) = AsyncStream<Void>.makeStream()
+        let (letGo, release) = AsyncStream<Void>.makeStream()
+        io.save = { data, version in
+            tell.finish()
+            for await _ in letGo {}
+            return try await real(data, version)
+        }
+        let model = CodeFileModel(
+            name: "a.json", language: .json, loaded: try CodeDisk.read(url), onlyToLook: nil, io: io, center: center)
+        model.saveDelay = .seconds(3600)
+        model.typed("{\"last\": \"keys\"}")
+        let closing = Task { await model.close() }
+        for await _ in begun {}
+        center.post(name: NSApplication.willTerminateNotification, object: nil)
+        #expect(try bench.bytes("Work/a.json") == Data("{\"last\": \"keys\"}".utf8))
+        release.finish()
+        await closing.value
+        #expect(try bench.siblings(of: "Work/a.json").isEmpty)
+    }
+
+    // MARK: - Nothing typed is lost, and nobody else's version
+
+    /// Keeping a version aside takes a moment, and typing goes on in it.
+    @Test func whatIsTypedWhileAVersionIsKeptAsideIsKeptToo() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let url = bench.url("Work/a.json")
+        var io = CodeIO.vault(bench.workspace, path: "Work/a.json", url: url)
+        let copy = io.copy, load = io.load
+        // A key falls while the copy is written, and one while the file is read.
+        let hand = Hand()
+        io.copy = { data in
+            let made = try await copy(data)
+            hand.type("{\"mine\": 12}")
+            return made
+        }
+        io.load = {
+            let found = await load()
+            if hand.isFirst { hand.type("{\"mine\": 123}") }
+            hand.isFirst = false
+            return found
+        }
+        let model = CodeFileModel(
+            name: "a.json", language: .json, loaded: try CodeDisk.read(url), onlyToLook: nil, io: io, center: NotificationCenter())
+        hand.type = { [weak model] in model?.typed($0) }
+        model.saveDelay = .seconds(3600)
+        model.typed("{\"mine\": 1}")
+        try bench.write("{\"theirs\": 2}", "Work/a.json")
+        await model.saveNow()
+        #expect(model.text == "{\"theirs\": 2}")
+        #expect(try bench.bytes("Work/a.json") == Data("{\"theirs\": 2}".utf8))
+        let copies = try bench.siblings(of: "Work/a.json")
+        #expect(copies.count == 1)
+        #expect(try bench.bytes("Work/" + (copies.first ?? "")) == Data("{\"mine\": 123}".utf8))
+        await model.close()
+    }
+
+    @Test func theOtherSpellingOfALetterIsAChangeToo() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write("[\"caf\u{E9}\"]", "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.typed("[\"cafe\u{301}\"]")
+        await model.saveNow()
+        #expect(try bench.bytes("Work/a.json") == Data("[\"cafe\u{301}\"]".utf8))
+        // And one from outside is shown.
+        var adopted: [String] = []
+        model.onAdopt = { adopted.append($0) }
+        try bench.write("[\"caf\u{E9}\"]", "Work/a.json")
+        await model.refresh()
+        #expect(adopted.map { Data($0.utf8) } == [Data("[\"caf\u{E9}\"]".utf8)])
+        await model.close()
+    }
+
+    /// Undo after the file was deleted: the text is again what was first put
+    /// in the copy, and the copy has to follow.
+    @Test func goingBackToAnEarlierTextInTheCopyIsSaved() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.saveDelay = .seconds(3600)
+        model.typed("{\"one\": 1}")
+        try FileManager.default.removeItem(at: bench.url("Work/a.json"))
+        await model.saveNow()
+        model.typed("{\"two\": 2}")
+        await model.saveNow()
+        model.typed("{\"one\": 1}")
+        await model.saveNow()
+        let copy = try #require(try bench.siblings(of: "Work/a.json").first)
+        #expect(try bench.bytes("Work/" + copy) == Data("{\"one\": 1}".utf8))
+        await model.close()
+    }
+
+    /// The same after another program's version was taken in: typing the words
+    /// that are in the copy again is typing them in this file.
+    @Test func wordsKeptAsideCanBeTypedAgain() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.saveDelay = .seconds(3600)
+        model.typed("{\"mine\": 1}")
+        try bench.write("{\"theirs\": 2}", "Work/a.json")
+        await model.saveNow()
+        model.typed("{\"mine\": 1}")
+        await model.saveNow()
+        #expect(try bench.bytes("Work/a.json") == Data("{\"mine\": 1}".utf8))
+        // The sentence about the change is still there to be read.
+        #expect(model.status?.contains("saved as") == true)
+        await model.close()
+    }
+
+    /// While an input method is composing the page can't show another text.
+    @Test func aChangeOutsideWaitsForABusyPageAndIsNotOverwritten() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.saveDelay = .seconds(3600)
+        var isBusy = true, adopted: [String] = []
+        model.isPageBusy = { isBusy }
+        model.onAdopt = { adopted.append($0) }
+        try bench.write("{\"theirs\": 2}", "Work/a.json")
+        await model.refresh()
+        #expect(adopted.isEmpty && model.text == Self.sample)
+        // More is typed and saved before the page is free.
+        model.typed("{\"mine\": 1}")
+        await model.saveNow()
+        model.typed("{\"mine\": 12}")
+        await model.saveNow()
+        #expect(adopted.isEmpty && model.text == "{\"mine\": 12}")
+        isBusy = false
+        model.pageIsFree()
+        try await codeUntil("their version shows") { model.text == "{\"theirs\": 2}" }
+        #expect(adopted == ["{\"theirs\": 2}"])
+        #expect(try bench.bytes("Work/a.json") == Data("{\"theirs\": 2}".utf8))
+        let copies = try bench.siblings(of: "Work/a.json")
+        #expect(copies.count == 1)
+        #expect(try bench.bytes("Work/" + (copies.first ?? "")) == Data("{\"mine\": 12}".utf8))
+        await model.close()
+    }
+
+    @Test func aPageThatClosesHandsOverWhatItHoldsBack() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.takePage = { [weak model] in model?.typed("{\"composed\": \"か\"}") }
+        await model.close()
+        #expect(try bench.bytes("Work/a.json") == Data("{\"composed\": \"か\"}".utf8))
+    }
+
+    @Test func aClosedFileThatCannotBeSavedGoesBesideItOrIsTriedAgain() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let url = bench.url("Work/a.json")
+        struct Refused: Error {}
+        // Only this file won't take it.
+        var io = CodeIO.vault(bench.workspace, path: "Work/a.json", url: url)
+        let copy = io.copy, save = io.save
+        io.save = { _, _ in throw Refused() }
+        var model = CodeFileModel(name: "a.json", language: .json, loaded: try CodeDisk.read(url), onlyToLook: nil, io: io, center: NotificationCenter())
+        model.typed("{\"mine\": 1}")
+        await model.close()
+        let beside = try #require(try bench.siblings(of: "Work/a.json").first)
+        #expect(try bench.bytes("Work/" + beside) == Data("{\"mine\": 1}".utf8))
+        // The whole disk refuses for a while.
+        let disk = Hand()
+        io.save = { data, version in if disk.isFirst { throw Refused() }; return try await save(data, version) }
+        io.copy = { data in if disk.isFirst { throw Refused() }; return try await copy(data) }
+        model = CodeFileModel(name: "a.json", language: .json, loaded: try CodeDisk.read(url), onlyToLook: nil, io: io, center: NotificationCenter())
+        model.retryDelay = .milliseconds(5)
+        model.typed("{\"mine\": 2}")
+        await model.close()
+        #expect(try bench.bytes("Work/a.json") == Data(Self.sample.utf8))
+        disk.isFirst = false
+        try await codeUntil("saved in the end") { (try? bench.bytes("Work/a.json")) == Data("{\"mine\": 2}".utf8) }
+    }
+
+    @Test func aFileThatCanOnlyBeLookedAtIsStillFollowed() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let url = bench.url("Work/a.json")
+        let model = CodeFileModel(
+            name: "a.json", language: .json, loaded: try CodeDisk.read(url), onlyToLook: "Only to look.", io: nil,
+            load: { await CodeIO.read(url) })
+        try bench.write("[1, 2]", "Work/a.json")
+        await model.refresh()
+        #expect(model.text == "[1, 2]" && model.isEditable == false && model.status == "Only to look.")
+        await model.close()
     }
 
     // MARK: - Only to look
