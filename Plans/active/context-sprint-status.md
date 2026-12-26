@@ -1,6 +1,6 @@
 # Context sprint: status
 
-Dec 26 update: [display surface](display-surface.md) C3 launch checks, S4 and board 13 in progress on feature branches. A5 and A6 still to verify. Earlier entries below describe the prior sprint.
+Dec 26 update: [display surface](display-surface.md) partial. C3 opened the requested note on cold, running and hidden launches in the isolated app. The locked test Mac leaves keyboard ownership unverified. S4 read and saved through a real helper and repeated the save with one resulting note. Board 13, A5 and A6 still to verify. Earlier entries below describe the prior sprint.
 
 Updated Dec 24, 2026. This file says where each card stands, so a fresh thread can pick up. The plan it follows is `context-sprint.md`, a private document that is kept out of this public repository until Matt decides otherwise.
 

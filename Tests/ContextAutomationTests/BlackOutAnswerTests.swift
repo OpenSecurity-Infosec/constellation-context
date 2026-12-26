@@ -121,6 +121,8 @@ private func leaks(_ text: String) -> [String] {
                              ["project": project, "file": .string(vault.root.appendingPathComponent("Files/\(Secret.token).txt").path)]],
             "create_note": [["text": .string("# \(Secret.token)\nx")], ["text": .string("")], ["text": .string("x"), "key": .string("")]],
             "show_note": [["path": missing], ["path": .string("Scratch/none \(Secret.token).md")]],
+            "look": [[Secret.token: .bool(true)]],
+            "ask": [[Secret.token: .bool(true)], ["path": missing, "question": .string(Secret.token)]],
             "read_note": [["path": .string("Scratch/shop.md")], ["path": named], ["path": named, "pictures": .bool(true)], ["path": named, "page": .integer(9)], ["path": missing],
                           ["path": .string("Projects/Plain/docs/\(Secret.key).md")]],
             "read_skill": [["name": .string("client-report")], ["name": .string(Secret.token)], [Secret.token: .bool(true)]],

@@ -126,9 +126,10 @@ import Testing
     @Test func standardRegistryListsTheCoreToolsThenPacksAndSkills() {
         #expect(ToolRegistry.standard.names == [
             "list_projects", "print_context", "add_document", "create_note", "show_note",
-            "read_note", "read_file", "search_context", "edit", "undo", "read_pack", "read_skill",
+            "read_note", "read_file", "search_context", "edit", "undo", "read_pack", "read_skill", "ask", "look",
         ])
-        #expect(PackTools.all.map(\.name) == ["read_pack"] && SkillTools.all.map(\.name) == ["read_skill"] && ScreenTools.all.isEmpty)
+        #expect(PackTools.all.map(\.name) == ["read_pack"] && SkillTools.all.map(\.name) == ["read_skill"])
+        #expect(ScreenTools.all.map(\.name) == ["ask", "look"])
     }
 
     // MARK: - create_note: Made from, Opened by

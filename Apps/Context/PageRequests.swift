@@ -1,0 +1,182 @@
+import AppKit
+import ContextDomain
+import ContextStore
+import ContextVault
+import SwiftUI
+
+/// A single, non-key panel. No responder changes when an app asks a question.
+@MainActor
+final class PageRequests {
+    private var panel: NSPanel?
+    private var expiry: Task<Void, Never>?
+    private var cancel: (() -> Void)?
+
+    func busy(_ page: ContextWindowController) -> Bool {
+        page.editor.view?.hasMarkedText() == true || page.editor.view?.isMouseBusy == true ||
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 1.2
+    }
+
+    @discardableResult
+    func offer(_ page: ContextWindowController, from name: String, open: @escaping () -> Void) -> Bool {
+        guard panel == nil else { return false }
+        let initial = page.workspace
+        present(on: page, title: "Ready from \(name)", choices: ["Open"], seconds: 90) { [weak page] index in
+            guard index == 0, page?.workspace === initial else { return }
+            open()
+        }
+        return true
+    }
+
+    func receive(_ envelope: DisplayEnvelope, on page: ContextWindowController) -> Bool {
+        let exchange = DisplayExchange(page.workspace.vault)
+        let name = envelope.agent == "servitor" ? "Servitor" : envelope.agent
+        func answer(_ data: Data = Data()) {
+            guard Date().timeIntervalSince(envelope.created) < 90 else { return }
+            try? exchange.send(DisplayEnvelope(id: envelope.id, agent: envelope.agent, kind: envelope.kind, payload: data), reply: true)
+        }
+        if envelope.kind == "show_note" {
+            guard Date().timeIntervalSince(envelope.created) < 16, let path = String(data: envelope.payload, encoding: .utf8),
+                  panel == nil, NotePath.isSafe(path), var check = LookupPath(vault: page.workspace.vault), check.isVisible(path),
+                  page.workspace.locate(relativePath: path) != nil else { answer(); return true }
+            if busy(page) {
+                let offered = offer(page, from: name) { [weak page] in
+                    guard let page, var check = LookupPath(vault: page.workspace.vault), check.isVisible(path) else { return }
+                    page.showNote(path: path, openedBy: name)
+                }
+                answer(offered ? Data("waiting".utf8) : Data())
+            } else {
+                let shown = page.showNote(path: path, openedBy: name)
+                answer(shown ? Data("presented".utf8) : Data())
+            }
+            return true
+        }
+        guard panel == nil, page.window.isVisible, let note = page.editor.note,
+              let url = page.openNotes.url(of: note), let path = page.workspace.vault.relativePath(of: url),
+              Date().timeIntervalSince(envelope.created) < 90 else { answer(); return true }
+        let workspace = page.workspace
+        let choices: [String]
+        let title: String
+        switch envelope.kind {
+        case "ask":
+            guard let question = try? JSONDecoder().decode(PageQuestion.self, from: envelope.payload),
+                  question.path == path,
+                  PageQuestion(question: question.question, choices: question.choices, path: path) != nil,
+                  Self.readable(page, path, agent: envelope.agent) != nil else { answer(); return true }
+            title = "\(name) asks: \(question.question)"
+            choices = question.choices
+        case "look":
+            guard Self.readable(page, path, agent: envelope.agent) != nil else { answer(); return true }
+            title = "Share this note’s path, selection and a picture of the visible text? The app identifies itself as \(name)."
+            choices = ["Share once"]
+        default: return false
+        }
+        let remaining = max(1, 89 - Int(Date().timeIntervalSince(envelope.created)))
+        present(on: page, title: title, choices: choices, seconds: remaining) { [weak page] index in
+            guard let index, let page, page.workspace === workspace, page.editor.note == note, page.window.isVisible,
+                  let version = Self.readable(page, path, agent: envelope.agent) else { answer(); return }
+            if envelope.kind == "look" {
+                guard let reading = Self.picture(page, path, version) else { answer(); return }
+                answer((try? JSONEncoder().encode(reading)) ?? Data())
+            } else { answer((try? JSONEncoder().encode(index)) ?? Data()) }
+        }
+        return true
+    }
+
+    /// Only a saved public note with no omissions. A pending edit or IME
+    /// composition can contain a new private tag or secret, so fail closed.
+    static func readable(_ page: ContextWindowController, _ path: String, agent: String) -> String? {
+        let vault = page.workspace.vault
+        guard page.pad != .clipboard, let note = page.editor.note, let url = page.openNotes.url(of: note),
+              vault.relativePath(of: url) == path, NotePath.isSafe(path),
+              page.editor.view?.hasMarkedText() == false,
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 512 * 1024,
+              var check = LookupPath(vault: vault), check.isVisible(path),
+              let file = try? DocumentFile(reading: url), let data = try? file.data(limit: 512 * 1024),
+              let text = String(data: data, encoding: .utf8), OpenNotes.shown(text) == page.openText,
+              !Companion.isCompanion(text), BlackOut.cover(text).text == text,
+              CompanionRule(vault: vault).verdict(for: url, hash: file.hash) == .whole else { return nil }
+        if let pack = PackManifest(parsing: text), pack.clientData, !pack.lists(agent) { return nil }
+        return file.hash
+    }
+
+    /// Render only the visible range as plain text, never a screen capture
+    /// that could contain a different window, a prompt or an unsaved suggestion.
+    private static func picture(_ page: ContextWindowController, _ path: String, _ hash: String) -> PageReading? {
+        guard let view = page.editor.view, let layout = view.layoutManager, let container = view.textContainer,
+              view.selectedRange().length <= 10000, page.openText.hasSuffix(view.string), !view.string.isEmpty else { return nil }
+        let visible = view.visibleRect.offsetBy(dx: -view.textContainerOrigin.x, dy: -view.textContainerOrigin.y)
+        let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
+        let range = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let string = view.string as NSString
+        guard range.length > 0, range.length <= 30_000, NSMaxRange(range) <= string.length, NSMaxRange(view.selectedRange()) <= string.length else { return nil }
+        let shown = string.substring(with: range)
+        let bounds = NSRect(x: 0, y: 0, width: 1024, height: 1200)
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1200, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        ContextTheme.editorBackground.setFill()
+        bounds.fill()
+        (shown as NSString).draw(with: bounds.insetBy(dx: 24, dy: 24), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: NSFont.systemFont(ofSize: 18), .foregroundColor: ContextTheme.ink])
+        NSGraphicsContext.restoreGraphicsState()
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { return nil }
+        return PageReading(path: path, selection: string.substring(with: view.selectedRange()), picture: png, version: hash)
+    }
+
+    func close() { cancel?() }
+
+    private func present(on page: ContextWindowController, title: String, choices: [String], seconds: Int, complete: @escaping (Int?) -> Void) {
+        let panel = NSPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isReleasedWhenClosed = false
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.level = .floating
+        let finish: (Int?) -> Void = { [weak self, weak panel] result in
+            guard let self, let panel, self.panel === panel else { return }
+            self.expiry?.cancel()
+            self.cancel = nil
+            self.panel = nil
+            panel.parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+            complete(result)
+        }
+        let frame = page.window.frame
+        let view = NSHostingView(rootView: PageChoice(title: title, choices: choices, finish: finish).frame(width: min(450, max(280, frame.width - 40))))
+        panel.contentView = view
+        let size = view.fittingSize
+        panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: frame.minY + 44, width: size.width, height: size.height), display: false)
+        self.panel = panel
+        cancel = { finish(nil) }
+        if page.window.isVisible { page.window.addChildWindow(panel, ordered: .above) }
+        panel.hidesOnDeactivate = false
+        panel.orderFrontRegardless()
+        expiry = Task {
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            finish(nil)
+        }
+    }
+}
+
+private struct PageChoice: View {
+    let title: String
+    let choices: [String]
+    let finish: (Int?) -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                Text(verbatim: title).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button { finish(nil) } label: { Image(systemName: "xmark") }
+                    .accessibilityLabel("Dismiss").accessibilityIdentifier("page.dismiss")
+            }
+            ForEach(choices.indices, id: \.self) { i in
+                Button { finish(i) } label: { Text(verbatim: choices[i]) }
+                    .accessibilityIdentifier("page.choice.\(i)")
+            }
+        }
+        .foregroundStyle(Color(nsColor: ContextTheme.ink))
+        .padding(16).background(Color(nsColor: ContextTheme.panelBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+}

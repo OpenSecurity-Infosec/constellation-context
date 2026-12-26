@@ -13,6 +13,7 @@ public enum URLScheme: Sendable {
         case append(text: String)
         /// Show one existing note, named by its path inside the vault.
         case show(path: String, openedBy: String? = nil)
+        case present(UUID)
     }
 
     /// Parses `context://host?params` URLs into intents.
@@ -34,6 +35,10 @@ public enum URLScheme: Sendable {
               host.isEmpty || url.path.isEmpty || url.path == "/" else { return nil }
         let items = components.queryItems ?? []
         let names = items.map { $0.name.lowercased() }
+        if action == "present" {
+            guard names == ["id"], let raw = items.first?.value, let id = UUID(uuidString: raw) else { return nil }
+            return .present(id)
+        }
         guard Set(names).count == names.count,
               names.allSatisfy({ ["text", "query", "q", "path", "by"].contains($0) }),
               items.allSatisfy({ $0.value != nil }),

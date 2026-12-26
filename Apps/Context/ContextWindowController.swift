@@ -48,6 +48,7 @@ final class ContextWindowController {
     lazy var editor = OpenEditor(notes: openNotes)
     /// The prompt box, ⌘J. See `Prompt/PromptWiring.swift`.
     let prompt = PromptBox()
+    let pageRequests = PageRequests()
     /// The open note was moved out of the pads by another program. It stays
     /// open here until the person goes to another one.
     private var movedAway: (from: LibraryItemID, to: LibraryItemID)?
@@ -167,6 +168,7 @@ final class ContextWindowController {
 
     /// Everything on screen, and the index, is of this vault from now on.
     func use(_ next: Workspace) {
+        pageRequests.close()
         flushNow()
         workspace = next
         notices.forget()
@@ -203,6 +205,7 @@ final class ContextWindowController {
 
     /// The last save, and then the index is closed.
     func quit() {
+        pageRequests.close()
         hideFinder()
         flushNow()
         openNotes.save(certain: true)
@@ -312,6 +315,7 @@ final class ContextWindowController {
             show()
             return
         }
+        pageRequests.close()
         hideFinder()
         flushNow()
         window.orderOut(nil)
@@ -441,6 +445,7 @@ final class ContextWindowController {
     }
 
     private func afterNavigate() {
+        pageRequests.close()
         flushNow()
         render()
         chrome.flashPosition()
@@ -559,6 +564,7 @@ final class ContextWindowController {
     /// shot, runs the system crosshair picker, OCRs the capture into the
     /// current note, then reshows. Esc in the picker cancels cleanly.
     func captureScreenshotToText() {
+        pageRequests.close()
         hideFinder()
         flushNow()
         window.orderOut(nil)
@@ -800,6 +806,7 @@ final class ContextWindowController {
     // MARK: - Render
 
     func render(preservingFocus: Bool = false) {
+        if editor.note != openID { pageRequests.close() }
         editor.show(openID)
         let place = store.place(of: noteID)
         let view = ContextEditorRoot(

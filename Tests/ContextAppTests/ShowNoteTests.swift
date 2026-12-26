@@ -24,6 +24,7 @@ import Testing
     }
 
     func putAway(_ controller: ContextWindowController) {
+        controller.pageRequests.close()
         controller.library.window?.orderOut(nil)
         controller.window.orderOut(nil)
     }
@@ -78,6 +79,32 @@ import Testing
         let tv = try textView(controller)
         #expect(tv.string == "target body")
         #expect(tv.selectedRange().location == ("target body" as NSString).length)
+    }
+
+    @Test func pageRequestLeavesTheEditorAloneAndExpiresOnNavigation() throws {
+        let (ws, vault) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        _ = try scratchNote(ws, named: "Other", text: "Elsewhere")
+        _ = try scratchNote(ws, named: "Here", text: "Example text")
+        let controller = makeController(ws)
+        defer { putAway(controller) }
+        #expect(controller.showNote(path: "Scratch/Here.md"))
+        pump()
+        let view = try textView(controller)
+        let selection = NSRange(location: 1, length: 3)
+        view.setSelectedRange(selection)
+        let responder = controller.window.firstResponder
+        let request = DisplayEnvelope(agent: "servitor", kind: "look", payload: Data())
+        let exchange = DisplayExchange(vault)
+        #expect(controller.pageRequests.receive(request, on: controller))
+        #expect(exchange.take(request.id, reply: true) == nil)
+        #expect(controller.window.firstResponder === responder)
+        #expect(view.selectedRange() == selection)
+        let other = DisplayEnvelope(agent: "servitor", kind: "look", payload: Data())
+        #expect(controller.pageRequests.receive(other, on: controller))
+        #expect(exchange.take(other.id, reply: true)?.payload.isEmpty == true)
+        #expect(controller.showNote(path: "Scratch/Other.md"))
+        #expect(exchange.take(request.id, reply: true)?.payload.isEmpty == true)
     }
 
     @Test func showNoteForProjectContextSwitchesPad() throws {

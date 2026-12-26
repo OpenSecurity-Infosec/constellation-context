@@ -304,6 +304,7 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
             ("list_projects", [:]), ("print_context", ["project": .string("Mill")]), ("read_note", ["path": .string("Scratch/Open.md")]),
             ("read_file", ["path": .string("Files/Beside.md")]), ("search_context", ["query": .string("lantern")]),
             ("show_note", ["path": .string("Scratch/Open.md")]), ("create_note", ["text": .string("# New")]),
+            ("look", [:]), ("ask", ["path": .string("Scratch/Open.md"), "question": .string("Which?"), "choices": .array([.string("A"), .string("B")])]),
             ("add_document", ["project": .string("Mill"), "file": .string(desk.url("Files/Beside.md").path)]), ("undo", ["turn": .string("t-1")]),
             ("read_skill", ["name": .string("client-report")]), ("read_pack", ["path": .string("Files/Pack.md")]),
             ("edit", ["path": .string("Scratch/Open.md"), "base": .string(desk.version("Scratch/Open.md")),
@@ -360,7 +361,7 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
         _ = try await ai.call("show_note", ["path": .string("../support/settings.json")])
         #expect(try Data(contentsOf: desk.settings) == before)
         #expect(SettingsRegistry.info("ais.noAIEverSees")?.aiMayChange == false)
-        #expect(Set(ToolRegistry.standard.tools.filter(\.mutates).map(\.name)) == ["add_document", "create_note", "edit", "undo", "show_note"], "a new tool that writes belongs here")
+        #expect(Set(ToolRegistry.standard.tools.filter(\.mutates).map(\.name)) == ["add_document", "create_note", "edit", "undo", "show_note", "look", "ask"], "a new tool that writes belongs here")
         #expect(try FileManager.default.contentsOfDirectory(atPath: desk.settings.deletingLastPathComponent().path) == ["settings.json"])
     }
 

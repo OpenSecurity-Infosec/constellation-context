@@ -2,6 +2,7 @@ import AppKit
 import ContextDomain
 import ContextHarness
 import ContextIndex
+import ContextStore
 import ContextVault
 
 @main
@@ -148,7 +149,19 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             main?.appendToCurrent(text)
             return true
         case .show(let path, let openedBy):
-            return main?.showNote(path: path, openedBy: openedBy) ?? false
+            guard let main else { return false }
+            if let openedBy, main.pageRequests.busy(main) {
+                main.pageRequests.offer(main, from: openedBy) { [weak main] in
+                    _ = main?.showNote(path: path, openedBy: openedBy)
+                }
+                return true
+            }
+            return main.showNote(path: path, openedBy: openedBy)
+        case .present(let id):
+            // A stale link, a different vault or a declined request must never front a window.
+            guard let main, let envelope = DisplayExchange(main.workspace.vault).take(id) else { return true }
+            _ = main.pageRequests.receive(envelope, on: main)
+            return true
         }
     }
 
