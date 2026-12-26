@@ -18,7 +18,11 @@ struct LibraryHeader: View {
     var body: some View {
         ZStack(alignment: .top) {
             if model.selection != nil { tiles }
-            if isFile, !model.file.name.isEmpty { title }
+            if isFile, !model.file.name.isEmpty {
+                title(TableNames.shown(model.file.name), spoken: "File \(TableNames.shown(model.file.name))")
+            } else if !isFile, let kind = LibraryKindViews.title(for: model.selection, text: model.text) {
+                title(kind, spoken: kind)
+            }
         }
         .frame(height: ZenMetrics.headerHeight)
         .background {
@@ -30,8 +34,8 @@ struct LibraryHeader: View {
         }
     }
 
-    private var title: some View {
-        Text(TableNames.shown(model.file.name))
+    private func title(_ name: String, spoken: String) -> some View {
+        Text(name)
             .font(.system(size: 13))
             .foregroundStyle(Color.ctx(.tertiary))
             .lineLimit(1)
@@ -40,15 +44,15 @@ struct LibraryHeader: View {
             .padding(.horizontal, Self.tilesWidth + HeaderMetrics.tileTrailing + 12)
             .padding(.top, HeaderMetrics.titleTop)
             .allowsHitTesting(false)
-            .accessibilityLabel("File \(TableNames.shown(model.file.name))")
+            .accessibilityLabel(spoken)
     }
 
     private var tiles: some View {
         let visible = model.reveal.header
         return HStack(spacing: CtxMetrics.tileGap) {
             Spacer(minLength: 0)
-            if model.selection != nil, !isFile {
-                Button { model.editing.toggle() } label: {
+            if model.selection != nil, !isFile, !model.showsKind {
+                Button { model.toggleEditing() } label: {
                     Image(systemName: model.editing ? "book" : "pencil")
                         .frame(width: 22, height: 22)
                         .foregroundStyle(visible ? Color.ctx(.secondary) : .clear)
@@ -97,6 +101,10 @@ private struct LibraryMoreTile: View {
             Button("New Note") { model.createNote() }.keyboardShortcut("n").accessibilityIdentifier("library.new")
             Button("Rename Note…") { model.renameNote() }.disabled(!model.canRename).accessibilityIdentifier("library.rename")
             Button("Move to The Void") { model.deleteNote() }.disabled(!model.canDelete).accessibilityIdentifier("library.trash")
+            if !isFile, let kind = LibraryKindViews.title(for: model.selection, text: model.text) {
+                Button(model.showsKind ? "Edit as Text" : "Show as \(kind)") { model.toggleEditing() }
+                    .accessibilityIdentifier("library.kindText")
+            }
             ForEach(LibraryAccessories.all) { accessory in
                 Button(accessory.isOpen(model) ? "Hide \(accessory.label)" : accessory.label) { accessory.toggle(model) }
                     .accessibilityIdentifier("library.more.ai")

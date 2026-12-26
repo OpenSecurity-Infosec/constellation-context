@@ -767,6 +767,11 @@ final class ContextWindowController {
         flushNow()
         switch workspace.locate(relativePath: path) {
         case .note(let target, let id):
+            // One with a screen of its own, such as a pack, shows it.
+            if LibraryKindViews.has(.note(target, id), text: workspace.store(for: target).note(id: id)?.text ?? "") {
+                library.show(selecting: .note(target, id))
+                return true
+            }
             pad = target
             noteID = id
             render() // target rendered before the window fronts (no flash)

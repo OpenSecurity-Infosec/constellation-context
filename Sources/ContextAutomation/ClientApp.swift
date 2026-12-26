@@ -15,9 +15,11 @@ public struct ClientApp: Sendable, Equatable {
     public let pictures: Pictures
     public let size: PictureSize
 
-    var takesPictures: Bool { pictures != .no }
+    public var takesPictures: Bool { pictures != .no }
 
     public static let unknown = ClientApp(title: "Unknown", clientName: "", pictures: .unknown, size: .standard)
+    /// For a copy the person pastes somewhere: words, and no pictures.
+    public static let wordsOnly = ClientApp(title: "Words only", clientName: "", pictures: .no, size: .standard)
 
     /// ChatGPT, OS Chat and the Claude API connector have no row: nobody has
     /// shown what they accept or what they call themselves.
@@ -31,6 +33,16 @@ public struct ClientApp: Sendable, Equatable {
         // it connects. If it is wrong, the app gets the safe answer.
         ClientApp(title: "Servitor", clientName: "servitor", pictures: .no, size: .standard),
     ]
+
+    /// The row for a name as a person may write it: "Claude Code" is
+    /// "claude-code". Nil when nothing is known about that AI.
+    public static func written(_ name: String) -> ClientApp? {
+        let plain = String(name.trimmingCharacters(in: .whitespaces).lowercased().map { $0 == " " || $0 == "_" ? "-" : $0 })
+        return table.first { $0.clientName == plain }
+    }
+
+    /// The name its app gives when it connects, which is what a pack's list holds.
+    public var listName: String { clientName }
 
     static func named(_ name: String?) -> ClientApp {
         table.first { $0.clientName == name } ?? unknown

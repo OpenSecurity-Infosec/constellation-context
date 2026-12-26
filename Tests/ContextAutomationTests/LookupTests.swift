@@ -47,6 +47,19 @@ import Testing
 
     private func hops(_ desk: Desk) -> [LookupRecord] { LookupLog(vault: desk.vault).records() }
 
+    /// The pack's screen says who opened it last.
+    @Test func openingAPackIsLoggedAndBeingTurnedAwayIsNot() async throws {
+        let desk = try Desk()
+        try desk.put("# Findings\n\nOpen port.\n", "Files/findings.md")
+        try desk.put("---\ntype: pack\nclient_data: true\nallowed_ais: [\"servitor\"]\nitems:\n  - {\"note\": \"Files/findings.md\"}\n---\n# Larkspur\n", "Files/Larkspur.md")
+        let listed = await desk.ai(), other = await desk.ai(name: "someone-else")
+        _ = try? await call(other, "read_pack", ["path": .string("Files/Larkspur.md")])
+        #expect(hops(desk).isEmpty)
+        _ = try await call(listed, "read_pack", ["path": .string("Files/Larkspur.md")])
+        #expect(hops(desk).map(\.to) == [["Files/Larkspur.md"]])
+        #expect(hops(desk).map(\.reader) == ["servitor"])
+    }
+
     @Test func scriptedSessionGivesTheExactHops() async throws {
         let desk = try Desk()
         try desk.put("# Jump box\n\nThe jump box takes #vpn users. See [[F-01]].\n", "Projects/Larkspur/docs/Jump box.md")

@@ -52,7 +52,7 @@ struct LibraryItem: Identifiable, Hashable {
 @MainActor
 @Observable
 final class LibraryModel {
-    private let workspace: () -> Workspace
+    let workspace: () -> Workspace
     var linked: [LinkedVault] = []
     private var connectors: [String: any VaultConnector] = [:]
     var projects: [String] = []
@@ -66,6 +66,7 @@ final class LibraryModel {
             guard oldValue != selection else { return }
             // The open board itself has another path, or stays after all.
             if isStaying { return }
+            showsKindAsText = false
             // The open note itself got another id.
             if selection == editor.note, oldValue?.filePath == nil { return loadItems() }
             editor.commitComposition()
@@ -171,6 +172,20 @@ final class LibraryModel {
     /// The open note's text, for reading. `editor` keeps it current.
     private(set) var text = ""
     var editing = false { didSet { if !editing { editor.commitComposition() } } }
+    /// A pack or another note with a screen of its own is shown as its text.
+    private(set) var showsKindAsText = false
+    /// The open note shows its own screen, and not the page.
+    var showsKind: Bool { !showsKindAsText && LibraryKindViews.has(selection, text: text) }
+    /// What the screens of such notes keep for this window, by kind.
+    @ObservationIgnored var kindStates: [String: AnyObject] = [:]
+
+    /// ⌘E: reading and editing, or a note's own screen and its text.
+    func toggleEditing() {
+        guard LibraryKindViews.has(selection, text: text) else { return editing.toggle() }
+        showsKindAsText.toggle()
+        editing = showsKindAsText
+    }
+
     /// Which side panels show. Starts as the note alone.
     var reveal = LibraryReveal()
 
@@ -253,6 +268,7 @@ final class LibraryModel {
     /// means anything may have changed.
     func filesChanged(_ paths: [String]) {
         guard isShown else { return } // Everything is looked at when it is.
+        heard = Heard(number: heard.number + 1, paths: paths)
         if ai.isOpen { ai.look() }
         let seen = paths.filter { !$0.split(separator: "/").contains { $0.hasPrefix(".") } }
         guard paths.isEmpty || !seen.isEmpty else { return }
@@ -261,6 +277,14 @@ final class LibraryModel {
         file.check()
         listSoon()
     }
+
+    /// The last changes on disk, for a screen that shows more than its own note.
+    struct Heard: Equatable {
+        var number = 0
+        /// Relative to the base vault. None at all: anything may have changed.
+        var paths: [String] = []
+    }
+    private(set) var heard = Heard()
 
     /// The window has the keyboard again.
     func cameForward() { filesChanged([]) }
@@ -360,7 +384,8 @@ final class LibraryModel {
         }
     }
 
-    private func basePath(of id: LibraryItemID) -> String? {
+    /// Where it is in the base vault. Nil for a note of a linked vault.
+    func basePath(of id: LibraryItemID) -> String? {
         switch id {
         case .note(let pad, let note):
             workspace().store(for: pad).fileURL(id: note).map { Self.folder(of: pad) + "/" + $0.lastPathComponent }
@@ -518,6 +543,33 @@ final class LibraryModel {
         }
     }
 
+    /// Changes the open note from a screen that is not the page: saved at once,
+    /// with one undo. False when nothing changed.
+    @discardableResult
+    func change(_ name: String, _ edit: (String) -> String) -> Bool {
+        saveNow()
+        guard let id = selection, editor.note == id else { return false }
+        let before = editor.text, after = edit(before)
+        guard after != before else { return false }
+        editor.typed(after)
+        saveNow()
+        undo(name) { $0.takeBack(name, in: id, from: after, to: before) }
+        return true
+    }
+
+    /// Takes one change back and leaves what was written since. On the same
+    /// words nothing happens.
+    private func takeBack(_ name: String, in id: LibraryItemID, from after: String, to before: String) {
+        if selection != id { selection = id }
+        saveNow()
+        guard selection == id, editor.note == id, notes.text(of: id) != nil else { return status = "That note is gone, so there was nothing to take back." }
+        let now = editor.text, merged = OpenNotes.merge(base: after, mine: now, theirs: before)
+        guard !merged.clash else { return status = "The note was changed in the same place since, so nothing was taken back." }
+        editor.typed(merged.text)
+        saveNow()
+        undo(name) { $0.takeBack(name, in: id, from: merged.text, to: now) }
+    }
+
     private func undo(_ name: String, _ work: @escaping @MainActor (LibraryModel) -> Void) {
         guard let manager = editor.window?.undoManager else { return }
         manager.registerUndo(withTarget: self) { model in MainActor.assumeIsolated { work(model) } }
@@ -656,6 +708,14 @@ final class LibraryModel {
     private func itemID(_ ref: VaultNoteRef) -> LibraryItemID {
         guard ref.vaultID == Workspace.baseSourceID else { return .linked(ref) }
         return baseIDs()[ref.noteID] ?? .linked(ref)
+    }
+
+    /// What opens for a path of the base vault. Nil when there is nothing.
+    func itemID(at path: String) -> LibraryItemID? {
+        if listing.file(path) != nil, let id = fileID(for: .file(path)) { return id }
+        guard FileManager.default.fileExists(atPath: workspace().vault.url(forRelativePath: path).path) else { return nil }
+        guard Self.isNoteName(path) else { return .file(path) }
+        return itemID(VaultNoteRef(vaultID: Workspace.baseSourceID, noteID: path))
     }
 
     /// Every note of the pads and projects by its path, made once for a whole

@@ -321,6 +321,9 @@ final class PromptBox: ObservableObject {
     /// The pointer moved in or out of the bottom band.
     func pointer(inBand: Bool) {
         if watchedView !== env?.editor.view { watchNote() }
+        // Without a page to work on there is nothing to ask about, and the box
+        // would lie over what is there: the buttons of a pack.
+        let inBand = inBand && env?.editor.view != nil
         guard pointerInBand != inBand else { return }
         pointerInBand = inBand
         settle()

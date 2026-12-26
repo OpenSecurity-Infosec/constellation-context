@@ -60,6 +60,8 @@ public struct PackItemResult: Sendable, Equatable {
     public let wordsOnlySaving: Int?
 
     public var isIncluded: Bool { state == .included }
+    /// Only the start of it comes: the whole is past what one item may bring.
+    public var isCut: Bool { PackAssembler.isCut(pieces) }
 
     var pictures: Int { pieces.count { if case .picture = $0 { true } else { false } } }
 }
@@ -124,6 +126,18 @@ public struct PackAssembler: Sendable {
     ///   - packPath: the pack note, vault-relative.
     ///   - budget: the most tokens in all. Nil takes `defaultBudget`.
     public func assemble(packPath: String, context: ToolContext, budget: Int? = nil) async throws -> PackResult {
+        try await make(packPath: packPath, context: context, budget: budget, asksList: true)
+    }
+
+    /// For the pack's own screen, where the person is looking: the list of a
+    /// Client data pack is not asked, because it may still be empty. All else is
+    /// read, judged and counted as in `assemble`, so the screen shows just what
+    /// `context`'s AI would get. Never answer an AI with it.
+    public func look(packPath: String, context: ToolContext, budget: Int? = nil) async throws -> PackResult {
+        try await make(packPath: packPath, context: context, budget: budget, asksList: false)
+    }
+
+    private func make(packPath: String, context: ToolContext, budget: Int?, asksList: Bool) async throws -> PackResult {
         let budget = min(max(budget ?? Self.defaultBudget, Self.budgetRange.lowerBound), Self.budgetRange.upperBound)
         var gate = FileGate(vault: context.workspace.vault, largestFile: Self.largestPack, agent: context.agent)
         // The list is checked below, so as to say why.
@@ -135,7 +149,7 @@ public struct PackAssembler: Sendable {
         try gate.confirm(allowed)
         guard let manifest = PackManifest(parsing: text) else { throw PackError.notAPack }
         // Before any item is touched.
-        if manifest.clientData, !manifest.lists(context.agent) { throw PackError.notListed(ai: context.agent) }
+        if asksList, manifest.clientData, !manifest.lists(context.agent) { throw PackError.notListed(ai: context.agent) }
 
         var results: [PackItemResult] = []
         var spent = 0
@@ -184,7 +198,7 @@ public struct PackAssembler: Sendable {
             // Offer to leave the pictures out when they are what costs.
             var words = request
             words.forms = [.words]
-            let cheaper = await single(path, words, item, index, context)
+            let cheaper = await single(path, words, .file(path: path, pages: pages, wordsOnly: true), index, context)
             if cheaper.isIncluded, cheaper.tokens < made.tokens {
                 made = made.with(saving: made.tokens - cheaper.tokens)
             }
