@@ -216,7 +216,7 @@ import Testing
 
     @Test func aBoardMadePrivateWhileItWorkedDropsTheAnswer() async {
         let (asker, fake) = asker("ANSWER\nok")
-        let calls = Counter()
+        let calls = AskCounter()
         await #expect(throws: AIActionError.privateNote) {
             try await asker.ask(request(), refusal: { calls.next() >= 2 ? .privateNote : nil })
         }
@@ -232,7 +232,7 @@ import Testing
 
     @Test func theMeterIsToldWhatThePictureCosts() async throws {
         let (asker, _) = asker("ANSWER\nok")
-        let seen = Counter()
+        let seen = AskCounter()
         var client = asker.client
         client.gate = { job, _, tokens, _ in
             #expect(job == .ask)
@@ -268,7 +268,7 @@ import Testing
     }
 }
 
-private final class Counter: @unchecked Sendable {
+private final class AskCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var number = 0
     func next() -> Int { lock.withLock { number += 1; return number } }
