@@ -239,14 +239,13 @@ final class CodeExtension: NSObject, EditorExtension {
         guard let shownProblem, let line = problemLine(in: storage), line.length > 0,
               // Far away its place is only a guess, and nobody sees it.
               NSIntersectionRange(line, paintedRange(in: storage)).length > 0,
-              let first = tv.rect(forCharacterRange: NSRange(location: line.location, length: 1)),
-              let last = tv.rect(forCharacterRange: NSRange(location: NSMaxRange(line) - 1, length: 1)) else {
+              let first = letterTop(at: line.location), let last = letterTop(at: NSMaxRange(line) - 1) else {
             band.isHidden = true
             row.isHidden = true
             if tv.heightForChips != 0 { tv.heightForChips = 0 }
             return
         }
-        let spare = CodeLook.spareRoom / 2, top = first.minY - spare, bottom = last.minY - spare + CodeLook.lineHeight
+        let spare = CodeLook.spareRoom / 2, top = first - spare, bottom = last - spare + CodeLook.lineHeight
         band.frame = NSRect(x: 0, y: scroll.convert(NSPoint(x: 0, y: top), from: tv).y, width: scroll.bounds.width, height: bottom - top)
         band.needsDisplay = true
         band.isHidden = false
@@ -282,6 +281,13 @@ final class CodeExtension: NSObject, EditorExtension {
     /// `top` and `height` are of the letters, without the room between lines.
     struct Row { let line: Int; let top: CGFloat; let height: CGFloat }
 
+    /// Where the letters of the row with this character begin. The box AppKit
+    /// gives for an empty line has the room between lines above it as well.
+    private func letterTop(at index: Int) -> CGFloat? {
+        guard let box = textView?.rect(forCharacterRange: NSRange(location: index, length: 1)) else { return nil }
+        return max(box.minY, box.maxY - ContextTheme.naturalLine(CodeLook.font))
+    }
+
     /// Where each line on screen starts, in the page's coordinates. A line
     /// that wraps has the place of its first row.
     func visibleLines(limit: Int = 400) -> [Row] {
@@ -297,12 +303,12 @@ final class CodeExtension: NSObject, EditorExtension {
         let height = ContextTheme.naturalLine(CodeLook.font)
         for line in first...max(first, min(last, first + limit)) {
             let start = lines.starts[line]
-            if start < storage.length, let rect = tv.rect(forCharacterRange: NSRange(location: start, length: 1)) {
-                rows.append(Row(line: line, top: rect.minY, height: height))
-            } else if storage.length > 0, let before = tv.rect(forCharacterRange: NSRange(location: storage.length - 1, length: 1)) {
+            if start < storage.length, let top = letterTop(at: start) {
+                rows.append(Row(line: line, top: top, height: height))
+            } else if storage.length > 0, let before = letterTop(at: storage.length - 1) {
                 // The empty line after the last line break.
                 let room = problemLine(in: storage).map { NSMaxRange($0) == storage.length } == true ? CodeLook.problemRoom : 0
-                rows.append(Row(line: line, top: before.minY + CodeLook.lineHeight + room, height: height))
+                rows.append(Row(line: line, top: before + CodeLook.lineHeight + room, height: height))
             } else if storage.length == 0 {
                 rows.append(Row(line: line, top: tv.textContainerOrigin.y, height: height))
             }
