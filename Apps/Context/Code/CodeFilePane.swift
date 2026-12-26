@@ -230,7 +230,7 @@ enum CodeFilePane {
     }
 }
 
-private struct CodeFileView: View {
+struct CodeFileView: View {
     let model: CodeFileModel
 
     var body: some View {

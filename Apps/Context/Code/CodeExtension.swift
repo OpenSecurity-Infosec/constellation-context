@@ -35,6 +35,9 @@ final class CodeExtension: NSObject, EditorExtension {
     }
 
     var lineCount: Int { highlighter.lines.count }
+    var isShowingProblems: Bool { popover?.isShown == true }
+    /// The colors on screen are the reader's last word; for tests and for a repaint.
+    var isFinished: Bool { highlighter.isFinished }
 
     // MARK: - The page
 

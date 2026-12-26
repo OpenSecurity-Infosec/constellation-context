@@ -1,0 +1,342 @@
+import AppKit
+@testable import ContextApp
+import ContextDomain
+@testable import ContextStore
+import ContextVault
+import Foundation
+import Testing
+
+/// The code file's model: what it saves, when, and what it never does. Real
+/// files in a temp vault, written through the real `Workspace`.
+@MainActor
+final class CodeBench {
+    let root: URL
+    let vault: BaseVault
+    let workspace: Workspace
+
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-code-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        vault = BaseVault(root: root)
+        workspace = Workspace(vault: vault)
+    }
+
+    func end() { try? FileManager.default.removeItem(at: root) }
+
+    func url(_ path: String) -> URL { vault.url(forRelativePath: path) }
+
+    func write(_ data: Data, _ path: String) throws {
+        let url = url(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url)
+    }
+
+    func write(_ text: String, _ path: String) throws { try write(Data(text.utf8), path) }
+
+    func bytes(_ path: String) throws -> Data { try Data(contentsOf: url(path)) }
+
+    /// A model on the file, as the pane makes it, with short waits.
+    func model(_ path: String, language: CodeLanguage = .json, io: CodeIO? = nil) throws -> CodeFileModel {
+        let url = url(path)
+        let loaded = try CodeDisk.read(url)
+        let relative = vault.relativePath(of: url)
+        let model = CodeFileModel(
+            name: url.lastPathComponent, language: language, loaded: loaded,
+            onlyToLook: CodeDisk.onlyToLook(path: relative, url: url, hasWorkspace: true),
+            io: io ?? relative.map { CodeIO.vault(workspace, path: $0, url: url) })
+        model.saveDelay = .milliseconds(5)
+        model.checkDelay = .milliseconds(5)
+        return model
+    }
+
+    /// Files other than the one named, beside it.
+    func siblings(of path: String) throws -> [String] {
+        let folder = url(path).deletingLastPathComponent()
+        return try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0 != url(path).lastPathComponent }.sorted()
+    }
+
+    func inode(_ path: String) -> UInt64 {
+        var info = stat()
+        return lstat(url(path).path, &info) == 0 ? UInt64(info.st_ino) : 0
+    }
+}
+
+@MainActor
+func until(_ what: String, _ condition: () -> Bool) async throws {
+    let end = ContinuousClock.now + .seconds(600)
+    while ContinuousClock.now < end {
+        if condition() { return }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    Issue.record("Waited too long: \(what)")
+    throw CancellationError()
+}
+
+@MainActor
+@Suite(.serialized) struct CodeModelTests {
+    static let sample = "{\n  \"hosts\": [\"lk-dc-01\", \"lk-print-01\"],\n  \"open\": 18\n}\n"
+
+    // MARK: - What is saved
+
+    @Test func aFileLeftAloneIsNeverWritten() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        // A byte order mark, CRLF line ends and no last line break: all kept.
+        let original = Data([0xEF, 0xBB, 0xBF] + Array("{\r\n  \"a\": 1\r\n}".utf8))
+        try bench.write(original, "Work/a.json")
+        let before = bench.inode("Work/a.json")
+        let model = try bench.model("Work/a.json")
+        #expect(model.text.hasPrefix("\u{FEFF}") && model.text.contains("\r\n"))
+        await model.saveNow()
+        await model.close()
+        #expect(try bench.bytes("Work/a.json") == original)
+        #expect(bench.inode("Work/a.json") == before)
+    }
+
+    @Test func whatIsTypedIsSavedExactlyAndNeverFormatted() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        let compact = "{\"a\":1,\"b\":[1,2,3]}"
+        try bench.write(compact, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.typed("{\"a\":1,\"b\":[1,2,3,4]}")
+        try await until("saved") { (try? bench.bytes("Work/a.json")) == Data("{\"a\":1,\"b\":[1,2,3,4]}".utf8) }
+        // Still one line: saving never lays the text out.
+        #expect(try String(decoding: bench.bytes("Work/a.json"), as: UTF8.self).contains("\n") == false)
+        await model.close()
+    }
+
+    @Test func closingSavesWhatWaits() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.saveDelay = .seconds(3600)
+        model.typed(Self.sample + "\n")
+        #expect(try bench.bytes("Work/a.json") == Data(Self.sample.utf8))
+        await model.close()
+        #expect(try bench.bytes("Work/a.json") == Data((Self.sample + "\n").utf8))
+    }
+
+    @Test func aTextThatEqualsTheFileWritesNothing() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let before = bench.inode("Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.typed(Self.sample + "x")
+        model.typed(Self.sample)
+        await model.saveNow()
+        #expect(bench.inode("Work/a.json") == before)
+        await model.close()
+    }
+
+    @Test func aSaveThatFailsSaysSoAndKeepsTheText() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        struct Refused: Error {}
+        let io = CodeIO(
+            load: { try? CodeDisk.read(bench.url("Work/a.json")) },
+            save: { _, _ in throw Refused() }, copy: { _ in throw Refused() })
+        let model = try bench.model("Work/a.json", io: io)
+        model.typed("changed")
+        await model.saveNow()
+        #expect(model.text == "changed")
+        #expect(model.status?.contains("couldn’t save") == true)
+        #expect(try bench.bytes("Work/a.json") == Data(Self.sample.utf8))
+    }
+
+    // MARK: - Another program
+
+    @Test func aFileChangedUnderTypingKeepsBothVersions() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        var adopted: [String] = []
+        model.onAdopt = { adopted.append($0) }
+        model.saveDelay = .seconds(3600)
+        model.typed("{\"mine\": 1}")
+        try bench.write("{\"theirs\": 2}", "Work/a.json")
+        await model.saveNow()
+        // Theirs stays in the file and is shown; mine is in a file of its own.
+        #expect(try bench.bytes("Work/a.json") == Data("{\"theirs\": 2}".utf8))
+        #expect(adopted == ["{\"theirs\": 2}"] && model.text == "{\"theirs\": 2}")
+        let copies = try bench.siblings(of: "Work/a.json")
+        #expect(copies.count == 1)
+        #expect(try Data(contentsOf: bench.url("Work").appendingPathComponent(copies[0])) == Data("{\"mine\": 1}".utf8))
+        #expect(model.status?.contains("saved as") == true)
+        await model.close()
+    }
+
+    @Test func aChangeOutsideIsFollowedWhenNothingIsTyped() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        var adopted: [String] = []
+        model.onAdopt = { adopted.append($0) }
+        try bench.write("[1, 2]", "Work/a.json")
+        await model.refresh()
+        #expect(adopted == ["[1, 2]"] && model.text == "[1, 2]")
+        #expect(try bench.siblings(of: "Work/a.json").isEmpty)
+        // Its own save is not news.
+        model.typed("[1, 2, 3]")
+        await model.saveNow()
+        await model.refresh()
+        #expect(adopted == ["[1, 2]"] && model.text == "[1, 2, 3]")
+        #expect(try bench.siblings(of: "Work/a.json").isEmpty)
+        await model.close()
+    }
+
+    @Test func aRefreshDuringASaveDoesNotMistakeItForAnotherProgram() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.saveDelay = .seconds(3600)
+        for round in 0..<20 {
+            model.typed(Self.sample + String(repeating: " ", count: round + 1))
+            async let saved: Void = model.saveNow()
+            async let refreshed: Void = model.refresh()
+            _ = await (saved, refreshed)
+        }
+        #expect(try bench.siblings(of: "Work/a.json").isEmpty)
+        await model.close()
+    }
+
+    @Test func aFileThatWasDeletedKeepsTheTypedText() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.saveDelay = .seconds(3600)
+        model.typed("{\"mine\": 1}")
+        try FileManager.default.removeItem(at: bench.url("Work/a.json"))
+        await model.saveNow()
+        #expect(model.text == "{\"mine\": 1}")
+        let found = try FileManager.default.contentsOfDirectory(atPath: bench.url("Work").path)
+        #expect(found.count == 1 && found[0] != "a.json")
+        #expect(try Data(contentsOf: bench.url("Work").appendingPathComponent(found[0])) == Data("{\"mine\": 1}".utf8))
+        #expect(model.status?.contains("deleted or moved") == true)
+    }
+
+    // MARK: - Only to look
+
+    @Test func aLockedFileIsOnlyLookedAt() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: bench.url("Work/a.json").path)
+        let model = try bench.model("Work/a.json")
+        #expect(model.isEditable == false && model.onlyToLook?.contains("locked") == true && model.status == model.onlyToLook)
+        #expect(model.canFormat == false)
+        model.typed("changed")
+        await model.saveNow()
+        #expect(try bench.bytes("Work/a.json") == Data(Self.sample.utf8))
+    }
+
+    @Test func theRulesForWhatMayBeEdited() throws {
+        let url = URL(fileURLWithPath: "/nonexistent/a.json")
+        #expect(CodeDisk.onlyToLook(path: "Work/a.json", url: url, hasWorkspace: false)?.contains("linked vault") == true)
+        #expect(CodeDisk.onlyToLook(path: nil, url: url, hasWorkspace: true)?.contains("linked vault") == true)
+        #expect(CodeDisk.onlyToLook(path: ".context/a.json", url: url, hasWorkspace: true)?.contains("hidden folder") == true)
+        #expect(CodeDisk.onlyToLook(path: "Work/.cache/a.json", url: url, hasWorkspace: true)?.contains("hidden folder") == true)
+        // A file that is not there is not writable.
+        #expect(CodeDisk.onlyToLook(path: "Work/a.json", url: url, hasWorkspace: true)?.contains("locked") == true)
+    }
+
+    // MARK: - Reading
+
+    @Test func readingStopsAtTheLimitAndAtWhatIsNotText() throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Data(repeating: UInt8(ascii: "a"), count: 1000), "Work/exact.json")
+        try bench.write(Data(repeating: UInt8(ascii: "a"), count: 1001), "Work/over.json")
+        #expect(try CodeDisk.read(bench.url("Work/exact.json"), limit: 1000).text.count == 1000)
+        #expect(throws: CodeDisk.Failure.tooLarge) { try CodeDisk.read(bench.url("Work/over.json"), limit: 1000) }
+        // Bytes that are not UTF-8 would change when saved.
+        try bench.write(Data([0x7B, 0xFF, 0xFE, 0x7D]), "Work/latin.json")
+        #expect(throws: CodeDisk.Failure.notText) { try CodeDisk.read(bench.url("Work/latin.json")) }
+        #expect(throws: CodeDisk.Failure.unreadable) { try CodeDisk.read(bench.url("Work")) }
+        #expect(throws: CodeDisk.Failure.unreadable) { try CodeDisk.read(bench.url("Work/missing.json")) }
+        // A link is not followed.
+        try FileManager.default.createSymbolicLink(at: bench.url("Work/link.json"), withDestinationURL: bench.url("Work/exact.json"))
+        #expect(throws: CodeDisk.Failure.unreadable) { try CodeDisk.read(bench.url("Work/link.json")) }
+        #expect(CodeDisk.maximumBytes >= 1_048_576)
+    }
+
+    // MARK: - The check and Format
+
+    @Test func theCheckRunsAfterAPauseAndIsForgottenWhileTyping() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        await model.checkNow()
+        #expect(model.report.isEmpty)
+        model.typed("{\n  \"a\": 1\n  \"b\": 2\n}")
+        #expect(model.report.isEmpty) // an old answer never stands for new text
+        try await until("the check") { model.report.error != nil }
+        #expect(model.report.error?.line == 2 && model.report.summary == "1 problem")
+        model.typed("{\n  \"a\": 1,\n  \"b\": 2\n}")
+        try await until("the check clears") { model.report.isEmpty }
+        await model.close()
+    }
+
+    @Test func aSlowCheckNeverLandsOnNewerText() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.checkDelay = .milliseconds(1)
+        for round in 0..<30 { model.typed(round % 2 == 0 ? "[1 2]" : "[1, 2]") }
+        try await Task.sleep(for: .milliseconds(200))
+        // The last text is valid, so whatever arrived says so.
+        #expect(model.text == "[1, 2]")
+        try await until("settled") { model.report.isEmpty }
+        await model.close()
+    }
+
+    @Test func formatLaysOutValidJSONAndRefusesBrokenJSON() throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write("{\"a\":1,\"b\":[1,2]}", "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        guard case .text(let laid) = model.formatted() else { return Issue.record("expected text") }
+        #expect(laid == (try JSONFormat.format("{\"a\":1,\"b\":[1,2]}")))
+        // What Foundation reads from both is the same.
+        let a = try JSONSerialization.jsonObject(with: Data("{\"a\":1,\"b\":[1,2]}".utf8)) as? NSDictionary
+        let b = try JSONSerialization.jsonObject(with: Data(laid.utf8)) as? NSDictionary
+        #expect(a != nil && a == b)
+        model.typed("{\"a\":1 \"b\":2}")
+        if case .refused(let why) = model.formatted() { #expect(why.contains("comma")) } else { Issue.record("expected a refusal") }
+        // Other languages have no Format.
+        let other = try bench.model("Work/a.json", language: .python)
+        #expect(other.formatted() == .unavailable && other.canFormat == false)
+    }
+
+    @Test func ourCheckAgreesWithFoundationOnDamagedFiles() throws {
+        // A sample, with one character taken out at 400 places. When ours finds
+        // nothing wrong, Foundation must read it too.
+        let valid = (0..<12).map { "{\"host\": \"lk-\($0)\", \"ports\": [22, 443], \"seen\": \($0).5, \"on\": true, \"x\": null}" }
+        let text = "[\n  " + valid.joined(separator: ",\n  ") + "\n]\n"
+        let units = Array(text.utf16)
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func next() -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(state >> 33)
+        }
+        var rejected = 0
+        for _ in 0..<400 {
+            var copy = units
+            copy.remove(at: next() % copy.count)
+            let damaged = String(decoding: copy, as: UTF16.self)
+            let ours = JSONCheck(damaged).error
+            let theirs = (try? JSONSerialization.jsonObject(with: Data(damaged.utf8), options: .fragmentsAllowed)) != nil
+            if ours == nil { #expect(theirs, "\(damaged.prefix(80))") } else { rejected += 1 }
+        }
+        #expect(rejected > 30)
+    }
+}

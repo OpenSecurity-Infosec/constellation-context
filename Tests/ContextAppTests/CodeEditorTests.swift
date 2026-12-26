@@ -1,0 +1,348 @@
+import AppKit
+@testable import ContextApp
+import ContextDomain
+@testable import ContextStore
+import Foundation
+import SwiftUI
+import Testing
+
+/// The code page in the real Library, opened through the maker table, on a
+/// temp vault, in a window outside the screen.
+@MainActor
+@Suite(.serialized) struct CodeEditorTests {
+    /// One object a line, so line N of the file is object N - 2.
+    static func hosts(_ count: Int, withoutCommaAfter missing: Int? = nil) -> String {
+        let rows = (0..<count).map { index in
+            "  {\"host\": \"lk-\(index)\", \"ports\": [22, 443], \"seen\": \(index), \"note\": \"jump box number \(index)\"}"
+                + (index < count - 1 && index != missing ? "," : "")
+        }
+        return "[\n" + rows.joined(separator: "\n") + "\n]\n"
+    }
+
+    func desk(_ files: [String: String]) throws -> FileDesk {
+        CodeFilePane.install()
+        return try FileDesk { root in
+            for (path, text) in files { try SampleFiles.write(Data(text.utf8), path, in: root) }
+        }
+    }
+
+    func end(_ desk: FileDesk) {
+        desk.end()
+        FilePaneMakers.table = [:]
+    }
+
+    /// The page of the file with this name; one that was just closed may still be in the window.
+    func page(_ desk: FileDesk, _ name: String) throws -> (tv: ContextTextView, code: CodeExtension) {
+        let found = desk.views(ContextTextView.self).compactMap { view in (view.extensions.first as? CodeExtension).map { (view, $0) } }
+        return try #require(found.first { $0.1.model.name == name })
+    }
+
+    func key(_ code: UInt16, _ characters: String = "", flags: NSEvent.ModifierFlags = [], in window: NSWindow) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: code))
+    }
+
+    // MARK: - Opening
+
+    @Test func aCodeFileOpensInTheEditorInCodeMode() async throws {
+        let text = Self.hosts(20)
+        let desk = try desk(["Work/hosts.json": text])
+        defer { end(desk) }
+        try await desk.open("Work/hosts.json")
+        let (tv, code) = try page(desk, "hosts.json")
+        #expect(tv.string == text && tv.stylesAsMarkdown == false && tv.titlesFirstLine == false)
+        #expect(tv.isEditable && tv.font?.isFixedPitch == true)
+        // Not a Markdown page: no title, no ::-list, no shortened links.
+        #expect(tv.onSlash == nil)
+        #expect(code.lineCount == 23)
+        #expect(tv.enclosingScrollView?.verticalRulerView is LineRuler && tv.enclosingScrollView?.rulersVisible == true)
+        #expect(tv.accessibilityLabel() == "hosts.json, code")
+    }
+
+    @Test func anOtherKindOfFileIsLeftToItsOwnPane() async throws {
+        let desk = try desk(["Work/a.csv": "a,b\n1,2\n", "Work/notes.txt": "hello"])
+        defer { end(desk) }
+        try await desk.open("Work/a.csv")
+        #expect(desk.views(ContextTextView.self).allSatisfy { $0.extensions.first as? CodeExtension == nil })
+    }
+
+    @Test func aMegabyteOpensWithBoundedWork() async throws {
+        let text = Self.hosts(9000)
+        #expect(text.utf8.count > 1_000_000)
+        let desk = try desk(["Work/big.json": text])
+        defer { end(desk) }
+        try await desk.open("Work/big.json")
+        let (tv, code) = try page(desk, "big.json")
+        #expect(tv.string == text)
+        // Only the screen and its margin were colored on opening, not the file.
+        let storage = try #require(tv.textStorage)
+        let base = ContextTheme.ink
+        var painted = 0, index = 0
+        while index < storage.length {
+            var range = NSRange()
+            let color = storage.attribute(.foregroundColor, at: index, effectiveRange: &range) as? NSColor
+            if color != nil, color != base { painted += range.length }
+            index = NSMaxRange(range)
+        }
+        #expect(painted < 2 * CodeExtension.margin + 20_000, "painted \(painted) of \(storage.length)")
+        // The reader finishes the rest a step at a time and the text never changes.
+        try await until("the reader is done") { code.isFinished }
+        #expect(tv.string == text)
+    }
+
+    @Test func theTextIsNeverChangedByColoringOrScrolling() async throws {
+        let text = Self.hosts(3000)
+        let desk = try desk(["Work/hosts.json": text])
+        defer { end(desk) }
+        try await desk.open("Work/hosts.json")
+        let (tv, code) = try page(desk, "hosts.json")
+        let clip = try #require(tv.enclosingScrollView?.contentView)
+        for step in 0..<20 {
+            clip.scroll(to: NSPoint(x: 0, y: CGFloat(step) * 4000))
+            tv.enclosingScrollView?.reflectScrolledClipView(clip)
+            code.paint()
+        }
+        #expect(tv.string == text)
+        #expect(code.highlighter.lines.utf16Length == (tv.string as NSString).length)
+    }
+
+    // MARK: - Colors
+
+    @Test func tokensTakeTheirColorsFromTheTheme() async throws {
+        let desk = try desk(["Work/hosts.json": "{\n  \"name\": \"lk-dc-01\",\n  \"open\": 18,\n  \"on\": true\n}\n"])
+        defer { end(desk) }
+        try await desk.open("Work/hosts.json")
+        let (tv, _) = try page(desk, "hosts.json")
+        let storage = try #require(tv.textStorage)
+        let text = tv.string as NSString
+        func color(of word: String) -> NSColor? {
+            let at = text.range(of: word).location
+            return storage.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor
+        }
+        #expect(color(of: "\"name\"") == CodeLook.color(.key))
+        #expect(color(of: "\"lk-dc-01\"") == CodeLook.color(.string))
+        #expect(color(of: "18") == CodeLook.color(.number))
+        #expect(color(of: "true") == CodeLook.color(.keyword))
+        #expect(storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == ContextTheme.monoFont)
+        // No link, no Markdown heading size, whatever the text says.
+        #expect(storage.attribute(.link, at: 0, effectiveRange: nil) == nil)
+    }
+
+    @Test func everyKindOfTokenHasAThemeToken() {
+        for kind in CodeTokenKind.allCases {
+            #expect(CodeLook.color(kind) == ContextTheme.color(CodeLook.token(for: kind)))
+        }
+        #expect(Set(CodeTokenKind.allCases.map(CodeLook.token(for:))).count >= 6)
+    }
+
+    // MARK: - Problems
+
+    @Test func aMissingCommaIsMarkedOnTheRightLineOfAMegabyte() async throws {
+        let missing = 6000
+        let text = Self.hosts(9000, withoutCommaAfter: missing)
+        #expect(text.utf8.count > 1_000_000)
+        let desk = try desk(["Work/big.json": text])
+        defer { end(desk) }
+        try await desk.open("Work/big.json")
+        let (tv, code) = try page(desk, "big.json")
+        try await until("the check") { code.model.report.error != nil }
+        // Object N is on line N + 2 (line 1 is the bracket).
+        let error = try #require(code.model.report.error)
+        #expect(error.line == missing + 2)
+        #expect(code.model.report.summary == "1 problem")
+        // The file's own line, by counting.
+        let line = text.split(separator: "\n", omittingEmptySubsequences: false)[error.line - 1]
+        #expect(line.contains("\"lk-\(missing)\""))
+        // Going there puts the caret on the line, underlines it and marks it in the ruler.
+        code.go(to: .init(problem: error, isError: true))
+        #expect(code.caretLine == error.line - 1)
+        let storage = try #require(tv.textStorage)
+        let under = try #require(CodeLook.underline(error.range, textLength: storage.length))
+        try await until("the mark is drawn") {
+            code.paint()
+            return storage.attribute(.underlineStyle, at: under.location, effectiveRange: nil) != nil
+        }
+        let ruler = try #require(tv.enclosingScrollView?.verticalRulerView as? LineRuler)
+        ruler.refresh()
+        let marks = ruler.subviews.compactMap { $0 as? ProblemMarkView }
+        #expect(marks.count == 1)
+        #expect(marks.first?.accessibilityRole() == .button)
+        #expect(marks.first?.accessibilityLabel()?.contains("line \(error.line)") == true)
+        #expect(tv.string == text)
+    }
+
+    @Test func typingTheCommaBackClearsTheMark() async throws {
+        let text = Self.hosts(40, withoutCommaAfter: 10)
+        let desk = try desk(["Work/hosts.json": text])
+        defer { end(desk) }
+        try await desk.open("Work/hosts.json")
+        let (tv, code) = try page(desk, "hosts.json")
+        try await until("the check") { code.model.report.error != nil }
+        let error = try #require(code.model.report.error)
+        tv.setSelectedRange(NSRange(location: NSMaxRange(error.range), length: 0))
+        tv.insertText(",", replacementRange: tv.selectedRange())
+        #expect(code.model.report.isEmpty) // forgotten at once
+        try await until("the check clears") { code.model.report.isEmpty && code.model.text == tv.string }
+        await code.model.saveNow()
+        let saved = try String(contentsOf: desk.url("Work/hosts.json"), encoding: .utf8)
+        #expect(saved == Self.hosts(40))
+        let storage = try #require(tv.textStorage)
+        #expect(storage.attribute(.underlineStyle, at: error.range.location, effectiveRange: nil) == nil)
+    }
+
+    @Test func f8ShowsTheProblemsAndAFileWithNoneBeepsNowhere() async throws {
+        let desk = try desk(["Work/bad.json": "{\n  \"a\": 1\n  \"b\": 2\n}\n", "Work/good.json": "{\"a\": 1}\n"])
+        defer { end(desk) }
+        try await desk.open("Work/bad.json")
+        var (tv, code) = try page(desk, "bad.json")
+        try await until("the check") { code.model.report.error != nil }
+        let f8 = try key(100, String(UnicodeScalar(NSF8FunctionKey) ?? " "), in: desk.window)
+        #expect(code.keyDown(f8))
+        #expect(code.isShowingProblems && code.caretLine == 1)
+        code.close()
+        try await desk.open("Work/good.json")
+        (tv, code) = try page(desk, "good.json")
+        await code.model.checkNow()
+        #expect(code.keyDown(f8) == false && code.isShowingProblems == false)
+        // The page's other keys are not taken.
+        #expect(code.keyDown(try key(0, "a", in: desk.window)) == false)
+        #expect(tv.string == "{\"a\": 1}\n")
+    }
+
+    @Test func theProblemListSaysWhatVoiceOverSays() {
+        let error = CodeProblem(line: 7, range: NSRange(location: 3, length: 1), message: "A comma is missing after line 7.")
+        let warning = CodeProblem(line: 9, range: NSRange(location: 40, length: 6), message: "This escape is half a character.")
+        #expect(ProblemPopover.spoken(.init(problem: error, isError: true)) == "Problem on line 7: A comma is missing after line 7.")
+        #expect(ProblemPopover.spoken(.init(problem: warning, isError: false)).hasPrefix("Warning on line 9"))
+    }
+
+    // MARK: - Format
+
+    @Test func formatIsOneStepThatCommandZTakesBack() async throws {
+        let compact = "{\"hosts\":[\"lk-dc-01\",\"lk-print-01\"],\"open\":18}"
+        let desk = try desk(["Work/a.json": compact])
+        defer { end(desk) }
+        try await desk.open("Work/a.json")
+        let (tv, code) = try page(desk, "a.json")
+        let steps = tv.stepCount
+        #expect(code.format())
+        #expect(tv.string == (try JSONFormat.format(compact)) && tv.string != compact)
+        #expect(tv.stepCount == steps + 1)
+        #expect(tv.nextStep(undo: true) == "Format")
+        tv.undo(nil)
+        #expect(tv.string == compact)
+        tv.redo(nil)
+        #expect(tv.string == (try JSONFormat.format(compact)))
+        // Typing alone never lays it out: the file says what was typed.
+        await code.model.saveNow()
+        #expect(try String(contentsOf: desk.url("Work/a.json"), encoding: .utf8) == tv.string)
+    }
+
+    @Test func formatOnABrokenFileChangesNothingAndShowsWhy() async throws {
+        let broken = "{\"a\":1 \"b\":2}"
+        let desk = try desk(["Work/a.json": broken])
+        defer { end(desk) }
+        try await desk.open("Work/a.json")
+        let (tv, code) = try page(desk, "a.json")
+        #expect(code.format())
+        #expect(tv.string == broken && code.isShowingProblems)
+        code.close()
+    }
+
+    @Test func formatShortcutIsShiftOptionF() async throws {
+        let desk = try desk(["Work/a.json": "[1,2]"])
+        defer { end(desk) }
+        try await desk.open("Work/a.json")
+        let (tv, code) = try page(desk, "a.json")
+        #expect(code.keyDown(try key(3, "f", flags: [.command], in: desk.window)) == false)
+        #expect(tv.string == "[1,2]")
+        #expect(code.keyDown(try key(3, "Ï", flags: [.shift, .option], in: desk.window)))
+        #expect(tv.string == (try JSONFormat.format("[1,2]")))
+    }
+
+    // MARK: - Editing
+
+    @Test func typingKeepsTheReaderTheRulerAndTheFileInStep() async throws {
+        let desk = try desk(["Work/a.json": "{\n  \"a\": 1\n}\n"])
+        defer { end(desk) }
+        try await desk.open("Work/a.json")
+        let (tv, code) = try page(desk, "a.json")
+        #expect(code.lineCount == 4)
+        tv.setSelectedRange(NSRange(location: 1, length: 0))
+        tv.insertText("\n  \"z\": 0,", replacementRange: tv.selectedRange())
+        #expect(code.lineCount == 5 && code.highlighter.lines.utf16Length == (tv.string as NSString).length)
+        #expect(code.model.text == tv.string)
+        // Many edits in a row, some of them far apart: the reader and the page agree.
+        for round in 0..<60 {
+            let at = (round * 7) % max(1, (tv.string as NSString).length)
+            tv.insertText(round % 3 == 0 ? "\n" : "x", replacementRange: NSRange(location: at, length: 0))
+        }
+        #expect(code.highlighter.lines == LineIndex(text: tv.string))
+        try await until("the file has it") {
+            (try? String(contentsOf: desk.url("Work/a.json"), encoding: .utf8)) == tv.string
+        }
+    }
+
+    @Test func theRulerGrowsWithTheNumberOfLines() {
+        #expect(LineRuler.thickness(lines: 9) == LineRuler.thickness(lines: 99))
+        #expect(LineRuler.thickness(lines: 1_000_000) > LineRuler.thickness(lines: 999))
+    }
+
+    @Test func anOutsideChangeShowsInThePageAndKeepsTheCaretOnItsWords() async throws {
+        let desk = try desk(["Work/a.json": "{\n  \"a\": 1,\n  \"b\": 2\n}\n"])
+        defer { end(desk) }
+        try await desk.open("Work/a.json")
+        let (tv, _) = try page(desk, "a.json")
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: "\"b\"").location, length: 0))
+        try SampleFiles.write(Data("{\n  \"first\": 0,\n  \"a\": 1,\n  \"b\": 2\n}\n".utf8), "Work/a.json", in: desk.vault.root)
+        desk.model.file.check()
+        try await until("the page follows") { tv.string.contains("\"first\"") }
+        #expect((tv.string as NSString).substring(from: tv.selectedRange().location).hasPrefix("\"b\""))
+    }
+
+    // MARK: - Menus
+
+    @Test func theContextMenuOffersOnlyWhatWorks() async throws {
+        let desk = try desk(["Work/bad.json": "[1 2]", "Work/ok.json": "[1, 2]", "Work/a.py": "print(1)\n"])
+        defer { end(desk) }
+        try await desk.open("Work/ok.json")
+        var (_, code) = try page(desk, "ok.json")
+        #expect(code.menuItems().map(\.title) == ["Format JSON", ""])
+        try await desk.open("Work/bad.json")
+        (_, code) = try page(desk, "bad.json")
+        try await until("the check") { code.model.report.error != nil }
+        #expect(code.menuItems().map(\.title) == ["Show Problems", "Format JSON", ""])
+        try await desk.open("Work/a.py")
+        (_, code) = try page(desk, "a.py")
+        #expect(code.menuItems().isEmpty)
+    }
+
+    @Test func aLockedFileCannotBeTypedInOrFormatted() async throws {
+        let desk = try desk(["Work/a.json": "[1,2]"])
+        defer { end(desk) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: desk.url("Work/a.json").path)
+        try await desk.open("Work/a.json")
+        let (tv, code) = try page(desk, "a.json")
+        #expect(tv.isEditable == false && code.format() == false && code.menuItems().isEmpty)
+        #expect(code.model.status?.contains("locked") == true)
+    }
+
+    // MARK: - The maker table
+
+    @Test func theMakerLeavesAFileItCannotReadToTheFactsPage() async throws {
+        let desk = try desk(["Work/latin.json": "x"])
+        defer { end(desk) }
+        try SampleFiles.write(Data([0x7B, 0xFF, 0xFE, 0x7D]), "Work/latin.json", in: desk.vault.root)
+        try await desk.open("Work/latin.json")
+        #expect(desk.model.file.pane != nil && desk.views(ContextTextView.self).allSatisfy { $0.extensions.first as? CodeExtension == nil })
+    }
+
+    @Test func theFeatureRegistersTheMakerForCodeFiles() {
+        FilePaneMakers.table = [:]
+        defer { FilePaneMakers.table = [:] }
+        _ = FeatureRegistry.makeHost([CodeFeature.self])
+        #expect(FilePaneMakers.table[.code] != nil && FilePaneMakers.table[.table] == nil)
+    }
+}
