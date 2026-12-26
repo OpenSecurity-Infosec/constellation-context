@@ -102,7 +102,7 @@ private func scratchFiles(in root: URL) -> [URL] {
         "text": .string("# x\n"), "bogus": .string("y"),
     ])
     #expect(create.contains("Unknown argument(s): bogus"))
-    #expect(create.contains("Known arguments: key, text"))
+    #expect(create.contains("Known arguments: key, sources, text"))
 
     let list = await errorMessage(api, "list_projects", ["bogus": .string("y")])
     #expect(list.contains("Unknown argument(s): bogus"))

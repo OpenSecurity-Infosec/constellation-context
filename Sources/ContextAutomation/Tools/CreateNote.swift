@@ -30,12 +30,15 @@ public struct CreateNoteTool: ContextTool {
     public let description = """
         Create a note in Scratch with the given Markdown text and return its \
         vault-relative path. Pass `key` to make retries safe: the same key \
-        returns the first note (created: false) instead of a second one.
+        returns the first note (created: false) instead of a second one. Pass \
+        `sources`, the paths of the notes and files you made it from, and the \
+        note will show "Made from" them. The note also records which AI opened it.
         """
     public let readOnlyHint = false
 
     static let maxTextCharacters = 200_000
     static let maxKeyCharacters = 128
+    static let maxSources = 20
     static let keyLifetime: TimeInterval = 30 * 24 * 3600
 
     public var inputSchema: JSONValue {
@@ -50,6 +53,12 @@ public struct CreateNoteTool: ContextTool {
                     "type": .string("string"),
                     "description": .string("Optional idempotency key, 1 to 128 characters."),
                 ]),
+                "sources": .object([
+                    "type": .string("array"),
+                    "items": .object(["type": .string("string")]),
+                    "maxItems": .integer(Int64(Self.maxSources)),
+                    "description": .string("Optional vault-relative paths of what this note was made from, as returned by search_context."),
+                ]),
             ]),
             "required": .array([.string("text")]),
             "additionalProperties": .bool(false),
@@ -57,7 +66,7 @@ public struct CreateNoteTool: ContextTool {
     }
 
     public func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply {
-        try arguments.rejectedUnknownArguments(["text", "key"])
+        try arguments.rejectedUnknownArguments(["text", "key", "sources"])
         let text = try arguments.requiredString("text")
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ToolError.message(
@@ -78,12 +87,14 @@ public struct CreateNoteTool: ContextTool {
             }
         }
 
+        let sources = try Self.sources(arguments, context: context)
+        let stamped = Self.stamped(text, sources: sources, origin: Self.origin(context))
         let workspace = context.workspace
         let result: (path: String, created: Bool)
         if let key {
-            result = try await Self.createWithKey(key, text: text, workspace: workspace, now: context.now())
+            result = try await Self.createWithKey(key, text: stamped, workspace: workspace, now: context.now())
         } else {
-            result = (try Self.createVerified(text: text, workspace: workspace), true)
+            result = (try Self.createVerified(text: stamped, workspace: workspace), true)
         }
         let path = blackedOut(result.path)
         guard let link = NotePath.showURL(path) else {
@@ -98,6 +109,58 @@ public struct CreateNoteTool: ContextTool {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let plain = (try? encoder.encode(structured)).map { String(decoding: $0, as: UTF8.self) } ?? path
         return ToolReply(content: [.text(plain)], structuredContent: structured)
+    }
+
+    // MARK: - Made from, opened by
+
+    /// The paths given, each one an AI may see. One that is private, or not
+    /// there, gets the answer `read_note` gives for a missing note, so that
+    /// naming it tells nothing.
+    static func sources(_ arguments: [String: JSONValue], context: ToolContext) throws -> [String] {
+        guard let value = arguments["sources"], !value.isNull else { return [] }
+        guard let items = value.arrayValue else {
+            throw ToolError.wrongType(argument: "sources", expected: "an array of paths", actual: value.typeName)
+        }
+        guard items.count <= maxSources else {
+            throw ToolError.message("Argument `sources` has \(items.count) paths; the limit is \(maxSources). Name the main ones.")
+        }
+        guard var check = LookupPath(vault: context.workspace.vault) else { throw ToolError.message(HiddenListError.message) }
+        var out: [String] = []
+        for item in items {
+            guard let raw = item.stringValue else {
+                throw ToolError.wrongType(argument: "sources", expected: "an array of paths", actual: item.typeName)
+            }
+            guard let path = LookupPath.clean(raw), check.isVisible(path) else {
+                throw ToolError.message(NoteNotFound.message(path: raw))
+            }
+            if !out.contains(path) { out.append(path) }
+        }
+        return out
+    }
+
+    /// Who is opening the note: the app when it is a known one, else the name
+    /// the AI gave itself.
+    static func origin(_ context: ToolContext) -> String? {
+        if context.app != .unknown { return context.app.title }
+        return context.agent.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The text with `made_from` and `opened_by` in its front matter, which
+    /// Obsidian reads as properties. Every other key, and the body, are kept as
+    /// they were. With nothing to add the text is returned as it came.
+    static func stamped(_ text: String, sources: [String], origin: String?) -> String {
+        guard !sources.isEmpty || origin != nil else { return text }
+        var document = MarkdownDocument(parsing: text)
+        if !sources.isEmpty { document.setList(sources.map(Self.wikilink), for: "made_from") }
+        if let origin { document.setValue(origin, for: "opened_by") }
+        return document.text
+    }
+
+    /// `[[Folder/Note]]` for a note, and the whole name for any other file.
+    static func wikilink(_ path: String) -> String {
+        let lower = path.lowercased()
+        let target = lower.hasSuffix(".md") ? String(path.dropLast(3)) : path
+        return "[[\(target)]]"
     }
 
     // MARK: - Creating and verifying

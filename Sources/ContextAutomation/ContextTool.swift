@@ -26,6 +26,8 @@ public struct ToolContext: Sendable {
     /// What the AI calls itself, cleaned. Nil when it gave no name.
     public let agent: String?
     public let levels: AILevels
+    /// Where lookups are logged for the map. Nil: nothing is logged.
+    public let lookups: ToolObserver?
 
     public init(
         workspace: Workspace,
@@ -35,8 +37,10 @@ public struct ToolContext: Sendable {
         indexURL: URL = IndexStore.defaultDatabaseURL(),
         registry: DocumentRegistry = .context,
         agent: String? = nil,
-        levels: AILevels = .readsOnly
+        levels: AILevels = .readsOnly,
+        lookups: ToolObserver? = nil
     ) {
+        self.lookups = lookups
         self.agent = agent
         self.levels = levels
         self.app = app
@@ -111,7 +115,11 @@ public struct ToolRegistry: Sendable {
     }
 
     /// The production tools. One line per tool.
-    public static let standard = ToolRegistry([
+    public static let standard = ToolRegistry(
+        coreTools + PackTools.all + SkillTools.all + ScreenTools.all)
+
+    /// The tools that need no other card.
+    static let coreTools: [any ContextTool] = [
         ListProjectsTool(),
         PrintContextTool(),
         AddDocumentTool(),
@@ -122,7 +130,7 @@ public struct ToolRegistry: Sendable {
         SearchContextTool(),
         EditTool(),
         UndoTool(),
-    ])
+    ]
 
     /// A copy with one more tool (used by tests to register a test tool).
     public func adding(_ tool: any ContextTool) -> ToolRegistry {
@@ -143,7 +151,7 @@ public struct ToolRegistry: Sendable {
         guard let tool = tool(named: name) else {
             throw ToolError.unknownTool(name: name, available: names)
         }
-        return await CheckedReply.make(failure: "Tool \(truncatedForMessage(name)) could not complete. Check the arguments and try again.") {
+        let checked = await CheckedReply.make(failure: "Tool \(truncatedForMessage(name)) could not complete. Check the arguments and try again.") {
             // While nobody knows what the person hid, nothing is given out.
             func check() throws {
                 do { _ = try context.workspace.vault.hiddenFromAIs() } catch { throw ToolError.message(HiddenListError.message) }
@@ -159,5 +167,9 @@ public struct ToolRegistry: Sendable {
             if tool.readOnlyHint { try check() }
             return reply
         }
+        if !checked.isError, tool.readOnlyHint, let lookups = context.lookups {
+            await lookups.observe(tool: name, arguments: arguments, structured: checked.structuredContent, context: context)
+        }
+        return checked
     }
 }
