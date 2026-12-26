@@ -377,7 +377,7 @@ struct PlainTextEditor: NSViewRepresentable {
             tv.titlesFirstLine = titlesFirstLine
             tv.insertionPointColor = ContextTheme.accent
         tv.selectedTextAttributes = [.backgroundColor: ContextTheme.accent.withAlphaComponent(0.3)]
-            tv.refreshStyling()
+            tv.restyleInPlace()
             tv.vim?.refresh()
         }
     }
@@ -643,6 +643,18 @@ final class ContextTextView: NSTextView {
         if let top = top(of: caret), top >= visible.minY, top < visible.maxY { return (caret, top - visible.minY) }
         let first = characterIndexForInsertion(at: NSPoint(x: textContainerOrigin.x, y: visible.minY + 1))
         return top(of: first).map { (first, $0 - visible.minY) }
+    }
+
+    /// All of the page in another theme or text size, with the same words on
+    /// screen. Restyled lines have only guessed heights until they are laid
+    /// out, and in a long note the page would land somewhere else.
+    func restyleInPlace() {
+        // At its top a page stays at its top.
+        let isScrolled = (enclosingScrollView?.contentView.bounds.minY ?? 0) > 0
+        let place = isScrolled ? placeOnScreen() : nil
+        refreshStyling()
+        placePage()
+        if let place { scroll(place.index, to: place.top) }
     }
 
     func top(of index: Int) -> CGFloat? {

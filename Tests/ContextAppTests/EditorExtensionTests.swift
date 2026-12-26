@@ -312,6 +312,55 @@ private final class Spy: EditorExtension {
         #expect(try isDrawn())
     }
 
+    /// Far down in a long note the same words stay on screen, and a page at
+    /// its top stays there. No `await`: the look is shared with other tests.
+    @Test func aNewThemeOrTextSizeLeavesTheSameWordsOnScreen() throws {
+        let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
+        defer {
+            (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = saved
+            ContextTheme.themeChanged()
+        }
+        func look(_ size: Double, _ theme: ColorTheme) {
+            (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = (size, theme)
+            ContextTheme.themeChanged()
+        }
+        look(18, .navy)
+        let lines = (0..<120).map { "line \($0) of the sample" }.joined(separator: "\n")
+        let desk = try Desk(lines)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), clip = try #require(tv.enclosingScrollView?.contentView)
+        func hold(_ what: String, _ condition: () -> Bool) {
+            let end = ContinuousClock.now + .seconds(60)
+            while !condition(), ContinuousClock.now < end { pump(0.01) }
+            #expect(condition(), "\(what)")
+        }
+        func size() -> CGFloat? { (tv.textStorage?.attribute(.font, at: (lines as NSString).length - 1, effectiveRange: nil) as? NSFont)?.pointSize }
+        func theme(_ theme: ColorTheme) -> Bool { tv.insertionPointColor == ContextTheme.color(.accent, in: theme) }
+        hold("navy") { theme(.navy) && size() == 18 }
+
+        for (index, line) in [80, 3].enumerated() {
+            tv.setSelectedRange(NSRange(location: (lines as NSString).range(of: "line \(line) ").location + 4, length: 0))
+            if index == 0 { tv.scrollRangeToVisible(tv.selectedRange()) } else { clip.scroll(to: .zero) }
+            pump(0.2)
+            func caret() -> CGFloat { tv.firstRect(forCharacterRange: tv.selectedRange(), actualRange: nil).maxY }
+            let before = caret()
+            #expect((clip.bounds.minY > 0) == (index == 0))
+            look(18, .paper)
+            hold("paper") { theme(.paper) }
+            pump(0.2)
+            #expect(abs(caret() - before) < 1, "line \(line), theme")
+            // A new size alone waits for the page's next update; the theme brings one.
+            look(22, .forest)
+            hold("22") { theme(.forest) && size() == 22 }
+            pump(0.2)
+            if index == 0 { #expect(abs(caret() - before) < 1, "line \(line), size") } else { #expect(clip.bounds.minY == 0) }
+            look(18, .navy)
+            hold("back") { theme(.navy) && size() == 18 }
+            pump(0.2)
+            #expect(abs(caret() - before) < 1, "line \(line), back")
+        }
+    }
+
     @Test func spellingFollowsTheSetting() throws {
         let desk = try Desk("Title\nbody")
         defer { desk.close() }
