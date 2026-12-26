@@ -107,6 +107,11 @@ extension AgentTurn {
     fileprivate mutating func dropUnusedTexts() {
         let used = Set(placeable.map(\.spot.text))
             .union(saves.flatMap { $0.inverse.map(\.spot.text) })
+            .union((undone ?? []).flatMap { entry in
+                // What `redo` needs: the note as it was, the saves, and where each change sat.
+                [entry.from] + entry.saves.flatMap { $0.inverse.map(\.spot.text) }
+                    + changes.filter { entry.changes.contains($0.id) }.map(\.spot.text)
+            })
         texts = texts.filter { used.contains($0.key) }
     }
 
@@ -125,7 +130,7 @@ extension AgentTurn {
     /// Hashes prove each text, and that taking back each save gives exactly
     /// the bytes that were there before it.
     fileprivate var isProven: Bool {
-        texts.allSatisfy { NoteVersion.fullHash($0.value) == $0.key } && saves.allSatisfy { save in
+        texts.allSatisfy { NoteVersion.fullHash($0.value) == $0.key } && (saves + (undone ?? []).flatMap(\.saves)).allSatisfy { save in
             guard let after = save.after else { return false }
             let edits = save.inverse.map { ByteEdit(range: $0.spot.range, replacement: Array($0.original), changes: []) }
             let before = TextMerge.apply(edits, to: text(after)).text
@@ -157,7 +162,8 @@ extension AgentTurn {
         for group in Dictionary(grouping: placeable, by: { [$0.path, $0.spot.text] }).values {
             guard inOrder(group.map(\.spot.range).sorted { $0.lowerBound < $1.lowerBound }) else { return false }
         }
-        return saves.allSatisfy { save in
+        guard (undone ?? []).allSatisfy({ texts[$0.from] != nil && ids.isSuperset(of: $0.changes) }) else { return false }
+        return (saves + (undone ?? []).flatMap(\.saves)).allSatisfy { save in
             save.inverse.allSatisfy { fits($0.spot) && $0.spot.text == save.after }
                 && inOrder(save.inverse.map(\.spot.range))
                 && !save.inverse.isEmpty

@@ -22,7 +22,7 @@ struct FeatureTile {
 }
 
 /// What a feature may do to the editor page, once for each page made.
-typealias EditorExtension = @MainActor (NSTextView) -> Void
+typealias EditorSetup = @MainActor (NSTextView) -> Void
 
 /// Small windows of features, one per id: asking again brings the same
 /// window to the front. A closed window is forgotten.
@@ -60,7 +60,7 @@ final class FeatureHost {
     private(set) var noteMenuItems: [FeatureMenuItem] = []
     private(set) var editMenuItems: [FeatureMenuItem] = []
     private(set) var headerTiles: [FeatureTile] = []
-    private(set) var editorExtensions: [EditorExtension] = []
+    private(set) var editorExtensions: [EditorSetup] = []
     let windows = FeatureWindows()
     /// Per-window state a feature keeps, under its own key.
     var store: [String: Any] = [:]
@@ -69,7 +69,7 @@ final class FeatureHost {
     func addNoteMenuItem(_ item: FeatureMenuItem) { noteMenuItems.append(item) }
     func addEditMenuItem(_ item: FeatureMenuItem) { editMenuItems.append(item) }
     func addHeaderTile(_ tile: FeatureTile) { headerTiles.append(tile) }
-    func addEditorExtension(_ ext: @escaping EditorExtension) { editorExtensions.append(ext) }
+    func addEditorExtension(_ ext: @escaping EditorSetup) { editorExtensions.append(ext) }
 
     /// Runs every extension on a page. The editor calls this when it makes one.
     func extend(_ view: NSTextView) { editorExtensions.forEach { $0(view) } }
