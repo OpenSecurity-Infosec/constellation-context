@@ -377,7 +377,7 @@ struct PlainTextEditor: NSViewRepresentable {
             tv.titlesFirstLine = titlesFirstLine
             tv.insertionPointColor = ContextTheme.accent
         tv.selectedTextAttributes = [.backgroundColor: ContextTheme.accent.withAlphaComponent(0.3)]
-            tv.refreshStyling()
+            tv.restyleInPlace()
             tv.vim?.refresh()
         }
     }
@@ -470,6 +470,7 @@ final class ContextTextView: NSTextView {
         let inset = NSSize(width: page.sideInset, height: max(ZenMetrics.textInset.height, page.titleTop - ZenMetrics.headerHeight) + (bottomExtra + typewriterRoom) / 2)
         guard abs(inset.width - textContainerInset.width) > 0.01 || abs(inset.height - textContainerInset.height) > 0.01 else { return }
         textContainerInset = inset
+        needsLayout = true
     }
 
     /// The caret is two points wide.
@@ -642,6 +643,18 @@ final class ContextTextView: NSTextView {
         if let top = top(of: caret), top >= visible.minY, top < visible.maxY { return (caret, top - visible.minY) }
         let first = characterIndexForInsertion(at: NSPoint(x: textContainerOrigin.x, y: visible.minY + 1))
         return top(of: first).map { (first, $0 - visible.minY) }
+    }
+
+    /// All of the page in another theme or text size, with the same words on
+    /// screen. Restyled lines have only guessed heights until they are laid
+    /// out, and in a long note the page would land somewhere else.
+    func restyleInPlace() {
+        // At its top a page stays at its top.
+        let isScrolled = (enclosingScrollView?.contentView.bounds.minY ?? 0) > 0
+        let place = isScrolled ? placeOnScreen() : nil
+        refreshStyling()
+        placePage()
+        if let place { scroll(place.index, to: place.top) }
     }
 
     func top(of index: Int) -> CGFloat? {
@@ -1176,7 +1189,11 @@ final class ContextTextView: NSTextView {
         {
             if openURLAtCaret() { return }
         }
-        if event.keyCode == 53, onEscape?() == true { return }
+        if event.keyCode == 53 {
+            // An extension's first: a panel over the page stays for the next press.
+            if !hasMarkedText(), extensions.contains(where: { $0.escape() }) { return }
+            if onEscape?() == true { return }
+        }
         if vim?.takes(event) == true { return }
         // While an input method has marked text the keys are its own: Tab and
         // Return choose a candidate, and nothing here may take them.
@@ -1291,11 +1308,16 @@ final class ContextTextView: NSTextView {
     }
 
     override func layout() {
-        super.layout()
+        // Before the text is laid out. A new inset after it empties what was
+        // laid out, and AppKit drops the request for another pass that is made
+        // inside this one: the page then stayed blank until something else
+        // asked.
         placePage()
+        super.layout()
         held?.placeChips()
         if heightForPlace > 0 { heightForPlace = 0 }
         vim?.placeCursor()
+        for part in extensions { part.laidOut() }
     }
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {

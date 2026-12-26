@@ -7,9 +7,11 @@ import Testing
 @MainActor
 private final class Spy: EditorExtension {
     var installed = 0, keys = 0, edits: [TextEdit] = [], selections: [NSRange] = [], stylings: [NSRange?] = []
-    var takesKey = false
+    var takesKey = false, takesEscape = false, escapes = 0, layouts = 0
     func install(textView: ContextTextView, scroll: NSScrollView) { installed += 1 }
     func keyDown(_ event: NSEvent) -> Bool { keys += 1; return takesKey }
+    func escape() -> Bool { escapes += 1; return takesEscape }
+    func laidOut() { layouts += 1 }
     func textChanged(edit: TextEdit) { edits.append(edit) }
     func selectionChanged(_ range: NSRange) { selections.append(range) }
     func styling(storage: NSTextStorage, lines: NSRange?) { stylings.append(lines) }
@@ -48,16 +50,41 @@ private final class Spy: EditorExtension {
         #expect(tv.string == text && spy.keys == 2)
     }
 
-    /// 1,500 random edits end in the text a plain string model ends in, with
-    /// and without an extension and with typewriter scroll on, and undo takes
-    /// each back the same number of steps to the start.
-    @Test func withoutAnExtensionNothingDiffers() throws {
+    @Test func escAsksTheExtensionsThenThePageAndNeverWhileComposing() throws {
+        let desk = try Desk("Title\nbody")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        let spy = Spy()
+        tv.install([spy], scroll: try #require(tv.enclosingScrollView))
+        var asked = 0
+        tv.onEscape = { asked += 1; return true }
+        let escape = key("\u{1B}", code: 53, in: try #require(tv.window))
+        spy.takesEscape = true
+        tv.keyDown(with: escape)
+        #expect(spy.escapes == 1 && asked == 0 && spy.keys == 0)
+        spy.takesEscape = false
+        tv.keyDown(with: escape)
+        #expect(spy.escapes == 2 && asked == 1)
+        tv.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: tv.selectedRange())
+        try #require(tv.hasMarkedText())
+        tv.keyDown(with: escape)
+        #expect(spy.escapes == 2, "the press belongs to the input method")
+        tv.unmarkText()
+    }
+
+    /// The page keeps this many steps and lets the oldest go.
+    private static let keptSteps = 500
+
+    /// Random edits end in the text a plain string model ends in, with and
+    /// without an extension and with typewriter scroll on. Undo then goes back
+    /// only through texts the page really had, in both the same number of
+    /// steps: to the start, or as far as the page keeps steps.
+    @Test(arguments: [480, 1_500]) func withoutAnExtensionNothingDiffers(edits: Int) throws {
         let start = "Title\nsome words here\n- item"
-        var rng = SystemRandomNumberGenerator()
-        let seed = (0..<1500).map { _ in Int.random(in: 0..<1000, using: &rng) }
-        // The model: what the same keys do to a string.
-        var model = start as NSString, caret = model.length
-        for n in seed {
+        let keys = (0..<edits).map { _ in Int.random(in: 0..<1000) }
+        // The model: what the same keys do to a string, and every text on the way.
+        var model = start as NSString, caret = model.length, texts = [start]
+        for n in keys {
             switch n % 5 {
             case 0, 1, 2:
                 model = model.replacingCharacters(in: NSRange(location: caret, length: 0), with: String(UnicodeScalar(UInt8(97 + n % 26)))) as NSString
@@ -66,6 +93,7 @@ private final class Spy: EditorExtension {
             default:
                 if caret > 0 { model = model.replacingCharacters(in: NSRange(location: caret - 1, length: 1), with: "") as NSString; caret -= 1 }
             }
+            if texts.last != model as String { texts.append(model as String) }
         }
         func run(install: Bool, typewriter: Bool) throws -> (String, Int) {
             let was = ContextSettings.shared.general.typewriterScroll
@@ -77,7 +105,7 @@ private final class Spy: EditorExtension {
             EditorSwitches.didChange()
             if install { tv.install([Spy()], scroll: try #require(tv.enclosingScrollView)) }
             tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
-            for n in seed {
+            for n in keys {
                 switch n % 5 {
                 case 0, 1, 2: desk.type(String(UnicodeScalar(UInt8(97 + n % 26))), into: tv)
                 case 3: tv.setSelectedRange(NSRange(location: n % (tv.string as NSString).length, length: 0))
@@ -85,15 +113,22 @@ private final class Spy: EditorExtension {
                 }
             }
             let text = tv.string
-            var undos = 0
-            while tv.nextStep(undo: true) != nil, undos < 5000 { tv.stepThroughHistory(undo: true); undos += 1 }
-            #expect(tv.string == start, "everything undone")
+            var undos = 0, at = texts.count - 1
+            while tv.nextStep(undo: true) != nil, undos < 5000 {
+                tv.stepThroughHistory(undo: true)
+                undos += 1
+                let now = tv.string
+                at = try #require(texts[..<at].lastIndex(of: now), "undo \(undos) gave a text the page never had; keys \(keys)")
+            }
+            #expect(undos <= Self.keptSteps)
+            // Only when there were more steps than are kept does it stop short.
+            if undos < Self.keptSteps { #expect(tv.string == start, "everything undone; keys \(keys)") }
             return (text, undos)
         }
         let plain = try run(install: false, typewriter: false)
         let watched = try run(install: true, typewriter: true)
-        #expect(plain.0 == model as String, "the plain page is what the model says")
-        #expect(watched.0 == plain.0 && watched.1 == plain.1)
+        #expect(plain.0 == model as String, "the plain page is what the model says; keys \(keys)")
+        #expect(watched.0 == plain.0 && watched.1 == plain.1, "keys \(keys)")
     }
 
     /// A key at 100 KB with typewriter scroll on. The limit is far above what
@@ -127,11 +162,14 @@ private final class Spy: EditorExtension {
         var asked = 0
         tv.onTab = { asked += 1; return true }
         tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
-        tv.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: tv.selectedRange())
-        #expect(tv.hasMarkedText())
-        tv.keyDown(with: key("\t", code: 48, in: try #require(tv.window)))
-        tv.keyDown(with: key("\r", code: 36, in: try #require(tv.window)))
-        #expect(asked == 0 && spy.keys == 0, "neither the :: list nor an extension sees them")
+        // Each key meets an open composition: the first one may end it, and
+        // the next would then rightly be the page's.
+        for (character, code) in [("\t", UInt16(48)), ("\r", 36)] {
+            tv.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: tv.selectedRange())
+            try #require(tv.hasMarkedText())
+            tv.keyDown(with: key(character, code: code, in: try #require(tv.window)))
+            #expect(asked == 0 && spy.keys == 0, "neither the :: list nor an extension sees key \(code)")
+        }
         tv.unmarkText()
         tv.keyDown(with: key("\t", code: 48, in: try #require(tv.window)))
         #expect(asked == 1)
@@ -231,6 +269,96 @@ private final class Spy: EditorExtension {
         tv.textLayoutManager?.ensureLayout(for: tv.textLayoutManager!.documentRange)
         let back = try #require(layer.rect(forCharacterRange: (text as NSString).range(of: "second")))
         #expect(abs(back.minY - second.minY) < 0.5)
+    }
+
+    /// A page first laid out for another width finds its place in the layout
+    /// pass itself, and its text is drawn all the same.
+    @Test func thePageIsDrawnWhenItsInsetChangesInsideTheLayoutPass() throws {
+        let desk = try Desk("Title\nfirst words of the page\nsecond")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        let window = try #require(tv.window)
+        window.setFrame(NSRect(x: 80, y: 80, width: 1180, height: 760), display: true)
+        pump(0.2)
+        let inset = tv.textContainerInset
+        /// Dark or light, words make more than one color.
+        func isDrawn() throws -> Bool {
+            let title = try #require(tv.rect(forCharacterRange: NSRange(location: 0, length: 5)))
+            let box = tv.convert(title, to: tv.enclosingScrollView)
+            let view = try #require(tv.enclosingScrollView)
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: box))
+            view.cacheDisplay(in: box, to: rep)
+            var colors = Set<[Int]>()
+            for x in 0..<rep.pixelsWide {
+                for y in 0..<rep.pixelsHigh {
+                    guard let c = rep.colorAt(x: x, y: y) else { continue }
+                    colors.insert([c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent].map { Int($0 * 20) })
+                }
+            }
+            return colors.count > 3
+        }
+        #expect(try isDrawn())
+        // Laid out as the page is made, before it knows its window.
+        tv.pagePlacement = false
+        tv.textContainerInset = NSSize(width: 32, height: inset.height)
+        tv.needsLayout = true
+        window.layoutIfNeeded()
+        tv.pagePlacement = true
+        tv.needsLayout = true
+        window.layoutIfNeeded()
+        #expect(tv.textContainerInset == inset)
+        pump(0.2)
+        #expect(tv.textLayoutManager?.textViewportLayoutController.viewportBounds.minX == -inset.width)
+        #expect(try isDrawn())
+    }
+
+    /// Far down in a long note the same words stay on screen, and a page at
+    /// its top stays there. No `await`: the look is shared with other tests.
+    @Test func aNewThemeOrTextSizeLeavesTheSameWordsOnScreen() throws {
+        let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
+        defer {
+            (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = saved
+            ContextTheme.themeChanged()
+        }
+        func look(_ size: Double, _ theme: ColorTheme) {
+            (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = (size, theme)
+            ContextTheme.themeChanged()
+        }
+        look(18, .navy)
+        let lines = (0..<120).map { "line \($0) of the sample" }.joined(separator: "\n")
+        let desk = try Desk(lines)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), clip = try #require(tv.enclosingScrollView?.contentView)
+        func hold(_ what: String, _ condition: () -> Bool) {
+            let end = ContinuousClock.now + .seconds(60)
+            while !condition(), ContinuousClock.now < end { pump(0.01) }
+            #expect(condition(), "\(what)")
+        }
+        func size() -> CGFloat? { (tv.textStorage?.attribute(.font, at: (lines as NSString).length - 1, effectiveRange: nil) as? NSFont)?.pointSize }
+        func theme(_ theme: ColorTheme) -> Bool { tv.insertionPointColor == ContextTheme.color(.accent, in: theme) }
+        hold("navy") { theme(.navy) && size() == 18 }
+
+        for (index, line) in [80, 3].enumerated() {
+            tv.setSelectedRange(NSRange(location: (lines as NSString).range(of: "line \(line) ").location + 4, length: 0))
+            if index == 0 { tv.scrollRangeToVisible(tv.selectedRange()) } else { clip.scroll(to: .zero) }
+            pump(0.2)
+            func caret() -> CGFloat { tv.firstRect(forCharacterRange: tv.selectedRange(), actualRange: nil).maxY }
+            let before = caret()
+            #expect((clip.bounds.minY > 0) == (index == 0))
+            look(18, .paper)
+            hold("paper") { theme(.paper) }
+            pump(0.2)
+            #expect(abs(caret() - before) < 1, "line \(line), theme")
+            // A new size alone waits for the page's next update; the theme brings one.
+            look(22, .forest)
+            hold("22") { theme(.forest) && size() == 22 }
+            pump(0.2)
+            if index == 0 { #expect(abs(caret() - before) < 1, "line \(line), size") } else { #expect(clip.bounds.minY == 0) }
+            look(18, .navy)
+            hold("back") { theme(.navy) && size() == 18 }
+            pump(0.2)
+            #expect(abs(caret() - before) < 1, "line \(line), back")
+        }
     }
 
     @Test func spellingFollowsTheSetting() throws {

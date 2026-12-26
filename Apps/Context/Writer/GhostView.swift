@@ -68,14 +68,23 @@ final class StripButton: NSButton {
 
     override func layout() {
         super.layout()
-        layer?.cornerRadius = frame.height > 36 ? 10 : 7
+        if case .key = look { layer?.cornerRadius = 8 } else { layer?.cornerRadius = 7 }
     }
 
-    func restyle() {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        restyle()
+    }
+
+    /// A layer keeps one fixed color, so it is asked for in the view's own
+    /// appearance, and again when that turns light or dark.
+    func restyle() { effectiveAppearance.performAsCurrentDrawingAppearance { setColors() } }
+
+    private func setColors() {
         let text = ContextTheme.color(.text), soft = ContextTheme.color(.secondary)
         switch look {
         case .chip(let selected):
-            layer?.backgroundColor = selected ? ContextTheme.color(.selected).cgColor : NSColor.clear.cgColor
+            layer?.backgroundColor = selected ? ContextTheme.color(.panelRaised).cgColor : NSColor.clear.cgColor
             layer?.borderWidth = 0
             contentTintColor = selected ? text : soft
             attributedTitle = NSAttributedString(string: title, attributes: [.font: font as Any, .foregroundColor: selected ? text : soft])
@@ -83,11 +92,10 @@ final class StripButton: NSButton {
         case .key(let filled):
             layer?.backgroundColor = filled ? text.cgColor : NSColor.clear.cgColor
             layer?.borderWidth = 1
-            layer?.borderColor = (filled ? text : ContextTheme.color(.line)).cgColor
-            let ink = filled ? ContextTheme.color(.window) : text
+            layer?.borderColor = (filled ? text : ContextTheme.color(.faint)).cgColor
+            let ink = filled ? ContextTheme.color(.deep) : text
             attributedTitle = NSAttributedString(string: title, attributes: [.font: font as Any, .foregroundColor: ink])
         }
-        layer?.cornerRadius = 7
     }
 }
 
@@ -95,14 +103,14 @@ final class StripButton: NSButton {
 /// something to say, with how long it took, and the two keys.
 @MainActor
 final class WriterStrip: NSView {
-    static let height: CGFloat = 44 + 14 + 34
-    static let gap: CGFloat = 12
+    static let height: CGFloat = 44 + 24 + 34
+    static let gap: CGFloat = 20
 
     var onChoose: ((String) -> Void)?
     var onTake: (() -> Void)?
     var onNext: (() -> Void)?
 
-    private let well = NSView()
+    let well = NSView()
     private var chips: [(model: String, button: StripButton)] = []
     /// What the chips say, in order.
     var chipTitles: [String] { chips.map { $0.button.title } }
@@ -149,8 +157,7 @@ final class WriterStrip: NSView {
             addSubview(button)
             return (choice.model, button)
         }
-        well.layer?.backgroundColor = ContextTheme.color(.panel).cgColor
-        well.layer?.borderColor = ContextTheme.color(.line).cgColor
+        colorWell()
         well.layer?.borderWidth = 1
         well.layer?.cornerRadius = 10
         take.look = .key(filled: true)
@@ -160,21 +167,39 @@ final class WriterStrip: NSView {
         isHidden = choices.isEmpty
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        colorWell()
+    }
+
+    private func colorWell() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let window = ContextTheme.color(.window)
+            well.layer?.backgroundColor = (window.blended(withFraction: 0.5, of: ContextTheme.color(.panel)) ?? window).cgColor
+            well.layer?.borderColor = ContextTheme.color(.faint).cgColor
+        }
+    }
+
     override func layout() {
         super.layout()
+        // The board's room around each name, less in a narrow page.
+        let names = chips.map { ceil($0.button.attributedTitle.size().width) }
+        let free = bounds.width - 6 - names.reduce(0) { $0 + $1 + 6 }
+        let room = min(56, max(16, free / CGFloat(max(1, names.count))))
         var x: CGFloat = 6
-        for chip in chips {
-            let width = ceil(chip.button.attributedTitle.size().width) + 28
+        for (chip, name) in zip(chips, names) {
+            let width = floor(name + room)
             chip.button.frame = NSRect(x: x, y: 6, width: width, height: 32)
             x += width + 6
         }
         well.frame = NSRect(x: 0, y: 0, width: x, height: 44)
-        let y: CGFloat = 58
-        let takeWidth = ceil(take.attributedTitle.size().width) + 32, nextWidth = ceil(next.attributedTitle.size().width) + 32
+        let y: CGFloat = 68
+        let takeWidth = ceil(take.attributedTitle.size().width) + 64, nextWidth = ceil(next.attributedTitle.size().width) + 56
         take.frame = NSRect(x: 0, y: y, width: takeWidth, height: 34)
         next.frame = NSRect(x: takeWidth + 10, y: y, width: nextWidth, height: 34)
         hint.sizeToFit()
-        hint.frame.origin = NSPoint(x: next.frame.maxX + 18, y: y + 6)
+        hint.frame.origin = NSPoint(x: next.frame.maxX + 18, y: y + (34 - hint.frame.height) / 2)
+        hint.isHidden = hint.frame.maxX > bounds.width
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {

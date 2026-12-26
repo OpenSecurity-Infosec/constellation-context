@@ -415,6 +415,30 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         #expect(desk.workspace.agentTurns().turns.isEmpty)
     }
 
+    /// The row with Undo and Keep comes a moment after the change is held; the
+    /// box is above it then, and back down when it goes.
+    @Test func theBoxMakesWayForTheRowOfHeldChanges() async throws {
+        let json = #"{"changes":[{"find":"two weeks","replace":"three weeks"}]}"#
+        let (desk, _, _) = try make(reply: "CHANGE\n" + json)
+        defer { desk.close() }
+        let box = desk.controller.prompt, held = desk.controller.editor.held
+        func bottom() throws -> CGFloat {
+            let overlay = try #require(box.overlay)
+            overlay.layoutSubtreeIfNeeded()
+            return try #require(overlay.hosting).frame.minY + PromptBox.bleed
+        }
+        ask("make it three weeks", in: desk)
+        #expect(try abs(bottom() - PromptBox.bottomMargin) < 1)
+        await until("held") { !box.isWorking }
+        await desk.settleHeld()
+        #expect(held.rows == 1)
+        #expect(try bottom() >= PromptBox.bottomMargin + HeldRow.height)
+        held.keepTurn()
+        await desk.settleHeld()
+        #expect(held.rows == 0)
+        #expect(try abs(bottom() - PromptBox.bottomMargin) < 1)
+    }
+
     @Test func typingWhileTheChangeComesInLosesNothing() async throws {
         let json = #"{"changes":[{"find":"two weeks","replace":"three weeks"}]}"#
         let (desk, view, tap) = try make(reply: "CHANGE\n" + json)
