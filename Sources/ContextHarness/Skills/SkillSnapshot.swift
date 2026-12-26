@@ -125,7 +125,9 @@ public struct SkillSnapshot: Sendable, Equatable {
         return text
     }
 
-    private static let binaryExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "ico", "pdf"]
+    /// Word's, Excel's and PowerPoint's are templates a skill often comes with.
+    /// Those with macros in them (`docm`) are not here.
+    private static let binaryExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "ico", "pdf", "docx", "xlsx", "pptx"]
 
     /// A fingerprint of the scripts alone (their paths, marks and bytes). A yes
     /// to scripts is a yes to exactly this, and ends when a script changes.

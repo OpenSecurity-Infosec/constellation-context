@@ -503,6 +503,40 @@ private final class Bench {
         #expect(try SkillSnapshot.read(a.folder).fingerprint == second, ".DS_Store is ignored")
     }
 
+    @Test func aWordTemplateGoesAlongAndOneWithMacrosDoesNot() throws {
+        let bench = try Bench()
+        let skill = try bench.skill()
+        let word = Data([0x50, 0x4B, 0x03, 0x04, 0xFF, 0xFE])
+        try bench.copies.setEnabled("claude-code", true)
+        try word.write(to: skill.folder.appendingPathComponent("report.docx"))
+        #expect(try bench.copies.update(skill, target: "claude-code") == .copied)
+        try word.write(to: skill.folder.appendingPathComponent("report.docm"))
+        #expect(throws: SkillCopyError.unknownFile("report.docm")) { try bench.copies.update(skill, target: "claude-code") }
+    }
+
+    @Test func oneSkillsCopyIsTakenAwayAndTheOthersStay() throws {
+        let bench = try Bench()
+        let report = try bench.skill(), words = try bench.skill("severity-words")
+        try bench.copies.setEnabled("claude-code", true)
+        _ = bench.copies.sync(report)
+        _ = bench.copies.sync(words)
+        #expect(try bench.copies.remove("client-report", target: "claude-code"))
+        #expect(!FileManager.default.fileExists(atPath: bench.there().path))
+        #expect(FileManager.default.fileExists(atPath: bench.there("severity-words").path))
+        #expect(try bench.ledger.isEnabled("claude-code") && bench.ledger.record(skill: "client-report", target: "claude-code") == nil)
+        // Put back by the person's own press.
+        #expect(try bench.copies.update(report, target: "claude-code") == .copied)
+        // An edit over there stays, and so does its record.
+        try bench.write("client-report/SKILL.md", "edited over there\n", in: bench.claude)
+        #expect(try !bench.copies.remove("client-report", target: "claude-code"))
+        #expect(bench.text(bench.there()) == "edited over there\n")
+        #expect(try bench.ledger.record(skill: "client-report", target: "claude-code") != nil)
+        // One that was there before Context is not Context's to take.
+        try bench.write("mine/SKILL.md", "mine\n", in: bench.claude)
+        #expect(try !bench.copies.remove("mine", target: "claude-code"))
+        #expect(bench.text(bench.there("mine")) == "mine\n")
+    }
+
     // Proof: tests never touch the real ~/.claude.
     @Test func theRealClaudeFolderIsNeverTouched() throws {
         let real = ClaudeCodeSkillTarget.defaultRoot

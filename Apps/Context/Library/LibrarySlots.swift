@@ -39,6 +39,10 @@ struct LibraryNoteContext {
 enum LibraryKindViews {
     static var table: [AIFileKind: (LibraryNoteContext) -> AnyView] = [:]
     static var kindOf: (_ id: LibraryItemID, _ text: String) -> AIFileKind? = { _, _ in nil }
+    /// The small words in the middle of the header over such a page: "Skills".
+    static var titles: [AIFileKind: String] = [:]
+
+    static func title(for id: LibraryItemID, text: String) -> String? { kindOf(id, text).flatMap { titles[$0] } }
 
     static func view(for id: LibraryItemID, text: String, model: LibraryModel) -> AnyView? {
         guard let kind = kindOf(id, text), let make = table[kind] else { return nil }

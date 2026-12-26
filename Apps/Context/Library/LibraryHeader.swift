@@ -18,7 +18,11 @@ struct LibraryHeader: View {
     var body: some View {
         ZStack(alignment: .top) {
             if model.selection != nil { tiles }
-            if isFile, !model.file.name.isEmpty { title }
+            if isFile, !model.file.name.isEmpty {
+                title(TableNames.shown(model.file.name), spoken: "File \(TableNames.shown(model.file.name))")
+            } else if !isFile, let id = model.selection, let kind = LibraryKindViews.title(for: id, text: model.text) {
+                title(kind, spoken: kind)
+            }
         }
         .frame(height: ZenMetrics.headerHeight)
         .background {
@@ -30,8 +34,8 @@ struct LibraryHeader: View {
         }
     }
 
-    private var title: some View {
-        Text(TableNames.shown(model.file.name))
+    private func title(_ text: String, spoken: String) -> some View {
+        Text(text)
             .font(.system(size: 13))
             .foregroundStyle(Color.ctx(.tertiary))
             .lineLimit(1)
@@ -40,7 +44,7 @@ struct LibraryHeader: View {
             .padding(.horizontal, Self.tilesWidth + HeaderMetrics.tileTrailing + 12)
             .padding(.top, HeaderMetrics.titleTop)
             .allowsHitTesting(false)
-            .accessibilityLabel("File \(TableNames.shown(model.file.name))")
+            .accessibilityLabel(spoken)
     }
 
     private var tiles: some View {

@@ -174,20 +174,35 @@ public final class SkillCopies: Sendable {
         guard !enabled else { return [] }
         var removed: [String] = []
         for record in try ledger.records(target: id) {
-            guard let folder = target.folder(for: record.skill) else { continue }
-            guard let there = try? SkillSnapshot.read(folder, limits: limits) else {
-                // Already gone: nothing to remove. Anything unreadable stays.
-                if !FileManager.default.fileExists(atPath: folder.path), (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path)) == nil {
-                    try ledger.forget(skill: record.skill, target: id)
-                }
-                continue
-            }
-            guard there.fingerprint == record.sentHash else { continue }
-            do { try FileManager.default.removeItem(at: folder) } catch { continue }
-            try ledger.forget(skill: record.skill, target: id)
-            removed.append(record.skill)
+            if try takeAway(record, from: target) { removed.append(record.skill) }
         }
         return removed
+    }
+
+    /// Takes one skill's copy out of one app, and leaves the app's switch and
+    /// the other skills as they are. By the same rule: only a copy Context put
+    /// there that nobody has edited goes. False when it stays.
+    public func remove(_ skill: String, target id: String) throws -> Bool {
+        turn.lock(); defer { turn.unlock() }
+        let target = try find(id)
+        guard let record = try ledger.record(skill: skill, target: id) else { return false }
+        return try takeAway(record, from: target)
+    }
+
+    /// True when the copy was there, was Context's own, and is gone now.
+    private func takeAway(_ record: SkillCopyLedger.Record, from target: any SkillTarget) throws -> Bool {
+        guard let folder = target.folder(for: record.skill) else { return false }
+        guard let there = try? SkillSnapshot.read(folder, limits: limits) else {
+            // Already gone: nothing to remove. Anything unreadable stays.
+            if !FileManager.default.fileExists(atPath: folder.path), (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path)) == nil {
+                try ledger.forget(skill: record.skill, target: target.id)
+            }
+            return false
+        }
+        guard there.fingerprint == record.sentHash else { return false }
+        do { try FileManager.default.removeItem(at: folder) } catch { return false }
+        try ledger.forget(skill: record.skill, target: target.id)
+        return true
     }
 
     // MARK: - Steps
