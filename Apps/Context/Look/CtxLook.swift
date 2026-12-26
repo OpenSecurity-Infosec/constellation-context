@@ -438,6 +438,8 @@ struct CtxPageTitle: View {
 struct CtxTwoColumnPage<Left: View, Right: View>: View {
     var leftInset: CGFloat = 64
     var rightInset: CGFloat = 40
+    /// Where the line starts, for a page that runs up behind the window's title.
+    var lineTop: CGFloat = 0
     @ViewBuilder var left: () -> Left
     @ViewBuilder var right: () -> Right
 
@@ -452,6 +454,7 @@ struct CtxTwoColumnPage<Left: View, Right: View>: View {
                 Rectangle()
                     .fill(Color.ctx(.line))
                     .frame(width: 1)
+                    .padding(.top, lineTop)
                     .accessibilityHidden(true)
                 right()
                     .padding(.leading, rightInset)

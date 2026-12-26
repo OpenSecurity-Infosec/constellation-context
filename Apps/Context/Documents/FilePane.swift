@@ -17,6 +17,8 @@ struct FilePane {
     var close: () async -> Void = {}
     /// Unlike the others it can be changed, so it is saved before it goes.
     var board: OpenBoard?
+    /// The table's rows, filter and sort, when it is one.
+    var table: TablePaneModel?
 
     static func make(
         for file: FoundFile, marks: AIReadingModel, openOutside: @escaping () -> Void, onRetry: @escaping () -> Void = {},
@@ -49,7 +51,9 @@ struct FilePane {
             return try await TableFiles.open(url)
         }
         return FilePane(
-            view: AnyView(TablePane(model: model, title: "").padding(.top, ZenMetrics.headerHeight - 33)),
+            // Its list of tables reaches the top of the window, and its own
+            // measures leave room for the title and the tiles.
+            view: AnyView(TablePane(model: model, title: "")),
             refresh: {
                 let (table, sort, filter) = (model.selectedTable, model.sort, model.filter)
                 await model.close()
@@ -64,7 +68,8 @@ struct FilePane {
             close: {
                 gate.isClosed = true
                 await model.close()
-            })
+            },
+            table: model)
     }
 
     @MainActor private final class Gate { var isClosed = false }

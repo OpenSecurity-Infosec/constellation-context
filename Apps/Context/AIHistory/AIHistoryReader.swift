@@ -219,15 +219,58 @@ struct AIHistoryReader: Sendable {
         }
         func count(_ n: Int) -> String { n == 1 ? "1 note" : "\(n) notes" }
         let changed = notes([.kept, .undone]), waiting = notes([.waiting])
-        if changed > 0 { return (turn.onlyAddsTags ? "Tagged " : "Changed ") + count(changed) }
-        if waiting > 0 { return (turn.onlyAddsTags ? "Wants to tag " : "Wants to change ") + count(waiting) }
-        return (turn.onlyAddsTags ? "Wanted to tag " : "Wanted to change ") + count(turn.paths.count)
+        let tags = tags(turn) != nil
+        if changed > 0 { return (tags ? "Tagged " : "Changed ") + count(changed) }
+        if waiting > 0 { return (tags ? "Wants to tag " : "Wants to change ") + count(waiting) }
+        return (tags ? "Wanted to tag " : "Wanted to change ") + count(turn.paths.count)
+    }
+
+    /// The new tags every note of a tagging entry got, or nil when the entry
+    /// did something else. Tagging is: every note gets a tag, and all that
+    /// comes or goes is tags and links to other notes. Read from the changed
+    /// words, never from what the AI says it did. Empty when the notes have
+    /// no new tag in common.
+    static func tags(_ turn: AgentTurn) -> [String]? {
+        var added: [String: Set<String>] = [:], order: [String] = []
+        for change in turn.changes {
+            // Nobody tags with a page of text, and the list reads every entry.
+            guard change.find.utf8.count + change.replace.utf8.count <= 20_000 else { return nil }
+            let words = changedWords(change.find, change.replace)
+            let old = tagsAndLinks(words.a), new = tagsAndLinks(words.b)
+            guard let old, let new else { return nil }
+            let fresh = new.filter { !old.contains($0) }
+            added[change.path, default: []].formUnion(fresh)
+            order += fresh.filter { !order.contains($0) }
+        }
+        guard !added.isEmpty, added.values.allSatisfy({ !$0.isEmpty }) else { return nil }
+        return order.filter { tag in added.values.allSatisfy { $0.contains(tag) } }
+    }
+
+    /// The tags in `text` when it holds only tags and links (`[[Name]]`, or an
+    /// arrow and a name up to the end of the line); else nil.
+    private static func tagsAndLinks(_ text: String) -> [String]? {
+        let rest = text
+            .replacingOccurrences(of: #"(→\s*)?!?\[\[[^\]\n]+\]\]"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"→[^\n#]*"#, with: " ", options: .regularExpression)
+        let words = rest.split(whereSeparator: \.isWhitespace)
+        let areTags = words.allSatisfy { word in
+            word.first == "#" && word.dropFirst().contains(where: \.isLetter)
+                && word.dropFirst().allSatisfy { $0.isLetter || $0.isNumber || "-_/".contains($0) }
+        }
+        return areTags ? words.map(String.init) : nil
     }
 
     static func subline(_ turn: AgentTurn, sight: (String) -> NoteSight) -> String {
         let paths = turn.paths, count = turn.changes.count
         // The round initial names the AI, and "Kept" is the usual case.
         let states = turn.changes.map(\.state)
+        // "#vpn · 7 notes": a tag is words of the notes, so only when all may be shown.
+        if paths.count > 1, let tags = tags(turn), !tags.isEmpty, paths.allSatisfy({ sight($0) == .open }) {
+            return [
+                CleanText.line(tags.prefix(3).joined(separator: " "), limit: 60), "\(paths.count) notes",
+                states.allSatisfy { $0 == .kept } ? "" : stateText(states),
+            ].filter { !$0.isEmpty }.joined(separator: " \u{00A0}·\u{00A0} ")
+        }
         return [
             paths.count == 1 ? noteName(paths[0], sight(paths[0])) : "\(paths.count) notes",
             count == 1 ? "1 change" : "\(count) changes",

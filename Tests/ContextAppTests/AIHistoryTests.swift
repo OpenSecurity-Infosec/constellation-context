@@ -62,10 +62,11 @@ final class AIHistoryBench {
 
     /// A model that has read once and shows the newest entry.
     func model(
-        beforeChange: @escaping () -> Void = {}, afterChange: @escaping () -> Void = {}, reader: AIHistoryReader = .init()
+        beforeChange: @escaping () -> Void = {}, afterChange: @escaping () -> Void = {}, reader: AIHistoryReader = .init(),
+        clock: @escaping () -> Date = { Date() }
     ) async -> AIHistoryModel {
         let ws = ws
-        let model = AIHistoryModel(workspace: { ws }, beforeChange: beforeChange, afterChange: afterChange, reader: reader)
+        let model = AIHistoryModel(workspace: { ws }, beforeChange: beforeChange, afterChange: afterChange, reader: reader, clock: clock)
         await model.refresh()
         return model
     }
@@ -152,7 +153,7 @@ private final class ReadLog: @unchecked Sendable {
             let end = [2, 3].contains(i) ? "here, edited by hand." : "here."
             #expect(try b.text("Scratch/Note \(i).md") == "Sample note \(i)\n\nbody \(i) \(end)\n")
         }
-        #expect(model.rows.first?.subline == "7 notes \u{00A0}·\u{00A0} 7 changes \u{00A0}·\u{00A0} Undone")
+        #expect(model.rows.first?.subline == "#sampletag \u{00A0}·\u{00A0} 7 notes \u{00A0}·\u{00A0} Undone")
     }
 
     @Test func oneChangeKeptAndOneDropped() async throws {

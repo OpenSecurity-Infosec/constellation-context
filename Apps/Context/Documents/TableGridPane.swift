@@ -59,16 +59,20 @@ struct TablePane: View {
                     foot
                 }
             }
-            Text(TableNames.shown(title))
-                .font(.system(size: 13))
-                .foregroundStyle(Color.ctx(.tertiary))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: 600)
-                .padding(.top, 15)
-                .padding(.horizontal, 80) // clear of the window's buttons
-                .allowsHitTesting(false)
-                .accessibilityLabel("File \(TableNames.shown(title))")
+            // In the Library the header has the name.
+            if !title.isEmpty {
+                Text(TableNames.shown(title))
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.ctx(.tertiary))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 600)
+                    .frame(height: 20)
+                    .padding(.top, HeaderMetrics.titleTop)
+                    .padding(.horizontal, 80) // clear of the window's buttons
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("File \(TableNames.shown(title))")
+            }
         }
         .background(Color.ctx(.window))
         .ignoresSafeArea()
@@ -125,7 +129,8 @@ struct TablePane: View {
                     .font(.system(size: 14))
                     .foregroundStyle(Color.ctx(.secondary))
             }
-            .padding(.horizontal, 16)
+            .padding(.leading, 16)
+            .padding(.trailing, 14)
             .frame(height: TableLook.listRow)
             .background(
                 RoundedRectangle(cornerRadius: CtxMetrics.buttonRadius, style: .continuous)
@@ -154,7 +159,7 @@ struct TablePane: View {
     private var filterLine: some View {
         HStack(spacing: 20) {
             if let filter = model.filter {
-                HStack(spacing: 6) {
+                HStack(spacing: 3) {
                     Text("\(Text(TableNames.shown(filter.column)).foregroundStyle(Color.ctx(.secondary))) \(filter.op.label) \(filter.value)")
                         .lineLimit(1)
                         .truncationMode(.tail)
