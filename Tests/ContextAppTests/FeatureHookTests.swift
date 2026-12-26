@@ -39,7 +39,9 @@ private enum TestFeature: Feature {
     @Test func registryHasTheSixteenStubsAndTheyAddNothing() {
         #expect(FeatureRegistry.all.count == 16)
         let host = FeatureRegistry.makeHost()
-        #expect(host.windowMenuItems.isEmpty && host.noteMenuItems.isEmpty && host.editMenuItems.isEmpty)
+        // Ask, which is built, puts its one item in the Window menu.
+        #expect(host.windowMenuItems.map(\.id).filter { $0 != AskFeature.menuID }.isEmpty)
+        #expect(host.noteMenuItems.isEmpty && host.editMenuItems.isEmpty)
         #expect(host.headerTiles.isEmpty && host.editorExtensions.isEmpty)
     }
 
