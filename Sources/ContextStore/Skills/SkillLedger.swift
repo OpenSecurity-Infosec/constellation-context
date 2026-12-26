@@ -28,13 +28,20 @@ public struct SkillUse: Equatable, Sendable {
 public final class SkillLedger: @unchecked Sendable {
     public static let schemaVersion: Int32 = 1
     public static let fileName = "skilluse.sqlite"
+    /// Rows kept; when there are more, the oldest go. A looping client then
+    /// cannot grow the file without bound.
+    public static let mostRows = 10_000
+    static let longestReader = 64
+    static let longestNote = 512
 
     private let db: SQLiteDatabase
     private let lock = NSLock()
+    private let rowLimit: Int
 
     /// Opens (making it if need be) the file at `path`, or a private
     /// in-memory ledger for nil.
-    public init(path: String?, busyTimeoutMs: Int32 = 2_000) throws {
+    public init(path: String?, busyTimeoutMs: Int32 = 2_000, mostRows: Int = SkillLedger.mostRows) throws {
+        rowLimit = max(1, mostRows)
         db = try SQLiteDatabase(path: path, busyTimeoutMs: busyTimeoutMs)
         do {
             try db.migrate(to: Self.schemaVersion) { _, database in
@@ -65,15 +72,40 @@ public final class SkillLedger: @unchecked Sendable {
 
     // MARK: - Writing
 
+    /// What is stored is cleaned first: `reader` loses control characters and
+    /// is cut at 64 characters; `note` becomes a plain vault-relative path
+    /// (`./a.md` and `a//b.md` become `a.md` and `a/b.md`) or is not kept at
+    /// all when it is not one.
     public func record(_ use: SkillUse) throws {
+        let reader = Self.cleanReader(use.reader)
+        let note = use.note.flatMap(Self.cleanNote)
         try lock.withLock {
             _ = try db.execute(
                 "INSERT INTO skill_use (skill, note_id, reader, at, tokens) VALUES (?, ?, ?, ?, ?)",
                 bindings: [
-                    .text(use.skill), use.note.map { .text($0) } ?? .null, .text(use.reader),
+                    .text(use.skill), note.map { .text($0) } ?? .null, .text(reader),
                     .text(Self.stamp(use.at)), .int(Int64(max(0, use.tokens))),
                 ])
+            // Old rows go first, so the newest uses are what "Lately" shows.
+            _ = try db.execute(
+                "DELETE FROM skill_use WHERE id <= (SELECT MAX(id) FROM skill_use) - ?",
+                bindings: [.int(Int64(rowLimit))])
         }
+    }
+
+    static func cleanReader(_ text: String) -> String {
+        let kept = text.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0) }
+        let clean = String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespaces)
+        return clean.isEmpty ? "unknown" : String(clean.prefix(longestReader))
+    }
+
+    static func cleanNote(_ text: String) -> String? {
+        guard text.count <= longestNote, !text.hasPrefix("/"),
+              !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) })
+        else { return nil }
+        let parts = text.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
+        guard !parts.isEmpty, !parts.contains(".."), !parts.contains(where: { $0.hasPrefix(".") }) else { return nil }
+        return parts.joined(separator: "/")
     }
 
     // MARK: - Reading

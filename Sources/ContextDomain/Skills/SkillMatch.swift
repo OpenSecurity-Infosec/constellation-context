@@ -59,6 +59,8 @@ public struct SkillMatches: Equatable, Sendable {
     /// Would match, but the note says `skills-off:` for them.
     public let switchedOff: [SkillMatch]
 
+    public init(matches: [SkillMatch], switchedOff: [SkillMatch]) { (self.matches, self.switchedOff) = (matches, switchedOff) }
+
     public var names: [String] { matches.map(\.name) }
 
     /// Only this many skills go out with their text: the rest go out as names.

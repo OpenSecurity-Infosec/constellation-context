@@ -139,4 +139,28 @@ import Testing
         #expect(try shared.count(skill: "x") == 200)
         shared.close()
     }
+
+    @Test func readerAndNoteAreCleanedBeforeTheyAreKept() throws {
+        let ledger = try SkillLedger(path: nil)
+        try ledger.record(SkillUse(skill: "x", note: "./Clients//Halden/report.md", reader: "evil\nname\u{7}" + String(repeating: "z", count: 500), at: at(1)))
+        try ledger.record(SkillUse(skill: "x", note: "a\nb.md", reader: "\n\t", at: at(2)))
+        try ledger.record(SkillUse(skill: "x", note: "../../etc/passwd", reader: "r", at: at(3)))
+        try ledger.record(SkillUse(skill: "x", note: "/abs/path.md", reader: "r", at: at(4)))
+        try ledger.record(SkillUse(skill: "x", note: "Notes/.hidden/a.md", reader: "r", at: at(5)))
+        try ledger.record(SkillUse(skill: "x", note: String(repeating: "a/", count: 400) + "b.md", reader: "r", at: at(6)))
+        let uses = try ledger.lately(skill: "x", limit: 10)
+        #expect(uses.count == 6)
+        #expect(uses.map(\.note) == [nil, nil, nil, nil, nil, "Clients/Halden/report.md"])
+        let long = try #require(uses.last)
+        #expect(long.reader.count == 64 && long.reader.hasPrefix("evilname") && !long.reader.contains("\n"))
+        #expect(uses[4].reader == "unknown")
+    }
+
+    @Test func theOldestRowsGoWhenThereAreTooMany() throws {
+        let ledger = try SkillLedger(path: nil, mostRows: 5)
+        for n in 0..<12 { try ledger.record(SkillUse(skill: "x", reader: "r\(n)", at: at(Double(n)))) }
+        #expect(try ledger.count(skill: "x") == 5)
+        #expect(try ledger.lately(skill: "x", limit: 10).map(\.reader) == ["r11", "r10", "r9", "r8", "r7"])
+        #expect(SkillLedger.mostRows >= 1_000)
+    }
 }

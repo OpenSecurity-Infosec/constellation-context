@@ -137,6 +137,7 @@ public struct ReadNoteTool: ContextTool {
         if page == 1, let block = await SkillCatalog(context: context, gate: FileGate(vault: workspace.vault, largestFile: maker.limits.fileBytes))
             .block(forNote: canonical, text: text) {
             withSkills = true
+            BlackOutTally.current?.add(block.secrets)
             fields["skills"] = .array(block.shown.map { .object(["name": .string($0.name), "description": .string($0.description)]) })
             var lines = block.shown.map { "- \($0.name): \($0.description)" }
             if !block.namesOnly.isEmpty {

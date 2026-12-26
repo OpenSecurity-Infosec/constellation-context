@@ -324,4 +324,67 @@ import Testing
         #expect(!raw.contains("Lead with what it means") && !raw.contains("Write a client report"))
         #expect(raw.contains("client-report"))
     }
+
+    // MARK: - Review fixes
+
+    @Test func readSkillRefusesASkillTheNoteSwitchedOffAndDoesNotCountIt() async throws {
+        let desk = try await standardDesk()
+        try desk.put("---\nskills-off: [client-report]\n---\n# Halden\n\n#finding\n", "Clients/Halden/off.md")
+        try await desk.buildIndex()
+        let api = await desk.ai()
+        let off = try await api.call("read_skill", arguments: ["name": .string("client-report"), "note": .string("Clients/Halden/off.md")])
+        #expect(off.isError && off.plainText.contains("switched off") && !off.plainText.contains("Lead with what it means"))
+        #expect(try desk.ledger().count(skill: "client-report") == 0)
+        // Without the note it is still there for whoever asks.
+        #expect(!(try await api.call("read_skill", arguments: ["name": .string("client-report")])).isError)
+    }
+
+    @Test func readSkillDoesNotWriteANoteTheSkillDoesNotComeWithOrAnAIMayNotSee() async throws {
+        let desk = try await standardDesk()
+        try desk.put("# Private\n\n#private #finding\n", "Clients/Halden/secret.md")
+        try await desk.buildIndex()
+        let api = await desk.ai()
+        for note in ["Scratch/elsewhere.md", "Clients/Halden/secret.md", "Clients/Halden/missing.md"] {
+            let answer = try await api.call("read_skill", arguments: ["name": .string("severity-words"), "note": .string(note)])
+            #expect(!answer.isError, "\(note)")
+        }
+        let uses = try desk.ledger().lately(skill: "severity-words")
+        #expect(uses.count == 3 && uses.allSatisfy { $0.note == nil })
+        _ = try await api.call("read_skill", arguments: ["name": .string("severity-words"), "note": .string("./Clients//Halden/report.md")])
+        // A path that is not plain is not looked up, so it is not written.
+        #expect(try desk.ledger().lately(skill: "severity-words").first?.note == nil)
+        _ = try await api.call("read_skill", arguments: ["name": .string("severity-words"), "note": .string("Clients/Halden/report.md")])
+        #expect(try desk.ledger().lately(skill: "severity-words").first?.note == "Clients/Halden/report.md")
+    }
+
+    @Test func aPasswordInASkillDescriptionIsBlackedOutInReadNote() async throws {
+        let desk = try Desk()
+        try desk.skill("client-report", "Use when asked. password: \(Self.password)", tags: "report")
+        try desk.put("# Note #report\n", "Scratch/n.md")
+        try await desk.buildIndex()
+        let note = try await read(await desk.ai(), "Scratch/n.md")
+        #expect(!note.isError && skills(note).map(\.name) == ["client-report"])
+        #expect(!note.plainText.contains("Zebra-41x") && !("\(note.structuredContent as Any)").contains("Zebra-41x"))
+    }
+
+    @Test func manySkillsOnlyTheMatchingOnesAreOfferedAndReadSkillStillFindsOne() async throws {
+        let desk = try Desk()
+        for n in 0..<120 { try desk.skill("filler-\(n)", "Filler number \(n).", tags: "other\(n)") }
+        try desk.skill("client-report", "Reports.", tags: "report")
+        try desk.put("# Note #report\n", "Scratch/n.md")
+        try await desk.buildIndex()
+        let api = await desk.ai()
+        #expect(skills(try await read(api, "Scratch/n.md")).map(\.name) == ["client-report"])
+        let one = try await api.call("read_skill", arguments: ["name": .string("filler-77")])
+        #expect(!one.isError && one.plainText.contains("Do it."))
+        #expect(try desk.ledger().count(skill: "filler-77") == 1)
+    }
+
+    @Test func aHugeReaderNameIsCutInTheLedger() async throws {
+        let desk = try await standardDesk()
+        let api = await desk.ai(name: String(repeating: "q", count: 300))
+        _ = try await api.call("read_skill", arguments: ["name": .string("client-report")])
+        let reader = try #require(try desk.ledger().lately(skill: "client-report").first?.reader)
+        #expect(reader.count <= 64)
+    }
 }

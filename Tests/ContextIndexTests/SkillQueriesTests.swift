@@ -153,4 +153,60 @@ import Testing
         #expect(some.count == IndexReader.mostSkills)
         #expect(some.allSatisfy { $0.isUsable })
     }
+
+    @Test func oneSkillIsAskedForByNameAndOnlyThatOneIsRead() async throws {
+        let vault = try vault()
+        let (_, reader) = try await vault.built()
+        #expect(names(try await reader.skills(includePrivate: false, named: "severity-words")) == ["severity-words"])
+        #expect(try await reader.skills(includePrivate: false, named: "nothing").isEmpty)
+        // A private skill asked for by name is still left out for an AI.
+        #expect(try await reader.skills(includePrivate: false, named: "secret-skill").isEmpty)
+        #expect(names(try await reader.skills(includePrivate: true, named: "secret-skill")) == ["secret-skill"])
+    }
+
+    @Test func aNoteAnAIMayNotSeeBringsNothingEvenWhenAsked() async throws {
+        let vault = try vault()
+        try vault.write("Clients/Halden/secret.md", "# Secret\n\n#retest #private\n")
+        let (_, reader) = try await vault.built()
+        let text = "# Secret\n\n#retest #private\n"
+        let ai = try await reader.skills(forNote: "Clients/Halden/secret.md", text: text, includePrivate: false)
+        #expect(ai.entries.isEmpty && ai.matches.names.isEmpty)
+        // A note that is not there brings nothing either, whatever text is given.
+        let missing = try await reader.skills(forNote: "Clients/Halden/missing.md", text: "#retest", includePrivate: false)
+        #expect(missing.entries.isEmpty)
+        // The person's own screen still sees what it would bring.
+        let person = try await reader.skills(forNote: "Clients/Halden/secret.md", text: text, includePrivate: true)
+        #expect(person.matches.names.contains("client-report"))
+    }
+
+    @Test func aSkillWithAHandWrittenListSaysWhatToFix() async throws {
+        let vault = try vault()
+        try vault.write("Skills/listed/SKILL.md", "---\nname: listed\ndescription: Has a list.\nmetadata:\n  context-tags: [report, retest]\n---\nbody\n")
+        let (_, reader) = try await vault.built()
+        #expect(!names(try await reader.skills(includePrivate: false)).contains("listed"))
+        let person = try await reader.skills(includePrivate: true)
+        let listed = try #require(person.first { $0.folder == "listed" })
+        #expect(listed.problems.contains(.metadataNotText) && !listed.isUsable)
+        #expect(listed.warning?.contains("plain text") == true)
+        let fine = try #require(person.first { $0.folder == "client-report" })
+        #expect(fine.warning == nil)
+    }
+
+    @Test func aRowHasAShortLineAndATagShowsExampleNotes() async throws {
+        let vault = try vault()
+        try vault.write("Birch/retest.md", "# Birch report, October\n\n#retest three fixed\n")
+        try vault.write("Birch/private.md", "# Secret retest\n\n#retest #private\n")
+        let (_, reader) = try await vault.built()
+        let entry = try #require(try await reader.skills(includePrivate: false, named: "client-report").first)
+        #expect(entry.short == "Write a client report the way we do it")
+        let long = SkillEntry(path: "Skills/a/SKILL.md", folder: "a", file: SkillFile(parsing: "---\nname: a\ndescription: " + String(repeating: "w", count: 300) + "\n---\n"),
+                              problems: [], isHiddenFromAI: false, modified: Date(), withIt: [])
+        #expect(long.short.count == 60 && long.short.hasSuffix("\u{2026}"))
+        let preview = try await reader.skills(bringingTag: "retest", includePrivate: false)
+        let titles = preview.exampleNotes.map(\.title)
+        #expect(titles.contains("Birch report, October") && !titles.contains("Secret retest"))
+        #expect(preview.exampleNotes.count <= 3 && !preview.notesAreCapped)
+        let person = try await reader.skills(bringingTag: "retest", includePrivate: true)
+        #expect(person.exampleNotes.count <= 3)
+    }
 }
