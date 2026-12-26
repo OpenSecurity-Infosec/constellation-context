@@ -57,12 +57,14 @@ final class TagBench {
         try await until("the list") { self.list.isOpen }
     }
 
-    func key(_ code: UInt16, _ characters: String) throws {
-        tv.keyDown(with: try #require(NSEvent.keyEvent(
+    func event(_ code: UInt16, _ characters: String) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: tv.window?.windowNumber ?? 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
-            isARepeat: false, keyCode: code)))
+            isARepeat: false, keyCode: code))
     }
+
+    func key(_ code: UInt16, _ characters: String) throws { tv.keyDown(with: try event(code, characters)) }
 
     func down() throws { try key(125, "\u{F701}") }
     func enter() throws { try key(36, "\r") }
@@ -158,6 +160,23 @@ final class TagBench {
             bench.type(quiet)
             #expect(!bench.list.isOpen, "\(quiet)")
         }
+    }
+
+    /// Vim would take Return and the arrows first; the list sees them before.
+    @Test func inVimTheListHasItsKeysWhileInserting() async throws {
+        let bench = try await TagBench("Birch\n")
+        defer { bench.tv.setVim(on: false); bench.end() }
+        bench.tv.setVim(on: true)
+        if bench.tv.vim?.engine.mode != .insert { bench.type("A") }
+        try #require(bench.tv.vim?.engine.mode == .insert)
+        try await bench.open("#ret")
+        #expect(try bench.list.beforeVim(bench.event(125, "\u{F701}")) && bench.list.list.markedSkill?.name == "client-report")
+        #expect(try bench.list.beforeVim(bench.event(126, "\u{F700}")) && bench.list.beforeVim(bench.event(36, "\r")))
+        #expect(bench.tv.string == "Birch\n#retest" && !bench.list.isOpen)
+        // Esc is Vim's own, and closes the list on the way.
+        try await bench.open(" #rep")
+        try bench.escape()
+        #expect(!bench.list.isOpen && bench.tv.vim?.engine.mode == .normal)
     }
 
     @Test func aNoteKeptFromAIsSaysSo() async throws {

@@ -261,7 +261,7 @@ final class TagSkillsExtension: EditorExtension {
         return textView?.vim == nil
     }
 
-    private func beforeVim(_ event: NSEvent) -> Bool {
+    func beforeVim(_ event: NSEvent) -> Bool {
         guard isOpen, let view = textView, view.vim != nil, event.window === view.window, view.window?.firstResponder === view, !view.hasMarkedText() else { return false }
         return handle(event)
     }
