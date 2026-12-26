@@ -1085,7 +1085,7 @@ final class ContextTextView: NSTextView {
             .paragraphStyle: ContextTheme.titleParagraph,
         ]) { _, new in new }
         titleBelowProperties = CanvasTypography.propertiesRange(in: storage.mutableString).map { _ in CanvasTypography.titleRange(in: string)?.location ?? .max }
-        let titleRange = titlesFirstLine ? CanvasTypography.titleRange(in: string).flatMap { NSIntersectionRange($0, lines).length > 0 ? $0 : nil } : nil
+        let titleRange = titlesFirstLine && (lines.location == 0 || titleBelowProperties != nil) ? CanvasTypography.titleRange(in: string).flatMap { NSIntersectionRange($0, lines).length > 0 ? $0 : nil } : nil
         storage.beginEditing()
         if storage.length > 0 {
             storage.setAttributes(body, range: lines)

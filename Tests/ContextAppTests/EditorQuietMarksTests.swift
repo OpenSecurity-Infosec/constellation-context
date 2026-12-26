@@ -232,6 +232,69 @@ import Testing
         #expect((2...4).map { drawn(tv, $0) } == ["new", "A bold word", "- `x` and _y_"])
     }
 
+    /// Whatever is done to a page, what is on it is what a page opened afresh
+    /// with the same text and the same selection has. Asked of the paragraphs
+    /// TextKit laid out, not made again for the question.
+    @Test(arguments: [1, 2, 3, 4]) func aPageThatIsWorkedOnLooksLikeAFreshOne(seed: UInt64) throws {
+        var state = seed &* 0x9E37_79B9_7F4A_7C15
+        func random(_ limit: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((state >> 33) % UInt64(max(1, limit)))
+        }
+        func laidOut(_ tv: ContextTextView) -> [String] {
+            lay(tv)
+            var out: [String] = []
+            tv.textLayoutManager?.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
+                guard let paragraph = (fragment.textElement as? NSTextParagraph)?.attributedString else { return true }
+                var line = ""
+                paragraph.enumerateAttribute(.font, in: NSRange(location: 0, length: paragraph.length)) { font, part, _ in
+                    let words = (paragraph.string as NSString).substring(with: part)
+                    line += (font as? NSFont)?.pointSize ?? 18 < 1 ? "<\(words)>" : words
+                }
+                out.append(line)
+                return true
+            }
+            return out
+        }
+        let desk = try Desk(Self.obsidian)
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        let pieces = ["**", "*", "_", "`", "# ", "\n", "\n\n", "a", " word ", "[[", "]]", "[x](y)", "```\n", "---\n", "**b**", "é", "👩‍👩‍👧"]
+        var leftOut = 0
+        for step in 0..<150 {
+            let length = (tv.string as NSString).length
+            var done = ""
+            switch random(9) {
+            case 0, 1, 2:
+                done = pieces[random(pieces.count)]
+                tv.insertText(done, replacementRange: tv.selectedRange())
+            case 3: done = "delete"; tv.deleteBackward(nil)
+            case 4: done = "undo"; tv.stepThroughHistory(undo: true)
+            case 5: done = "redo"; tv.stepThroughHistory(undo: false)
+            case 6:
+                done = "outside"
+                let at = (tv.string as NSString).lineRange(for: NSRange(location: random(length), length: 0)).location
+                tv.show((tv.string as NSString).replacingCharacters(in: NSRange(location: at, length: 0), with: "from **elsewhere**\n"), asStep: false)
+            case 7:
+                done = "select"
+                let at = (tv.string as NSString).rangeOfComposedCharacterSequence(at: random(max(1, length - 1))).location
+                tv.setSelectedRange((tv.string as NSString).rangeOfComposedCharacterSequences(for: NSRange(location: at, length: min(random(60), length - at))))
+            default:
+                done = "caret"
+                tv.setSelectedRange(NSRange(location: length == 0 ? 0 : (tv.string as NSString).rangeOfComposedCharacterSequence(at: random(max(1, length - 1))).location, length: 0))
+            }
+            let fresh = ContextTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 500))
+            fresh.string = tv.string
+            fresh.setSelectedRange(tv.selectedRange())
+            fresh.refreshStyling()
+            let now = laidOut(tv), wanted = laidOut(fresh)
+            #expect(now == wanted, "seed \(seed), step \(step): \(done), \(tv.selectedRange())")
+            guard now == wanted else { return }
+            leftOut += wanted.count { $0.contains("<") }
+        }
+        #expect(leftOut > 150, "\(leftOut) lines without their marks")
+    }
+
     @Test func everythingElseSeesTheWholeText() throws {
         let desk = try Desk(Self.obsidian)
         defer { desk.close() }
@@ -376,8 +439,8 @@ import Testing
 
     /// Only the line the caret left and the one it came to are laid out anew.
     @Test func aBigNoteCostsTwoLines() throws {
-        let line = "a line with **bold** words and `code`\n", count = 100_000
-        let desk = try Desk("# Title\n" + String(repeating: line, count: count) + "end")
+        let line = "a line with **bold** words and `code`\n", plain = "a line with plain words and not code \n", count = 100_000
+        let desk = try Desk("# Title\n" + String(repeating: line + plain + plain + plain, count: count / 4) + "end")
         defer { desk.close() }
         let tv = try desk.overlayView(), storage = try #require(tv.textStorage)
         final class Seen: @unchecked Sendable { var letters = 0, edits = 0 }
@@ -389,31 +452,12 @@ import Testing
         }
         defer { NotificationCenter.default.removeObserver(token) }
         let size = (line as NSString).length
-        for place in [count / 2, count / 2 + 1, 3, count - 1] {
+        for place in [count / 2, count / 2 + 1, 4, count - 4] {
             seen.letters = 0
             seen.edits = 0
             tv.setSelectedRange(NSRange(location: 8 + place * size + 5, length: 0))
             #expect(seen.letters <= 2 * size && seen.edits <= 2)
         }
-        /// One thing timed a few times, the quickest counts: the Mac is shared.
-        func time(_ name: String, _ count: Int = 5, _ body: (Int) -> Void) {
-            var best = Double.infinity
-            for n in 0..<count {
-                let started = Date()
-                body(n)
-                best = min(best, Date().timeIntervalSince(started))
-            }
-            print("bench \(name): \(Int(best * 1_000_000)) us")
-        }
-        time("caret far away") { tv.setSelectedRange(NSRange(location: 8 + ($0 % 2 == 0 ? 50_000 : 3 + $0) * size, length: 0)) }
-        time("caret one line down", 20) { tv.setSelectedRange(NSRange(location: 8 + (50_000 + $0) * size, length: 0)) }
-        time("everything selected and not", 3) { _ in
-            tv.setSelectedRange(NSRange(location: 0, length: (tv.string as NSString).length))
-            tv.setSelectedRange(NSRange(location: 8 + 50_000 * size, length: 0))
-        }
-        time("a key", 8) { _ in desk.type("x", into: tv) }
-        time("return and back", 3) { _ in tv.insertNewline(nil); tv.deleteBackward(nil) }
-        time("all of it styled", 2) { _ in tv.refreshStyling() }
     }
 
     /// Above the caret a long address goes away and its line gets shorter:

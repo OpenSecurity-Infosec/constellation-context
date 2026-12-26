@@ -53,13 +53,23 @@ enum MarkdownStyling {
             }
         }
 
-        func meets(_ range: NSRange) -> Bool {
+        /// The first that ends behind a place.
+        private func first(after place: Int) -> Int {
             var low = 0, high = all.count
             while low < high {
                 let middle = (low + high) / 2
-                if NSMaxRange(all[middle]) > range.location { high = middle } else { low = middle + 1 }
+                if NSMaxRange(all[middle]) > place { high = middle } else { low = middle + 1 }
             }
-            return low < all.count && all[low].location < NSMaxRange(range)
+            return low
+        }
+
+        func meets(_ range: NSRange) -> Bool {
+            let index = first(after: range.location)
+            return index < all.count && all[index].location < NSMaxRange(range)
+        }
+
+        func parts(in range: NSRange) -> [NSRange] {
+            all[first(after: range.location)...].prefix { $0.location < NSMaxRange(range) }.map { NSIntersectionRange($0, range) }
         }
     }
 
@@ -67,14 +77,42 @@ enum MarkdownStyling {
     ///   code fences reach over a line, and those are always looked up in all.
     /// - Parameter title: the line set as the title, whose type stays.
     static func apply(to storage: NSTextStorage, lines: NSRange? = nil, title: NSRange? = nil) {
-        let string = storage.string, text = storage.mutableString
+        let text = storage.mutableString
         let full = NSRange(location: 0, length: storage.length), lines = lines ?? full
-        func matches(_ pattern: NSRegularExpression?, in range: NSRange) -> [NSTextCheckingResult] {
-            pattern?.matches(in: string, range: range) ?? []
+        // Match each fence character separately so a longer closing fence is valid.
+        // Backtick info strings cannot contain backticks (CommonMark).
+        var fences: [NSRange] = []
+        if hasMarks("```", "~~~", in: text, full) {
+            let string = storage.string
+            fences = [fenceTicks, fenceTildes].flatMap { $0?.matches(in: string, range: full) ?? [] }.map(\.range)
         }
+        let isFence = Ranges(fences)
+        // The lines at the top that Obsidian calls properties are no Markdown.
+        let properties = CanvasTypography.propertiesRange(in: text)
+        storage.beginEditing()
+        defer { storage.endEditing() }
+        // A part at a time, from the top. An attributed string keeps its runs
+        // in a row, and putting one in moves all that come after it: a pass
+        // over the whole of a long note for each kind of mark took minutes.
+        var start = lines.location
+        while start < NSMaxRange(lines) {
+            let end = min(start + 8_000, NSMaxRange(lines))
+            let part = text.lineRange(for: NSRange(location: start, length: end - start))
+            apply(to: storage, part: part, fences: isFence.parts(in: part), properties: properties.map { NSIntersectionRange($0, part) }.flatMap { $0.length > 0 ? $0 : nil }, title: title)
+            start = NSMaxRange(part)
+        }
+    }
+
+    /// Places in here count from the start of `part`, except in `storage`.
+    private static func apply(to storage: NSTextStorage, part: NSRange, fences: [NSRange], properties: NSRange?, title: NSRange?) {
+        let string = storage.mutableString.substring(with: part), text = string as NSString
+        let lines = NSRange(location: 0, length: part.length)
+        func shift(_ range: NSRange, by offset: Int) -> NSRange { NSRange(location: range.location + offset, length: range.length) }
+        func matches(_ pattern: NSRegularExpression?) -> [NSTextCheckingResult] { pattern?.matches(in: string, range: lines) ?? [] }
+        func set(_ attributes: [NSAttributedString.Key: Any], _ range: NSRange) { storage.addAttributes(attributes, range: shift(range, by: part.location)) }
         func quiet(_ marks: NSRange...) {
             let mark = QuietMark()
-            for range in marks { storage.addAttribute(.quietMark, value: mark, range: range) }
+            for range in marks { set([.quietMark: mark], range) }
         }
         func edge(_ range: NSRange, _ length: Int, atEnd: Bool = false) -> NSRange {
             NSRange(location: atEnd ? NSMaxRange(range) - length : range.location, length: length)
@@ -82,49 +120,34 @@ enum MarkdownStyling {
         func isBlank(_ range: NSRange) -> Bool {
             text.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, range: range).location == NSNotFound
         }
-        let size = ContextTheme.bodyFont.pointSize
-        storage.beginEditing()
-        defer { storage.endEditing() }
+        let fences = fences.map { shift($0, by: -part.location) }, properties = properties.map { [shift($0, by: -part.location)] } ?? []
+        for range in properties { set([.foregroundColor: ContextTheme.color(.tertiary)], range) }
+        let isPlain = Ranges(fences + properties)
+        let spans = hasMarks("`", in: text, lines) ? matches(codeSpan).filter { !isPlain.meets($0.range) } : []
+        var names = fences + properties + spans.map(\.range)
+        let isCode = Ranges(names)
 
-        // Match each fence character separately so a longer closing fence is valid.
-        // Backtick info strings cannot contain backticks (CommonMark).
-        var fences: [NSRange] = []
-        if hasMarks("```", "~~~", in: text, full) {
-            fences = (matches(fenceTicks, in: full) + matches(fenceTildes, in: full))
-                .map { NSIntersectionRange($0.range, lines) }.filter { $0.length > 0 }
-        }
-        // The lines at the top that Obsidian calls properties are no Markdown.
-        let properties = CanvasTypography.propertiesRange(in: text).map { NSIntersectionRange($0, lines) }
-        if let properties, properties.length > 0 { storage.addAttribute(.foregroundColor, value: ContextTheme.color(.tertiary), range: properties) }
-        let plain = Ranges(fences + [properties].compactMap { $0 })
-
-        var code = fences, spans: [NSTextCheckingResult] = []
-        for match in matches(codeSpan, in: lines) where !plain.meets(match.range) {
-            spans.append(match)
-            code.append(match.range)
-        }
-        let isCode = Ranges(code + [properties].compactMap { $0 })
-
-        var types: [Int: [NSAttributedString.Key: Any]] = [:]
-        for match in matches(heading, in: lines) where !isCode.meets(match.range) {
-            let line = text.lineRange(for: match.range)
-            if line.location != title?.location {
-                let level = match.range(at: 1).length
-                let type = types[level] ?? [.font: ContextTheme.headingFont(level), .paragraphStyle: ContextTheme.headingParagraph(level)]
-                types[level] = type
-                storage.addAttributes(type, range: line)
+        if hasMarks("#", in: text, lines) {
+            var types: [Int: [NSAttributedString.Key: Any]] = [:]
+            for match in matches(heading) where !isCode.meets(match.range) {
+                let line = text.lineRange(for: match.range), end = NSMaxRange(match.range)
+                if line.location + part.location != title?.location {
+                    let level = match.range(at: 1).length
+                    let type = types[level] ?? [.font: ContextTheme.headingFont(level), .paragraphStyle: ContextTheme.headingParagraph(level)]
+                    types[level] = type
+                    set(type, line)
+                }
+                // While it shows, it recedes.
+                set([.foregroundColor: ContextTheme.color(.tertiary)], match.range)
+                if !isBlank(NSRange(location: end, length: NSMaxRange(line) - end)) { quiet(match.range) }
             }
-            // While it shows, it recedes.
-            storage.addAttribute(.foregroundColor, value: ContextTheme.color(.tertiary), range: match.range)
-            let end = NSMaxRange(match.range)
-            if !isBlank(NSRange(location: end, length: NSMaxRange(line) - end)) { quiet(match.range) }
         }
 
         // What is a name or an address and not words: its * and _ are its own.
-        var names = code + [properties].compactMap { $0 }, links: [NSRange] = []
-        func isEmbed(_ range: NSRange) -> Bool { range.location > lines.location && text.character(at: range.location - 1) == 0x21 }
+        var links: [NSRange] = []
+        func isEmbed(_ range: NSRange) -> Bool { range.location > 0 && text.character(at: range.location - 1) == 0x21 }
         if hasMarks("[[", in: text, lines) {
-            for match in matches(wikiLink, in: lines) where !isCode.meets(match.range) {
+            for match in matches(wikiLink) where !isCode.meets(match.range) {
                 links.append(match.range)
                 names.append(match.range)
                 let words = match.range(at: 1)
@@ -132,32 +155,33 @@ enum MarkdownStyling {
             }
         }
         if hasMarks("](", in: text, lines) {
-            for match in matches(webLink, in: lines) where !isCode.meets(match.range) {
+            for match in matches(webLink) where !isCode.meets(match.range) {
                 links.append(match.range)
                 let end = NSMaxRange(match.range(at: 1)), rest = NSRange(location: end, length: NSMaxRange(match.range) - end)
                 names.append(rest)
                 if !isEmbed(match.range) { quiet(edge(match.range, 1), rest) }
             }
         }
-        if hasMarks("://", in: text, lines) { names += matches(address, in: lines).map(\.range) }
+        if hasMarks("://", in: text, lines) { names += matches(address).map(\.range) }
         let isName = Ranges(names)
 
         func emphasize(_ pattern: NSRegularExpression?, _ length: Int, strong: Bool, slanted: Bool) {
-            for match in matches(pattern, in: lines) {
+            for match in matches(pattern) {
                 let start = edge(match.range, length), end = edge(match.range, length, atEnd: true)
                 guard !isName.meets(start), !isName.meets(end) else { continue }
                 var fonts: [(NSFont, NSRange)] = []
-                storage.enumerateAttribute(.font, in: match.range) { font, part, _ in
+                storage.enumerateAttribute(.font, in: shift(match.range, by: part.location)) { font, run, _ in
                     var font = font as? NSFont ?? ContextTheme.bodyFont
                     if strong { font = ContextTheme.strongFont(on: font) }
                     if slanted { font = ContextTheme.slantedFont(on: font) }
-                    fonts.append((font, part))
+                    fonts.append((font, run))
                 }
-                for (font, part) in fonts { storage.addAttribute(.font, value: font, range: part) }
+                for (font, run) in fonts { storage.addAttribute(.font, value: font, range: run) }
                 quiet(start, end)
             }
         }
-        if hasMarks("*", in: text, lines) {
+        let hasStars = hasMarks("*", in: text, lines)
+        if hasStars {
             emphasize(strongEmphasis, 3, strong: true, slanted: true)
             emphasize(strong, 2, strong: true, slanted: false)
         }
@@ -166,20 +190,18 @@ enum MarkdownStyling {
             emphasize(strongLines, 2, strong: true, slanted: false)
             emphasize(emphasisLines, 1, strong: false, slanted: true)
         }
-        if hasMarks("*", in: text, lines) { emphasize(emphasis, 1, strong: false, slanted: true) }
+        if hasStars { emphasize(emphasis, 1, strong: false, slanted: true) }
 
-        for pattern in [listMarker, quote] {
-            for match in matches(pattern, in: lines) where !isCode.meets(match.range) {
-                storage.addAttribute(.foregroundColor, value: ContextTheme.color(.secondary), range: match.range)
-            }
+        for match in matches(listMarker) + matches(quote) where !isCode.meets(match.range) {
+            set([.foregroundColor: ContextTheme.color(.secondary)], match.range)
         }
-        for range in links {
-            storage.addAttributes([.foregroundColor: ContextTheme.color(.accent), .underlineStyle: NSUnderlineStyle.single.rawValue], range: range)
-        }
-        let mono: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular), .foregroundColor: ContextTheme.color(.secondary)]
-        for range in fences { storage.addAttributes(mono, range: range) }
+        for range in links { set([.foregroundColor: ContextTheme.color(.accent), .underlineStyle: NSUnderlineStyle.single.rawValue], range) }
+        let mono: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: ContextTheme.bodyFont.pointSize, weight: .regular), .foregroundColor: ContextTheme.color(.secondary),
+        ]
+        for range in fences { set(mono, range) }
         for match in spans {
-            storage.addAttributes(mono, range: match.range)
+            set(mono, match.range)
             let ticks = match.range(at: 1).length
             if !isBlank(match.range(at: 2)) { quiet(edge(match.range, ticks), edge(match.range, ticks, atEnd: true)) }
         }

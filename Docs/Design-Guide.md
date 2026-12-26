@@ -51,6 +51,7 @@ System sans for the interface and the body; the system serif (New York) for titl
 | Page title | New York regular 36, line 46 |
 | Body | 18, line 28, 10 between lines (each line is its own paragraph) |
 | Title to body | 30 |
+| Headings below the title | sans semibold: `##` 19 and smaller ones 18, line 28; a second `#` 22, line 32; 18 above and 6 below |
 | Column | 640 wide, scaling with the text size, never closer than 32 to the window's sides |
 | Title top | 96 from the window's top in a tall window, less in a short one; lines never pass under the header row |
 | Caret | accent, 2 wide |
@@ -110,7 +111,7 @@ All live in `Apps/Context/Look/`. Use them; do not restyle a control in place. E
 - **Library.** Sources, note list and editor, but zen: it opens as the note alone. The pointer at the left edge (or ⌃⌘S) slides in the sources and the list. Read/Edit (⌘E) and the note's actions sit in a header that fades in at the top edge.
 - **Settings.** Tabs along the top, a serif page title, rows of 16 point text with their controls at the right; two columns where a page has a second list (keys, AIs).
 - **Settings inspector.** A panel that slides in from the right edge (⋯ › Show Inspector; ⌥⌘I is What the AI Gets) with the current pad's project documents, delivery targets, AI model and text size. The window grows to make room so the text stays put.
-- **Canvas editor.** Markdown is styled inline as you type, not shown in a split preview. The file on disk stays plain Markdown.
+- **Canvas editor.** Markdown is styled inline as you type, not shown in a split preview. Its marks (`#`, `**`, `_`, backticks, a link's brackets and address) show only on the lines the caret or the selection is on; list bullets, checkboxes, quotes and fences always show. The file on disk stays plain Markdown.
 - **Held changes.** What an AI holds for the person is drawn on the page and is never in its text: old words struck, new ones on a light accent wash with the AI's name, a bar in the margin. Undo and Keep take the name's place under the pointer or the keys. One pill at the bottom is for all of that AI's work. Nothing moves the caret or the line it is on.
 - **Prompt box.** Hidden at rest: nothing is drawn. ⌘J opens it with the caret in it. The pointer in the bottom band shows a faint, see-through pill at the page's column width, above the note-position dots and the Vim line; a click or ⌘J makes it solid. It fades when the pointer leaves or the person types in the note, unless words are in it; Esc closes it, puts the caret back, and keeps the words. One line grows to five; the model's name sits at the right and the working state is a quiet word with Stop. The subject is the selected words, else the note, said in one small line. A change comes back as held changes in the page; an answer in a small panel above the box in reading type, with Copy and Insert. No icon, no chat window, no history column.
 

@@ -183,7 +183,7 @@ private struct WindowServer {
         window.appearance = NSAppearance(named: .darkAqua)
         window.setFrame(NSRect(origin: NSPoint(x: 80, y: 80), size: boardWindowSize), display: true)
         window.makeKeyAndOrderFront(nil)
-        controller.appendToCurrent("Larkspur kickoff\nPriya, Tom and Ada on the call\nstart Jan 11, two weeks\nweb app + VPN portal, not payroll\ntests after 8pm only\nreport to Priya, not the board\nwho owns the jump box? ask Tom")
+        controller.appendToCurrent("# Larkspur kickoff\nPriya, Tom and Ada on the call\nstart Jan 11, two weeks\nweb app + VPN portal, **not** payroll\ntests after 8pm only\nreport to Priya, not the board\nwho owns the jump box? ask Tom")
         controller.render()
         controller.chrome.pointer(nil, height: boardWindowSize.height)
         let url = try boardPicture(window, 1)
