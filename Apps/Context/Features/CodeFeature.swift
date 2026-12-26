@@ -1,4 +1,5 @@
-/// Stub for the Code feature. Its card fills in `install`.
+/// Code files open in the editor in code mode: colors, line numbers, problem
+/// marks, Format. The pane is made by the Library's maker table.
 enum CodeFeature: Feature {
-    static func install(_ host: FeatureHost) {}
+    @MainActor static func install(_ host: FeatureHost) { CodeFilePane.install() }
 }

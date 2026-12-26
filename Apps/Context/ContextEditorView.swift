@@ -525,6 +525,11 @@ final class ContextTextView: NSTextView {
     var onEscape: (() -> Bool)?
     /// Whether a prose note's first line is set as a title.
     var titlesFirstLine = true
+    /// False in a code file: no title, no Markdown marks, no shortened links.
+    /// The page's `EditorExtension` colors the text instead, and is told
+    /// `styling(lines: nil)` for the whole page, or an empty range after an
+    /// edit, since it follows edits itself (`textChanged`).
+    var stylesAsMarkdown = true
     /// All of the text has its styling.
     private var isStyled = false
     /// The overlay's text view, so accepted AI proposals can be applied
@@ -998,6 +1003,12 @@ final class ContextTextView: NSTextView {
     /// can't reach further, only on the lines it touched.
     func refreshStyling(after edit: TextEdit? = nil) {
         guard !hasMarkedText(), let storage = textStorage else { return }
+        guard stylesAsMarkdown else {
+            let afterEdit = isStyled && edit != nil
+            isStyled = true
+            for part in extensions { part.styling(storage: storage, lines: afterEdit ? NSRange(location: 0, length: 0) : nil) }
+            return
+        }
         let lines = edit.flatMap(linesToStyle)
         applyTypography(in: lines)
         MarkdownStyling.apply(to: storage, lines: lines)
@@ -1068,7 +1079,7 @@ final class ContextTextView: NSTextView {
     /// Uses link attributes with a shortened tooltip so the buffer stays
     /// plain text and copy/paste preserves the real URL.
     func refreshLinkAttributes(in lines: NSRange? = nil) {
-        guard let storage = textStorage else { return }
+        guard stylesAsMarkdown, let storage = textStorage else { return }
         let range = lines ?? NSRange(location: 0, length: storage.length)
         storage.removeAttribute(.link, range: range)
         storage.removeAttribute(.toolTip, range: range)

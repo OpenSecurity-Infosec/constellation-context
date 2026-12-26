@@ -274,6 +274,9 @@ final class FileHost {
     private(set) var shown = 0
     /// Instead of a pane, in one sentence.
     private(set) var message: String?
+    /// Where the open file is, for a pane that edits it. The workspace is nil
+    /// in a linked vault, where nothing is written.
+    var openPlace: (url: URL, workspace: Workspace?)? { place.map { ($0.url, $0.workspace) } }
     /// Reading takes long enough to say so. A long scan can take minutes.
     private(set) var isSlow = false
     /// It is slow because macOS is still getting text recognition ready.
