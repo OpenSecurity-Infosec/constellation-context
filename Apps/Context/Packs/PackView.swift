@@ -281,7 +281,7 @@ private struct PackFacts: View {
                 .foregroundStyle(Color.ctx(.text))
                 .fixedSize()
                 .contentTransition(.identity)
-            Text(model.shownFor.map { "tokens for \(AgentLabel.title($0))" } ?? "tokens").ctxLine(15 * scale, .secondary).lineLimit(1)
+            Text(model.shownFor.map { "tokens for \(AgentLabel.title($0))" } ?? "tokens").ctxLine(15 * scale, .secondary).lineLimit(1).offset(y: 3)
         }
         .frame(height: 46 * scale)
         .offset(y: -3)

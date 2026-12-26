@@ -7,9 +7,11 @@ import SwiftUI
 /// Packs: a note with `type: pack` opens as a list of what goes along with an
 /// AI and what each thing costs, and not as its header.
 enum PackFeature: Feature {
+    static let menuID = "pack.new"
+
     static func install(_ host: FeatureHost) {
         register()
-        host.addNoteMenuItem(FeatureMenuItem(id: "pack.new", title: "New Pack", places: [.menuBar, .more]) { $0.newPack() })
+        host.addNoteMenuItem(FeatureMenuItem(id: menuID, title: "New Pack", places: [.menuBar, .more]) { $0.newPack() })
     }
 
     /// Once for the app. Every window made installs its features, and a test
