@@ -10,6 +10,7 @@ extension ContextWindowController {
     /// Once the first window is on screen, and again for another vault.
     func startIndex() {
         guard let index else { return }
+        NoteTableSource.connect(self, index)
         index.onFilesChanged = { [weak self] in
             self?.notices.hear($0)
             self?.openNotes.held.hear($0)

@@ -49,6 +49,14 @@ final class AppIndex {
 
     var vaultRoot: URL? { open?.vaultRoot }
 
+    /// For what is drawn on the person's own page and nowhere else, such as a
+    /// table of notes. Nil until the index is started.
+    var reader: IndexReader? { open?.reader }
+
+    /// Posted with this object when a search may answer differently now, for
+    /// any number of open pages. `onIndexChanged` is the finder's.
+    nonisolated static let changed = Notification.Name("ContextIndexChanged")
+
     // MARK: - Starting and stopping
 
     /// Call it once the first window is on screen, and again when the base
@@ -126,6 +134,7 @@ final class AppIndex {
     private func indexChanged() {
         dropFiles()
         onIndexChanged()
+        NotificationCenter.default.post(name: Self.changed, object: self)
     }
 
     /// Lets go of the notes that were read without an index.
