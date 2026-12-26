@@ -1,20 +1,30 @@
 import AppKit
+import ContextDomain
 import InkCore
 
 /// Draws a board with Core Graphics. The hand-drawn paths of each shape are
 /// kept and made again only when its outline changes, so panning and dragging
-/// replay them. Colours come from the file; in a dark window they go through
-/// Excalidraw's dark-mode filter.
+/// replay them. The file keeps Excalidraw's own colours and is never changed
+/// by drawing. On screen the ink, blue, purple, pink, green, orange and yellow
+/// lines take the colours of the theme in use; every other colour comes from the
+/// file, through Excalidraw's dark-mode filter in a dark window.
 @MainActor
 final class WhiteboardPainter {
-    /// The colour of what is selected, from the board's screen.
-    static let accent = NSColor(srgbRed: 0x8F / 255, green: 0xB8 / 255, blue: 0xFF / 255, alpha: 1)
-    static let onAccent = NSColor(srgbRed: 0x12 / 255, green: 0x13 / 255, blue: 0x1E / 255, alpha: 1)
-    static let darkPaper = NSColor(srgbRed: 0x17 / 255, green: 0x18 / 255, blue: 0x25 / 255, alpha: 1)
+    /// The theme the board is drawn in, and whether it is its dark form.
+    var theme = ColorTheme.navy { didSet { if theme != oldValue { colors = [:]; inks = [:] } } }
+
+    /// Takes the theme in use and the window's appearance.
+    func follow(_ appearance: NSAppearance) {
+        theme = ContextTheme.current
+        isDark = theme == .navy || appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    func token(_ token: ThemeToken) -> NSColor { ContextTheme.resolved(token, in: theme, dark: isDark) }
+    var accent: NSColor { token(.accent) }
 
     let pictures = WhiteboardPictureCache()
     private let panning = WhiteboardPanning()
-    var isDark = false { didSet { if isDark != oldValue { colors = [:] } } }
+    var isDark = false { didSet { if isDark != oldValue { colors = [:]; inks = [:] } } }
     var increasesContrast = false
 
     /// Nobody changes a path once it is made, so any thread may make them.
@@ -37,6 +47,7 @@ final class WhiteboardPainter {
     /// Made ahead for shapes that are about to change.
     private var prepared: [String: Paths] = [:]
     private var colors: [String: CGColor?] = [:]
+    private var inks: [String: CGColor?] = [:]
 
     // MARK: - Colours and fonts
 
@@ -51,20 +62,61 @@ final class WhiteboardPainter {
         return color
     }
 
+    /// The colour of a line or of words: one of the theme's own when the file's
+    /// colour is Excalidraw's ink or one of its bright colours, else as `color`.
+    /// Words use the text colour where lines use the softer one, and a grey is
+    /// the quiet text colour.
+    func ink(_ hex: String, words: Bool = false) -> CGColor? {
+        let key = (words ? "w" : "l") + hex
+        if let known = inks[key] { return known }
+        let made = themed(hex, words: words).map(\.cgColor) ?? color(hex)
+        inks[key] = made
+        return made
+    }
+
+    private func themed(_ hex: String, words: Bool) -> NSColor? {
+        guard let rgba = ColorMath.parseHex(hex), rgba.a > 0 else { return nil }
+        let high = max(rgba.r, rgba.g, rgba.b), low = min(rgba.r, rgba.g, rgba.b), spread = high - low
+        if spread < 0.12 {
+            if high < 0.35 { return token(words ? .text : .textSoft) }
+            return words && high < 0.8 ? token(.secondary) : nil
+        }
+        guard spread / high > 0.4, high > 0.3 else { return nil }
+        var hue: Double
+        switch high {
+        case rgba.r: hue = (rgba.g - rgba.b) / spread
+        case rgba.g: hue = 2 + (rgba.b - rgba.r) / spread
+        default: hue = 4 + (rgba.r - rgba.g) / spread
+        }
+        hue = (hue * 60).truncatingRemainder(dividingBy: 360)
+        if hue < 0 { hue += 360 }
+        switch hue {
+        case ..<15, 330...: return token(.bad)
+        case ..<30: return token(.live)
+        case ..<70: return token(.warn)
+        case ..<170: return token(.good)
+        case ..<250: return token(.accent)
+        default: return token(.strategy)
+        }
+    }
+
+    /// The board's own paper. A file left on white takes the theme's page.
     func paper(for board: BoardDocument) -> CGColor {
         let hex = board.appState["viewBackgroundColor"]?.stringValue ?? "#ffffff"
-        if isDark, hex.lowercased() == "#ffffff" { return Self.darkPaper.cgColor }
-        return color(hex) ?? (isDark ? Self.darkPaper.cgColor : .white)
+        if hex.lowercased() == "#ffffff" { return token(.window).cgColor }
+        return color(hex) ?? token(.window).cgColor
     }
 
     /// Excalidraw's fonts are not on the Mac and no font file is added, so this
-    /// is the nearest one there is. The file keeps its own font number.
+    /// is the nearest one there is: Noteworthy is the hand-written face on every
+    /// Mac whose letters are as wide as the board's. The file keeps its own font
+    /// number.
     func font(for text: TextElement, scale: Double) -> NSFont {
         let size = max(text.fontSize * scale, 1)
         switch (text.excalidrawFontFamily, text.fontFamily) {
         case (3, _), (8, _), (nil, .code): return .monospacedSystemFont(ofSize: size, weight: .regular)
         case (2, _), (6, _), (7, _), (nil, .normal): return .systemFont(ofSize: size)
-        default: return NSFont(name: "Bradley Hand", size: size) ?? .systemFont(ofSize: size)
+        default: return NSFont(name: "Noteworthy-Light", size: size) ?? NSFont(name: "Bradley Hand", size: size) ?? .systemFont(ofSize: size)
         }
     }
 
@@ -79,7 +131,7 @@ final class WhiteboardPainter {
         let isPlain = !editor.isInteracting && editor.editingTextID == nil
         let look = WhiteboardPanning.Look(
             board: ObjectIdentifier(editor), revision: isPlain ? editor.revision : -1, zoom: camera.zoom,
-            size: size, scale: scale, isDark: isDark)
+            size: size, scale: scale, isDark: isDark, theme: theme)
         let isPan = isPlain && panning.draw(look, offset: camera.offset, in: ctx) { drawShapes(editor, camera, in: $0, $1) }
         if !isPan { drawShapes(editor, camera, in: ctx, CGRect(origin: .zero, size: size)) }
         drawSelection(editor, camera, in: ctx)
@@ -141,7 +193,7 @@ final class WhiteboardPainter {
             fill(paths.fill, color, in: ctx)
             stroke(paths.hatching, color, width: paths.hatchingWidth, in: ctx)
         }
-        if let color = color(element.strokeColor) {
+        if let color = ink(element.strokeColor) {
             fill(paths.ink, color, in: ctx)
             stroke(paths.strokes, color, width: element.strokeWidth, in: ctx)
         }
@@ -239,7 +291,7 @@ final class WhiteboardPainter {
     private func draw(_ text: TextElement, in ctx: CGContext) {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font(for: text, scale: 1),
-            .foregroundColor: color(text.strokeColor).flatMap(NSColor.init(cgColor:)) ?? .labelColor,
+            .foregroundColor: ink(text.strokeColor, words: true).flatMap(NSColor.init(cgColor:)) ?? token(.text),
         ]
         let lineHeight = text.fontSize * (text.lineHeight ?? 1.25)
         for (index, line) in text.text.components(separatedBy: "\n").enumerated() where !line.isEmpty {
@@ -261,7 +313,7 @@ final class WhiteboardPainter {
         let toPixels = ctx.userSpaceToDeviceSpaceTransform
         guard let file = editor.file.board.files[image.fileId],
               let picture = pictures.image(file, longestSide: max(rect.width, rect.height) * hypot(toPixels.a, toPixels.b)) else {
-            ctx.setFillColor(NSColor.systemGray.withAlphaComponent(0.25).cgColor)
+            ctx.setFillColor(token(.faint).withAlphaComponent(0.4).cgColor)
             ctx.fill(rect)
             return
         }
@@ -273,15 +325,38 @@ final class WhiteboardPainter {
 
     private func draw(_ frame: FrameElement, zoom: Double, in ctx: CGContext) {
         let rect = CGRect(x: -frame.width / 2, y: -frame.height / 2, width: frame.width, height: frame.height)
-        let color = color(frame.strokeColor) ?? NSColor.secondaryLabelColor.cgColor
+        let color = ink(frame.strokeColor) ?? token(.secondary).cgColor
         ctx.setStrokeColor(color)
         ctx.setLineWidth(1 / zoom)
         ctx.stroke(rect)
         guard let name = frame.name, !name.isEmpty else { return }
         NSAttributedString(string: name, attributes: [
             .font: NSFont.systemFont(ofSize: 11 / zoom),
-            .foregroundColor: NSColor(cgColor: color) ?? .secondaryLabelColor,
+            .foregroundColor: NSColor(cgColor: color) ?? token(.secondary),
         ]).draw(at: CGPoint(x: rect.minX, y: rect.minY - 16 / zoom))
+    }
+
+    // MARK: - A picture of a part
+
+    /// A PNG of `rect` of the board without the selection, at the zoom that
+    /// fits `longestSide` pixels, and not above 2.
+    func picture(of editor: BoardEditor, in rect: Rect2D, longestSide: Int) -> Data? {
+        guard rect.width > 0, rect.height > 0, rect.width.isFinite, rect.height.isFinite, longestSide > 0 else { return nil }
+        let zoom = min(Double(longestSide) / max(rect.width, rect.height), 2)
+        let (width, height) = (max(Int((rect.width * zoom).rounded(.up)), 1), max(Int((rect.height * zoom).rounded(.up)), 1))
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let ctx = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        ctx.translateBy(x: 0, y: Double(height))
+        ctx.scaleBy(x: 1, y: -1)
+        let camera = Camera2D(offset: Point2D(x: -rect.minX * zoom, y: -rect.minY * zoom), zoom: zoom)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+        drawShapes(editor, camera, in: ctx, CGRect(x: 0, y: 0, width: Double(width), height: Double(height)))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let image = ctx.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
     }
 
     // MARK: - Selection
@@ -292,14 +367,13 @@ final class WhiteboardPainter {
         if let marquee = editor.marqueeRect {
             let corner = camera.worldToScreen(x: marquee.minX, y: marquee.minY)
             let rect = CGRect(x: corner.x, y: corner.y, width: marquee.width * camera.zoom, height: marquee.height * camera.zoom)
-            ctx.setFillColor(Self.accent.withAlphaComponent(0.14).cgColor)
+            ctx.setFillColor(accent.withAlphaComponent(0.14).cgColor)
             ctx.fill(rect)
-            ctx.setStrokeColor(Self.accent.cgColor)
+            ctx.setStrokeColor(accent.cgColor)
             ctx.stroke(rect, width: 1)
         }
         guard let frame = editor.selectionFrame else { return }
-        // On white the pale blue needs a darker partner to be seen.
-        let line = increasesContrast ? NSColor.black : isDark ? Self.accent : NSColor(srgbRed: 0.18, green: 0.40, blue: 0.80, alpha: 1)
+        let line = increasesContrast ? token(.text) : accent
         func place(_ point: Point2D) -> CGPoint {
             let place = camera.worldToScreen(point)
             return CGPoint(x: place.x, y: place.y)
@@ -312,7 +386,7 @@ final class WhiteboardPainter {
         outline.closeSubpath()
         ctx.saveGState()
         if increasesContrast {
-            ctx.setStrokeColor(.white)
+            ctx.setStrokeColor(token(.window).cgColor)
             ctx.setLineWidth(5)
             ctx.addPath(outline)
             ctx.strokePath()
@@ -323,7 +397,7 @@ final class WhiteboardPainter {
         ctx.addPath(outline)
         ctx.strokePath()
         ctx.setLineDash(phase: 0, lengths: [])
-        ctx.setFillColor(.white)
+        ctx.setFillColor(token(.window).cgColor)
         let turning = place(frame.rotationHandle(zoom: camera.zoom))
         for (point, side) in frame.handles(zoom: camera.zoom).values.map({ (place($0), 9.0) }) {
             let handle = CGRect(x: point.x - side / 2, y: point.y - side / 2, width: side, height: side)

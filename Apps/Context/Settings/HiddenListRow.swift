@@ -12,8 +12,7 @@ struct HiddenListRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(SettingsPanelModel.title(for: "ais.noAIEverSees"))
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+                .ctxLine(14, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
             ChipLines(spacing: 8) {
                 ForEach(model.hiddenRows) { row in
@@ -42,10 +41,6 @@ struct HiddenListRow: View {
                         .accessibilityIdentifier("settings.ais.hidden.use")
                 }
             }
-            Text("A tag, or a folder with all that is in it. For every AI these notes aren't there.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { model.refreshHiddenList() }
     }
@@ -57,7 +52,7 @@ struct HiddenListRow: View {
             Button("Add a Folder…") { chooseFolder() }
                 .accessibilityIdentifier("settings.ais.hidden.addFolder")
         } label: {
-            Image(systemName: "plus")
+            Text("+").ctxLine(16, .secondary)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -147,6 +142,7 @@ private struct HiddenChip: View {
         HStack(spacing: 6) {
             Text(row.title)
                 .font(.system(size: 14))
+                .foregroundStyle(Color.ctx(.text))
                 .lineLimit(1)
                 .truncationMode(.middle)
             if !row.isFixed {
@@ -167,10 +163,10 @@ private struct HiddenChip: View {
         .frame(height: 28)
         .frame(maxWidth: 260)
         .fixedSize(horizontal: true, vertical: false)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.05)))
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.ctx(.panel)))
         .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(row.isMissing || row.entry == nil ? Color.ctxWarning : Color.primary.opacity(0.22)))
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(row.isMissing || row.entry == nil ? Color.ctx(.warn) : Color.ctx(.faint)))
         .focusable(!row.isFixed)
         .focused($isFocused)
         .onKeyPress(keys: [.delete, .deleteForward]) { _ in

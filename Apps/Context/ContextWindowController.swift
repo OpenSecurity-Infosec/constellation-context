@@ -63,6 +63,10 @@ final class ContextWindowController {
     }()
     /// Hover chrome for the zen canvas.
     let chrome = ZenChrome()
+    /// What features added to this window: menu items, header tiles, editor extensions.
+    let features = FeatureRegistry.makeHost()
+    /// Where the more panel's switches live. Tests use their own.
+    var moreSwitches = MoreSwitches.live
     /// Whether the settings panel is open on the right.
     private(set) var inspectorOpen = false
 
@@ -843,7 +847,7 @@ final class ContextStatusItem: NSObject {
         onToggle = toggle
         onNewNote = newNote
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.title = "◍"
+        ContextMark.apply(to: item.button)
         item.button?.action = #selector(handle(_:))
         item.button?.target = self
         let menu = NSMenu()

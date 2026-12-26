@@ -20,7 +20,8 @@ final class SettingsWindowController {
             turnAgentNamesProvider: {
                 Workspace(vault: SettingsWindowController.baseVault).agentTurns().turns.map(\.agent)
             }
-        )
+        ),
+        live: true
     )
     private static var baseVault: BaseVault {
         BaseVault(root: ContextSettings.shared.baseVaultPath.map {
@@ -32,22 +33,33 @@ final class SettingsWindowController {
     let model: SettingsPanelModel
     private let delegate: SettingsWindowDelegate
 
-    init(model: SettingsPanelModel) {
+    init(model: SettingsPanelModel, live: Bool = false) {
         self.model = model
         delegate = SettingsWindowDelegate(model: model)
-        window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 640),
-            styleMask: [.titled, .closable, .resizable],
+        if live {
+            // "Last here" and "This week" come from the turns on record.
+            model.turnsProvider = { Workspace(vault: SettingsWindowController.baseVault).agentTurns().turns }
+        }
+        let window = SettingsNSWindow(
+            contentRect: NSRect(origin: .zero, size: WindowPlacement.fittedSize(in: WindowPlacement.primaryVisible)),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
+        self.window = window
+        window.onFind = { [weak model] seed in model?.beginFind(seed: seed) }
+        window.minSize = NSSize(width: 860, height: 520)
         // Closed windows are reopened by `show()`, so closing must not
         // release this one.
         window.isReleasedWhenClosed = false
         window.title = "Context Settings"
+        // The page reaches the top edge; the traffic lights always show.
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.center()
         window.delegate = delegate
-        // The traffic lights are always visible (titled, closable, never hidden).
         window.contentView = NSHostingView(rootView: SettingsPanelView(model: model))
+        ContextTheme.applyLook(to: window)
     }
 
     func show() {
@@ -65,6 +77,33 @@ final class SettingsWindowController {
         }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// The settings window. ⌘F opens the find field here, before the menu's
+/// ⌘F (which finds notes), and typing with nothing focused starts it too.
+final class SettingsNSWindow: NSWindow {
+    var onFind: ((String) -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "f", let onFind {
+            onFind("")
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.isDisjoint(with: [.command, .control, .option]), let onFind,
+           let text = event.characters, text.count == 1,
+           let scalar = text.unicodeScalars.first, CharacterSet.alphanumerics.contains(scalar)
+        {
+            onFind(text)
+            return
+        }
+        super.keyDown(with: event)
     }
 }
 
@@ -92,7 +131,12 @@ final class SettingsWindowDelegate: NSObject, NSWindowDelegate {
         return model.undoManager
     }
 
+    func windowDidResignKey(_ notification: Notification) {
+        model.cancelRecording()
+    }
+
     func windowWillClose(_ notification: Notification) {
+        model.cancelRecording()
         model.commitAIFields()
     }
 }

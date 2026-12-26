@@ -15,17 +15,47 @@ enum AIConfig {
         return ModelConfig(baseURL: base, model: model)
     }
 
-    static var client: ModelClient {
+    /// The model, thinking level and fallback for one job, from the
+    /// given settings. Order of winning: a model typed in Settings → AI
+    /// pins every job to it (and drops the fallback); a custom endpoint
+    /// without a typed model keeps the old single default, because the
+    /// per-job names belong to the router, unless that job was set by
+    /// hand; otherwise the job's own choice, then its default.
+    static func jobConfig(for job: ModelJob, settings s: ContextSettings) -> (config: ModelConfig, fallback: String?) {
+        let customModel = s.aiModel.flatMap { $0.isEmpty ? nil : $0 }
+        let customBase = s.aiBaseURL.flatMap(URL.init(string:))
+        var config = ModelConfig(baseURL: customBase ?? ModelConfig.standard.baseURL, model: customModel ?? ModelConfig.defaultModel)
+        guard let resolved = s.models.resolved(job.rawValue) else { return (config, nil) }
+        // A typed model or a custom endpoint's single default sends no
+        // thinking field: a plain OpenAI-compatible server may reject it.
+        if customModel != nil { return (config, nil) }
+        if customBase != nil, s.models.jobs[job.rawValue]?.model == nil { return (config, nil) }
+        if resolved.thinking != .instant { config.reasoningEffort = resolved.thinking.rawValue }
+        config.model = resolved.model
+        return (config, resolved.fallback)
+    }
+
+    /// A client for one job, using that job's model and thinking level.
+    static func client(for job: ModelJob) -> ModelClient {
+        let (config, fallback) = jobConfig(for: job, settings: ContextSettings.shared)
+        return makeClient(config: config, fallback: fallback)
+    }
+
+    static var client: ModelClient { makeClient(config: model, fallback: nil) }
+
+    /// The one place the app builds a `ModelClient`.
+    private static func makeClient(config: ModelConfig, fallback: String?) -> ModelClient {
         // Hand the meter the current usage rules as a value (on the
         // thread that made this client -- the main thread for AI
         // actions), so a limit changed in Settings applies to the
         // next call without the meter reading shared settings.
         UsageMetering.refreshRules()
         return ModelClient(
-            config: model,
+            config: config,
             apiKey: KeychainSecretStore().secret(for: keyAccount),
             usageSink: UsageMetering.sink,
-            gate: UsageMetering.gate
+            gate: UsageMetering.gate,
+            fallbackModel: fallback
         )
     }
 }
@@ -167,7 +197,7 @@ struct AISettingsRow: View {
         status = "Testing \(AIConfig.model.model)…"
         Task {
             do {
-                _ = try await AIConfig.client.complete(job: .ask, system: "Reply with the single word: ok", user: "ping", timeout: 30)
+                _ = try await AIConfig.client(for: .ask).complete(job: .ask, system: "Reply with the single word: ok", user: "ping", timeout: 30)
                 status = "\(AIConfig.model.model) answered."
             } catch let error as ModelError {
                 status = error.message

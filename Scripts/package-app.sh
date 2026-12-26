@@ -41,6 +41,7 @@ cp "$bin" "$app/Contents/MacOS/Context"
 cp "$ctl" "$app/Contents/Helpers/contextctl"
 cp "$reader" "$app/Contents/Helpers/context-reader"
 cp Apps/Context/Info.plist "$app/Contents/Info.plist"
+cp Apps/Context/Resources/Context.icns "$app/Contents/Resources/Context.icns"
 rev="$(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo dev)"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $rev" "$app/Contents/Info.plist" >/dev/null
 build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
