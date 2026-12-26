@@ -10,3 +10,5 @@ Status: partial. See [ADR-0006](../../Docs/ADR/0006-display.md).
 6. **A5/A6:** separate per-client consent for `look` including a picture; one anchored `ask` at a time; user-initiated `take` and `report` tied to a stable line identity. Changes to a plan use the existing turn and undo path. Stop on ambiguous or deleted targets. Pointer and speech matching comes later.
 
 Exit check: spoken request through to a saved, editable note with working links. Repeat with the app closed, absent and already open. A retry leaves one result. Reading a note that asks for a display produces no side effects. Check the three-pane walkthrough restores the same selection on Escape. Use fake data only.
+
+`./Scripts/verify-show-note.sh --servitor <test-checkout>` extends the disposable launch check with a synthetic voice turn and predetermined actions through the caller’s tool desk. It needs a prebuilt test checkout under `~/t3-offload` on cortex02. The test runs once with Context closed and again with a fresh client after an edit. Exit 2 leaves keyboard ownership unverified. Microphone capture and live model decisions are separate checks.

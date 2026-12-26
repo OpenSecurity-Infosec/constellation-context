@@ -189,7 +189,7 @@ def set_apart():
 
 
 def build():
-    for product in ("Context", "contextctl"):
+    for product in ("Context", "contextctl", "context-reader"):
         print(f"building {product}", flush=True)
         done = sh("swift", "build", "-j", "4", "--product", product, cwd=SRC)
         if done.returncode:
@@ -200,11 +200,18 @@ def build():
         (APP / "Contents" / folder).mkdir(parents=True)
     shutil.copy(binary / "Context", APP / "Contents/MacOS" / EXE)
     shutil.copy(binary / "contextctl", CTL)
+    reader = CTL.with_name("context-reader")
+    shutil.copy(binary / "context-reader", reader)
+    registration = json.loads((SRC / "Apps/Context/Resources/ServitorTools.json").read_text())
+    if registration["command"] != "/Applications/Context.app/Contents/Helpers/contextctl" or registration["args"] != ["mcp"]:
+        sys.exit("Unexpected helper registration. Nothing was launched.")
+    registration.update(command=str(CTL), args=["--vault", str(VAULT), "mcp"])
+    (APP / "Contents/Resources/ServitorTools.json").write_text(json.dumps(registration))
     info = plistlib.loads((SRC / "Apps/Context/Info.plist").read_bytes())
     info |= dict.fromkeys(("CFBundleExecutable", "CFBundleName", "CFBundleDisplayName"), EXE)
     info |= {"CFBundleIdentifier": BUNDLE, "CFBundleURLTypes": [{"CFBundleURLName": EXE, "CFBundleURLSchemes": [SCHEME]}]}
     (APP / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
-    for part in (CTL, APP):
+    for part in (CTL, reader, APP):
         subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(part)], check=True, capture_output=True)
 
 
@@ -408,6 +415,49 @@ def verify():
     now = wait(lambda s: len(s["urls"]) == 6)
     print(f"note  showing the open note again leaves a moved cursor at {now.get('caret')}")
     check("a moved cursor: still the note, with nothing changed", now.get("note") == second["path"] and notes() == saved, now)
+    if "--servitor" in sys.argv:
+        verify_servitor(sys.argv[3])
+
+
+def verify_servitor(checkout):
+    """Replay the same voice turn through the actual tool desk in two processes."""
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]+", checkout):
+        sys.exit("Use the name of a test checkout on cortex02.")
+    project = HOME / "t3-offload" / checkout
+    if project.resolve().parent != BASE.parent.resolve() or handler(SCHEME) != str(APP):
+        sys.exit("The test checkout or URL handler is outside the test area.")
+    print("\n-- Servitor voice turn through MCP")
+    source = make("# Example network\n\nThe gateway for this test is in the lab.", "network-source")
+    before = notes()
+    quit_app()
+    if pids():
+        sys.exit("The test app is still running.")
+    STATE.unlink(missing_ok=True)
+    ORDER.unlink(missing_ok=True)
+    env = dict(os.environ, TEST_DISPLAY_HOME=str(RUN), TEST_DISPLAY_SOURCE=source["path"],
+               TEST_DISPLAY_TIME=str(time.time()))
+    for count, label in enumerate(("cold", "running replay"), start=1):
+        is_locked = locked()
+        done = sh("swift", "test", "--skip-build", "--filter", "isolatedContextDisplay", cwd=project,
+                  env=dict(env, TEST_DISPLAY_LOCKED=str(int(is_locked))), timeout=100)
+        if done.returncode or "isolatedContextDisplay() passed" not in done.stdout + done.stderr:
+            check(f"{label}: Servitor bridge test", False, (done.stdout + done.stderr)[-1800:])
+            return
+        after = notes()
+        created = set(after) - set(before)
+        check(f"{label}: exactly one saved write-up", len(created) == 1 and before.items() <= after.items())
+        if len(created) != 1:
+            return
+        path = created.pop()
+        now = wait(lambda s: len(s.get("urls", [])) == count and s.get("note") == path, 12)
+        on_note(label, now, path, page(path), count)
+        keyboard(f"{label}: Servitor opened the editor", now, is_locked)
+        if count == 1:
+            order("type", text="abc")
+            wait(lambda s: s.get("text", "").endswith("abc"), 5)
+            original = after[path]
+        else:
+            check("replay preserves the edit in the original file", after[path] == original + b"abc")
 
 
 def page(path):

@@ -7,6 +7,8 @@
 # Context, its notes and its links are not used on either Mac.
 #
 #   ./Scripts/verify-show-note.sh           build and check
+#   ./Scripts/verify-show-note.sh --servitor <test-checkout>   also run Servitor's bridge test
+#       <test-checkout> is a directory name under ~/t3-offload on cortex02
 #   ./Scripts/verify-show-note.sh --clean   take the copy away again
 #
 # Ends with 0 when everything passed, 1 when a check failed, 2 when all that
@@ -20,8 +22,8 @@ if [[ "$(hostname -s)" == "${host%%.*}" ]]; then
   echo "verify-show-note.sh: start this from another Mac; it copies itself to $host" >&2
   exit 64
 fi
-if (( $# > 1 )) || [[ $# == 1 && "$1" != --clean ]]; then
-  echo "usage: verify-show-note.sh [--clean]" >&2
+if (( $# )) && ! [[ $# == 1 && "$1" == --clean ]] && ! [[ $# == 2 && "$1" == --servitor && "$2" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]+$ ]]; then
+  echo "usage: verify-show-note.sh [--clean | --servitor <test-checkout>]" >&2
   exit 64
 fi
 # The same two locks as test.sh.
@@ -42,7 +44,9 @@ if [[ -z "${CONTEXT_TEST_LANE:-}" ]]; then
 fi
 
 ssh=(ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=9)
-id="$(printf %s "$PWD" | shasum | cut -c1-8)"
+identity="$PWD"
+if [[ "${1:-}" == --servitor ]]; then identity="$PWD/servitor"; fi
+id="$(printf %s "$identity" | shasum | cut -c1-8)"
 folder="t3-offload/verify-show-note-$id"
 "${ssh[@]}" "$host" "mkdir -p $folder/src"
 # The app's sources only; .build stays there between runs.
