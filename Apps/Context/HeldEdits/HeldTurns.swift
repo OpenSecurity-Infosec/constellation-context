@@ -144,7 +144,7 @@ final class HeldTurns {
         switch command {
         case .keep(_, let some): (isKeep, ids) = (true, some ?? [])
         case .drop(_, let some): ids = some ?? []
-        case .undo, .settle: break
+        case .undo, .redo, .settle: break
         }
         notes.beforeChange()
         do {

@@ -1,0 +1,133 @@
+import AppKit
+import SwiftUI
+
+/// The prompt box's one text field: one line that grows to five. Return sends,
+/// Shift-Return makes a new line, Esc and ⌘. stop or close, ↑ in an empty box
+/// brings back an earlier question, ⇥ asks to switch model.
+@MainActor
+final class PromptTextView: NSTextView {
+    static let maxLines = 5
+    static let font = NSFont.systemFont(ofSize: 17)
+    static let lineHeight: CGFloat = 26
+
+    var onSend: (() -> Void)?
+    var onEscape: (() -> Void)?
+    var onEarlier: (() -> Void)?
+    var onLater: (() -> Void)?
+    /// Returns whether it took the Tab (a model was switched).
+    var onTab: (() -> Bool)?
+    var onInsert: (() -> Bool)?
+    var onCopy: (() -> Bool)?
+    var onFocus: ((Bool) -> Void)?
+    var onHeight: ((CGFloat) -> Void)?
+    var placeholder = "" { didSet { needsDisplay = true } }
+
+    override var acceptsFirstResponder: Bool { isEditable }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocus?(true) }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { onFocus?(false) }
+        return ok
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        switch event.keyCode {
+        case 36, 76: // Return, Enter
+            if hasMarkedText() { return super.keyDown(with: event) }
+            if flags.contains(.shift) { insertNewlineIgnoringFieldEditor(nil) } else { onSend?() }
+        case 53: // Esc
+            if hasMarkedText() { return super.keyDown(with: event) }
+            onEscape?()
+        case 48: // Tab
+            // With nothing to switch, Tab goes on to the next control, so the
+            // answer's buttons can be reached from the keyboard.
+            if onTab?() != true { window?.selectNextKeyView(self) }
+        case 126 where string.isEmpty && flags.isDisjoint(with: [.command, .option, .control, .shift]):
+            onEarlier?()
+        case 125 where string.isEmpty && flags.isDisjoint(with: [.command, .option, .control, .shift]):
+            onLater?()
+        case 47 where flags.contains(.command): // ⌘.
+            onEscape?()
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // ⌘. does not reach keyDown: the menu or the window sees it first.
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "." {
+            onEscape?()
+            return true
+        }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // ⌘↩ puts a finished answer in the note; ⇧⌘C copies it.
+        if flags == .command, event.keyCode == 36 || event.keyCode == 76, onInsert?() == true { return true }
+        if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "c", onCopy?() == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, !hasMarkedText(), !placeholder.isEmpty else { return }
+        let inset = textContainerInset
+        let padding = textContainer?.lineFragmentPadding ?? 0
+        let attributes: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: ContextTheme.color(.tertiary)]
+        (placeholder as NSString).draw(at: NSPoint(x: inset.width + padding, y: inset.height), withAttributes: attributes)
+    }
+
+    /// Lines the words take at the current width, at least one.
+    func measure() {
+        guard let layout = layoutManager, let container = textContainer else { return }
+        layout.ensureLayout(for: container)
+        let used = layout.usedRect(for: container).height
+        let lines = max(1, min(Self.maxLines, Int((used / Self.lineHeight).rounded(.up))))
+        onHeight?(CGFloat(lines) * Self.lineHeight)
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        measure()
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        measure()
+    }
+}
+
+/// Puts the box's own text view into SwiftUI. The view is made once, with the
+/// box, so it can take the keyboard the moment ⌘J is pressed.
+struct PromptFieldView: NSViewRepresentable {
+    let box: PromptBox
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = false
+        scroll.hasHorizontalScroller = false
+        scroll.borderType = .noBorder
+        scroll.documentView = box.field
+        box.field.autoresizingMask = [.width]
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let field = box.field
+        if field.string != box.words, !field.hasMarkedText() {
+            field.string = box.words
+            field.measure()
+        }
+        field.isEditable = !box.isWorking
+        field.placeholder = box.placeholder
+    }
+}
