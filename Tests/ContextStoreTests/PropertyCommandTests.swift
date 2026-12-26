@@ -328,6 +328,46 @@ import Testing
         #expect(try change("status", .text("Open")) == .none)
     }
 
+    /// A checkbox stays one, and an undo gives back the very bytes.
+    @Test func aCheckboxStaysACheckboxAndUndoIsByteForByte() throws {
+        let file = "---\na: 1\ndone: true\n\"Due date\": null\nsingle: 'x: y'\nwide: [one, \"two\"]\nnested:\n  deep: 1\nz: 2\n---\nbody\n"
+        let odd = "Findings/Odd.md"
+        for crlf in [false, true] {
+            let original = crlf ? file.replacingOccurrences(of: "\n", with: "\r\n") : file
+            let (workspace, root) = try bench([odd: original])
+            defer { try? FileManager.default.removeItem(at: root) }
+            for (key, value) in [("done", PropertyValue.text("false")), ("Done", .text("later")), ("due date", .text("2026-01-02")), ("single", .text("z")),
+                                 ("wide", .list(["three"])), ("nested", .text("flat"))] {
+                guard case .changed(let path, let name, let before) = try workspace.apply(.property(.set(path: odd, key: key, value: value))) else {
+                    Issue.record("\(key) did not change")
+                    continue
+                }
+                let now = try text(workspace, odd)
+                #expect(now != original)
+                if value == .text("false") { #expect(now == original.replacingOccurrences(of: "done: true", with: "done: false")) }
+                try workspace.apply(.property(.set(path: path, key: name, value: before)))
+                #expect(try text(workspace, odd) == original, "\(key)")
+            }
+            // One that went comes back as it was written, at the end.
+            guard case .changed(let path, let name, let before) = try workspace.apply(.property(.set(path: odd, key: "due date", value: .remove))) else {
+                Issue.record("nothing went")
+                continue
+            }
+            try workspace.apply(.property(.set(path: path, key: name, value: before)))
+            #expect(try text(workspace, odd).replacingOccurrences(of: "\r\n", with: "\n").contains("\nz: 2\n\"Due date\": null\n---\nbody\n"))
+        }
+    }
+
+    /// Lines from a file go back under their own key and nowhere else.
+    @Test func linesAsWrittenCanNotAddAnything() throws {
+        let (workspace, root) = try bench()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for lines in [[], ["status: a", "private: false"], ["owner: a"], ["status: a", "---"], ["status: a\nowner: b"], ["# note", "status: a"], ["words"]] {
+            #expect(throws: PropertyError.badValue, "\(lines)") { try workspace.apply(.property(.set(path: path, key: "status", value: .asWritten(lines)))) }
+        }
+        #expect(try text(workspace, path) == Self.finding)
+    }
+
     @Test func aTextThatYAMLReadsAsSomethingElseStaysText() throws {
         let (workspace, root) = try bench()
         defer { try? FileManager.default.removeItem(at: root) }

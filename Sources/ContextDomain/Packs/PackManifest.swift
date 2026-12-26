@@ -126,6 +126,14 @@ public struct PackManifest: Equatable, Sendable {
         return allowedAIs.contains { Self.normalized($0) == wanted }
     }
 
+    /// False only for the text of a pack marked Client data that does not list
+    /// `ai`. Nobody in particular (nil) is on no list. The one check for every
+    /// way a note's words get to an AI.
+    public static func mayOpen(_ text: String, ai: String?) -> Bool {
+        guard let pack = PackManifest(parsing: text), pack.clientData else { return true }
+        return pack.lists(ai)
+    }
+
     static func normalized(_ name: String) -> String? {
         let folded = name.lowercased().map { $0 == " " || $0 == "_" ? "-" : $0 }
         let text = String(folded).trimmingCharacters(in: .whitespaces)

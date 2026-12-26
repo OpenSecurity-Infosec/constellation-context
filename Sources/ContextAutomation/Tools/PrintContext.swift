@@ -10,7 +10,8 @@ import Foundation
 /// the budget, for every output. The count-only "private note left
 /// out" warning is for the person; an AI caller sees nothing about it,
 /// and it never makes this call fail. Other warnings (a reference
-/// that cannot be read) still fail with nothing returned.
+/// that cannot be read) still fail with nothing returned. A pack marked
+/// Client data that does not list this AI is left out in the same way.
 public struct PrintContextTool: ContextTool {
     public init() {}
 
@@ -44,7 +45,7 @@ public struct PrintContextTool: ContextTool {
         let project = try arguments.requiredString("project")
         let name = try existingProjectName(project, workspace: context.workspace)
         let files = context.workspace.project(name)
-        let assembled = await ContextAssembler().assemble(files)
+        let assembled = await ContextAssembler().assemble(files, for: context.agent)
         switch assembled.withheld {
         case .hidden: throw ToolError.unknownProject(name: name, available: projectsForAI(context.workspace))
         case .unknown: throw ToolError.message(HiddenListError.message)

@@ -261,30 +261,94 @@ private let list = ["#private", "#client", "Clients/", "Projects/Acme/", "Files/
     /// The next AI is not on the pack's list, so the pack is not there: by any
     /// tool, in any folder.
     @Test func aClientDataPackIsMissingForWhoIsNotListed() async throws {
-        for path in ["Scratch/Kit.md", "Files/Kit.md", "Projects/Mill/docs/Kit.md"] {
+        for path in ["Scratch/Kit.md", "Files/Kit.md", "Projects/Mill/docs/Kit.md", "Projects/Mill/docs/kit.txt", "Projects/Mill/docs/kit.yaml", "Projects/Mill/context.md"] {
             let desk = try Desk(nil)
             try open(desk)
+            // An empty live context and one kept back answer the same.
+            if path.hasSuffix("context.md") { try FileManager.default.removeItem(at: desk.url(path)) }
+            let isNote = path.hasSuffix(".md")
             func answers() async throws -> [String] {
                 let ai = await desk.ai()
                 return [
                     try await ai.call("read_note", ["path": .string(path)]), try await ai.call("read_file", ["path": .string(path)]),
                     try await ai.edit(path, desk.version(path), "heldkit", "x", turn: "t-1"),
                     try await ai.call("search_context", ["query": .string("heldkit")]),
+                    try await ai.call("print_context", ["project": .string("Mill")]), try await ai.call("show_note", ["path": .string(path)]),
+                    try await ai.call("read_pack", ["path": .string("Files/Carrier.md")]),
+                    try await ai.call("add_document", ["project": .string("Mill"), "file": .string(desk.url(path).path)]),
+                    try await ai.call("list_projects"),
                 ]
             }
             func kit(_ ai: String) -> String {
                 "---\ntype: pack\nclient_data: true\nallowed_ais: [\"\(ai)\"]\nitems:\n  - {\"note\": \"Files/Beside.md\"}\n---\nheldkit\n"
             }
+            try desk.put(Self.packText([path]), "Files/Carrier.md")
             let missing = try await answers()
             try desk.put(kit("other"), path)
-            #expect(try await answers() == missing, "\(path)")
+            for (number, pair) in zip(try await answers(), missing).enumerated() { #expect(pair.0 == pair.1, "\(path), answer \(number)") }
+            #expect(desk.shown.withLock { $0 }.isEmpty)
             // `read_pack` alone says why, and nothing of what is in it.
             let refused = try await desk.ai().call("read_pack", ["path": .string(path)])
             #expect(refused.contains("Client data") && !refused.contains("heldkit") && !refused.contains("lantern") && !refused.contains("other"))
             try desk.put(kit("helper"), path)
-            #expect(try await desk.ai().call("read_note", ["path": .string(path)]).contains("heldkit"))
+            #expect(try await desk.ai().call(isNote ? "read_note" : "read_file", ["path": .string(path)]).contains("heldkit"))
             #expect(try await desk.ai().call("read_pack", ["path": .string(path)]).contains("lantern beside it"))
+            if path.hasPrefix("Projects/") {
+                #expect(try await desk.ai().call("print_context", ["project": .string("Mill")]).contains(path.hasSuffix(".yaml") ? "kit.yaml" : "heldkit"))
+            }
+            if isNote, !path.hasPrefix("Files/") {
+                #expect(try await desk.ai().call("show_note", ["path": .string(path)]).contains("Note opened"))
+                #expect(desk.shown.withLock { $0.count } == 1)
+            }
         }
+    }
+
+    /// A note a tool can't open but `read_note` can is not called missing, and
+    /// one that is hidden still is.
+    @Test func aNoteOutsideThePadsIsReadableNotMissing() async throws {
+        let desk = try Desk(["#client"])
+        try open(desk)
+        try desk.put("one #client\n", "Files/Hidden.md")
+        let ai = await desk.ai()
+        #expect(try await ai.call("read_note", ["path": .string("Files/Beside.md")]).contains("lantern beside it"))
+        let show = try await ai.call("show_note", ["path": .string("Files/Beside.md")])
+        let edit = try await ai.edit("Files/Beside.md", desk.version("Files/Beside.md"), "lantern", "lamp", turn: "t-1")
+        #expect(show.contains("can be read with read_note, but not opened here") && edit.contains("can be read with read_note, but not edited here"))
+        for answer in [try await ai.call("show_note", ["path": .string("Files/Hidden.md")]),
+                       try await ai.edit("Files/Hidden.md", desk.version("Files/Hidden.md"), "one", "1", turn: "t-1")] {
+            #expect(answer.contains("No note called"))
+        }
+        #expect(desk.shown.withLock { $0 }.isEmpty)
+        #expect(try String(contentsOf: desk.url("Files/Beside.md"), encoding: .utf8) == "lantern beside it\n")
+    }
+
+    /// The panel tells the person that AIs can't read a text over 20 MB, and
+    /// `read_note` reads any folder. Every tool says such a file is missing.
+    @Test func aNoteOverTheTextLimitIsMissing() async throws {
+        let desk = try Desk(nil)
+        for path in ["Files/Big.md", "Scratch/Big.md", "Projects/Mill/docs/Big.md"] {
+            func answers() async throws -> [String] {
+                let ai = await desk.ai()
+                return [try await ai.call("read_note", ["path": .string(path)]), try await ai.call("read_note", ["path": .string(path), "page": .integer(2)]),
+                        try await ai.call("read_file", ["path": .string(path)])]
+            }
+            let missing = try await answers()
+            #expect(missing[0].contains("No note called"))
+            // Holes, so it takes no space. One byte over.
+            try desk.put("heldbig\n", path)
+            let file = try FileHandle(forWritingTo: desk.url(path))
+            try file.truncate(atOffset: UInt64(FileGate.largestText) + 1)
+            try file.close()
+            #expect(try await answers() == missing, "\(path)")
+            try FileManager.default.removeItem(at: desk.url(path))
+        }
+        // The limit itself, not a smaller one.
+        #expect(ReadNoteTool.bytes(of: desk.url("Files/None.md")) == nil)
+        try desk.put("", "Files/Edge.md")
+        let edge = try FileHandle(forWritingTo: desk.url("Files/Edge.md"))
+        try edge.truncate(atOffset: UInt64(FileGate.largestText))
+        try edge.close()
+        #expect(ReadNoteTool.bytes(of: desk.url("Files/Edge.md"))?.count == FileGate.largestText)
     }
 
     // MARK: - When nobody knows

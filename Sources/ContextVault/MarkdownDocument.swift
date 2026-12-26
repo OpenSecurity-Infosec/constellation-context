@@ -112,6 +112,31 @@ public struct MarkdownDocument: Equatable, Sendable {
         replaceEntry(key: key, with: ["\(key): \(isOn)"])
     }
 
+    /// Whether the file has YAML's own `true` or `false` here, which Obsidian
+    /// shows as a checkbox, and not that word in quotes.
+    public func isFlag(for key: String) -> Bool {
+        guard let lines = self.lines(for: key), lines.count == 1, let colon = lines[0].firstIndex(of: ":") else { return false }
+        return ["true", "false"].contains(lines[0][lines[0].index(after: colon)...].trimmingCharacters(in: .whitespaces).lowercased())
+    }
+
+    /// The lines of one top-level key exactly as the file has them, without
+    /// their line ends. Nil when the key is not there.
+    public func lines(for key: String) -> [String]? {
+        guard let header else { return nil }
+        let inner = Self.lines(header).dropFirst().dropLast().map(\.content)
+        return Self.spans(inner).first { $0.key == key }.map { Array(inner[$0.start...$0.end]) }
+    }
+
+    /// Puts back what `lines(for:)` gave, in place of `key` where it is there.
+    /// False, and nothing done, when these are not the lines of one key.
+    public mutating func setLines(_ lines: [String], for key: String) -> Bool {
+        let spans = Self.spans(lines)
+        guard spans.count == 1, spans[0].start == 0, spans[0].end == lines.count - 1,
+              !lines.contains(where: { $0 == "---" || $0.contains(where: \.isNewline) }) else { return false }
+        replaceEntry(key: key, with: lines)
+        return true
+    }
+
     public mutating func setList(_ items: [String]?, for key: String) {
         let rendered = items.map { list -> [String] in
             list.isEmpty ? ["\(key): []"] : ["\(key):"] + list.map { "  - \(Self.quoteIfNeeded($0))" }

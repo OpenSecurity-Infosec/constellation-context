@@ -226,6 +226,27 @@ func linkedVault() throws -> ObsidianConnector {
         #expect(out.warnings == ["3 private notes left out."])
     }
 
+    /// A Client data pack goes to an AI on its list. A file or a copy, which
+    /// any AI may read, names nobody, so it never has one.
+    @Test func aClientDataPackEntersOnlyForAnAIOnItsList() async throws {
+        let ws = makeWorkspace()
+        try ws.apply(.createProject(name: "Mill"))
+        let p = ws.project("Mill"), kit = "---\ntype: pack\nclient_data: true\nallowed_ais: [\"helper\"]\n---\nKIT_BODY\n"
+        let linked = try linkedVault()
+        var note = try await linked.read(VaultNoteRef(vaultID: "obs", noteID: "Auth.md"))
+        note.document = MarkdownDocument(parsing: kit)
+        _ = try await linked.write(note)
+        try ws.apply(.attachReference(project: "Mill", ProjectReference(ref: VaultNoteRef(vaultID: "obs", noteID: "Auth.md"), title: "Auth")))
+        for file in [p.contextFile, p.docs.appendingPathComponent("Kit.md"), p.docs.appendingPathComponent("kit.yaml")] { try Data(kit.utf8).write(to: file) }
+        for ai in [nil, "other"] as [String?] {
+            let out = await ContextAssembler().assemble(p, for: ai, connectors: ["obs": linked])
+            #expect(!out.text.contains("KIT_BODY") && !out.text.contains("kit") && !out.text.contains("Kit") && !out.text.contains("Auth"))
+            #expect(out.privateNotesLeftOut == 4 && out.warnings == ["4 private notes left out."])
+        }
+        let listed = await ContextAssembler().assemble(p, for: "helper", connectors: ["obs": linked])
+        #expect(listed.text.components(separatedBy: "KIT_BODY").count == 4 && listed.text.contains("kit.yaml") && listed.privateNotesLeftOut == 0)
+    }
+
     @Test func privateNotesAreLeftOutBeforeTheBudget() async throws {
         let ws = makeWorkspace()
         try ws.apply(.createProject(name: "Alpha"))

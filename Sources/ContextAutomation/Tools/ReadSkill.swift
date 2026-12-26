@@ -29,10 +29,10 @@ struct SkillCatalog {
 
     let context: ToolContext
     let gate: FileGate
+    let budget: Duration
 
-    init(context: ToolContext, gate: FileGate) {
-        self.context = context
-        self.gate = gate
+    init(context: ToolContext, gate: FileGate, budget: Duration = Self.budget) {
+        (self.context, self.gate, self.budget) = (context, gate, budget)
     }
 
     /// What the index says: the skills an AI may be told of, without opening
@@ -84,7 +84,7 @@ struct SkillCatalog {
         let started = ContinuousClock.now
         var opened: [String: Available] = [:]
         for name in matches.names {
-            guard ContinuousClock.now - started < Self.budget else { break }
+            guard ContinuousClock.now - started < budget else { break }
             if let entry = byName[name], let found = await open(entry), found.name == name { opened[name] = found }
         }
         let offer = matches.offer
@@ -158,7 +158,7 @@ public struct ReadSkillTool: ContextTool {
             if text.count <= 512, !text.contains("\0") { notePath = text }
         }
 
-        let gate = FileGate(vault: context.workspace.vault, largestFile: maker.limits.fileBytes)
+        let gate = FileGate(vault: context.workspace.vault, largestFile: maker.limits.fileBytes, agent: context.agent)
         let catalog = SkillCatalog(context: context, gate: gate)
         guard let skill = await catalog.skill(named: name) else { throw ToolError.message(Self.notFound) }
         // The note says whether the skill is for it. A skill the note switched

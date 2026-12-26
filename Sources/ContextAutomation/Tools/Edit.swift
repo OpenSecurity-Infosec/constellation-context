@@ -16,7 +16,8 @@ public struct EditTool: ContextTool {
         `version` as `base`. Each `find` must be in the note exactly once. All \
         changes are made, or none. Depending on what the person allows, the \
         edit is saved, waits for them to keep it, or is refused; the answer \
-        says which.
+        says which. Only notes in Scratch and in projects can be edited; \
+        read_note reads others too.
         """
     public let readOnlyHint = false
     public let destructiveHint = true
@@ -75,7 +76,9 @@ public struct EditTool: ContextTool {
         // Notes of pads and projects' documents, less those with parts left
         // out for AIs. `read_note` reads notes in other folders too.
         let vault = context.workspace.vault
-        guard context.workspace.locate(relativePath: path) != nil else { throw Self.notFound(path) }
+        guard context.workspace.locate(relativePath: path) != nil else {
+            throw await NoteNotFound.elsewhere(path, context, can: "edited")
+        }
         let gate = FileGate(vault: vault, companionNames: await context.companionNames(beside: vault.url(forRelativePath: path)), agent: context.agent)
         do {
             guard try gate.open(path).marks == .nothing else { throw Self.notFound(path) }

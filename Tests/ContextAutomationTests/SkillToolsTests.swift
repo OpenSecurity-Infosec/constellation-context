@@ -52,7 +52,7 @@ extension Automation {
         }
 
         func ai(name: String = "servitor", indexed: Bool = true) async -> Automation {
-            let api = Automation(vault: vault, indexURL: indexed ? index : temp.appendingPathComponent("support/none.sqlite"))
+            let api = Automation(vault: vault, tools: .patient(), indexURL: indexed ? index : temp.appendingPathComponent("support/none.sqlite"))
             let hello = #"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"clientInfo":{"name":"\#(name)","version":"1"}}}"#
             _ = await MCP.respond(Data(hello.utf8), automation: api)
             return api
@@ -364,6 +364,17 @@ extension Automation {
         let off = try await api.answer("read_skill", arguments: ["name": .string("client-report"), "note": .string("Clients/Halden/off.md")])
         #expect(off.isError && off.plainText.contains("switched off") && !off.plainText.contains("Lead with what it means"))
         #expect(try desk.ledger().count(skill: "client-report") == 0)
+        // A Client data pack that lists this AI is a note like any other.
+        try desk.put("---\ntype: pack\nclient_data: true\nallowed_ais: [\"servitor\"]\nskills-off: [client-report]\n---\n#finding\n", "Clients/Halden/kit.md")
+        let kit = try await api.answer("read_skill", arguments: ["name": .string("client-report"), "note": .string("Clients/Halden/kit.md")])
+        #expect(kit.isError && kit.plainText.contains("switched off"))
+        #expect(try desk.ledger().count(skill: "client-report") == 0)
+        _ = try await api.answer("read_skill", arguments: ["name": .string("severity-words"), "note": .string("Clients/Halden/kit.md")])
+        #expect(try desk.ledger().lately(skill: "severity-words").first?.note == "Clients/Halden/kit.md")
+        // For an AI it does not list, it is no note at all.
+        let stranger = await desk.ai(name: "stranger")
+        #expect(!(try await stranger.answer("read_skill", arguments: ["name": .string("client-report"), "note": .string("Clients/Halden/kit.md")])).isError)
+        #expect(try desk.ledger().lately(skill: "client-report").map(\.note) == [nil])
         // Without the note it is still there for whoever asks.
         #expect(!(try await api.answer("read_skill", arguments: ["name": .string("client-report")])).isError)
     }
