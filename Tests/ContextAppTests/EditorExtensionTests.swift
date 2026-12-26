@@ -207,8 +207,6 @@ private final class Spy: EditorExtension {
         for (index, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
             let button = try #require(window.standardWindowButton(kind))
             let inWindow = button.convert(button.bounds, to: nil)
-            let center = NSPoint(x: inWindow.midX, y: window.contentLayoutRect.maxY + (window.frame.height - window.contentLayoutRect.maxY) - inWindow.midY)
-            _ = center
             let top = window.frame.height - inWindow.midY
             #expect(abs(inWindow.midX - (23 + CGFloat(index) * 20)) < 1, "\(index) \(inWindow)")
             #expect(abs(top - 22) < 1, "\(index) \(inWindow)")

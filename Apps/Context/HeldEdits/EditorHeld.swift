@@ -79,6 +79,7 @@ final class EditorHeld: NSObject {
         chips.values.forEach { $0.removeFromSuperview() }
         bars.forEach { $0.removeFromSuperview() }
         view.heightForChips = 0
+        roomFor = [:]
     }
 
     private var text: NSString { view.textStorage?.mutableString ?? NSMutableString() }
@@ -299,6 +300,13 @@ final class EditorHeld: NSObject {
     /// With the next layout, which comes before anything is drawn.
     private func placeSoon() { view.needsLayout = true }
 
+    /// The chip width each gap was made for. The room is built when TextKit
+    /// asks for the paragraph; the chip's font may be another one by the time
+    /// it is placed (the page is styled or resized in between), and then the
+    /// room is too narrow and the chip would lie on the next words.
+    var roomFor: [HeldKey: CGFloat] = [:]
+    private var isRedrawingRooms = false
+
     /// They move with the page. What came into sight isn't laid out yet.
     @objc private func scrolled() {
         placeChips(isLaidOut: false)
@@ -334,7 +342,19 @@ final class EditorHeld: NSObject {
             return out
         }
 
-        var barFrames: [NSRect] = [], bottom: CGFloat = 0
+        var barFrames: [NSRect] = [], bottom: CGFloat = 0, staleRooms: [NSRange] = []
+        defer {
+            if !staleRooms.isEmpty, !isRedrawingRooms {
+                isRedrawingRooms = true
+                let again = staleRooms
+                RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.isRedrawingRooms = false
+                        self?.redraw(again)
+                    }
+                }
+            }
+        }
         func addBar(_ rects: [NSRect]) {
             guard let first = rects.first else { return }
             let all = rects.dropFirst().reduce(first) { $0.union($1) }
@@ -353,6 +373,13 @@ final class EditorHeld: NSObject {
             let font = place.old.location < storage.length
                 ? storage.attribute(.font, at: max(0, min(place.end, storage.length) - (place.end > place.old.location ? 1 : 0)), effectiveRange: nil) as? NSFont : nil
             chip.font = font ?? ContextTheme.bodyFont
+            if case .gap = place.spot, let made = roomFor[mark.key], abs(made - chip.width) > 0.5 {
+                // The room was made for another width: make it again, and keep
+                // the chip off the text until it is right.
+                chip.isHidden = true
+                staleRooms.append(mark.old)
+                continue
+            }
             var frames = place.old.length > 0 ? segments(NSRange(location: place.old.location, length: max(0, place.end - place.old.location))).map(\.frame) : []
             if case .gap(let index) = place.spot {
                 let one = NSRange(location: index, length: 1)
@@ -446,6 +473,7 @@ extension EditorHeld: @preconcurrency NSTextContentStorageDelegate, @preconcurre
             let room = NSTextAttachment()
             room.image = NSImage(size: NSSize(width: 1, height: 1))
             room.bounds = NSRect(x: 0, y: 0, width: chip.width + letter, height: 1)
+            roomFor[mark.key] = chip.width
             attributes[.attachment] = room
             attributes[.link] = nil
             text.replaceCharacters(in: there, with: NSAttributedString(string: "\u{FFFC}", attributes: attributes))
