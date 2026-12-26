@@ -279,6 +279,7 @@ struct LibraryCanvas: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: model.reveal.header)
+        .onChange(of: model.showsKind) { model.onKindShown() }
         .background(Color.ctxEditorBackground)
         .background {
             Button("Toggle Edit") { model.toggleEditing() }

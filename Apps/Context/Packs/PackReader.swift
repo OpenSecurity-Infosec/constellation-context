@@ -14,8 +14,8 @@ struct PackSeen: Sendable {
     var rows: [ReadingFromRow]
     /// "2 passwords or keys were blacked out."
     var blackedOut: String?
-    /// Boards to draw small, by row: that needs the main thread.
-    var boards: [Int: URL] = [:]
+    /// Boards to draw small, by path: that needs the main thread.
+    var boards: [String: URL] = [:]
 }
 
 struct PackReader: Sendable {
@@ -30,7 +30,7 @@ struct PackReader: Sendable {
         for item in result.items {
             try Task.checkCancellation()
             seen.rows.append(Self.row(item, of: result, in: context.workspace.vault, for: context.agent))
-            if case .board(let path, _) = item.item, item.isIncluded { seen.boards[item.index] = context.workspace.vault.url(forRelativePath: path) }
+            if case .board(let path, _) = item.item, item.isIncluded { seen.boards[path] = context.workspace.vault.url(forRelativePath: path) }
         }
         return seen
     }
@@ -39,7 +39,7 @@ struct PackReader: Sendable {
 
     static func row(_ item: PackItemResult, of pack: PackResult, in vault: BaseVault, for agent: String?) -> ReadingFromRow {
         ReadingFromRow(
-            id: item.index, title: title(item.item, in: vault), detail: detail(item), cost: item.tokens, tint: tint(item.item),
+            id: item.index, item: item.item, title: title(item.item, in: vault), detail: detail(item), cost: item.tokens, tint: tint(item.item),
             thumb: thumb(item), leftOut: leftOut(item, of: pack, in: vault, for: agent))
     }
 
@@ -101,7 +101,7 @@ struct PackReader: Sendable {
             if isPDF, pictures == 0, wordsOnly || pages != nil { parts.append("words only") }
         case .board(_, let region):
             let isOnlyNamed = item.pieces.contains { if case .text(let text) = $0 { text.contains("Context can't read what is in") } else { false } }
-            parts.append(isOnlyNamed ? "only its name goes: AIs can't read boards yet" : pictures > 0 ? (region == nil ? "a picture of it" : "a picture of one part") : "the words on it")
+            parts.append(isOnlyNamed ? "its name only, for now" : pictures > 0 ? (region == nil ? "a picture of it" : "a picture of one part") : "the words on it")
         case .tag: parts.append("\(item.notes) \(item.notes == 1 ? "note" : "notes") today, short versions")
         case .table(_, let query):
             parts.append("its name and size, no rows are copied")
@@ -150,7 +150,7 @@ struct PackReader: Sendable {
         let isPicture = isPicture(path)
         var images: [CGImage] = []
         for case .picture(let picture) in item.pieces where images.count < (isPicture ? 1 : 2) {
-            if let image = small(picture.data) { images.append(image) }
+            if let image = small(picture.data).map({ isPicture ? $0 : inked($0) }) { images.append(image) }
         }
         return ReadingFromThumb(icon: icon, shape: images.isEmpty ? .icon : isPicture ? .picture : .pages, images: images)
     }
@@ -173,6 +173,22 @@ struct PackReader: Sendable {
         ] as CFDictionary)
     }
 
+    /// A page this small is a grey haze. Laid over itself its lines turn dark
+    /// again, and what is blacked out can be told from what is not.
+    private static func inked(_ page: CGImage) -> CGImage {
+        let high = min(88, page.height), size = CGSize(width: page.width * high / max(page.height, 1), height: high)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: max(1, Int(size.width)), height: high, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return page }
+        let frame = CGRect(origin: .zero, size: size)
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(frame)
+        ctx.interpolationQuality = .high
+        ctx.setBlendMode(.multiply)
+        for _ in 0..<3 { ctx.draw(page, in: frame) }
+        return ctx.makeImage() ?? page
+    }
+
     // MARK: - Last used
 
     struct Use: Identifiable, Equatable, Sendable {
@@ -189,6 +205,9 @@ struct PackReader: Sendable {
         }
         return last.map { Use(agent: $0.key, at: $0.value) }.sorted { ($0.at, $1.agent) > ($1.at, $0.agent) }
     }
+
+    /// No more than the log can say. It forgets, and it knows a pack by its place.
+    static let noUses = "Not in the last \(Int(LookupLog.Limits().maxAge / 86_400)) days under this name, as far as Context knows."
 
     static func ago(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
         let minutes = Int(now.timeIntervalSince(date) / 60)

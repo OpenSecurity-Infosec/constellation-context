@@ -7,7 +7,10 @@ import SwiftUI
 // and says why. For a pack, and for every other place that shows such a list.
 
 struct ReadingFromRow: Identifiable, Equatable {
+    /// Its place in the list, which changes when one above it is taken out.
     var id: Int
+    /// The thing itself. A click acts on this, never on a number.
+    var item: PackItem?
     var title: String
     /// What of it goes: "pages 3 and 4".
     var detail: String
@@ -18,9 +21,11 @@ struct ReadingFromRow: Identifiable, Equatable {
     var thumb: ReadingFromThumb
     /// Why it does not go. Nil when it goes.
     var leftOut: String?
+    /// False from a change until its cost is known. `cost` is then the old one.
+    var isCounted = true
 
     var spoken: String {
-        [title, leftOut.map { "Left out: \($0)" } ?? detail, leftOut == nil ? "\(cost.formatted()) tokens" : nil]
+        [title, leftOut.map { "Left out: \($0)" } ?? detail, leftOut == nil && isCounted ? "\(cost.formatted()) tokens" : nil]
             .compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
@@ -90,10 +95,11 @@ private struct ReadingFromRowView<Choices: View>: View {
             .padding(.top, 6)
             Spacer(minLength: 0)
             if row.leftOut == nil {
-                Text(row.cost.formatted())
+                Text(row.isCounted || row.cost > 0 ? row.cost.formatted() : "…")
                     .ctxLine(15 * scale, .secondary)
                     .monospacedDigit()
                     .fixedSize()
+                    .opacity(row.isCounted ? 1 : 0.5)
                     .frame(minHeight: 22 * scale)
                     .padding(.top, 17)
             }

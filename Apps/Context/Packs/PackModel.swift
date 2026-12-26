@@ -22,7 +22,10 @@ final class PackModel {
     private(set) var path: String?
     private(set) var text = ""
     private(set) var manifest = PackManifest()
+    /// What the engine last counted. The list may have changed since.
     private(set) var seen: PackSeen?
+    /// The list as the note has it now, each with what is known of it.
+    private(set) var rows: [ReadingFromRow] = []
     /// Why there is nothing to count.
     private(set) var trouble: String?
     private(set) var isLooking = false
@@ -34,13 +37,20 @@ final class PackModel {
 
     enum Asking: Equatable { case ready, working, answer(String, isDone: Bool), failed(String, needsSettings: Bool) }
     var isAsking = false
+    /// Asked for while there is no asking it: the reason shows.
+    private(set) var saysWhyNot = false
     var question = ""
     private(set) var asking = Asking.ready
 
     @ObservationIgnored private var looking: Task<Void, Never>?
     @ObservationIgnored private var using: Task<Void, Never>?
     @ObservationIgnored private var asked: Task<Void, Never>?
-    @ObservationIgnored private var boards: [Int: ReadingFromThumb] = [:]
+    @ObservationIgnored private var boards: [String: ReadingFromThumb] = [:]
+    /// What was counted for each row. Nil when it changed since.
+    @ObservationIgnored private var counts: [PackItemResult?] = []
+    @ObservationIgnored private var naming: Naming?
+    /// Only the heading was typed: nothing to count again.
+    @ObservationIgnored private var headingOnly: String?
 
     init(library: LibraryModel) { self.library = library }
 
@@ -59,14 +69,20 @@ final class PackModel {
     /// Shows a note. Again with the same words it only looks once more.
     func show(_ id: LibraryItemID, text: String) {
         if id != self.id {
+            settleName()
             stopAsking()
             boards = [:]
             (self.id, seen, trouble, uses, shownFor, notice, isAsking, question) = (id, nil, nil, [], nil, nil, false, "")
+            saysWhyNot = false
         }
         path = library.basePath(of: id)
         self.text = text
         manifest = PackManifest(parsing: text) ?? PackManifest()
+        if cannotAsk == nil { saysWhyNot = false }
         if let shownFor, manifest.clientData, !manifest.lists(shownFor) { self.shownFor = nil }
+        arrange()
+        defer { headingOnly = nil }
+        if headingOnly == text { return }
         look()
         lookAtUses()
     }
@@ -84,7 +100,7 @@ final class PackModel {
     private func lookNow() async {
         guard let path else {
             (seen, trouble, isLooking) = (nil, "Only packs in your Context vault can be opened by an AI.", false)
-            return
+            return arrange()
         }
         library.saveNow()
         let app = shownFor.flatMap { ClientApp.written($0) } ?? .unknown
@@ -92,15 +108,18 @@ final class PackModel {
         do {
             var found = try await reader.look(at: path, context: context)
             for index in found.rows.indices {
-                if let old = boards[found.rows[index].id], found.boards[found.rows[index].id] != nil { found.rows[index].thumb = old }
+                if let path = found.rows[index].item?.path, found.boards[path] != nil, let old = boards[path] { found.rows[index].thumb = old }
             }
             guard !Task.isCancelled else { return }
             (seen, trouble, isLooking) = (found, nil, false)
-            for (row, url) in found.boards.sorted(by: { $0.key < $1.key }) {
+            arrange()
+            for (path, url) in found.boards.sorted(by: { $0.key < $1.key }) {
                 let image = await PackBoardThumb.make(url)
                 guard !Task.isCancelled else { return }
-                boards[row] = image.map { ReadingFromThumb(icon: .board, shape: .picture, images: [$0]) }
-                if let thumb = boards[row], let index = seen?.rows.firstIndex(where: { $0.id == row }) { seen?.rows[index].thumb = thumb }
+                boards[path] = image.map { ReadingFromThumb(icon: .board, shape: .picture, images: [$0]) }
+                guard let thumb = boards[path], let all = seen?.rows else { continue }
+                for index in all.indices where all[index].item?.path == path { seen?.rows[index].thumb = thumb }
+                arrange()
             }
         } catch is CancellationError {
         } catch {
@@ -111,6 +130,7 @@ final class PackModel {
             case .notAPack?: "This note is not a pack any more."
             default: "This pack is private, so no AI can open it. What is in it isn't counted."
             }
+            arrange()
         }
     }
 
@@ -151,17 +171,40 @@ final class PackModel {
 
     // MARK: - What the screen says
 
-    var rows: [ReadingFromRow] {
-        if let seen { return seen.rows }
-        // Not counted yet, or never: what the list says.
-        return manifest.items.enumerated().map { index, item in
-            ReadingFromRow(
-                id: index, title: PackReader.title(item, in: workspace.vault), detail: "", cost: 0, tint: PackReader.tint(item),
-                thumb: ReadingFromThumb(icon: PackReader.plainIcon(item)), leftOut: trouble == nil ? nil : "the pack is private")
+    /// Puts what was counted beside the list as it is now. What was taken out
+    /// is gone at once, and what came or changed says that it is being counted.
+    private func arrange() {
+        let items = manifest.items
+        var free = seen.map { Array(zip($0.result.items, $0.rows)) } ?? []
+        var made = [ReadingFromRow?](repeating: nil, count: items.count), known = [PackItemResult?](repeating: nil, count: items.count)
+        for (index, item) in items.enumerated() {
+            guard let at = free.firstIndex(where: { $0.0.item == item }) else { continue }
+            let (result, row) = free.remove(at: at)
+            (made[index], known[index]) = (row, result)
+            made[index]?.id = index
         }
+        for (index, item) in items.enumerated() where made[index] == nil {
+            var row = ReadingFromRow(
+                id: index, item: item, title: PackReader.title(item, in: workspace.vault), detail: seen == nil ? "" : "counting…", cost: 0,
+                tint: PackReader.tint(item), thumb: ReadingFromThumb(icon: PackReader.plainIcon(item)),
+                leftOut: trouble == nil ? nil : "the pack is private", isCounted: false)
+            // Another part of the same file: its old price until the new one.
+            if let path = item.path, let at = free.firstIndex(where: { $0.0.item.path == path }) {
+                let old = free.remove(at: at).1
+                (row.cost, row.thumb) = (old.leftOut == nil ? old.cost : 0, old.thumb)
+            }
+            made[index] = row
+        }
+        counts = known
+        let now = made.compactMap(\.self)
+        if now != rows { rows = now }
     }
 
-    var total: Int { seen?.result.total ?? 0 }
+    /// The sum of the rows, which is the engine's own sum once all are counted.
+    var total: Int { rows.reduce(0) { $0 + ($1.leftOut == nil ? $1.cost : 0) } }
+
+    /// Something changed, so the sum is not the last word yet.
+    var isRecounting: Bool { seen != nil && rows.contains { !$0.isCounted } }
 
     /// The heading of the note, or the name of its file.
     var name: String {
@@ -170,37 +213,38 @@ final class PackModel {
         return path.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension } ?? "Pack"
     }
 
-    private var most: PackItemResult? {
-        guard let result = seen?.result else { return nil }
-        let items = result.items.filter(\.isIncluded)
-        guard items.count > 1, let most = items.max(by: { $0.tokens < $1.tokens }), most.tokens * 2 > result.total else { return nil }
+    private var most: ReadingFromRow? {
+        guard seen != nil else { return nil }
+        let going = rows.filter { $0.leftOut == nil }
+        guard going.count > 1, let most = going.max(by: { $0.cost < $1.cost }), most.isCounted, most.cost * 2 > total else { return nil }
         return most
     }
 
     /// "The two PDF pages are over half of it."
     var weight: String? {
-        guard let most, let row = rows.first(where: { $0.id == most.index }) else { return nil }
-        if case .file(let path, let pages?, _) = most.item, PackReader.ending(path) == "pdf" {
+        guard let most else { return nil }
+        if case .file(let path, let pages?, _)? = most.item, PackReader.ending(path) == "pdf" {
             let words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
             switch pages.count {
             case 1: return "The PDF page is over half of it."
             case let count: return "The \(count <= words.count ? words[count - 1] : "\(count)") PDF pages are over half of it."
             }
         }
-        return "\(row.title) is over half of it."
+        return "\(most.title) is over half of it."
     }
 
-    struct Saving: Equatable { var index: Int; var tokens: Int; var title: String }
+    struct Saving: Equatable { var row: ReadingFromRow; var tokens: Int; var title: String }
 
     /// The one thing that saves most: a file's words without its pictures.
     var saving: Saving? {
-        guard let items = seen?.result.items.filter({ $0.isIncluded && ($0.wordsOnlySaving ?? 0) > 0 }),
-              let best = items.max(by: { ($0.wordsOnlySaving ?? 0) < ($1.wordsOnlySaving ?? 0) }), let tokens = best.wordsOnlySaving else { return nil }
-        let many: Bool = if case .file(_, let pages?, _) = best.item { pages.count > 1 } else { false }
-        let what = best.index == most?.index
-            ? "Send \(many ? "their" : "its") words only"
-            : "Send only the words of \(PackReader.title(best.item, in: workspace.vault))"
-        return Saving(index: best.index, tokens: tokens, title: "\(what), save \(tokens.formatted())")
+        let offers = zip(rows, counts).compactMap { row, count -> (row: ReadingFromRow, tokens: Int)? in
+            guard let count, count.isIncluded, let tokens = count.wordsOnlySaving, tokens > 0 else { return nil }
+            return (row, tokens)
+        }
+        guard let best = offers.max(by: { $0.tokens < $1.tokens }) else { return nil }
+        let many: Bool = if case .file(_, let pages?, _)? = best.row.item { pages.count > 1 } else { false }
+        let what = best.row.id == most?.id ? "Send \(many ? "their" : "its") words only" : "Send only the words of \(best.row.title)"
+        return Saving(row: best.row, tokens: best.tokens, title: "\(what), save \(best.tokens.formatted())")
     }
 
     /// "2 things stay behind."
@@ -210,52 +254,55 @@ final class PackModel {
         return count == 1 ? "1 thing in the list is left out." : "\(count) things in the list are left out."
     }
 
-    static let clientDataOn = "Only the AIs listed here can open this pack. Passwords and keys are blacked out before anything goes."
+    static let clientDataOn = "Only the AIs listed here can open this pack. It goes by the name each one gives, so it is not a lock, and the notes in it can still be read one by one. Passwords and keys are blacked out."
     static let clientDataOff = "Any AI you connect can open this pack. Passwords and keys are blacked out before anything goes."
-    static let notALock = "An AI is known by the name its app gives. That tells them apart, but it is not a lock. The notes in the pack can still be read one by one."
     static let nobody = "No AI is listed yet, so none can open it."
 
     // MARK: - Changing it
 
     @discardableResult
     private func change(_ name: String, _ edit: (inout PackManifest) -> Void) -> Bool {
-        guard library.selection == id else { return false }
-        return library.change(name) { text in
+        guard let id, library.selection == id else { return false }
+        settleName()
+        let isChanged = library.change(name) { text in
             guard var pack = PackManifest(parsing: text) else { return text }
             let before = pack
             edit(&pack)
             return pack == before ? text : pack.writing(into: text)
         }
+        // The list on the screen is the new one before the next click.
+        if isChanged { show(id, text: library.text) }
+        return isChanged
     }
 
-    /// Whether the row still stands for the same thing in the note.
-    private func item(_ index: Int) -> PackItem? { manifest.items.indices.contains(index) ? manifest.items[index] : nil }
-
-    private func replace(_ index: Int, _ name: String, with new: PackItem?) {
-        guard let old = item(index), old != new else { return }
-        boards = [:]
+    /// Changes the thing the row stands for, wherever it is in the list by now.
+    private func replace(_ row: ReadingFromRow, _ name: String, with new: PackItem?) {
+        guard let old = row.item, old != new else { return }
+        var isThere = false
         change(name) { pack in
-            guard pack.items.indices.contains(index), pack.items[index] == old else { return }
+            let isInPlace = pack.items.indices.contains(row.id) && pack.items[row.id] == old
+            guard let index = isInPlace ? row.id : pack.items.firstIndex(of: old) else { return }
+            isThere = true
             if let new { pack.items[index] = new } else { pack.items.remove(at: index) }
         }
+        if !isThere { notice = "\(row.title) changed or left the list a moment ago, so nothing was done." }
     }
 
-    func takeOut(_ index: Int) { replace(index, "Take Out", with: nil) }
+    func takeOut(_ row: ReadingFromRow) { replace(row, "Take Out", with: nil) }
 
-    func sendWordsOnly(_ index: Int, _ isOn: Bool = true) {
-        guard case .file(let path, let pages, _)? = item(index) else { return }
-        replace(index, isOn ? "Send Words Only" : "Send Pictures Too", with: .file(path: path, pages: pages, wordsOnly: isOn))
+    func sendWordsOnly(_ row: ReadingFromRow, _ isOn: Bool = true) {
+        guard case .file(let path, let pages, _)? = row.item else { return }
+        replace(row, isOn ? "Send Words Only" : "Send Pictures Too", with: .file(path: path, pages: pages, wordsOnly: isOn))
     }
 
-    func choosePages(_ index: Int) {
-        guard case .file(let path, let pages, let wordsOnly)? = item(index) else { return }
+    func choosePages(_ row: ReadingFromRow) {
+        guard case .file(let path, let pages, let wordsOnly)? = row.item else { return }
         let window = library.editor.window, env = env
         Task { [weak self] in
             let now = pages.map { $0.map(String.init).joined(separator: ", ") } ?? ""
             guard let answer = await env.askPages((path as NSString).lastPathComponent, now, window), let self else { return }
             guard let list = Self.pages(answer) else { return notice = "Those are not page numbers. Write them as 3, 4 or 1-5." }
-            guard item(index)?.path == path else { return }
-            replace(index, "Choose Pages", with: .file(path: path, pages: list.isEmpty ? nil : list, wordsOnly: wordsOnly))
+            replace(row, "Choose Pages", with: .file(path: path, pages: list.isEmpty ? nil : list, wordsOnly: wordsOnly))
         }
     }
 
@@ -271,8 +318,8 @@ final class PackModel {
         return found.count <= 500 ? found : nil
     }
 
-    func open(_ index: Int) {
-        guard let path = item(index)?.path else { return }
+    func open(_ row: ReadingFromRow) {
+        guard let path = row.item?.path else { return }
         guard let target = library.itemID(at: path) else { return notice = "It is not in your notes any more." }
         library.selection = target
     }
@@ -352,23 +399,86 @@ final class PackModel {
 
     // MARK: - Its name
 
-    /// The heading of the note. A note that is named after it follows.
+    /// A name being typed. The heading takes each letter, as every note does, so
+    /// nothing is lost however the person leaves. The file follows at the end.
+    private struct Naming {
+        var id: LibraryItemID
+        var file: String?
+        var was: String
+        var now: String
+        var before: String
+        var after: String
+    }
+
+    static func oneLine(_ name: String) -> String {
+        name.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The name field says `new`. An empty one keeps the name it had.
+    func type(name new: String, for id: LibraryItemID?) {
+        guard let id, id == self.id, library.selection == id, library.editor.note == id else { return }
+        let before = library.editor.text
+        var naming = naming ?? Naming(
+            id: id, file: path.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension }, was: name, now: name, before: before, after: before)
+        let typed = Self.oneLine(new)
+        naming.now = typed.isEmpty ? naming.was : typed
+        guard naming.now != name else { return }
+        // Back to the old name: just as it was, also when it had no heading.
+        let isBack = naming.now == naming.was && before == naming.after
+        library.editor.typed(isBack ? naming.before : Self.text(before, named: naming.now))
+        naming.after = library.editor.text
+        self.naming = naming
+        headingOnly = naming.after
+        text = naming.after
+    }
+
+    /// The name is done: one undo for all of it, and a file that was named
+    /// after the heading is renamed with it. Also after leaving the pack.
+    func settleName() {
+        guard let done = naming else { return }
+        naming = nil
+        guard done.now != done.was else { return }
+        library.saveNow()
+        library.canTakeBack("Rename", in: done.id, from: done.after, to: done.before)
+        if done.file == done.was, Self.canRename(done.id) { library.rename(done.id, to: done.now) }
+        guard done.id == id else { return }
+        path = library.basePath(of: done.id)
+        look() // Its words may say something about who may read it.
+        lookAtUses()
+    }
+
+    /// Esc: the name it had.
+    func cancelName() {
+        guard let naming else { return }
+        type(name: naming.was, for: naming.id)
+        settleName()
+    }
+
     func rename(to new: String) {
-        let new = new.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces), old = name
-        guard !new.isEmpty, new != old, let id, library.selection == id else { return }
-        let file = path.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension }
-        library.change("Rename") { text in
-            let document = MarkdownDocument(parsing: text), body = document.body
-            guard text.hasSuffix(body) else { return text }
-            let head = String(text.dropLast(body.count))
-            var lines = body.components(separatedBy: "\n")
-            if let index = lines.firstIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }), lines[index].hasPrefix("# ") {
-                lines[index] = "# " + new + (lines[index].hasSuffix("\r") ? "\r" : "")
-                return head + lines.joined(separator: "\n")
-            }
-            return head + "# \(new)\n" + (body.isEmpty || body.hasPrefix("\n") ? "" : "\n") + body
+        type(name: new, for: id)
+        settleName()
+    }
+
+    private static func canRename(_ id: LibraryItemID) -> Bool {
+        switch id {
+        case .doc: true
+        case .note(.project, _): false
+        case .note: true
+        default: false
         }
-        if file == old, library.canRename { library.rename(id, to: new) }
+    }
+
+    /// The note with this heading, and all else as it was.
+    private static func text(_ text: String, named new: String) -> String {
+        let body = MarkdownDocument(parsing: text).body
+        guard text.hasSuffix(body) else { return text }
+        let head = String(text.dropLast(body.count))
+        var lines = body.components(separatedBy: "\n")
+        if let index = lines.firstIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }), lines[index].hasPrefix("# ") {
+            lines[index] = "# " + new + (lines[index].hasSuffix("\r") ? "\r" : "")
+            return head + lines.joined(separator: "\n")
+        }
+        return head + "# \(new)\n" + (body.isEmpty || body.hasPrefix("\n") ? "" : "\n") + body
     }
 
     // MARK: - Copying
@@ -399,11 +509,18 @@ final class PackModel {
 
     /// Why there is nothing to try. Nil when there is.
     var cannotAsk: String? {
-        if manifest.clientData { return "A Client data pack never goes to Context's own model, so there is no question to try." }
+        if manifest.clientData { return "A question goes to Context's own model, and a Client data pack never does. Ask one of the AIs on its list." }
         return nil
     }
 
-    var canAsk: Bool { cannotAsk == nil && seen?.result.items.contains(where: \.isIncluded) == true }
+    /// Something in it goes along.
+    var holdsAnything: Bool { seen?.result.items.contains(where: \.isIncluded) == true && !rows.isEmpty }
+    var canAsk: Bool { cannotAsk == nil && holdsAnything }
+
+    /// The button: the question, or why there is none.
+    func tryQuestion() {
+        if cannotAsk != nil { saysWhyNot = true } else if isAsking { closeQuestion() } else { isAsking = true }
+    }
 
     func ask() {
         let words = question.trimmingCharacters(in: .whitespacesAndNewlines)

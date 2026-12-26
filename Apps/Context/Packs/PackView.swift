@@ -23,14 +23,21 @@ struct PackView: View {
                 if layout.isWide {
                     HStack(alignment: .top, spacing: 0) {
                         ScrollView {
-                            PackList(model: model, scale: scale)
+                            VStack(alignment: .leading, spacing: 0) {
+                                PackHead(model: model, scale: scale)
+                                PackList(model: model, scale: scale)
+                            }
                                 .padding(.top, 32).padding(.bottom, 40)
                                 .padding(.leading, layout.leading).padding(.trailing, PackLayout.gap)
                         }
                         Rectangle().fill(Color.ctx(.line)).frame(width: 1).padding(.top, 12).padding(.bottom, 64)
                         VStack(alignment: .leading, spacing: 0) {
                             ScrollView {
-                                PackFacts(model: model, scale: scale).padding(.top, 36).padding(.bottom, 16)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    PackCost(model: model, scale: scale)
+                                    PackAccess(model: model, scale: scale).padding(.top, 40)
+                                }
+                                .padding(.top, 36).padding(.bottom, 16)
                             }
                             .scrollBounceBehavior(.basedOnSize)
                             PackActions(model: model, scale: scale).padding(.top, 14).padding(.bottom, 72)
@@ -39,21 +46,29 @@ struct PackView: View {
                         .padding(.horizontal, 35)
                     }
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 32) {
-                            PackList(model: model, scale: scale)
-                            Rectangle().fill(Color.ctx(.line)).frame(height: 1)
-                            PackFacts(model: model, scale: scale)
-                            PackActions(model: model, scale: scale)
+                    // The cost comes before the list, and the buttons stay in sight.
+                    VStack(spacing: 0) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 0) {
+                                PackHead(model: model, scale: scale)
+                                PackCost(model: model, scale: scale).padding(.top, 20)
+                                PackList(model: model, scale: scale)
+                                PackAccess(model: model, scale: scale).padding(.top, 36)
+                            }
+                            .padding(.top, 32).padding(.bottom, 24)
+                            .padding(.leading, layout.leading).padding(.trailing, PackLayout.gap)
                         }
-                        .padding(.top, 32).padding(.bottom, 40)
-                        .padding(.leading, layout.leading).padding(.trailing, PackLayout.gap)
+                        Rectangle().fill(Color.ctx(.line)).frame(height: 1)
+                        PackActions(model: model, scale: scale)
+                            .padding(.vertical, 14)
+                            .padding(.leading, layout.leading).padding(.trailing, PackLayout.gap)
                     }
                 }
                 if model.isAsking {
                     PackQuestion(model: model, scale: scale)
-                        .frame(width: min(440, proxy.size.width - 40))
-                        .padding(.trailing, layout.isWide ? 35 : 20).padding(.bottom, layout.isWide ? 72 : 20)
+                        // In its own column, above the two buttons.
+                        .frame(width: layout.isWide ? layout.right + 38 : min(440, proxy.size.width - 40))
+                        .padding(.trailing, layout.isWide ? 16 : 20).padding(.bottom, layout.isWide ? 122 : 78)
                         .transition(.opacity)
                 }
             }
@@ -87,40 +102,22 @@ struct PackLayout: Equatable {
     }
 }
 
-// MARK: - The list
+// MARK: - The name
 
-private struct PackList: View {
-    @Bindable var model: PackModel
+private struct PackHead: View {
+    var model: PackModel
     var scale: CGFloat
     @State private var isAddingAI = false
-    @State private var isAdding = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PackTitle(model: model, scale: scale).offset(y: -3)
+            // One field for each pack: what is typed in it belongs to that one.
+            PackTitle(model: model, pack: model.id, scale: scale).id(model.id).offset(y: -3)
             Text(subtitle).ctxLine(15 * scale, .secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: 22 * scale)
                 .padding(.top, 6)
             if model.manifest.clientData { agents.padding(.top, 13) }
-            ReadingFromList(rows: model.rows, scale: scale, takeOut: { model.takeOut($0.id) }, choices: choices)
-                .padding(.top, model.manifest.clientData ? 27 : 24)
-                .opacity(model.isLooking && model.seen == nil && model.trouble == nil ? 0.5 : 1)
-            Button { isAdding = true } label: {
-                Text("+ Drop in a note, file or board").ctxLine(15 * scale, .secondary)
-                    .frame(minHeight: 22 * scale).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .ctxFocusRing(radius: 4)
-            .popover(isPresented: $isAdding, arrowEdge: .bottom) { PackAdd(model: model) { isAdding = false } }
-            .padding(.top, 18)
-            .accessibilityLabel("Add a note, file, board or tag")
-            .accessibilityIdentifier("pack.add")
-            if let notice = model.notice {
-                Text(notice).ctxLine(14 * scale, .secondary).fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 10)
-                    .accessibilityIdentifier("pack.notice")
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -162,46 +159,85 @@ private struct PackList: View {
             .accessibilityIdentifier("pack.ai.add")
         }
     }
+}
+
+// MARK: - The list
+
+private struct PackList: View {
+    var model: PackModel
+    var scale: CGFloat
+    @State private var isAdding = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ReadingFromList(rows: model.rows, scale: scale, takeOut: model.takeOut, choices: choices)
+                .padding(.top, model.manifest.clientData ? 27 : 24)
+                .opacity(model.isLooking && model.seen == nil && model.trouble == nil ? 0.5 : 1)
+            Button { isAdding = true } label: {
+                Text("+ Drop in a note, file or board").ctxLine(15 * scale, .secondary)
+                    .frame(minHeight: 22 * scale).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .ctxFocusRing(radius: 4)
+            .popover(isPresented: $isAdding, arrowEdge: .bottom) { PackAdd(model: model) { isAdding = false } }
+            .padding(.top, 18)
+            .accessibilityLabel("Add a note, file, board or tag")
+            .accessibilityIdentifier("pack.add")
+            if let notice = model.notice {
+                Text(notice).ctxLine(14 * scale, .secondary).fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 10)
+                    .accessibilityIdentifier("pack.notice")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
     @ViewBuilder private func choices(_ row: ReadingFromRow) -> some View {
-        let items = model.manifest.items
-        if items.indices.contains(row.id) {
-            if items[row.id].path != nil { Button("Open") { model.open(row.id) } }
-            if case .file(let path, _, let wordsOnly) = items[row.id], PackReader.ending(path) == "pdf" || PackReader.isPicture(path) {
-                if PackReader.ending(path) == "pdf" { Button("Choose Pages…") { model.choosePages(row.id) } }
-                Button(wordsOnly ? "Send the Pictures Too" : "Send the Words Only") { model.sendWordsOnly(row.id, !wordsOnly) }
-            }
-            Divider()
+        if row.item?.path != nil { Button("Open") { model.open(row) } }
+        if case .file(let path, _, let wordsOnly)? = row.item, PackReader.ending(path) == "pdf" || PackReader.isPicture(path) {
+            if PackReader.ending(path) == "pdf" { Button("Choose Pages…") { model.choosePages(row) } }
+            Button(wordsOnly ? "Send the Pictures Too" : "Send the Words Only") { model.sendWordsOnly(row, !wordsOnly) }
         }
+        Divider()
     }
 }
 
 /// The name, which a click changes.
 private struct PackTitle: View {
     var model: PackModel
+    var pack: LibraryItemID?
     var scale: CGFloat
     @State private var typed = ""
     @FocusState private var isTyping: Bool
 
     var body: some View {
-        TextField("Name", text: $typed)
+        TextField("Name", text: Binding(get: { typed }, set: { new in
+            // The field also says its words when it is left.
+            guard new != typed else { return }
+            typed = new
+            model.type(name: new, for: pack)
+        }))
             .textFieldStyle(.plain)
             .font(.system(size: 36 * scale, design: .serif))
             .foregroundStyle(Color.ctx(.text))
             .focused($isTyping)
             .frame(height: 46 * scale)
-            .onSubmit { isTyping = false }
-            .onExitCommand { typed = model.name; isTyping = false }
+            .onSubmit { isTyping = false; settle() }
+            .onExitCommand { model.cancelName(); typed = model.name; isTyping = false }
             .onChange(of: isTyping) { _, now in if !now { settle() } }
-            .onChange(of: model.name, initial: true) { _, now in if !isTyping { typed = now } }
-            .onChange(of: model.id) { typed = model.name }
+            .onChange(of: model.name, initial: true) { _, now in if !isTyping, PackModel.oneLine(typed) != now { typed = now } }
+            .onDisappear { model.settleName() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+                if note.object as? NSWindow === model.library.editor.window { model.settleName() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.settleName() }
             .accessibilityLabel("Name of the pack")
             .accessibilityIdentifier("pack.name")
     }
 
     private func settle() {
-        model.rename(to: typed)
-        typed = model.name
+        model.settleName()
+        if model.id == pack { typed = model.name }
     }
 }
 
@@ -236,8 +272,9 @@ struct FlowRow: Layout {
 
 // MARK: - The facts
 
-private struct PackFacts: View {
-    @Bindable var model: PackModel
+/// What it costs, and the one thing that saves most.
+private struct PackCost: View {
+    var model: PackModel
     var scale: CGFloat
 
     var body: some View {
@@ -250,7 +287,7 @@ private struct PackFacts: View {
                 VStack(alignment: .leading, spacing: 3) {
                     if let weight = model.weight { line(weight) }
                     if let saving = model.saving {
-                        Button { model.sendWordsOnly(saving.index) } label: {
+                        Button { model.sendWordsOnly(saving.row) } label: {
                             line(saving.title, .accent).multilineTextAlignment(.leading).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -262,16 +299,8 @@ private struct PackFacts: View {
                 }
                 .padding(.top, 10)
             }
-            clientData.padding(.top, 40)
-            lastUsed.padding(.top, 34)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func line(_ text: String, _ token: ThemeToken = .secondary) -> some View {
-        Text(text).ctxLine(14 * scale, token)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(minHeight: 21 * scale)
     }
 
     private var total: some View {
@@ -281,12 +310,41 @@ private struct PackFacts: View {
                 .foregroundStyle(Color.ctx(.text))
                 .fixedSize()
                 .contentTransition(.identity)
+                .opacity(model.isRecounting ? 0.5 : 1)
             Text(model.shownFor.map { "tokens for \(AgentLabel.title($0))" } ?? "tokens").ctxLine(15 * scale, .secondary).lineLimit(1).offset(y: 3)
         }
         .frame(height: 46 * scale)
         .offset(y: -3)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("pack.total")
+    }
+
+    private func line(_ text: String, _ token: ThemeToken = .secondary) -> some View { PackLine(text: text, token: token, scale: scale) }
+}
+
+private struct PackLine: View {
+    var text: String
+    var token = ThemeToken.secondary
+    var scale: CGFloat
+
+    var body: some View {
+        Text(text).ctxLine(14 * scale, token)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: 21 * scale)
+    }
+}
+
+/// Who may open it, and who did.
+private struct PackAccess: View {
+    @Bindable var model: PackModel
+    var scale: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            clientData
+            lastUsed.padding(.top, 34)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var clientData: some View {
@@ -301,12 +359,6 @@ private struct PackFacts: View {
                 .ctxLine(15 * scale, .secondary).lineSpacing(6)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 7)
-            if model.manifest.clientData {
-                Text(PackModel.notALock)
-                    .ctxLine(13 * scale, .tertiary).lineSpacing(4)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 8)
-            }
         }
     }
 
@@ -314,7 +366,7 @@ private struct PackFacts: View {
         VStack(alignment: .leading, spacing: 0) {
             heading("Last used")
             if model.uses.isEmpty {
-                line("No AI has opened it yet.").padding(.top, 7)
+                PackLine(text: PackReader.noUses, scale: scale).padding(.top, 7)
             } else {
                 TimelineView(.everyMinute) { _ in
                     VStack(spacing: 14) {
@@ -346,22 +398,29 @@ private struct PackActions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let why = model.cannotAsk {
-                Text(why).ctxLine(13 * scale, .tertiary).fixedSize(horizontal: false, vertical: true)
+            if model.saysWhyNot, let why = model.cannotAsk {
+                Text(why).ctxLine(14 * scale, .secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("pack.whyNot")
             }
             HStack(spacing: 10) {
-                Button { model.copy() } label: { Text("Copy for any AI").frame(maxWidth: .infinity) }
-                    .buttonStyle(.ctxPrimary)
-                    .disabled(model.seen?.result.items.contains(where: \.isIncluded) != true)
-                    .help("Copies the words as clean Markdown")
-                    .accessibilityIdentifier("pack.copy")
-                Button { model.isAsking = true } label: { Text("Try a question").frame(maxWidth: .infinity) }
+                // With nothing to copy there is no main action to light up.
+                if model.holdsAnything { copy.buttonStyle(.ctxPrimary) } else { copy.buttonStyle(.ctxOutline) }
+                Button { model.tryQuestion() } label: { Text("Try a question").frame(maxWidth: .infinity) }
                     .buttonStyle(.ctxOutline)
-                    .disabled(!model.canAsk)
+                    .help(model.cannotAsk ?? "Asks Context's own model with this pack beside the question")
+                    .accessibilityHint(model.cannotAsk ?? "")
                     .accessibilityIdentifier("pack.try")
             }
+            .disabled(!model.holdsAnything)
             .lineLimit(1)
         }
+        .ctxAnimation(model.saysWhyNot)
+    }
+
+    private var copy: some View {
+        Button { model.copy() } label: { Text("Copy for any AI").frame(maxWidth: .infinity) }
+            .help("Copies the words as clean Markdown")
+            .accessibilityIdentifier("pack.copy")
     }
 }
 
@@ -383,9 +442,13 @@ private struct PackQuestion: View {
                 .onSubmit { model.ask() }
                 .accessibilityLabel("Question")
                 .accessibilityIdentifier("pack.question")
-            answer
+            if model.asking != .ready {
+                Rectangle().fill(Color.ctx(.line)).frame(height: 1)
+                answer.padding(.bottom, 4)
+            }
+            Text("Sends the pack and your question. Nothing is kept.").ctxLine(13, .tertiary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                Text("Sends the pack and your question. Nothing is kept.").ctxLine(13, .tertiary)
                 Spacer(minLength: 0)
                 Button("Close") { model.closeQuestion() }.buttonStyle(.ctxOutline).keyboardShortcut(.cancelAction)
                 if model.asking == .working || isStreaming {

@@ -13,6 +13,9 @@ struct PromptEnvironment {
     var workspace: () -> Workspace
     /// The open note, when it is one of the pads' notes. Nil for anything else.
     var note: () -> (pad: Pad, id: UUID)?
+    /// False while a screen of its own, such as a pack's, takes the page's
+    /// place. The box would lie over its buttons.
+    var hasPage: () -> Bool = { true }
     var client: () -> ModelClient
     /// The models that are set up, the first being the one in use.
     var models: () -> [ModelConfig] = { [AIConfig.model] }
@@ -321,11 +324,20 @@ final class PromptBox: ObservableObject {
     /// The pointer moved in or out of the bottom band.
     func pointer(inBand: Bool) {
         if watchedView !== env?.editor.view { watchNote() }
-        // Without a page to work on there is nothing to ask about, and the box
-        // would lie over what is there: the buttons of a pack.
-        let inBand = inBand && env?.editor.view != nil
+        let inBand = inBand && hasPage
         guard pointerInBand != inBand else { return }
         pointerInBand = inBand
+        settle()
+    }
+
+    private var hasPage: Bool { env?.hasPage() ?? true }
+
+    /// A pack took the page's place, or the page is back.
+    func pageChanged() {
+        if !hasPage {
+            pointerInBand = false
+            if isFocused { window?.makeFirstResponder(nil) }
+        }
         settle()
     }
 
@@ -346,7 +358,7 @@ final class PromptBox: ObservableObject {
         let next: Phase
         if isFocused {
             next = .solid
-        } else if outcome != .idle || (!words.isEmpty && !closedByEscape) || (pointerInBand && !closedByEscape) {
+        } else if hasPage, outcome != .idle || (!words.isEmpty && !closedByEscape) || (pointerInBand && !closedByEscape) {
             next = .faint
         } else {
             next = .hidden
@@ -524,6 +536,8 @@ final class PromptBox: ObservableObject {
         env.flush()
         guard let subject = captureSubject() else { return }
         guard !subject.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return fail("This note is empty.") }
+        // The whole note counts, also when only some words of it are selected.
+        guard PackManifest.mayOpen(env.editor.text, ai: nil) else { return fail(AIActionError.clientData.message) }
         let workspace = env.workspace()
         do { _ = try workspace.vault.hiddenFromAIs() } catch { return fail(HiddenListError.messageForPerson) }
         let project: String? = alongOn ? { if case .project(let name) = target.pad { name } else { nil } }() : nil
@@ -539,7 +553,7 @@ final class PromptBox: ObservableObject {
         let vault = workspace.vault
         let sentAlong = AlongSet()
         let refusal: @Sendable () async -> AIActionError? = {
-            if await ContextWindowController.isPrivateNow(target.pad, target.id, in: workspace) { return .privateNote }
+            if let why = await ContextWindowController.whyKept(target.pad, target.id, in: workspace) { return why }
             let sent = sentAlong.urls
             if let project, !sent.isEmpty {
                 let now = await Task.detached { Set(Self.readAlong(project: project, vault: vault).map(\.url)) }.value

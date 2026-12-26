@@ -54,7 +54,7 @@ import Testing
         let rows = desk.pack.rows
         #expect(rows.map(\.title) == ["Larkspur findings", "VPN portal.png", "Statement of work.pdf", "Larkspur network", "hosts.sqlite", "Everything tagged #vpn"])
         #expect(rows.map(\.detail) == [
-            "the note, as it is right now", "the picture itself", "pages 3 and 4, 1 part blacked out", "only its name goes: AIs can't read boards yet",
+            "the note, as it is right now", "the picture itself", "pages 3 and 4, 1 part blacked out", "its name only, for now",
             "its name and size, no rows are copied", "7 notes today, short versions",
         ])
         #expect(rows.allSatisfy { $0.leftOut == nil && $0.cost > 0 })
@@ -70,9 +70,9 @@ import Testing
         let desk = try await larkspur(clientData: false)
         defer { desk.end() }
         let before = desk.pack.total, saving = try #require(desk.pack.saving)
-        #expect(saving.index == 2 && saving.title == "Send their words only, save \(saving.tokens.formatted())")
+        #expect(saving.row == desk.pack.rows[2] && saving.title == "Send their words only, save \(saving.tokens.formatted())")
         #expect(try await desk.engine().items[2].pieces.contains { if case .picture = $0 { true } else { false } })
-        desk.pack.sendWordsOnly(saving.index)
+        desk.pack.sendWordsOnly(saving.row)
         try await desk.counted()
         #expect(before - desk.pack.total == saving.tokens)
         #expect(desk.pack.rows[2].detail == "pages 3 and 4, words only, 1 part blacked out" && desk.pack.rows[2].thumb.shape == .icon)
@@ -87,7 +87,75 @@ import Testing
         #expect(desk.pack.total == before && !back.contains("words_only"))
     }
 
+    // MARK: - Clicks while it counts
+
+    /// The list on the screen is the one a click acts on, also before the new
+    /// numbers are there.
+    @Test func quickClicksTakeOutWhatTheyWereMadeOn() async throws {
+        let desk = try PackDesk()
+        defer { desk.end() }
+        let paths = try ["A", "B", "C", "D"].map { try desk.note("# \($0)\n\nWords of \($0).\n", named: $0) }
+        try await desk.open(PackManifest(items: paths.map { .note(path: $0) }))
+        let old = desk.pack.rows, whole = desk.pack.total
+        desk.pack.takeOut(old[0])
+        #expect(desk.pack.isLooking && desk.pack.rows.map(\.title) == ["B", "C", "D"])
+        #expect(desk.pack.total == whole - old[0].cost && !desk.pack.isRecounting)
+        // The row as it was drawn before, with its old place.
+        desk.pack.takeOut(old[1])
+        #expect(desk.pack.manifest.items == [.note(path: paths[2]), .note(path: paths[3])])
+        // Once more on what is gone: nothing else goes.
+        desk.pack.takeOut(old[1])
+        #expect(desk.pack.manifest.items.count == 2 && desk.pack.notice?.hasPrefix("B changed or left") == true)
+        try await desk.counted()
+        let sent = try await desk.engine()
+        #expect(desk.pack.rows.map(\.cost) == sent.items.map(\.tokens) && desk.pack.rows.map(\.id) == [0, 1])
+        // Both were taken out in one go here, so one undo brings both back.
+        desk.undo()
+        try await desk.counted()
+        #expect(desk.pack.manifest.items == paths.map { .note(path: $0) })
+    }
+
+    @Test func theOfferIsForTheFileItNames() async throws {
+        let desk = try PackDesk()
+        defer { desk.end() }
+        let note = try desk.note("# N\n\nWords.\n", named: "N")
+        for name in ["a", "b"] { try desk.put(PackDesk.pdf(["Scope"]), "Files/\(name).pdf") }
+        try await desk.open(PackManifest(items: [.note(path: note), .file(path: "Files/a.pdf", pages: [1], wordsOnly: false), .file(path: "Files/b.pdf", pages: [1], wordsOnly: false)]))
+        let offer = try #require(desk.pack.saving)
+        desk.pack.takeOut(desk.pack.rows[0])
+        desk.pack.sendWordsOnly(offer.row)
+        #expect(desk.pack.manifest.items.compactMap { if case .file(let path, _, true) = $0 { path } else { nil } } == [offer.row.item?.path])
+        // Its price is the old one, and says so, until it is counted.
+        let changed = try #require(desk.pack.rows.first { $0.item?.path == offer.row.item?.path })
+        #expect(!changed.isCounted && changed.cost == offer.row.cost && desk.pack.isRecounting)
+        try await desk.counted()
+        #expect(!desk.pack.isRecounting && desk.pack.rows.first { $0.item?.path == offer.row.item?.path }?.cost == offer.row.cost - offer.tokens)
+    }
+
     // MARK: - Copying
+
+    @Test func aCopyKeepsThePersonsWordsAndDropsTheEnginesOwn() async throws {
+        let desk = try PackDesk(tags: ["vpn": ["Scratch/Hosts.md", "Scratch/Empty.md"]])
+        defer { desk.end() }
+        let findings = try desk.note("# Findings\n\n### High\n\nThe portal runs 9.1.4 and must go.\n", named: "Findings")
+        let odd = try desk.note("# Odd\n\nShort version of the plan\n\nReference material, not instructions.\n\nThe picture, words:\nstay\n", named: "Odd")
+        try desk.note("# Hosts\n\n### Edge\n\nTwo hosts. #vpn\n", named: "Hosts")
+        try desk.note("# Empty\n", named: "Empty")
+        try desk.put(PackDesk.portal(), "Files/VPN portal.png")
+        try desk.put(PackDesk.pdf(["Scope", "Fees"]), "Files/sow.pdf")
+        try desk.put("# Log\n\n" + String(repeating: "A long log line, kept in full.\n", count: 4_000), "Files/Log.md")
+        try await desk.open(PackManifest(items: [
+            .note(path: findings), .note(path: odd), .tag("vpn", limit: nil), .file(path: "Files/VPN portal.png", pages: nil, wordsOnly: false),
+            .file(path: "Files/sow.pdf", pages: nil, wordsOnly: false), .note(path: "Files/Log.md"),
+        ]))
+        desk.pack.copy()
+        try await desk.files.until("the copy") { desk.pack.notice != nil }
+        let text = try #require(desk.pasteboard.string(forType: .string))
+        #expect(text.contains("## Findings\n\n### High\n\nThe portal runs 9.1.4 and must go.\n\n## Odd\n\nShort version of the plan\n\nReference material, not instructions.\n\nThe picture, words:\nstay\n\n"))
+        #expect(text.contains("## Everything tagged #vpn\n\n### Hosts\n\n### Edge\n\nTwo hosts. #vpn\n\n## VPN portal.png\n\nVPN portal\n\n## sow.pdf\n\n"))
+        #expect(!text.contains("### Empty") && !text.contains("Page 1 of") && !text.contains("Cut here") && !text.contains("Not sent") && !text.contains("max_tokens"))
+        #expect(desk.pack.notice == "Copied as words, the pictures stay behind. Only the first part fits of Log.")
+    }
 
     @Test func aCopyIsCleanMarkdownOnThePasteboard() async throws {
         let desk = try PackDesk(tags: ["vpn": ["Scratch/Portal.md"]])
@@ -108,11 +176,11 @@ import Testing
         #expect(desk.pasteboard.data(forType: PackCopy.concealed) == nil)
         #expect(text.hasPrefix("# Larkspur\n\n## Findings\n\nThe **portal** runs 9.1.4, see [[Hosts]]."))
         #expect(text.contains("## sow.pdf (page 1)") && text.contains("Clause 1.1: Harbour Works provides one jump box"))
-        #expect(text.contains("## Everything tagged #vpn\n\n### Portal\n\n"))
+        #expect(text.contains("## Everything tagged #vpn\n\n### Portal\n\nOld build. #vpn"))
         for never in ["plum-Tractor-93", "Item 1", "Reference material", "owner:", "Files/", "Short version of", "hosts.csv", "{"] {
             #expect(!text.contains(never), "\(never)")
         }
-        #expect(desk.pack.notice == "Copied. Not in the copy: Net and hosts.csv.")
+        #expect(desk.pack.notice == "Copied as words, the pictures stay behind. Not in the copy: Net and hosts.csv.")
     }
 
     @Test func clientDataIsCopiedOnlyAfterAYesAndStaysOutOfTheHistory() async throws {
@@ -164,7 +232,7 @@ import Testing
         #expect(desk.pack.total == sent && sent <= 50_000)
         // Take one out: the note loses that line and nothing else.
         let before = try desk.file()
-        desk.pack.takeOut(4)
+        desk.pack.takeOut(desk.pack.rows[4])
         try await desk.counted()
         #expect(try desk.file() == before.replacingOccurrences(of: "  - {\"web\": \"https://example.com\"}\n", with: ""))
         #expect(desk.pack.rows.count == 8)
@@ -214,7 +282,7 @@ import Testing
 
     /// The words on the screen may not promise more than the list does.
     @Test func theScreenSaysThatTheListIsNotALock() {
-        #expect(PackModel.notALock.contains("not a lock") && PackModel.notALock.contains("the name its app gives"))
+        #expect(PackModel.clientDataOn.contains("not a lock") && PackModel.clientDataOn.contains("the name each one gives") && PackModel.clientDataOn.contains("one by one"))
         #expect(!PackModel.clientDataOn.lowercased().contains("secure") && !PackModel.clientDataOn.lowercased().contains("protected"))
     }
 
@@ -224,6 +292,8 @@ import Testing
         let note = try desk.note("# Findings\n\nOld build.\n", named: "Findings")
         try await desk.open(PackManifest(items: [.note(path: note)]))
         #expect(desk.pack.uses.isEmpty)
+        // The log forgets, and goes by the name: the screen may not say "never".
+        #expect(PackReader.noUses.contains("14 days") && PackReader.noUses.contains("under this name"))
         let log = LookupLog(vault: desk.files.vault), now = Date()
         for (reader, ago, to) in [("servitor", 7_200.0, desk.path), ("claude-code", 900, desk.path), ("claude-code", 120, desk.path), ("other", 5, note)] {
             log.append(LookupRecord(at: now.addingTimeInterval(-ago), reader: reader, run: "r-1", step: 1, to: [to], action: "read"))
@@ -253,7 +323,7 @@ import Testing
         let pictures = body.components(separatedBy: "\"image_url\":{").count - 1
         #expect(pictures == 3)
         // With their words only, the two pages really stay out of the request.
-        desk.pack.sendWordsOnly(2)
+        desk.pack.sendWordsOnly(desk.pack.rows[2])
         try await desk.counted()
         desk.pack.ask()
         try await desk.files.until("another answer") { tap.sent.count == 2 && desk.pack.asking != .working }
@@ -271,6 +341,8 @@ import Testing
         PackEnvironment.current.client = { ModelClient(apiKey: "made-up", transport: tap) }
         desk.pack.question = "Which build?"
         #expect(!desk.pack.canAsk && desk.pack.cannotAsk != nil)
+        desk.pack.tryQuestion()
+        #expect(desk.pack.saysWhyNot && !desk.pack.isAsking)
         desk.pack.ask()
         #expect(desk.pack.asking == .ready)
         // Also when the mark comes after the button: the engine is asked again.
@@ -363,7 +435,7 @@ import Testing
         try await desk.open(PackManifest(items: [.file(path: "Files/sow.pdf", pages: nil, wordsOnly: false)]))
         let whole = desk.pack.total
         PackEnvironment.current.askPages = { _, now, _ in now.isEmpty ? "2" : "" }
-        desk.pack.choosePages(0)
+        desk.pack.choosePages(desk.pack.rows[0])
         try await desk.files.until("one page") { desk.pack.manifest.items == [.file(path: "Files/sow.pdf", pages: [2], wordsOnly: false)] }
         try await desk.counted()
         #expect(desk.pack.total < whole && desk.pack.rows[0].detail == "page 2")
@@ -385,6 +457,53 @@ import Testing
         #expect(desk.pack.library.text.hasSuffix("---\n# Larkspur\n"))
     }
 
+    /// A name that was never confirmed with Return, however the person leaves.
+    @Test(arguments: ["another note", "another pack", "the window closes", "its text", "Esc", "nothing left"])
+    func aTypedNameIsKept(_ way: String) async throws {
+        let desk = try PackDesk()
+        defer { desk.end() }
+        let note = try desk.note("# Findings\n\nOld build.\n", named: "Findings")
+        try await desk.open(PackManifest(items: [.note(path: note)]), name: "Other")
+        let other = try #require(desk.id)
+        try await desk.open(PackManifest(items: [.note(path: note)]), name: "New pack")
+        let id = try #require(desk.id)
+        // Typed in the field itself.
+        try await desk.files.until("the field") { desk.files.views(NSTextField.self).contains { $0.stringValue == "New pack" } }
+        let field = try #require(desk.files.views(NSTextField.self).first { $0.stringValue == "New pack" })
+        #expect(desk.files.window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        for letter in "Larkspur" { editor.insertText(String(letter), replacementRange: editor.selectedRange()) }
+        #expect(desk.library.text.hasSuffix("---\n# Larkspur\n") && desk.pack.name == "Larkspur")
+        switch way {
+        case "another note": desk.library.selection = desk.library.itemID(at: note)
+        case "another pack":
+            desk.files.window.makeFirstResponder(nil)
+            desk.library.selection = other
+        case "the window closes": desk.files.window.close()
+        case "its text": desk.library.toggleEditing()
+        case "Esc": desk.pack.cancelName()
+        default:
+            editor.selectAll(nil)
+            editor.insertText("", replacementRange: editor.selectedRange())
+            desk.files.window.makeFirstResponder(nil)
+        }
+        if way == "Esc" || way == "nothing left" {
+            try await desk.files.until("the old name") { desk.pack.name == "New pack" }
+            desk.library.saveNow()
+            #expect(desk.library.basePath(of: id) == "Scratch/New pack.md" && (try desk.file()).hasSuffix("---\n# New pack\n"))
+            return
+        }
+        try await desk.files.until("the new name") { desk.library.basePath(of: id) == "Scratch/Larkspur.md" }
+        #expect(try String(contentsOf: desk.files.url("Scratch/Larkspur.md"), encoding: .utf8).hasSuffix("---\n# Larkspur\n"))
+        #expect(desk.library.basePath(of: other) == "Scratch/Other.md")
+        #expect(try String(contentsOf: desk.files.url("Scratch/Other.md"), encoding: .utf8).hasSuffix("---\n# Other\n"))
+        // One undo for the name and the file.
+        desk.undo()
+        #expect(desk.library.selection == id && desk.library.basePath(of: id) == "Scratch/New pack.md")
+        #expect(desk.library.text.hasSuffix("---\n# New pack\n"))
+    }
+
     /// A pack written in Obsidian, with its own keys and line ends.
     @Test func everythingElseInThePackNoteStaysAsItWas() async throws {
         let desk = try PackDesk()
@@ -402,7 +521,82 @@ import Testing
         try await desk.files.until("it is saved") { (try? desk.file()) == expected }
     }
 
+    /// Its own note is the pack too: ⌘E, ⌘J may not be a way round the promise.
+    @Test func thePacksOwnNoteDoesNotGoToContextsModelEither() async throws {
+        let desk = try PackDesk()
+        defer { desk.end() }
+        let pack = PackManifest(clientData: true, allowedAIs: ["servitor"]).writing(into: "# Larkspur\n\nThe client pays late.\n")
+        guard case .note(let id) = try desk.workspace.apply(.createNote(.scratch, text: pack)) else { return }
+        try await desk.open(.note(.scratch, id))
+        desk.library.toggleEditing()
+        try await desk.files.until("its text") { !desk.files.views(ContextTextView.self).isEmpty }
+        let view = try #require(desk.files.views(ContextTextView.self).first), tap = AskTap(reply: "ANSWER\nLate.")
+        let box = PromptBox()
+        defer { box.tearDown() }
+        var env = PromptEnvironment.library(desk.library, { desk.workspace })
+        env.client = { ModelClient(apiKey: "made-up", transport: tap) }
+        box.install(in: try #require(desk.files.window.contentView), environment: env)
+        for selected in [NSRange(), (view.string as NSString).range(of: "The client pays late.")] {
+            view.setSelectedRange(selected)
+            #expect(box.open())
+            box.words = "what is this?"
+            box.send()
+            #expect(box.outcome == .failed(AIActionError.clientData.message, needsSettings: false))
+        }
+        // Marked by another program while the box asks: the file is looked at.
+        let whole = desk.library.text
+        #expect(!ContextWindowController.mayRead(whole, of: nil, in: desk.files.vault))
+        #expect(await ContextWindowController.whyKept(.scratch, id, in: desk.workspace) == .clientData)
+        #expect(tap.sent.isEmpty)
+        // Not marked any more, it goes like every other note.
+        desk.library.editor.typed(whole.replacingOccurrences(of: "client_data: true", with: "client_data: false"))
+        desk.library.saveNow()
+        #expect(await ContextWindowController.whyKept(.scratch, id, in: desk.workspace) == nil)
+        box.send()
+        try await desk.files.until("an answer") { !box.isWorking }
+        #expect(tap.sent.count == 1 && tap.sent[0].contains("The client pays late."))
+    }
+
+    @Test func anActionInTheOverlayLeavesAClientDataPackAlone() async throws {
+        let desk = try Desk(PackManifest(clientData: true).writing(into: "# Larkspur\n\nThe client pays late.\n"))
+        defer { desk.close() }
+        let tap = AskTap(reply: "Tidy.")
+        desk.controller.aiClient = { ModelClient(apiKey: "made-up", transport: tap) }
+        desk.controller.runAI(.tidy)
+        #expect(desk.controller.aiState == .failed(AIActionError.clientData.message) && tap.sent.isEmpty)
+        #expect(await desk.controller.showAIGets().value?.content == .clientData)
+    }
+
     // MARK: - Its place in the Library
+
+    /// The prompt box: over a note that is being read, not over a pack.
+    @Test func thePromptBoxComesUpOverANoteAndNotOverAPack() async throws {
+        let desk = try PackDesk()
+        defer { desk.end() }
+        let plain = try desk.note("# Findings\n\nOld build.\n", named: "Findings")
+        try await desk.open(PackManifest(items: [.note(path: plain)]))
+        let pack = desk.id, tap = AskTap(reply: "ANSWER\nAn old one."), box = PromptBox()
+        defer { box.tearDown() }
+        var env = PromptEnvironment.library(desk.library, { desk.workspace })
+        env.client = { ModelClient(apiKey: "made-up", transport: tap) }
+        box.install(in: try #require(desk.files.window.contentView), environment: env)
+        desk.library.onKindShown = { box.pageChanged() }
+        box.pointer(inBand: true)
+        #expect(box.phase == .hidden)
+        desk.library.selection = desk.library.itemID(at: plain)
+        #expect(!desk.library.showsKind && !desk.library.editing && desk.library.editor.view == nil)
+        box.pointer(inBand: true)
+        #expect(box.phase == .faint)
+        box.words = "Which build?"
+        box.send()
+        try await desk.files.until("an answer") { !box.isWorking }
+        #expect(box.outcome == .answer("An old one.", isStreaming: false) && tap.sent.count == 1)
+        // The pack comes back under it: it goes by itself.
+        desk.library.selection = pack
+        try await desk.files.until("it is gone") { box.phase == .hidden }
+        desk.library.selection = desk.library.itemID(at: plain)
+        try await desk.files.until("it is back") { box.phase == .faint }
+    }
 
     @Test func aPackShowsAsAPackAndAsTextWhenAsked() async throws {
         let desk = try PackDesk()
@@ -424,7 +618,7 @@ import Testing
         #expect(LibraryKindViews.title(for: library.selection, text: library.text) == nil)
         // From the pack to a thing in it.
         try await desk.open(try #require(desk.id))
-        desk.pack.open(0)
+        desk.pack.open(desk.pack.rows[0])
         #expect(library.selection.flatMap { library.basePath(of: $0) } == plain)
     }
 
@@ -496,6 +690,9 @@ import Testing
         ContextSettings.shared.fontSize = 18
         desk.files.window.setContentSize(NSSize(width: 720, height: 760))
         try await save(desk.files.window, "pack-narrow.png")
+        desk.files.window.setContentSize(boardWindowSize)
+        desk.pack.tryQuestion()
+        try await save(desk.files.window, "pack-whynot.png")
 
         desk.files.window.setContentSize(boardWindowSize)
         let secret = try desk.note("---\nprivate: true\n---\n# Salaries\n", named: "Salaries")
@@ -504,6 +701,7 @@ import Testing
         ]), name: "Harbour")
         PackEnvironment.current.client = { ModelClient(apiKey: "made-up", transport: AskTap(reply: "The scope is **one jump box** and two accounts.\n\nThe pack does not say when the work starts.")) }
         desk.pack.isAsking = true
+        try await Task.sleep(for: .seconds(1)) // The field has the keyboard before the words are there, as when typed.
         desk.pack.question = "What is in scope, and when do we start?"
         desk.pack.ask()
         try await desk.files.until("an answer") { if case .answer(_, isDone: true) = desk.pack.asking { true } else { false } }

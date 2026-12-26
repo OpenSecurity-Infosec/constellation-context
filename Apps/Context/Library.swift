@@ -176,6 +176,8 @@ final class LibraryModel {
     private(set) var showsKindAsText = false
     /// The open note shows its own screen, and not the page.
     var showsKind: Bool { !showsKindAsText && LibraryKindViews.has(selection, text: text) }
+    /// Called when such a screen comes or goes, for what lies over the page.
+    @ObservationIgnored var onKindShown: () -> Void = {}
     /// What the screens of such notes keep for this window, by kind.
     @ObservationIgnored var kindStates: [String: AnyObject] = [:]
 
@@ -553,8 +555,13 @@ final class LibraryModel {
         guard after != before else { return false }
         editor.typed(after)
         saveNow()
-        undo(name) { $0.takeBack(name, in: id, from: after, to: before) }
+        canTakeBack(name, in: id, from: after, to: before)
         return true
+    }
+
+    /// One undo for a change that was typed bit by bit, once it is done.
+    func canTakeBack(_ name: String, in id: LibraryItemID, from after: String, to before: String) {
+        undo(name) { $0.takeBack(name, in: id, from: after, to: before) }
     }
 
     /// Takes one change back and leaves what was written since. On the same
@@ -1159,6 +1166,7 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         container.onPointer = { [weak model] point, _ in model?.pointer(point) }
         window.contentView = container
         prompt.install(in: container, environment: .library(model, workspace))
+        model.onKindShown = { [weak self] in self?.prompt.pageChanged() }
         model.editor.window = window
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(cameForward), name: NSWindow.didBecomeKeyNotification, object: window)

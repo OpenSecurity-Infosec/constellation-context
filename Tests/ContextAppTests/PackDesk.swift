@@ -112,10 +112,10 @@ final class PackDesk {
         try put(Self.pdf(["Scope", "Out of scope", "Fees", "Fee table", "Signatures"]), "Files/Statement of work.pdf")
         // The person blacked out a part of the fees in "What the AI reads".
         let work = try await DocumentRegistry.context.open(files.url("Files/Statement of work.pdf"))
-        let fees = try #require(work.passagesForPerson.first { $0.text.contains("Clause 4.") })
+        let fees = try #require(work.passagesForPerson.first { $0.text.contains("Clause 4.6") })
         let hash = SHA256.hash(data: try Data(contentsOf: files.url("Files/Statement of work.pdf"))).map { String(format: "%02x", $0) }.joined()
         try put("---\nsource: Statement of work.pdf\nsource_hash: \(hash)\nleave_out:\n  - \"\(fees.mark)\"\n---\n", "Files/Statement of work.pdf.md")
-        try put(SampleBoards.network, "Boards/Larkspur network.excalidraw")
+        try put(Self.network, "Boards/Larkspur network.excalidraw")
         try SampleFiles.database("Files/hosts.sqlite", in: files.vault.root)
         return PackManifest(items: [
             .note(path: try note(findings)),
@@ -128,6 +128,25 @@ final class PackDesk {
     }
 
     private(set) var taggedNotes: [String] = []
+
+    /// Boxes joined by lines, one of them red.
+    static let network: Data = {
+        func box(_ id: String, _ x: Int, _ y: Int, _ colour: String = "#1e1e1e") -> String {
+            SampleBoards.box(id, x, y, order: "a" + id).replacingOccurrences(of: "\"strokeColor\":\"#1e1e1e\"", with: "\"strokeColor\":\"\(colour)\"")
+        }
+        func line(_ id: String, from x: Int, _ y: Int, _ dx: Int, _ dy: Int, _ colour: String = "#1e1e1e") -> String {
+            ##"{"id":"\##(id)","type":"arrow","x":\##(x),"y":\##(y),"width":\##(abs(dx)),"height":\##(abs(dy)),"points":[[0,0],[\##(dx),\##(dy)]],"seed":3,"version":2,"versionNonce":4,"updated":1,"index":"b\##(id)","isDeleted":false,"strokeColor":"\##(colour)","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":2,"roughness":1,"opacity":100,"angle":0,"groupIds":[],"boundElements":null,"endArrowhead":"arrow","startArrowhead":null}"##
+        }
+        return Data(SampleBoards.json([
+            box("1", 60, 170), SampleBoards.words("w1", "Internet", 90, 192, order: "c1"),
+            box("2", 330, 90), SampleBoards.words("w2", "VPN portal", 350, 112, order: "c2"),
+            box("3", 600, 170, "#e03131"), SampleBoards.words("w3", "Jump box", 630, 192, order: "c3"),
+            box("4", 330, 300), SampleBoards.words("w4", "Mail", 380, 322, order: "c4"),
+            box("5", 600, 340), SampleBoards.words("w5", "Payroll", 640, 362, order: "c5"),
+            line("6", from: 215, 195, 110, -60), line("7", from: 485, 130, 110, 60, "#e03131"),
+            line("8", from: 215, 215, 110, 105), line("9", from: 675, 245, 0, 90, "#e03131"),
+        ]).utf8)
+    }()
 
     static func portal() -> Data {
         picture(CGSize(width: 1_024, height: 640)) { ctx in
@@ -158,7 +177,12 @@ final class PackDesk {
         for (page, heading) in headings.enumerated() {
             ctx.beginPDFPage(nil)
             line(heading, 26, 700)
-            for row in 0..<18 { line("Clause \(page + 1).\(row + 1): Harbour Works provides one jump box and two accounts.", 14, 650 - CGFloat(row) * 32) }
+            for row in 0..<12 {
+                let y = 645 - CGFloat(row) * 48
+                line("Clause \(page + 1).\(row + 1): Harbour Works provides one jump box and two accounts.", 15, y)
+                // A clause of three lines, one paragraph to the reader.
+                if row == 5 { for more in 1...2 { line("What it costs each day, and what comes on top of that when it runs late.", 15, y - CGFloat(more) * 17) } }
+            }
             ctx.endPDFPage()
         }
         ctx.closePDF()
