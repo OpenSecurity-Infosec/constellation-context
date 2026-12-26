@@ -30,6 +30,9 @@ final class AIHistoryModel {
     private(set) var pickedTime: Date?
     /// The slider's right end, as of the last read.
     private(set) var now = Date()
+    /// What the last "Go back" took out, so one press can put it back. Gone
+    /// with the next command, a switch of vault or the window closing.
+    private(set) var lastGoBack: AIHistoryPutBack?
 
     @ObservationIgnored let workspaceProvider: @MainActor () -> Workspace
     @ObservationIgnored let openNote: (String) -> Bool
@@ -85,6 +88,7 @@ final class AIHistoryModel {
         detail = nil
         status = nil
         pickedTime = nil
+        lastGoBack = nil
         Task { await read() }
     }
 
@@ -130,6 +134,7 @@ final class AIHistoryModel {
         selectedChange = nil
         status = nil
         pickedTime = nil
+        lastGoBack = nil
         hasLoaded = false
         needsList = true
         picksFirst = false
@@ -157,7 +162,8 @@ final class AIHistoryModel {
     var sliderRange: ClosedRange<Date>? {
         let starts = rows.compactMap(\.started)
         guard let first = starts.min() else { return nil }
-        let from = Self.hour(of: first)
+        // An entry on the very hour must still be reachable.
+        let from = Self.hour(of: first.addingTimeInterval(-1))
         return from...max(now, from.addingTimeInterval(3600))
     }
 
@@ -193,7 +199,8 @@ final class AIHistoryModel {
         generation += 1
         isBusy = true
         beforeChange()
-        var undone = 0, asks: [TurnConflict] = [], stopped: String?
+        var undone = 0, gone = 0, asks: [TurnConflict] = [], stopped: String?
+        var taken: [AIHistoryPutBack.Entry] = []
         for row in plan.rows {
             do {
                 guard case .turn(let report) = try workspace.apply(
@@ -203,19 +210,66 @@ final class AIHistoryModel {
                 conflicts.removeAll { $0.turn == report.turn && touched.contains($0.path) }
                 conflicts += report.conflicts
                 asks += report.conflicts
-                undone += report.notes.count { if case .saved = $0.outcome { true } else { false } }
+                let saved = report.notes.compactMap { note -> String? in if case .saved = note.outcome { note.path } else { nil } }
+                undone += saved.count
+                gone += report.notes.count { $0.outcome == .missing }
+                if !saved.isEmpty { taken.append(.init(turn: row.id, paths: Set(saved))) }
             } catch {
                 stopped = Self.refusalLine(error)
                 break
             }
         }
         var line = undone == 0 ? "Nothing was changed." : "Went back to \(AIHistoryGoBack.clock(plan.time)): undone in \(undone == 1 ? "1 note" : "\(undone) notes")."
+        if gone > 0 { line += " \(gone == 1 ? "1 note is" : "\(gone) notes are") gone, so nothing was changed there." }
+        lastGoBack = taken.isEmpty ? nil : AIHistoryPutBack(time: plan.time, entries: taken.reversed())
+        if undone > 0 { line += " Press Put it back to bring it all back." }
         if !asks.isEmpty {
             line += " \(asks.count == 1 ? "1 note needs" : "\(asks.count) notes need") your choice; nothing was changed there."
             if let first = asks.first { picksFirst = false; selectedID = first.turn }
         }
         if let stopped { line += " It stopped early. " + stopped }
         pickedTime = nil
+        say(line)
+        afterChange()
+        Task { await refresh() }
+    }
+
+    /// Brings back what the last "Go back" took out, oldest entry first, in
+    /// one press. A note you have changed since stays as it is.
+    func putBack() {
+        guard !isBusy, !isChecking, let back = lastGoBack else { return }
+        let workspace = workspaceProvider()
+        guard workspace.vault.root == root else {
+            forget()
+            say("The vault was switched, so nothing was changed.")
+            Task { await refresh() }
+            return
+        }
+        generation += 1
+        isBusy = true
+        beforeChange()
+        var restored = 0, changed = 0, stopped: String?
+        for entry in back.entries {
+            do {
+                guard case .turn(let report) = try workspace.apply(
+                    .turn(.redo(turn: entry.turn, paths: entry.paths), seen: nil), patience: .milliseconds(200)
+                ) else { continue }
+                for note in report.notes {
+                    switch note.outcome {
+                    case .saved: restored += 1
+                    case .missing, .readOnly, .notSaved, .conflict, .unchanged: changed += 1
+                    }
+                }
+            } catch {
+                stopped = Self.refusalLine(error)
+                break
+            }
+        }
+        lastGoBack = nil
+        pickedTime = nil
+        var line = restored == 0 ? "Nothing was put back." : "Put back in \(restored == 1 ? "1 note" : "\(restored) notes")."
+        if changed > 0 { line += " \(changed == 1 ? "1 note was" : "\(changed) notes were") changed since, so it stays as it is." }
+        if let stopped { line += " It stopped early. " + stopped }
         say(line)
         afterChange()
         Task { await refresh() }
@@ -273,6 +327,7 @@ final class AIHistoryModel {
             Task { await refresh() }
             return
         }
+        lastGoBack = nil
         // A read already on its way is older than this press.
         generation += 1
         isBusy = true
@@ -371,7 +426,7 @@ final class AIHistoryModel {
         func notes(_ n: Int, _ one: String, _ many: String) -> String { n == 1 ? "1 note \(one)" : "\(n) notes \(many)" }
         var parts: [String] = []
         let isUndo = switch command {
-        case .undo: true
+        case .undo, .redo: true
         case .settle(let conflict, _): conflict.action == .undo
         case .keep, .drop: false
         }
@@ -380,7 +435,7 @@ final class AIHistoryModel {
             switch command {
             case .drop: break
             case .settle(_, .current): parts.append("Your version stays.")
-            case .keep, .undo, .settle: parts.append(notes(same, "already read that way.", "already read that way."))
+            case .keep, .undo, .redo, .settle: parts.append(notes(same, "already read that way.", "already read that way."))
             }
         }
         if asks > 0 { parts.append(notes(asks, "needs your choice.", "need your choice.") + " Nothing was changed there.") }
@@ -404,6 +459,18 @@ final class AIHistoryModel {
 }
 
 
+/// What the last "Go back" took out: per entry, the notes it saved, oldest
+/// entry first (the order to put them back in).
+struct AIHistoryPutBack: Equatable, Sendable {
+    struct Entry: Equatable, Sendable {
+        let turn: String
+        let paths: Set<String>
+    }
+
+    let time: Date
+    let entries: [Entry]
+}
+
 /// What "Go back to" would do, worked out from the list alone.
 struct AIHistoryGoBack: Equatable, Sendable {
     let time: Date
@@ -422,8 +489,13 @@ struct AIHistoryGoBack: Equatable, Sendable {
     /// Counted once however many entries touched it.
     var notes: Int { rows.reduce(into: Set<Int>()) { $0.formUnion($1.keptNotes) }.count }
 
+    /// The machine's own; a test or a picture may fix it.
+    nonisolated(unsafe) static var locale: Locale = .current
+
     static func clock(_ date: Date) -> String {
-        let time = date.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute())
+        var time = date.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute().locale(locale))
+        // "1:09", as drawn, whatever the machine's habit of a leading zero.
+        if time.count > 4, time.hasPrefix("0"), time.dropFirst().first?.isNumber == true { time.removeFirst() }
         return Calendar.current.isDateInToday(date) ? time : date.formatted(.dateTime.weekday(.abbreviated)) + " " + time
     }
 
@@ -441,7 +513,7 @@ struct AIHistoryGoBack: Equatable, Sendable {
         var out = "This takes back what the AIs saved after \(at): \(n(changes, "change", "changes")) in \(n(notes, "note", "notes")), newest first. "
         out += "Words you wrote yourself stay. Where you changed the same words, you choose. "
         if waiting > 0 { out += "\(n(waiting, "change that waits", "changes that wait")) in those notes will be dropped. " }
-        out += "Everything up to \(at) stays."
+        out += "Everything up to \(at) stays. Afterwards, Put it back brings it back."
         return out
     }
 }

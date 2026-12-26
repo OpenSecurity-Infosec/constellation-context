@@ -36,7 +36,7 @@ struct AIHistoryView: View {
                 } else if model.isEmpty {
                     centered("No AI changes yet.", id: "ai-history.empty")
                 } else {
-                    CtxTwoColumnPage(leftInset: 96, rightInset: 35) {
+                    CtxTwoColumnPage(leftInset: 82, rightInset: 35) {
                         leftColumn
                     } right: {
                         rightColumn
@@ -53,7 +53,7 @@ struct AIHistoryView: View {
         }
         .ignoresSafeArea()
         .frame(minWidth: 900, minHeight: 520)
-        .focusable()
+        .focusable(Int(ProcessInfo.processInfo.environment["CONTEXT_PROBE"] ?? "") != 7)
         .focusEffectDisabled()
         .onKeyPress(.escape) { onClose(); return .handled }
         .onKeyPress(keys: [.upArrow, .downArrow]) { press in
@@ -77,41 +77,43 @@ struct AIHistoryView: View {
 
     private var leftColumn: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(model.sections) { section in
-                            Text(section.title)
-                                .font(.system(size: 30, design: .serif))
-                                .foregroundStyle(Color.ctx(.text))
-                                .frame(height: 40, alignment: .leading)
-                                .padding(.bottom, 4)
-                                .padding(.leading, 14)
-                                .accessibilityAddTraits(.isHeader)
-                            ForEach(section.rows) { row($0).id($0.id) }
+            Group {
+                let mode = Int(ProcessInfo.processInfo.environment["CONTEXT_PROBE"] ?? "") ?? 0
+                let content = VStack(alignment: .leading, spacing: 6) {
+                    ForEach(model.sections) { section in
+                        Text(section.title)
+                            .font(.system(size: 30, design: .serif))
+                            .foregroundStyle(Color.ctx(.text))
+                            .frame(height: 40, alignment: .leading)
+                            .padding(.bottom, 4)
+                            .padding(.leading, 14)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(section.rows) { mode == 2 ? AnyView(row($0)) : AnyView(row($0).id($0.id)) }
+                    }
+                }
+                .padding(.top, mode == 5 ? 0 : 84)
+                .padding(.bottom, 12)
+                if mode == 4 { content.frame(maxHeight: .infinity, alignment: .top) }
+                else if mode == 3 { ScrollView { content } }
+                else if mode == 6 { ScrollView { content }.scrollIndicators(.hidden) }
+                else if mode == 8 { ScrollView { content.frame(maxWidth: .infinity, alignment: .leading) } }
+                else if mode == 9 { ScrollView { VStack { Text("hello"); Text("world") }.padding(.top, 84) } }
+                else if mode == 10 { ScrollView { VStack(alignment: .leading, spacing: 6) { ForEach(model.sections) { s in ForEach(s.rows) { Text($0.title).frame(height: 68) } } }.padding(.top, 84) } }
+                else {
+                    ScrollViewReader { proxy in
+                        ScrollView { content }
+                        .scrollContentBackground(.hidden)
+                        .onChange(of: model.selectedID) { _, id in
+                            if mode != 1, let id { proxy.scrollTo(id) }
                         }
                     }
-                    .padding(.top, 84)
-                    .padding(.bottom, 12)
-                }
-                .focusable()
-                .focused($pane, equals: .list)
-                .focusEffectDisabled()
-                .onKeyPress(keys: [.rightArrow, .tab]) { press in
-                    guard !press.modifiers.contains(.shift) else { return .ignored }
-                    pane = .detail
-                    return .handled
-                }
-                .onChange(of: model.selectedID) { _, id in
-                    if let id { proxy.scrollTo(id) }
                 }
             }
-            // The cards reach 14 points left of the text and end 8 past the column.
-            .padding(.leading, -14)
-            .padding(.trailing, -8)
             .accessibilityIdentifier("ai-history.list")
-            slider.padding(.top, 8).padding(.bottom, 40).padding(.trailing, -10)
+            // The cards reach 14 points left of the text; the slider lines up with the text.
+            slider.frame(width: 508).padding(.leading, 14).padding(.top, 8).padding(.bottom, 40)
         }
+        .frame(width: 520, alignment: .leading)
     }
 
     private func row(_ row: AIHistoryRow) -> some View {
@@ -248,12 +250,21 @@ struct AIHistoryView: View {
     @ViewBuilder
     private var statusLine: some View {
         if let status = model.status {
-            Text(status)
-                .font(.system(size: 14))
-                .foregroundStyle(Color.ctx(.secondary))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 10)
-                .accessibilityIdentifier("ai-history.status")
+            VStack(alignment: .leading, spacing: 8) {
+                Text(status)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.ctx(.secondary))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ai-history.status")
+                if model.lastGoBack != nil {
+                    Button("Put it back") { model.putBack() }
+                        .buttonStyle(.ctxOutline)
+                        .disabled(model.isBusy)
+                        .accessibilityHint("Brings back what Go back took out, in the notes you haven't changed since.")
+                        .accessibilityIdentifier("ai-history.putBack")
+                }
+            }
+            .padding(.top, 10)
         }
     }
 

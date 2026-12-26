@@ -61,6 +61,12 @@ public enum TurnCommand: Equatable, Sendable {
     /// than they were kept, the text can end up different from where it
     /// started. Each such step is a conflict the person answers first.
     case undo(turn: String, paths: Set<String>? = nil)
+    /// Put back what the last undo took out of each note (all the turn's
+    /// notes, or only `paths`), so a note is as it was before that undo.
+    /// A note the person has changed since stays as it is and is reported as
+    /// `unchanged`. An empty set, or a path this turn never touched, is
+    /// refused as for `undo`.
+    case redo(turn: String, paths: Set<String>? = nil)
     /// The person's answer to a conflict.
     case settle(TurnConflict, TurnChoice)
 }

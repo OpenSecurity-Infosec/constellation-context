@@ -66,7 +66,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         #expect(try b.text("Scratch/Words.md") == "ALPHA beta gamma and my own line\n")
         #expect(b.states("t-a") == [.kept])
         #expect(b.states("t-b") == [.undone] && b.states("t-c") == [.undone])
-        #expect(model.status == "Went back to 10:30: undone in 2 notes.")
+        #expect(model.status == "Went back to 10:30: undone in 2 notes. Press Put it back to bring it all back.")
         // A second press finds nothing left to take back.
         #expect(model.goBackPlan?.isEmpty == true)
     }
@@ -132,7 +132,7 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         await ready(model)
         #expect(model.goBackTime == today(10, 59))
         let range = try #require(model.sliderRange)
-        #expect(range.lowerBound == today(10, 0))
+        #expect(range.lowerBound == today(9, 0), "an entry on the hour needs a stop before it")
         model.pickTime(.distantPast)
         #expect(model.goBackTime == range.lowerBound)
         model.pickTime(.distantFuture)
@@ -151,6 +151,64 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         #expect(spaces.oldStart == spaces.old && spaces.newStart == spaces.new, "a change of spacing alone keeps both sides whole")
     }
 
+    @Test func putItBackBringsBackWhatGoBackTookOutInOnePress() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try threeTurns(b)
+        let model = await b.model()
+        model.pickTime(today(10, 30))
+        model.goBack()
+        await ready(model)
+        #expect(try b.text("Scratch/Words.md") == "ALPHA beta gamma\n")
+        #expect(model.lastGoBack?.entries.map(\.turn) == ["t-b", "t-c"], "oldest first, the order to put back in")
+        model.putBack()
+        await ready(model)
+        #expect(try b.text("Scratch/Words.md") == "ALPHA BETA GAMMA\n")
+        #expect(b.states("t-b") == [.kept] && b.states("t-c") == [.kept])
+        #expect(model.status == "Put back in 2 notes.")
+        #expect(model.lastGoBack == nil)
+        // And it can be taken back once more.
+        model.pickTime(today(10, 30))
+        model.goBack()
+        await ready(model)
+        #expect(try b.text("Scratch/Words.md") == "ALPHA beta gamma\n")
+    }
+
+    @Test func putItBackLeavesANoteYouChangedSinceAlone() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try threeTurns(b)
+        let model = await b.model()
+        model.pickTime(today(10, 30))
+        model.goBack()
+        await ready(model)
+        try b.hand("ALPHA beta gamma", "ALPHA beta gamma and my own line", at: "Scratch/Words.md")
+        model.putBack()
+        await ready(model)
+        #expect(try b.text("Scratch/Words.md") == "ALPHA beta gamma and my own line\n")
+        #expect(b.states("t-b") == [.undone] && b.states("t-c") == [.undone])
+        #expect(model.status?.contains("changed since, so it stays as it is") == true)
+    }
+
+    @Test func theSliderReachesAnEntryThatBeganOnTheHour() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try threeTurns(b)
+        let model = await b.model()
+        let range = try #require(model.sliderRange)
+        model.pickTime(range.lowerBound)
+        #expect(try #require(model.goBackPlan).rows.map(\.id).contains("t-a"), "an entry at exactly 10:00 is after the slider's first stop")
+    }
+
+    @Test func goingBackNamesANoteThatIsGone() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try threeTurns(b)
+        let model = await b.model()
+        try FileManager.default.removeItem(at: b.vault.url(forRelativePath: "Scratch/Words.md"))
+        model.pickTime(today(10, 30))
+        model.goBack()
+        await ready(model)
+        #expect(model.status?.contains("gone, so nothing was changed there") == true)
+        #expect(model.lastGoBack == nil)
+    }
+
     // MARK: The picture
 
     /// Board 21: the seven-note tagging turn chosen, the slider at 1:09.
@@ -160,6 +218,9 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         ContextSettings.shared.fontSize = 18
         ContextSettings.shared.colorTheme = .navy
         ContextTheme.themeChanged()
+        let locale = AIHistoryGoBack.locale
+        AIHistoryGoBack.locale = Locale(identifier: "en_US")
+        defer { AIHistoryGoBack.locale = locale }
         defer { ContextSettings.shared.fontSize = saved.0; ContextSettings.shared.colorTheme = saved.1; ContextTheme.themeChanged() }
 
         let tags: [(String, String, String)] = [
