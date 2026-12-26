@@ -1358,9 +1358,11 @@ final class ContextTextView: NSTextView {
         guard let visible = enclosingScrollView?.contentView.bounds else { return nil }
         let x = textContainerOrigin.x
         // For a place in the space above the first line AppKit answers with one
-        // near the end of the text, so ask no higher than the first line.
-        let first = characterIndexForInsertion(at: NSPoint(x: x, y: max(visible.minY, textContainerOrigin.y) + 1))
-        let last = characterIndexForInsertion(at: NSPoint(x: x, y: visible.maxY - 1))
+        // near the end of the text, so ask no higher than the first line. A
+        // page that has no height yet ends above it too.
+        let top = max(visible.minY, textContainerOrigin.y) + 1
+        let first = characterIndexForInsertion(at: NSPoint(x: x, y: top))
+        let last = characterIndexForInsertion(at: NSPoint(x: x, y: max(top, visible.maxY - 1)))
         return NSRange(location: first, length: max(0, last - first))
     }
 
