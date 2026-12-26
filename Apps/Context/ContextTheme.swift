@@ -91,6 +91,7 @@ enum ContextTheme {
         guard let window else { return }
         window.isOpaque = true
         if window.styleMask.contains(.fullSizeContentView) { window.titlebarAppearsTransparent = true }
+        TrafficLights.attach(to: window)
         window.backgroundColor = editorBackground
         window.contentView?.needsDisplay = true
         window.invalidateShadow()
