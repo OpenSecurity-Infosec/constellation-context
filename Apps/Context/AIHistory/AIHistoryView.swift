@@ -331,6 +331,13 @@ struct AIHistoryView: View {
         }
     }
 
+    /// In full once going back is what the person is about to do: the slider
+    /// was moved, or the pointer or the keyboard is on the button. Always when
+    /// it would drop changes that wait.
+    static func saysWhatGoBackDoes(waiting: Int, picked: Bool, over: Bool, focused: Bool) -> Bool {
+        waiting > 0 || picked || over || focused
+    }
+
     private func buttons(_ detail: AIHistoryDetail) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if !detail.waiting.isEmpty {
@@ -365,10 +372,9 @@ struct AIHistoryView: View {
                 }
             }
             .padding(.top, detail.waiting.isEmpty ? 30 : 10)
-            // In full once going back is what the person is about to do: the
-            // slider was moved, or the pointer or the keyboard is on the
-            // button. Always when it would drop changes that wait.
-            if let plan = model.goBackPlan, model.pickedTime != nil || isOverGoBack || isOnGoBack || plan.waiting > 0 {
+            if let plan = model.goBackPlan, Self.saysWhatGoBackDoes(
+                waiting: plan.waiting, picked: model.pickedTime != nil, over: isOverGoBack, focused: isOnGoBack
+            ) {
                 Text(plan.sentence)
                     .font(.system(size: 14))
                     .foregroundStyle(Color.ctx(.secondary))

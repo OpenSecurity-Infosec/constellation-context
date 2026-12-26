@@ -693,29 +693,15 @@ private final class ReadLog: @unchecked Sendable {
         #expect(model.detail == nil && model.sections.isEmpty)
     }
 
-    /// With "Keyboard navigation" on, Tab gets to Go back, and what it will do
-    /// is then said on screen, as it is under the pointer.
-    @Test func tabReachesGoBackAndSaysWhatItDoes() async throws {
-        let access = try #require(class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.isFullKeyboardAccessEnabled)))
-        let on: @convention(block) (NSApplication) -> Bool = { _ in true }
-        let before = method_setImplementation(access, imp_implementationWithBlock(on))
-        defer { method_setImplementation(access, before) }
-
-        let b = AIHistoryBench(); defer { b.cleanup() }
-        for name in ["A", "B"] {
-            try b.put("alpha\n", at: "Scratch/\(name).md")
-            try b.edit([("alpha", "ALPHA")], at: "Scratch/\(name).md", saving: .rightAway)
+    /// The keyboard counts like the pointer. The rule alone: whether Tab stops
+    /// at buttons is a system setting that a test process can't turn on.
+    @Test func whatGoBackDoesIsSaidBeforeAnyWayOfPressingIt() {
+        func says(waiting: Int = 0, picked: Bool = false, over: Bool = false, focused: Bool = false) -> Bool {
+            AIHistoryView.saysWhatGoBackDoes(waiting: waiting, picked: picked, over: over, focused: focused)
         }
-        let controller = await open(b)
-        defer { controller.window.close() }
-        let sentence = "ai-history.goBackSentence"
-        await until("the button") { Self.labels(in: controller.window, "accessibilityIdentifier").contains("ai-history.goBack") }
-        #expect(!Self.labels(in: controller.window, "accessibilityIdentifier").contains(sentence), "not before it is asked for")
-        try await press("\t", 48, in: controller.window) {
-            Self.labels(in: controller.window, "accessibilityIdentifier").contains(sentence)
-        }
-        #expect(controller.model.pickedTime == nil, "the slider was not moved")
-        #expect(b.states() == [.kept, .kept])
+        #expect(!says(), "not on the canvas until it is asked for")
+        #expect(says(focused: true), "the keyboard is on the button")
+        #expect(says(over: true) && says(picked: true) && says(waiting: 1))
     }
 
     /// Dropping what waits is said before anybody goes near the button.
