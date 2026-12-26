@@ -51,6 +51,23 @@ enum MarkdownStyling {
         try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
     }
 
+    private enum Made: Hashable { case heading(Int, CGFloat), strong(NSFont), slanted(NSFont), code(CGFloat) }
+    private static var made: [Made: NSFont] = [:]
+
+    /// Each font is made once. This runs on every key, and AppKit has been
+    /// seen to answer with no font at all when asked for very many.
+    private static func font(_ which: Made) -> NSFont {
+        if let known = made[which] { return known }
+        let font = switch which {
+        case .heading(let level, _): ContextTheme.headingFont(level)
+        case .strong(let font): ContextTheme.strongFont(on: font)
+        case .slanted(let font): ContextTheme.slantedFont(on: font)
+        case .code(let size): NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        }
+        made[which] = font
+        return font
+    }
+
     /// Ranges in order, for asking quickly whether something meets one.
     private struct Ranges {
         private var all: [NSRange]
@@ -115,7 +132,7 @@ enum MarkdownStyling {
     /// Places in here count from the start of `part`, except in `storage`.
     private static func apply(to storage: NSTextStorage, part: NSRange, fences: [NSRange], properties: NSRange?, title: NSRange?) {
         let string = storage.mutableString.substring(with: part), text = string as NSString
-        let lines = NSRange(location: 0, length: part.length)
+        let lines = NSRange(location: 0, length: part.length), size = ContextSettings.shared.fontSize
         func shift(_ range: NSRange, by offset: Int) -> NSRange { NSRange(location: range.location + offset, length: range.length) }
         func matches(_ pattern: NSRegularExpression?) -> [NSTextCheckingResult] { pattern?.matches(in: string, range: lines) ?? [] }
         func set(_ attributes: [NSAttributedString.Key: Any], _ range: NSRange) { storage.addAttributes(attributes, range: shift(range, by: part.location)) }
@@ -143,7 +160,7 @@ enum MarkdownStyling {
                 let line = text.lineRange(for: match.range), end = NSMaxRange(match.range)
                 if line.location + part.location != title?.location {
                     let level = match.range(at: 1).length
-                    let type = types[level] ?? [.font: ContextTheme.headingFont(level), .paragraphStyle: ContextTheme.headingParagraph(level)]
+                    let type = types[level] ?? [.font: Self.font(.heading(level, size)), .paragraphStyle: ContextTheme.headingParagraph(level)]
                     types[level] = type
                     set(type, line)
                 }
@@ -182,8 +199,8 @@ enum MarkdownStyling {
                 var fonts: [(NSFont, NSRange)] = []
                 storage.enumerateAttribute(.font, in: shift(match.range, by: part.location)) { font, run, _ in
                     var font = font as? NSFont ?? ContextTheme.bodyFont
-                    if strong { font = ContextTheme.strongFont(on: font) }
-                    if slanted { font = ContextTheme.slantedFont(on: font) }
+                    if strong { font = Self.font(.strong(font)) }
+                    if slanted { font = Self.font(.slanted(font)) }
                     fonts.append((font, run))
                 }
                 for (font, run) in fonts { storage.addAttribute(.font, value: font, range: run) }
@@ -207,7 +224,7 @@ enum MarkdownStyling {
         }
         for range in links { set([.foregroundColor: ContextTheme.color(.accent), .underlineStyle: NSUnderlineStyle.single.rawValue], range) }
         let mono: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: ContextTheme.bodyFont.pointSize, weight: .regular), .foregroundColor: ContextTheme.color(.secondary),
+            .font: font(.code(size)), .foregroundColor: ContextTheme.color(.secondary),
         ]
         for range in fences { set(mono, range) }
         for match in spans {
