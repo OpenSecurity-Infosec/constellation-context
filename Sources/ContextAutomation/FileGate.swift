@@ -11,6 +11,13 @@ struct FileGate {
     var largestFile = HandoverLimits().fileBytes
     /// See `CompanionStore.companionNames`.
     var companionNames: (@Sendable (URL) -> [String]?)?
+    /// Who is asking, as the AI's app names itself. A pack marked Client data
+    /// is not there for anyone it does not list, in every tool. This is
+    /// identification, not a lock: the name is the one the app gave.
+    var agent: String?
+    /// Only `read_pack` sets it, for the pack's own note: it checks the list
+    /// itself, so as to say why.
+    var opensClientPacks = false
 
     private var companions: CompanionRule { CompanionRule(vault: vault, companionNames: companionNames) }
 
@@ -130,5 +137,6 @@ struct FileGate {
         guard let data = try? file.data(limit: Self.largestText), let hidden = try? vault.hiddenFromAIs(), !hidden.hides(data: data),
               let text = NoteFileText.decode(data), !Companion.isCompanion(text)
         else { throw Refusal.notFound }
+        if !opensClientPacks, let pack = PackManifest(parsing: text), pack.clientData, !pack.lists(agent) { throw Refusal.notFound }
     }
 }

@@ -52,7 +52,7 @@ public struct AddDocumentTool: ContextTool {
             "Argument `file` must be an absolute path to an existing regular file; "
             + "no regular file named \(fileName) exists there.")
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-              FileGate(vault: context.workspace.vault).mayCopy(url) else { throw missing }
+              FileGate(vault: context.workspace.vault, agent: context.agent).mayCopy(url) else { throw missing }
         do {
             try context.workspace.apply(.addDocument(project: name, file: url))
         } catch WorkspaceError.leftOutForAI {

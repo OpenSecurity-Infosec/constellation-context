@@ -90,9 +90,10 @@ public struct SearchContextTool: ContextTool {
         // Asked again for every hit before the reply is sent: a file found
         // early may have been made private, or changed, while a slow one was
         // being read, and a handed-over answer is not asked again by itself.
+        let agent = context.agent
         let validators = Mutex<[String: @Sendable () -> Bool]>([:])
         let search = ToolSearch(vaultRoot: vault.root, databaseURL: context.indexURL, registry: context.registry, hidden: hidden) { path, companionNames in
-            let gate = FileGate(vault: vault, companionNames: companionNames)
+            let gate = FileGate(vault: vault, companionNames: companionNames, agent: agent)
             guard let allowed = try? gate.open(path) else { return nil }
             let still: @Sendable () -> Bool = { (try? gate.confirm(allowed)) != nil }
             validators.withLock { $0[allowed.path] = still }
