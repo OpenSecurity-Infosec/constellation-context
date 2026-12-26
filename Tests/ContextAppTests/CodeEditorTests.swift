@@ -289,6 +289,59 @@ import Testing
         }
     }
 
+    // MARK: - Review fixes
+
+    @Test func typingInALargeFileNeverRebuildsTheReader() async throws {
+        let desk = try desk(["Work/big.json": Self.hosts(9000)])
+        defer { end(desk) }
+        try await desk.open("Work/big.json")
+        let (tv, code) = try page(desk, "big.json")
+        let before = code.rebuilds
+        tv.setSelectedRange(NSRange(location: 40, length: 0))
+        for round in 0..<30 {
+            tv.insertText(round % 4 == 0 ? "\n" : "x", replacementRange: tv.selectedRange())
+        }
+        tv.deleteBackward(nil)
+        #expect(code.rebuilds == before, "rebuilt \(code.rebuilds - before) times")
+        #expect(code.highlighter.lines.utf16Length == (tv.string as NSString).length)
+        #expect(code.model.text == tv.string)
+    }
+
+    @Test func tabIsATabAtTheCaretEvenOnALineThatLooksLikeAListItem() async throws {
+        let desk = try desk(["Work/a.json": "[\n  \"a\"\n]\n"])
+        defer { end(desk) }
+        try await desk.open("Work/a.json")
+        let (tv, _) = try page(desk, "a.json")
+        tv.insertText("- a\n * @param x", replacementRange: NSRange(location: 0, length: 0))
+        let end = (tv.string as NSString).length
+        tv.setSelectedRange(NSRange(location: end, length: 0))
+        let before = tv.string
+        tv.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        #expect(tv.string == before + "\t")
+        #expect(tv.selectedRange().location == end + 1)
+        // Shift-Tab takes one tab or up to four spaces off the line start.
+        tv.insertText("", replacementRange: NSRange(location: end, length: 1))
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        tv.insertText("    ", replacementRange: NSRange(location: 0, length: 0))
+        tv.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+        #expect(tv.string == before)
+    }
+
+    @Test func pasteIntoCodeKeepsEveryByte() async throws {
+        let desk = try desk(["Work/a.json": "{}\n"])
+        defer { end(desk) }
+        try await desk.open("Work/a.json")
+        let (tv, _) = try page(desk, "a.json")
+        let board = NSPasteboard(name: NSPasteboard.Name("ctx-code-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        let data = "\"a\u{00A0}b\u{200D}c\u{FEFF}\""
+        board.setString(data, forType: .string)
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        tv.paste(from: board)
+        #expect(tv.string == data + "{}\n")
+    }
+
     @Test func theRulerGrowsWithTheNumberOfLines() {
         #expect(LineRuler.thickness(lines: 9) == LineRuler.thickness(lines: 99))
         #expect(LineRuler.thickness(lines: 1_000_000) > LineRuler.thickness(lines: 999))

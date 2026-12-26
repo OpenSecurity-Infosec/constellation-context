@@ -14,8 +14,16 @@ struct CodeIO {
     var load: @MainActor () async -> CodeDisk.Loaded?
     /// Saves `data` over the file if it still is `version`; returns the new version.
     var save: @MainActor (_ data: Data, _ version: String) async throws -> String
-    /// Puts `data` in a new file beside this one; returns its name.
-    var copy: @MainActor (_ data: Data) async throws -> String
+    /// Puts `data` in a new file beside this one; returns its name and its
+    /// path in the vault.
+    var copy: @MainActor (_ data: Data) async throws -> (name: String, path: String)
+    /// The same file, saved now and on this thread: for the moment the app quits.
+    var saveBeforeQuit: (@MainActor (_ data: Data, _ version: String) throws -> String)?
+    /// True when the file is not there any more.
+    var isGone: @MainActor () -> Bool = { false }
+    /// The io of the file at this vault path: where typing goes on after the
+    /// original was deleted, or changed into something that can't be shown.
+    var elsewhere: (@MainActor (_ path: String) -> CodeIO)?
 
     static func vault(_ workspace: Workspace, path: String, url: URL) -> CodeIO {
         let disk = BoardDisk()
@@ -24,8 +32,11 @@ struct CodeIO {
             save: { data, version in try await disk.apply(.write(path: path, data: data, version: version), in: workspace).version },
             copy: { data in
                 let copy = try await disk.apply(.writeCopy(path: path, data: data), in: workspace)
-                return (copy.path as NSString).lastPathComponent
-            })
+                return ((copy.path as NSString).lastPathComponent, copy.path)
+            },
+            saveBeforeQuit: { data, version in try workspace.apply(.write(path: path, data: data, version: version)).version },
+            isGone: { var info = stat(); return lstat(url.path, &info) != 0 && errno == ENOENT },
+            elsewhere: { vault(workspace, path: $0, url: workspace.vault.url(forRelativePath: $0)) })
     }
 }
 
@@ -51,20 +62,50 @@ final class CodeFileModel {
     /// The report is new.
     @ObservationIgnored var onReport: () -> Void = {}
 
-    @ObservationIgnored private let io: CodeIO?
+    @ObservationIgnored private var io: CodeIO?
     @ObservationIgnored private var version: String
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var checking: Task<Void, Never>?
     @ObservationIgnored private var isClosed = false
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private let center: NotificationCenter
+    /// The text last put in a file beside this one, so it is never put twice.
+    @ObservationIgnored private var keptVersion: String?
 
-    init(name: String, language: CodeLanguage, loaded: CodeDisk.Loaded, onlyToLook: String?, io: CodeIO?) {
+    /// `center` is where the app says it is quitting or going to the back.
+    init(
+        name: String, language: CodeLanguage, loaded: CodeDisk.Loaded, onlyToLook: String?, io: CodeIO?,
+        center: NotificationCenter = .default
+    ) {
         (self.name, self.language, self.onlyToLook) = (name, language, onlyToLook)
         (text, version) = (loaded.text, loaded.version)
         self.io = onlyToLook == nil ? io : nil
+        self.center = center
         status = onlyToLook
         check()
+        guard self.io != nil else { return }
+        // Typing waits 700 ms before it is saved; leaving the app must not lose it.
+        observers = [
+            center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flushForQuit() }
+            },
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { guard let self else { return }; Task { await self.saveNow() } }
+            },
+        ]
+    }
+
+    /// The app is quitting: what is typed goes to the file now, on this
+    /// thread, because there is no later. A file that changed meanwhile is
+    /// left alone (the typed text is then still in the page, unsaved).
+    func flushForQuit() {
+        guard let io, let quick = io.saveBeforeQuit else { return }
+        timer?.cancel()
+        let data = Data(text.utf8)
+        guard Workspace.boardVersion(data) != version else { return }
+        if let saved = try? quick(data, version) { version = saved }
     }
 
     var isEditable: Bool { io != nil }
@@ -79,8 +120,12 @@ final class CodeFileModel {
         guard new != text else { return }
         text = new
         generation += 1
-        report = .none
-        onReport()
+        // Marks of the old text are dropped, but the page is told only when
+        // there were some; every key would otherwise cost a repaint.
+        if !report.isEmpty {
+            report = .none
+            onReport()
+        }
         check()
         guard io != nil else { return }
         timer?.cancel()
@@ -134,6 +179,8 @@ final class CodeFileModel {
         let current = text
         let data = Data(current.utf8)
         guard Workspace.boardVersion(data) != version else { return }
+        // What is typed was already kept in a file of its own.
+        if Workspace.boardVersion(data) == keptVersion { return }
         do {
             version = try await io.save(data, version)
             if status != nil, text == current { status = nil }
@@ -146,18 +193,29 @@ final class CodeFileModel {
 
     /// The file is not what it was when it was read, so what was typed goes in
     /// a file of its own, and the page shows what is on disk. Nothing is lost.
+    /// When the file is gone, or became something that can't be shown, typing
+    /// goes on in the new file, so that one burst of typing makes one copy.
     private func keepAside(_ data: Data) async {
         guard let io else { return }
-        let copied: String
+        let kept = Workspace.boardVersion(data)
+        let copied: (name: String, path: String)
         do { copied = try await io.copy(data) } catch {
             status = "Another program changed this file, and Context couldn’t keep your version. It is still here, unsaved."
             return
         }
+        keptVersion = kept
         guard let now = await io.load() else {
-            status = "This file was deleted or moved. Your text is saved as “\(copied)”."
+            let gone = io.isGone()
+            if let elsewhere = io.elsewhere {
+                self.io = elsewhere(copied.path)
+                version = kept
+            }
+            status = gone
+                ? "This file was deleted or moved. Your text is saved as “\(copied.name)”, and typing goes on there."
+                : "This file changed outside Context into something that can’t be shown here. Your text is saved as “\(copied.name)”, and typing goes on there."
             return
         }
-        status = "This file changed outside Context. Your version is saved as “\(copied)”."
+        status = "This file changed outside Context. Your version is saved as “\(copied.name)”."
         adopt(now)
     }
 
@@ -184,6 +242,8 @@ final class CodeFileModel {
         isClosed = true
         timer?.cancel()
         checking?.cancel()
+        observers.forEach(center.removeObserver)
+        observers = []
         await saveNow()
     }
 
@@ -197,9 +257,10 @@ final class CodeFileModel {
     }
 
     /// The text laid out again; only the white space between tokens changes.
-    func formatted() -> Formatted {
+    /// `current` is what the page says, when that is newer than `text`.
+    func formatted(_ current: String? = nil) -> Formatted {
         guard canFormat else { return .unavailable }
-        do { return .text(try JSONFormat.format(text, variant: JSONVariant(fileName: name))) } catch { return .refused(error.message) }
+        do { return .text(try JSONFormat.format(current ?? text, variant: JSONVariant(fileName: name))) } catch { return .refused(error.message) }
     }
 }
 

@@ -92,7 +92,8 @@ public enum NoteFileName {
         let fm = FileManager.default
         var n = 1
         while true {
-            let name = n == 1 ? "\(stem).\(ext)" : "\(stem) \(n).\(ext)"
+            let dot = ext.isEmpty ? "" : "." + ext
+            let name = n == 1 ? stem + dot : "\(stem) \(n)" + dot
             let url = folder.appendingPathComponent(name)
             if !taken.contains(name), !fm.fileExists(atPath: url.path) { return url }
             n += 1

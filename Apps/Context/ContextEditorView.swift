@@ -926,7 +926,8 @@ final class ContextTextView: NSTextView {
     func paste(from board: NSPasteboard, sender: Any? = nil) {
         // Text only, Markdown kept: styling is dropped, structure stays.
         if let s = board.string(forType: .string) {
-            let clean = PlainText.normalizePaste(s)
+            // Code is pasted as it is: a zero-width joiner or a no-break space may be data.
+            let clean = stylesAsMarkdown ? PlainText.normalizePaste(s) : s
             named("Paste") { insertText(clean, replacementRange: selectedRange()) }
             shrinkURLsAroundSelection()
             return
@@ -1123,7 +1124,7 @@ final class ContextTextView: NSTextView {
         isUntouched = false
         // Option-click (or double-click) a link reveals the full URL in place:
         // selection expands to the whole URL so it can be edited/copied.
-        if event.modifierFlags.contains(.option) || event.clickCount >= 2 {
+        if stylesAsMarkdown, event.modifierFlags.contains(.option) || event.clickCount >= 2 {
             let point = convert(event.locationInWindow, from: nil)
             let idx = characterIndexForInsertion(at: point)
             for urlRange in LinkShrink.urlRanges(in: string) {

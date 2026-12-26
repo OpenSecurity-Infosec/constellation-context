@@ -26,6 +26,9 @@ final class CodeExtension: NSObject, EditorExtension {
     /// What `paint` last colored.
     private var painted = NSRange(location: NSNotFound, length: 0)
     private var announced: String?
+    /// How many times the reader was made again from the whole text: on a new
+    /// text, or when it fell behind. Typing must not add to it.
+    private(set) var rebuilds = 0
     /// The part of the page that is painted around what is on screen.
     static let margin = 3000
     private static let longestPainted = 150_000
@@ -86,6 +89,7 @@ final class CodeExtension: NSObject, EditorExtension {
     func styling(storage: NSTextStorage, lines: NSRange?) {
         guard lines == nil else { return }
         highlighter = CodeHighlighter(language: model.language, text: storage.string)
+        rebuilds += 1
         storage.beginEditing()
         storage.setAttributes(CodeLook.base(), range: NSRange(location: 0, length: storage.length))
         storage.endEditing()
@@ -132,6 +136,7 @@ final class CodeExtension: NSObject, EditorExtension {
         // The reader and the page must agree, or colors land on the wrong text.
         if highlighter.lines.utf16Length != storage.length {
             highlighter = CodeHighlighter(language: model.language, text: storage.string)
+            rebuilds += 1
         }
         guard storage.length > 0 else { return }
         let range = paintedRange(in: storage)
@@ -206,6 +211,9 @@ final class CodeExtension: NSObject, EditorExtension {
 
     /// The check has a new answer.
     func reportChanged() {
+        // The page is told of a key before the reader is: the edit follows
+        // at once (`textChanged`) and paints, so the reader is not made again.
+        if let storage = textView?.textStorage, highlighter.lines.utf16Length != storage.length { return }
         paint()
         ruler?.refresh()
         if let error = model.report.error {
@@ -258,13 +266,13 @@ final class CodeExtension: NSObject, EditorExtension {
     @discardableResult
     func format() -> Bool {
         guard let tv = textView else { return false }
-        switch model.formatted() {
+        switch model.formatted(tv.page) {
         case .unavailable: return false
         case .refused:
             showProblems()
             return true
         case .text(let formatted):
-            guard formatted != tv.string else { return true }
+            guard formatted != tv.page else { return true }
             tv.insertText(formatted, replacementRange: NSRange(location: 0, length: (tv.string as NSString).length))
             tv.nameLastStep("Format")
             tv.setSelectedRange(NSRange(location: 0, length: 0))
@@ -344,6 +352,11 @@ struct CodeTextHost: NSViewRepresentable {
         let code = CodeExtension(model: model)
         tv.install([code], scroll: scroll)
         tv.onChange = { [weak model] in model?.typed($0) }
+        // Tab is a tab at the caret, not a list's indent; the prose page's list rules don't apply.
+        tv.onIndent = { [weak tv] in
+            guard let tv else { return }
+            Self.indent($0, in: tv)
+        }
         tv.contextMenuItems = { [weak code] in code?.menuItems() ?? [] }
         tv.load(model.text)
         tv.setSelectedRange(NSRange(location: 0, length: 0))
@@ -352,6 +365,29 @@ struct CodeTextHost: NSViewRepresentable {
         context.coordinator.code = code
         context.coordinator.styleKey = ContextTheme.typographyKey
         return scroll
+    }
+
+    /// Tab puts a tab at the caret (or over the selection); Shift-Tab takes one
+    /// tab, or up to four spaces, off the start of the line. Each is one undoable step.
+    static func indent(_ direction: ChecklistItem.IndentDirection, in tv: ContextTextView) {
+        guard tv.isEditable else { return }
+        switch direction {
+        case .in:
+            tv.insertText("\t", replacementRange: tv.selectedRange())
+        case .out:
+            let text = tv.string as NSString
+            let line = text.lineRange(for: NSRange(location: tv.selectedRange().location, length: 0))
+            var length = 0
+            if line.length > 0, text.character(at: line.location) == 0x09 {
+                length = 1
+            } else {
+                while length < 4, length < line.length, text.character(at: line.location + length) == 0x20 { length += 1 }
+            }
+            guard length > 0 else { return }
+            let caret = tv.selectedRange().location
+            tv.insertText("", replacementRange: NSRange(location: line.location, length: length))
+            tv.setSelectedRange(NSRange(location: max(line.location, caret - length), length: 0))
+        }
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {

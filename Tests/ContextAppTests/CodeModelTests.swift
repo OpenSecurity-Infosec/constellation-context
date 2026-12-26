@@ -222,6 +222,121 @@ func codeUntil(_ what: String, _ condition: () -> Bool) async throws {
         #expect(model.status?.contains("deleted or moved") == true)
     }
 
+    // MARK: - Review fixes
+
+    @Test func aDeletedFileGetsOneCopyAndTypingGoesOnThere() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.saveDelay = .seconds(3600)
+        model.typed("{\"one\": 1}")
+        try FileManager.default.removeItem(at: bench.url("Work/a.json"))
+        await model.saveNow()
+        for round in 2...6 {
+            model.typed("{\"one\": \(round)}")
+            await model.saveNow()
+        }
+        let found = try FileManager.default.contentsOfDirectory(atPath: bench.url("Work").path)
+        #expect(found.count == 1, "\(found)")
+        #expect(try Data(contentsOf: bench.url("Work").appendingPathComponent(found[0])) == Data("{\"one\": 6}".utf8))
+        #expect(model.status?.contains("deleted or moved") == true)
+        await model.close()
+    }
+
+    @Test func aFileChangedIntoNonTextIsNotCalledDeletedAndGetsOneCopy() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.saveDelay = .seconds(3600)
+        model.typed("{\"mine\": 1}")
+        try bench.write(Data([0xFF, 0xFE, 0x00, 0x80]), "Work/a.json")
+        await model.saveNow()
+        model.typed("{\"mine\": 2}")
+        await model.saveNow()
+        #expect(model.status?.contains("deleted") == false)
+        #expect(model.status?.contains("can’t be shown") == true)
+        let copies = try bench.siblings(of: "Work/a.json")
+        #expect(copies.count == 1)
+        #expect(try Data(contentsOf: bench.url("Work").appendingPathComponent(copies[0])) == Data("{\"mine\": 2}".utf8))
+        // The other program's file is left as it is.
+        #expect(try bench.bytes("Work/a.json") == Data([0xFF, 0xFE, 0x00, 0x80]))
+        await model.close()
+    }
+
+    @Test func theCopyOfAFileWithNoEndingHasNoEnding() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write("#!/bin/sh\necho one\n", "Work/deploy")
+        let model = try bench.model("Work/deploy", language: .json)
+        model.saveDelay = .seconds(3600)
+        model.typed("#!/bin/sh\necho mine\n")
+        try bench.write("#!/bin/sh\necho theirs\n", "Work/deploy")
+        await model.saveNow()
+        let copies = try bench.siblings(of: "Work/deploy")
+        #expect(copies == ["deploy (copy)"], "\(copies)")
+        #expect(model.status?.contains(".excalidraw") == false)
+        await model.close()
+    }
+
+    @Test func aMarkIsDroppedOnTheFirstKeyButAnEmptyReportCostsNoRepaint() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.saveDelay = .seconds(3600)
+        var told = 0
+        model.onReport = { told += 1 }
+        model.typed(Self.sample + " ")
+        model.typed(Self.sample + "  ")
+        // The valid file has no marks, so a key tells nobody.
+        #expect(told == 0)
+        model.typed("{\"a\": 1,}")
+        try await codeUntil("the check found the comma") { !model.report.isEmpty }
+        let before = told
+        model.typed("{\"a\": 1,} ")
+        #expect(model.report.isEmpty && told == before + 1)
+        await model.close()
+    }
+
+    @Test func whatIsTypedIsSavedWhenTheAppQuitsInsideTheDelay() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let center = NotificationCenter()
+        let url = bench.url("Work/a.json")
+        let loaded = try CodeDisk.read(url)
+        let model = CodeFileModel(
+            name: "a.json", language: .json, loaded: loaded, onlyToLook: nil,
+            io: CodeIO.vault(bench.workspace, path: "Work/a.json", url: url), center: center)
+        model.saveDelay = .seconds(3600)
+        model.typed("{\"last\": \"keys\"}")
+        #expect(try bench.bytes("Work/a.json") == Data(Self.sample.utf8))
+        center.post(name: NSApplication.willTerminateNotification, object: nil)
+        // The notification is delivered on this thread before post returns.
+        #expect(try bench.bytes("Work/a.json") == Data("{\"last\": \"keys\"}".utf8))
+        #expect(!model.isDirty)
+        // Going to the back saves too, a moment later.
+        model.typed("{\"back\": 1}")
+        center.post(name: NSApplication.didResignActiveNotification, object: nil)
+        try await codeUntil("saved on resign") { (try? bench.bytes("Work/a.json")) == Data("{\"back\": 1}".utf8) }
+        await model.close()
+    }
+
+    @Test func aFileChangedBeforeQuitIsNotOverwrittenByTheQuitSave() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let model = try bench.model("Work/a.json")
+        model.saveDelay = .seconds(3600)
+        model.typed("{\"mine\": 1}")
+        try bench.write("{\"theirs\": 2}", "Work/a.json")
+        model.flushForQuit()
+        #expect(try bench.bytes("Work/a.json") == Data("{\"theirs\": 2}".utf8))
+        await model.close()
+    }
+
     // MARK: - Only to look
 
     @Test func aLockedFileIsOnlyLookedAt() async throws {
@@ -328,15 +443,20 @@ func codeUntil(_ what: String, _ condition: () -> Bool) async throws {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             return Int(state >> 33)
         }
-        var rejected = 0
+        var rejected = 0, confirmed = 0
         for _ in 0..<400 {
             var copy = units
             copy.remove(at: next() % copy.count)
             let damaged = String(decoding: copy, as: UTF16.self)
             let ours = JSONCheck(damaged).error
             let theirs = (try? JSONSerialization.jsonObject(with: Data(damaged.utf8), options: .fragmentsAllowed)) != nil
-            if ours == nil { #expect(theirs, "\(damaged.prefix(80))") } else { rejected += 1 }
+            if ours == nil { #expect(theirs, "\(damaged.prefix(80))") } else {
+                rejected += 1
+                if !theirs { confirmed += 1 }
+            }
         }
         #expect(rejected > 30)
+        // And the other way: what ours calls broken, Foundation refuses too.
+        #expect(confirmed == rejected, "ours refused \(rejected - confirmed) texts Foundation reads")
     }
 }
