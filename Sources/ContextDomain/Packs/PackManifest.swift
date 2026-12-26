@@ -94,9 +94,10 @@ public struct PackManifest: Equatable, Sendable {
         for entry in header.entries() {
             switch entry.key {
             case "type": isPack = isPack || Self.unquoted(entry.value).lowercased() == "pack"
-            case "client_data":
+            case _ where Self.isClientDataKey(entry.key):
                 // Two lines that disagree, or one that is not plainly
-                // false, close the pack to everyone not listed.
+                // false, close the pack to everyone not listed. A near-miss
+                // spelling of the key counts as the key.
                 if !Self.isFalse(entry.value) { clientData = true }
             case "allowed_ais": allowed += Self.list(entry)
             case "items":
@@ -111,8 +112,15 @@ public struct PackManifest: Equatable, Sendable {
         self.init(items: items, clientData: clientData, allowedAIs: allowed)
     }
 
-    /// Whether `ai`, as it names itself, is on the list. Letter case, spaces,
-    /// hyphens and underscores don't count.
+    /// `client_data`, `Client_data`, `client-data`, `clientdata`: any key that
+    /// differs only in letter case, spaces, hyphens and underscores.
+    static func isClientDataKey(_ key: String) -> Bool {
+        key.lowercased().filter { $0 != "_" && $0 != "-" && $0 != " " } == "clientdata"
+    }
+
+    /// Whether `ai`, as it names itself, is on the list. Letter case, spaces
+    /// and underscores don't count. This is identification, not a lock: the
+    /// name is what the AI's app says about itself when it connects.
     public func lists(_ ai: String?) -> Bool {
         guard let ai, let wanted = Self.normalized(ai), !wanted.isEmpty else { return false }
         return allowedAIs.contains { Self.normalized($0) == wanted }
@@ -120,7 +128,7 @@ public struct PackManifest: Equatable, Sendable {
 
     static func normalized(_ name: String) -> String? {
         let folded = name.lowercased().map { $0 == " " || $0 == "_" ? "-" : $0 }
-        let text = String(folded).trimmingCharacters(in: CharacterSet(charactersIn: "- \t"))
+        let text = String(folded).trimmingCharacters(in: .whitespaces)
         return text.isEmpty ? nil : text
     }
 
@@ -139,7 +147,7 @@ public struct PackManifest: Equatable, Sendable {
         let eol = header.lineEnding
         while index < header.lines.count {
             let line = header.lines[index]
-            if let key = Header.key(of: line), Self.keys.contains(key) {
+            if let key = Header.key(of: line), Self.keys.contains(key) || Self.isClientDataKey(key) {
                 // The key's own lines go: the ones indented under it and a
                 // list written flush left.
                 index += 1

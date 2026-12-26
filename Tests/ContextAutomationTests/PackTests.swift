@@ -24,7 +24,7 @@ private final class Made {
         (limits.seconds, limits.readerSeconds) = (7_200, 7_200)
         let maker = HandoverMaker(registry: registry, limits: limits, abandoned: AbandonedWork())
         let assembler = PackAssembler(maker: maker) { tag, _, _ in tags[tag] ?? [] }
-        api = Automation(vault: BaseVault(root: root), tools: ToolRegistry([ReadPackTool(assembler: assembler)]),
+        api = Automation(vault: BaseVault(root: root), tools: ToolRegistry([ReadPackTool(assembler: assembler), ReadFileTool(maker: maker)]),
                          registry: registry, levels: AILevels(settingsURL: settings))
         if !hide.isEmpty {
             try JSONSerialization.data(withJSONObject: ["ais": ["noAIEverSees": hide]]).write(to: settings)
@@ -59,10 +59,10 @@ private final class Made {
                     registry: .standard, agent: agent, levels: AILevels(settingsURL: settings))
     }
 
-    func ask(_ arguments: [String: JSONValue] = ["path": .string("Files/Pack.md")]) async throws -> Data {
+    func ask(_ arguments: [String: JSONValue] = ["path": .string("Files/Pack.md")], tool: String = "read_pack") async throws -> Data {
         let call: JSONValue = .object([
             "jsonrpc": .string("2.0"), "id": .integer(1), "method": .string("tools/call"),
-            "params": .object(["name": .string("read_pack"), "arguments": .object(arguments)]),
+            "params": .object(["name": .string(tool), "arguments": .object(arguments)]),
         ])
         return try #require(await MCP.respond(JSONEncoder().encode(call), automation: api))
     }
@@ -209,6 +209,27 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         #expect(reply.text.count < big.count)
     }
 
+    @Test func anItemThatNoLongerFitsShowsWhatItWouldCost() async throws {
+        let made = try Made()
+        try made.put(String(repeating: "word and more words. ", count: 125), "Files/first.md")
+        try made.put(String(repeating: "word and more words. ", count: 1_500), "Files/big.md")
+        try made.pack(["{\"note\": \"Files/first.md\"}", "{\"note\": \"Files/big.md\"}"])
+        let result = try await made.assembler.assemble(packPath: "Files/Pack.md", context: made.context(), budget: 1_000)
+        #expect(result.items[0].isIncluded)
+        #expect(result.items[1].state == .overBudget && result.items[1].tokens > 0 && result.items[1].pieces.isEmpty)
+        #expect(result.total == result.items[0].tokens)
+    }
+
+    @Test func aTagStopsReadingOnceThePackCannotHoldMore() async throws {
+        let paths = (1...40).map { "Files/t\($0).md" }
+        let made = try Made(tags: ["many": paths])
+        for path in paths { try made.put("#many\n" + String(repeating: "Tagged words for a note. ", count: 60), path) }
+        try made.pack(["{\"tag\": \"many\", \"limit\": 40}"])
+        let result = try await made.assembler.assemble(packPath: "Files/Pack.md", context: made.context(), budget: 1_000)
+        #expect(result.items[0].notes > 0 && result.items[0].notes < 15)
+        #expect(result.items[0].state == .overBudget)
+    }
+
     // MARK: - Private notes
 
     @Test func aPrivateNoteInAPackIsNotThere() async throws {
@@ -259,6 +280,46 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         await made.hello("claude-code")
         let reply = try Reply(try await made.ask())
         #expect(reply.isError && !reply.sent("CLIENT-WORDS"))
+    }
+
+    @Test func otherToolsDoNotShowAClientDataPackToWhoIsNotListed() async throws {
+        let made = try Made()
+        try made.put("# A\nCLIENT-WORDS\n", "Files/a.md")
+        try made.pack(clientData: true, allowed: ["Claude Code"], ["{\"note\": \"Files/a.md\"}"])
+        // Not listed: read_file finds nothing, the same as for a missing file.
+        await made.hello("other-ai")
+        let refused = try Reply(try await made.ask(["path": .string("Files/Pack.md")], tool: "read_file"))
+        let missing = try Reply(try await made.ask(["path": .string("Files/Nothing.md")], tool: "read_file"))
+        #expect(refused.isError && !refused.sent("Files/a.md") && !refused.sent("Claude Code"))
+        #expect(refused.text.replacingOccurrences(of: "Pack", with: "Nothing") == missing.text)
+        // No name at all is not listed.
+        let made2 = try Made()
+        try made2.pack(clientData: true, allowed: ["Claude Code"], ["{\"note\": \"Files/a.md\"}"])
+        #expect(try Reply(try await made2.ask(["path": .string("Files/Pack.md")], tool: "read_file")).isError)
+        // Listed: it opens as any note does.
+        let listed = try Made()
+        try listed.pack(clientData: true, allowed: ["Claude Code"], ["{\"note\": \"Files/a.md\"}"])
+        await listed.hello("claude-code")
+        let opened = try Reply(try await listed.ask(["path": .string("Files/Pack.md")], tool: "read_file"))
+        #expect(!opened.isError && opened.sent("Files/a.md"))
+    }
+
+    @Test func aClientDataPackBroughtInAsAnItemIsNotThereForWhoIsNotListed() async throws {
+        let made = try Made(tags: ["clients": ["Files/Client.md"]])
+        try made.put("# A\nOPEN-WORDS\n", "Files/a.md")
+        try made.put("---\ntype: pack\nclient_data: true\nallowed_ais: [\"claude-code\"]\nitems:\n  - {\"note\": \"Files/a.md\"}\n---\n#clients\n", "Files/Client.md")
+        try made.pack(["{\"note\": \"Files/Client.md\"}", "{\"tag\": \"clients\"}", "{\"note\": \"Files/a.md\"}"])
+        await made.hello("other-ai")
+        let reply = try Reply(try await made.ask())
+        #expect(!reply.isError && reply.sent("OPEN-WORDS"))
+        #expect(!reply.sent("claude-code") && !reply.sent("allowed_ais") && !reply.sent("Client.md"))
+        #expect(reply.text.contains("1. left out: not available") && reply.text.contains("2. left out: "))
+        // The AI on the list gets it.
+        let listed = try Made()
+        try listed.put("---\ntype: pack\nclient_data: true\nallowed_ais: [\"claude-code\"]\n---\nBODY-OF-CLIENT\n", "Files/Client.md")
+        try listed.pack(["{\"note\": \"Files/Client.md\"}"])
+        await listed.hello("claude-code")
+        #expect(try Reply(try await listed.ask()).sent("BODY-OF-CLIENT"))
     }
 
     @Test func aPackThatIsNotClientDataOpensForAnyone() async throws {

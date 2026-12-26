@@ -119,7 +119,9 @@ public struct PackAssembler: Sendable {
     ///   - budget: the most tokens in all. Nil takes `defaultBudget`.
     public func assemble(packPath: String, context: ToolContext, budget: Int? = nil) async throws -> PackResult {
         let budget = min(max(budget ?? Self.defaultBudget, Self.budgetRange.lowerBound), Self.budgetRange.upperBound)
-        var gate = FileGate(vault: context.workspace.vault, largestFile: Self.largestPack)
+        var gate = FileGate(vault: context.workspace.vault, largestFile: Self.largestPack, agent: context.agent)
+        // The list is checked below, so as to say why.
+        gate.opensClientPacks = true
         if let file = gate.locate(packPath)?.url { gate.companionNames = await context.companionNames(beside: file) }
         let allowed: FileGate.Allowed
         do { allowed = try gate.open(packPath) } catch { throw PackError.notFound }
@@ -157,9 +159,10 @@ public struct PackAssembler: Sendable {
             PackItemResult(index: index, item: item, label: label ?? nothing, detail: item.detail, tokens: tokens, state: state,
                            pieces: pieces, markedOut: marked, notes: notes, wordsOnlySaving: saving)
         }
-        guard remaining >= 500 else { return result(.overBudget) }
+        // Measured even when nothing is left, so the screen shows what it
+        // would have cost. The sum afterwards turns it away.
         var request = HandoverRequest(size: context.app.size, takesPictures: context.app.takesPictures)
-        request.maxTokens = min(remaining, 25_000)
+        request.maxTokens = min(max(remaining, 500), 25_000)
 
         switch item {
         case .unknown:
@@ -237,13 +240,15 @@ public struct PackAssembler: Sendable {
         }
         let most = min(max(limit ?? Self.defaultTagged, 1), Self.mostTagged)
         let paths: [String]
-        do { paths = try await tags(tag, Self.mostTagged * 2, context) } catch is CancellationError {
+        do { paths = try await tags(tag, Self.mostTagged * 4, context) } catch is CancellationError {
             return left("Stopped.")
         } catch { return left("The list of tags is not ready yet, so nothing was brought in.") }
 
         var pieces: [Handover] = [], marked = 0, count = 0
         var seen = Set<String>()
         for path in paths where count < most && seen.insert(path).inserted {
+            // Past what the pack can hold, the rest would only be thrown away.
+            if count > 0, Self.tokens(pieces) > request.maxTokens { break }
             if case .made(let made, let m, let name) = await fetch(path, request, context) {
                 let label = flattened(name)
                 pieces.append(.text("Short version of \(label)"))
@@ -269,9 +274,11 @@ public struct PackAssembler: Sendable {
     }
 
     private func fetch(_ path: String, _ request: HandoverRequest, _ context: ToolContext) async -> Fetched {
-        var gate = FileGate(vault: context.workspace.vault, largestFile: maker.limits.fileBytes)
+        var gate = FileGate(vault: context.workspace.vault, largestFile: maker.limits.fileBytes, agent: context.agent)
         if let file = gate.locate(path)?.url { gate.companionNames = await context.companionNames(beside: file) }
         do {
+            // A pack brought in as an item is judged as `read_pack` would: an
+            // AI not on a Client data pack's list finds it not there.
             let allowed = try gate.open(path)
             let pieces = try await maker.make(request, file: allowed.file, name: flattened(allowed.path), marks: allowed.marks)
             try gate.confirm(allowed)

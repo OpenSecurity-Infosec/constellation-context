@@ -125,7 +125,7 @@ public struct ReadNoteTool: ContextTool {
         guard wantsPictures else { return reply }
         // From the real text, or a picture named after a key is never found.
         let embeds = NotePictures.embeds(in: text, bytes: pages[page - 1].source)
-        let pictures = NotePictures(gate: FileGate(vault: workspace.vault, largestFile: maker.limits.fileBytes, companionNames: companionNames), maker: maker, app: context.app)
+        let pictures = NotePictures(gate: FileGate(vault: workspace.vault, largestFile: maker.limits.fileBytes, companionNames: companionNames, agent: context.agent), maker: maker, app: context.app)
         reply.content += try await pictures.blocks(for: embeds, notePath: canonical)
         // An app may show the model `structuredContent` in place of the
         // blocks, and the pictures would be lost. Say the rest in text.

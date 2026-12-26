@@ -114,6 +114,17 @@ import Testing
         #expect(try manifest("client_data: maybe\n").clientData)
         #expect(try manifest("client_data:\n").clientData)
         #expect(try manifest("client_data: false\nclient_data: true\n").clientData)
+        // A near-miss spelling of the key is the key.
+        #expect(try manifest("Client_data: true\n").clientData)
+        #expect(try manifest("client-data: true\n").clientData)
+        #expect(try manifest("clientdata: true\n").clientData)
+        #expect(try manifest("CLIENT DATA: true\n").clientData)
+        #expect(try !manifest("client-data: false\n").clientData)
+        // Writing takes the near-miss line away, so it can't keep the pack closed unseen.
+        var open = try manifest("Client-data: true\n")
+        open.clientData = false
+        let written = open.writing(into: "---\ntype: pack\nClient-data: true\n---\n")
+        #expect(PackManifest(parsing: written)?.clientData == false)
     }
 
     @Test func theListReadsAsObsidianWritesIt() throws {
@@ -123,6 +134,8 @@ import Testing
         #expect(flow.allowedAIs == ["claude-code", "Local Model"])
         #expect(block.lists("claude-code") && block.lists("CLAUDE CODE") && block.lists("Claude_Code") && block.lists("servitor"))
         #expect(!block.lists("other") && !block.lists("") && !block.lists(nil) && !block.lists("-"))
+        // A name that only looks like a listed one is not it.
+        #expect(!block.lists("-Servitor-") && !block.lists("--claude-code") && !block.lists("servitor-"))
         // A damaged list lists nobody.
         let damaged = try #require(PackManifest(parsing: "---\ntype: pack\nclient_data: true\nallowed_ais: [oops\n---\n"))
         #expect(damaged.allowedAIs.isEmpty && !damaged.lists("oops"))

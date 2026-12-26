@@ -4,7 +4,8 @@ import Foundation
 
 /// `read_pack`: everything a pack carries, each item after a line that names
 /// it and says what it costs. A pack marked Client data opens only for an AI
-/// on its list. Every item goes through the same gate as `read_file`, so a
+/// on its list; the name is the one the AI's app gave, so this is
+/// identification and not a lock. Every item goes through the same gate as `read_file`, so a
 /// private note in a pack is simply not there.
 public struct ReadPackTool: ContextTool {
     let assembler: PackAssembler
