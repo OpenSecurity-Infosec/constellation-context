@@ -1,0 +1,74 @@
+import ContextDomain
+import Foundation
+import Observation
+
+/// Where the person is in a walkthrough, and what the panes of that step show.
+@MainActor
+@Observable
+final class WalkthroughModel {
+    let walkthrough: Walkthrough
+    /// The label of the AI that sent it. It says who, and allows nothing.
+    let agent: String
+    private(set) var index = 0
+    /// Nil while a pane is being read.
+    private(set) var contents: [WalkthroughContent?] = []
+
+    @ObservationIgnored var onEnd: () -> Void = {}
+    @ObservationIgnored var onStep: (Walkthrough.Step) -> Void = { _ in }
+    /// False once the window shows another vault.
+    @ObservationIgnored var isCurrent: () -> Bool = { true }
+    @ObservationIgnored private let loader: WalkthroughLoader
+    @ObservationIgnored private var loading: Task<Void, Never>?
+
+    init(_ walkthrough: Walkthrough, agent: String, loader: WalkthroughLoader) {
+        (self.walkthrough, self.agent, self.loader) = (walkthrough, agent, loader)
+        contents = Array(repeating: nil, count: walkthrough.steps.first?.panes.count ?? 0)
+    }
+
+    var step: Walkthrough.Step { walkthrough.steps[index] }
+    var isFirst: Bool { index == 0 }
+    var isLast: Bool { index == walkthrough.steps.count - 1 }
+    var progress: String { "\(index + 1) of \(walkthrough.steps.count)" }
+    var isReady: Bool { contents.allSatisfy { $0 != nil } }
+
+    /// The project all files of this step are in, for the top of the window.
+    var place: String {
+        let projects = Set(step.panes.map { pane -> String in
+            let parts = pane.path.split(separator: "/")
+            return parts.count > 2 && parts[0] == "Projects" ? String(parts[1]) : ""
+        })
+        return projects.count == 1 ? projects.first ?? "" : ""
+    }
+
+    func start() { show(0) }
+    func next() { if !isLast { show(index + 1) } }
+    func previous() { if !isFirst { show(index - 1) } }
+    func stop() { loading?.cancel() }
+
+    private func show(_ next: Int) {
+        guard isCurrent() else { return onEnd() }
+        loading?.cancel()
+        index = next
+        let panes = step.panes
+        contents = Array(repeating: nil, count: panes.count)
+        onStep(step)
+        let near = walkthrough.steps[max(0, next - 1)...min(walkthrough.steps.count - 1, next + 1)]
+        let paths = Set(near.flatMap { $0.panes.map(\.path) })
+        let ahead = isLast ? [] : walkthrough.steps[next + 1].panes
+        loading = Task { [loader, weak self] in
+            await loader.keep(paths)
+            await withTaskGroup(of: (Int, WalkthroughContent)?.self) { group in
+                for (number, pane) in panes.enumerated() {
+                    group.addTask { (try? await loader.load(pane)).map { (number, $0) } }
+                }
+                for await found in group {
+                    guard let self, !Task.isCancelled, let (number, content) = found else { continue }
+                    self.contents[number] = content
+                }
+            }
+            // Finding the words in a picture is slow, so the next one is
+            // opened already. It is asked for again when it is shown.
+            for pane in ahead where !Task.isCancelled { _ = try? await loader.load(pane) }
+        }
+    }
+}
