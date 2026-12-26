@@ -334,7 +334,45 @@ func codeUntil(_ what: String, _ condition: () -> Bool) async throws {
         try bench.write("{\"theirs\": 2}", "Work/a.json")
         model.flushForQuit()
         #expect(try bench.bytes("Work/a.json") == Data("{\"theirs\": 2}".utf8))
+        // What was typed is beside it, once, even when quitting is announced twice.
+        model.flushForQuit()
+        let folder = bench.url("Work/a.json").deletingLastPathComponent()
+        let beside = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent != "a.json" && $0.pathExtension == "json" }
+        #expect(beside.count == 1)
+        #expect(try beside.first.map { try Data(contentsOf: $0) } == Data("{\"mine\": 1}".utf8))
         await model.close()
+    }
+
+    /// Quitting while a save is under way: that save has written the file, but
+    /// the model does not know it yet, and more was typed since.
+    @Test func quittingDuringASaveKeepsTheLastKeys() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let url = bench.url("Work/a.json")
+        let loaded = try CodeDisk.read(url)
+        var io = CodeIO.vault(bench.workspace, path: "Work/a.json", url: url)
+        let real = io.save
+        let (written, tell) = AsyncStream<Void>.makeStream()
+        let (letGo, release) = AsyncStream<Void>.makeStream()
+        io.save = { data, version in
+            let saved = try await real(data, version)
+            tell.finish()
+            for await _ in letGo {}
+            return saved
+        }
+        let model = CodeFileModel(
+            name: "a.json", language: .json, loaded: loaded, onlyToLook: nil, io: io, center: NotificationCenter())
+        model.saveDelay = .seconds(3600)
+        model.typed("{\"first\": 1}")
+        let save = Task { await model.saveNow() }
+        for await _ in written {}
+        model.typed("{\"first\": 1, \"last\": 2}")
+        model.flushForQuit()
+        #expect(try bench.bytes("Work/a.json") == Data("{\"first\": 1, \"last\": 2}".utf8))
+        release.finish()
+        await save.value
     }
 
     // MARK: - Only to look

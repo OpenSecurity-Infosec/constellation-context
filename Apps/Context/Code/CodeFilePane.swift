@@ -19,6 +19,9 @@ struct CodeIO {
     var copy: @MainActor (_ data: Data) async throws -> (name: String, path: String)
     /// The same file, saved now and on this thread: for the moment the app quits.
     var saveBeforeQuit: (@MainActor (_ data: Data, _ version: String) throws -> String)?
+    /// A new file beside this one, also written now: when the app quits and the
+    /// file itself was changed by another program.
+    var copyBeforeQuit: (@MainActor (_ data: Data) throws -> Void)?
     /// True when the file is not there any more.
     var isGone: @MainActor () -> Bool = { false }
     /// The io of the file at this vault path: where typing goes on after the
@@ -35,6 +38,7 @@ struct CodeIO {
                 return ((copy.path as NSString).lastPathComponent, copy.path)
             },
             saveBeforeQuit: { data, version in try workspace.apply(.write(path: path, data: data, version: version)).version },
+            copyBeforeQuit: { data in _ = try workspace.apply(.writeCopy(path: path, data: data)) },
             isGone: { var info = stat(); return lstat(url.path, &info) != 0 && errno == ENOENT },
             elsewhere: { vault(workspace, path: $0, url: workspace.vault.url(forRelativePath: $0)) })
     }
@@ -73,6 +77,8 @@ final class CodeFileModel {
     @ObservationIgnored private let center: NotificationCenter
     /// The text last put in a file beside this one, so it is never put twice.
     @ObservationIgnored private var keptVersion: String?
+    /// What a save under way is writing: the file may already be this.
+    @ObservationIgnored private var writingVersion: String?
 
     /// `center` is where the app says it is quitting or going to the back.
     init(
@@ -98,14 +104,22 @@ final class CodeFileModel {
     }
 
     /// The app is quitting: what is typed goes to the file now, on this
-    /// thread, because there is no later. A file that changed meanwhile is
-    /// left alone (the typed text is then still in the page, unsaved).
+    /// thread, because there is no later. A save may be under way, so the file
+    /// may be the version that was read or the one being written. A file that
+    /// another program changed is left alone, and the text goes beside it.
     func flushForQuit() {
         guard let io, let quick = io.saveBeforeQuit else { return }
         timer?.cancel()
         let data = Data(text.utf8)
-        guard Workspace.boardVersion(data) != version else { return }
-        if let saved = try? quick(data, version) { version = saved }
+        let typed = Workspace.boardVersion(data)
+        guard typed != version, typed != keptVersion else { return }
+        for known in [version, writingVersion].compactMap({ $0 }) {
+            if let saved = try? quick(data, known) {
+                version = saved
+                return
+            }
+        }
+        if (try? io.copyBeforeQuit?(data)) != nil { keptVersion = typed }
     }
 
     var isEditable: Bool { io != nil }
@@ -181,6 +195,8 @@ final class CodeFileModel {
         guard Workspace.boardVersion(data) != version else { return }
         // What is typed was already kept in a file of its own.
         if Workspace.boardVersion(data) == keptVersion { return }
+        writingVersion = Workspace.boardVersion(data)
+        defer { writingVersion = nil }
         do {
             version = try await io.save(data, version)
             if status != nil, text == current { status = nil }
