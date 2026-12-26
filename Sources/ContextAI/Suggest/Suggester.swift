@@ -54,6 +54,15 @@ public struct SuggestShown: Equatable, Sendable {
     public var callID: UUID
 }
 
+/// One model's line that still fits what has been typed, for the strip
+/// under the faded text (board 38).
+public struct SuggestChoice: Equatable, Sendable {
+    public var model: String
+    /// How long the model took to answer.
+    public var seconds: Double
+    public var isShown: Bool
+}
+
 /// Offers the next words while a person writes (card Z2). One per
 /// editor. It draws nothing and changes no text: tell it about the text
 /// view with `update`, draw `shown`, and insert what `takeAll` and
@@ -100,16 +109,19 @@ public struct SuggestShown: Equatable, Sendable {
     ///     before every step, also on each key while something is shown
     ///     or asked, so it must be cheap: look up a stored answer, don't
     ///     read the note.
+    ///   - mayReadAtSend: the same question, asked right before a request
+    ///     leaves. Pass one that skips any stored answer; nil asks `mayRead`.
     ///   - isBlackedOut: whether a reply holds a blacked-out secret.
     public init(
         clients: [ModelClient], settings: SuggestSettings = SuggestSettings(), clock: any SuggestClock = SystemSuggestClock(),
         mayRead: @escaping @MainActor @Sendable () -> Bool,
+        mayReadAtSend: (@MainActor @Sendable () -> Bool)? = nil,
         isBlackedOut: @escaping @Sendable (String) -> Bool,
         parts: @escaping @MainActor () -> SuggestParts = { SuggestParts() }
     ) {
         self.clients = clients.map { client in
             var client = client
-            client.transport = PrivacyCheckedTransport(base: client.transport, mayRead: mayRead)
+            client.transport = PrivacyCheckedTransport(base: client.transport, mayRead: mayReadAtSend ?? mayRead)
             return client
         }
         self.settings = settings
@@ -212,6 +224,26 @@ public struct SuggestShown: Equatable, Sendable {
 
     @discardableResult public func previousModel() -> Bool { move(by: -1) }
 
+    /// The lines of every model that has something to say here, in the
+    /// order they arrived. Empty while nothing is shown.
+    public var choices: [SuggestChoice] {
+        guard shown != nil, let round, let typed = typedSinceAsking(round) else { return [] }
+        return round.offers.enumerated().compactMap { index, offer in
+            guard offer.text.hasPrefix(typed), offer.text != typed else { return nil }
+            return SuggestChoice(model: offer.model, seconds: offer.seconds, isShown: index == round.current)
+        }
+    }
+
+    /// Shows one model's line, as a click on its chip does. False when it
+    /// has none that fits.
+    @discardableResult public func show(model: String) -> Bool {
+        guard readableOffer() != nil, let round, let typed = typedSinceAsking(round),
+              let index = round.offers.firstIndex(where: { $0.model == model && $0.text.hasPrefix(typed) && $0.text != typed })
+        else { return false }
+        self.round?.current = index
+        return showOffer()
+    }
+
     /// Asked with the key: no waiting, and anywhere but a private note.
     public func askByHand() {
         notice = nil
@@ -228,7 +260,7 @@ public struct SuggestShown: Equatable, Sendable {
         var byHand: Bool
         var askedAll: Bool
         var showsNewest = false
-        var offers: [(text: String, model: String, callID: UUID)] = []
+        var offers: [(text: String, model: String, callID: UUID, seconds: Double)] = []
         var current = 0
         /// The writer typed or took all of it.
         var isFinished = false
@@ -295,10 +327,11 @@ public struct SuggestShown: Equatable, Sendable {
         guard running[model] == nil, let next = waiting.removeValue(forKey: model) else { return }
         let task = start { [weak self, client = clients[model], cap = settings.outputCap] in
             do {
+                let began = Date()
                 // No timeout here: `ask` has one, on our clock.
                 let reply = try await client.complete(
                     job: .suggest, system: next.round.system, user: next.round.page, maxOutputTokens: cap, timeout: 0)
-                self?.arrived(reply)
+                self?.arrived(reply, seconds: Date().timeIntervalSince(began))
             } catch let error as ModelError {
                 if next.byHand, !Task.isCancelled, self?.mayRead() == true { self?.notice = error.message }
             } catch {} // Cancelled.
@@ -308,13 +341,13 @@ public struct SuggestShown: Equatable, Sendable {
         running[model] = (next.id, task)
     }
 
-    private func arrived(_ reply: ModelReply) {
+    private func arrived(_ reply: ModelReply, seconds: Double) {
         guard !Task.isCancelled, let round else { return }
         guard mayRead(), isUpToDate else { return stop() }
         guard !isBlackedOut(reply.text), let text = SuggestText.offer(
             from: reply.text, before: round.page, after: round.place.restOfLine as String, limit: settings.maxOfferCharacters
         ) else { return }
-        self.round?.offers.append((text, reply.model, reply.callID))
+        self.round?.offers.append((text, reply.model, reply.callID, seconds))
         if round.showsNewest { self.round?.current = round.offers.count }
         showOffer()
     }

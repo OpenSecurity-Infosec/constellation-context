@@ -1,0 +1,63 @@
+import ContextAI
+import ContextDomain
+
+/// What Settings → Writing says, as the suggester wants it. Pure: nothing
+/// here reads the disk or the Keychain.
+enum WriterSettingsMap {
+    /// How many characters one suggestion may run to, by the "How much" row.
+    static func characters(for length: SuggestLength) -> Int {
+        switch length {
+        case .words: 40
+        case .sentence: 120
+        case .paragraph: 400
+        }
+    }
+
+    static func suggest(from writing: WritingSettings) -> SuggestSettings {
+        var s = SuggestSettings()
+        s.isEnabled = writing.on
+        // "Only when I press the suggest key" turns every moment off: the
+        // key itself skips the moments (Suggester.askByHand).
+        s.atSentenceEnd = writing.atSentenceEnd && !writing.onlyWhenAsked
+        s.midSentence = writing.midSentence && !writing.onlyWhenAsked
+        s.onEmptyLine = writing.onEmptyLine && !writing.onlyWhenAsked
+        s.waitMilliseconds = max(0, writing.waitMS)
+        s.quietAfter = max(0, writing.quietAfterPasses)
+        s.maxOfferCharacters = characters(for: writing.length)
+        // The page share of the budget, one UTF-16 unit for each token asked for.
+        s.pageLimit = max(500, writing.roomTokens)
+        s.asksEveryModel = writing.askOthers == .everyTime
+        return s
+    }
+
+    /// The first part of every request: what the person told it.
+    static func parts(from writing: WritingSettings) -> SuggestParts {
+        var parts = SuggestParts()
+        parts.told = writing.instructions ?? ""
+        return parts
+    }
+
+    /// Whether the writer runs. Off until the switch is on and there is a key
+    /// to ask with: nothing is sent without one, so without it nothing shows.
+    static func isOn(_ writing: WritingSettings, hasKey: Bool) -> Bool { writing.on && hasKey }
+
+    /// The model ids in ⌃⇥ order. A model typed in Settings → AI pins every
+    /// job to it, so then there is one.
+    static func models(_ writing: WritingSettings, pinned: String?) -> [String] {
+        if let pinned, !pinned.isEmpty { return [pinned] }
+        var seen = Set<String>()
+        let list = writing.models.filter { !$0.isEmpty && seen.insert($0).inserted }
+        return list.isEmpty ? [ModelConfig.defaultModel] : list
+    }
+
+    /// A model's name as the board writes it.
+    static func displayName(_ id: String) -> String {
+        switch id {
+        case "muse-ember-1.1": "Muse Ember 1.1"
+        case "claude-opus-5-6": "Opus 5.6"
+        case "claude-sonnet-5-6": "Sonnet 5.6"
+        case "gpt-6.1-terra": "GPT 6.1 Terra"
+        default: id
+        }
+    }
+}

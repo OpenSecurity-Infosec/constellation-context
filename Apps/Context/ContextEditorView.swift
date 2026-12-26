@@ -312,7 +312,7 @@ struct PlainTextEditor: NSViewRepresentable {
     var contextMenuItems: (() -> [NSMenuItem])?
     /// What adds to this editor; see `EditorExtension`. Asked once, when the
     /// page is made.
-    var extensions: (ContextTextView) -> [EditorExtension] = { _ in [] }
+    var extensions: (ContextTextView) -> [EditorExtension] = { EditorExtensionRegistry.make(for: $0) }
     /// Tab offered to the `::` list before anything else. True takes it.
     var onTab: (() -> Bool)?
     /// Esc in the text: true when something over the page took it.
@@ -841,6 +841,10 @@ final class ContextTextView: NSTextView {
 
     /// How many times ⌘Z has something to take back on this page.
     var stepCount: Int { steps.count }
+
+    /// What comes next is a step of its own, also in Vim's Insert mode, where
+    /// the typing since `i` is one step that stays open.
+    func closeUndoStep() { closeVimStep() }
 
     func nameLastStep(_ name: String) {
         if !steps.isEmpty { steps[steps.count - 1].name = name }

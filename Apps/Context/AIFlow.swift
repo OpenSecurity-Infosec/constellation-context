@@ -38,7 +38,14 @@ extension ContextWindowController {
     /// ever sees". Quick enough for the main thread. What a companion says
     /// needs the file read, and `isPrivateNow` asks that as well.
     nonisolated static func mayRead(_ text: String, of file: URL?, in vault: BaseVault) -> Bool {
-        guard let hidden = try? vault.hiddenFromAIs(), !hidden.hides(text: text) else { return false }
+        guard let hidden = try? vault.hiddenFromAIs() else { return false }
+        return mayRead(text, of: file, hidden: hidden)
+    }
+
+    /// The same question with the list already read, for a caller that asks
+    /// on every key and keeps the list for a moment.
+    nonisolated static func mayRead(_ text: String, of file: URL?, hidden: HiddenFromAIs) -> Bool {
+        guard !hidden.hides(text: text) else { return false }
         return file.map { !hidden.hides(at: $0) } ?? true
     }
 

@@ -1,0 +1,54 @@
+import ContextAI
+import ContextDomain
+import Foundation
+
+/// Passwords and keys in what is sent are blacked out, in the system text
+/// and the page alike, right before the request leaves. A request that
+/// cannot be read is not sent: it fails closed.
+struct CoveringTransport: ModelTransport {
+    var base: any ModelTransport
+
+    func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
+        guard var json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let messages = json["messages"] as? [[String: Any]] else { throw ModelError.unreachable(host: "") }
+        var covered: [[String: Any]] = []
+        for var message in messages {
+            switch message["content"] {
+            case let text as String:
+                message["content"] = BlackOut.cover(text).text
+            case let parts as [[String: Any]]:
+                message["content"] = parts.map { part -> [String: Any] in
+                    var part = part
+                    if let text = part["text"] as? String { part["text"] = BlackOut.cover(text).text }
+                    return part
+                }
+            default:
+                throw ModelError.unreachable(host: "")
+            }
+            covered.append(message)
+        }
+        json["messages"] = covered
+        guard let safe = try? JSONSerialization.data(withJSONObject: json) else { throw ModelError.unreachable(host: "") }
+        return try await base.post(url, headers: headers, body: safe)
+    }
+}
+
+/// One client for each model in ⌃⇥ order, all made the way the app makes
+/// them (the meter's gate and sink are in `base`).
+enum WriterClients {
+    /// `base` is the client for the suggest job; the first model keeps its
+    /// thinking level and fallback, the others get neither, so that all of
+    /// them are asked the same thing.
+    static func make(models: [String], base: ModelClient) -> [ModelClient] {
+        models.enumerated().map { index, id in
+            var client = base
+            client.config.model = id
+            if index > 0 {
+                client.config.reasoningEffort = nil
+                client.fallbackModel = nil
+            }
+            client.transport = CoveringTransport(base: base.transport)
+            return client
+        }
+    }
+}
