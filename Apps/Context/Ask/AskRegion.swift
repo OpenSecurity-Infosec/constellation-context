@@ -66,6 +66,23 @@ struct AskRegion {
         return element.kind.rawValue
     }
 
+    /// The box to paint over for words that are secret. The box a file gives a
+    /// text can be narrower than the words as they are drawn (another program
+    /// wrote it, or a font changed), so it is made as wide as the longest line
+    /// could be, on the side the words grow to.
+    static func coverBox(_ element: CanvasElement, frame: LassoBox) -> LassoBox {
+        guard case .text(let text) = element else { return frame }
+        let lines = text.text.components(separatedBy: "\n")
+        let longest = Double(lines.map(\.count).max() ?? 0)
+        let width = max(frame.width, longest * text.fontSize * 0.65)
+        let height = max(frame.height, Double(lines.count) * text.fontSize * 1.4)
+        switch text.textAlign {
+        case .center: return LassoBox(minX: frame.midX - width / 2, minY: frame.minY, maxX: frame.midX + width / 2, maxY: frame.minY + height)
+        case .right: return LassoBox(minX: frame.maxX - width, minY: frame.minY, maxX: frame.maxX, maxY: frame.minY + height)
+        default: return LassoBox(minX: frame.minX, minY: frame.minY, maxX: frame.minX + width, maxY: frame.minY + height)
+        }
+    }
+
     /// Reads the part of the board. Everything that can hold words goes
     /// through the one black-out; a picture on the board is painted over; if
     /// the picture can't be painted, none goes.
@@ -94,7 +111,7 @@ struct AskRegion {
         var black: [LassoBox] = []
         var leftOut = 0
         for element in elements {
-            if secret.contains(element.id) { black.append(box(element)) }
+            if secret.contains(element.id) { black.append(coverBox(element, frame: box(element))) }
             if case .image = element {
                 black.append(box(element))
                 leftOut += 1

@@ -1,0 +1,543 @@
+import AppKit
+import ContextAI
+@testable import ContextApp
+import ContextDomain
+@testable import ContextStore
+import ContextVault
+import Foundation
+import InkCore
+import SwiftUI
+import Testing
+
+/// Circle part of a board and ask (board 15), on made-up boards in temp vaults,
+/// with a fake model and a private pasteboard. Nothing here touches the real
+/// notes, keys, clipboard or model.
+@MainActor
+@Suite(.serialized) struct AskCircleTests {
+    static let token = "ghp_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1eF3hJ5"
+    static let path = "Work/Net.excalidraw"
+    /// Round the VPN portal and the jump box, and the secret between them.
+    static let loop = Lasso(points: [
+        LassoPoint(x: 300, y: 100), LassoPoint(x: 900, y: 100), LassoPoint(x: 900, y: 300), LassoPoint(x: 300, y: 300),
+    ])
+
+    static func board(secret: String = token, extra: [String] = []) -> Data {
+        Data(SampleBoards.json([
+            SampleBoards.box("a", 330, 130, order: "a1", colour: "#d0ebff"), SampleBoards.words("b", "VPN portal", 355, 152, order: "a2"),
+            SampleBoards.box("c", 620, 130, order: "a3", colour: "#fff3bf"), SampleBoards.words("d", "Jump box", 650, 152, order: "a4"),
+            SampleBoards.words("e", secret, 480, 232, order: "a5"),
+            SampleBoards.box("f", 480, 480, order: "a6", colour: "#ffdeeb"), SampleBoards.words("g", "Payroll", 520, 502, order: "a7"),
+        ] + extra).utf8)
+    }
+
+    func desk(_ data: Data = board()) throws -> FileDesk {
+        try FileDesk { root in try SampleFiles.write(data, Self.path, in: root) }
+    }
+
+    func environment(_ desk: FileDesk, _ tap: AskTap, models: [String] = ["gpt-6.1-terra"], copied: CopyBox? = nil) -> AskEnvironment {
+        AskEnvironment(
+            workspace: { desk.workspace },
+            client: { ModelClient(apiKey: "made-up", transport: tap) },
+            models: { models.map { ModelConfig(baseURL: URL(string: "https://example.invalid/v1") ?? URL(fileURLWithPath: "/"), model: $0) } },
+            copy: { copied?.texts.append($0) },
+            openSettings: { copied?.settingsOpened = true })
+    }
+
+    final class CopyBox { var texts: [String] = []; var settingsOpened = false }
+
+    /// An ask, begun and circled round the VPN portal and the jump box.
+    func circled(_ desk: FileDesk, _ tap: AskTap, models: [String] = ["gpt-6.1-terra"], copied: CopyBox? = nil, loop: Lasso? = nil) async throws -> AskCircle {
+        let view = try await desk.openBoard(Self.path)
+        view.send(.key(.zoomFit))
+        let board = try #require(desk.board)
+        let ask = AskCircle(board: board, environment: environment(desk, tap, models: models, copied: copied))
+        ask.begin()
+        ask.circled(try #require(loop ?? Self.loop))
+        return ask
+    }
+
+    func ask(_ question: String, _ ask: AskCircle) {
+        ask.model.words = question
+        ask.model.field.string = question
+        ask.send()
+    }
+
+    func untilAnswered(_ ask: AskCircle, _ desk: FileDesk) async throws {
+        try await desk.until("an answer") {
+            if case .answer(_, streaming: false) = ask.model.stage { return true }
+            if case .failed = ask.model.stage { return true }
+            return false
+        }
+    }
+
+    func pixels(_ data: Data) throws -> NSBitmapImageRep { try #require(NSBitmapImageRep(data: data)) }
+
+    func body(_ tap: AskTap) -> String { tap.sent.joined() }
+
+    // MARK: - Proof: a secret in the circled region is blacked out, in the picture and in the data
+
+    @Test func aSecretInTheCircleIsBlackedOutInThePictureAndTheData() async throws {
+        let tap = AskTap(reply: "ANSWER\nThe jump box would lose the portal.")
+        let desk = try desk()
+        defer { desk.end() }
+        let ask = try await circled(desk, tap)
+        defer { ask.close() }
+        let region = try #require(ask.region)
+        // The data.
+        let secretShape = try #require(region.shapes.first { $0.id == "e" })
+        #expect(secretShape.text == BlackOut.mark)
+        #expect(region.covered == 1)
+        #expect(ask.model.told == BlackOut.line(1))
+        // The picture: black where the secret is, and past where its box ends, because the words are longer.
+        let png = try #require(region.picture)
+        let rep = try pixels(png.data)
+        let part = region.rect
+        func at(_ x: Double, _ y: Double) throws -> NSColor {
+            let px = Int((x - part.minX) / part.width * Double(rep.pixelsWide)), py = Int((y - part.minY) / part.height * Double(rep.pixelsHigh))
+            return try #require(rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB))
+        }
+        for point in [(540.0, 245.0), (480 + 400.0, 245.0)] {
+            let color = try at(point.0, point.1)
+            #expect(color.redComponent < 0.02 && color.greenComponent < 0.02 && color.blueComponent < 0.02, "black at \(point)")
+        }
+        // The question goes out with neither form of the secret.
+        ask.model.words = "What is \(Self.token) for?"
+        ask.model.field.string = ask.model.words
+        ask.send()
+        try await untilAnswered(ask, desk)
+        let sent = body(tap)
+        #expect(!sent.contains(Self.token))
+        #expect(sent.contains("VPN portal") && sent.contains("Jump box") && sent.contains("image_url"))
+        // And the picture that went is the painted one.
+        let url = try #require(sent.range(of: "data:image/png;base64,"))
+        let encoded = sent[url.upperBound...].prefix { $0 != "\"" }
+        let went = try #require(Data(base64Encoded: String(encoded).replacingOccurrences(of: "\\/", with: "/")))
+        #expect(went == png.data)
+    }
+
+    @Test func secretsAreFoundAcrossShapesAndNamedWhole() {
+        let ids = AskRegion.secretShapes([("a", "VPN portal"), ("b", "key " + Self.token), ("c", "Jump box")])
+        #expect(ids == ["b"])
+        // Whatever the scanner finds in one shape alone is found in the set.
+        let texts = ["password: hunter2Qz9", "AKIAIOSFODNN7EXAMPLE", "plain words", Self.token]
+        let found = AskRegion.secretShapes(texts.enumerated().map { ("s\($0.offset)", $0.element) })
+        for (index, text) in texts.enumerated() where BlackOut.cover(text).count > 0 { #expect(found.contains("s\(index)")) }
+        #expect(!found.contains("s2"))
+    }
+
+    @Test func aPictureOnTheBoardIsPaintedOverAndSaid() async throws {
+        let image = ##"{"id":"p","type":"image","x":330,"y":240,"width":100,"height":50,"seed":1,"version":1,"versionNonce":1,"updated":1,"index":"a9","isDeleted":false,"strokeColor":"transparent","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":1,"roughness":0,"opacity":100,"angle":0,"groupIds":[],"boundElements":null,"fileId":"f1","status":"pending","scale":[1,1]}"##
+        let desk = try desk(Self.board(extra: [image]))
+        defer { desk.end() }
+        let tap = AskTap(reply: "ANSWER\nok")
+        let ask = try await circled(desk, tap)
+        defer { ask.close() }
+        let region = try #require(ask.region)
+        #expect(region.leftOut == 1)
+        #expect(region.notes.contains(AskRegion.leftOutNote))
+        #expect(ask.model.told?.contains("picture") == true)
+    }
+
+    @Test func outsideTheCircleThePictureIsBlankedToThePageColor() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let tap = AskTap(reply: "ANSWER\nok")
+        // A triangle whose far corner holds the secret.
+        let triangle = try #require(Lasso(points: [LassoPoint(x: 300, y: 100), LassoPoint(x: 900, y: 100), LassoPoint(x: 300, y: 300)]))
+        let ask = try await circled(desk, tap, loop: triangle)
+        defer { ask.close() }
+        let region = try #require(ask.region)
+        let rep = try pixels(try #require(region.picture).data)
+        let corner = try #require(rep.colorAt(x: rep.pixelsWide - 3, y: rep.pixelsHigh - 3)?.usingColorSpace(.sRGB))
+        let page = try #require(ContextTheme.color(.deep).usingColorSpace(.sRGB))
+        #expect(abs(corner.redComponent - page.redComponent) < 0.03 && abs(corner.blueComponent - page.blueComponent) < 0.03)
+    }
+
+    @Test func aPictureThatCannotBePaintedIsNeverSent() {
+        let lasso = Self.loop
+        #expect(AskRegion.paint(Data("not a picture".utf8), part: LassoBox(minX: 300, minY: 100, maxX: 900, maxY: 300), lasso: lasso ?? Lasso(points: [])!, black: []) == nil)
+    }
+
+    // MARK: - Proof: a private board refuses
+
+    @Test func aPrivateWordInTheCircleSendsNothing() async throws {
+        let tap = AskTap(reply: "ANSWER\nok")
+        let desk = try desk(Self.board(secret: "#private payroll run"))
+        defer { desk.end() }
+        let ask = try await circled(desk, tap)
+        defer { ask.close() }
+        self.ask("what is here?", ask)
+        try await untilAnswered(ask, desk)
+        guard case .failed(let sentence, _) = ask.model.stage else { return Issue.record("a private board must refuse") }
+        #expect(sentence == AskCircle.privateBoard)
+        #expect(tap.sent.isEmpty)
+    }
+
+    @Test func aBoardPrivateByWordsOutsideTheCircleRefusesToo() async throws {
+        let tap = AskTap(reply: "ANSWER\nok")
+        let desk = try desk(Self.board(extra: [SampleBoards.words("z", "#private clients", 2000, 2000, order: "b1")]))
+        defer { desk.end() }
+        let ask = try await circled(desk, tap)
+        defer { ask.close() }
+        self.ask("what is here?", ask)
+        try await untilAnswered(ask, desk)
+        guard case .failed(let sentence, _) = ask.model.stage else { return Issue.record("a private board must refuse") }
+        #expect(sentence == AskCircle.privateBoard)
+        #expect(tap.sent.isEmpty, "the file says it is private, though the circle does not")
+    }
+
+    @Test func aBoardMadePrivateWhileItWaitsDropsTheAnswer() async throws {
+        let tap = AskTap(reply: "ANSWER\nthe answer")
+        let desk = try desk()
+        defer { desk.end() }
+        let ask = try await circled(desk, tap)
+        defer { ask.close() }
+        tap.hold()
+        self.ask("what is here?", ask)
+        try await desk.until("it was sent") { !tap.sent.isEmpty }
+        // Another program makes the file private.
+        try SampleFiles.write(Self.board(extra: [SampleBoards.words("z", "#private now", 2000, 2000, order: "b1")]), Self.path, in: desk.vault.root)
+        tap.release()
+        try await untilAnswered(ask, desk)
+        guard case .failed(let sentence, _) = ask.model.stage else { return Issue.record("the answer must be dropped") }
+        #expect(sentence == AskCircle.privateBoard)
+    }
+
+    // MARK: - Proof: the answer shows before it counts, and Esc leaves the board unchanged
+
+    @Test func theAnswerIsOnlyShownUntilItIsDrawn() async throws {
+        let tap = AskTap(reply: "ANSWER\nThe portal would lose its way in.")
+        let desk = try desk()
+        defer { desk.end() }
+        let ask = try await circled(desk, tap)
+        defer { ask.close() }
+        let view = try #require(desk.boardView)
+        let (revision, shapes) = (view.editor.revision, view.editor.visibleElements.count)
+        self.ask("What would break?", ask)
+        try await untilAnswered(ask, desk)
+        #expect(ask.model.stage == .answer("The portal would lose its way in.", streaming: false))
+        #expect(view.editor.revision == revision && view.editor.visibleElements.count == shapes, "nothing is on the board yet")
+        #expect(ask.model.words.isEmpty)
+    }
+
+    @Test func escapeLetsGoOfEverythingAndTheBoardIsAsItWas() async throws {
+        let tap = AskTap(reply: "ANSWER\nok")
+        let desk = try desk()
+        defer { desk.end() }
+        let before = try Data(contentsOf: desk.url(Self.path))
+        let ask = try await circled(desk, tap)
+        let view = try #require(desk.boardView)
+        let (revision, shapes) = (view.editor.revision, view.editor.visibleElements.map(\.id))
+        self.ask("What would break?", ask)
+        try await untilAnswered(ask, desk)
+        let overlay = try #require(ask.overlay), host = try #require(ask.host)
+        ask.model.onEscape()
+        #expect(!ask.isOpen)
+        #expect(overlay.superview == nil && host.superview == nil)
+        #expect(view.editor.revision == revision && view.editor.visibleElements.map(\.id) == shapes)
+        #expect(!(view.window?.firstResponder is PromptTextView))
+        #expect(try Data(contentsOf: desk.url(Self.path)) == before)
+    }
+
+    @Test func escapeInTheLassoStageLetsGoToo() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let view = try await desk.openBoard(Self.path)
+        let ask = AskCircle(board: try #require(desk.board), environment: environment(desk, AskTap(reply: "")))
+        ask.begin()
+        let overlay = try #require(ask.overlay)
+        #expect(view.window?.firstResponder === overlay)
+        overlay.keyDown(with: try key(53))
+        #expect(!ask.isOpen && overlay.superview == nil)
+        #expect(view.window?.firstResponder === view)
+    }
+
+    @Test func escapeStopsAnAskThatIsWorkingAndNoAnswerComesLater() async throws {
+        let tap = AskTap(reply: "ANSWER\nlate")
+        let desk = try desk()
+        defer { desk.end() }
+        let ask = try await circled(desk, tap)
+        defer { ask.close() }
+        tap.hold()
+        self.ask("What would break?", ask)
+        try await desk.until("it was sent") { !tap.sent.isEmpty }
+        ask.model.onEscape()
+        #expect(ask.model.stage == .asking && ask.isOpen)
+        tap.release()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(ask.model.stage == .asking, "a stopped ask does not answer")
+    }
+
+    // MARK: - Proof: drawing the answer back is one undo
+
+    @Test func drawingTheAnswerBackIsOneUndo() async throws {
+        let tap = AskTap(reply: "ANSWER\n**The portal** would lose its way in.\n\n- the jump box is its only path")
+        let desk = try desk()
+        defer { desk.end() }
+        let ask = try await circled(desk, tap)
+        defer { ask.close() }
+        let view = try #require(desk.boardView)
+        let before = view.editor.visibleElements.map(\.id)
+        self.ask("What would break?", ask)
+        try await untilAnswered(ask, desk)
+        #expect(ask.model.canDraw)
+        ask.draw()
+        #expect(ask.model.isDrawn)
+        let after = view.editor.visibleElements
+        let added = after.filter { !before.contains($0.id) }
+        #expect(added.count == 1)
+        let text = try #require(added.first?.asText)
+        #expect(text.text.contains("The portal would lose") && !text.text.contains("*"))
+        // Below the circled part, not on top of it.
+        let region = try #require(ask.region)
+        #expect(text.y > region.rect.maxY)
+        // Once is once.
+        ask.draw()
+        #expect(view.editor.visibleElements.count == before.count + 1)
+        // One Undo takes all of it back.
+        view.send(.key(.undo))
+        #expect(view.editor.visibleElements.map(\.id) == before)
+    }
+
+    @Test func aBoardThatCanOnlyBeLookedAtOffersNoDrawing() async throws {
+        let tap = AskTap(reply: "ANSWER\nok")
+        let desk = try desk()
+        defer { desk.end() }
+        let view = try await desk.openBoard(Self.path)
+        view.isReadOnly = true
+        let ask = AskCircle(board: try #require(desk.board), environment: environment(desk, tap))
+        ask.begin()
+        ask.circled(try #require(Self.loop))
+        defer { ask.close() }
+        #expect(!ask.model.canDraw)
+        #expect(!ask.model.shapeLine.contains("draw back"))
+        self.ask("What would break?", ask)
+        try await untilAnswered(ask, desk)
+        ask.draw()
+        #expect(!ask.model.isDrawn)
+    }
+
+    // MARK: - The loop
+
+    @Test func theShapeLineSaysWhatIsInTheCircle() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let ask = try await circled(desk, AskTap(reply: ""))
+        defer { ask.close() }
+        let region = try #require(ask.region)
+        // The portal box and its words, the jump box and its words, the secret.
+        #expect(region.inCircle == 5)
+        #expect(ask.model.shapeLine == "Plus the 5 shapes in it, so it can draw back")
+        #expect(region.shapes.prefix(5).allSatisfy { $0.id != "f" && $0.id != "g" }, "payroll is not in the circle")
+    }
+
+    @Test func aCircleRoundNothingSaysSoAndSendsNothing() async throws {
+        let tap = AskTap(reply: "ANSWER\nok")
+        let desk = try desk()
+        defer { desk.end() }
+        let empty = try #require(Lasso(points: [LassoPoint(x: 5000, y: 5000), LassoPoint(x: 5100, y: 5000), LassoPoint(x: 5100, y: 5100)]))
+        let ask = try await circled(desk, tap, loop: empty)
+        defer { ask.close() }
+        // The picture is of empty page, so there is something to look at; no shapes.
+        #expect(ask.region?.inCircle == 0)
+        #expect(ask.model.shapeLine == "No shapes in it")
+    }
+
+    @Test func draggingTheMouseDrawsALoopAndAClickDoesNot() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let view = try await desk.openBoard(Self.path)
+        view.send(.key(.zoomFit))
+        let ask = AskCircle(board: try #require(desk.board), environment: environment(desk, AskTap(reply: "")))
+        ask.begin()
+        defer { ask.close() }
+        let overlay = try #require(ask.overlay)
+        // A click: nothing.
+        let at = view.viewRect(Rect2D(x: 400, y: 150, width: 0, height: 0)).origin
+        overlay.mouseDown(with: try mouse(.leftMouseDown, at, in: view))
+        overlay.mouseUp(with: try mouse(.leftMouseUp, at, in: view))
+        #expect(ask.region == nil && !overlay.isFinished)
+        // A drag round the portal.
+        let corners = [(300.0, 100.0), (900.0, 100.0), (900.0, 300.0), (300.0, 300.0)].map { view.viewRect(Rect2D(x: $0.0, y: $0.1, width: 0, height: 0)).origin }
+        overlay.mouseDown(with: try mouse(.leftMouseDown, corners[0], in: view))
+        for corner in corners.dropFirst() + [corners[0]] { overlay.mouseDragged(with: try mouse(.leftMouseDragged, corner, in: view)) }
+        overlay.mouseUp(with: try mouse(.leftMouseUp, corners[0], in: view))
+        let region = try #require(ask.region)
+        #expect(overlay.isFinished && region.inCircle >= 4)
+        #expect(region.shapes.contains { $0.text == "VPN portal" })
+        // After the loop is closed a click anywhere else lets go.
+        overlay.mouseDown(with: try mouse(.leftMouseDown, at, in: view))
+        #expect(!ask.isOpen)
+    }
+
+    @Test func withoutAMouseReturnCirclesWhatIsSelectedOrAllThatIsSeen() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let view = try await desk.openBoard(Self.path)
+        view.send(.key(.zoomFit))
+        // Nothing selected: Return circles all that can be seen.
+        let first = AskCircle(board: try #require(desk.board), environment: environment(desk, AskTap(reply: "")))
+        first.begin()
+        let overlay = try #require(first.overlay)
+        overlay.keyDown(with: try key(36))
+        let seen = try #require(first.region)
+        #expect(seen.shapes.contains { $0.id == "g" } && seen.shapes.contains { $0.id == "b" })
+        first.close()
+        // Something selected: it is circled at once, with no drawing at all.
+        view.editor.setSelection(["c"])
+        let second = AskCircle(board: try #require(desk.board), environment: environment(desk, AskTap(reply: "")))
+        second.begin()
+        defer { second.close() }
+        let region = try #require(second.region)
+        #expect(second.overlay?.isFinished == true)
+        #expect(region.shapes.contains { $0.id == "c" })
+        #expect(region.inCircle >= 1 && region.inCircle < seen.inCircle)
+    }
+
+    @Test func theLoopHasAWordForVoiceOverAndPressDoesTheKeyboardThing() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let view = try await desk.openBoard(Self.path)
+        view.send(.key(.zoomFit))
+        let ask = AskCircle(board: try #require(desk.board), environment: environment(desk, AskTap(reply: "")))
+        ask.begin()
+        defer { ask.close() }
+        let overlay = try #require(ask.overlay)
+        #expect(overlay.isAccessibilityElement())
+        #expect(overlay.accessibilityLabel() == "Circle part of the board")
+        #expect(overlay.accessibilityHelp()?.contains("Return") == true)
+        #expect(overlay.accessibilityPerformPress())
+        #expect(ask.region != nil)
+    }
+
+    // MARK: - Targets and the card
+
+    @Test func tabSwitchesBetweenRouterModelsOnlyWhenThereAreSeveral() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let one = try await circled(desk, AskTap(reply: ""))
+        #expect(!one.model.canSwitch && !one.switchModel())
+        #expect(one.model.modelName == "gpt-6.1-terra")
+        one.close()
+        let several = try await circled(desk, AskTap(reply: ""), models: ["gpt-6.1-terra", "muse-ember-1.1"])
+        defer { several.close() }
+        #expect(several.model.canSwitch)
+        #expect(several.model.onSwitch())
+        #expect(several.model.modelName == "muse-ember-1.1")
+        #expect(several.switchModel() && several.model.modelName == "gpt-6.1-terra")
+    }
+
+    @Test func theSelectedModelIsTheOneAsked() async throws {
+        let tap = AskTap(reply: "ANSWER\nok")
+        let desk = try desk()
+        defer { desk.end() }
+        let ask = try await circled(desk, tap, models: ["gpt-6.1-terra", "muse-ember-1.1"])
+        defer { ask.close() }
+        ask.switchModel()
+        self.ask("What would break?", ask)
+        try await untilAnswered(ask, desk)
+        #expect(body(tap).contains("muse-ember-1.1"))
+    }
+
+    @Test func aMissingKeyOffersSettings() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let box = CopyBox()
+        var env = environment(desk, AskTap(reply: ""), copied: box)
+        env.client = { ModelClient(apiKey: nil, transport: AskTap(reply: "")) }
+        let view = try await desk.openBoard(Self.path)
+        view.send(.key(.zoomFit))
+        let ask = AskCircle(board: try #require(desk.board), environment: env)
+        ask.begin()
+        ask.circled(try #require(Self.loop))
+        defer { ask.close() }
+        self.ask("What would break?", ask)
+        try await untilAnswered(ask, desk)
+        guard case .failed(_, let needsSettings) = ask.model.stage else { return Issue.record("no key must fail") }
+        #expect(needsSettings)
+        ask.model.onSettings()
+        #expect(box.settingsOpened)
+    }
+
+    @Test func copyPutsTheAnswerOnThePasteboardThatWasGiven() async throws {
+        let tap = AskTap(reply: "ANSWER\nThe portal would go.")
+        let desk = try desk()
+        defer { desk.end() }
+        let box = CopyBox()
+        let ask = try await circled(desk, tap, copied: box)
+        defer { ask.close() }
+        ask.copy()
+        #expect(box.texts.isEmpty, "nothing to copy before an answer")
+        self.ask("What would break?", ask)
+        try await untilAnswered(ask, desk)
+        ask.model.field.onCopy?()
+        #expect(box.texts == ["The portal would go."])
+    }
+
+    @Test func aFollowUpCarriesTheEarlierQuestion() async throws {
+        let tap = AskTap(reply: "ANSWER\nFirst answer.")
+        let desk = try desk()
+        defer { desk.end() }
+        let ask = try await circled(desk, tap)
+        defer { ask.close() }
+        self.ask("What would break?", ask)
+        try await untilAnswered(ask, desk)
+        tap.reply = "ANSWER\nSecond answer."
+        self.ask("And after that?", ask)
+        try await desk.until("second answer") { ask.model.stage == .answer("Second answer.", streaming: false) }
+        let second = try #require(tap.sent.last)
+        #expect(second.contains("What would break?") && second.contains("First answer."))
+    }
+
+    @Test func theCardIsTheSizeOfTheBoardAndHasItsWordsForVoiceOver() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let ask = try await circled(desk, AskTap(reply: ""))
+        defer { ask.close() }
+        let host = try #require(ask.host)
+        host.layoutSubtreeIfNeeded()
+        #expect(abs(host.fittingSize.width - (AskBarModel.width + 48)) < 2)
+        #expect(host.superview === desk.board?.container)
+        #expect(host.window?.firstResponder === ask.model.field, "it opens ready to type")
+        // The card stays inside the board's window.
+        let frame = host.convert(host.bounds, to: desk.board?.container)
+        #expect(frame.minX >= -24 && frame.maxX <= (desk.board?.container.bounds.width ?? 0) + 24)
+    }
+
+    // MARK: - The note and the menu
+
+    @Test func inANoteTheSameKeyOpensThePromptBoxOnTheSelection() throws {
+        let desk = try Desk("The jump box sits in the DMZ and the VPN portal reaches it.")
+        defer { desk.close() }
+        let view = try desk.overlayView()
+        view.setSelectedRange(NSRange(location: 4, length: 8))
+        desk.controller.prompt.close()
+        #expect(desk.controller.circleAndAsk() == .note)
+        #expect(desk.controller.prompt.phase == .solid)
+        #expect(desk.controller.prompt.subjectLine == "2 words selected")
+    }
+
+    @Test func theMenuHasOneItemWithTheKeyOfTheSetting() {
+        let host = FeatureRegistry.makeHost([AskFeature.self])
+        let item = host.windowMenuItems.first { $0.id == AskFeature.menuID }
+        #expect(item?.title == "Circle and Ask…" && item?.key == "a")
+        #expect(item?.modifiers == [.command, .shift])
+        #expect(host.noteMenuItems.isEmpty && host.headerTiles.isEmpty && host.editMenuItems.isEmpty)
+    }
+
+    // MARK: - Helpers
+
+    private func mouse(_ type: NSEvent.EventType, _ viewPoint: NSPoint, in view: WhiteboardView) throws -> NSEvent {
+        let window = try #require(view.window)
+        let place = view.convert(viewPoint, to: nil)
+        return try #require(NSEvent.mouseEvent(
+            with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    private func key(_ code: UInt16) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: code))
+    }
+}
