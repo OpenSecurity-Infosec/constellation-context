@@ -23,6 +23,8 @@ final class CodeExtension: NSObject, EditorExtension {
     /// The colors on screen need nothing more from the reader.
     private var screenIsFinal = true
     private var popover: NSPopover?
+    /// What `paint` last colored.
+    private var painted = NSRange(location: NSNotFound, length: 0)
     private var announced: String?
     /// The part of the page that is painted around what is on screen.
     static let margin = 3000
@@ -102,7 +104,13 @@ final class CodeExtension: NSObject, EditorExtension {
 
     // MARK: - Painting
 
+    /// Scrolling inside what is painted needs only the ruler.
     private func moved() {
+        if let shown = textView?.shownRange, painted.location != NSNotFound,
+           NSIntersectionRange(shown, painted) == shown, screenIsFinal {
+            ruler?.refresh()
+            return
+        }
         paint()
         ruler?.refresh()
     }
@@ -127,6 +135,7 @@ final class CodeExtension: NSObject, EditorExtension {
         }
         guard storage.length > 0 else { return }
         let range = paintedRange(in: storage)
+        painted = range
         let colors = highlighter.colors(in: range)
         screenIsFinal = colors.isFinal
         let tokens = colors.tokens(for: highlighter) ?? []
