@@ -155,7 +155,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
 
     @Test func eachItemsCostAddsUpToTheNumberShown() async throws {
         let long = (1...200).map { "Line \($0) of the long note about the portal and its fees." }.joined(separator: "\n")
-        let made = try Made(tags: ["vpn": ["Files/c.md", "Files/d.md", "Secret/p.md"]])
+        let made = try Made(hide: ["Secret/"], tags: ["vpn": ["Files/c.md", "Files/d.md", "Secret/p.md"]])
         try made.put("# Alpha\nFirst note.\n", "Files/a.md")
         try made.put("# Beta\nSecond note.\n", "Files/b.md")
         try made.put("#vpn\n" + long, "Files/c.md")
@@ -202,7 +202,10 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         let result = try await made.assembler.assemble(packPath: "Files/Pack.md", context: made.context(), budget: 1_000)
         #expect(result.total <= 1_000)
         #expect(result.items[0].isIncluded)
-        #expect(result.items[1].state == .overBudget && result.items[1].pieces.isEmpty && result.items[1].tokens > 0)
+        #expect(result.items[1].state == .overBudget && result.items[1].pieces.isEmpty)
+        // The whole note's price, not that of the pages that would have fitted.
+        #expect(result.items[1].tokens >= big.utf8.count / 3)
+        #expect(result.items[2].isIncluded)
         #expect(result.total == result.items.filter(\.isIncluded).reduce(0) { $0 + $1.tokens })
         let reply = try Reply(try await made.ask(["path": .string("Files/Pack.md"), "max_tokens": .integer(1_000)]))
         #expect(reply.text.contains("2. left out: over the limit of 1000 tokens"))
@@ -216,7 +219,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         try made.pack(["{\"note\": \"Files/first.md\"}", "{\"note\": \"Files/big.md\"}"])
         let result = try await made.assembler.assemble(packPath: "Files/Pack.md", context: made.context(), budget: 1_000)
         #expect(result.items[0].isIncluded)
-        #expect(result.items[1].state == .overBudget && result.items[1].tokens > 0 && result.items[1].pieces.isEmpty)
+        #expect(result.items[1].state == .overBudget && result.items[1].tokens > 10_000 && result.items[1].pieces.isEmpty)
         #expect(result.total == result.items[0].tokens)
     }
 
@@ -292,6 +295,11 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         let missing = try Reply(try await made.ask(["path": .string("Files/Nothing.md")], tool: "read_file"))
         #expect(refused.isError && !refused.sent("Files/a.md") && !refused.sent("Claude Code"))
         #expect(refused.text.replacingOccurrences(of: "Pack", with: "Nothing") == missing.text)
+        // The same for one saved with Windows line endings.
+        let windows = "---\r\ntype: pack\r\nclient_data: true\r\nallowed_ais: [Claude Code]\r\nitems:\r\n  - {\"note\": \"Files/a.md\"}\r\n---\r\n"
+        try made.put(windows, "Files/Win.md")
+        let win = try Reply(try await made.ask(["path": .string("Files/Win.md")], tool: "read_file"))
+        #expect(win.isError && !win.sent("Files/a.md") && !win.sent("Claude Code"))
         // No name at all is not listed.
         let made2 = try Made()
         try made2.pack(clientData: true, allowed: ["Claude Code"], ["{\"note\": \"Files/a.md\"}"])
