@@ -3,7 +3,7 @@ import ContextVault
 import SwiftUI
 
 /// The settings window's page: tabs centred in the title row, then the
-/// chosen tab's two columns. Search is not drawn at rest: ⌘F, or typing,
+/// chosen tab's two columns. Search is not drawn at rest: ⌘K, ⌘F or typing
 /// opens it in the title row, where the tabs were.
 struct SettingsPanelView: View {
     @Bindable var model: SettingsPanelModel
@@ -165,6 +165,8 @@ struct SettingsPanelView: View {
         switch model.selectedTab {
         case .general:
             GeneralTabView(model: model)
+        case .writing:
+            WritingTabView(model: model)
         case .models:
             ModelsTabView(model: model, aiLoadKey: aiLoadKey, aiStoreKey: aiStoreKey)
         case .knowledge:

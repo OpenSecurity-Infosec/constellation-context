@@ -62,7 +62,7 @@ struct LibraryHeader: View {
             }
             ForEach(LibraryAccessories.all) { accessory in
                 CtxHeaderTile(
-                    icon: accessory.icon, label: accessory.label, help: accessory.help, visible: visible,
+                    icon: accessory.icon, label: accessory.label, help: accessory.tooltip, visible: visible,
                     lit: accessory.isOpen(model)
                 ) { accessory.toggle(model) }
                     .accessibilityValue(accessory.isOpen(model) ? "Shown" : "Hidden")

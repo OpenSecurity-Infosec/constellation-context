@@ -76,6 +76,11 @@ final class SettingsPanelModel {
         var hiddenListChanged: @MainActor () -> Void = { HiddenListRelayer.changed() }
         /// Puts the changed keys on the menu and the global hotkey.
         var keysChanged: @MainActor () -> Void = { KeyBindings.applyLive() }
+        /// Told of every change; the writer on each open page finds out by
+        /// itself whether it is one of its own.
+        var writerChanged: @MainActor () -> Void = {
+            NotificationCenter.default.post(name: WriterExtension.settingsChanged, object: nil)
+        }
     }
 
     /// What the panel shows. A cache of the store, refreshed on every
@@ -90,6 +95,8 @@ final class SettingsPanelModel {
     /// The listener for a key being changed. Owned here so the window can stop it.
     let keyRecorder = KeyRecorder()
     var keyError: String?
+    /// The key it is about: the sentence stands under its row.
+    var keyErrorSlot: KeySlot?
     /// The job chosen on the Models tab, and the AI chosen on the AIs tab.
     var selectedJob = "fillIn"
     var selectedAI: String?
@@ -100,6 +107,8 @@ final class SettingsPanelModel {
     var modelNameText: String
     /// One plain line when a typed endpoint is refused.
     var endpointError: String?
+    /// "What it's told" on the Writing tab while it is being changed.
+    var instructionsDraft: String?
     /// Text typed into the add-an-AI field on the AIs tab.
     var aiNameDraft = ""
     /// One plain line when a typed AI name is refused.
@@ -262,7 +271,7 @@ final class SettingsPanelModel {
         }
         guard let tab else { return false }
         selectedTab = tab
-        highlightedID = id
+        highlightedID = id == "general.keys" ? KeySlot.found(by: query)?.rowID ?? id : id
         query = ""
         return true
     }
@@ -355,10 +364,13 @@ final class SettingsPanelModel {
         commit("aiBaseURL", .text(trimmed))
     }
 
-    /// Commits both AI fields, for focus loss and window close.
+    /// Commits what is typed and not saved yet, for focus loss, window close
+    /// and quitting. A field nobody typed in is left alone, so a value saved
+    /// elsewhere since the panel last showed stays.
     func commitAIFields() {
-        setAIBaseURL(endpointText)
-        setAIModel(modelNameText)
+        commitInstructions()
+        if endpointText != Self.effectiveEndpoint(settings) { setAIBaseURL(endpointText) }
+        if modelNameText != Self.effectiveModel(settings) { setAIModel(modelNameText) }
     }
 
     /// One slider drag is one undo step. Updates reach the store and the
@@ -634,6 +646,7 @@ final class SettingsPanelModel {
         if id == "aiBaseURL" { endpointText = Self.effectiveEndpoint(settings) }
         if id == "aiModel" { modelNameText = Self.effectiveModel(settings) }
         relay(id, value)
+        relayers.writerChanged()
         if write { store.write() }
     }
 

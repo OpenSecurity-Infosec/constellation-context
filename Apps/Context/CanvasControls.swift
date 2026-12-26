@@ -49,7 +49,7 @@ struct CanvasHeader: View {
                     .accessibilityIdentifier("overlay.feature." + tile.id)
                     .focused($focused, equals: .feature(tile.id))
                 }
-                CtxHeaderTile(icon: .eye, label: "What the AI Gets", help: "What the AI Gets (⌥⌘I)", visible: visible, lit: aiGets.wrappedValue != nil) { controller?.showAIGets() }
+                CtxHeaderTile(icon: .eye, label: "What the AI Gets", help: "What the AI Gets (\(KeyHints.shared.text(.whatTheAIGets)))", visible: visible, lit: aiGets.wrappedValue != nil) { controller?.showAIGets() }
                     .accessibilityIdentifier("overlay.aiReads")
                     .focused($focused, equals: .aiReads)
                     .popover(isPresented: Binding(get: { aiGets.wrappedValue != nil }, set: { if !$0 { aiGets.wrappedValue = nil } }), arrowEdge: .bottom) {

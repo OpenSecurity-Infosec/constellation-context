@@ -1,3 +1,4 @@
+import AppKit
 import ContextDomain
 import SwiftUI
 
@@ -10,7 +11,8 @@ extension Text {
 }
 
 extension View {
-    /// Marks the row a find result went to, for a moment.
+    /// Marks the row a find result went to, for a moment, and brings it into
+    /// view when it is the row's own (first) id.
     func settingHighlight(_ model: SettingsPanelModel, _ ids: String...) -> some View {
         let on = model.highlightedID.map(ids.contains) ?? false
         return padding(.horizontal, on ? 8 : 0)
@@ -19,6 +21,33 @@ extension View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.ctx(.accent).opacity(on ? 0.18 : 0))
             )
+            .modifier(SettingScrollTarget(id: ids.first ?? "", found: on && model.highlightedID == ids.first))
+    }
+}
+
+private struct SettingsScrollKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable (String) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    /// Brings a row of the column it stands in into view.
+    fileprivate var settingsScroll: (@MainActor @Sendable (String) -> Void)? {
+        get { self[SettingsScrollKey.self] }
+        set { self[SettingsScrollKey.self] = newValue }
+    }
+}
+
+private struct SettingScrollTarget: ViewModifier {
+    var id: String
+    var found: Bool
+    @Environment(\.settingsScroll) private var scroll
+
+    func body(content: Content) -> some View {
+        content.id(id).onChange(of: found, initial: true) { _, found in
+            guard found, let scroll else { return }
+            // A page that has only just appeared is laid out after this.
+            Task { @MainActor in scroll(id) }
+        }
     }
 }
 
@@ -71,8 +100,8 @@ struct SettingsChipLabel: View {
 }
 
 /// The page under the tab row: two columns, each scrolling on its own so a
-/// small window still reaches everything. `pinned` is drawn at the foot of
-/// the column, where the buttons sit.
+/// small window still reaches everything. A foot stands at the bottom of its
+/// column, and after the rows when they need the room, never on top of them.
 struct SettingsColumns<Left: View, Right: View, LeftFoot: View, RightFoot: View>: View {
     /// Room the left column takes from the line: General's rows end 46 in
     /// from it, the lists on the other pages 30.
@@ -88,27 +117,32 @@ struct SettingsColumns<Left: View, Right: View, LeftFoot: View, RightFoot: View>
 
     var body: some View {
         CtxTwoColumnPage(rightInset: 39) {
-            column(left, foot: leftFoot, extra: leftExtra)
+            column(left(), foot: leftFoot(), extra: leftExtra)
         } right: {
-            column(right, foot: rightFoot, extra: 0)
+            column(right(), foot: rightFoot(), extra: 0)
         }
     }
 
-    private func column<Body: View, Foot: View>(_ body: () -> Body, foot: () -> Foot, extra: CGFloat) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            ScrollView(.vertical) {
-                body()
+    private func column<Body: View, Foot: View>(_ body: Body, foot: Foot, extra: CGFloat) -> some View {
+        GeometryReader { room in
+            ScrollViewReader { scroller in
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        body
+                        Spacer(minLength: 20)
+                        foot
+                    }
                     .padding(.leading, Self.gutter)
                     .padding(.trailing, Self.gutter + 2)
                     .padding(.top, 16)
-                    .padding(.bottom, 80)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(.bottom, 26)
+                    .frame(maxWidth: .infinity, minHeight: room.size.height, alignment: .topLeading)
+                }
+                .scrollIndicators(.automatic)
+                .padding(.leading, -Self.gutter)
+                .padding(.trailing, -(extra + Self.gutter + 2))
+                .environment(\.settingsScroll) { scroller.scrollTo($0, anchor: .center) }
             }
-            .scrollIndicators(.automatic)
-            .padding(.leading, -Self.gutter)
-            .padding(.trailing, -(extra + Self.gutter + 2))
-            foot()
-                .padding(.bottom, 26)
         }
     }
 }
@@ -141,4 +175,118 @@ struct SettingsButton: View {
         }
         .buttonStyle(.ctxOutline)
     }
+}
+
+/// Choices side by side with a gap, each on its own plate, one lit.
+struct SettingsChoices<Option: Hashable>: View {
+    var options: [Option]
+    var current: Option
+    /// The widest one plate may be.
+    var width: CGFloat
+    var title: (Option) -> String
+    var identifier: (Option) -> String
+    var pick: (Option) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(options, id: \.self) { option in
+                let picked = option == current
+                Button { pick(option) } label: {
+                    Text(title(option))
+                        .ctxLine(14, picked ? .text : .secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: width, minHeight: 32, maxHeight: 32)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.ctx(picked ? .panelRaised : .panel))
+                        )
+                        .contentShape(Rectangle())
+                        .ctxFocusRing(radius: 7)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(identifier(option))
+                .accessibilityLabel(title(option))
+                .accessibilityAddTraits(picked ? [.isSelected] : [])
+            }
+        }
+    }
+}
+
+/// A line to drag, 330 wide when there is room, the knob where the value is
+/// and the value in words at the right. One drag is one undo step. Arrow keys
+/// move it by one step; VoiceOver adjusts it.
+struct SettingsSlider: View {
+    @Bindable var model: SettingsPanelModel
+    /// The setting it changes.
+    let id: String
+    let value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let label: String
+    var width: CGFloat = 330
+    let text: (Double) -> String
+    @State private var dragging = false
+    @State private var trackWidth: CGFloat = 330
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let fraction = max(0, min(1, CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))))
+        HStack(spacing: 0) {
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.ctx(.faint)).frame(height: 4)
+                Capsule().fill(Color.ctx(.accent)).frame(width: fraction * trackWidth, height: 4)
+                Circle().fill(Color.ctx(.text)).frame(width: 16, height: 16)
+                    .offset(x: fraction * trackWidth - 8)
+            }
+            .frame(maxWidth: width, minHeight: 16, maxHeight: 16)
+            .background(GeometryReader { proxy in
+                Color.clear.onAppear { trackWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { _, width in trackWidth = width }
+            })
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        if !dragging {
+                            dragging = true
+                            model.beginSlider(id)
+                        }
+                        model.updateSlider(id, value(at: drag.location.x))
+                    }
+                    .onEnded { _ in
+                        dragging = false
+                        model.endSlider(id)
+                    }
+            )
+            Spacer(minLength: 8)
+            Text(text(value)).ctxLine(15).lineLimit(1)
+                .frame(width: 100, alignment: .trailing)
+        }
+        .frame(minHeight: 22, maxHeight: 22, alignment: .leading)
+        // Like the buttons, reached by Tab only with Full Keyboard Access.
+        .focusable(NSApp?.isFullKeyboardAccessEnabled ?? false)
+        .focused($focused)
+        .ctxFocusRing(radius: 4)
+        .onKeyPress(.leftArrow) { move(-1); return .handled }
+        .onKeyPress(.rightArrow) { move(1); return .handled }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(text(value))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: move(1)
+            case .decrement: move(-1)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func value(at x: CGFloat) -> Double {
+        let raw = range.lowerBound + Double(max(0, min(1, x / max(trackWidth, 1)))) * (range.upperBound - range.lowerBound)
+        return clamped((raw / step).rounded() * step)
+    }
+
+    private func clamped(_ value: Double) -> Double { min(max(value, range.lowerBound), range.upperBound) }
+
+    private func move(_ direction: Double) { model.setNumber(id, clamped(value + direction * step)) }
 }

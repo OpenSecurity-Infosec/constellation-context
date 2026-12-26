@@ -181,6 +181,24 @@ import Testing
         #expect(!HiddenListWatcher.adopt(from: b.settingsURL, into: &settings))
         try Data("{".utf8).write(to: b.settingsURL)
         #expect(HiddenListWatcher.adopt(from: b.settingsURL, into: &settings) && !settings.ais.knowsWhatNoAISees)
+        // What was listed until then stays in view, and in the file after a save.
+        #expect(settings.ais.noAIEverSees.contains("#client"))
+        #expect(!HiddenListWatcher.adopt(from: b.settingsURL, into: &settings))
+        try settings.save(to: b.settingsURL)
+        let loaded = ContextSettings.load(from: b.settingsURL)
+        #expect(!loaded.ais.knowsWhatNoAISees && loaded.ais.noAIEverSees.contains("#client"))
+        #expect(!HiddenListWatcher.adopt(from: b.settingsURL, into: &settings))
+    }
+
+    /// One wrong key in another part of the file, found while Context runs and
+    /// when it starts: a change of anything else must not cost the list.
+    @Test func aKeyTwiceElsewhereCostsNothing() throws {
+        let b = try Bench(json: ##"{"fontSize":12,"fontSize":13,"ais":{"noAIEverSees":["#private","#client","Clients/"]}}"##)
+        #expect(b.panel.knowsHiddenList && b.panel.hiddenProblem == nil && b.titles == ["#private", "#client", "Clients/"])
+        #expect(b.saved == ["#private", "#client", "Clients/"])
+        b.step { $0.setNumber("fontSize", 20) }
+        #expect(b.saved == ["#private", "#client", "Clients/"])
+        #expect(try b.vault.hiddenFromAIs().hides(at: b.url("Clients")))
     }
 
     @Test func theWatcherHearsBothKindsOfSave() async throws {
