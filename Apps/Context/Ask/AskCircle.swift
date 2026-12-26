@@ -143,11 +143,24 @@ final class AskCircle {
         host = hosting
         reposition()
         container.layoutSubtreeIfNeeded()
-        container.window?.makeFirstResponder(model.field)
+        focusField()
+    }
+
+    /// The caret goes to the question at once. If the card has not been built
+    /// into the window yet, it does on the next turn of the run loop.
+    private func focusField() {
+        guard let window = container.window else { return }
+        if window.makeFirstResponder(model.field) { return }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, isOpen, let window = container.window, window.firstResponder !== model.field else { return }
+                window.makeFirstResponder(model.field)
+            }
+        }
     }
 
     /// Room round the card for its shadow, which the view would cut.
-    private static let bleed: CGFloat = 24
+    private static let bleed = AskBarView.bleed
 
     /// Under the loop where there is room, else over it, else at the foot.
     func reposition() {

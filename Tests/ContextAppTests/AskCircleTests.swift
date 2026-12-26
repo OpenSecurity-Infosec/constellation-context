@@ -105,13 +105,13 @@ import Testing
         ask.model.field.string = ask.model.words
         ask.send()
         try await untilAnswered(ask, desk)
-        let sent = body(tap)
+        let sent = body(tap).replacingOccurrences(of: "\\/", with: "/")
         #expect(!sent.contains(Self.token))
         #expect(sent.contains("VPN portal") && sent.contains("Jump box") && sent.contains("image_url"))
         // And the picture that went is the painted one.
         let url = try #require(sent.range(of: "data:image/png;base64,"))
         let encoded = sent[url.upperBound...].prefix { $0 != "\"" }
-        let went = try #require(Data(base64Encoded: String(encoded).replacingOccurrences(of: "\\/", with: "/")))
+        let went = try #require(Data(base64Encoded: String(encoded)))
         #expect(went == png.data)
     }
 
@@ -153,9 +153,9 @@ import Testing
         #expect(abs(corner.redComponent - page.redComponent) < 0.03 && abs(corner.blueComponent - page.blueComponent) < 0.03)
     }
 
-    @Test func aPictureThatCannotBePaintedIsNeverSent() {
-        let lasso = Self.loop
-        #expect(AskRegion.paint(Data("not a picture".utf8), part: LassoBox(minX: 300, minY: 100, maxX: 900, maxY: 300), lasso: lasso ?? Lasso(points: [])!, black: []) == nil)
+    @Test func aPictureThatCannotBePaintedIsNeverSent() throws {
+        let lasso = try #require(Self.loop)
+        #expect(AskRegion.paint(Data("not a picture".utf8), part: LassoBox(minX: 300, minY: 100, maxX: 900, maxY: 300), lasso: lasso, black: []) == nil)
     }
 
     // MARK: - Proof: a private board refuses
@@ -331,7 +331,7 @@ import Testing
         #expect(region.shapes.prefix(5).allSatisfy { $0.id != "f" && $0.id != "g" }, "payroll is not in the circle")
     }
 
-    @Test func aCircleRoundNothingSaysSoAndSendsNothing() async throws {
+    @Test func aCircleRoundNothingHasNoShapes() async throws {
         let tap = AskTap(reply: "ANSWER\nok")
         let desk = try desk()
         defer { desk.end() }

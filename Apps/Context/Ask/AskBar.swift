@@ -166,12 +166,15 @@ struct AskBarView: View {
         }
         .frame(width: Self.width)
         .ctxPanel(radius: CtxMetrics.popoverRadius, popover: true)
+        // Room for the shadow, which the view would cut.
+        .padding(Self.bleed)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Ask about the circled part")
         .accessibilityIdentifier("ask.card")
     }
 
     static var width: CGFloat { AskBarModel.width }
+    static let bleed: CGFloat = 24
 
     private var rule: some View { Rectangle().fill(Color.ctx(.faint)).frame(height: 1) }
 
