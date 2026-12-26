@@ -269,9 +269,11 @@ enum Fixtures {
     /// minutes when other programs are in line. That is not what a test of
     /// reading should fail on.
     static func waitForVision(_ helper: ReaderHelper = ReaderHelper()) async throws {
-        for _ in 0..<8 {
+        for _ in 0..<(VisionHere.isAppleSilicon ? 8 : 1) {
             do { return try await helper.prepare() } catch VisualDocumentError.visionNotReady {}
         }
+        // Not ready after the wait, and not a Mac it was ever meant to work on.
+        if !VisionHere.isAppleSilicon { try Test.cancel(Comment(rawValue: VisionHere.skipReason)) }
         Issue.record("macOS didn't get text recognition ready in time")
     }
 
@@ -331,4 +333,16 @@ final class CountingRecognizer: TextRecognizing, @unchecked Sendable {
         lock.withLock { _sizes.append(CGSize(width: image.width, height: image.height)) }
         return blocks
     }
+}
+
+/// Text recognition runs in the reader's sandbox, and that only works on Apple
+/// silicon: on an Intel Mac the helper's preparing always fails. Found out by
+/// trying, here and not from a name, so a break on Apple silicon still fails.
+enum VisionHere {
+    static var isAppleSilicon: Bool {
+        var value: Int32 = 0, size = MemoryLayout<Int32>.size
+        return sysctlbyname("hw.optional.arm64", &value, &size, nil, 0) == 0 && value == 1
+    }
+
+    static let skipReason = "Text recognition can't be prepared inside the reader's sandbox on this Intel Mac; it is only supported on Apple silicon"
 }

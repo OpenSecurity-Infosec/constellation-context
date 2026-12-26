@@ -447,6 +447,7 @@ private func isCutShort(_ r: CheckedReply) -> Bool { r.structuredContent?.object
     }
 
     @Test(arguments: [true, false], [1_600_000_000.0, 1_800_000_000]) func hidesNothingElse(indexed: Bool, at time: Double) async throws {
+        try await VisionHere.require()
         let made = try vault()
         try made.picture("N/slow.png", "zebra hang", at: time)
         // Between two notes, and it is read although another one hangs.

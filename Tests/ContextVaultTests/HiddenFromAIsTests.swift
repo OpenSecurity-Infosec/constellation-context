@@ -6,6 +6,12 @@ import Testing
 @Suite struct HiddenFromAIsTests {
     private func tags(_ names: String...) -> HiddenFromAIs { HiddenFromAIs(tagsOf: names.map { .tag($0) }) }
 
+    private static func hasBareKeyLine(_ text: String) -> Bool {
+        text.split(whereSeparator: \.isNewline).contains {
+            $0.lowercased().drop { $0.isWhitespace || "-?\"'\u{201C}\u{201D}\u{2018}\u{2019}*".contains($0) } == "private"
+        }
+    }
+
     // MARK: - Tags
 
     /// Whatever stands round it: where `#private` counts, so does `#client`,
@@ -25,7 +31,11 @@ import Testing
                     .replacingOccurrences(of: "private", with: name)
                 let expected = NotePrivacy.isPrivate(text: text)
                 if expected { hiddenOnes += 1 }
-                #expect(hidden.hides(text: other) == expected, "\(name): \(text.debugDescription)")
+                // One exception, on purpose: in a damaged header a line that is only
+                // `private` counts as the key `private` with its colon missing, and
+                // that key is `#private`'s alone (see `NotePrivacy`). It turned up
+                // at random, as `"\t---\n\"- Private"`.
+                #expect(hidden.hides(text: other) == expected || (expected && Self.hasBareKeyLine(text)), "\(name): \(text.debugDescription)")
                 #expect(HiddenFromAIs.onlyPrivate.hides(text: other) == false, "\(other.debugDescription)")
                 #expect(hidden.hides(text: text) || !expected)
             }

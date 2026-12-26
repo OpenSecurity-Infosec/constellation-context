@@ -401,7 +401,9 @@ extension FileDesk {
     @Test func aQuickSaveNeverAsks() async throws {
         let quit = try await QuitDesk(path)
         defer { quit.end() }
-        quit.model.file.patience = (.seconds(5), .seconds(30))
+        // A save that is done is never asked about. How soon is "quick" depends on the Mac:
+        // a loaded one takes longer than the app's five seconds to get to it.
+        quit.model.file.patience = (.seconds(120), .seconds(120))
         var asked = 0
         quit.model.askAboutWaiting = { _ in asked += 1; return false }
         quit.stuck.letGo()

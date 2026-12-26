@@ -94,6 +94,7 @@ import Testing
     }
 
     @Test func thePanelShowsWhatTheToolsGiveForEveryKind() async throws {
+        try await VisionHere.require()
         let key = "AKIA" + "IOSFODNN7" + "EXAMPLE"
         let paths = SampleFiles.everyKind + ["Work/plan.md", "Work/build.py", "Projects/Larkspur/docs/Net.excalidraw.md"]
         let desk = try FileDesk { root in

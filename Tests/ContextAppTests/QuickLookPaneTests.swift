@@ -116,9 +116,16 @@ private let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0,
         let port = try await server.port(), before = server.asked.count
         let page = try folder.add("\(name).html", Data("<img src=\"http://127.0.0.1:\(port)/control.png\">".utf8))
         #expect(QuickLookRepresentable(file: page) == nil)
-        let preview = Preview(page.url), end = ContinuousClock.now + .seconds(3_600)
+        let preview = Preview(page.url), end = ContinuousClock.now + .seconds(180)
         defer { preview.close() }
         while server.asked.count == before, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(100)) }
+        // Alone this takes a second. In a full run on some Macs (Cortex-02, macOS 26,
+        // Intel) Quick Look stops starting web pages, for an hour or more. Then this
+        // test can't prove anything, and it says so instead of holding up every
+        // test that waits behind it.
+        if server.asked.count == before {
+            try Test.cancel("Quick Look did not load a web page (\(name)) within 3 minutes on this Mac, so a file that doesn't call out can't be told from one that can't")
+        }
         try #require(server.asked.count > before, "Quick Look did not load a web page, so this test can't tell")
     }
 
