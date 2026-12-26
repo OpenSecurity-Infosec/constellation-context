@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""The part of verify-show-note.sh that runs on the test Mac.
+
+Makes the copied sources into another app (own bundle id, link scheme, vault,
+settings, clipboard, no hotkeys, no Keychain), adds a probe that writes down
+what the window shows, and then drives the real `contextctl mcp`.
+
+Every change to the copy must match, or nothing is built: a source that moved
+on can't quietly leave the test using the person's own data.
+"""
+import json
+import os
+import plistlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+if len(sys.argv) < 2 or not re.fullmatch(r"[0-9a-f]{8}", sys.argv[1]):
+    sys.exit("Use Scripts/verify-show-note.sh")
+ID = sys.argv[1]
+HOME = Path.home()
+BASE = HOME / f"t3-offload/verify-show-note-{ID}"
+if Path.cwd().resolve() != BASE.resolve():
+    sys.exit("Use Scripts/verify-show-note.sh")
+SRC, RUN = BASE / "src", BASE / "run"
+VAULT, SUPPORT, FAKE_HOME = RUN / "vault", RUN / "support", RUN / "home"
+SCHEME = f"context-c3-{ID}"
+BUNDLE = f"app.constellation.ContextC3Test.{ID}"
+EXE = "ContextC3Test"  # never "Context": run-app.sh and the CI look for that name
+APP = RUN / f"{EXE}.app"
+CTL = APP / "Contents/Helpers/contextctl"
+STATE, ORDER = RUN / "state.json", RUN / "order.json"
+LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+              "LaunchServices.framework/Support/lsregister")
+REAL = [HOME / "Context", HOME / "Library/Application Support/ConstellationContext"]
+
+PROBE = r'''
+import AppKit
+import ContextDomain
+import ContextIndex
+import ContextStore
+import ContextVault
+
+@_silgen_name("sandbox_init")
+private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32
+
+/// Only in the copy that verify-show-note.py builds.
+@MainActor enum ShowNoteProbe {
+    static let run = "@RUN@"
+    static var urls: [String] = []
+    static var done = 0
+
+    /// Before anything else: the person's own files, the clipboard and the
+    /// network are out of reach, or the app ends here.
+    static func lockDown() {
+        let profile = """
+        (version 1)
+        (allow default)
+        (deny network* (remote ip))
+        (deny mach-lookup (global-name "com.apple.pasteboard.1"))
+        (deny file-read* file-write* (subpath "@HOME@/Context")
+          (subpath "@HOME@/Library/Application Support/ConstellationContext")
+          (subpath "@HOME@/.config/opencode"))
+        """
+        guard sandboxInit(profile, 0, nil) == 0 else { exit(90) }
+        let places = [ContextSettings.fileURL, BaseVault.defaultRoot, IndexStore.defaultDatabaseURL(),
+                      URL(fileURLWithPath: ContextSettings.shared.baseVaultPath ?? "/")]
+        guard places.allSatisfy({ $0.path.hasPrefix(run + "/") }),
+              LinkedVaultRegistry.standard != nil,
+              Bundle.main.bundleIdentifier == "@BUNDLE@", URLScheme.scheme == "@SCHEME@",
+              !ContextSettings.shared.clipboardHistory else { exit(91) }
+    }
+
+    static func start(_ app: ContextAppDelegate) {
+        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated { obey(app); write(app) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private static func obey(_ app: ContextAppDelegate) {
+        guard let main = app.main,
+              let data = try? Data(contentsOf: URL(fileURLWithPath: run + "/order.json")),
+              let order = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let number = order["number"] as? Int, number > done else { return }
+        done = number
+        switch order["do"] as? String {
+        case "hide": main.window.orderOut(nil)
+        case "caret": ContextTextView.active?.setSelectedRange(NSRange(location: order["at"] as? Int ?? 0, length: 0))
+        case "type":
+            // To this window only, by the way a key press takes in it.
+            for letter in (order["text"] as? String ?? "").map(String.init) {
+                guard let key = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: main.window.windowNumber, context: nil, characters: letter,
+                    charactersIgnoringModifiers: letter, isARepeat: false, keyCode: 7) else { continue }
+                main.window.sendEvent(key)
+            }
+        case "quit": DispatchQueue.main.async { NSApp.terminate(nil) }
+        default: break
+        }
+    }
+
+    private static func write(_ app: ContextAppDelegate) {
+        var state: [String: Any] = [
+            "pid": Int(ProcessInfo.processInfo.processIdentifier), "urls": urls, "done": done,
+            "active": NSApp.isActive, "ready": app.main != nil, "dialog": NSApp.modalWindow != nil,
+        ]
+        if let main = app.main {
+            func path(_ id: UUID?) -> String {
+                id.flatMap { main.workspace.store(for: main.pad).fileURL(id: $0) }
+                    .flatMap { main.workspace.vault.relativePath(of: $0) } ?? ""
+            }
+            state["note"] = path(main.noteID)
+            state["newest"] = path(main.workspace.store(for: main.pad).newestNote?.id)
+            state["visible"] = main.window.isVisible
+            state["key"] = main.window.isKeyWindow
+            if let page = ContextTextView.active {
+                state["text"] = page.string
+                state["focus"] = page.window === main.window && main.window.firstResponder === page
+                state["caret"] = [page.selectedRange().location, page.selectedRange().length]
+                state["length"] = (page.string as NSString).length
+            }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: state) else { return }
+        try? data.write(to: URL(fileURLWithPath: run + "/state.json"), options: .atomic)
+    }
+}
+'''
+
+
+def sh(*args, **more):
+    return subprocess.run([str(a) for a in args], capture_output=True, text=True, **more)
+
+
+def swap(name, old, new, count=1):
+    file = SRC / name
+    text = file.read_text()
+    if text.count(old) != count:
+        sys.exit(f"{name} has changed: {old!r} is there {text.count(old)} times, not {count}. Nothing was built.")
+    file.write_text(text.replace(old, new))
+
+
+def set_apart():
+    """Turns the copied sources into the test app."""
+    swap("Sources/ContextDomain/URLScheme.swift", 'scheme = "context"', f'scheme = "{SCHEME}"')
+    swap("Apps/Context/ContextHotKeys.swift", "        action = onFire\n        uninstall()",
+         "        if signature != 0 { return }\n        action = onFire\n        uninstall()")
+    swap("Sources/ContextVault/LinkedVaults.swift",
+         "    public func secret(for account: String) -> String? {\n        let query",
+         "    public func secret(for account: String) -> String? {\n        if service != \"\" { return nil }\n        let query")
+    swap("Sources/ContextVault/LinkedVaults.swift",
+         "    public func setSecret(_ value: String?, for account: String) throws {\n        let base",
+         "    public func setSecret(_ value: String?, for account: String) throws {\n"
+         "        if service != \"\" { throw VaultError.unavailable(\"test\") }\n        let base")
+    main = "Apps/Context/ContextAppMain.swift"
+    swap(main, "    private var main: ContextWindowController?", "    var main: ContextWindowController?")
+    swap(main, "    static func main() {\n", "    static func main() {\n        ShowNoteProbe.lockDown()\n")
+    swap(main, "        app.delegate = delegate\n", "        app.delegate = delegate\n        ShowNoteProbe.start(delegate)\n")
+    swap(main, "        guard URLScheme.parse(url) != nil else { return }\n",
+         "        guard URLScheme.parse(url) != nil else { return }\n        ShowNoteProbe.urls.append(url.absoluteString)\n")
+    swap(main, "        ReaderWarmUp.start()\n", "")
+    probe = PROBE.replace("@RUN@", str(RUN)).replace("@HOME@", str(HOME)).replace("@BUNDLE@", BUNDLE).replace("@SCHEME@", SCHEME)
+    (SRC / "Apps/Context/ShowNoteProbe.swift").write_text(probe)
+
+    # Everywhere the app looks for the person's folders or clipboard.
+    support = f'URL(fileURLWithPath: "{SUPPORT}", isDirectory: true)'
+    swaps = [
+        (r"\b(?:FileManager\.default|files)\s*\.urls\(for: \.applicationSupportDirectory, in: \.userDomainMask\)", f"[{support}]"),
+        (r"\bURL\.applicationSupportDirectory\b", support),
+        (r"\bFileManager\.default\.homeDirectoryForCurrentUser\b", f'URL(fileURLWithPath: "{FAKE_HOME}", isDirectory: true)'),
+        (r"\bNSPasteboard\.general\b", f'NSPasteboard(name: NSPasteboard.Name("{BUNDLE}"))'),
+    ]
+    left = re.compile(r"applicationSupportDirectory|homeDirectoryForCurrentUser|NSHomeDirectory|homeDirectory\(|NSPasteboard\.general"
+                      r"|SecItem(?!CopyMatching\(query|Delete\(base|Add\(add)|NSSearchPathForDirectories")
+    for file in [*SRC.glob("Sources/**/*.swift"), *SRC.glob("Apps/**/*.swift")]:
+        old = new = file.read_text()
+        for pattern, value in swaps:
+            new = re.sub(pattern, lambda _: value, new)
+        if new != old:
+            file.write_text(new)
+        for line in new.splitlines():
+            if left.search(line.split("//")[0]):
+                sys.exit(f"{file.relative_to(SRC)} still reaches the person's own data: {line.strip()}. Nothing was built.")
+
+
+def build():
+    for product in ("Context", "contextctl"):
+        print(f"building {product}", flush=True)
+        done = sh("swift", "build", "-j", "4", "--product", product, cwd=SRC)
+        if done.returncode:
+            print((done.stdout + done.stderr)[-6000:])
+            sys.exit("The test app did not build.")
+    binary = SRC / ".build/debug"
+    for folder in ("MacOS", "Helpers", "Resources"):
+        (APP / "Contents" / folder).mkdir(parents=True)
+    shutil.copy(binary / "Context", APP / "Contents/MacOS" / EXE)
+    shutil.copy(binary / "contextctl", CTL)
+    info = plistlib.loads((SRC / "Apps/Context/Info.plist").read_bytes())
+    info |= dict.fromkeys(("CFBundleExecutable", "CFBundleName", "CFBundleDisplayName"), EXE)
+    info |= {"CFBundleIdentifier": BUNDLE, "CFBundleURLTypes": [{"CFBundleURLName": EXE, "CFBundleURLSchemes": [SCHEME]}]}
+    (APP / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+    for part in (CTL, APP):
+        subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(part)], check=True, capture_output=True)
+
+
+def handler(scheme):
+    """The app macOS opens a scheme with. Only asks."""
+    return sh("osascript", "-l", "JavaScript", "-e",
+              'ObjC.import("AppKit"); const u = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL('
+              f'$.NSURL.URLWithString("{scheme}://open")); u.isNil() ? "" : ObjC.unwrap(u.path)').stdout.strip()
+
+
+def pids():
+    """The test app's processes, by the full path of its program."""
+    out = sh("ps", "-axo", "pid=,comm=").stdout
+    want = str(APP / "Contents/MacOS" / EXE)
+    return [int(line.split(None, 1)[0]) for line in out.splitlines() if line.split(None, 1)[1:] == [want]]
+
+
+def stamp():
+    """Names, sizes and times in the person's own folders. Never what is in the files."""
+    return sorted((str(p), p.lstat().st_size, p.lstat().st_mtime_ns)
+                  for root in REAL if root.exists() for p in [root, *root.rglob("*")])
+
+
+def locked():
+    return bool(re.search(r"CGSSessionScreenIsLocked</key>\s*<true/>", sh("ioreg", "-n", "Root", "-d1", "-a").stdout))
+
+
+def ci_busy():
+    try:
+        os.kill(int((HOME / "Library/Caches/context-ci/run.lock").read_text()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def tool(name, **arguments):
+    """One call in a new `contextctl mcp`, as an AI's app makes it."""
+    lines = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "show-note-check", "version": "1"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": arguments}},
+    ]
+    done = sh(CTL, "--vault", VAULT, "mcp", input="".join(json.dumps(line) + "\n" for line in lines), timeout=120)
+    for line in done.stdout.splitlines():
+        reply = json.loads(line)
+        if reply.get("id") == 2:
+            return reply.get("result") or {"isError": True, "content": reply.get("error")}
+    return {"isError": True, "content": f"no answer ({done.returncode}) {done.stderr[-400:]}"}
+
+
+def state():
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def wait(test, seconds=60):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        now = state()
+        if now and test(now):
+            time.sleep(0.5)  # whatever would still move the caret has done so
+            return state()
+        time.sleep(0.1)
+    return state()
+
+
+orders = 0
+
+
+def order(what, **more):
+    global orders
+    orders += 1
+    part = RUN / "order.part"
+    part.write_text(json.dumps({"number": orders, "do": what, **more}))
+    part.rename(ORDER)
+    return wait(lambda s: s["done"] >= orders, 20)
+
+
+failed = []
+unknown = []
+
+
+def check(name, ok, seen=""):
+    print(("ok    " if ok else "FAIL  ") + name + ("" if ok else f"   saw: {seen}"), flush=True)
+    if not ok:
+        failed.append(name)
+
+
+def keyboard(name, now, is_locked):
+    """Which app has the keyboard. A locked screen gives it to nobody."""
+    ok = now.get("active") is True and now.get("key") is True
+    if is_locked and not ok:
+        print(f"?     {name}: screen locked (active {now.get('active')}, key window {now.get('key')})", flush=True)
+        unknown.append(name)
+    else:
+        check(name, ok, {k: now.get(k) for k in ("active", "key")})
+
+
+def on_note(when, now, path, body, count):
+    check(f"{when}: the note asked for is on the page", now.get("note") == path and now.get("text") == body, now)
+    check(f"{when}: the window is there, with no dialog", now.get("visible") is True and now.get("dialog") is False, now)
+    check(f"{when}: the text has the cursor", now.get("focus") is True, now)
+    check(f"{when}: the insertion point is at the end", now.get("caret") == [len(body.encode("utf-16-le")) // 2, 0], now.get("caret"))
+    check(f"{when}: the link arrived once", len(now.get("urls", [])) == count, now.get("urls"))
+
+
+def notes():
+    return {str(p.relative_to(VAULT)): p.read_bytes() for p in VAULT.glob("Scratch/*.md")}
+
+
+def make(text, key):
+    reply = tool("create_note", text=text, key=key)
+    if reply.get("isError"):
+        sys.exit(f"create_note failed: {reply}")
+    return reply["structuredContent"]
+
+
+def shown(reply):
+    return reply.get("isError") is not True and reply.get("structuredContent") == {"shown": True}
+
+
+def verify():
+    is_locked = locked()
+    print(f"screen locked: {is_locked}")
+    check("the test link opens only the test app", handler(SCHEME) == str(APP), handler(SCHEME))
+
+    print("\n-- Context closed")
+    first_text = "# Closed target\n\nMade while Context was closed. Größe 🧭"
+    first = make(first_text, "closed-1")
+    time.sleep(1.1)
+    make("# Decoy\n\nNewer than the target.", "decoy-1")
+    check("create_note made the note", first["created"] is True and first["path"] in notes(), first)
+    check("its link is the test app's", first["open_url"].startswith(SCHEME + "://show?path="), first["open_url"])
+    again = make(first_text, "closed-1")
+    check("the same key gives the same note", again == {**first, "created": False}, again)
+    check("create_note did not open the app", pids() == [])
+    missing = tool("show_note", path="Scratch/never made.md")
+    check("a note that isn't there is refused, and opens nothing", missing.get("isError") is True and pids() == [], missing)
+    before = notes()
+    reply = tool("show_note", path=first["path"])
+    check("show_note says it was shown", shown(reply), reply)
+    now = wait(lambda s: s.get("note") == first["path"] and s.get("focus"))
+    pid = now.get("pid")
+    check("show_note started one app", pids() == [pid], pids())
+    check("a newer note was there to be shown by mistake", now.get("newest") not in ("", first["path"]), now.get("newest"))
+    on_note("closed", now, first["path"], page(first["path"]), 1)
+    keyboard("closed: Context has the keyboard", now, is_locked)
+    reply = tool("show_note", path=first["path"])
+    now = wait(lambda s: len(s["urls"]) == 2)
+    check("closed, again: shown", shown(reply), reply)
+    on_note("closed, again", now, first["path"], page(first["path"]), 2)
+    check("closed, again: the same app, and no note made or changed", pids() == [pid] and notes() == before, pids())
+
+    print("\n-- Context running")
+    second_text = "# Running target\n\nMade while Context was open."
+    second = make(second_text, "running-1")
+    again = make(second_text, "running-1")
+    check("the same key gives the same note", second["created"] is True and again == {**second, "created": False}, again)
+    time.sleep(1)
+    check("create_note left the page alone", state().get("note") == first["path"], state())
+    before = notes()
+    reply = tool("show_note", path=second["path"])
+    check("show_note says it was shown", shown(reply), reply)
+    now = wait(lambda s: s.get("note") == second["path"] and s.get("focus") and len(s["urls"]) == 3)
+    on_note("running", now, second["path"], page(second["path"]), 3)
+    keyboard("running: Context has the keyboard", now, is_locked)
+    check("running: still the same app", pids() == [pid] and now.get("pid") == pid, pids())
+    now = order("hide")
+    check("the window was put away", now.get("visible") is False, now)
+    reply = tool("show_note", path=second["path"])
+    now = wait(lambda s: s["visible"] and len(s["urls"]) == 4)
+    check("hidden, again: shown", shown(reply), reply)
+    on_note("hidden, again", now, second["path"], page(second["path"]), 4)
+    keyboard("hidden, again: Context has the keyboard", now, is_locked)
+    check("hidden, again: the same app, and no note made or changed", pids() == [pid] and notes() == before, pids())
+
+    print("\n-- Typing after it")
+    page_text = page(second["path"])
+    order("type", text="xyz")
+    now = wait(lambda s: s.get("text") == page_text + "xyz", 10)
+    check("keys go in at the end of the note", now.get("text") == page_text + "xyz", now)
+    reply = tool("show_note", path=second["path"])
+    now = wait(lambda s: len(s["urls"]) == 5)
+    on_note("after typing, again", now, second["path"], page_text + "xyz", 5)
+    saved = notes()
+    check("what was typed is saved in that note only",
+          saved == {**before, second["path"]: before[second["path"]] + b"xyz"}, sorted(saved))
+    order("caret", at=3)
+    tool("show_note", path=second["path"])
+    now = wait(lambda s: len(s["urls"]) == 6)
+    print(f"note  showing the open note again leaves a moved cursor at {now.get('caret')}")
+    check("a moved cursor: still the note, with nothing changed", now.get("note") == second["path"] and notes() == saved, now)
+
+
+def page(path):
+    """The text the page should have: the file's, after its front matter."""
+    return (VAULT / path).read_text()
+
+
+def quit_app():
+    if pids() and state():
+        order("quit")
+    end = time.monotonic() + 15
+    while pids() and time.monotonic() < end:
+        time.sleep(0.2)
+    for pid in pids():
+        os.kill(pid, signal.SIGKILL)
+
+
+def put_away():
+    """Everything macOS keeps for the test app goes, by its own bundle id."""
+    quit_app()
+    if APP.exists():
+        sh(LSREGISTER, "-u", APP)
+    sh("defaults", "delete", BUNDLE)
+    shutil.rmtree(RUN, ignore_errors=True)
+    for folder in ("Preferences", "Caches", "HTTPStorages", "Saved Application State", "WebKit"):
+        for path in (HOME / "Library" / folder).glob(BUNDLE + "*"):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+
+if "--clean" in sys.argv:
+    put_away()
+    shutil.rmtree(BASE)
+    print(f"removed {BASE}")
+    sys.exit(0)
+
+put_away()
+if ci_busy():
+    print("The CI on this Mac is running. Try again when it is done.")
+    sys.exit(75)
+RUN.mkdir()
+VAULT.mkdir()
+FAKE_HOME.mkdir()
+settings = SUPPORT / "ConstellationContext/settings.json"
+settings.parent.mkdir(parents=True)
+settings.write_text(json.dumps({"baseVaultPath": str(VAULT), "clipboardHistory": False, "showMenuBarExtra": False}))
+set_apart()
+build()
+if ci_busy():
+    print("The CI on this Mac has started. Try again when it is done.")
+    put_away()
+    sys.exit(75)
+real, link = stamp(), handler("context")
+try:
+    subprocess.run([LSREGISTER, "-f", str(APP)], check=True)
+    verify()
+finally:
+    put_away()
+    check("the person's own Context folders are as they were", stamp() == real)
+    check("context:// opens the same app as before", handler("context") == link, handler("context"))
+    check("the test app is gone", pids() == [] and handler(SCHEME) == "", handler(SCHEME))
+if failed:
+    print(f"\n{len(failed)} failed")
+    sys.exit(1)
+if unknown:
+    print(f"\nAll that could be checked passed; {len(unknown)} need an unlocked screen")
+    sys.exit(2)
+print("\nAll passed")
