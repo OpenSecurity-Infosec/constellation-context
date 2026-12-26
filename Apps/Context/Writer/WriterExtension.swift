@@ -286,7 +286,7 @@ final class WriterExtension: EditorExtension {
             strip.show(choices.map { ($0.model, $0.seconds, $0.isShown) })
             strip.frame = NSRect(x: column, y: box.minY + height + WriterStrip.gap, width: width, height: WriterStrip.height)
             strip.needsLayout = true
-            extra += WriterStrip.gap + WriterStrip.height + WriterStrip.gap
+            extra += 2 * WriterStrip.gap + WriterStrip.height
         } else {
             strip.isHidden = true
         }
@@ -325,10 +325,14 @@ final class WriterExtension: EditorExtension {
         lastShown = nil
     }
 
-    /// Faded, not dimmed: a blue-gray between the accent and soft text, so a
+    /// Faded, not dimmed: a violet-gray made of the theme's own colors, so a
     /// paragraph that is only out of focus never looks like a suggestion.
     static func ghostColor() -> NSColor {
-        ContextTheme.color(.accent).blended(withFraction: 0.5, of: ContextTheme.color(.textSoft)) ?? ContextTheme.color(.accent)
+        // Halfway between the theme's two colors, then halfway to its quiet
+        // text: within three steps of the board's #939CD6 in navy.
+        let accent = ContextTheme.color(.accent)
+        return accent.blended(withFraction: 0.5, of: ContextTheme.color(.strategy))?
+            .blended(withFraction: 0.5, of: ContextTheme.color(.tertiary)) ?? accent
     }
 
     // MARK: - Where it keeps quiet
