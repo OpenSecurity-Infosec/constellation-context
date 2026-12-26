@@ -291,6 +291,7 @@ final class WriterExtension: EditorExtension {
             strip.isHidden = true
         }
         makeRoom(extra, atCaret: caret, in: view, layer: layer)
+        view.overlaysMoved()
         lastShown = shown
     }
 
@@ -300,6 +301,7 @@ final class WriterExtension: EditorExtension {
         ghost.text = ""
         if let reserved, let layer { layer.reserveHeight(0, belowLine: reserved.line) }
         reserved = nil
+        textView?.overlaysMoved()
         outcome()
     }
 

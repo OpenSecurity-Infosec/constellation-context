@@ -19,6 +19,8 @@ struct CanvasHeader: View {
     var pad: Pad = .scratch
     var pads: [Pad] = []
     var visible = true
+    /// The AI that made this note. Shown at rest too, unless a pad's name is there.
+    var maker: String?
     var aiGets: Binding<AIGets?> = .constant(nil)
     var shareAnchor = ViewBox()
     var onKeyboardFocus: (Bool) -> Void = { _ in }
@@ -81,6 +83,18 @@ struct CanvasHeader: View {
                 // window and clear of the lights and the tiles.
                 .padding(.horizontal, tilesWidth + HeaderMetrics.tileTrailing + 12)
                 .padding(.top, HeaderMetrics.titleTop)
+            if let maker, !showsName {
+                Text("\(maker) made this note")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.ctx(.tertiary))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(minHeight: 20)
+                    .padding(.horizontal, tilesWidth + HeaderMetrics.tileTrailing + 12)
+                    .padding(.top, HeaderMetrics.titleTop)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("overlay.maker")
+            }
         }
         .onChange(of: focused) { _, value in onKeyboardFocus(value != nil) }
         .frame(height: ZenMetrics.headerHeight)

@@ -41,6 +41,9 @@ final class ContextWindowController {
     }
     private(set) lazy var notices = makeNotices()
     private(set) var noteID: UUID
+    /// The app that opened the note on the page, until another note is there.
+    private(set) var opener: NoteOpener?
+    private var placedOpener: NoteOpener?
     private var commandTimers: [UUID: Date] = [:]
     private var hosting: NSHostingView<ContextEditorRoot>?
     /// Every open editor, here and in the Library, kept in step with the files.
@@ -114,6 +117,9 @@ final class ContextWindowController {
                 movedAway = (.note(self.pad, noteID), id)
                 return
             }
+            if let opener, (opener.pad, opener.note) == (self.pad, noteID) {
+                self.opener = NoteOpener(pad: pad, note: note, name: opener.name)
+            }
             self.pad = pad
             noteID = note
         }
@@ -175,6 +181,7 @@ final class ContextWindowController {
         openNotes.forgetAll()
         undoElsewhere.removeAllActions()
         movedAway = nil
+        opener = nil
         library.model?.vaultSwitched()
         commandTimers.removeAll()
         pad = .scratch
@@ -495,7 +502,11 @@ final class ContextWindowController {
     /// Explicit text commands share the Workspace mutation path and native undo.
     func runSlashCommand(name: String, tokenRange: NSRange, now: Date = Date()) {
         if let tv = ContextTextView.active, tv.window === window, tv.hasMarkedText() { return }
-        let fullText = openText
+        // What the page leaves out is no part of the text a command works on.
+        let head = (openText as NSString).substring(to: NoteOrigin.hiddenLength(in: openText as NSString))
+        let fullText = (openText as NSString).substring(from: (head as NSString).length)
+        guard tokenRange.location >= (head as NSString).length else { return }
+        let tokenRange = NSRange(location: tokenRange.location - (head as NSString).length, length: tokenRange.length)
         // The text may have changed under an open `::` list.
         guard NSMaxRange(tokenRange) <= (fullText as NSString).length,
               (fullText as NSString).substring(with: tokenRange).hasPrefix("::") else { return }
@@ -516,13 +527,13 @@ final class ContextWindowController {
             edit = result
         } else { return }
         if let transformed = edit.fullText {
-            applyCommandText(transformed, name: name)
+            applyCommandText(head + transformed, name: name)
         } else if let range = edit.tokenRange {
             var updated = fullText
             let start = updated.index(updated.startIndex, offsetBy: range.lowerBound)
             let end = updated.index(updated.startIndex, offsetBy: range.upperBound)
             updated.replaceSubrange(start..<end, with: edit.replacement)
-            applyCommandText(updated, name: name)
+            applyCommandText(head + updated, name: name)
         }
         render(preservingFocus: true)
     }
@@ -759,22 +770,28 @@ final class ContextWindowController {
     /// forward, cursor in the note). Pads open here, project documents
     /// in the Library. Typing in the current note is saved first; a
     /// missing note leaves it exactly as it was. Returns true when a
-    /// note was shown.
+    /// note was shown. `openedBy` is the app that asked, if it said so; its
+    /// name stays at the bottom of the page until another note is there.
     @discardableResult
     func showNote(path: String, openedBy: String? = nil) -> Bool {
-        if openNote(path: path) { return true }
-        let message = "That note isn't in Context anymore."
-        if let missingNoteAlert { missingNoteAlert(message) } else { alert(message) }
+        if openNote(path: path, openedBy: openedBy) { return true }
+        sayMissing("That note isn't in Context anymore.")
         return false
     }
 
+    func sayMissing(_ message: String) {
+        if let missingNoteAlert { missingNoteAlert(message) } else { alert(message) }
+    }
+
     /// The same without a word when the note is missing.
-    func openNote(path: String) -> Bool {
+    func openNote(path: String, openedBy: String? = nil) -> Bool {
         flushNow()
         switch workspace.locate(relativePath: path) {
         case .note(let target, let id):
             pad = target
             noteID = id
+            let name = openedBy.map { CleanText.line($0, limit: 60) } ?? ""
+            opener = name.isEmpty ? nil : NoteOpener(pad: target, note: id, name: name)
             render() // target rendered before the window fronts (no flash)
             show()
             return true
@@ -807,7 +824,9 @@ final class ContextWindowController {
 
     func render(preservingFocus: Bool = false) {
         if editor.note != openID { pageRequests.close() }
+        if let opener, (opener.pad, opener.note) != (pad, noteID) { self.opener = nil }
         editor.show(openID)
+        let origin = NoteOrigin(editor.text as NSString)
         let place = store.place(of: noteID)
         let view = ContextEditorRoot(
             controller: self,
@@ -819,9 +838,15 @@ final class ContextWindowController {
             inspectorOpen: inspectorOpen,
             aiState: aiState,
             liveCount: place?.count ?? 1,
-            noteIndex: place?.index ?? 0
-
+            noteIndex: place?.index ?? 0,
+            maker: origin?.maker,
+            request: origin?.request,
+            opener: shownOpener?.name
         )
+        if placedOpener != shownOpener {
+            placedOpener = shownOpener
+            prompt.place()
+        }
         if let hosting {
             hosting.rootView = view
         } else {

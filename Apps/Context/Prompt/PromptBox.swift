@@ -18,6 +18,8 @@ struct PromptEnvironment {
     var models: () -> [ModelConfig] = { [AIConfig.model] }
     /// Writes what is on the page to its file.
     var flush: () -> Void
+    /// How much of the window's bottom is taken by a pill of its own.
+    var takenBelow: () -> CGFloat? = { nil }
     var openSettings: () -> Void = { SettingsWindowController.shared.show(settingID: "aiModel") }
     var copy: (String) -> Void = { text in
         NSPasteboard.general.clearContents()
@@ -237,6 +239,7 @@ final class PromptBox: ObservableObject {
         let column = max(240, page.column)
         var lift: CGFloat = Self.bottomMargin
         if view?.vimStatus.mode != nil { lift = VimLine.height + 8 }
+        if let taken = env?.takenBelow() { lift = taken }
         if let held = env?.editor.held, held.waiting != nil || held.savedBy != nil || held.said != nil { lift += HeldRow.height + 8 }
         if columnWidth != column { columnWidth = column }
         if width.constant != column + 2 * Self.bleed { width.constant = column + 2 * Self.bleed }

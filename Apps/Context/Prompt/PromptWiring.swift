@@ -13,6 +13,7 @@ extension ContextWindowController {
             note: { [weak self] in self.map { ($0.pad, $0.noteID) } },
             client: { [weak self] in self?.aiClient() ?? AIConfig.client },
             flush: { [weak self] in self?.flushNow() },
+            takenBelow: { [weak self] in self?.openerRoom },
             openSettings: { SettingsWindowController.shared.show(settingID: "aiModel") }))
     }
 
