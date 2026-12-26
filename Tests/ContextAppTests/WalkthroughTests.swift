@@ -277,6 +277,48 @@ import Testing
 
     // MARK: Pictures
 
+    /// The real helper draws the picture. Only the reading of its words is
+    /// answered here: macOS never gets that ready on an Intel Mac.
+    private func helper(in folder: URL, readyWhen ready: URL? = nil) throws -> ReaderHelper {
+        let real = try #require(ReaderHelper.installed)
+        let script = folder.appendingPathComponent("helper")
+        let wait = ready.map { "[ -e '\($0.path)' ] || { echo '{\"problem\":{\"_0\":\"visionNotReady\"}}'; exit 0; }" } ?? ":"
+        try Data("""
+            #!/bin/sh
+            case "$1" in
+              prepare) \(wait); echo '{"done":{}}' ;;
+              passages) \(wait); echo '{"page":{"_0":[]}}'; echo '{"done":{}}' ;;
+              *) exec '\(real.path)' "$@" ;;
+            esac
+            """.utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        return ReaderHelper(executable: script)
+    }
+
+    private func scriptFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("reader-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    @Test func aPictureAppearsOnceTheMacCanReadThem() async throws {
+        let desk = try Desk("Mine"), folder = try scriptFolder()
+        defer { close(desk); try? FileManager.default.removeItem(at: folder) }
+        try Self.fill(desk.vault.root)
+        let ready = folder.appendingPathComponent("ready")
+        let loader = WalkthroughLoader(gate: ShownFileGate(vault: desk.vault, agent: "Servitor"), helper: try helper(in: folder, readyWhen: ready))
+        let model = WalkthroughModel(
+            Walkthrough(title: "T", steps: [.init(caption: "C", panes: [Self.portalPane])]), agent: "Servitor", loader: loader)
+        defer { model.stop() }
+        model.start()
+        try await until("it says that it waits") { model.isWaiting(0) }
+        try Data().write(to: ready)
+        try await until("the picture") { !model.isWaiting(0) }
+        guard case .picture(let picture)? = model.contents[0] else { Issue.record("no picture"); return }
+        let ratio = Double(picture.image.width) / Double(picture.image.height)
+        #expect(ratio > 1.40 && ratio < 1.42)
+    }
+
     @Test(.enabled(if: boardPicturesEnabled)) func board17() async throws {
         let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
         defer { (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = saved; ContextTheme.themeChanged() }
@@ -288,9 +330,14 @@ import Testing
         _ = try desk.overlayView()
         let window = desk.controller.window
         window.setFrame(NSRect(x: 80, y: 80, width: 1180, height: 760), display: true)
-        #expect(desk.controller.presentWalkthrough(try envelope(.walkthrough(Self.guestWiFi))))
-        let model = try #require(desk.controller.walkthrough).model
-        // 117, 317 and 417 are the other steps, 517 a narrow window, 617 a light theme.
+        window.makeKeyAndOrderFront(nil)
+        let folder = try scriptFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shown = WalkthroughPresenter(Self.guestWiFi, agent: "Servitor", over: window, vault: desk.vault, helper: try helper(in: folder))
+        #expect(shown.start())
+        defer { shown.end() }
+        let model = shown.model
+        // 117, 317 and 417 are the other steps, 617 a light theme.
         for (step, number) in [(0, 117), (1, 17), (2, 317), (3, 417)] {
             while model.index < step { model.next() }
             try await until("step \(step)") { model.isReady && !model.contents.indices.contains(where: model.isWaiting) }

@@ -27,11 +27,11 @@ final class WalkthroughPresenter {
     var focusPage: () -> Void = {}
     var onEnd: () -> Void = {}
 
-    init(_ walkthrough: Walkthrough, agent: String, over window: NSWindow, vault: BaseVault, own: OwnDatabases = .standard, before: Before? = nil) {
+    init(_ walkthrough: Walkthrough, agent: String, over window: NSWindow, vault: BaseVault, helper: ReaderHelper = ReaderHelper(), before: Before? = nil) {
         self.window = window
         self.before = before ?? Before(responder: window.firstResponder, wasVisible: window.isVisible)
         model = WalkthroughModel(
-            walkthrough, agent: agent, loader: WalkthroughLoader(gate: ShownFileGate(vault: vault, agent: agent), own: own))
+            walkthrough, agent: agent, loader: WalkthroughLoader(gate: ShownFileGate(vault: vault, agent: agent), helper: helper))
     }
 
     /// False when the window has nothing to lay it over.
