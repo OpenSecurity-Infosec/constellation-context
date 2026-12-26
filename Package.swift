@@ -30,7 +30,7 @@ let package = Package(
         .target(name: "ContextDomain"),
         .target(name: "ContextMath", dependencies: ["ContextDomain"]),
         .target(name: "ContextVault"),
-        .target(name: "ContextStore", dependencies: ["ContextDomain", "ContextVault"]),
+        .target(name: "ContextStore", dependencies: ["ContextDomain", "ContextVault", "ContextSQLite"]),
         .target(name: "ContextHarness", dependencies: ["ContextStore", "ContextVault", "ContextDomain", "ContextSQLite"]),
         .target(name: "ContextAI"),
         .target(name: "ContextExport", dependencies: ["ContextDomain"]),
@@ -50,7 +50,7 @@ let package = Package(
         .testTarget(name: "ContextAppTests", dependencies: ["ContextApp", "ContextStore", "ContextVault", "ContextDomain", "ContextDocuments", "ContextIndex", "InkCore", "QuietWindows", "ContextAutomation"], path: "Tests/ContextAppTests"),
         // Turns window animations off while testing; see QuietWindows.m.
         .target(name: "QuietWindows", path: "Tests/QuietWindows"),
-        .testTarget(name: "ContextStoreTests", dependencies: ["ContextStore", "ContextDomain", "ContextVault"], path: "Tests/ContextStoreTests"),
+        .testTarget(name: "ContextStoreTests", dependencies: ["ContextStore", "ContextDomain", "ContextVault", "ContextSQLite"], path: "Tests/ContextStoreTests"),
         .testTarget(name: "ContextHarnessTests", dependencies: ["ContextHarness", "ContextStore", "ContextVault", "ContextDomain"], path: "Tests/ContextHarnessTests"),
         .testTarget(name: "ContextAITests", dependencies: ["ContextAI"], path: "Tests/ContextAITests"),
         .testTarget(name: "InkCoreTests", dependencies: ["InkCore"], exclude: ["Fixtures"]),
