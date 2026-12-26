@@ -53,9 +53,15 @@ struct AIHistoryView: View {
         }
         .ignoresSafeArea()
         .frame(minWidth: 900, minHeight: 520)
-        .focusable(Int(ProcessInfo.processInfo.environment["CONTEXT_PROBE"] ?? "") != 7)
+        .focusable()
+        .focused($pane, equals: .list)
         .focusEffectDisabled()
         .onKeyPress(.escape) { onClose(); return .handled }
+        .onKeyPress(keys: [.rightArrow, .tab]) { press in
+            guard pane != .detail, pane != .slider, !press.modifiers.contains(.shift) else { return .ignored }
+            pane = .detail
+            return .handled
+        }
         .onKeyPress(keys: [.upArrow, .downArrow]) { press in
             guard pane != .detail, pane != .slider else { return .ignored }
             model.moveSelection(by: press.key == .upArrow ? -1 : 1)
@@ -77,36 +83,28 @@ struct AIHistoryView: View {
 
     private var leftColumn: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Group {
-                let mode = Int(ProcessInfo.processInfo.environment["CONTEXT_PROBE"] ?? "") ?? 0
-                let content = VStack(alignment: .leading, spacing: 6) {
-                    ForEach(model.sections) { section in
-                        Text(section.title)
-                            .font(.system(size: 30, design: .serif))
-                            .foregroundStyle(Color.ctx(.text))
-                            .frame(height: 40, alignment: .leading)
-                            .padding(.bottom, 4)
-                            .padding(.leading, 14)
-                            .accessibilityAddTraits(.isHeader)
-                        ForEach(section.rows) { mode == 2 ? AnyView(row($0)) : AnyView(row($0).id($0.id)) }
-                    }
-                }
-                .padding(.top, mode == 5 ? 0 : 84)
-                .padding(.bottom, 12)
-                if mode == 4 { content.frame(maxHeight: .infinity, alignment: .top) }
-                else if mode == 3 { ScrollView { content } }
-                else if mode == 6 { ScrollView { content }.scrollIndicators(.hidden) }
-                else if mode == 8 { ScrollView { content.frame(maxWidth: .infinity, alignment: .leading) } }
-                else if mode == 9 { ScrollView { VStack { Text("hello"); Text("world") }.padding(.top, 84) } }
-                else if mode == 10 { ScrollView { VStack(alignment: .leading, spacing: 6) { ForEach(model.sections) { s in ForEach(s.rows) { Text($0.title).frame(height: 68) } } }.padding(.top, 84) } }
-                else {
-                    ScrollViewReader { proxy in
-                        ScrollView { content }
-                        .scrollContentBackground(.hidden)
-                        .onChange(of: model.selectedID) { _, id in
-                            if mode != 1, let id { proxy.scrollTo(id) }
+            // A plain stack in a plain scroll view: no focus of its own, no
+            // negative padding, no hidden background. Rows are a fixed 68 high.
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(model.sections) { section in
+                            Text(section.title)
+                                .font(.system(size: 30, design: .serif))
+                                .foregroundStyle(Color.ctx(.text))
+                                .frame(height: 40, alignment: .leading)
+                                .padding(.bottom, 4)
+                                .padding(.leading, 14)
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach(section.rows) { row($0).id($0.id) }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(.top, 84)
+                    .padding(.bottom, 12)
+                }
+                .onChange(of: model.selectedID) { _, id in
+                    if let id { proxy.scrollTo(id) }
                 }
             }
             .accessibilityIdentifier("ai-history.list")

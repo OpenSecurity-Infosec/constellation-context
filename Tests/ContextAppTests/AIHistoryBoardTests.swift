@@ -209,6 +209,51 @@ private func today(_ hour: Int, _ minute: Int) -> Date {
         #expect(model.lastGoBack == nil)
     }
 
+    @Test func theSentenceSaysGoingBackCanBeTakenBack() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try threeTurns(b)
+        let model = await b.model()
+        model.pickTime(today(10, 30))
+        #expect(try #require(model.goBackPlan).sentence.contains("Put it back brings it back"))
+    }
+
+    /// The list at the left must really be painted: on the test Mac a list
+    /// once came out as one flat colour. Counts the pixels that are not the
+    /// window's own colour, and finds an AI's round initial.
+    @Test func theTurnsAtTheLeftAreReallyDrawn() async throws {
+        let b = AIHistoryBench(); defer { b.cleanup() }
+        try threeTurns(b)
+        let model = await b.model()
+        let controller = AIHistoryWindowController(model: model)
+        defer { controller.window.close() }
+        controller.window.setContentSize(NSSize(width: 1180, height: 760))
+        controller.window.appearance = NSAppearance(named: .darkAqua)
+        controller.window.makeKeyAndOrderFront(nil)
+        await model.refresh()
+        await ready(model)
+        try await Task.sleep(for: .seconds(1))
+        let view = try #require(controller.window.contentView?.superview)
+        let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: image)
+        let w = image.pixelsWide, h = image.pixelsHigh
+        // The list: from the first row's left edge to the column's right edge, below the heading.
+        let x0 = w * 82 / 1180, x1 = w * 560 / 1180, y0 = h * 120 / 760, y1 = h * 600 / 760
+        func rgb(_ x: Int, _ y: Int) -> [Int] {
+            guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return [0, 0, 0] }
+            return [Int(c.redComponent * 255), Int(c.greenComponent * 255), Int(c.blueComponent * 255)]
+        }
+        let ground = rgb(w * 600 / 1180, h * 20 / 760)
+        var differing = 0, colours = Set<[Int]>()
+        for y in stride(from: y0, to: y1, by: 2) {
+            for x in stride(from: x0, to: x1, by: 2) {
+                let c = rgb(x, y)
+                if zip(c, ground).contains(where: { abs($0 - $1) > 24 }) { differing += 1; colours.insert(c.map { $0 / 16 }) }
+            }
+        }
+        #expect(differing > 400, "the rows' words and initials are painted, not one flat colour")
+        #expect(colours.count > 6, "more than a flat fill and one text colour")
+    }
+
     // MARK: The picture
 
     /// Board 21: the seven-note tagging turn chosen, the slider at 1:09.
