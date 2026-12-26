@@ -1,4 +1,5 @@
 import AppKit
+import ContextDomain
 import InkCore
 
 /// The last picture of the board, kept while it is being panned. Each frame
@@ -14,6 +15,7 @@ final class WhiteboardPanning {
         let size: CGSize
         let scale: Double
         let isDark: Bool
+        let theme: ColorTheme
     }
 
     private var look: Look?
