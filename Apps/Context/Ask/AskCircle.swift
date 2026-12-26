@@ -153,8 +153,8 @@ final class AskCircle {
         if window.makeFirstResponder(model.field) { return }
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, isOpen, let window = container.window, window.firstResponder !== model.field else { return }
-                window.makeFirstResponder(model.field)
+                guard let self, self.isOpen, let window = self.container.window, window.firstResponder !== self.model.field else { return }
+                window.makeFirstResponder(self.model.field)
             }
         }
     }
