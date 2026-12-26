@@ -312,7 +312,7 @@ struct PlainTextEditor: NSViewRepresentable {
     var contextMenuItems: (() -> [NSMenuItem])?
     /// What adds to this editor; see `EditorExtension`. Asked once, when the
     /// page is made.
-    var extensions: (ContextTextView) -> [EditorExtension] = { _ in [] }
+    var extensions: (ContextTextView) -> [EditorExtension] = { EditorExtensionRegistry.make(for: $0) }
     /// Tab offered to the `::` list before anything else. True takes it.
     var onTab: (() -> Bool)?
     /// Esc in the text: true when something over the page took it.

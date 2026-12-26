@@ -94,6 +94,9 @@ final class HeldPage {
 
     init(_ editor: OpenEditor) { self.editor = editor }
 
+    /// The editor this page belongs to, for what lies over the page.
+    var openEditor: OpenEditor { editor }
+
     private var turns: HeldTurns { editor.notes.held }
     private var timing: Timing { editor.notes.timing }
 
