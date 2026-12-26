@@ -168,7 +168,7 @@ import Testing
         defer { ask.close() }
         self.ask("what is here?", ask)
         try await untilAnswered(ask, desk)
-        guard case .failed(let sentence, _) = ask.model.stage else { return Issue.record("a private board must refuse") }
+        guard case .failed(let sentence, _) = ask.model.stage else { Issue.record("a private board must refuse"); return }
         #expect(sentence == AskCircle.privateBoard)
         #expect(tap.sent.isEmpty)
     }
@@ -181,7 +181,7 @@ import Testing
         defer { ask.close() }
         self.ask("what is here?", ask)
         try await untilAnswered(ask, desk)
-        guard case .failed(let sentence, _) = ask.model.stage else { return Issue.record("a private board must refuse") }
+        guard case .failed(let sentence, _) = ask.model.stage else { Issue.record("a private board must refuse"); return }
         #expect(sentence == AskCircle.privateBoard)
         #expect(tap.sent.isEmpty, "the file says it is private, though the circle does not")
     }
@@ -199,7 +199,7 @@ import Testing
         try SampleFiles.write(Self.board(extra: [SampleBoards.words("z", "#private now", 2000, 2000, order: "b1")]), Self.path, in: desk.vault.root)
         tap.release()
         try await untilAnswered(ask, desk)
-        guard case .failed(let sentence, _) = ask.model.stage else { return Issue.record("the answer must be dropped") }
+        guard case .failed(let sentence, _) = ask.model.stage else { Issue.record("the answer must be dropped"); return }
         #expect(sentence == AskCircle.privateBoard)
     }
 
@@ -453,7 +453,7 @@ import Testing
         defer { ask.close() }
         self.ask("What would break?", ask)
         try await untilAnswered(ask, desk)
-        guard case .failed(_, let needsSettings) = ask.model.stage else { return Issue.record("no key must fail") }
+        guard case .failed(_, let needsSettings) = ask.model.stage else { Issue.record("no key must fail"); return }
         #expect(needsSettings)
         ask.model.onSettings()
         #expect(box.settingsOpened)
