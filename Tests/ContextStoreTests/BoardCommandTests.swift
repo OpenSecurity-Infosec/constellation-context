@@ -19,7 +19,9 @@ struct BoardCommandTests {
         let (workspace, url) = try workspace()
         defer { try? FileManager.default.removeItem(at: workspace.vault.root) }
         try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: url.path)
-        #expect(try workspace.apply(.write(path: path, data: Data("two".utf8), version: version("one"))) == SavedBoard(path: path, version: version("two")))
+        let saved = try workspace.apply(.write(path: path, data: Data("two".utf8), version: version("one")))
+        #expect(saved.path == path && saved.version == version("two"))
+        #expect(saved.identity != nil && saved.identity == FileIdentity(of: url), "the new file, not the one it replaced")
         #expect(try Data(contentsOf: url) == Data("two".utf8))
         #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o640)
         #expect(throws: WorkspaceError.changedSince) { try workspace.apply(.write(path: path, data: Data("three".utf8), version: version("one"))) }
