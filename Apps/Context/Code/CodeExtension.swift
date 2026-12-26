@@ -161,7 +161,7 @@ final class CodeExtension: NSObject, EditorExtension {
             NSRange(location: max(0, shown.location - Self.margin), length: shown.length + 2 * Self.margin), whole)
         let lines = storage.mutableString.lineRange(for: wide)
         // A line of a million letters is painted by the piece around the screen.
-        return lines.length <= Self.longestPainted ? lines : wide
+        return lines.length <= Self.longestPainted ? lines : NSRange(location: wide.location, length: min(wide.length, Self.longestPainted))
     }
 
     /// Sets the colors of what is on screen. Display attributes only.
