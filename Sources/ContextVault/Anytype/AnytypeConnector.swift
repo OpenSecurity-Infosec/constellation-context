@@ -84,10 +84,13 @@ public struct AnytypeConnector: VaultConnector {
         if let name = object.name, !name.isEmpty { doc.setValue(name, for: "title") }
         if let type = object.type?.key { doc.setValue(type, for: "type") }
         for property in object.properties ?? [] where !skippedKeys.contains(property.key) {
+            if case .checkbox(let isOn) = property.value {
+                doc.setFlag(isOn, for: property.key)
+                continue
+            }
             switch frontmatter(property.value) {
             case .some(.scalar(let s)): doc.setValue(s, for: property.key)
             case .some(.list(let items)): doc.setList(items, for: property.key)
-            case .some(.flag(let isOn)): doc.setFlag(isOn, for: property.key)
             case .none: continue
             }
         }
@@ -104,7 +107,6 @@ public struct AnytypeConnector: VaultConnector {
     enum Rendered: Equatable {
         case scalar(String)
         case list([String])
-        case flag(Bool)
     }
 
     static func frontmatter(_ value: AnytypePropertyValue) -> Rendered? {
@@ -114,7 +116,7 @@ public struct AnytypeConnector: VaultConnector {
         case .number(let n):
             return .scalar(n.rounded() == n && abs(n) < 1e15 ? String(Int64(n)) : String(n))
         case .checkbox(let b):
-            return .flag(b)
+            return .scalar(b ? "true" : "false")
         case .select(let tag):
             return tag.map { .scalar($0.name) }
         case .multiSelect(let tags):
@@ -178,7 +180,6 @@ public struct AnytypeConnector: VaultConnector {
             switch new {
             case .some(.scalar(let s)): s
             case .some(.list(let items)): items.joined(separator: ", ")
-            case .some(.flag(let isOn)): String(isOn)
             case .none: ""
             }
         }
@@ -186,7 +187,6 @@ public struct AnytypeConnector: VaultConnector {
             switch new {
             case .some(.list(let items)): items
             case .some(.scalar(let s)): s.isEmpty ? [] : [s]
-            case .some(.flag(let isOn)): [String(isOn)]
             case .none: []
             }
         }

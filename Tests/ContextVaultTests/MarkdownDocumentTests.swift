@@ -95,14 +95,6 @@ import Testing
         #expect(doc.text == text)
     }
 
-    @Test func aFlagIsYAMLsOwnTrueOrFalseAndNotTheWord() {
-        var doc = MarkdownDocument(parsing: "---\na: true\nb: \"true\"\nc: FALSE\nd: yes\ne:\n---\n")
-        #expect(["a", "b", "c", "d", "e", "f"].map { doc.flag(for: $0) } == [true, nil, false, nil, nil, nil])
-        doc.setFlag(false, for: "a")
-        doc.setFlag(true, for: "f")
-        #expect(doc.text == "---\na: false\nb: \"true\"\nc: FALSE\nd: yes\ne:\nf: true\n---\n")
-    }
-
     @Test func quotesAndBackslashesReadBackAsWritten() {
         let value = #"She said "C:\temp" twice: \\"#
         var doc = MarkdownDocument(body: "")
@@ -122,6 +114,18 @@ import Testing
         // Context never creates Obsidian's config folder.
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(".obsidian").path))
         #expect(vault.relativePath(of: vault.scratch.appendingPathComponent("a.md")) == "Scratch/a.md")
+    }
+
+    /// A flag stays YAML's own `true`; a text that says "true" keeps quotes.
+    @Test func aFlagIsNotAWordInQuotes() {
+        var doc = MarkdownDocument(parsing: "---\r\na: 1 # one\r\nprivate: no\r\n---\r\nbody")
+        doc.setFlag(true, for: "private")
+        #expect(doc.text == "---\r\na: 1 # one\r\nprivate: true\r\n---\r\nbody")
+        #expect(NotePrivacy.isPrivate(doc))
+        doc.setFlag(false, for: "private")
+        #expect(!NotePrivacy.isPrivate(doc))
+        doc.setValue("true", for: "note")
+        #expect(doc.header?.contains("private: false\r\nnote: \"true\"\r\n") == true && doc.value(for: "note") == "true")
     }
 
     @Test func fileNamesAreStableAndDeduplicated() throws {
