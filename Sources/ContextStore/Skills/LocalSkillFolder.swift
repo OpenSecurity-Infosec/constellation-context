@@ -11,7 +11,11 @@ struct LocalSkillFolder: SkillFolder {
         try locked(create: false) { directory in
             guard directory >= 0 else { return [] }
             return try FileManager.default.contentsOfDirectory(atPath: root.path).filter {
-                !$0.hasPrefix(".")
+                var info = stat()
+                guard fstatat(directory, $0, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                    throw SkillError.unavailable
+                }
+                return info.st_mode & S_IFMT == S_IFDIR
             }
         }
     }
@@ -78,11 +82,12 @@ struct LocalSkillFolder: SkillFolder {
     private func readFile(_ directory: Int32) throws -> Data? {
         let fd = openat(directory, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         if fd < 0, errno == ENOENT { return nil }
+        if fd < 0, errno == ELOOP { throw SkillError.invalidDocument }
         guard fd >= 0 else { throw SkillError.unavailable }
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1
-        else { throw SkillError.unavailable }
+        else { throw SkillError.invalidDocument }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
         let data = try handle.read(upToCount: BrokerSkill.limit + 1) ?? Data()
         guard data.count <= BrokerSkill.limit else { throw SkillError.tooLarge }

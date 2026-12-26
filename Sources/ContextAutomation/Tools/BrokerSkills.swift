@@ -30,7 +30,7 @@ private struct BrokerTool: ContextTool {
     var title: String { action.rawValue.capitalized + (action == .list ? " skills" : " skill") }
     var description: String {
         switch action {
-        case .list: "List skill metadata and revisions without instructions."
+        case .list: "List skill metadata, revisions and invalid entries without instructions."
         case .read: "Read exact SKILL.md source and revision by slug."
         case .add: "Create a new skill from complete SKILL.md source without secrets."
         case .update: "Replace complete source, keeping extensions. Supply the expected SHA-256 revision."
@@ -64,7 +64,7 @@ private struct BrokerTool: ContextTool {
             let result: Data
             let encoder = JSONEncoder()
             switch try await library.apply(operation) {
-            case .list(let items): result = try encoder.encode(["skills": items])
+            case .list(let items): result = try encoder.encode(items)
             case .document(let skill):
                 struct Reply: Encodable {
                     let skill: BrokerSkill.Summary

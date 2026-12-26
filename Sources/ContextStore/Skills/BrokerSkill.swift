@@ -21,9 +21,9 @@ public struct BrokerSkill: Sendable {
     let extensions: Set<String>
 
     static func check(_ slug: String) throws {
-        guard (1...60).contains(slug.utf8.count), slug.utf8.allSatisfy({
-            (97...122).contains($0) || (48...57).contains($0) || $0 == 45
-        }) else { throw SkillError.invalidSlug }
+        guard slug.utf8.count <= 60, slug.wholeMatch(of: /[a-z0-9]+(?:-[a-z0-9]+)*/) != nil else {
+            throw SkillError.invalidSlug
+        }
     }
 
     public init(slug: String, data: Data) throws {
@@ -99,8 +99,16 @@ public enum SkillOperation: Sendable {
     case list, read(String), add(String, Data), update(String, Data, expected: String), remove(String, expected: String)
 }
 
+public struct SkillCatalogResult: Encodable, Sendable {
+    public struct Invalid: Encodable, Sendable {
+        public let name, error: String
+    }
+    public fileprivate(set) var skills = [BrokerSkill.Summary]()
+    public fileprivate(set) var invalid = [Invalid]()
+}
+
 public enum SkillResult: Sendable {
-    case list([BrokerSkill.Summary]), document(BrokerSkill), removed
+    case list(SkillCatalogResult), document(BrokerSkill), removed
 }
 
 /// The backend checks the snapshot again at commit time.
@@ -124,14 +132,20 @@ public struct SkillLibrary: Sendable {
     public func apply(_ operation: SkillOperation) async throws -> SkillResult {
         switch operation {
         case .list:
-            var items = [BrokerSkill.Summary]()
-            for slug in try await folder.names().sorted() {
-                try BrokerSkill.check(slug)
-                if let file = try await folder.load(slug) {
-                    items.append(try BrokerSkill(slug: slug, data: file.data).summary)
+            var catalog = SkillCatalogResult()
+            let groups = Dictionary(grouping: try await folder.names(), by: { $0 })
+            for slug in groups.keys.sorted() {
+                do {
+                    guard groups[slug]?.count == 1 else { throw SkillError.conflict }
+                    try BrokerSkill.check(slug)
+                    if let file = try await folder.load(slug) {
+                        catalog.skills.append(try BrokerSkill(slug: slug, data: file.data).summary)
+                    }
+                } catch let error as SkillError where error != .unavailable {
+                    catalog.invalid.append(.init(name: slug, error: error.rawValue))
                 }
             }
-            return .list(items)
+            return .list(catalog)
         case .read(let slug):
             return .document(try await current(slug).1)
         case .add(let slug, let data):

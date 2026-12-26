@@ -110,7 +110,7 @@ private struct DriveSkillFolder: SkillFolder {
             entries += page.files
             query["pageToken"] = page.nextPageToken
         } while query["pageToken"] != nil
-        guard Set(entries.map(\.name)).count == entries.count else { throw SkillError.conflict }
+        if name != nil, entries.count > 1 { throw SkillError.conflict }
         return entries
     }
 

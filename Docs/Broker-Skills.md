@@ -8,7 +8,7 @@ write the whole selected library. Never give Nexus direct write access.
 
 ## File format
 
-Use one `skills/<slug>/SKILL.md` per skill. Slugs match `[a-z0-9-]{1,60}`.
+Use one `skills/<slug>/SKILL.md` per skill. Slugs match `^[a-z0-9]+(?:-[a-z0-9]+)*$` and are at most 60 ASCII characters.
 The file is UTF-8, at most 32,768 bytes including YAML and Markdown. For example
 
 ```markdown
@@ -28,6 +28,8 @@ sentences about when to use it, and nonempty instructions. Connection and
 tools are optional. Use a connection name and a list of tool names only.
 Never include an address secret, credential or token, even in examples or
 extension fields. Detection of common secret shapes cannot prove text safe.
+It can also reject ordinary prose such as a line beginning with “Token:”.
+Sentence detection uses macOS and may count abbreviations as sentence ends.
 OS Chat resolves names under the authenticated owner and checks tools against
 its own permissions. A skill cannot grant access.
 
@@ -51,11 +53,16 @@ MCP uses the same object in structuredContent and JSON text in content.
 
 | Tool | Required string arguments | Result |
 | --- | --- | --- |
-| skills_list | none | skills array of summaries |
+| skills_list | none | skills array of summaries and invalid array of {name, error} |
 | skills_read | slug | skill summary and source |
 | skills_add | slug, source | skill summary |
 | skills_update | slug, expected, source | skill summary |
 | skills_remove | slug, expected | removed true |
+
+A malformed or duplicate entry is listed once in `invalid`. Keep its previous
+verified copy marked stale. Never choose one of several files by name. Stray
+files at the folder root are ignored. Incomplete searches and transport errors
+fail the whole operation.
 
 Summaries carry name, title, description, optional connection, tools and
 revision. The revision is lowercase SHA-256 hex over the exact bytes including
@@ -97,7 +104,17 @@ lock. Uncoordinated external editors can also race local writes.
 
 On network, grant, validation or incomplete-list failures, OS Chat retains its
 last verified copy for that owner, marks it stale, and reports unsaved edits.
-Never replace the catalog with an empty result on error. Reconcile uncertain
-writes by reading again on reconnect before retrying. Never bypass a revoked
+Never replace the catalog with an empty result on error. Both `unavailable` and `conflict` can follow a successful write if
+verification fails. Reconcile uncertain writes by reading again on reconnect before retrying. Never bypass a revoked
 tool connection. This cache and sign-in flow belong to OS Chat and are outside
 the Context implementation. Live Drive behavior still needs a consented check.
+
+
+## Deployment boundary
+
+The CLI runs on macOS. A Linux OS Chat container cannot spawn it directly.
+For a first integration run the broker worker on a Mac and connect it to
+OS Chat over an authenticated, owner-bound channel. Keep stdio private.
+For a Linux-native worker, extract the skills target from the app dependencies,
+port Darwin file operations and CryptoKit, and add Linux transport tests.
+Neither deployment is part of the Context CLI.

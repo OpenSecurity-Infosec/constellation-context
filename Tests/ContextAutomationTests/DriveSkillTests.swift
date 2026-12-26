@@ -37,7 +37,9 @@ private actor FakeDrive {
             #expect(query.contains("trashed = false"))
             if query.contains("rootID"), created {
                 let folder = #"{"id":"dir","name":"den","mimeType":"application/vnd.google-apps.folder"}"#
-                return try reply("{\"files\":[\(folder)\(duplicate ? "," + folder : "")]}")
+                let other = folder.replacingOccurrences(of: "den", with: "other")
+                let extra = duplicate && !query.contains("name =") ? ",\(other),\(other)" : ""
+                return try reply("{\"files\":[\(folder)\(extra)]}")
             }
             if query.contains("'dir'"), let file {
                 return try reply(#"{"files":[{"id":"doc","name":"SKILL.md","mimeType":"text/markdown","size":"\#(file.count)"}]}"#)
@@ -84,14 +86,19 @@ struct DriveSkillTests {
         guard case .document(let original) = try await library.apply(.add("den", bytes)),
               case .list(let items) = try await library.apply(.list)
         else { Issue.record("Missing Drive result"); return }
-        #expect(items.map(\.name) == ["den"])
+        #expect(items.skills.map(\.name) == ["den"])
         await #expect(throws: SkillError.conflict) { try await library.apply(.add("den", bytes)) }
         let update = SkillOperation.update("den", bytes + Data("!".utf8), expected: original.summary.revision)
         await drive.configure(stale: true)
         await #expect(throws: SkillError.conflict) { try await library.apply(update) }
 
         await drive.configure(duplicate: true)
-        await #expect(throws: SkillError.conflict) { try await library.apply(.list) }
+        guard case .list(let mixed) = try await library.apply(.list) else {
+            Issue.record("Missing mixed catalog"); return
+        }
+        #expect(mixed.skills.map(\.name) == ["den"])
+        #expect(mixed.invalid.map(\.name) == ["other"])
+        #expect(mixed.invalid.map(\.error) == ["conflict"])
         await drive.configure(offline: true)
         await #expect(throws: SkillError.unavailable) { try await library.apply(.list) }
         await drive.configure(noTag: true)

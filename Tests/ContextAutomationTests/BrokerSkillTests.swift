@@ -50,14 +50,14 @@ struct BrokerSkillTests {
         await #expect(throws: SkillError.conflict) { try await library.apply(.remove(slug, expected: revision)) }
         guard case .document(let read) = try await library.apply(.read(slug)),
               case .list(let items) = try await library.apply(.list) else { Issue.record("Missing result"); return }
-        #expect(items.map(\.name) == [slug])
+        #expect(items.skills.map(\.name) == [slug])
         #expect(Data(read.source.utf8) == changed)
         _ = try await library.apply(.remove(slug, expected: read.summary.revision))
         await #expect(throws: SkillError.missing) { try await library.apply(.read(slug)) }
     }
 
     @Test func validation() throws {
-        for value in ["", ".", "../escape", "a/b", "a\\b", "A", "é", String(repeating: "x", count: 61)] {
+        for value in ["", ".", "-a", "a-", "a--b", "../escape", "a/b", "a\\b", "A", "é", String(repeating: "x", count: 61)] {
             #expect(throws: SkillError.invalidSlug) { try BrokerSkill(slug: value, data: Data(source.utf8)) }
         }
         for bad in ["", "---\nname: den-lights", source.replacingOccurrences(of: "den-lights", with: "other"),
@@ -76,6 +76,27 @@ struct BrokerSkillTests {
         let max = Data(source.utf8) + Data(repeating: 65, count: BrokerSkill.limit - source.utf8.count)
         _ = try BrokerSkill(slug: slug, data: max)
         #expect(throws: SkillError.tooLarge) { try BrokerSkill(slug: slug, data: max + Data([65])) }
+    }
+
+    @Test func malformedNeighborsDoNotHideSkills() async throws {
+        let root = try temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = SkillLibrary(root: root)
+        _ = try await library.apply(.add(slug, Data(source.utf8)))
+        let skills = root.appendingPathComponent("skills")
+        try Data().write(to: skills.appendingPathComponent("stray"))
+        for name in ["My notes", "bad", "large"] {
+            let dir = skills.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            try Data(repeating: 65, count: name == "large" ? BrokerSkill.limit + 1 : 1)
+                .write(to: dir.appendingPathComponent("SKILL.md"))
+        }
+        guard case .list(let result) = try await library.apply(.list) else {
+            Issue.record("Missing catalog"); return
+        }
+        #expect(result.skills.map(\.name) == [slug])
+        #expect(result.invalid.map(\.name) == ["My notes", "bad", "large"])
+        #expect(result.invalid.map(\.error) == ["invalidSlug", "invalidDocument", "tooLarge"])
     }
 
     @Test func noSymlinkEscape() async throws {
