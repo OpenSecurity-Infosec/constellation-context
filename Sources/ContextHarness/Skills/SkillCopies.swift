@@ -10,14 +10,15 @@ public struct SkillSource: Sendable {
     public var folder: URL
     /// Fail closed: a skill is treated as brought in unless the caller says it was made here.
     public var origin: Origin
-    /// Matt said yes to the scripts of a skill brought in from outside.
-    public var scriptsApproved: Bool
+    /// `SkillSnapshot.scriptsFingerprint` of the scripts Matt said yes to, for a
+    /// skill brought in from outside. A script that changes since is not approved.
+    public var approvedScripts: String?
 
-    public init(name: String, folder: URL, origin: Origin = .broughtIn, scriptsApproved: Bool = false) {
+    public init(name: String, folder: URL, origin: Origin = .broughtIn, approvedScripts: String? = nil) {
         self.name = name
         self.folder = folder
         self.origin = origin
-        self.scriptsApproved = scriptsApproved
+        self.approvedScripts = approvedScripts
     }
 }
 
@@ -57,6 +58,11 @@ public enum SkillCopyOutcome: Equatable, Sendable {
 }
 
 /// Puts copies of skills into other apps, and only ever those. One at a time.
+///
+/// The lock is in this process only. An edit made in the other app between the
+/// last look and the swap, or a second Context process, can still be lost; the
+/// gap is small. Calls are synchronous and read files: the screen should call
+/// them off the main actor.
 public final class SkillCopies: Sendable {
     public typealias Hides = @Sendable (_ file: URL, _ data: Data) -> Bool
 
@@ -65,12 +71,15 @@ public final class SkillCopies: Sendable {
     private let hides: Hides
     private let limits: SkillSnapshot.Limits
     private let turn = NSLock()
+    private let workRoot: URL?
 
     /// `hides` is the one privacy check: pass `HiddenFromAIs.hides(_:_:)` from the
     /// vault. The default only knows `#private`.
     public init(ledger: SkillCopyLedger, targets: [any SkillTarget],
                 hides: @escaping Hides = { _, data in NotePrivacy.isPrivate(data: data) },
-                limits: SkillSnapshot.Limits = SkillSnapshot.Limits()) {
+                limits: SkillSnapshot.Limits = SkillSnapshot.Limits(),
+                workRoot: URL? = nil) {
+        self.workRoot = workRoot
         self.ledger = ledger
         self.targets = targets
         self.hides = hides
@@ -118,6 +127,7 @@ public final class SkillCopies: Sendable {
     public func update(_ skill: SkillSource, target id: String) throws -> SkillCopyOutcome {
         turn.lock(); defer { turn.unlock() }
         let target = try find(id)
+        guard (try? ledger.isEnabled(id)) == true else { throw SkillCopyError.targetOff(id) }
         let (here, there, state) = try look(skill, target)
         switch state {
         case .same: try remember(skill, target, here); return .unchanged
@@ -131,8 +141,25 @@ public final class SkillCopies: Sendable {
         guard confirmed else { throw SkillCopyError.wouldOverwrite(.editedThere) }
         turn.lock(); defer { turn.unlock() }
         let target = try find(id)
+        guard (try? ledger.isEnabled(id)) == true else { throw SkillCopyError.targetOff(id) }
         let (here, there, _) = try look(skill, target)
+        // Keep the edited copy first, outside the app's skills folder.
+        if there != nil, let folder = target.folder(for: skill.name) {
+            let fm = FileManager.default
+            let backup = backupFolder(target, skill.name).appendingPathComponent("\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8))", isDirectory: true)
+            do {
+                try fm.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.copyItem(at: folder, to: backup)
+            } catch { throw SkillCopyError.writeFailed }
+        }
         return try put(skill, target, here, expecting: there?.fingerprint)
+    }
+
+    /// Edited copies kept by `replaceThere`, oldest first.
+    public func backups(for skill: String, target id: String) throws -> [URL] {
+        let target = try find(id)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: backupFolder(target, skill).path)) ?? []
+        return names.sorted().map { backupFolder(target, skill).appendingPathComponent($0, isDirectory: true) }
     }
 
     /// Switches an app. Turning it off takes away only copies Context put there
@@ -162,6 +189,15 @@ public final class SkillCopies: Sendable {
     }
 
     // MARK: - Steps
+
+    private func base(_ target: any SkillTarget) -> URL {
+        workRoot ?? target.skillsRoot.deletingLastPathComponent().appendingPathComponent(".context-skill-work", isDirectory: true)
+    }
+
+    private func backupFolder(_ target: any SkillTarget, _ skill: String) -> URL {
+        base(target).appendingPathComponent("backups", isDirectory: true).appendingPathComponent(target.id, isDirectory: true)
+            .appendingPathComponent(skill, isDirectory: true)
+    }
 
     private func find(_ id: String) throws -> any SkillTarget {
         guard let target = targets.first(where: { $0.id == id }) else { throw SkillCopyError.unknownTarget(id) }
@@ -212,7 +248,9 @@ public final class SkillCopies: Sendable {
     }
 
     private func remember(_ skill: SkillSource, _ target: any SkillTarget, _ here: SkillSnapshot) throws {
-        guard try ledger.record(skill: skill.name, target: target.id)?.sentHash != here.fingerprint else { return }
+        // Only a copy Context wrote is learned. One it did not write stays unrecorded,
+        // so turning the app off never removes it.
+        guard let record = try ledger.record(skill: skill.name, target: target.id), record.sentHash != here.fingerprint else { return }
         try ledger.remember(skill: skill.name, target: target.id, sentHash: here.fingerprint)
     }
 
@@ -221,16 +259,20 @@ public final class SkillCopies: Sendable {
         guard let destination = target.folder(for: skill.name) else { throw SkillCopyError.badName }
         guard here.files.contains(where: { $0.path == "SKILL.md" }) else { throw SkillCopyError.missing }
         // Anything private or hidden stops the whole skill: fail closed.
-        for file in here.textFiles where hides(skill.folder.appendingPathComponent(file.path), file.data) {
+        for file in try here.checkable() where hides(skill.folder.appendingPathComponent(file.path), file.data) {
             throw SkillCopyError.hiddenFromAIs
         }
         let scripts = here.scripts
-        if skill.origin == .broughtIn, !scripts.isEmpty, !skill.scriptsApproved { throw SkillCopyError.scriptsNeedApproval(scripts) }
+        if skill.origin == .broughtIn, !scripts.isEmpty, skill.approvedScripts != here.scriptsFingerprint { throw SkillCopyError.scriptsNeedApproval(scripts) }
 
         let fm = FileManager.default
         let root = target.skillsRoot
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        let temp = root.appendingPathComponent(".context-copy-" + UUID().uuidString, isDirectory: true)
+        // Written outside the skills folder (same volume), so the app never sees half a copy.
+        let tempRoot = base(target).appendingPathComponent("tmp", isDirectory: true)
+        try? fm.removeItem(at: tempRoot) // left by a crash; this process holds the only turn
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let temp = tempRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             try fm.createDirectory(at: temp, withIntermediateDirectories: false)
             for file in here.files {

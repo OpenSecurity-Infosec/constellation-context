@@ -16,6 +16,10 @@ public enum SkillCopyError: Error, Equatable, Sendable {
     case wouldOverwrite(CopyState)
     case changedMeanwhile
     case unknownTarget(String)
+    /// The app is switched off: nothing goes there.
+    case targetOff(String)
+    /// Neither readable text nor a known picture or document type, so it cannot be checked.
+    case unknownFile(String)
     case writeFailed
 }
 
@@ -107,9 +111,27 @@ public struct SkillSnapshot: Sendable, Equatable {
         return Set(mine.keys).union(theirs.keys).filter { mine[$0] != theirs[$0] }.sorted()
     }
 
-    /// Text files are checked for privacy; pictures and documents are not text.
-    var textFiles: [File] {
-        files.filter { ["md", "markdown", "txt"].contains(($0.path as NSString).pathExtension.lowercased()) || $0.path == "SKILL.md" }
+    /// Every file that decodes as UTF-8 is checked for privacy, whatever its
+    /// extension. Anything else must be a known picture or document type;
+    /// otherwise it cannot be checked, and the skill is refused (fail closed).
+    func checkable() throws -> [File] {
+        var text: [File] = []
+        for file in files {
+            if String(data: file.data, encoding: .utf8) != nil { text.append(file); continue }
+            guard Self.binaryExtensions.contains((file.path as NSString).pathExtension.lowercased()) else {
+                throw SkillCopyError.unknownFile(file.path)
+            }
+        }
+        return text
+    }
+
+    private static let binaryExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "ico", "pdf"]
+
+    /// A fingerprint of the scripts alone (their paths, marks and bytes). A yes
+    /// to scripts is a yes to exactly this, and ends when a script changes.
+    public var scriptsFingerprint: String {
+        let names = Set(scripts)
+        return SkillSnapshot(files: files.filter { names.contains($0.path) }).fingerprint
     }
 }
 
