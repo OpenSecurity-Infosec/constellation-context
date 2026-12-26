@@ -25,6 +25,13 @@ enum ContextHotKeys {
         register(code: 1, mods: 0x0A00, id: 2) // ANSI S + option + shift
     }
 
+    /// Registers the keys again from the saved settings: after a change in
+    /// Settings, and after recording a key there. Does nothing before `install`.
+    static func reload() {
+        guard let action else { return }
+        install(action)
+    }
+
     static func onCapture(_ onFire: @escaping @MainActor () -> Void) {
         captureAction = onFire
     }

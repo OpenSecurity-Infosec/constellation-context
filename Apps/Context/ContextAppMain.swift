@@ -38,6 +38,8 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = buildMenu()
+        // The keys the person changed in Settings.
+        KeyBindings.applyMenu(ContextSettings.shared, to: NSApp.mainMenu)
         // Before anything opens a vault, which asks it what AIs may see.
         HiddenList.standard = .settings(ContextSettings.fileURL)
         migrateObsidianSetting()

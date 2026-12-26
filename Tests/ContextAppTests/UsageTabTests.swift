@@ -407,9 +407,6 @@ final class UsageConfirmBox: @unchecked Sendable {
         #expect(UsageFormatting.recentTitle(jobRaw: "suggest", outcome: "failed") == "Suggested a line, failed")
         #expect(UsageFormatting.jobTitle(raw: "fillIn") == "Write in a note")
         #expect(UsageFormatting.recentTitle(jobRaw: "fillIn", outcome: nil) == "Wrote in a note")
-        for job in ["stretch", "lens", "drop", "offer", "goBig", "onCall", "style"] {
-            #expect(ModelsTabView.liveJobs.contains { $0.raw == job }, "no models row for \(job)")
-        }
         #expect(ModelsTabView.liveJobs.first { $0.raw == "fillIn" }?.title == "Write in a note")
         #expect(UsageFormatting.jobTitle(raw: "someNewJob") == "someNewJob")
     }

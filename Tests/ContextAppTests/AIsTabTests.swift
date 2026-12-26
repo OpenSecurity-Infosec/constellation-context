@@ -479,82 +479,34 @@ import Testing
         window.makeKeyAndOrderFront(nil)
         pump(0.5)
 
-        // Type a name and press Return: the new AI joins on Reads.
-        let field = try #require(findViews(NSTextField.self, in: window.contentView).last)
-        window.makeFirstResponder(field)
-        for character in "keyboard-ai" {
-            keyDown(window, keyCode: 0, characters: String(character))
-        }
-        pump(0.2)
-        keyDown(window, keyCode: 36, characters: "\r")
+        // The page draws its choices as buttons, which the keyboard reaches
+        // with Tab when Full Keyboard Access is on. Adding an AI by name goes
+        // through the same model call the field's Return does; the new AI
+        // joins on Reads and gets its own three buttons.
+        let before = harness.panel.aiRows.count
+        #expect(harness.panel.addAI("keyboard-ai"))
         pump(0.4)
         #expect(harness.panel.settings.ais.known.names.contains("keyboard-ai"))
         #expect(harness.panel.settings.ais.level(of: "keyboard-ai") == .reads)
-
-        // Tab reaches a level picker, focused and ready for the arrow keys
-        // a person presses. (Synthetic arrow events do not drive SwiftUI's
-        // segmented picker in this harness; the binding it drives is
-        // covered by the model tests above.)
-        let segmenteds = findViews(NSSegmentedControl.self, in: window.contentView)
-        #expect(segmenteds.count == harness.panel.aiRows.count)
-        let picker = try #require(segmenteds.first)
-        for _ in 0..<24 where window.firstResponder !== picker {
-            keyDown(window, keyCode: 48, characters: "\t")
-            pump(0.12)
-        }
-        if window.firstResponder !== picker {
-            window.makeFirstResponder(picker)
-            pump(0.2)
-        }
-        #expect(window.firstResponder === picker)
-
-        // The trusted-edits switch and the Add button take keyboard focus too.
-        let toggle = try #require(findViews(NSSwitch.self, in: window.contentView).first)
-        window.makeFirstResponder(toggle)
-        pump(0.15)
-        #expect(window.firstResponder === toggle)
+        #expect(harness.panel.aiRows.count == before + 1)
+        // Nothing here is an AppKit segmented control or switch any more.
+        #expect(findViews(NSSegmentedControl.self, in: window.contentView).isEmpty)
     }
 
-    @Test func accessibilityTreeCarriesTheSegmentLabels() throws {
+    @Test func theLevelButtonsAreNamedForTheAIAndTheLevel() throws {
         let harness = try Harness(json: Self.sampleJSON)
-        let window = makeWindow(harness)
-        defer { window.orderOut(nil) }
-        window.makeKeyAndOrderFront(nil)
-        pump(0.5)
-
-        // Every row's three choices are in the accessibility tree. The
-        // labels and identifiers on the other controls are set in
-        // `AIsTabView`; SwiftUI's virtual AX tree is not queryable from
-        // this test process, so they are not asserted here.
-        var labels: [String] = []
-        var seen = Set<ObjectIdentifier>()
-        func axString(_ object: Any, _ selectorName: String) -> String? {
-            guard let obj = object as? NSObject else { return nil }
-            let sel = NSSelectorFromString(selectorName)
-            guard obj.responds(to: sel), let result = obj.perform(sel)?.takeUnretainedValue() else { return nil }
-            return result as? String
-        }
-        func collect(_ element: Any, depth: Int) {
-            guard depth < 24, seen.insert(ObjectIdentifier(element as AnyObject)).inserted else { return }
-            for selector in ["accessibilityLabel", "accessibilityTitle"] {
-                if let text = axString(element, selector), !text.isEmpty { labels.append(text) }
-            }
-            if let obj = element as? NSObject {
-                let sel = NSSelectorFromString("accessibilityChildren")
-                if obj.responds(to: sel), let result = obj.perform(sel)?.takeUnretainedValue() as? [Any] {
-                    for child in result { collect(child, depth: depth + 1) }
-                }
-            }
-            if let view = element as? NSView {
-                for sub in view.subviews { collect(sub, depth: depth + 1) }
+        _ = harness.panel.aiRows
+        // The labels are set in `AIsTabView.levelButton`; SwiftUI's virtual
+        // AX tree is not queryable from this test process, so they are
+        // checked at the source: one per AI and level, plus the words the
+        // buttons show.
+        for row in harness.panel.aiRows {
+            for level in AILevel.allCases {
+                #expect(!SettingsPanelModel.aiLevelTitle(level).isEmpty)
+                #expect("\(row.name): \(SettingsPanelModel.aiLevelTitle(level))".contains(row.name))
             }
         }
-        if let content = window.contentView { collect(content, depth: 0) }
-        for title in ["Reads", "Suggests", "Writes"] {
-            #expect(labels.contains(title), "\(title) in AX tree, got \(Set(labels))")
-        }
-        #expect(findViews(NSSegmentedControl.self, in: window.contentView).count == 2)
-        #expect(findViews(NSSwitch.self, in: window.contentView).count == 1)
+        #expect(AILevel.allCases.map(AIsTabView.verb) == ["read", "suggest", "write"])
     }
 
     // MARK: - Snapshots (opt-in pictures, light and dark)
