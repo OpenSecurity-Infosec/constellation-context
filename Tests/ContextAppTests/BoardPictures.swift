@@ -4,6 +4,7 @@ import ContextDomain
 import ContextStore
 import ContextVault
 import Foundation
+import IOKit.pwr_mgt
 import SwiftUI
 import Testing
 
@@ -19,7 +20,7 @@ let boardPicturesEnabled = ProcessInfo.processInfo.environment["CONTEXT_BOARD_DI
 
 let boardWindowSize = NSSize(width: 1180, height: 760)
 
-enum BoardPictureError: Error { case noDirectory, noView, noBitmap, noPNG, neverDrawn }
+enum BoardPictureError: Error { case noDirectory, noView, noBitmap, noPNG, displayAsleep, neverDrawn }
 
 /// Takes the whole window (title bar included) at 1180x760 points and
 /// writes `board-NN.png` into CONTEXT_BOARD_DIR, always at 1x: 1180x760
@@ -66,6 +67,7 @@ func boardPicture(_ window: NSWindow, _ number: Int) throws -> URL {
 @MainActor
 func windowPicture(_ window: NSWindow) throws -> NSBitmapImageRep {
     guard window.isVisible, window.windowNumber > 0, let server = WindowServer.shared else { throw BoardPictureError.noView }
+    try wakeDisplay()
     let id = UInt32(window.windowNumber), level = window.level, isHidden = window.alphaValue == 0
     if isHidden {
         window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
@@ -97,6 +99,22 @@ func windowPicture(_ window: NSWindow) throws -> NSBitmapImageRep {
     }
     guard let last else { throw BoardPictureError.noBitmap }
     return last
+}
+
+/// With the display asleep the window server draws nothing, and every picture
+/// is empty. Turns it on as a key press would; it goes off again by itself.
+@MainActor
+private func wakeDisplay() throws {
+    let display = CGMainDisplayID()
+    guard CGDisplayIsAsleep(display) != 0 else { return }
+    var activity: IOPMAssertionID = 0
+    IOPMAssertionDeclareUserActivity("Context test pictures" as CFString, kIOPMUserActiveLocal, &activity)
+    defer { IOPMAssertionRelease(activity) }
+    let end = ContinuousClock.now + .seconds(60)
+    while CGDisplayIsAsleep(display) != 0 {
+        guard ContinuousClock.now < end else { throw BoardPictureError.displayAsleep }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+    }
 }
 
 private extension NSBitmapImageRep {
