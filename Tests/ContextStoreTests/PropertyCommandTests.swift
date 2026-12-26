@@ -201,6 +201,42 @@ import Testing
         #expect(try text(workspace, "Findings/notes.txt") == "x\n")
     }
 
+    @Test func aNewRowIsANoteWithItsPropertiesAndNeverOverwrites() throws {
+        let (workspace, root) = try bench()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let props = [PropertyEntry(key: "severity", value: .text("High")), PropertyEntry(key: "tags", value: .list(["finding"]))]
+        let first = try workspace.apply(.property(.create(folder: "Findings", name: "Verbose error", properties: props)))
+        #expect(first == .row(path: "Findings/Verbose error.md"))
+        let second = try workspace.apply(.property(.create(folder: "Findings/", name: "Verbose error", properties: props)))
+        #expect(second == .row(path: "Findings/Verbose error 2.md"))
+        let written = try text(workspace, "Findings/Verbose error.md")
+        let document = MarkdownDocument(parsing: written)
+        #expect(document.value(for: "severity") == "High")
+        #expect(document.list(for: "tags") == ["finding"])
+        #expect(document.body.isEmpty)
+        // The note beside it is untouched.
+        #expect(try text(workspace, path) == Self.finding)
+    }
+
+    @Test func aNewRowRefusesBadNamesFoldersAndProperties() throws {
+        let (workspace, root) = try bench(["Clipboard/clip.md": "x\n"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["", "  ", "a/b", "..", ".hidden", "a\nb", "a:b"] {
+            #expect(throws: PropertyError.badPlace) { try workspace.apply(.property(.create(folder: "Findings", name: name, properties: []))) }
+        }
+        for folder in ["../out", "Clipboard", ".trash", "Findings/none", "Findings/Password reset.md"] {
+            #expect(throws: PropertyError.badPlace) { try workspace.apply(.property(.create(folder: folder, name: "x", properties: []))) }
+        }
+        #expect(throws: PropertyError.badKey) {
+            try workspace.apply(.property(.create(folder: "Findings", name: "x", properties: [PropertyEntry(key: "a: b", value: .text("v"))])))
+        }
+        #expect(throws: PropertyError.badValue) {
+            try workspace.apply(.property(.create(folder: "Findings", name: "x", properties: [PropertyEntry(key: "a", value: .text("v\nw"))])))
+        }
+        #expect(!FileManager.default.fileExists(atPath: workspace.vault.url(forRelativePath: "Findings/x.md").path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: workspace.vault.url(forRelativePath: "Clipboard").path) == ["clip.md"])
+    }
+
     @Test func aLockedNoteAndALinkOutOfTheVaultAreNotWritten() throws {
         let (workspace, root) = try bench()
         defer { try? FileManager.default.removeItem(at: root) }

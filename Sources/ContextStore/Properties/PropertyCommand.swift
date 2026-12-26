@@ -15,6 +15,17 @@ public enum PropertyValue: Equatable, Sendable {
 public enum PropertyCommand: Equatable, Sendable {
     /// `path` is relative to the vault, as the index gives it.
     case set(path: String, key: String, value: PropertyValue)
+    /// A new row: a note `name.md` (or `name 2.md`…) in `folder`, with these
+    /// properties and an empty body. Gives back `CommandResult.row`.
+    case create(folder: String, name: String, properties: [PropertyEntry])
+}
+
+/// One property of a new row, in the order given.
+public struct PropertyEntry: Equatable, Sendable {
+    public var key: String
+    public var value: PropertyValue
+
+    public init(key: String, value: PropertyValue) { (self.key, self.value) = (key, value) }
 }
 
 /// Why a property could not be set. Carries no text of the note.
@@ -23,6 +34,8 @@ public enum PropertyError: Error, Equatable, Sendable {
     case badKey
     /// A value with a line break, or a very large one.
     case badValue
+    /// Not a folder of the vault, or not a name that is safe for a file.
+    case badPlace
 }
 
 extension Workspace {
@@ -36,6 +49,7 @@ extension Workspace {
     /// another program saved in the meantime (it throws `changedSince` where
     /// the same words were changed on both sides, and then nothing changes).
     func applyProperty(_ command: PropertyCommand) throws -> CommandResult {
+        if case .create(let folder, let name, let properties) = command { return try createRow(folder: folder, name: name, properties: properties) }
         guard case .set(let path, let rawKey, let value) = command else { return .none }
         let key = rawKey.trimmingCharacters(in: .whitespaces)
         guard Self.isPropertyKey(key) else { throw PropertyError.badKey }
@@ -75,6 +89,35 @@ extension Workspace {
             throw WorkspaceError.changedSince
         }
         return .none
+    }
+
+    private func createRow(folder: String, name rawName: String, properties: [PropertyEntry]) throws -> CommandResult {
+        let name = rawName.trimmingCharacters(in: .whitespaces)
+        let folder = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !name.isEmpty, name.count <= 150, !name.hasPrefix("."), !name.contains(where: { $0.isNewline || "/\\:\0".contains($0) }),
+              Self.isNotePath(folder.isEmpty ? name + ".md" : folder + "/" + name + ".md")
+        else { throw PropertyError.badPlace }
+        var document = MarkdownDocument(body: "")
+        for entry in properties {
+            let key = entry.key.trimmingCharacters(in: .whitespaces)
+            guard Self.isPropertyKey(key) else { throw PropertyError.badKey }
+            switch entry.value {
+            case .text(let text):
+                guard Self.isPropertyValue(text) else { throw PropertyError.badValue }
+                document.setValue(text, for: key)
+            case .list(let items):
+                guard items.allSatisfy(Self.isPropertyValue) else { throw PropertyError.badValue }
+                document.setList(items, for: key)
+            case .remove: break
+            }
+        }
+        let place = folder.isEmpty ? vault.root : vault.url(forRelativePath: folder)
+        var isFolder: ObjCBool = false
+        guard Self.isInsideVault(place, root: vault.root), FileManager.default.fileExists(atPath: place.path, isDirectory: &isFolder), isFolder.boolValue
+        else { throw PropertyError.badPlace }
+        let made: URL
+        do { made = try VaultFile.create(Data(document.text.utf8), stem: name, in: place) } catch { throw WorkspaceError.notWritable }
+        return .row(path: folder.isEmpty ? made.lastPathComponent : folder + "/" + made.lastPathComponent)
     }
 
     private static func isPropertyKey(_ key: String) -> Bool {

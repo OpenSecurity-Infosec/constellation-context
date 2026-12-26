@@ -61,6 +61,8 @@ public enum CommandResult: Equatable, Sendable {
     case companion(CompanionSaved)
     case agent(AgentReply)
     case turn(TurnReport)
+    /// A new row of a table of notes, vault-relative (`PropertyCommand.create`).
+    case row(path: String)
     case none
 }
 

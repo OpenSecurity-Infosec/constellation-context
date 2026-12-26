@@ -53,6 +53,13 @@ import Testing
         #expect(base.otherKeys.sorted() == ["formulas", "summaries"])
     }
 
+    @Test func aBoardViewNamesItsColumnsProperty() {
+        let flow = BaseFile(parsing: "views:\n  - type: board\n    name: By status\n    groupBy:\n      property: note.status\n      direction: ASC\n  - type: table\n")
+        #expect(flow.views[0].groupBy == "note.status")
+        #expect(flow.views[1].groupBy == nil)
+        #expect(flow.text.contains("direction: ASC"))
+    }
+
     @Test func textIsTheFileExactly() {
         for text in [obsidian, "", "views: []\n", "filters:\r\n  and:\r\n    - a == 1\r\nviews:\r\n  - type: table\r\n", "not: [valid\n  yaml", "\t- x\n"] {
             #expect(BaseFile(parsing: text).text == text)

@@ -27,9 +27,15 @@ public struct BaseView: Equatable, Sendable {
     public var sort: [BaseSort]
     public var limit: Int?
     public var filter: BaseFilter?
+    /// The property a board view makes its columns from (`groupBy`).
+    public var groupBy: String?
 
-    public init(type: String = "table", name: String = "", order: [String] = [], sort: [BaseSort] = [], limit: Int? = nil, filter: BaseFilter? = nil) {
+    public init(
+        type: String = "table", name: String = "", order: [String] = [], sort: [BaseSort] = [], limit: Int? = nil, filter: BaseFilter? = nil,
+        groupBy: String? = nil
+    ) {
         (self.type, self.name, self.order, self.sort, self.limit, self.filter) = (type, name, order, sort, limit, filter)
+        self.groupBy = groupBy
     }
 }
 
@@ -145,6 +151,8 @@ public struct BaseFile: Equatable, Sendable {
             case ("order", .flow(let s)): view.order = YAML.flowItems(s)
             case ("sort", .seq(let items)): view.sort = items.compactMap { sort($0.value) }
             case ("filters", let v): view.filter = filter(v)
+            case ("groupBy", .map(let inner)): view.groupBy = inner.first(where: { $0.key == "property" })?.value.string
+            case ("groupBy", .scalar(let s)): view.groupBy = s
             default: break
             }
         }
