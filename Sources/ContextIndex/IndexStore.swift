@@ -546,10 +546,10 @@ public actor IndexStore {
         guard let id = row.first?[0] else { return }
         try db.execute(
             """
-            INSERT INTO item_text(id, title, name, body) VALUES(?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET title = excluded.title, name = excluded.name, body = excluded.body
+            INSERT INTO item_text(id, title, name, body, lead) VALUES(?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET title = excluded.title, name = excluded.name, body = excluded.body, lead = excluded.lead
             """,
-            bindings: [id] + [record.title, IndexRecord.plainName(record.path), record.body].map { .text(TextMatcher.composed($0)) })
+            bindings: [id] + [record.title, IndexRecord.plainName(record.path), record.body].map { .text(TextMatcher.composed($0)) } + [.text(record.lead)])
         try db.execute(
             "DELETE FROM kept_opened WHERE path = ? AND vault = (SELECT value FROM meta WHERE key = 'vault')", bindings: [.text(record.path)])
         try db.execute("DELETE FROM prop WHERE item = ?", bindings: [id])

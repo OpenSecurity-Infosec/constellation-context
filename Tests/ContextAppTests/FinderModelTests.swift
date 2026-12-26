@@ -109,8 +109,8 @@ private func fixed(_ hits: @escaping (String, String?, Bool) -> [SearchHit]) -> 
         let hits = [
             finderHit("a/Offer.pdf", kind: .pdf, daysAgo: 400, snippet: "one jump box in the 🐦 DMZ", isPrivate: true),
             finderHit("b.bin", kind: .other, isPrivate: true),
-            finderHit("c.md", title: "Plan", snippet: "# Plan and more"),
-            finderHit("d.md", title: "Plan", snippet: "# Plan the jump box"),
+            finderHit("c.md", title: "Plan", snippet: "and more"),
+            finderHit("d.md", title: "Plan", snippet: "the jump box"),
         ]
         let items = await FinderModel.rows(for: PersonAnswer(hits: hits, terms: ["jump box"])).compactMap(\.item)
         try #require(items.count == 4)
@@ -121,18 +121,19 @@ private func fixed(_ hits: @escaping (String, String?, Bool) -> [SearchHit]) -> 
         #expect(items[3].snippet == "the jump box" && items[3].found == [NSRange(location: 4, length: 8)])
     }
 
-    /// A whiteboard's sign says what it is, and a title is on its row once.
+    /// A whiteboard's sign says what it is. The search has left the title out
+    /// already, so words like it are the text's own.
     @Test func namesAreShort() async throws {
         let hits = [
             finderHit("a/Larkspur network.excalidraw", kind: .board),
             finderHit("a/Plan.excalidraw.md", kind: .board),
             finderHit("a/hosts.sqlite", kind: .table),
-            finderHit("jump.md", title: "jump box", snippet: "# jump box list"),
+            finderHit("jump.md", title: "jump box", snippet: "jump box access ends Friday, ask Tom."),
             finderHit("p.md", title: "Plan", snippet: "Planning the jump box"),
         ]
         let items = await FinderModel.rows(for: PersonAnswer(hits: hits, terms: ["jump box"])).compactMap(\.item)
         #expect(items.map(\.name) == ["Larkspur network", "Plan", "hosts.sqlite", "jump box", "Plan"])
-        #expect(items[3].snippet == "list" && items[3].found.isEmpty)
+        #expect(items[3].snippet == "jump box access ends Friday, ask Tom." && items[3].found == [NSRange(location: 0, length: 8)])
         #expect(items[4].snippet == "Planning the jump box" && items[4].found == [NSRange(location: 13, length: 8)])
     }
 

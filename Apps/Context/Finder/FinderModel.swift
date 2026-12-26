@@ -355,22 +355,13 @@ final class FinderModel {
         let kind = DocumentKind(rawValue: hit.item.kind) ?? .other
         let (short, spoken) = days.name(of: hit.item.lastTouched, isUnderDay: isUnderDay)
         var snippet = hit.snippet, matches = hit.matches
-        // The title is on the line above already.
-        var cut = 0
-        let start = snippet.drop { $0 == "#" || $0 == " " }
-        if start.hasPrefix(hit.title), start.dropFirst(hit.title.count).first.map({ $0 == " " }) ?? true {
-            let rest = start.dropFirst(hit.title.count).drop { $0 == " " }
-            let length = snippet.count - rest.count
-            matches.removeAll { $0.location < length }
-            (snippet, cut) = (String(rest), length)
-        }
         // Among the things for the AIs, what brings a skill along says more
         // than its words do.
         if forMyAIs, !hit.comesWith.isEmpty {
             (snippet, matches) = ("comes with " + hit.comesWith.joined(separator: ", "), [])
         }
         let found = matches.map { match in
-            let lower = snippet.index(snippet.startIndex, offsetBy: match.location - cut)
+            let lower = snippet.index(snippet.startIndex, offsetBy: match.location)
             return NSRange(lower..<snippet.index(lower, offsetBy: match.length), in: snippet)
         }
         let isNote = kind == .note

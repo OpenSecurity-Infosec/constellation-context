@@ -38,7 +38,10 @@ import Testing
             #expect(answer.hits.prefix(3).map(\.path) == ["Scratch/b.md", "Scratch/a.md", "Scratch/c.md"])
             #expect(answer.hits.count == 6 && !answer.hits.contains { $0.path.hasPrefix("Clipboard") })
             #expect(answer.hits.first { $0.path.hasSuffix("f.md") }?.item.isHiddenFromAI == true)
-            #expect(answer.hits.allSatisfy { !$0.matches.isEmpty })
+            // The row shows why: in the words of the text, or in the title,
+            // which is not said a second time.
+            #expect(answer.hits.allSatisfy { !$0.matches.isEmpty || !FoundWords(["heron"]).ranges(in: $0.title).isEmpty })
+            #expect(answer.hits.prefix(3).map(\.snippet) == ["new and exact", "old and exact", "starts"])
         }
     }
 
@@ -88,6 +91,115 @@ import Testing
         }
         let listed = try await reader.find("", aiKinds: [.skill])
         #expect(listed.hits.first { $0.path == "Skills/client-report/SKILL.md" }?.comesWith.count == 3)
+    }
+
+    /// More than fifty notes have the words: the best are still there.
+    @Test func whatIsBestIsNeverCutOff() async throws {
+        let vault = try TempVault()
+        func write(_ path: String, _ text: String, _ days: Double) throws { try vault.write(path, text, modified: Self.day.addingTimeInterval(days * 86_400)) }
+        let filler = (1...400).map { "Line \($0) says little.\n" }.joined()
+        try write("title.md", "# The client report\n\nnothing\n", 0)
+        try write("first.md", "# Kickoff\n\nwho has the client report?\n\(filler)", 0)
+        try write("later.md", "# Long\n\n\(filler)the client report\n", 0)
+        for number in 1...60 { try write("n\(number).md", "# Report \(number) for client\n\nnothing\n", Double(number)) }
+        try write("short.md", "# Kickoff\n\nwho owns the jump box?\n\(filler)", 0)
+        for number in 1...60 { try write("m\(number).md", "# Day \(number)\n\na box, a jump\n", Double(number)) }
+        let skill = "---\nname: words\ndescription: Severity.\n---\n# words\n"
+        try write("Skills/words/SKILL.md", skill, 0)
+        for number in 1...60 { try write("Packs/p\(number).md", "---\ntype: pack\n---\n# Pack \(number)\n\nSeverity.\n", Double(number)) }
+        let (_, reader) = try await vault.built()
+        let files = NoteFiles(vaultRoot: vault.root, databaseURL: vault.index)
+        for find in [{ try await reader.find($0, aiKinds: $1) }, { try await files.find($0, aiKinds: $1) }] as [(String, Set<AIFileKind>?) async throws -> PersonAnswer] {
+            let titles = try await find("client report", nil).hits.map(\.path)
+            #expect(titles.count == 50 && titles.prefix(2) == ["title.md", "n60.md"])
+            let first = try await find("jump box", nil).hits
+            #expect(first.count == 50 && first.first?.path == "short.md" && first.first?.snippet.hasPrefix("who owns the jump box?") == true)
+            let mine = try await find("severity", AIFileKind.all).hits.map(\.path)
+            #expect(mine.count == 50 && mine.prefix(2) == ["Skills/words/SKILL.md", "Packs/p60.md"])
+        }
+    }
+
+    /// The beginning of a note is what it is now, not what it was.
+    @Test func aNewBeginningCounts() async throws {
+        let vault = try TempVault()
+        try vault.write("a.md", "# One\n\nheron\n", modified: Self.day)
+        try vault.write("b.md", "# Two\n\n1\n2\n3\n4 heron\n", modified: Self.day.addingTimeInterval(86_400))
+        let (store, reader) = try await vault.built()
+        #expect(try await reader.find("heron").hits.map(\.path) == ["a.md", "b.md"])
+        try vault.write("a.md", "# One\n\n1\n2\n3\n4 heron\n", modified: Self.day)
+        try await store.update(["a.md"])
+        #expect(try await reader.find("heron").hits.map(\.path) == ["b.md", "a.md"])
+    }
+
+    /// Nothing with all the words is nothing found, so ↵ can look further.
+    /// "The" and "who" say nothing, so they bring nothing along.
+    @Test func commonWordsBringNothingAlong() async throws {
+        let vault = try TempVault()
+        for number in 1...12 { try vault.write("Projects/Marsh/docs/g\(number).md", "# Garden \(number)\n\nThis is about the garden and other plants, and who waters them.\n") }
+        try vault.write("Scratch/z.md", "# Sky\n\nThe zeppelin over the garden\n")
+        try vault.write("Scratch/hosts.md", "# Hosts\n\nThe list of them: lk-jump-01\n")
+        try vault.write("Scratch/j.md", "# Access\n\nThe jump box\n")
+        let (_, reader) = try await vault.built()
+        let files = NoteFiles(vaultRoot: vault.root, databaseURL: vault.index)
+        for find in [{ try await reader.find($0, inProject: $1) }, { try await files.find($0, inProject: $1) }] as [(String, String?) async throws -> PersonAnswer] {
+            #expect(try await find("the zeppelin", "Marsh").hits.isEmpty)
+            #expect(try await find("garden zeppelin", "Marsh").hits.isEmpty)
+            #expect(try await find("the unicorn", nil).hits.isEmpty)
+            #expect(try await find("the zeppelin", nil).hits.map(\.path) == ["Scratch/z.md"])
+            #expect(try await find("the and who", nil).hits.count == 12, "those that have all three")
+            let hits = try await find("the jump box", nil).hits
+            #expect(hits.map(\.path) == ["Scratch/j.md", "Scratch/hosts.md"])
+            // Only the word that says something is marked in the second.
+            #expect(hits.last?.matches == [SnippetMatch(location: 21, length: 4)], "\(hits.map(\.snippet))")
+        }
+    }
+
+    /// The title is left out where it is the title, and nowhere else.
+    @Test func theTextKeepsItsBeginning() async throws {
+        let vault = try TempVault()
+        let ends = "Jump box access ends Friday, ask Tom."
+        try vault.write("a.md", "# Jump box\n\n\(ends)\n")
+        try vault.write("b.md", "Jump box\n\(ends)\n")
+        try vault.write("c.md", "---\nowner: Tom\n---\n# Jump box\n\n# Jump box rules\n")
+        try vault.write("d.md", "# Jump box\n\nnothing more\n")
+        try vault.write("e.md", "# Jump box\n")
+        try vault.write("jump box.md", "# Other\n\ntext\n")
+        try vault.write("f.md", "---\nabout: jump box\n---\n# Third\n\ntext\n")
+        let (_, reader) = try await vault.built()
+        let files = NoteFiles(vaultRoot: vault.root, databaseURL: vault.index)
+        for find in [{ try await reader.find($0) }, { try await files.find($0) }] as [(String) async throws -> PersonAnswer] {
+            let hits = Dictionary(uniqueKeysWithValues: try await find("jump box").hits.map { ($0.path, $0) })
+            #expect(hits["a.md"]?.snippet == ends && hits["a.md"]?.matches == [SnippetMatch(location: 0, length: 4), SnippetMatch(location: 5, length: 3)])
+            #expect(hits["b.md"]?.snippet == ends && hits["b.md"]?.matches.count == 2)
+            #expect(hits["c.md"]?.snippet == "# Jump box rules" && hits["c.md"]?.matches.count == 2)
+            #expect(hits["d.md"]?.snippet == "nothing more" && hits["d.md"]?.matches == [])
+            #expect(hits["e.md"]?.snippet == "" && hits["jump box.md"]?.snippet == "text")
+            #expect(hits["f.md"]?.snippet.contains("about: jump box") == true && hits["f.md"]?.matches.count == 2)
+        }
+    }
+
+    /// Only the end of a long cell has the words.
+    private struct LongCells: DocumentReader {
+        var formats: Set<DocumentFormat> { [.sqlite] }
+        func passages(of file: DocumentFile) async throws -> [Passage] {
+            [Passage(id: Passage.id("p", 1, 1), text: """
+            Sample rows from hosts:
+            name: lk-web-01; notes: This machine was set up in March by the old team and nobody has looked at it since, so ask before touching the jump box
+            name: averyveryverylongnamewithoutanyspaces-kestrel; notes: web
+            """, place: "hosts, sample rows")]
+        }
+    }
+
+    @Test func aLongCellShowsTheWordsThatWereFound() async throws {
+        let vault = try TempVault()
+        try vault.write("hosts.sqlite", Data("SQLite format 3\0".utf8) + Data(repeating: 0, count: 100))
+        let registry = DocumentRegistry.standard.adding(LongCells())
+        try await vault.store(registry: registry).rebuild()
+        let reader = vault.reader(registry: registry)
+        let box = try #require(try await reader.find("jump box").hits.first)
+        #expect(box.snippet == "hosts: …before touching the jump box" && box.matches == [SnippetMatch(location: 28, length: 4), SnippetMatch(location: 33, length: 3)])
+        #expect(try await reader.find("kestrel").hits.first?.snippet == "hosts: …kestrel")
+        #expect(try await reader.find("machine").hits.first?.snippet.hasPrefix("hosts: This machine was") == true)
     }
 
     private struct Paged: DocumentReader {

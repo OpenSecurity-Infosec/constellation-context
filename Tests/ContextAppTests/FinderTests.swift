@@ -283,6 +283,23 @@ The site office is the contact for access.
         finder.model.end()
     }
 
+    /// Notes of the project that only have "the" are not in the way.
+    @Test func whatIsOnlyElsewhereIsOneKeyAway() async throws {
+        let vault = try FinderVault()
+        defer { vault.finish() }
+        for number in 1...12 { try vault.write("Projects/Marsh/docs/g\(number).md", "# Garden \(number)\n\nThis is about the garden and other plants.\n") }
+        try vault.write("Scratch/z.md", "# Sky\n\nThe zeppelin\n")
+        await vault.start()
+        let model = FinderModel(search: { try await vault.index.find($0, inProject: $1, forMyAIs: $2) }, load: { item, _ in FinderPreview(path: item.path, title: "", detail: "", body: .facts("")) })
+        let view = FinderView(model: model, actions: FinderActions(open: { _, _ in }))
+        model.begin(text: "the zeppelin", project: "Marsh")
+        view.reset()
+        #expect(await finderWait { model.message == "Nothing in Marsh." })
+        #expect(view.handle(#selector(NSResponder.insertNewline(_:))))
+        #expect(await finderWait { model.rows.compactMap(\.item?.path) == ["Scratch/z.md"] })
+        model.end()
+    }
+
     /// The code that sees notes and queries has no way to write a log.
     @Test func nothingHereWritesALog() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
