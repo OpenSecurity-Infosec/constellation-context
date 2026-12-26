@@ -2,7 +2,7 @@ import Foundation
 
 /// The kind of one piece of code. Text without a token has the plain color.
 public enum CodeTokenKind: String, Sendable, CaseIterable {
-    case keyword, string, number, comment, key, type, punctuation, plain
+    case keyword, string, number, comment, key, type, function, punctuation, plain
 }
 
 /// One piece of code in one color. `range` is UTF-16, as `NSTextView` uses.

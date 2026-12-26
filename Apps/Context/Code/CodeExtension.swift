@@ -26,6 +26,11 @@ final class CodeExtension: NSObject, EditorExtension {
     /// What `paint` last colored.
     private var painted = NSRange(location: NSNotFound, length: 0)
     private var announced: String?
+    /// The first error of the last answer, and where it is now. It moves along
+    /// with typing until there is a new answer.
+    private(set) var shownProblem: (problem: CodeProblem, at: Int)?
+    private let band = ProblemBand()
+    private let row = ProblemRow()
     /// How many times the reader was made again from the whole text: on a new
     /// text, or when it fell behind. Typing must not add to it.
     private(set) var rebuilds = 0
@@ -54,6 +59,11 @@ final class CodeExtension: NSObject, EditorExtension {
         scroll.hasVerticalRuler = true
         scroll.rulersVisible = true
         self.ruler = ruler
+        band.isHidden = true
+        scroll.addSubview(band, positioned: .below, relativeTo: scroll.contentView)
+        row.isHidden = true
+        row.onFix = { [weak self] in self?.fix() }
+        textView.addSubview(row)
         scroll.contentView.postsBoundsChangedNotifications = true
         textView.postsFrameChangedNotifications = true
         let moved: (Notification) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.moved() } }
@@ -77,12 +87,11 @@ final class CodeExtension: NSObject, EditorExtension {
         for change in edit.changes.reversed() {
             highlighter.edit(NSRange(location: change.at, length: change.old.count), with: String(decoding: change.new, as: UTF16.self))
         }
+        if let shown = shownProblem { shownProblem?.at = edit.place(of: shown.at, lineStart: false) }
         paint()
-        ruler?.refresh()
+        refreshSides()
         scheduleMore()
     }
-
-    func selectionChanged(_ range: NSRange) { ruler?.needsDisplay = true }
 
     /// After an edit the page tells the extension through `textChanged`; a
     /// call for the whole page is a new text, or a new look.
@@ -95,14 +104,15 @@ final class CodeExtension: NSObject, EditorExtension {
         storage.endEditing()
         textView?.typingAttributes = CodeLook.base()
         paint()
-        ruler?.refresh()
+        refreshSides()
         scheduleMore()
     }
 
     /// The text or the look changed (a theme, a text size): colors again.
     func restyle() {
         guard let textView else { return }
-        textView.font = ContextTheme.monoFont
+        textView.font = CodeLook.font
+        textView.textContainerInset = Self.inset
         textView.refreshStyling()
     }
 
@@ -112,11 +122,11 @@ final class CodeExtension: NSObject, EditorExtension {
     private func moved() {
         if let shown = textView?.shownRange, painted.location != NSNotFound,
            NSIntersectionRange(shown, painted) == shown, screenIsFinal {
-            ruler?.refresh()
+            refreshSides()
             return
         }
         paint()
-        ruler?.refresh()
+        refreshSides()
     }
 
     /// The characters to color: the screen, a margin, whole lines.
@@ -132,7 +142,8 @@ final class CodeExtension: NSObject, EditorExtension {
 
     /// Sets the colors of what is on screen. Display attributes only.
     func paint() {
-        guard !isClosed, let storage = textView?.textStorage else { return }
+        // What an input method is composing has its own look, and isn't text yet.
+        guard !isClosed, let textView, !textView.hasMarkedText(), let storage = textView.textStorage else { return }
         // The reader and the page must agree, or colors land on the wrong text.
         if highlighter.lines.utf16Length != storage.length {
             highlighter = CodeHighlighter(language: model.language, text: storage.string)
@@ -146,6 +157,10 @@ final class CodeExtension: NSObject, EditorExtension {
         let tokens = colors.tokens(for: highlighter) ?? []
         storage.beginEditing()
         storage.setAttributes(CodeLook.base(), range: range)
+        if let line = problemLine(in: storage), NSIntersectionRange(line, range).length > 0,
+           let style = CodeLook.base(room: CodeLook.problemRoom)[.paragraphStyle] {
+            storage.addAttribute(.paragraphStyle, value: style, range: line)
+        }
         for token in tokens {
             let part = NSIntersectionRange(token.range, NSRange(location: 0, length: storage.length))
             guard part.length > 0, token.kind != .plain else { continue }
@@ -154,7 +169,7 @@ final class CodeExtension: NSObject, EditorExtension {
         for mark in model.report.marks {
             guard let under = CodeLook.underline(mark.problem.range, textLength: storage.length),
                   NSIntersectionRange(under, range).length > 0 else { continue }
-            let style = NSUnderlineStyle.single.rawValue | (mark.isError ? NSUnderlineStyle.thick.rawValue : NSUnderlineStyle.patternDash.rawValue)
+            let style = NSUnderlineStyle.single.rawValue | (mark.isError ? 0 : NSUnderlineStyle.patternDash.rawValue)
             storage.addAttributes([.underlineStyle: style, .underlineColor: ContextTheme.color(mark.isError ? .bad : .warn)], range: under)
         }
         storage.endEditing()
@@ -175,8 +190,66 @@ final class CodeExtension: NSObject, EditorExtension {
         scheduleMore()
     }
 
+    // MARK: - The problem's own line
+
+    private func problemLine(in storage: NSTextStorage) -> NSRange? {
+        guard let shownProblem, storage.length > 0 else { return nil }
+        return storage.mutableString.lineRange(for: NSRange(location: min(shownProblem.at, storage.length - 1), length: 0))
+    }
+
+    /// Everything beside and under the text: numbers, marks, the tint behind
+    /// the problem's line and the sentence under it.
+    func refreshSides() {
+        ruler?.refresh()
+        placeProblem()
+    }
+
+    private func placeProblem() {
+        guard !isClosed, let tv = textView, let scroll, let storage = tv.textStorage else { return }
+        guard let shownProblem, let line = problemLine(in: storage), line.length > 0,
+              // Far away its place is only a guess, and nobody sees it.
+              NSIntersectionRange(line, paintedRange(in: storage)).length > 0,
+              let first = tv.rect(forCharacterRange: NSRange(location: line.location, length: 1)),
+              let last = tv.rect(forCharacterRange: NSRange(location: NSMaxRange(line) - 1, length: 1)) else {
+            band.isHidden = true
+            row.isHidden = true
+            if tv.heightForChips != 0 { tv.heightForChips = 0 }
+            return
+        }
+        let spare = CodeLook.spareRoom / 2, top = first.minY - spare, bottom = last.minY - spare + CodeLook.lineHeight
+        band.frame = NSRect(x: 0, y: scroll.convert(NSPoint(x: 0, y: top), from: tv).y, width: scroll.bounds.width, height: bottom - top)
+        band.needsDisplay = true
+        band.isHidden = false
+        row.show(shownProblem.problem, canFix: model.isEditable && shownProblem.problem.fix != nil)
+        let left = tv.textContainerOrigin.x
+        row.frame = NSRect(
+            x: left, y: bottom + CodeLook.scaled(7), width: max(0, min(row.fittingSize.width, tv.bounds.width - 2 * left)),
+            height: CodeLook.scaled(30))
+        row.isHidden = false
+        // Under the last line the page itself keeps no room.
+        let needed = row.frame.maxY + CodeLook.scaled(7)
+        if abs(tv.heightForChips - needed) > 0.5 { tv.heightForChips = needed }
+    }
+
+    /// Does what the sentence says, as one step that ⌘Z takes back. Nothing
+    /// while the text is newer than the answer.
+    @discardableResult
+    func fix() -> Bool {
+        guard let tv = textView, tv.isEditable, model.isChecked, let fix = model.report.error?.fix,
+              NSMaxRange(fix.range) <= (tv.string as NSString).length else { return false }
+        let caret = tv.selectedRange().location
+        tv.breakUndoCoalescing()
+        tv.insertText(fix.text, replacementRange: fix.range)
+        tv.nameLastStep("Fix")
+        tv.breakUndoCoalescing()
+        let growth = (fix.text as NSString).length - fix.range.length
+        tv.setSelectedRange(NSRange(location: caret > fix.range.location ? max(fix.range.location, caret + growth) : caret, length: 0))
+        return true
+    }
+
     // MARK: - Lines on screen
 
+    /// `top` and `height` are of the letters, without the room between lines.
     struct Row { let line: Int; let top: CGFloat; let height: CGFloat }
 
     /// Where each line on screen starts, in the page's coordinates. A line
@@ -185,27 +258,28 @@ final class CodeExtension: NSObject, EditorExtension {
         guard let tv = textView, let storage = tv.textStorage else { return [] }
         let lines = highlighter.lines
         guard lines.utf16Length == storage.length else { return [] }
-        let visible = tv.visibleRect
-        let x = tv.textContainerOrigin.x
-        let first = lines.line(at: tv.characterIndexForInsertion(at: NSPoint(x: x, y: visible.minY)))
-        let last = lines.line(at: tv.characterIndexForInsertion(at: NSPoint(x: x, y: visible.maxY)))
+        guard let shown = tv.shownRange else { return [] }
+        let first = lines.line(at: shown.location), last = lines.line(at: NSMaxRange(shown))
         var rows: [Row] = []
+        let height = ContextTheme.naturalLine(CodeLook.font)
         for line in first...max(first, min(last, first + limit)) {
             let start = lines.starts[line]
             if start < storage.length, let rect = tv.rect(forCharacterRange: NSRange(location: start, length: 1)) {
-                rows.append(Row(line: line, top: rect.minY, height: rect.height))
+                rows.append(Row(line: line, top: rect.minY, height: height))
             } else if storage.length > 0, let before = tv.rect(forCharacterRange: NSRange(location: storage.length - 1, length: 1)) {
                 // The empty line after the last line break.
-                rows.append(Row(line: line, top: before.maxY, height: before.height))
+                let room = problemLine(in: storage).map { NSMaxRange($0) == storage.length } == true ? CodeLook.problemRoom : 0
+                rows.append(Row(line: line, top: before.minY + CodeLook.lineHeight + room, height: height))
             } else if storage.length == 0 {
-                rows.append(Row(line: line, top: tv.textContainerOrigin.y, height: ContextTheme.monoFont.boundingRectForFont.height))
+                rows.append(Row(line: line, top: tv.textContainerOrigin.y, height: height))
             }
         }
         return rows
     }
 
     /// The line the caret is on, from 0.
-    var caretLine: Int { highlighter.lines.line(at: textView?.selectedRange().location ?? 0) }
+    var caretLine: Int { line(at: textView?.selectedRange().location ?? 0) }
+    func line(at place: Int) -> Int { highlighter.lines.line(at: place) }
 
     // MARK: - Problems
 
@@ -214,8 +288,13 @@ final class CodeExtension: NSObject, EditorExtension {
         // The page is told of a key before the reader is: the edit follows
         // at once (`textChanged`) and paints, so the reader is not made again.
         if let storage = textView?.textStorage, highlighter.lines.utf16Length != storage.length { return }
+        if model.isChecked {
+            shownProblem = model.report.error.flatMap { error in
+                CodeLook.underline(error.range, textLength: highlighter.lines.utf16Length).map { (error, $0.location) }
+            }
+        }
         paint()
-        ruler?.refresh()
+        refreshSides()
         if let error = model.report.error {
             let sentence = ProblemPopover.spoken(.init(problem: error, isError: true))
             guard announced != sentence, let textView else { return }
@@ -231,6 +310,7 @@ final class CodeExtension: NSObject, EditorExtension {
     /// Opens the list of problems, the first one chosen. False when there are none.
     @discardableResult
     func showProblems() -> Bool {
+        model.checkAtOnce()
         guard let first = model.report.marks.first(where: \.isError) ?? model.report.marks.first else { return false }
         showProblems(at: first)
         return true
@@ -240,11 +320,18 @@ final class CodeExtension: NSObject, EditorExtension {
         guard let tv = textView, let storage = tv.textStorage else { return }
         go(to: mark)
         popover?.close()
+        popover = nil
+        guard tv.window != nil else { return }
         let anchor = CodeLook.underline(mark.problem.range, textLength: storage.length).flatMap(tv.rect(forCharacterRange:))
         let popover = NSPopover()
         popover.behavior = .transient
         let report = model.report
-        popover.contentViewController = NSHostingController(rootView: ProblemPopover(report: report) { [weak self] in self?.go(to: $0) })
+        popover.contentViewController = NSHostingController(rootView: ProblemPopover(
+            report: report, onGo: { [weak self] in self?.go(to: $0) },
+            onFix: model.isEditable && report.error?.fix != nil ? { [weak self] in
+                self?.popover?.close()
+                self?.fix()
+            } : nil))
         popover.show(relativeTo: anchor ?? NSRect(x: tv.textContainerOrigin.x, y: tv.textContainerOrigin.y, width: 1, height: 16), of: tv, preferredEdge: .maxY)
         self.popover = popover
     }
@@ -255,7 +342,7 @@ final class CodeExtension: NSObject, EditorExtension {
               let under = CodeLook.underline(mark.problem.range, textLength: storage.length) else { return }
         tv.setSelectedRange(NSRange(location: under.location, length: 0))
         tv.scrollRangeToVisible(under)
-        ruler?.refresh()
+        refreshSides()
     }
 
     // MARK: - Format
@@ -314,6 +401,53 @@ final class CodeExtension: NSObject, EditorExtension {
     @objc private func formatFromMenu() { format() }
 }
 
+extension CodeExtension {
+    /// The first line stands 36 below the header, as on the design.
+    static var inset: NSSize { NSSize(width: CodeLook.sideInset, height: CodeLook.scaled(36) + CodeLook.spareRoom / 2) }
+
+    /// The page hands over what it still holds back.
+    func takePage() {
+        guard let tv = textView else { return }
+        if tv.hasMarkedText() { tv.unmarkText() }
+        tv.releaseMouse()
+        tv.handOnWaitingEdit()
+    }
+
+    /// Text from elsewhere can't go in: an input method is composing, or the
+    /// mouse is selecting or dragging text here.
+    var isPageBusy: Bool { textView.map { $0.hasMarkedText() || $0.isMouseBusy } ?? false }
+
+    /// Ties the page to its model. The model lets go only of its own page: a
+    /// view that is made again is there before the old one goes.
+    func connect() {
+        guard let tv = textView else { return }
+        tv.onChange = { [weak model] in
+            model?.typed($0)
+            model?.pageIsFree()
+        }
+        tv.onMouseUp = { [weak model] in model?.pageIsFree() }
+        tv.onComposing = { [weak model] isComposing in if !isComposing { model?.pageIsFree() } }
+        model.onAdopt = { [weak tv] in tv?.show($0, asStep: false) }
+        model.onReport = { [weak self] in self?.reportChanged() }
+        model.onShowProblems = { [weak self] in _ = self?.showProblems() }
+        model.takePage = { [weak self] in self?.takePage() }
+        model.isPageBusy = { [weak self] in self?.isPageBusy ?? false }
+        model.page = self
+    }
+
+    func disconnect() {
+        takePage()
+        close()
+        guard model.page === self else { return }
+        model.onAdopt = { _ in }
+        model.onReport = {}
+        model.onShowProblems = {}
+        model.takePage = {}
+        model.isPageBusy = { false }
+        model.page = nil
+    }
+}
+
 /// The page itself: a scrolling text view in code mode, made once, with the
 /// extension installed. It never touches the disk; the model saves.
 struct CodeTextHost: NSViewRepresentable {
@@ -326,7 +460,7 @@ struct CodeTextHost: NSViewRepresentable {
         tv.pagePlacement = false
         tv.isRichText = false
         tv.usesFontPanel = false
-        tv.font = ContextTheme.monoFont
+        tv.font = CodeLook.font
         tv.backgroundColor = .clear
         tv.insertionPointColor = ContextTheme.accent
         tv.selectedTextAttributes = [.backgroundColor: ContextTheme.accent.withAlphaComponent(0.3)]
@@ -342,7 +476,7 @@ struct CodeTextHost: NSViewRepresentable {
         tv.isGrammarCheckingEnabled = false
         tv.smartInsertDeleteEnabled = false
         tv.textContainer?.lineFragmentPadding = 0
-        tv.textContainerInset = NSSize(width: 14, height: 18)
+        tv.textContainerInset = CodeExtension.inset
         tv.setAccessibilityLabel("\(model.name), code")
         let scroll = NSScrollView()
         scroll.documentView = tv
@@ -351,7 +485,6 @@ struct CodeTextHost: NSViewRepresentable {
         scroll.drawsBackground = false
         let code = CodeExtension(model: model)
         tv.install([code], scroll: scroll)
-        tv.onChange = { [weak model] in model?.typed($0) }
         // Tab is a tab at the caret, not a list's indent; the prose page's list rules don't apply.
         tv.onIndent = { [weak tv] in
             guard let tv else { return }
@@ -359,9 +492,11 @@ struct CodeTextHost: NSViewRepresentable {
         }
         tv.contextMenuItems = { [weak code] in code?.menuItems() ?? [] }
         tv.load(model.text)
-        tv.setSelectedRange(NSRange(location: 0, length: 0))
-        model.onAdopt = { [weak tv] in tv?.show($0, asStep: false) }
-        model.onReport = { [weak code] in code?.reportChanged() }
+        // After the byte order mark, which has to stay the first of the file.
+        tv.setSelectedRange(NSRange(location: model.text.utf16.first == 0xFEFF ? 1 : 0, length: 0))
+        code.connect()
+        // A page made again: the check has answered already.
+        if model.isChecked { code.reportChanged() }
         context.coordinator.code = code
         context.coordinator.styleKey = ContextTheme.typographyKey
         return scroll
@@ -402,9 +537,7 @@ struct CodeTextHost: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
-        coordinator.code?.close()
-        coordinator.code?.model.onAdopt = { _ in }
-        coordinator.code?.model.onReport = {}
+        coordinator.code?.disconnect()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }

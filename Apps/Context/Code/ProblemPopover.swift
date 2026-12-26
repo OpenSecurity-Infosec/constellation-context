@@ -7,6 +7,8 @@ import SwiftUI
 struct ProblemPopover: View {
     let report: CodeReport
     let onGo: (CodeReport.Mark) -> Void
+    /// Nil when the error has no fix of its own.
+    var onFix: (() -> Void)?
 
     static let width: CGFloat = 340
     static let tallest: CGFloat = 260
@@ -30,6 +32,11 @@ struct ProblemPopover: View {
                 }
             }
             .frame(maxHeight: Self.tallest)
+            if let onFix {
+                Button("Fix", action: onFix)
+                    .buttonStyle(.ctxOutline)
+                    .accessibilityHint("Makes the change the problem asks for")
+            }
         }
         .padding(14)
         .frame(width: Self.width, alignment: .leading)
