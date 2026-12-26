@@ -153,7 +153,7 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         let w = try WriterDesk(page) { transport, _ in transport.reply = { _, _ in " and that matters a great deal." } }
         defer { w.close() }
         await w.until("shown") { w.shown == " and that matters a great deal." }
-        _ = w.tv.keyDown(with: w.key(124, "\u{F703}", flags: [.option, .numericPad, .function]))
+        w.tv.keyDown(with: w.key(124, "\u{F703}", flags: [.option, .numericPad, .function]))
         #expect(w.tv.string == page + " and")
         await w.until("rest") { w.shown == " that matters a great deal." }
         w.tv.undo(nil)
@@ -281,7 +281,7 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         defer { w.close() }
         await w.until("first") { w.shown == " they stack up." }
         #expect(w.ext.strip.isHidden)
-        _ = w.tv.keyDown(with: w.key(48, "\t", flags: [.control]))
+        w.tv.keyDown(with: w.key(48, "\t", flags: [.control]))
         await w.until("both") { w.ext.suggester?.choices.count == 2 }
         #expect(!w.ext.strip.isHidden)
         #expect(w.ext.strip.chipTitles.count == 2)
