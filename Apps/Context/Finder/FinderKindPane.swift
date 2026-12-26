@@ -128,7 +128,7 @@ final class FinderKindPane: NSView {
                 path.fill()
                 ContextTheme.color(.faint).setStroke()
                 path.stroke()
-                label.draw(with: NSRect(x: box.minX + 12, y: box.minY + 3, width: box.width - 24, height: 22), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+                label.draw(with: NSRect(x: box.minX + 12, y: box.minY + 1, width: box.width - 24, height: 22), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
                 x += chip + 8
             }
             y += 50

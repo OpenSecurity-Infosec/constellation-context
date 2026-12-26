@@ -646,7 +646,7 @@ final class FinderCell: NSView {
 
     private func draw(_ item: FinderItem) {
         let color = item.aiKind.map(Self.color) ?? (isMarked ? ContextTheme.accent : ContextTheme.color(.secondary))
-        KindIcon.of(item).draw(in: NSRect(x: 24, y: 9, width: KindIcon.size, height: KindIcon.size), color)
+        KindIcon.of(item).draw(in: NSRect(x: 24, y: 7, width: KindIcon.size, height: KindIcon.size), color)
         // A file for the person's AIs says which kind, where the day would be.
         let when = Self.text(item.aiKind != nil ? item.kindName : item.day.replacingOccurrences(of: "\u{202F}", with: " "), 13, ContextTheme.color(.secondary))
         let whenWidth = ceil(when.size().width)
