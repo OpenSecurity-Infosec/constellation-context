@@ -158,12 +158,14 @@ import Testing
     }
 
     /// An empty line has its number as far from its neighbors as any other.
-    @Test func theNumbersOfEmptyLinesStandAtTheirLines() async throws {
-        let desk = try desk(["Work/a.py": "a = 1\n\nb = 2\n\n\nc = 3\n\n"])
+    @Test(arguments: ["a = 1\n\nb = 2\n\n\nc = 3\n\n", "a = 1\n\nb = 2\n", "\n\na = 1\r\nb = 2\r\n", "\n"])
+    func theNumbersOfEmptyLinesStandAtTheirLines(text: String) async throws {
+        let desk = try desk(["Work/a.py": text])
         defer { end(desk) }
         try await desk.open("Work/a.py")
         let (tv, code) = try await page(desk, "a.py")
-        try await codeUntil("laid out") { (tv.enclosingScrollView?.contentView.bounds.height ?? 0) > 300 && code.visibleLines().count == 8 }
+        let count = text.replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n").count
+        try await codeUntil("laid out") { (tv.enclosingScrollView?.contentView.bounds.height ?? 0) > 300 && code.visibleLines().count == count }
         let tops = code.visibleLines().map(\.top)
         #expect(zip(tops, tops.dropFirst()).allSatisfy { abs($1 - $0 - CodeLook.lineHeight) < 1.5 }, "\(tops)")
     }

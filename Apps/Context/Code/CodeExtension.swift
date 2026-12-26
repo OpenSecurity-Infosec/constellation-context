@@ -282,9 +282,15 @@ final class CodeExtension: NSObject, EditorExtension {
     struct Row { let line: Int; let top: CGFloat; let height: CGFloat }
 
     /// Where the letters of the row with this character begin. The box AppKit
-    /// gives for an empty line has the room between lines above it as well.
+    /// gives for an empty line has the room between lines above it as well,
+    /// and the one of the last line break has the line after it: a line that
+    /// has letters is measured by those.
     private func letterTop(at index: Int) -> CGFloat? {
-        guard let box = textView?.rect(forCharacterRange: NSRange(location: index, length: 1)) else { return nil }
+        guard let tv = textView, let text = tv.textStorage?.mutableString, index < text.length else { return nil }
+        var start = 0, end = 0
+        text.getLineStart(&start, end: nil, contentsEnd: &end, for: NSRange(location: index, length: 0))
+        let place = end > start ? text.rangeOfComposedCharacterSequence(at: min(index, end - 1)) : NSRange(location: start, length: 1)
+        guard let box = tv.rect(forCharacterRange: place) else { return nil }
         return max(box.minY, box.maxY - ContextTheme.naturalLine(CodeLook.font))
     }
 
