@@ -46,7 +46,7 @@ import Testing
         }
     }
 
-    func render(_ view: some View, size: CGSize, name: String) throws -> NSBitmapImageRep {
+    func render(_ view: some View, size: CGSize, name: String, hasDetail: Bool = true) throws -> NSBitmapImageRep {
         let host = NSHostingView(rootView: view)
         // In a window, as the app draws it: that is what makes the colors true.
         let window = NSWindow(contentRect: NSRect(origin: .init(x: 100, y: 100), size: size), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -54,11 +54,25 @@ import Testing
         window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = host
         window.orderFront(nil)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: rep)
+        // SwiftUI draws after the run loop has turned a few times, and a slow
+        // Mac needs many more. Draw until two pictures in a row are the same
+        // and show more than the page color, instead of guessing a time.
+        var rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        var last: Data?, steady = 0
+        let end = ContinuousClock.now + .seconds(60)
+        while steady < 3, ContinuousClock.now < end {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            host.layoutSubtreeIfNeeded()
+            rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let now = rep.representation(using: .tiff, properties: [:])
+            steady = now == last && (!hasDetail || Self.showsMoreThanOneColor(rep)) ? steady + 1 : 0
+            last = now
+        }
         // In sRGB, so a color in the picture is the color in the design.
         let srgb = rep.converting(to: .sRGB, renderingIntent: .perceptual) ?? rep
+        // A converted copy may come back sized in pixels, not points.
+        srgb.size = host.bounds.size
         if let dir = Self.dir, let png = srgb.representation(using: .png, properties: [:]) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try png.write(to: dir.appendingPathComponent("\(name).png"))
@@ -66,18 +80,37 @@ import Testing
         return srgb
     }
 
+    private static func showsMoreThanOneColor(_ rep: NSBitmapImageRep) -> Bool {
+        var seen = Set<[CGFloat]>()
+        for x in stride(from: 0, to: rep.pixelsWide, by: max(1, rep.pixelsWide / 24)) {
+            for y in stride(from: 0, to: rep.pixelsHigh, by: max(1, rep.pixelsHigh / 24)) {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                seen.insert([c.redComponent, c.greenComponent, c.blueComponent])
+            }
+        }
+        return seen.count > 1
+    }
+
+    /// The pixel as sRGB bytes, taken from the picture itself. `colorAt` reads
+    /// a converted bitmap differently from one Mac to the next, and a picture
+    /// of the same colors then disagrees with a swatch made the same way.
     func hex(_ rep: NSBitmapImageRep, _ x: Int, _ y: Int) -> String {
         let scale = Double(rep.pixelsWide) / Double(rep.size.width)
-        guard let c = rep.colorAt(x: Int(Double(x) * scale), y: Int(Double(y) * scale))?.usingColorSpace(.sRGB) else { return "nil" }
-        func b(_ v: CGFloat) -> Int { Int((v * 255).rounded()) }
-        return String(format: "%02X%02X%02X", b(c.redComponent), b(c.greenComponent), b(c.blueComponent))
+        let (px, py) = (Int(Double(x) * scale), Int(Double(y) * scale))
+        guard let image = rep.cgImage, px < image.width, py < image.height,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return "nil" }
+        context.draw(image, in: CGRect(x: -px, y: -(image.height - 1 - py), width: image.width, height: image.height))
+        return String(format: "%02X%02X%02X", bytes[0], bytes[1], bytes[2])
     }
 
     /// What a token looks like in this picture path, drawn as a plain swatch.
     /// A picture made off the desktop is not exact in absolute terms, so the
     /// parts are compared with swatches made the same way.
     func swatch(_ token: ThemeToken) throws -> String {
-        let rep = try render(Color.ctx(token).frame(width: 8, height: 8), size: CGSize(width: 8, height: 8), name: "look-swatch-\(token.rawValue)")
+        let rep = try render(Color.ctx(token).frame(width: 8, height: 8), size: CGSize(width: 8, height: 8), name: "look-swatch-\(token.rawValue)", hasDetail: false)
         return hex(rep, 4, 4)
     }
 
@@ -134,7 +167,7 @@ import Testing
         let rep = try render(
             CtxHeaderTile(icon: .eye, label: "What the AI Gets", visible: false) {}
                 .padding(10).background(Color.ctx(.window)),
-            size: CGSize(width: 54, height: 54), name: "look-tile-hidden"
+            size: CGSize(width: 54, height: 54), name: "look-tile-hidden", hasDetail: false
         )
         for (x, y) in [(10, 10), (27, 27), (40, 40), (12, 40)] {
             #expect(near(hex(rep, x, y), try swatch(.window)), "(\(x), \(y)) is \(hex(rep, x, y))")

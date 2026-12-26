@@ -250,6 +250,17 @@ import Testing
         #expect(!window.isVisible)
         controller.toggle()
         pump(0.5)
+        // Opening finishes on later turns of the run loop; a loaded Mac needs
+        // more than half a second. Wait for the page to stop moving, not for
+        // a particular answer.
+        var last = "", steady = 0
+        let end = ContinuousClock.now + .seconds(60)
+        while steady < 3, ContinuousClock.now < end {
+            pump(0.2)
+            let now = ContextTextView.active.map { "\($0.window === window) \($0.selectedRange()) \($0.enclosingScrollView?.contentView.bounds.origin.y ?? 0)" } ?? ""
+            steady = now == last ? steady + 1 : 0
+            last = now
+        }
         let tv = try #require(ContextTextView.active)
         let scroll = try #require(tv.enclosingScrollView)
         #expect(tv.selectedRange().location == 0, "caret at the first line")

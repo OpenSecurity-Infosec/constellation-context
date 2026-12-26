@@ -489,9 +489,7 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
     @Test func signInPageRoundTrips() async throws {
         // After a new build the tool only says that pictures aren't ready yet.
         // On a busy Mac getting them ready takes longer than one call waits.
-        for attempt in 1...8 {
-            do { try await ReaderHelper().prepare(); break } catch VisualDocumentError.visionNotReady where attempt < 8 {}
-        }
+        try await VisionHere.require()
         let made = try Made()
         let picture = png(1200, 800, ["Sign in to Example", "Version 4.2.17"])
         try made.put(picture, "Files/signin.png")
@@ -532,4 +530,26 @@ extension Process {
     func ended() async throws {
         while isRunning { try await Task.sleep(for: .milliseconds(20)) }
     }
+}
+
+/// Text recognition runs in the reader's sandbox, and that only works on Apple
+/// silicon: on an Intel Mac the helper's preparing always fails. Found out by
+/// trying, here and not from a name, so a break on Apple silicon still fails.
+enum VisionHere {
+    static var isAppleSilicon: Bool {
+        var value: Int32 = 0, size = MemoryLayout<Int32>.size
+        return sysctlbyname("hw.optional.arm64", &value, &size, nil, 0) == 0 && value == 1
+    }
+
+    /// After a new build macOS prepares Vision first, which on a busy Mac can
+    /// take longer than one call waits.
+    static func require() async throws {
+        for _ in 0..<(isAppleSilicon ? 8 : 1) {
+            do { return try await ReaderHelper().prepare() } catch VisualDocumentError.visionNotReady {}
+        }
+        if !isAppleSilicon { try Test.cancel(Comment(rawValue: skipReason)) }
+        Issue.record("macOS didn't get text recognition ready in time")
+    }
+
+    static let skipReason = "Text recognition can't be prepared inside the reader's sandbox on this Intel Mac; it is only supported on Apple silicon"
 }
