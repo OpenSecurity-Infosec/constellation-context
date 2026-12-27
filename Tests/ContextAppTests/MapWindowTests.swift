@@ -260,15 +260,18 @@ final class MapDesk {
         }
         let picture = try windowPicture(try #require(desk.view.window))
         let frame = desk.view.frameShown
+        // What is lit, and its name, lie over the light.
+        let lit = Set(desk.view.model.trails.flatMap(\.lights).map(\.node)).map { frame.points[$0] }
         var checked = 0
         for pulse in frame.pulses {
             let middle = Path(pulse.path).trimmedPath(from: 0.49, to: 0.51).boundingRect
-            // What is lit, and its name, lie over it.
-            guard !frame.points.contains(where: { hypot($0.x - middle.midX, $0.y - middle.midY) < 26 }), !frame.labels.contains(where: { $0.box.insetBy(dx: -6, dy: -6).intersects(middle) })
+            guard !lit.contains(where: { hypot($0.x - middle.midX, $0.y - middle.midY) < 24 }), !frame.labels.contains(where: { $0.box.insetBy(dx: -8, dy: -8).intersects(middle) })
             else { continue }
             checked += 1
-            let color = try #require(picture.colorAt(x: Int(middle.midX), y: Int(middle.midY)))
-            #expect(min(color.redComponent, color.greenComponent, color.blueComponent) > 0.8, "\(middle)")
+            // The light is two points wide, so one of the pixels here is all white.
+            let near = (-1...1).flatMap { x in (-1...1).compactMap { y in picture.colorAt(x: Int(middle.midX) + x, y: Int(middle.midY) + y) } }
+            let white = near.map { min($0.redComponent, $0.greenComponent, $0.blueComponent) }.max() ?? 0
+            #expect(white > 0.8, "\(middle)")
         }
         #expect(checked >= 2)
     }
