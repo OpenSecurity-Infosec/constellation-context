@@ -13,11 +13,25 @@ struct AIReadingPDF: View {
     private var pdf: PageAsk { model.pdf }
     private var number: Int { pdf.place.number }
     private var here: [Passage] { reading.pages.byPage[number] ?? [] }
+    @State private var isScrolled = false
 
     var body: some View {
-        ScrollViewReader { scroll in
-            ScrollView { content(scroll) }
-                .scrollBounceBehavior(.basedOnSize)
+        VStack(alignment: .leading, spacing: 0) {
+            // What goes and what it costs stays in sight, also under a long
+            // answer.
+            Group { if let talk = pdf.talk { PageCost(pdf: pdf, model: talk.model) } else { Text(pdf.sendAs.sentence) } }
+                .font(.system(size: 14)).foregroundStyle(Color.ctx(.secondary))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 21)
+                .padding(.horizontal, 28)
+                .accessibilityIdentifier("library.ai.summary")
+            ScrollViewReader { scroll in
+                ScrollView { content(scroll) }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 1 } action: { isScrolled = $1 }
+                    .overlay(alignment: .top) { if isScrolled { Rectangle().fill(Color.ctx(.line)).frame(height: 1) } }
+            }
+            .padding(.top, 8)
         }
         .onChange(of: number, initial: true) { pdf.count() }
         .accessibilityIdentifier("library.pdf")
@@ -25,15 +39,10 @@ struct AIReadingPDF: View {
 
     private func content(_ scroll: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(summary)
-                .font(.system(size: 14)).foregroundStyle(Color.ctx(.secondary))
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(minHeight: 21)
-                .accessibilityIdentifier("library.ai.summary")
             PDFThumbs(place: pdf.place, black: black, hash: reading.hash) { [document] in
                 try await ReaderHelper().picture(ofPage: $0, in: document, longSide: 200)
             }
-            .padding(.top, 19)
+            .padding(.top, 11)
             page.padding(.top, 18)
             if let notice = model.notice {
                 Text(notice).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
@@ -57,15 +66,10 @@ struct AIReadingPDF: View {
 
     private static let asking = "asking"
 
-    private var summary: String {
-        var words = pdf.sendAs.sentence
-        if let tokens = pdf.tokens { words += " About \(TokenCount.shown(tokens)) tokens for this page." }
-        return words
-    }
-
-    private var black: [Int: [PassageArea]] {
-        let out = reading.pages.all.filter { model.leftOut.contains($0.id) }.flatMap(\.areas)
-        return Dictionary(grouping: out + reading.secretAreas, by: \.page)
+    /// Where an AI sees nothing on a page.
+    private func black(_ page: Int) -> [PassageArea] {
+        let out = (reading.pages.byPage[page] ?? []).filter { model.leftOut.contains($0.id) }
+        return DocumentPaneLayout.joined(out.flatMap(\.areas).filter { $0.page == page }) + reading.secretAreas.filter { $0.page == page }
     }
 
     // MARK: - The page in sight
@@ -132,7 +136,11 @@ struct AIReadingPDF: View {
 
     private static func name(_ passage: Passage) -> String {
         let line = passage.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? passage.place
-        let words = line.trimmingCharacters(in: .whitespaces)
+        var words = line.trimmingCharacters(in: .whitespaces)
+        // "5. Fees" is called Fees.
+        if isHeading(passage), let number = words.prefixMatch(of: /\d+(\.\d+)*[.)]?\s+/), number.range.upperBound < words.endIndex {
+            words = String(words[number.range.upperBound...])
+        }
         guard words.count > 32 else { return words }
         let cut = words.prefix(32)
         return (cut.lastIndex(of: " ").map { String(cut[..<$0]) } ?? String(cut)) + "…"
@@ -159,18 +167,42 @@ struct AIReadingNote: View {
                 .accessibilityLabel("Your note to the AI")
                 .accessibilityIdentifier("library.pdf.note")
             Spacer(minLength: 12)
-            Text("Your note to the AI. The PDF is unchanged.")
+            Text("Your note to the AI. The \(model.reading?.kind == .pdf ? "PDF" : "file") is unchanged.")
                 .font(.system(size: 13)).foregroundStyle(Color.ctx(.secondary)).frame(height: 20)
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
-        .background(Color.ctx(.strategy).opacity(0.065), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.ctx(.strategy).opacity(0.38)))
+        .background(Self.violet(1.72, 0.886).opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Self.violet(1.3, 0.95).opacity(0.45)))
         .contentShape(Rectangle())
         .onTapGesture { isFocused = true }
     }
+
+    /// The AI's color, deeper. As it is, a thin coat of it looks gray.
+    private static func violet(_ saturation: CGFloat, _ brightness: CGFloat) -> Color {
+        let plain = ContextTheme.color(.strategy)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            var deep = plain
+            appearance.performAsCurrentDrawingAppearance {
+                guard let color = plain.usingColorSpace(.sRGB) else { return }
+                deep = NSColor(
+                    colorSpace: .sRGB, hue: color.hueComponent, saturation: min(1, color.saturationComponent * saturation),
+                    brightness: color.brightnessComponent * brightness, alpha: 1)
+            }
+            return deep
+        })
+    }
+}
+
+/// What goes, and what all of it costs. It counts again with every letter of
+/// the question and with every answer.
+private struct PageCost: View {
+    let pdf: PageAsk
+    @ObservedObject var model: AskBarModel
+
+    var body: some View { Text(pdf.summary) }
 }
 
 /// The question, how the page goes along, and what came back.
@@ -246,7 +278,16 @@ struct PageAskView: View {
         case .working: label(about("Asking about")).padding(.top, 22)
         case .answer, .failed:
             label(about("About")).padding(.top, 22)
-            AskReplyView(model: model, mostHeight: nil).padding(.top, 6)
+            // The field is empty again by now.
+            if model.finishedAnswer != nil {
+                Text(model.asked)
+                    .font(.system(size: 14, weight: .medium)).foregroundStyle(Color.ctx(.text))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+                    .accessibilityLabel("You asked: \(model.asked)")
+                    .accessibilityIdentifier("library.pdf.asked")
+            }
+            AskReplyView(model: model, mostHeight: nil).padding(.top, 8)
         }
     }
 

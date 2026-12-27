@@ -30,9 +30,6 @@ struct AskPart: Sendable {
 
     var isEmpty: Bool { picture == nil && shapes.isEmpty && (words ?? "").isEmpty }
 
-    /// Of the part itself, as `ModelClient` counts what is sent.
-    var tokens: Int { request("", earlier: []).partTokens }
-
     func request(_ question: String, earlier: [AskTurn]) -> RegionRequest {
         RegionRequest(
             question: question, what: what, picture: picture, shapes: shapes, inCircle: inCircle, earlier: earlier, notes: notes,
@@ -104,6 +101,7 @@ final class AskTalk {
             client.config.reasoningEffort = models[modelIndex].reasoningEffort
         }
         let asker = RegionAsker(client: client, textGuard: ContextWindowController.textGuard(vault))
+        model.asked = question
         model.stage = .working
         let relay: @Sendable (String) -> Void = { [weak self] text in
             Task { @MainActor in self?.streamed(text) }
@@ -139,6 +137,15 @@ final class AskTalk {
                 }
             }
         }
+    }
+
+    /// Earlier questions that would go along with this part.
+    func earlierCount(for part: AskPart) -> Int { part.basis == basis ? exchange.count : 0 }
+
+    /// What asking about this part costs with the question as it is typed now:
+    /// everything that goes out, as `ModelClient` counts it.
+    func tokens(for part: AskPart) -> Int {
+        part.request(model.words.trimmingCharacters(in: .whitespacesAndNewlines), earlier: part.basis == basis ? exchange : []).tokens
     }
 
     private func earlier(for part: AskPart) -> [AskTurn] {

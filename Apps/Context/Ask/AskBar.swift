@@ -17,6 +17,8 @@ final class AskBarModel: ObservableObject {
 
     @Published var stage: Stage = .asking
     @Published var words = ""
+    /// The question that the answer is for.
+    @Published var asked = ""
     @Published var modelName = ""
     @Published var canSwitch = false
     @Published var partTitle = ""

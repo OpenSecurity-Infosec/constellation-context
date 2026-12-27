@@ -23,7 +23,6 @@ struct AIReadingPanel: View {
             if let reading = model.reading, model.showsPages, let document = model.document {
                 AIReadingPDF(model: model, reading: reading, document: document)
                     .padding(.top, 1)
-                keepSwitch.padding(.leading, 28).padding(.bottom, 24)
             } else { whole.padding(.leading, 28) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

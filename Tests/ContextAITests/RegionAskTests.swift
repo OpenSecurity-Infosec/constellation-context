@@ -197,7 +197,24 @@ import Testing
         #expect(words.contains("<<<NOTE\nTom is on call.\nNOTE>>>") && words.contains("<<<WORDS\nOne retest is included. [blacked out]\nWORDS>>>"))
         #expect(words.hasSuffix("The person's question: Does it cover medium findings?") && !words.contains("SHAPES"))
         #expect(!sent(fake).contains(Self.token))
-        #expect(page.partTokens == Self.picture.tokens + ((page.words?.count ?? 0) + 3) / 4)
+        // Nothing is blacked out in this one, so what goes is what was counted.
+        var plain = page
+        plain.words = "One retest is included."
+        plain.earlier = [AskTurn(question: "When?", answer: "In May.")]
+        _ = try await asker.ask(plain)
+        let again = try #require(fake.lastBody["messages"] as? [[String: Any]])
+        let system = try #require(again.first?["content"] as? String), parts = try #require(again.last?["content"] as? [[String: Any]])
+        let letters = parts.compactMap { $0["text"] as? String }.joined(separator: "\n").count + system.count
+        #expect(abs(plain.tokens - Self.picture.tokens - letters / 4) <= 1)
+    }
+
+    /// A diagram or a photo on a page has no words, and no shapes either.
+    @Test func aCircledPartOfAPageWithoutWordsIsNotCalledABoard() async throws {
+        let (asker, fake) = asker("ANSWER\nA network.")
+        _ = try await asker.ask(RegionRequest(question: "What is this?", what: "PDF", picture: Self.picture, notes: ["There are no words to share in this part."]))
+        let all = sent(fake)
+        #expect(!all.lowercased().contains("shape") && !all.contains("<<<WORDS"))
+        #expect(all.contains("a part of it that they circled") && all.contains("The circled part of the PDF, as a picture.") && all.contains("There are no words to share"))
     }
 
     @Test func aPageWithAPrivateWordOnItOrInTheNoteIsNotSent() async {

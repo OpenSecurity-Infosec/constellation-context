@@ -44,7 +44,9 @@ final class AskCircle {
     /// Nil until the part is ready.
     private(set) var part: AskPart?
     private var constraints: [NSLayoutConstraint] = []
-    private var watch: AnyCancellable?
+    private var watch: [AnyCancellable] = []
+    /// What goes besides the picture, without what it costs.
+    private var line = ""
     private var leaving: [AnyCancellable] = []
     private(set) var isOpen = false
     /// Said when the card closes. Tests use it.
@@ -131,15 +133,29 @@ final class AskCircle {
             model.picture = part.picture.flatMap { NSImage(data: $0.data) }
             model.partTitle = part.picture == nil ? "No picture of this part" : "This part of the \(part.what), as a picture"
             model.told = part.told
-            model.shapeLine = line
+            self.line = line
+            sayWhatGoes()
             if part.isEmpty, !model.isWorking { model.stage = .failed(part.told ?? Self.nothingThere, needsSettings: false) }
         }
-        if part == nil { (model.partTitle, model.shapeLine) = ("Making this part ready…", "") }
+        if part == nil { (model.partTitle, model.shapeLine, line) = ("Making this part ready…", "", "") }
         wire()
         showCard()
-        watch = model.$stage.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.reposition() }
-        }
+        watch = [
+            model.$stage.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.sayWhatGoes()
+                    self?.reposition()
+                }
+            },
+            model.$words.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in MainActor.assumeIsolated { self?.sayWhatGoes() } },
+        ]
+    }
+
+    /// The cost grows with the question, and with the questions before it.
+    private func sayWhatGoes() {
+        guard let part else { return }
+        let now = ground.saysTokens && !part.isEmpty ? "\(line) About \(TokenCount.shown(talk.tokens(for: part))) tokens." : line
+        if model.shapeLine != now { model.shapeLine = now }
     }
 
     private func wire() {
@@ -253,7 +269,7 @@ final class AskCircle {
         guard isOpen else { return }
         isOpen = false
         talk.cancel()
-        watch = nil
+        watch = []
         leaving = []
         // The keyboard goes back to the board before its views go.
         let responder = container.window?.firstResponder

@@ -9,8 +9,8 @@ struct PDFThumbs: View {
     private static let gap: CGFloat = 16
 
     let place: PagePlace
-    /// What is painted over, by page.
-    let black: [Int: [PassageArea]]
+    /// What is painted over on a page.
+    let black: (Int) -> [PassageArea]
     /// Another file has other pictures.
     let hash: String
     let load: (Int) async throws -> PagePicture
@@ -27,7 +27,7 @@ struct PDFThumbs: View {
         GeometryReader { proxy in
             HStack(alignment: .top, spacing: Self.gap) {
                 ForEach(Self.numbers(round: place.number, of: place.count, width: proxy.size.width), id: \.self) { number in
-                    PDFThumb(number: number, isShown: number == place.number, black: black[number] ?? [], load: load) { place.wanted = number }
+                    PDFThumb(number: number, isShown: number == place.number, black: black(number), load: load) { place.wanted = number }
                         .id("\(hash) \(number)")
                 }
             }

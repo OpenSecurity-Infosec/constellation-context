@@ -22,6 +22,16 @@ final class PromptTextView: NSTextView {
     var onHeight: ((CGFloat) -> Void)?
     var placeholder = "" { didSet { needsDisplay = true } }
 
+    /// Typing has steps of its own. In the window's they would lie on top of
+    /// the ones for the page, and outlive the words they are about.
+    private let typing = UndoManager()
+
+    override var undoManager: UndoManager? { typing }
+
+    /// Set from outside, when a question is sent or an earlier one comes back.
+    /// The steps are about words that aren't there any more.
+    override var string: String { didSet { typing.removeAllActions() } }
+
     override var acceptsFirstResponder: Bool { isEditable }
 
     override func becomeFirstResponder() -> Bool {
@@ -74,6 +84,26 @@ final class PromptTextView: NSTextView {
     }
 
     override func cancelOperation(_ sender: Any?) { onEscape?() }
+
+    // MARK: - Undo
+
+    /// With no typing left to take back, ⌘Z is about the window's last step.
+    private func steps(_ has: KeyPath<UndoManager, Bool>) -> UndoManager? {
+        [isEditable ? typing : nil, window?.undoManager].compactMap(\.self).first { $0[keyPath: has] }
+    }
+
+    @objc func undo(_ sender: Any?) { steps(\.canUndo)?.undo() }
+    @objc func redo(_ sender: Any?) { steps(\.canRedo)?.redo() }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        let isUndo = item.action == #selector(undo(_:))
+        guard isUndo || item.action == #selector(redo(_:)) else { return super.validateUserInterfaceItem(item) }
+        let steps = steps(isUndo ? \.canUndo : \.canRedo)
+        (item as? NSMenuItem)?.title = (isUndo ? steps?.undoMenuItemTitle : steps?.redoMenuItemTitle) ?? (isUndo ? "Undo" : "Redo")
+        return steps != nil
+    }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool { validateUserInterfaceItem(item) }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)

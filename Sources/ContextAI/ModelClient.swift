@@ -709,7 +709,12 @@ public struct ModelClient: Sendable {
     public static let uncappedOutputAllowance = 4096
 
     private static func estimatedTokens(system: String, user: String, cap: Int?, imageTokens: Int = 0) -> Int {
-        (system.count + user.count + 3) / 4 + max(0, imageTokens) + (cap ?? uncappedOutputAllowance)
+        promptTokens(system: system, user: user, imageTokens: imageTokens) + (cap ?? uncappedOutputAllowance)
+    }
+
+    /// What goes out, without the reply.
+    static func promptTokens(system: String, user: String, imageTokens: Int) -> Int {
+        (system.count + user.count + 3) / 4 + max(0, imageTokens)
     }
 
     /// A non-streaming reply: text, serving model and token use. With

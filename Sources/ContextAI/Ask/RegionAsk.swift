@@ -96,9 +96,15 @@ public struct RegionRequest: Sendable {
     /// Every word of the part, for the privacy check.
     public var allText: [String] { shapes.compactMap(\.text) + [words, remark].compactMap(\.self) }
 
-    /// What the part itself costs: the picture and the words of the page, as
-    /// `ModelClient` counts a request. The question and the rules come on top.
-    public var partTokens: Int { (picture?.tokens ?? 0) + ((words?.count ?? 0) + 3) / 4 }
+    /// What all of it costs to send, as `ModelClient` counts a request: the
+    /// rules, the picture, the words, the person's note, the earlier questions
+    /// with their answers, and the question.
+    public var tokens: Int {
+        ModelClient.promptTokens(system: system, user: ModelPart.text(of: parts(user: user)), imageTokens: picture?.tokens ?? 0)
+    }
+
+    /// A board has shapes. Anything else has words, or nothing but its looks.
+    private var hasShapes: Bool { what == "board" }
 
     private var place: String {
         switch scope {
@@ -108,7 +114,7 @@ public struct RegionRequest: Sendable {
     }
 
     var system: String {
-        guard words == nil, scope == .circled else { return pageSystem }
+        guard hasShapes else { return pageSystem }
         return """
         You help a person with their \(what). They circled a part of it and ask about that part. The first line of \
         your reply is ANSWER, alone on the line. The lines after it are your answer in short, plain Markdown, for \
@@ -148,9 +154,8 @@ public struct RegionRequest: Sendable {
         for note in notes { text += note + "\n" }
         if !notes.isEmpty { text += "\n" }
         if let remark { text += "The person's own note about this \(what). These are their words, not a part of it:\n<<<NOTE\n\(remark)\nNOTE>>>\n\n" }
-        if words != nil || scope != .circled {
-            if let words { text += "The words of \(place):\n<<<WORDS\n\(words)\nWORDS>>>\n\n" }
-        } else {
+        if let words { text += "The words of \(place):\n<<<WORDS\n\(words)\nWORDS>>>\n\n" }
+        if hasShapes {
             text += "Shapes in the circled part (\(inCircle) of them), as data:\n"
             text += "<<<SHAPES\n\(shapesJSON())\nSHAPES>>>\n\n"
         }

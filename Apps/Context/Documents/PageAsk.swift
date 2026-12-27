@@ -30,7 +30,7 @@ final class PageAsk {
         /// What goes, in a sentence.
         var sentence: String {
             switch self {
-            case .pageAndWords: "The page and its words."
+            case .pageAndWords: "The page itself, and its words."
             case .picture: "The page as a picture."
             case .words: "The words of the page."
             }
@@ -39,9 +39,9 @@ final class PageAsk {
 
     let place = PagePlace()
     var sendAs = SendAs.pageAndWords { didSet { if sendAs != oldValue { count() } } }
-    /// What the page in sight costs, sent this way. Counted on the very part
-    /// that would go.
-    private(set) var tokens: Int?
+    /// The page in sight, made ready the way it would go. Counted on, never
+    /// sent: `send` makes it anew.
+    private var ready: AskPart?
     private(set) var isCounting = false
     /// Why less goes than was asked for, or nothing.
     private(set) var told: String?
@@ -55,8 +55,32 @@ final class PageAsk {
     @ObservationIgnored var settle: () async throws -> Void = {}
     /// Tests give a busy Mac more time.
     @ObservationIgnored var limits = HandoverLimits()
+    /// The note to the AI while it is typed. It is saved before anything goes.
+    @ObservationIgnored var typedNote: () -> String? = { nil }
     @ObservationIgnored private var made: AskTalk?
     @ObservationIgnored private var counting: Task<Void, Never>?
+
+    /// What asking costs now: all that would go out, with the note, the
+    /// question as typed and the ones before it. Nil until the page is ready.
+    var tokens: Int? { whatGoes.map { $0.talk.tokens(for: $0.part) } }
+    /// How many earlier questions go along with their answers.
+    var earlier: Int { whatGoes.map { $0.talk.earlierCount(for: $0.part) } ?? 0 }
+
+    var summary: String {
+        guard let tokens else { return sendAs.sentence }
+        let more = earlier == 0 ? "" : earlier == 1 ? ", with your earlier question" : ", with your \(earlier) earlier questions"
+        return sendAs.sentence + " About \(TokenCount.shown(tokens)) tokens\(more)."
+    }
+
+    private var whatGoes: (part: AskPart, talk: AskTalk)? {
+        guard var part = ready, let talk else { return nil }
+        if let note = typedNote() {
+            part.remark = note.isEmpty ? nil : PersonsNote(note).words
+            // Another note, and the talk begins anew (`PageForAI.part`).
+            part.basis += "\n" + note
+        }
+        return (part, talk)
+    }
 
     /// Nil without a vault.
     var talk: AskTalk? {
@@ -85,7 +109,7 @@ final class PageAsk {
         counting?.cancel()
         isCounting = false
         made?.cancel()
-        (made, tokens, told, asked) = (nil, nil, nil, nil)
+        (made, ready, told, asked) = (nil, nil, nil, nil)
     }
 
     /// Again, for the page in sight as it is now. Pages that only fly past
@@ -99,13 +123,14 @@ final class PageAsk {
                 return
             }
             let number = place.number, forms = sendAs.forms
-            var (tokens, told): (Int?, String?) = (nil, nil)
+            var (ready, told): (AskPart?, String?) = (nil, nil)
             do {
                 let part = try await maker.page(number, as: forms)
-                (tokens, told) = (part.isEmpty ? nil : part.tokens, part.told)
+                (ready, told) = (part.isEmpty ? nil : part, part.told)
+                ready?.picture?.data = Data() // only its size counts
             } catch let stop as AskStop { told = stop.sentence } catch {}
             guard !Task.isCancelled else { return }
-            (self.tokens, self.told, isCounting) = (tokens, told, false)
+            (self.ready, self.told, isCounting) = (ready, told, false)
         }
     }
 

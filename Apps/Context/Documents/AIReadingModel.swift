@@ -56,6 +56,8 @@ final class AIReadingModel {
     @ObservationIgnored let desk = AIReadingDesk()
     @ObservationIgnored private var shown: OpenedDocument?
     @ObservationIgnored private var path: String?
+    /// The whole path. The vault may be another one by the time it is asked.
+    @ObservationIgnored private var home: String?
     @ObservationIgnored private var looking: Task<Void, Never>?
     @ObservationIgnored private var number = 0
 
@@ -66,6 +68,10 @@ final class AIReadingModel {
             return AskEnvironment(
                 workspace: { [weak self] in self?.workspace() ?? first }, client: { AIConfig.client },
                 models: { AskEnvironment.models(settings: ContextSettings.shared) })
+        }
+        pdf.typedNote = { [weak self] in
+            guard let self, isNoteUnsaved else { return nil }
+            return typed?.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         pdf.settle = { [weak self] in
             await self?.settle()
@@ -102,7 +108,7 @@ final class AIReadingModel {
         case .file(let next, let state):
             if next != path {
                 clear()
-                path = next
+                (path, home) = (next, place(next))
             }
             switch state {
             case .reading:
@@ -143,6 +149,8 @@ final class AIReadingModel {
     }
 
     private func clear() {
+        let isKept = keepTyped()
+        defer { if isKept, let path { sayKept(path) } }
         (reading, sentence, mayRetry, notice, shown) = (nil, nil, false, nil, nil)
         (clicks, draft, keepClick, hiddenWords, isShowingHidden) = ([:], nil, nil, [:], false)
         (typed, typedOver, sent) = (nil, "", nil)
@@ -160,6 +168,7 @@ final class AIReadingModel {
         (reading, sentence, mayRetry) = (new, nil, false)
         settleMarks()
         if let id = selection.id, !new.rows.contains(where: { $0.id == id }) { selection.id = nil }
+        bringBackTyped()
         if showsPages { pdf.count() }
     }
 
@@ -204,7 +213,7 @@ final class AIReadingModel {
             if isOut { ids.insert(id) } else { ids.remove(id) }
             if ids == now.leftOut { return .done }
             return .save(.save(.leaveOut(now.marks(leaving: ids), fileHash: now.hash), file: now.path, basedOn: now.companion))
-        } settled: { model in
+        } settled: { model, _ in
             if model.clicks[id]?.number == click { model.clicks[id] = nil }
         }
     }
@@ -223,7 +232,7 @@ final class AIReadingModel {
             let left = now.leftOut.subtracting(ids)
             if left == now.leftOut { return .done }
             return .save(.save(.leaveOut(now.marks(leaving: left), fileHash: now.hash), file: now.path, basedOn: now.companion))
-        } settled: { model in
+        } settled: { model, _ in
             for id in ids where model.clicks[id]?.number == click { model.clicks[id] = nil }
         }
     }
@@ -239,7 +248,7 @@ final class AIReadingModel {
             guard now.canKeep else { return .refuse("Something about this file changed, so that wasn’t saved. Look at it and choose again.") }
             if isOn == (now.standing == .kept) { return .done }
             return .save(.save(.keepFromAIs(isOn, fileHash: now.hash), file: now.path, basedOn: now.companion))
-        } settled: { model in
+        } settled: { model, _ in
             if model.keepClick?.number == click { model.keepClick = nil }
         }
     }
@@ -267,14 +276,54 @@ final class AIReadingModel {
         }
     }
 
+    /// What was typed and couldn't be saved before the person went on: another
+    /// program had changed the note, or the disk refused. It waits here for
+    /// the file to be opened again, also in another Library window. By the
+    /// file's whole path; in memory only.
+    private struct Draft {
+        let words: String
+        let over: String
+    }
+
+    private static var drafts: [String: Draft] = [:]
+
+    private func place(_ path: String) -> String? { workspace()?.vault.url(forRelativePath: path).path }
+
+    /// Before the box shows another file's note. What is being saved right now
+    /// is kept by `saveNote`, if that fails. True when something was kept.
+    @discardableResult
+    func keepTyped() -> Bool {
+        guard let typed, typed != sent, isNoteUnsaved, let home else { return false }
+        Self.drafts[home] = Draft(words: typed, over: typedOver)
+        return true
+    }
+
+    private func sayKept(_ path: String) {
+        notice = "Your note to the AI about “\(TableNames.shown((path as NSString).lastPathComponent))” isn’t saved. Context keeps what you typed until you open that file again."
+    }
+
+    private func bringBackTyped() {
+        guard typed == nil, let reading, let place = place(reading.path), let draft = Self.drafts[place] else { return }
+        typed = draft.words
+        guard canNote else { return typed = nil }
+        typedOver = draft.over
+        Self.drafts[place] = nil
+        // Nothing is in the way any more, or the person has to choose.
+        if typedOver == Self.words(reading) { saveNote() } else if isNoteUnsaved { notice = Self.changedElsewhere } else { typed = nil }
+    }
+
+    private static let noteStep = "Change Note to the AI"
+    private static let changedElsewhere = "Your note was changed somewhere else too, so what you typed isn’t saved. Press Return in it to put it there instead."
+
     var isNoteUnsaved: Bool { typed.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) != Self.words(reading) } ?? false }
 
     /// There is something that isn't on the disk yet.
     var mustSettle: Bool { unsaved > 0 || (isNoteUnsaved && typed != sent) }
 
-    /// The note can be written where it reaches an AI, or holds the file back.
+    /// The note is shown where it reaches an AI, or holds the file back. It is
+    /// begun on a PDF; one that is there, `read_file` hands over with any file.
     var canNote: Bool {
-        guard let reading, reading.kind == .pdf else { return false }
+        guard let reading, reading.kind == .pdf || typed != nil || !Self.words(reading).isEmpty else { return false }
         return reading.standing == .shared || (reading.standing == .saysPrivate(inNote: true) && reading.companion != nil)
     }
 
@@ -286,16 +335,21 @@ final class AIReadingModel {
         guard isSure || typedOver == Self.words(reading) else { return }
         let over = isSure ? Self.words(reading) : typedOver
         sent = typed
-        var isSaved = false
-        save("Change Note to the AI") { now in
-            if Self.words(now) == words { isSaved = true; return .done }
+        let path = reading.path, place = place(reading.path)
+        save(Self.noteStep) { now in
+            if Self.words(now) == words { return .done }
             guard now.standing == reading.standing, Self.words(now) == over else {
-                return .refuse("Your note was changed somewhere else too, so what you typed isn’t saved. Press Return in it to put it there instead.")
+                return .refuse(Self.changedElsewhere)
             }
-            isSaved = true
             return .save(.save(.note(words.isEmpty ? "" : words + "\n", fileHash: now.hash), file: now.path, basedOn: now.companion))
-        } settled: { model in
-            guard model.sent == typed else { return }
+        } settled: { model, isSaved in
+            if !isSaved, let place, model.typed == nil || model.path != path {
+                // The person has gone on. It is back with the file.
+                Self.drafts[place] = Draft(words: typed, over: over)
+                if model.path != path { model.sayKept(path) }
+            }
+            if isSaved, let place { Self.drafts[place] = nil }
+            guard model.sent == typed, model.path == path else { return }
             model.sent = nil
             if isSaved, model.typed == typed { model.typed = nil } else if isSaved { model.typedOver = words }
         }
@@ -351,7 +405,7 @@ final class AIReadingModel {
                 return .refuse("Something about this file changed, so your answer wasn’t saved. Look at it and answer again.")
             }
             return .save(command(now))
-        } settled: { _ in }
+        } settled: { _, _ in }
     }
 
     // MARK: - Saving
@@ -411,7 +465,7 @@ final class AIReadingModel {
     }
 
     private func save(
-        _ name: String, _ next: @escaping (AIReading) -> Step, settled: @escaping (AIReadingModel) -> Void
+        _ name: String, _ next: @escaping (AIReading) -> Step, settled: @escaping (AIReadingModel, Bool) -> Void
     ) {
         guard let path, let workspace = workspace() else { return }
         let shown = shown, change = Change(path, workspace)
@@ -446,14 +500,14 @@ final class AIReadingModel {
         }
     }
 
-    private func finish(_ path: String, _ problem: String?, _ settled: (AIReadingModel) -> Void) async {
+    private func finish(_ path: String, _ problem: String?, _ settled: (AIReadingModel, Bool) -> Void) async {
         guard path == self.path, isOpen, let workspace = workspace() else {
-            settled(self)
+            settled(self, problem == nil)
             return onSaved()
         }
         let current = number
         let now = await desk.read(path, in: workspace, shown: shown)
-        settled(self)
+        settled(self, problem == nil)
         if current == number, path == self.path, reading != nil { show(now) } else { settleMarks() }
         if path == self.path, let problem { notice = problem }
         onSaved()
@@ -488,8 +542,8 @@ final class AIReadingModel {
                     ? "The marks changed since, so that wasn’t undone." : (error as? CompanionError)?.message ?? CompanionError.notSaved.message
             }
             draft = nil
-            if change.path == path { typed = nil }
-            await finish(change.path, problem) { _ in }
+            if change.path == path, name == Self.noteStep { typed = nil }
+            await finish(change.path, problem) { _, _ in }
             if change.path != path { notice = problem ?? "Changed for “\(TableNames.shown((change.path as NSString).lastPathComponent))”." }
         }
     }

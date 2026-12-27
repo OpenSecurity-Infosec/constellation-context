@@ -35,6 +35,7 @@ final class PageGround: AskGround, LassoSurface {
     var surface: any LassoSurface { self }
     var under: NSView? { nil }
     var keyboardOwner: NSView? { nil }
+    let saysTokens = true
     let invitation = "Draw round part of the page, or press Return to circle all of the page that you can see. Escape lets go."
     let lassoName = "Circle part of the page"
     let lassoHelp = "Drag to draw round it, or press Return to circle all of the page that you can see. Escape lets go."
@@ -105,8 +106,7 @@ final class PageGround: AskGround, LassoSurface {
                 part.told = "Context can’t make this part ready. Try again."
             }
             guard !Task.isCancelled else { return }
-            let words = part.words == nil ? "No words in it." : "Plus its words."
-            done(part, part.isEmpty ? "" : "\(words) About \(TokenCount.shown(part.tokens)) tokens.")
+            done(part, part.isEmpty ? "" : part.words == nil ? "No words in it." : "Plus its words.")
         }
     }
 

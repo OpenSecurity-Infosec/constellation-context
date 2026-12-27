@@ -39,6 +39,8 @@ protocol AskGround: AnyObject {
     /// Makes the part ready and hands it over, at once or later. `line` says in
     /// a few words what goes besides the picture.
     func prepare(_ lasso: Lasso, _ done: @escaping @MainActor (_ part: AskPart, _ line: String) -> Void)
+    /// The card says what asking costs.
+    var saysTokens: Bool { get }
     /// The part as it is when it is sent.
     func partToSend(_ lasso: Lasso) async throws -> AskPart
     var canDraw: Bool { get }
@@ -64,6 +66,7 @@ extension WhiteboardView: LassoSurface {
 /// drawn back on it.
 @MainActor
 final class BoardGround: AskGround {
+    let saysTokens = false
     private weak var open: OpenBoard?
     private let board: WhiteboardContainerView
     private let workspace: () -> Workspace

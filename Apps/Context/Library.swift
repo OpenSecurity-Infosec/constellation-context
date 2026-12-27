@@ -305,6 +305,7 @@ final class LibraryModel {
     /// Nothing stays open behind a closed window.
     func windowClosed() {
         isShown = false
+        ai.keepTyped()
         file.close()
     }
 

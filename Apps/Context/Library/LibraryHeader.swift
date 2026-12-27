@@ -113,6 +113,12 @@ private struct LibraryMoreTile: View {
                 Button(accessory.isOpen(model) ? "Hide \(accessory.label)" : accessory.label) { accessory.toggle(model) }
                     .accessibilityIdentifier("library.more.ai")
             }
+            // Beside a page there is no room for the switch, as on the canvas.
+            // A file that is kept says so in the panel, with the switch.
+            if model.ai.showsPages {
+                Button("Keep This Whole File from AIs") { model.ai.keepFromAIs(true) }
+                    .accessibilityIdentifier("library.more.keep")
+            }
             if !model.projects.isEmpty, !isFile {
                 Menu("Add to Project") {
                     ForEach(model.projects, id: \.self) { p in Button(p) { model.addToProject(p) } }

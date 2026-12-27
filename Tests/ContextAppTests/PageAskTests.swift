@@ -13,7 +13,7 @@ import Testing
 
 /// A made-up statement of work, nine pages, and what is on its third.
 enum SamplePDF {
-    static let access = "Larkspur will provide one jump box in the DMZ and two standard user accounts by January 8. Tom is the contact for access."
+    static let access = "Larkspur will provide one jump box in the DMZ and two standard user accounts by January 8. Tom Ramsey is the contact for access."
     static let fees = "The fixed fee and the payment schedule are set out in the table below and are due within 30 days of each invoice."
     static let retest = "One retest of high findings is included within 60 days of the final report."
 
@@ -27,7 +27,9 @@ enum SamplePDF {
         func write(_ text: String, _ font: NSFont, top: CGFloat, height: CGFloat, _ color: NSColor = ink) {
             let style = NSMutableParagraphStyle()
             (style.minimumLineHeight, style.maximumLineHeight) = (height, height)
-            NSAttributedString(string: text, attributes: [.font: font, .paragraphStyle: style, .foregroundColor: color])
+            // In the middle of its line, as a browser puts it.
+            let up = (height - (font.ascender - font.descender)) / 2
+            NSAttributedString(string: text, attributes: [.font: font, .paragraphStyle: style, .foregroundColor: color, .baselineOffset: up])
                 .draw(with: CGRect(x: 52, y: 760 - top - 300, width: 456, height: 300), options: .usesLineFragmentOrigin)
         }
         let title = NSFont.systemFont(ofSize: 26).fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: 26) } ?? .systemFont(ofSize: 26)
@@ -105,6 +107,14 @@ enum SamplePDF {
         for id in fees { ai.toggle(id) }
         await ai.settle()
         #expect(ai.leftOut == Set(fees) && ai.notice == nil)
+        // On the page it is one box, as wide as the text, that covers nothing else.
+        let here = ai.reading?.pages.byPage[3] ?? [], size = CGSize(width: 560, height: 760)
+        let boxes = DocumentPaneLayout.leftOutBoxes(here, leftOut: ai.leftOut, page: 3, size: size)
+        let box = try #require(boxes.first)
+        #expect(boxes.count == 1 && box.minX < 56 && box.maxX > 480, "\(boxes)")
+        for passage in here where !ai.leftOut.contains(passage.id) {
+            #expect(DocumentPaneLayout.outline(of: passage, page: 3, size: size)?.intersects(box) == false)
+        }
     }
 
     @discardableResult
@@ -121,6 +131,7 @@ enum SamplePDF {
     /// What the model got, taken apart from the request itself.
     private struct Sent {
         let text: String
+        let system: String
         let picture: Data?
 
         init(_ body: String) throws {
@@ -129,6 +140,7 @@ enum SamplePDF {
             let messages = try #require(request["messages"] as? [[String: Any]])
             let content = try #require(messages.last?["content"])
             let parts = content as? [[String: Any]] ?? [["type": "text", "text": content as? String ?? ""]]
+            system = try #require(messages.first?["content"] as? String)
             text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
             picture = parts.compactMap { ($0["image_url"] as? [String: Any])?["url"] as? String }.first
                 .flatMap { $0.split(separator: ",").last }.flatMap { Data(base64Encoded: String($0)) }
@@ -136,9 +148,9 @@ enum SamplePDF {
 
         var words: String? { text.range(of: "<<<WORDS\n").flatMap { start in text[start.upperBound...].range(of: "\nWORDS>>>").map { String(text[start.upperBound..<$0.lowerBound]) } } }
 
-        /// Counted anew, from what went.
+        /// Counted anew, from everything that went.
         @MainActor func tokens() throws -> Int {
-            var count = ((words?.count ?? 0) + 3) / 4
+            var count = (system.count + text.count + 3) / 4
             if let picture {
                 let image = try #require(NSBitmapImageRep(data: picture))
                 count += ((image.pixelsWide + 27) / 28) * ((image.pixelsHigh + 27) / 28)
@@ -154,7 +166,9 @@ enum SamplePDF {
         return color.red < 0.05 && color.green < 0.05 && color.blue < 0.05
     }
 
-    private func count(_ ai: AIReadingModel, _ desk: FileDesk) async throws -> Int {
+    /// What the panel says it costs, with this question typed.
+    private func count(_ ai: AIReadingModel, _ desk: FileDesk, asking question: String = "") async throws -> Int {
+        if let model = ai.pdf.talk?.model { (model.words, model.field.string) = (question, question) }
         ai.pdf.count()
         try await desk.until("a count") { !ai.pdf.isCounting }
         return try #require(ai.pdf.tokens)
@@ -173,7 +187,7 @@ enum SamplePDF {
         try await leaveOutFees(ai)
         let here = ai.reading?.pages.byPage[3] ?? []
         #expect(AIReadingPDF.sentence(here.filter { ai.leftOut.contains($0.id) }, of: here)
-            == "“5. Fees” is blacked out on the picture and removed from the words, so it can’t slip through either way.")
+            == "“Fees” is blacked out on the picture and removed from the words, so it can’t slip through either way.")
         #expect(AIReadingPDF.sentence([], of: here).hasPrefix("Nothing on this page is left out."))
         #expect(AIReadingPDF.sentence(here, of: here).contains("parts of this page are blacked out"))
         #expect(try await ask("Does the retest cover medium findings?", ai, desk) == .answer("Only high findings.", streaming: false))
@@ -207,7 +221,9 @@ enum SamplePDF {
         var counts: [Int] = []
         for form in PageAsk.SendAs.allCases {
             ai.pdf.sendAs = form
-            let shown = try await count(ai, desk)
+            // Anew each time, without an earlier question.
+            ai.pdf.reset()
+            let shown = try await count(ai, desk, asking: "What is this?")
             try await ask("What is this?", ai, desk)
             let sent = try Sent(try #require(tap.sent.last))
             #expect(try sent.tokens() == shown, "\(form)")
@@ -216,7 +232,109 @@ enum SamplePDF {
             counts.append(shown)
         }
         print("MEASURE tokens for the page: \(counts)")
-        #expect(counts[0] == counts[1] + counts[2] && counts[2] < counts[1])
+        #expect(counts[0] > counts[1] && counts[1] > counts[2])
+    }
+
+    /// The person's note and the earlier questions cost, too.
+    @Test func theCountGrowsWithTheNoteAndTheEarlierQuestions() async throws {
+        let tap = AskTap(reply: "ANSWER\n" + String(repeating: "One retest is included. ", count: 60))
+        let desk = try desk()
+        defer { desk.end() }
+        let ai = try await open(desk, tap)
+        ai.pdf.sendAs = .words
+        let bare = try await count(ai, desk, asking: "What is this?")
+        // Counted while it is typed, and the same once it is saved.
+        ai.note = String(repeating: "Tom is on call both weeks. ", count: 140) + "His password: \(Self.secret)"
+        let typed = try #require(ai.pdf.tokens)
+        #expect(typed > bare + 900, "\(bare) \(typed)")
+        ai.saveNote()
+        await ai.settle()
+        #expect(try await count(ai, desk, asking: "What is this?") == typed)
+        var last = typed
+        for (number, question) in ["What is this?", "And the retest?", "Who is on call?", "Until when?", "For how much?"].enumerated() {
+            let shown = try await count(ai, desk, asking: question)
+            #expect(ai.pdf.earlier == min(number, 3))
+            #expect(ai.pdf.summary.contains("About \(TokenCount.shown(shown)) tokens") && ai.pdf.summary.contains("earlier question") == (number > 0))
+            try await ask(question, ai, desk)
+            let sent = try Sent(try #require(tap.sent.last))
+            #expect(try sent.tokens() == shown, "question \(number + 1)")
+            if number > 0, number < 4 { #expect(shown > last + 300, "question \(number + 1): \(last) \(shown)") }
+            last = shown
+        }
+        #expect(!tap.sent.joined().contains(Self.secret))
+        // Another note begins the talk anew, and the count says so before it is saved.
+        ai.note = "Tom left."
+        #expect(ai.pdf.earlier == 0 && ai.pdf.tokens ?? .max < bare + 60)
+    }
+
+    // MARK: - Undo
+
+    /// The question's own typing must not lie on top of the marks, and must
+    /// not outlive the words.
+    @Test func undoAfterAnAnswerIsAboutTheMarksAndNotAboutTheQuestion() async throws {
+        let tap = AskTap(reply: "ANSWER\nA statement of work.")
+        let desk = try desk()
+        defer { desk.end() }
+        let ai = try await open(desk, tap)
+        try await leaveOutFees(ai)
+        let model = try #require(ai.pdf.talk).model, undo = try #require(desk.window.undoManager)
+        try await desk.until("the field") { model.field.window != nil }
+        #expect(desk.window.makeFirstResponder(model.field))
+        func type(_ words: String) { model.field.insertText(words, replacementRange: model.field.selectedRange()) }
+        type("What is thsi?")
+        #expect(model.words == "What is thsi?")
+        // While there are words, ⌘Z is about them.
+        try await Task.sleep(for: .milliseconds(50))
+        model.field.undo(nil)
+        #expect(model.field.string.isEmpty && model.words.isEmpty && !ai.leftOut.isEmpty)
+        model.field.redo(nil)
+        #expect(model.words == "What is thsi?")
+        ai.pdf.send()
+        try await desk.until("an answer") { !model.isWorking }
+        #expect(model.stage == .answer("A statement of work.", streaming: false) && model.field.string.isEmpty && model.asked == "What is thsi?")
+        // Now it is about the last mark, from the field and from the window.
+        #expect(undo.undoActionName == "Leave Out")
+        #expect(model.field.validateUserInterfaceItem(NSMenuItem(title: "Undo", action: #selector(PromptTextView.undo(_:)), keyEquivalent: "z")))
+        model.field.undo(nil)
+        await ai.settle()
+        #expect(ai.leftOut.count < ids(ai, "5. Fees", "fixed fee").count)
+        while undo.canUndo { undo.undo() }
+        await ai.settle()
+        #expect(ai.leftOut.isEmpty && model.field.string.isEmpty)
+        while undo.canRedo { undo.redo() }
+        await ai.settle()
+        #expect(ai.leftOut == Set(ids(ai, "5. Fees", "fixed fee")))
+    }
+
+    /// The same for the box of the note, typed in for real.
+    @Test func undoAfterTypingANoteTakesTheNoteBack() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let ai = try await open(desk, AskTap(reply: ""))
+        let undo = try #require(desk.window.undoManager)
+        var box: NSView?
+        try await desk.until("the box") {
+            box = desk.views(NSView.self).first { ($0 as? NSTextField)?.placeholderString == "Write a note to the AI" || ($0 as? NSTextField)?.accessibilityIdentifier() == "library.pdf.note" }
+            return box != nil
+        }
+        #expect(desk.window.makeFirstResponder(try #require(box)))
+        let editor = try #require(desk.window.firstResponder as? NSTextView)
+        editor.insertText("Tom knows.", replacementRange: editor.selectedRange())
+        try await desk.until("the typing") { ai.note == "Tom knows." }
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        await ai.settle()
+        #expect(!ai.isNoteUnsaved)
+        #expect(try String(contentsOf: desk.url(Self.path + ".md"), encoding: .utf8).contains("Tom knows."))
+        var steps = 0
+        while undo.canUndo, steps < 20 {
+            undo.undo()
+            await ai.settle()
+            steps += 1
+        }
+        #expect(ai.note.isEmpty && !undo.canUndo, "\(steps)")
+        ai.saveNote()
+        await ai.settle()
+        #expect((try? String(contentsOf: desk.url(Self.path + ".md"), encoding: .utf8))?.contains("Tom knows.") != true)
     }
 
     @Test func aPasswordIsCoveredInThePictureAndInTheWords() async throws {
@@ -298,6 +416,68 @@ enum SamplePDF {
         await ai.settle()
         #expect(try String(contentsOf: desk.url(Self.path + ".md"), encoding: .utf8).contains("Tom knows."))
         #expect(ai.note.isEmpty && !FileManager.default.fileExists(atPath: desk.url("Work/other.txt.md").path))
+    }
+
+    /// Another program changed the note, and the person has gone on: what was
+    /// typed waits for the file, and nothing is written over.
+    @Test(arguments: [false, true]) func whatCouldNotBeSavedIsBackWithTheFile(knows: Bool) async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        try SampleFiles.write(Data("Words.\n".utf8), "Work/other.txt", in: desk.vault.root)
+        let tap = AskTap(reply: "ANSWER\nok"), ai = try await open(desk, tap), file = desk.url(Self.path + ".md")
+        ai.note = "First."
+        ai.saveNote()
+        await ai.settle()
+        ai.note = "Mine."
+        try Data(try String(contentsOf: file, encoding: .utf8).replacingOccurrences(of: "First.", with: "Theirs.").utf8).write(to: file)
+        if knows {
+            // The panel has seen their words already.
+            ai.look()
+            try await desk.until("their words") { ai.reading?.companion?.note.contains("Theirs.") == true }
+        }
+        try await desk.open("Work/other.txt")
+        try await desk.until("the other file") { ai.reading?.path == "Work/other.txt" }
+        await ai.settle()
+        #expect(ai.notice?.contains("“Statement of work.pdf” isn’t saved") == true, "\(ai.notice ?? "nothing")")
+        #expect(ai.note.isEmpty)
+        // Closing the panel there changes nothing about it.
+        desk.model.toggleAIReading()
+        _ = try await self.open(desk, tap)
+        await ai.settle()
+        #expect(ai.note == "Mine." && ai.isNoteUnsaved && ai.notice?.contains("somewhere else") == true)
+        #expect(try String(contentsOf: file, encoding: .utf8).contains("Theirs."))
+        ai.saveNote(isSure: true)
+        await ai.settle()
+        #expect(try String(contentsOf: file, encoding: .utf8).contains("Mine.") && !ai.isNoteUnsaved)
+        // It was brought back once.
+        try await desk.open("Work/other.txt")
+        try await desk.until("the other file") { ai.reading?.path == "Work/other.txt" }
+        #expect(ai.notice == nil)
+    }
+
+    /// The disk refuses. The words aren't taken for saved, and are saved when
+    /// the file is open again.
+    @Test func aNoteThatTheDiskRefusedIsSavedLater() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        try SampleFiles.write(Data("Words.\n".utf8), "Notes/other.txt", in: desk.vault.root)
+        let tap = AskTap(reply: ""), ai = try await open(desk, tap), folder = desk.url("Work").path
+        func allow(_ mode: Int) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: folder) }
+        defer { try? allow(0o755) }
+        try allow(0o555)
+        ai.note = "Tom knows."
+        ai.saveNote()
+        await ai.settle()
+        #expect(ai.note == "Tom knows." && ai.isNoteUnsaved && ai.notice != nil)
+        try await desk.open("Notes/other.txt")
+        try await desk.until("the other file") { ai.reading?.path == "Notes/other.txt" }
+        await ai.settle()
+        #expect(ai.note.isEmpty && ai.notice?.contains("isn’t saved") == true)
+        try allow(0o755)
+        _ = try await self.open(desk, tap)
+        await ai.settle()
+        #expect(ai.note == "Tom knows." && !ai.isNoteUnsaved)
+        #expect(try String(contentsOf: desk.url(Self.path + ".md"), encoding: .utf8).contains("Tom knows."))
     }
 
     // MARK: - What must not go
@@ -412,6 +592,12 @@ enum SamplePDF {
         #expect(PDFThumbs.numbers(round: 5, of: 9, width: 240) == [5, 6])
         #expect(PDFThumbs.numbers(round: 5, of: 9, width: 20) == [5])
         #expect(PDFThumbs.numbers(round: 1, of: 0, width: 404).isEmpty)
+        // The lines of one part are one black block, each as long as it is.
+        func area(_ y: Double, _ width: Double, x: Double = 0.1) -> PassageArea { PassageArea(page: 1, x: x, y: y, width: width, height: 0.02) }
+        let joined = DocumentPaneLayout.joined([area(0.1, 0.1), area(0.13, 0.8), area(0.16, 0.7), area(0.3, 0.7), area(0.31, 0.2, x: 0.85)])
+        #expect(joined.map(\.width) == [0.1, 0.8, 0.7, 0.7, 0.2])
+        #expect(abs(joined[0].height - 0.03) < 1e-9 && abs(joined[1].height - 0.03) < 1e-9)
+        #expect(joined[2].height == 0.02 && joined[3].height == 0.02, "a gap, and another column")
         #expect(TokenCount.shown(1_843) == "1,800" && TokenCount.shown(246) == "250" && TokenCount.shown(1_960) == "2,000" && TokenCount.shown(12) == "12")
     }
 
@@ -462,14 +648,19 @@ enum SamplePDF {
         #expect(ask.host != nil)
         try await desk.until("the part") { ask.part != nil }
         let part = try #require(ask.part)
-        #expect(ask.model.shapeLine == "Plus its words. About \(TokenCount.shown(part.tokens)) tokens.", "\(ask.model.shapeLine)")
+        #expect(ask.model.shapeLine == "Plus its words. About \(TokenCount.shown(ask.talk.tokens(for: part))) tokens.", "\(ask.model.shapeLine)")
         #expect(!ask.model.canDraw)
+        ask.model.words = "What does this cover?"
+        let cost = ask.talk.tokens(for: part)
         AskCircleTests().ask("What does this cover?", ask)
         try await AskCircleTests().untilAnswered(ask, desk)
         #expect(ask.model.stage == .answer("High ones only.", streaming: false))
         let sent = try Sent(try #require(tap.sent.last))
         #expect(sent.words?.contains("One retest") == true && !sent.text.contains("jump box") && !tap.sent.joined().contains("fixed fee"))
-        #expect(try sent.tokens() == part.tokens)
+        #expect(try sent.tokens() == cost)
+        // The next question takes this one along, and the card says so.
+        #expect(ask.talk.earlierCount(for: part) == 1 && ask.talk.tokens(for: part) > cost)
+        try await desk.until("the new cost") { ask.model.shapeLine == "Plus its words. About \(TokenCount.shown(ask.talk.tokens(for: part))) tokens." }
         let fees = try #require(try passage(ai, "fixed fee").areas.first)
         #expect(try isBlack(sent.picture, at: ((fees.x + fees.width / 2) * 560 - 30) / 500, ((fees.y + fees.height / 2) * 760 - 355) / 265),
                 "what is left out is black in a loop too")
@@ -540,7 +731,7 @@ enum SamplePDF {
         model.words = "Does the retest cover medium findings?"
         model.field.string = model.words
         ai.selection.id = nil
-        _ = try await count(ai, desk)
+        _ = try await count(ai, desk, asking: "Does the retest cover medium findings?")
         desk.model.reveal.pointer(CGPoint(x: 600, y: 10), hasNote: true)
         ai.pdf.place.wanted = 3
         // The pictures of the pages.
