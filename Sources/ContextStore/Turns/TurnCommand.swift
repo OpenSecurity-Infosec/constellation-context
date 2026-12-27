@@ -69,6 +69,9 @@ public enum TurnCommand: Equatable, Sendable {
     case redo(turn: String, paths: Set<String>? = nil)
     /// The person's answer to a conflict.
     case settle(TurnConflict, TurnChoice)
+    /// Take no more edits of this turn. What waits goes on waiting, what was
+    /// saved stays, and no note is touched. The AI hears it with its next edit.
+    case stop(turn: String)
 }
 
 public struct TurnReport: Equatable, Sendable {

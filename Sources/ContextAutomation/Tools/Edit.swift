@@ -17,7 +17,8 @@ public struct EditTool: ContextTool {
         changes are made, or none. Depending on what the person allows, the \
         edit is saved, waits for them to keep it, or is refused; the answer \
         says which. Only notes in Scratch and in projects can be edited; \
-        read_note reads others too.
+        read_note reads others too. The person may press Stop, which ends \
+        the turn.
         """
     public let readOnlyHint = false
     public let destructiveHint = true
@@ -40,7 +41,7 @@ public struct EditTool: ContextTool {
                         "properties": .object([
                             "find": text("The exact words to replace, with enough around them to be in the note only once."),
                             "replace": text("The new words. Empty to delete."),
-                            "why": text("The reason, in one short line for the person."),
+                            "why": text("The reason, in one short line for the person, who sees it beside the change. Leave it out when the new words say enough."),
                         ]),
                         "required": .array([.string("find"), .string("replace")]),
                         "additionalProperties": .bool(false),
@@ -48,6 +49,10 @@ public struct EditTool: ContextTool {
                 ]),
                 "turn": text("The `turn` of an earlier edit, when this one is part of the same piece of work. They are then undone together. Leave out to start a new one."),
                 "did": text("What this piece of work does, in one short line for the person."),
+                "more": .object([
+                    "type": .string("boolean"),
+                    "description": .string("True when more edits of this turn follow. The person then sees that you are still writing. Leave out with the last one."),
+                ]),
             ]),
             "required": .array([.string("path"), .string("base"), .string("changes")]),
             "additionalProperties": .bool(false),
@@ -61,16 +66,17 @@ public struct EditTool: ContextTool {
         guard let agent = context.agent, grant.level != .reads else {
             throw ToolError.message(LevelRefusal.message(for: context.agent))
         }
-        try arguments.rejectedUnknownArguments(["path", "base", "changes", "turn", "did"])
+        try arguments.rejectedUnknownArguments(["path", "base", "changes", "turn", "did", "more"])
         let path = try arguments.requiredString("path"), base = try arguments.requiredString("base")
         let changes = try arguments.requiredArray("changes").enumerated().map(Self.change)
         guard !changes.contains(where: { BlackOut.holdsMark($0.find) || BlackOut.holdsMark($0.replace) }) else {
             throw ToolError.message(BlackOut.markRefusal)
         }
+        let more: Bool? = if let value = arguments["more"], !value.isNull { try arguments.requiredBool("more") } else { nil }
         let request = AgentEditRequest(
             path: path, base: base, changes: changes,
             turn: try arguments.optionalString("turn") ?? Self.newTurn(), agent: agent,
-            did: try arguments.optionalString("did")
+            did: try arguments.optionalString("did"), more: more
         )
 
         // Notes of pads and projects' documents, less those with parts left

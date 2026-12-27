@@ -431,12 +431,12 @@ final class AIHistoryModel {
         let isUndo = switch command {
         case .undo, .redo: true
         case .settle(let conflict, _): conflict.action == .undo
-        case .keep, .drop: false
+        case .keep, .drop, .stop: false
         }
         if saved > 0 { parts.append("\(isUndo ? "Undone" : "Kept") in \(saved == 1 ? "1 note" : "\(saved) notes").") }
         if same > 0 {
             switch command {
-            case .drop: break
+            case .drop, .stop: break
             case .settle(_, .current): parts.append("Your version stays.")
             case .keep, .undo, .redo, .settle: parts.append(notes(same, "already read that way.", "already read that way."))
             }
@@ -446,6 +446,7 @@ final class AIHistoryModel {
         if locked > 0 { parts.append(notes(locked, "is locked, so nothing was changed there.", "are locked, so nothing was changed there.")) }
         if failed > 0 { parts.append(notes(failed, "couldn't be saved. Try again in a moment.", "couldn't be saved. Try again in a moment.")) }
         if dropped > 0 { parts.append(dropped == 1 ? "1 waiting change was dropped." : "\(dropped) waiting changes were dropped.") }
+        if case .stop = command { parts.append("Stopped. That AI can change nothing more in this piece of work.") }
         if case .drop = command { parts.append("Your notes didn't change.") }
         return parts.isEmpty ? "Nothing was changed." : parts.joined(separator: " ")
     }

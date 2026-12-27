@@ -247,6 +247,49 @@ private let readsOnly = "This AI (helper) may read notes but not change them. No
         #expect(try b.text() == "one two three")
     }
 
+    // MARK: Still writing, and Stop
+
+    /// `more` keeps the turn open, the edit without it ends it.
+    @Test func anAISaysWhetherMoreFollows() async throws {
+        let b = try Bench(), ai = await b.ai("helper"), app = Workspace(vault: b.vault)
+        try b.put("one two three")
+        try b.allow(["helper": "suggests"])
+        func edit(_ find: String, _ turn: String?, _ more: JSONValue?) async throws -> Answer {
+            var arguments = editing("Scratch/Note.md", NoteVersion.of(Data(try b.text().utf8)), [(find, "x")], turn: turn)
+            if let more { arguments["more"] = more }
+            return try await ai.call("edit", arguments)
+        }
+        let turn = try #require(try await edit("one", nil, .bool(true))["turn"])
+        #expect(try app.agentTurn(turn)?.isWriting(at: Date()) == true)
+        #expect(try await edit("two", turn, .string("yes")).failed)
+        #expect(try await edit("two", turn, nil)["state"] == "waiting")
+        #expect(try app.agentTurn(turn)?.isWriting(at: Date()) == false)
+        #expect(try await edit("three", turn, .bool(true))["state"] == "waiting")
+        #expect(try app.agentTurn(turn)?.isWriting(at: Date()) == true)
+        // An AI that takes its work back is done with it.
+        #expect(try await ai.undo(turn).states == ["nothing_saved"])
+        #expect(try app.agentTurn(turn)?.isWriting(at: Date()) == false)
+    }
+
+    @Test(arguments: ["suggests", "writes"]) func afterStopTheAIIsToldAndNothingChanges(level: String) async throws {
+        let b = try Bench(), ai = await b.ai("helper"), app = Workspace(vault: b.vault)
+        try b.put("one two three")
+        try b.allow(["helper": level])
+        let turn = try #require(try await ai.edit([("one", "1")])["turn"]), text = try b.text()
+        try app.apply(.turn(.stop(turn: turn)))
+        let record = try app.agentTurn(turn)
+        let refused = try await ai.edit([("two", "2")], turn: turn)
+        #expect(refused.failed && refused.text == AgentEditError.stopped.message && refused.text.hasPrefix("The person pressed Stop"))
+        #expect(try b.text() == text)
+        #expect(try app.agentTurn(turn) == record)
+        // Another AI hears nothing of it, and other work goes on.
+        try b.allow(["helper": level, "other": level])
+        #expect(try await b.ai("other").edit([("two", "2")], turn: turn).text == AgentEditError.turnTaken.message)
+        #expect(try await !ai.edit([("three", "3")]).failed)
+        // Taking back its own is not writing on.
+        #expect(try await ai.undo(turn).states == [level == "writes" ? "undone" : "nothing_saved"])
+    }
+
     // MARK: Names
 
     @Test func namesAreCleaned() {

@@ -62,7 +62,7 @@ few very rare letters typed in capitals are found only without the index.
 
 | | |
 | --- | --- |
-| `edit` | `path`, `base` (the `version` from `read_note`), `changes` (`find`, `replace`, and `why` if given), and if wanted `turn` and `did`. All changes are made, or none. Answers `path`, `state` (`saved` or `waiting`), `version` and `turn`. |
+| `edit` | `path`, `base` (the `version` from `read_note`), `changes` (`find`, `replace`, and `why` if given), and if wanted `turn`, `did` and `more` (true while other edits of the same turn follow, so that the page can say "still writing"). All changes are made, or none. Answers `path`, `state` (`saved` or `waiting`), `version` and `turn`. |
 | `undo` | `turn`. Answers each note's `path` and `state`: `undone`, `nothing_saved`, `stays_saved`, `needs_person`, `missing`, `read_only` or `not_saved`. |
 | Which notes | Scratch, a project's `context.md` and its `docs`. `read_note` reads Markdown notes in other folders too; for one of those `edit` (and `show_note`) says that it can be read but not edited (opened). A private note, a companion, a note with parts left out for AIs, a text over 20 MB, a Client data pack that does not list this AI and a missing note all answer "No note called …". |
 | The only way in | `Workspace.apply(.agent(…))`. |

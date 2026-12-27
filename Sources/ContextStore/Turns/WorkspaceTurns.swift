@@ -14,7 +14,11 @@ extension Workspace {
             return try files.locked { try edit(request, saving: saving, files) }
         case .undo(let id, let agent):
             return try files.locked {
-                let turn = try own(id, of: agent, files)
+                var turn = try own(id, of: agent, files)
+                if turn.quietAt != nil {
+                    turn.progress?.ending = .finished
+                    try files.save(turn)
+                }
                 let report = undo(turn, by: .agent, files)
                 return AgentReply(turn: id, notes: report.notes.map { .init(path: $0.path, outcome: .init($0.outcome)) })
             }
@@ -23,8 +27,9 @@ extension Workspace {
                 var turn = try own(id, of: agent, files)
                 let waiting = Set(turn.waiting.map(\.id)), dropped = turn.paths(of: waiting)
                 let saved = Set(turn.changes.filter { $0.state == .kept }.map(\.path))
-                if !waiting.isEmpty {
+                if !waiting.isEmpty || turn.quietAt != nil {
                     turn.set(.dropped, waiting)
+                    if turn.quietAt != nil { turn.progress?.ending = .finished }
                     try files.save(turn)
                 }
                 return AgentReply(turn: id, notes: turn.paths.compactMap { path in
@@ -68,6 +73,13 @@ extension Workspace {
                 return redo(turn, files, only: paths)
             case .settle(let conflict, let choice):
                 return try settle(conflict, choice, files)
+            case .stop(let id):
+                var turn = try existing(id, files)
+                if !turn.isStopped {
+                    turn.progress = TurnProgress(lastEdit: turn.progress?.lastEdit ?? turn.started, ending: .stopped)
+                    try files.save(turn)
+                }
+                return TurnReport(turn: id)
             }
         }
     }
@@ -89,6 +101,8 @@ extension Workspace {
         case .settle(let conflict, _):
             turn = try existing(conflict.turn, files)
             paths = [conflict.path]
+        // Whatever came in since, it is to stop.
+        case .stop: return
         }
         guard turn.changes.allSatisfy({ !paths.contains($0.path) || seen[$0.id] == $0.state }) else {
             throw AgentEditError.somethingNew
@@ -122,6 +136,7 @@ extension Workspace {
             throw AgentEditError.turnTaken
         }
         guard turn.agent == request.agent else { throw AgentEditError.turnTaken }
+        guard !turn.isStopped else { throw AgentEditError.stopped }
         turn.asked = turn.asked ?? request.asked
         if turn.did == nil, let did = request.did.map({ CleanText.line($0, limit: 120) }), !did.isEmpty { turn.did = did }
 
@@ -149,7 +164,8 @@ extension Workspace {
                 state: .waiting, spot: TextSpot(text: key, start: ranges[i].lowerBound, length: ranges[i].count)
             ))
         }
-        let added = Array(first..<(first + ranges.count))
+        let added = Array(first..<(first + ranges.count)), progress = turn.progress
+        turn.progress = TurnProgress(lastEdit: now, ending: request.more == true ? nil : .finished)
         let outcome: AgentReply.Outcome
         switch saving {
         case .hold:
@@ -162,6 +178,7 @@ extension Workspace {
             // It was to be saved or refused, never left waiting.
             guard case .saved = result else {
                 turn.changes.removeAll { added.contains($0.id) }
+                turn.progress = progress
                 try files.save(turn)
                 throw AgentEditError.couldNotSave
             }
