@@ -7,9 +7,12 @@ import SwiftUI
 /// A single, non-key panel. No responder changes when an app asks a question.
 @MainActor
 final class PageRequests {
-    private var panel: NSPanel?
+    private(set) var panel: NSPanel?
+    private(set) var generation = UUID()
     private var expiry: Task<Void, Never>?
     private var cancel: (() -> Void)?
+    private var accept: (() -> Void)?
+    func openOfferedPage() { accept?() }
 
     func busy(_ page: ContextWindowController) -> Bool {
         page.prompt.phase == .solid || page.window.attachedSheet != nil || NSApp.modalWindow != nil ||
@@ -29,9 +32,19 @@ final class PageRequests {
     }
 
     func receive(_ envelope: DisplayEnvelope, on page: ContextWindowController) -> Bool {
+        let name = envelope.agent == "servitor" ? "Servitor" : envelope.agent
+        // There is no waiting caller or proof the person asked. A pause in
+        // typing is not consent to cover the editor or switch applications.
+        if envelope.kind == ShowRequest.kind {
+            guard panel == nil, ShowRequest(payload: envelope.payload) != nil else { return false }
+            return offer(page, from: name) { [weak page] in
+                guard let page else { return }
+                if page.prompt.phase == .solid { page.prompt.close() }
+                page.presentWalkthrough(envelope)
+            }
+        }
         let exchange = DisplayExchange(page.workspace.vault)
         guard exchange.isWaiting(envelope.id) else { return true }
-        let name = envelope.agent == "servitor" ? "Servitor" : envelope.agent
         func answer(_ data: Data = Data()) {
             guard Date().timeIntervalSince(envelope.created) < 90, exchange.isWaiting(envelope.id) else { return }
             try? exchange.send(DisplayEnvelope(id: envelope.id, agent: envelope.agent, kind: envelope.kind, payload: data), reply: true)
@@ -72,7 +85,7 @@ final class PageRequests {
             }
             return true
         }
-        guard panel == nil, page.window.isVisible, let note = page.editor.note,
+        guard panel == nil, page.walkthrough == nil, page.window.isVisible, let note = page.editor.note,
               let url = page.openNotes.url(of: note), let path = page.workspace.vault.relativePath(of: url),
               Date().timeIntervalSince(envelope.created) < 90 else { answer(); return true }
         let workspace = page.workspace
@@ -121,17 +134,24 @@ final class PageRequests {
         return file.hash
     }
 
+    /// Layout can count collapsed front matter as visible glyphs. Exclude it
+    /// from both representations while retaining the editor's file offsets.
+    static func shareableText(_ view: ContextTextView, visible: NSRange) -> (shown: String, selection: String)? {
+        let string = view.string as NSString, selection = view.selectedRange()
+        guard view.collapsedHeader <= string.length, NSMaxRange(visible) <= string.length,
+              NSMaxRange(selection) <= string.length, selection.length <= 10_000 else { return nil }
+        let body = NSRange(location: view.collapsedHeader, length: string.length - view.collapsedHeader)
+        let range = NSIntersectionRange(body, visible), selected = NSIntersectionRange(body, selection)
+        guard range.length > 0, range.length <= 30_000 else { return nil }
+        return (string.substring(with: range), selected.length == 0 ? "" : string.substring(with: selected))
+    }
+
     /// Render only the visible range as plain text, never a screen capture
     /// that could contain a different window, a prompt or an unsaved suggestion.
-    private static func picture(_ page: ContextWindowController, _ path: String, _ hash: String) -> PageReading? {
-        guard let view = page.editor.view, let layout = view.layoutManager, let container = view.textContainer,
-              view.selectedRange().length <= 10000, page.openText.hasSuffix(view.string), !view.string.isEmpty else { return nil }
-        let visible = view.visibleRect.offsetBy(dx: -view.textContainerOrigin.x, dy: -view.textContainerOrigin.y)
-        let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
-        let range = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-        let string = view.string as NSString
-        guard range.length > 0, range.length <= 30_000, NSMaxRange(range) <= string.length, NSMaxRange(view.selectedRange()) <= string.length else { return nil }
-        let shown = string.substring(with: range)
+    static func picture(_ page: ContextWindowController, _ path: String, _ hash: String) -> PageReading? {
+        guard let view = page.editor.view, view.textLayoutManager != nil, let range = view.shownRange,
+              page.openText.hasSuffix(view.string), !view.string.isEmpty else { return nil }
+        guard let (shown, selection) = shareableText(view, visible: range) else { return nil }
         let bounds = NSRect(x: 0, y: 0, width: 1024, height: 1200)
         guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1200, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
               let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
@@ -142,10 +162,11 @@ final class PageRequests {
         (shown as NSString).draw(with: bounds.insetBy(dx: 24, dy: 24), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: NSFont.systemFont(ofSize: 18), .foregroundColor: ContextTheme.ink])
         NSGraphicsContext.restoreGraphicsState()
         guard let png = bitmap.representation(using: .png, properties: [:]) else { return nil }
-        return PageReading(path: path, selection: string.substring(with: view.selectedRange()), picture: png, version: hash)
+        return PageReading(path: path, selection: selection, picture: png, version: hash)
     }
 
-    func close() { cancel?() }
+    func invalidateOriginal() { generation = UUID() }
+    func close() { invalidateOriginal(); cancel?() }
 
     private func present(on page: ContextWindowController, title: String, choices: [String], seconds: Int,
                          alive: @escaping () -> Bool = { true }, complete: @escaping (Int?) -> Void) {
@@ -160,6 +181,7 @@ final class PageRequests {
             guard let self, let panel, self.panel === panel else { return }
             self.expiry?.cancel()
             self.cancel = nil
+            self.accept = nil
             self.panel = nil
             panel.parent?.removeChildWindow(panel)
             panel.orderOut(nil)
@@ -172,6 +194,7 @@ final class PageRequests {
         panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: frame.minY + 44, width: size.width, height: size.height), display: false)
         self.panel = panel
         cancel = { finish(nil) }
+        if choices == ["Open"] { accept = { finish(0) } }
         if page.window.isVisible { page.window.addChildWindow(panel, ordered: .above) }
         panel.hidesOnDeactivate = false
         panel.orderFrontRegardless()

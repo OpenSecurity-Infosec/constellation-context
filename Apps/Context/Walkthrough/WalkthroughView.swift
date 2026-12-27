@@ -72,15 +72,21 @@ struct WalkthroughView: View {
         let pane = { (number: Int) in
             self.pane(number, of: step, content: contents.indices.contains(number) ? contents[number] : nil, index: index)
         }
-        if count == 1 {
-            pane(0)
-        } else if size.width < WalkthroughLook.narrow {
-            VStack(spacing: 0) {
-                ForEach(0..<count, id: \.self) { number in
-                    if number > 0 { line(vertical: false) }
-                    pane(number)
+        if size.height < 480 || (count > 1 && size.width < WalkthroughLook.narrow) {
+            // A caption and the fixed controls can otherwise squeeze a pane
+            // down to zero height. Scroll only the presentation, never the note.
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(0..<count, id: \.self) { number in
+                        if number > 0 { line(vertical: false) }
+                        pane(number).frame(height: number == 0 ? 520 : 340)
+                    }
                 }
+                .padding(.bottom, WalkthroughLook.foot)
             }
+            .id(index)
+        } else if count == 1 {
+            pane(0)
         } else {
             HStack(spacing: 0) {
                 pane(0).frame(width: (size.width / 2).rounded() + 1)

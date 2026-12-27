@@ -73,6 +73,20 @@ import Testing
 
     // MARK: - The page
 
+    @Test func lookingAtThePageExcludesCollapsedMetadata() throws {
+        let desk = try desk()
+        defer { desk.close() }
+        let tv = try open(desk)
+        let range = NSRange(location: 0, length: (tv.string as NSString).length)
+        tv.setSelectedRange(NSRange(location: Self.length, length: 8))
+        let text = try #require(PageRequests.shareableText(tv, visible: range))
+        #expect(text.shown == Self.body && text.selection == "Larkspur")
+        let layout = try #require(tv.textLayoutManager)
+        let reading = try #require(PageRequests.picture(desk.controller, "Scratch/Larkspur VPN.md", "test"))
+        #expect(reading.selection == "Larkspur" && !reading.picture.isEmpty && tv.textLayoutManager === layout)
+        #expect(PageRequests.shareableText(tv, visible: NSRange(location: 0, length: Self.length)) == nil)
+    }
+
     @Test func frontMatterTakesNoRoomAndTheTextIsWhole() throws {
         let desk = try desk()
         defer { desk.close() }

@@ -62,10 +62,7 @@ import Testing
     ])
 
     private func envelope(_ request: ShowRequest, agent: String = "Servitor", kind: String = ShowRequest.kind) throws -> DisplayEnvelope {
-        // Made from its JSON, which is all that is agreed about it.
-        let payload = try JSONEncoder().encode(request).base64EncodedString()
-        return try JSONDecoder().decode(DisplayEnvelope.self, from: Data(
-            #"{"id":"\#(UUID().uuidString)","agent":"\#(agent)","kind":"\#(kind)","payload":"\#(payload)"}"#.utf8))
+        DisplayEnvelope(agent: agent, kind: kind, payload: try JSONEncoder().encode(request))
     }
 
     private func until(_ what: String, _ condition: () -> Bool) async throws {
@@ -91,6 +88,48 @@ import Testing
     }
 
     // MARK: The page underneath
+
+    @Test func evenAFreshWalkthroughNeedsAClick() throws {
+        let desk = try Desk("Mine")
+        defer { close(desk) }
+        let page = desk.controller
+        let message = try envelope(.walkthrough(Self.guestWiFi))
+        #expect(page.pageRequests.receive(message, on: page))
+        #expect(page.walkthrough == nil && !page.window.isVisible)
+        page.pageRequests.openOfferedPage()
+        #expect(page.walkthrough != nil && page.window.isVisible)
+    }
+
+    @Test func lateDeliveryWaitsForAClickAndLeavingTheNoteCancelsIt() throws {
+        let desk = try Desk("My page")
+        defer { close(desk) }
+        let view = try desk.overlayView(), page = desk.controller
+        let old = view.selectedRange(), responder = page.window.firstResponder
+        let message = DisplayEnvelope(agent: "servitor", kind: ShowRequest.kind,
+            payload: try JSONEncoder().encode(ShowRequest.walkthrough(Self.guestWiFi)), created: Date().addingTimeInterval(-15))
+        #expect(page.pageRequests.receive(message, on: page))
+        let panel = try #require(page.pageRequests.panel)
+        #expect(!panel.isKeyWindow && page.window.firstResponder === responder)
+        #expect(page.walkthrough == nil && view.selectedRange() == old)
+        page.newNote()
+        #expect(page.pageRequests.panel == nil && !panel.isVisible)
+        #expect(page.presentWalkthrough(message))
+        page.newNote()
+        #expect(page.walkthrough == nil)
+    }
+
+    @Test func aPendingOriginalCannotFollowThePersonToANewPage() async throws {
+        let desk = try Desk("My page")
+        defer { close(desk) }
+        let page = desk.controller
+        _ = try desk.overlayView()
+        var message: String?
+        page.missingNoteAlert = { message = $0 }
+        #expect(page.presentWalkthrough(try envelope(.original(path: "Scratch/Missing.md"))))
+        page.newNote()
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(page.pageRequests.panel == nil && message == nil)
+    }
 
     @Test func escapeGivesThePageBackAsItWas() async throws {
         let text = (0..<200).map { "Line \($0) of a long page." }.joined(separator: "\n\n")
@@ -347,6 +386,14 @@ import Testing
         }
         while model.index > 1 { model.previous() }
         try await until("the second step again") { model.isReady && !model.contents.indices.contains(where: model.isWaiting) }
+        window.setFrame(NSRect(x: 80, y: 80, width: 390, height: 600), display: true)
+        try await Task.sleep(for: .milliseconds(400))
+        let narrow = try windowPicture(window)
+        #expect(narrow.pixelsWide >= 390 && shown.view?.bounds.width == 390)
+        let directory = try #require(ProcessInfo.processInfo.environment["CONTEXT_BOARD_DIR"])
+        let png = try #require(narrow.representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("board-17-narrow.png"))
+        window.setFrame(NSRect(x: 80, y: 80, width: 1180, height: 760), display: true)
         ContextSettings.shared.colorTheme = try #require(ColorTheme.allCases.first { $0 != .navy })
         ContextTheme.themeChanged()
         window.appearance = NSAppearance(named: .aqua)

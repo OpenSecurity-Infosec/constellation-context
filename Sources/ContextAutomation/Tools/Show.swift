@@ -82,7 +82,7 @@ public struct ShowTool: ContextTool {
             throw ToolError.message("Context could not be opened. Open Context and try show again.")
         }
         return ToolReply(
-            content: [.text("Sent to Context. If the person is busy, it waits until they open it.")],
+            content: [.text("Sent to Context. Waiting for the person to click Open.")],
             structuredContent: .object(["sent": .bool(true), "id": .string(id.uuidString)]))
     }
 

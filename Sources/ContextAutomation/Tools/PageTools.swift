@@ -18,6 +18,7 @@ extension ToolContext {
         } catch {
             exchange.discard(envelope.id)
             try Task.checkCancellation()
+            if kind == ShowRequest.kind { throw error }
             throw ToolError.message("Could not reach Context.")
         }
     }

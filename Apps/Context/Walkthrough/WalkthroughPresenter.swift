@@ -172,6 +172,7 @@ extension ContextWindowController {
     @discardableResult
     func presentWalkthrough(_ envelope: DisplayEnvelope) -> Bool {
         guard envelope.kind == ShowRequest.kind, let request = ShowRequest(payload: envelope.payload) else { return false }
+        pageRequests.invalidateOriginal()
         let agent = AgentName.clean(envelope.agent) ?? "An AI"
         switch request {
         case .original(let path):
@@ -206,11 +207,20 @@ extension ContextWindowController {
     /// A note opens as notes do, everything else in the Library.
     private func openOriginal(_ path: String, agent: String) {
         let vault = workspace.vault
+        let token = pageRequests.generation, started = Date()
         Task {
             // Asking reads the file, which may be large.
             let allowed = await Task.detached(priority: .userInitiated) { ShownFileGate(vault: vault, agent: agent).open(path) }.value
             // The person went to another vault meanwhile.
-            guard workspace.vault == vault else { return }
+            guard workspace.vault == vault, pageRequests.generation == token, pageRequests.panel == nil else { return }
+            if pageRequests.busy(self) || Date().timeIntervalSince(started) > 10 {
+                pageRequests.offer(self, from: agent) { [weak self] in
+                    guard let self, pageRequests.generation == token else { return }
+                    if prompt.phase == .solid { prompt.close() }
+                    openOriginal(path, agent: agent)
+                }
+                return
+            }
             guard let allowed else {
                 let message = "That file isn’t in Context anymore."
                 if let missingNoteAlert { missingNoteAlert(message) } else { alert(message) }

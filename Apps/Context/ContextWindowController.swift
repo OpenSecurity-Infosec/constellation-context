@@ -174,6 +174,7 @@ final class ContextWindowController {
 
     /// Everything on screen, and the index, is of this vault from now on.
     func use(_ next: Workspace) {
+        endWalkthrough()
         pageRequests.close()
         flushNow()
         workspace = next
@@ -212,6 +213,7 @@ final class ContextWindowController {
 
     /// The last save, and then the index is closed.
     func quit() {
+        endWalkthrough()
         pageRequests.close()
         hideFinder()
         flushNow()
@@ -322,6 +324,7 @@ final class ContextWindowController {
             show()
             return
         }
+        endWalkthrough()
         pageRequests.close()
         hideFinder()
         flushNow()
@@ -357,7 +360,7 @@ final class ContextWindowController {
     func focusTextView() {
         chrome.setKeyboardPinned(false)
         let focus = { [weak self] in
-            guard let self, let tv = ContextTextView.active, tv.window === window else { return }
+            guard let self, walkthrough == nil, let tv = ContextTextView.active, tv.window === window else { return }
             window.makeFirstResponder(tv)
         }
         focus()
@@ -412,6 +415,8 @@ final class ContextWindowController {
     }
 
     func newNote() {
+        endWalkthrough()
+        pageRequests.close()
         commitMarkedText()
         flushNow()
         // An empty current note is reused, not stacked: double-clicking
@@ -452,6 +457,7 @@ final class ContextWindowController {
     }
 
     private func afterNavigate() {
+        endWalkthrough()
         pageRequests.close()
         flushNow()
         render()
@@ -575,6 +581,7 @@ final class ContextWindowController {
     /// shot, runs the system crosshair picker, OCRs the capture into the
     /// current note, then reshows. Esc in the picker cancels cleanly.
     func captureScreenshotToText() {
+        endWalkthrough()
         pageRequests.close()
         hideFinder()
         flushNow()
@@ -785,6 +792,7 @@ final class ContextWindowController {
 
     /// The same without a word when the note is missing.
     func openNote(path: String, openedBy: String? = nil) -> Bool {
+        endWalkthrough()
         flushNow()
         switch workspace.locate(relativePath: path) {
         case .note(let target, let id):
@@ -823,7 +831,7 @@ final class ContextWindowController {
     // MARK: - Render
 
     func render(preservingFocus: Bool = false) {
-        if editor.note != openID { pageRequests.close() }
+        if editor.note != openID { endWalkthrough(); pageRequests.close() }
         if let opener, (opener.pad, opener.note) != (pad, noteID) { self.opener = nil }
         editor.show(openID)
         let origin = NoteOrigin(editor.text as NSString)
