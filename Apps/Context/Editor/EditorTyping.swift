@@ -22,6 +22,11 @@ extension ContextTextView {
         // Grammar and the corrections that rewrite text are not asked for.
         if isGrammarCheckingEnabled { isGrammarCheckingEnabled = false }
         if isAutomaticSpellingCorrectionEnabled { isAutomaticSpellingCorrectionEnabled = false }
+        // macOS has these two on. They change text nobody typed: a "---" that
+        // opens a note's front matter became one long dash, and with that
+        // `private: true` was no longer read. Curly quotes break it, and code.
+        if isAutomaticDashSubstitutionEnabled { isAutomaticDashSubstitutionEnabled = false }
+        if isAutomaticQuoteSubstitutionEnabled { isAutomaticQuoteSubstitutionEnabled = false }
         let room = EditorSwitches.typewriterScroll ? typewriterRoomHeight : 0
         guard abs(room - typewriterRoom) > 0.5 else { return }
         typewriterRoom = room

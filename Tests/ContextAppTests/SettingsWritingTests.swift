@@ -184,8 +184,9 @@ import Testing
         let suggester = try #require(w.ext.suggester)
         suggester.askByHand()
         #expect(suggester.unfinishedTasks > 1)
-        // Only its answer limit is left: the request has ended.
-        await w.until("asked") { suggester.unfinishedTasks == 1 }
+        // At most its answer limit is left: the request has ended. None at all
+        // when another test's change of the settings closed the writer too.
+        await w.until("asked") { suggester.unfinishedTasks <= 1 }
         #expect(w.transport.bodies.count == sent)
     }
 
