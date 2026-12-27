@@ -226,7 +226,8 @@ import Testing
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: desk.controller.window)
         #expect(tv.string == "alpha outside")
         try desk.saveOutside("alpha again")
-        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        // Only this desk hears it: posted to the process, every open note of every test would look again.
+        desk.controller.openNotes.cameForward(Notification(name: NSApplication.didBecomeActiveNotification, object: NSApp))
         #expect(tv.string == "alpha again")
         try desk.saveOutside("alpha third")
         desk.controller.openNotes.noteFilesChanged(paths: ["Elsewhere/Other.md"])

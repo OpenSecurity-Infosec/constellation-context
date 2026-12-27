@@ -499,12 +499,10 @@ import Testing
         await desk.settleHeld()
         tv.setSelectedRange(NSRange(location: 0, length: 0))
         var seen = Set<HeldKey>()
-        for step in 0..<60 {
-            scroll.contentView.scroll(to: NSPoint(x: 0, y: CGFloat(step * 7919 % 60) * 300))
-            scroll.reflectScrolledClipView(scroll.contentView)
-            desk.pump(0.01)
-            tv.window?.displayIfNeeded()
+        /// What is wrong with the chips of the words on screen now. Empty when each is with its words.
+        func faults(_ step: Int) -> [String] {
             let screen = tv.visibleRect.insetBy(dx: 0, dy: 60)
+            var faults: [String] = []
             for mark in tv.held?.marks ?? [] {
                 let place = tv.firstRect(forCharacterRange: NSRange(location: NSMaxRange(mark.old), length: 0), actualRange: nil)
                 let point = tv.convert(tv.window?.convertPoint(fromScreen: NSPoint(x: place.minX, y: place.midY)) ?? .zero, from: nil)
@@ -512,8 +510,29 @@ import Testing
                 seen.insert(mark.key)
                 let chip = chips(tv).first { $0.mark.key == mark.key }
                 // New lines go below the paragraph, which wraps to four or five lines here.
-                #expect(chip.map { mark.new.contains("\n") ? $0.frame.minY > point.y && $0.frame.minY - point.y < 5 * 28 : abs($0.frame.minX - point.x) < 2 && abs($0.frame.midY - point.y) < 8 } == true, "\(step) \(mark.old) \(point) \(chip?.frame ?? .zero)")
+                if chip.map({ mark.new.contains("\n") ? $0.frame.minY > point.y && $0.frame.minY - point.y < 5 * 28 : abs($0.frame.minX - point.x) < 2 && abs($0.frame.midY - point.y) < 8 }) != true {
+                    faults.append("\(step) \(mark.old) \(point) \(chip?.frame ?? .zero)")
+                }
             }
+            return faults
+        }
+        for step in 0..<60 {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: CGFloat(step * 7919 % 60) * 300))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            // What came into sight is laid out with the next frames, which come
+            // when the page is drawn; the chips are where they belong by then.
+            desk.pump(0.01)
+            tv.window?.displayIfNeeded()
+            var last: [String] = []
+            let settled = await waitInTurns("chips after scroll \(step)", pump: {
+                desk.pump(0.01)
+                tv.window?.displayIfNeeded()
+            }) {
+                last = faults(step)
+                return last.isEmpty
+            }
+            #expect(settled, "\(last)")
+            if !settled { break }
         }
         #expect(seen.count > 20)
     }
