@@ -15,34 +15,47 @@ struct AIReadingPDF: View {
     private var here: [Passage] { reading.pages.byPage[number] ?? [] }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(summary)
-                    .font(.system(size: 14)).foregroundStyle(Color.ctx(.secondary))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(minHeight: 21)
-                    .accessibilityIdentifier("library.ai.summary")
-                PDFThumbs(place: pdf.place, black: black, hash: reading.hash) { [document] in
-                    try await ReaderHelper().picture(ofPage: $0, in: document, longSide: 200)
-                }
-                .padding(.top, 19)
-                page.padding(.top, 18)
-                if let notice = model.notice {
-                    Text(notice).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
-                        .accessibilityIdentifier("library.ai.notice")
-                }
-                AIReadingNote(model: model).padding(.top, 21).padding(.leading, -12).padding(.trailing, -12)
-                if let talk = pdf.talk { PageAskView(pdf: pdf, model: talk.model).padding(.top, 24) }
-            }
-            .padding(.leading, 28)
-            .padding(.trailing, 28)
-            .padding(.bottom, 24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        ScrollViewReader { scroll in
+            ScrollView { content(scroll) }
+                .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollBounceBehavior(.basedOnSize)
         .onChange(of: number, initial: true) { pdf.count() }
         .accessibilityIdentifier("library.pdf")
     }
+
+    private func content(_ scroll: ScrollViewProxy) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(summary)
+                .font(.system(size: 14)).foregroundStyle(Color.ctx(.secondary))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 21)
+                .accessibilityIdentifier("library.ai.summary")
+            PDFThumbs(place: pdf.place, black: black, hash: reading.hash) { [document] in
+                try await ReaderHelper().picture(ofPage: $0, in: document, longSide: 200)
+            }
+            .padding(.top, 19)
+            page.padding(.top, 18)
+            if let notice = model.notice {
+                Text(notice).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
+                    .accessibilityIdentifier("library.ai.notice")
+            }
+            AIReadingNote(model: model).padding(.top, 21).padding(.leading, -12).padding(.trailing, -12)
+            if let talk = pdf.talk {
+                // The answer comes at the foot, often out of sight. The
+                // question goes up, and there is room for it.
+                PageAskView(pdf: pdf, model: talk.model) {
+                    withAnimation(.easeOut(duration: 0.2)) { scroll.scrollTo(Self.asking, anchor: .top) }
+                }
+                .id(Self.asking)
+                .padding(.top, 24)
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.bottom, 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private static let asking = "asking"
 
     private var summary: String {
         var words = pdf.sendAs.sentence
@@ -164,6 +177,8 @@ struct AIReadingNote: View {
 struct PageAskView: View {
     let pdf: PageAsk
     @ObservedObject var model: AskBarModel
+    /// A question went off, or its answer is there.
+    var onReply: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -194,6 +209,8 @@ struct PageAskView: View {
             }
             reply
         }
+        // Once the answer has its height.
+        .onChange(of: model.isWorking) { Task { onReply() } }
     }
 
     private func label(_ words: String) -> some View {
