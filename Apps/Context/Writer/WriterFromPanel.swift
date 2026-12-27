@@ -16,11 +16,11 @@ final class WriterFromPanel {
 
     init(_ writer: WriterExtension) { self.writer = writer }
 
-    func open() {
+    func open(readingAll: Bool = false) {
         guard host == nil, let writer, let view = writer.page, let scroll = view.enclosingScrollView, let content = view.window?.contentView else { return }
         // Over the whole window on the overlay; elsewhere over the page alone.
         let container: NSView = content is ZenContainerView ? content : scroll
-        let hosting = NSHostingView(rootView: WriterFromView(writer: writer) { [weak self] in self?.close() })
+        let hosting = NSHostingView(rootView: WriterFromView(writer: writer, isReadingAll: readingAll) { [weak self] in self?.close() })
         hosting.translatesAutoresizingMaskIntoConstraints = false
         hosting.sizingOptions = []
         container.addSubview(hosting, positioned: .above, relativeTo: nil)
@@ -88,8 +88,8 @@ enum WriterFromPart: CaseIterable {
 
 struct WriterFromView: View {
     let writer: WriterExtension
+    @State var isReadingAll = false
     var close: () -> Void
-    @State private var isReadingAll = false
     @State private var isAdding = false
     @State private var showsAllLeftOut = false
 

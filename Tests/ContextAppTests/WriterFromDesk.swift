@@ -85,12 +85,7 @@ final class WriterFromDesk {
     }
 
     func until(_ what: String, _ condition: () async -> Bool) async throws {
-        let end = ContinuousClock.now + .seconds(300)
-        while ContinuousClock.now < end {
-            if await condition() { return }
-            desk.pump(0.002)
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        if await waitInTurns(what, pump: { desk.pump(0.002) }, condition) { return }
         Issue.record("Waited too long: \(what)")
         throw CancellationError()
     }

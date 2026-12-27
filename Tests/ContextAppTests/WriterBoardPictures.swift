@@ -126,6 +126,11 @@ import Testing
             d.desk.pump(0.3)
             _ = try boardPicture(d.desk.controller.window, 39)
             #expect(d.writer.panel.isOpen && !d.writer.ghost.isHidden)
+            // The whole prompt, which no board draws.
+            d.writer.panel.close()
+            d.writer.panel.open(readingAll: true)
+            d.desk.pump(0.3)
+            _ = try boardPicture(d.desk.controller.window, 439)
         }
     }
 
