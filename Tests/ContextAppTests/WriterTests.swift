@@ -194,15 +194,16 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         w.tv.setSelectedRange(NSRange(location: end, length: 0))
         let window = try #require(w.tv.window)
         window.makeFirstResponder(w.tv)
-        w.tv.keyDown(with: w.key(6, "z"))
-        w.tv.keyDown(with: w.key(7, "x"))
-        #expect(w.tv.string == page + "zx")
+        // Up to a sentence's end, where the writer speaks up by itself; it
+        // keeps quiet in the middle of a word.
+        for (code, character) in [(49, " "), (6, "z"), (7, "x"), (47, ".")] { w.tv.keyDown(with: w.key(UInt16(code), character)) }
+        #expect(w.tv.string == page + " zx.")
         await w.until("shown") { w.shown != nil }
         let offer = try #require(w.shown)
         #expect(w.ext.preempt(w.key(48, "\t")))
-        #expect(w.tv.string == page + "zx" + offer)
+        #expect(w.tv.string == page + " zx." + offer)
         w.tv.undo(nil)
-        #expect(w.tv.string == page + "zx")
+        #expect(w.tv.string == page + " zx.")
         w.tv.setVim(on: false)
     }
 

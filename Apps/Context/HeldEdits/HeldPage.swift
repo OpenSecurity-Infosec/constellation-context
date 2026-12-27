@@ -73,6 +73,10 @@ final class HeldPage {
     private(set) var savedBy: String?
     /// What came of a press, when the page doesn't show it.
     private(set) var said: String?
+    /// How many pills `HeldRow` shows now.
+    var rows: Int { [waiting != nil, savedBy != nil, said != nil].count { $0 } }
+    /// Told each time the row is worked out, for what lies above it.
+    @ObservationIgnored var rowsChanged: (() -> Void)?
 
     @ObservationIgnored private unowned let editor: OpenEditor
     @ObservationIgnored private var placed: [HeldMark] = []
@@ -206,7 +210,8 @@ final class HeldPage {
         if waiting != next { waiting = next }
         let by = path == nil ? nil : saved.last.map { AIHistoryReader.agentName($0.turn) }
         if savedBy != by { savedBy = by }
-        editor.view?.leaveRoom(below: CGFloat([next != nil, by != nil, said != nil].count { $0 }) * HeldRow.height)
+        editor.view?.leaveRoom(below: CGFloat(rows) * HeldRow.height)
+        rowsChanged?()
     }
 
     private func startSavedTime() {

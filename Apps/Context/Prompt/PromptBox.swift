@@ -169,7 +169,11 @@ final class PromptBox: ObservableObject {
 
     /// Adds the box to a window's content. Nothing is drawn until it is asked for.
     func install(in container: NSView, environment: PromptEnvironment) {
+        env?.editor.held.rowsChanged = nil
         env = environment
+        // The row about held changes comes and goes under the box a moment
+        // after the changes do, and the box makes way for it.
+        environment.editor.held.rowsChanged = { [weak self] in self?.place() }
         overlay?.removeFromSuperview()
         band?.removeFromSuperview()
         let band = PromptBand(box: self)
@@ -240,7 +244,7 @@ final class PromptBox: ObservableObject {
         var lift: CGFloat = Self.bottomMargin
         if view?.vimStatus.mode != nil { lift = VimLine.height + 8 }
         if let taken = env?.takenBelow() { lift = taken }
-        if let held = env?.editor.held, held.waiting != nil || held.savedBy != nil || held.said != nil { lift += HeldRow.height + 8 }
+        if let rows = env?.editor.held.rows, rows > 0 { lift += CGFloat(rows) * HeldRow.height + 8 }
         if columnWidth != column { columnWidth = column }
         if width.constant != column + 2 * Self.bleed { width.constant = column + 2 * Self.bleed }
         let x = frame.midX

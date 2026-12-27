@@ -48,16 +48,19 @@ private final class Spy: EditorExtension {
         #expect(tv.string == text && spy.keys == 2)
     }
 
-    /// 1,500 random edits end in the text a plain string model ends in, with
-    /// and without an extension and with typewriter scroll on, and undo takes
-    /// each back the same number of steps to the start.
-    @Test func withoutAnExtensionNothingDiffers() throws {
+    /// The page keeps this many steps and lets the oldest go.
+    private static let keptSteps = 500
+
+    /// Random edits end in the text a plain string model ends in, with and
+    /// without an extension and with typewriter scroll on. Undo then goes back
+    /// only through texts the page really had, in both the same number of
+    /// steps: to the start, or as far as the page keeps steps.
+    @Test(arguments: [480, 1_500]) func withoutAnExtensionNothingDiffers(edits: Int) throws {
         let start = "Title\nsome words here\n- item"
-        var rng = SystemRandomNumberGenerator()
-        let seed = (0..<1500).map { _ in Int.random(in: 0..<1000, using: &rng) }
-        // The model: what the same keys do to a string.
-        var model = start as NSString, caret = model.length
-        for n in seed {
+        let keys = (0..<edits).map { _ in Int.random(in: 0..<1000) }
+        // The model: what the same keys do to a string, and every text on the way.
+        var model = start as NSString, caret = model.length, texts = [start]
+        for n in keys {
             switch n % 5 {
             case 0, 1, 2:
                 model = model.replacingCharacters(in: NSRange(location: caret, length: 0), with: String(UnicodeScalar(UInt8(97 + n % 26)))) as NSString
@@ -66,6 +69,7 @@ private final class Spy: EditorExtension {
             default:
                 if caret > 0 { model = model.replacingCharacters(in: NSRange(location: caret - 1, length: 1), with: "") as NSString; caret -= 1 }
             }
+            if texts.last != model as String { texts.append(model as String) }
         }
         func run(install: Bool, typewriter: Bool) throws -> (String, Int) {
             let was = ContextSettings.shared.general.typewriterScroll
@@ -77,7 +81,7 @@ private final class Spy: EditorExtension {
             EditorSwitches.didChange()
             if install { tv.install([Spy()], scroll: try #require(tv.enclosingScrollView)) }
             tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
-            for n in seed {
+            for n in keys {
                 switch n % 5 {
                 case 0, 1, 2: desk.type(String(UnicodeScalar(UInt8(97 + n % 26))), into: tv)
                 case 3: tv.setSelectedRange(NSRange(location: n % (tv.string as NSString).length, length: 0))
@@ -85,15 +89,22 @@ private final class Spy: EditorExtension {
                 }
             }
             let text = tv.string
-            var undos = 0
-            while tv.nextStep(undo: true) != nil, undos < 5000 { tv.stepThroughHistory(undo: true); undos += 1 }
-            #expect(tv.string == start, "everything undone")
+            var undos = 0, at = texts.count - 1
+            while tv.nextStep(undo: true) != nil, undos < 5000 {
+                tv.stepThroughHistory(undo: true)
+                undos += 1
+                let now = tv.string
+                at = try #require(texts[..<at].lastIndex(of: now), "undo \(undos) gave a text the page never had; keys \(keys)")
+            }
+            #expect(undos <= Self.keptSteps)
+            // Only when there were more steps than are kept does it stop short.
+            if undos < Self.keptSteps { #expect(tv.string == start, "everything undone; keys \(keys)") }
             return (text, undos)
         }
         let plain = try run(install: false, typewriter: false)
         let watched = try run(install: true, typewriter: true)
-        #expect(plain.0 == model as String, "the plain page is what the model says")
-        #expect(watched.0 == plain.0 && watched.1 == plain.1)
+        #expect(plain.0 == model as String, "the plain page is what the model says; keys \(keys)")
+        #expect(watched.0 == plain.0 && watched.1 == plain.1, "keys \(keys)")
     }
 
     /// A key at 100 KB with typewriter scroll on. The limit is far above what
@@ -127,11 +138,14 @@ private final class Spy: EditorExtension {
         var asked = 0
         tv.onTab = { asked += 1; return true }
         tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
-        tv.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: tv.selectedRange())
-        #expect(tv.hasMarkedText())
-        tv.keyDown(with: key("\t", code: 48, in: try #require(tv.window)))
-        tv.keyDown(with: key("\r", code: 36, in: try #require(tv.window)))
-        #expect(asked == 0 && spy.keys == 0, "neither the :: list nor an extension sees them")
+        // Each key meets an open composition: the first one may end it, and
+        // the next would then rightly be the page's.
+        for (character, code) in [("\t", UInt16(48)), ("\r", 36)] {
+            tv.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: tv.selectedRange())
+            try #require(tv.hasMarkedText())
+            tv.keyDown(with: key(character, code: code, in: try #require(tv.window)))
+            #expect(asked == 0 && spy.keys == 0, "neither the :: list nor an extension sees key \(code)")
+        }
         tv.unmarkText()
         tv.keyDown(with: key("\t", code: 48, in: try #require(tv.window)))
         #expect(asked == 1)

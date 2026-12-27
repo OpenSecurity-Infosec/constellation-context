@@ -60,7 +60,8 @@ import Testing
         defer { desk.close() }
         let box = desk.controller.prompt
         await answered(desk)
-        desk.controller.switchPad(.clipboard)
+        // A note with words of its own: about an empty one nothing is sent.
+        desk.controller.newNoteWithText("Ashgrove notes\nthe portal moves in March\n")
         _ = box.dropIfNoteMoved()
         let tap = AskTap(reply: "ANSWER\nSecond.")
         desk.controller.aiClient = { ModelClient(apiKey: "made-up", transport: tap) }
@@ -69,7 +70,10 @@ import Testing
         box.field.string = "again"
         box.send()
         await until("sent") { !tap.sent.isEmpty }
-        #expect(!(tap.sent.first ?? "").contains("STRAY ANSWER"), "the other note's exchange stays out")
+        let sent = try #require(tap.sent.first)
+        #expect(sent.contains("the portal moves in March"), "it is about the note that is open now")
+        #expect(!sent.contains("STRAY ANSWER") && !sent.contains("who?"), "the other note's exchange stays out")
+        #expect(!sent.contains("Priya"), "and so do its words")
     }
 
     @Test func typingInTheNoteTakesTheAnswerAway() async throws {

@@ -72,6 +72,21 @@ import Testing
 
     func pixels(_ data: Data) throws -> NSBitmapImageRep { try #require(NSBitmapImageRep(data: data)) }
 
+    /// A pixel's sRGB numbers, as whoever opens the file sees them. `colorAt`
+    /// calls them another RGB space, so converting its color shifts them.
+    func color(_ rep: NSBitmapImageRep, x: Int, y: Int) throws -> (red: CGFloat, green: CGFloat, blue: CGFloat) {
+        let image = try #require(rep.cgImage?.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        var bytes = [UInt8](repeating: 0, count: 4)
+        try bytes.withUnsafeMutableBytes { buffer in
+            try #require(CGContext(
+                data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)).draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        try #require(bytes[3] == 255, "nothing was drawn")
+        return (CGFloat(bytes[0]) / 255, CGFloat(bytes[1]) / 255, CGFloat(bytes[2]) / 255)
+    }
+
     func body(_ tap: AskTap) -> String { tap.sent.joined() }
 
     // MARK: - Proof: a secret in the circled region is blacked out, in the picture and in the data
@@ -92,13 +107,13 @@ import Testing
         let png = try #require(region.picture)
         let rep = try pixels(png.data)
         let part = region.rect
-        func at(_ x: Double, _ y: Double) throws -> NSColor {
+        func at(_ x: Double, _ y: Double) throws -> (red: CGFloat, green: CGFloat, blue: CGFloat) {
             let px = Int((x - part.minX) / part.width * Double(rep.pixelsWide)), py = Int((y - part.minY) / part.height * Double(rep.pixelsHigh))
-            return try #require(rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB))
+            return try color(rep, x: px, y: py)
         }
         for point in [(540.0, 245.0), (480 + 400.0, 245.0)] {
             let color = try at(point.0, point.1)
-            #expect(color.redComponent < 0.02 && color.greenComponent < 0.02 && color.blueComponent < 0.02, "black at \(point)")
+            #expect(color.red < 0.02 && color.green < 0.02 && color.blue < 0.02, "black at \(point)")
         }
         // The question goes out with neither form of the secret.
         ask.model.words = "What is \(Self.token) for?"
@@ -148,9 +163,9 @@ import Testing
         defer { ask.close() }
         let region = try #require(ask.region)
         let rep = try pixels(try #require(region.picture).data)
-        let corner = try #require(rep.colorAt(x: rep.pixelsWide - 3, y: rep.pixelsHigh - 3)?.usingColorSpace(.sRGB))
+        let corner = try color(rep, x: rep.pixelsWide - 3, y: rep.pixelsHigh - 3)
         let page = try #require(ContextTheme.color(.deep).usingColorSpace(.sRGB))
-        #expect(abs(corner.redComponent - page.redComponent) < 0.03 && abs(corner.blueComponent - page.blueComponent) < 0.03)
+        #expect(abs(corner.red - page.redComponent) < 0.01 && abs(corner.green - page.greenComponent) < 0.01 && abs(corner.blue - page.blueComponent) < 0.01, "\(corner) \(page)")
     }
 
     @Test func aPictureThatCannotBePaintedIsNeverSent() throws {
