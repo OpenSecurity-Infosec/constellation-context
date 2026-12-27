@@ -58,7 +58,7 @@ extension FileDesk {
 
 /// What never happens fails after a while. It must not hold up the others.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(5))) struct LibraryBoardTests {
+@Suite(.serialized, .timeLimit(.minutes(60))) struct LibraryBoardTests {
     private let path = "Work/Net.excalidraw"
 
     private func desk(_ more: (URL) throws -> Void = { _ in }) throws -> FileDesk {

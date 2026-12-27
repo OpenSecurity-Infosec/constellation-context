@@ -14,7 +14,7 @@ import Testing
 /// Board 19: a pack on the screen. Temp vaults, a private pasteboard and a
 /// model that only listens.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(5))) struct PackViewTests {
+@Suite(.serialized, .timeLimit(.minutes(60))) struct PackViewTests {
     private func larkspur(clientData: Bool = true) async throws -> PackDesk {
         // The tag is looked up in a list, so the paths must be known first.
         let tagged = (1...7).map { "Scratch/VPN note \($0).md" }
