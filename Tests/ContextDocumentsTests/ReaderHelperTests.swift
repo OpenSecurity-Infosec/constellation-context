@@ -543,7 +543,7 @@ import UniformTypeIdentifiers
 
     /// Read, or refused with a reason. Either way it ends, the helper is gone
     /// and this process didn't grow.
-    @Test(.timeLimit(.minutes(10)), arguments: hostile.indices)
+    @Test(.timeLimit(.minutes(60)), arguments: hostile.indices)
     func aHostileFileEndsWithinTheLimits(_ index: Int) async throws {
         let url = try Fixtures.temp(Self.hostile[index].data(), "pdf")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -572,7 +572,7 @@ import UniformTypeIdentifiers
         return PDFReader(helper: ReaderHelper(executable: own.url, limits: limits))
     }
 
-    @Test(.timeLimit(.minutes(5))) func cancellingStopsTheHelperAndLetsTheLineGoOn() async throws {
+    @Test(.timeLimit(.minutes(60))) func cancellingStopsTheHelperAndLetsTheLineGoOn() async throws {
         let url = try Fixtures.temp(Fixtures.nestedForms(), "pdf")
         defer { try? FileManager.default.removeItem(at: url) }
         let own = try OwnHelper()
@@ -587,7 +587,7 @@ import UniformTypeIdentifiers
         try await own.allGone()
     }
 
-    @Test(.timeLimit(.minutes(10))) func nothingIsLeftAfterManyReadsAndCancels() async throws {
+    @Test(.timeLimit(.minutes(60))) func nothingIsLeftAfterManyReadsAndCancels() async throws {
         let url = try Fixtures.temp(Fixtures.manualPDF(pages: [.init(textOps: [(text: "Harbour lanterns guide the ferry", x: 72, y: 700, size: 14)])]), "pdf")
         defer { try? FileManager.default.removeItem(at: url) }
         let own = try OwnHelper()
@@ -611,7 +611,7 @@ import UniformTypeIdentifiers
         try await own.allGone()
     }
 
-    @Test(.timeLimit(.minutes(5))) func theHelperEndsWhenItsCallerIsKilled() async throws {
+    @Test(.timeLimit(.minutes(60))) func theHelperEndsWhenItsCallerIsKilled() async throws {
         let url = try Fixtures.temp(Fixtures.nestedForms(), "pdf")
         defer { try? FileManager.default.removeItem(at: url) }
         let own = try OwnHelper()

@@ -65,14 +65,19 @@ final class StretchDesk {
     func close() { desk.close() }
 
     func until(_ what: String = "", _ condition: () -> Bool) async {
-        let end = ContinuousClock.now + .seconds(120)
-        while !condition(), ContinuousClock.now < end {
+        // The others have their text size only while this one sleeps.
+        var isLent = false
+        let came = await waitInTurns(what, pump: {
             desk.pump(0.005)
-            if Self.ownSize != nil { ContextSettings.shared.fontSize = Self.othersSize }
-            try? await Task.sleep(for: .milliseconds(2))
-            takeSizeBack()
+            guard Self.ownSize != nil else { return }
+            ContextSettings.shared.fontSize = Self.othersSize
+            isLent = true
+        }) {
+            if isLent { takeSizeBack() }
+            isLent = false
+            return condition()
         }
-        #expect(condition(), "\(what)")
+        #expect(came, "\(what): open \(ext.session != nil), says \(ext.session?.message ?? "nothing"), asked \(transport.bodies.count) times")
     }
 
     private func takeSizeBack() {
