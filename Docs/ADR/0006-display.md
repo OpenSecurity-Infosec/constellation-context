@@ -17,9 +17,17 @@ Confirmed delivery, `ask` and `look` use one-use UUID links. Only an opaque iden
 
 The Vision calls for the page to stay ready for typing. A single non-activating panel lets the person accept a delayed note, answer one question or consent to sharing the current saved selection and a picture of the visible text. Dismissal, switching pages or expiry gives the caller no page content.
 
+`show` sends a single original or a temporary walkthrough over the same one-use link mechanism. The sender receives a dispatch receipt. The app waits for the person to choose Open because it cannot verify who initiated a presentation. Escape returns the original editor, its selection and its scroll position. `look` renders saved text using the editor’s visible character range, excluding collapsed front matter. It never captures the desktop.
+
+The optional `experimental.workspaceScope.id` in MCP initialization identifies the resolved vault by a digest of its path. A registration with `display.scoped` requires the caller to bind this identifier to the request before sending any tool arguments. A restarted client must verify the binding again. A different path stops the request, including a retry after a lost save reply. Replacing a folder at the same location is outside this check.
+
+Handing a checkbox to an AI and taking it back are explicit Note menu actions. They give the person control over where progress can appear without putting another control on the canvas. The AI can `take` only its own handed lines. `report` applies through the existing undoable turn mechanism and rechecks the AI’s current permission. Taking back a line stops future reports and leaves earlier work untouched. The AI cannot recall a task or tick the checkbox through these tools.
+
 ## Consequences
 
-The caller owns the user's intent, retry key and fallback. Reuse the key for retries within the ledger's 30 days. Keep the returned path after a successful save and retry only display. Launch Services accepting a link alone cannot prove that the editor received focus. Client identity is self-reported.
+The caller owns the user's intent, retry key and fallback. For a write-up it must supply real source paths. Direct dictation can omit them. Reserve the provider across restarts before saving or claiming a checkbox. Reuse the key for retries within the ledger's 30 days. Keep the returned path after a successful save and retry only display. Launch Services accepting a link alone cannot prove that the editor received focus. Client identity is self-reported.
+
+An unfinished handoff keeps a note snapshot under `.context/handed` for relocation after edits. Context blacks out recognized secrets across the whole note before recording the snapshot. It keeps line numbers and uses offsets from the original file for the edit. A matching prose line after an edit makes an otherwise unique checkbox ambiguous. Finishing or recalling clears the snapshot and the task text. After one hour of silence a different session of the same AI may take over. The old session's key stays bound so a retry cannot take a different line. The queue needs the same protection as the vault.
 
 ## Alternatives considered
 

@@ -39,6 +39,9 @@ struct HandedLine: Codable, Equatable {
     var given = ""
     let handed: Date
     var claim: Claim?
+    /// Old request keys cannot silently acquire the next checkbox after a
+    /// recall or another session taking over. Only hashes are retained.
+    var retiredKeys: [String]?
     var reports: [Report] = []
     var closed: Date?
 
@@ -65,6 +68,8 @@ public enum HandedLineCommand: Equatable, Sendable {
     /// Only for the person's own action. `line` counts from 0 and `text` is
     /// what they saw there. `to` is the name the AI connects with.
     case hand(Pad, note: UUID, line: Int, text: String, to: String, at: Date)
+    /// Only the person can stop future reports on this checkbox.
+    case recall(Pad, note: UUID, line: Int, text: String, from: String, at: Date)
     /// For the AI it was handed to. The same key gets the same line.
     case take(id: String, agent: String, key: String, at: Date)
     case report(HandedLineReport, saving: AgentEditSaving, at: Date)
@@ -100,6 +105,7 @@ public struct HandedLineReport: Equatable, Sendable {
 public enum HandedLineReply: Equatable, Sendable {
     /// `isNew` is false when this AI already had the line.
     case handed(isNew: Bool)
+    case recalled
     case taken(TakenLine)
     case reported(ReportedLine)
 }

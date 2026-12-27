@@ -71,6 +71,20 @@ private func call(_ json: String, _ api: Automation) async -> Data? {
     await MCP.respond(Data(json.utf8), automation: api)
 }
 
+@Test func workspaceScopeIsStableAndDoesNotDiscloseTheVaultPath() async throws {
+    let (api, root) = try makeAutomation(), (other, second) = try makeAutomation()
+    defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: second) }
+    func scope(_ client: Automation) async throws -> String {
+        let result = try callResult(await call(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#, client))
+        let capability = result["capabilities"]?.objectValue?["experimental"]?.objectValue?["workspaceScope"]?.objectValue
+        return try #require(capability?["id"]?.stringValue)
+    }
+    let first = try await scope(api)
+    #expect(first.count == 64 && !first.contains(root.lastPathComponent))
+    #expect(try await scope(Automation(vault: BaseVault(root: root))) == first)
+    #expect(try await scope(other) != first)
+}
+
 @Test func versionNegotiationEchoesSupportedOrFallsBackToNewest() async throws {
     let (api, root) = try makeAutomation()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -178,7 +192,7 @@ private func call(_ json: String, _ api: Automation) async -> Data? {
     defer { try? FileManager.default.removeItem(at: root) }
     let reply = await call(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, api)
     let tools = try #require(try callResult(reply)["tools"]?.arrayValue)
-    #expect(tools.count == 14)
+    #expect(tools.count == 17)
     for entry in tools {
         let tool = try #require(entry.objectValue)
         #expect(tool["title"]?.stringValue?.isEmpty == false)
@@ -204,7 +218,8 @@ private func call(_ json: String, _ api: Automation) async -> Data? {
     #expect(hint("read_pack") == true)
     #expect(hint("read_skill") == true)
     #expect(hint("ask") == false && hint("look") == false)
-    #expect(api.registry.names == ["list_projects", "print_context", "add_document", "create_note", "show_note", "read_note", "read_file", "search_context", "edit", "undo", "read_pack", "read_skill", "ask", "look"])
+    #expect(hint("show") == false && hint("take") == false && hint("report") == false)
+    #expect(api.registry.names == ["list_projects", "print_context", "add_document", "create_note", "show_note", "read_note", "read_file", "search_context", "edit", "undo", "read_pack", "read_skill", "ask", "look", "show", "take", "report"])
 }
 
 @Test func malformedEmptyBatchNotificationAndIdShapesSurvive() async throws {

@@ -7,6 +7,7 @@ extension ContextWindowController {
     enum HandedOver: Equatable {
         case handed(mayAnswer: Bool)
         case alreadyHanded
+        case recalled
         case refused(HandedLineError)
         case failed
 
@@ -15,6 +16,8 @@ extension ContextWindowController {
             case .handed(mayAnswer: true): "Handed to \(name). The answer comes below the line."
             case .handed(mayAnswer: false): "Handed to \(name), but it may only read. To let it answer here, change that in Settings, AIs."
             case .alreadyHanded: "\(name) already has this line."
+            case .recalled: "Took the checkbox back. \(name) can no longer report on it."
+            case .refused(.noSuchLine): "No matching checkbox was handed to \(name)."
             case .refused(.notCheckbox): "Put the cursor on a line with a checkbox and something to do."
             case .refused(.ticked): "This line is already ticked."
             case .refused(.notShared): "This note is kept from AIs, so the line was not handed over."
@@ -28,8 +31,8 @@ extension ContextWindowController {
     func handLineToServitor() { handLine(to: "servitor", called: "Servitor") }
 
     /// `agent` is the name the AI connects with.
-    func handLine(to agent: String, called name: String) {
-        let message = handLine(to: agent).message(for: name)
+    func handLine(to agent: String, called name: String, recalling: Bool = false) {
+        let message = handLine(to: agent, recalling: recalling).message(for: name)
         switch aiState {
         case .idle, .failed:
             aiState = .failed(message)
@@ -40,8 +43,9 @@ extension ContextWindowController {
     }
 
     /// Hands over the line without a word to the person.
-    func handLine(to agent: String, at now: Date = Date()) -> HandedOver {
-        guard let view = ContextTextView.active, view.window === window else { return .refused(.notCheckbox) }
+    func handLine(to agent: String, at now: Date = Date(), recalling: Bool = false) -> HandedOver {
+        guard walkthrough == nil, prompt.phase != .solid, let view = editor.view, view.window === window,
+              !view.hasMarkedText() else { return .refused(.notCheckbox) }
         flushNow()
         let text = view.string as NSString, selection = view.selectedRange()
         // The text on the page and the text that was saved are the same now.
@@ -51,6 +55,11 @@ extension ContextWindowController {
         guard selection.length == 0 || NSMaxRange(selection) <= NSMaxRange(line) else { return .refused(.notCheckbox) }
         let number = text.substring(to: line.location).utf8.count { $0 == 0x0A }
         do {
+            if recalling {
+                let command = HandedLineCommand.recall(pad, note: noteID, line: number, text: text.substring(with: line), from: agent, at: now)
+                guard case .handedLine(.recalled) = try workspace.apply(.handedLine(command), patience: .milliseconds(200)) else { return .failed }
+                return .recalled
+            }
             let command = HandedLineCommand.hand(pad, note: noteID, line: number, text: text.substring(with: line), to: agent, at: now)
             guard case .handedLine(.handed(let isNew)) = try workspace.apply(.handedLine(command), patience: .milliseconds(200)) else { return .failed }
             guard isNew else { return .alreadyHanded }

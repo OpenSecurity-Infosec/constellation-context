@@ -78,6 +78,11 @@ import Testing
     }
 
     @Test func aCopyBesideItIsAmbiguous() {
+        let home = "# Home\n- [ ] Call the bank\n# Work\nCall the bank\n"
+        let work = "# Home\nCall the bank\n# Work\n- [ ] Call the bank\n"
+        #expect(found(1, home, work) == nil)
+        let prose = list.replacingOccurrences(of: "- [ ] Call", with: "Call")
+        #expect(found(2, list, prose + "\nLater\n- [ ] Call the bank\n") == nil)
         #expect(found(2, list, list.replacingOccurrences(of: "- [ ] Call the bank\n", with: "- [ ] Call the bank\n- [ ] Call the bank\n")) == nil)
         // One pasted elsewhere isn't.
         #expect(NoteLines(list + "\nLater\n- [ ] Call the bank\n").place(of: 2, from: NoteLines(list)) == 2)

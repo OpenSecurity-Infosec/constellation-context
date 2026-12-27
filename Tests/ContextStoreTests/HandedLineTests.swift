@@ -85,6 +85,45 @@ private let list = "# Trip\n- [ ] Find a venue\n- [ ] Call the bank\nplain words
 
     // MARK: Taking
 
+    @Test func thePersonCanRevokeAClaimWithoutChangingTheNote() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        let first = try #require(try b.take())
+        try b.hand(2)
+        let recall = HandedLineCommand.recall(.scratch, note: b.note, line: 1, text: "- [ ] Find a venue", from: "helper", at: b.now)
+        try b.ws.apply(.handedLine(recall))
+        #expect(throws: HandedLineError.noSuchLine) { try b.report(first.claim, "Late") }
+        #expect(try b.take() == nil)
+        #expect(try b.take("fresh")?.text == "Call the bank")
+        #expect(try b.text() == list)
+        #expect(b.records.first(where: { $0.closed != nil })?.base.isEmpty == true)
+    }
+
+    @Test func retryCannotMoveToAnotherCheckboxEvenWithAStaleList() throws {
+        let b = try HandBench(list)
+        try b.hand(1)
+        b.now += 1
+        try b.hand(2)
+        let pending = b.ws.handedLines(for: "helper", key: "k", at: b.now)
+        let second = try #require(pending.last)
+        #expect(try b.take()?.text == "Find a venue")
+        #expect(throws: HandedLineError.noSuchLine) {
+            try b.ws.apply(.handedLine(.take(id: second.id, agent: "helper", key: "k", at: b.now)))
+        }
+        try b.put(list.replacingOccurrences(of: "- [ ] Find a venue\n", with: ""))
+        #expect(try b.take() == nil)
+        #expect(try b.take("other")?.text == "Call the bank")
+    }
+
+    @Test func omittedPassagesPreventHandoff() throws {
+        let b = try HandBench(list)
+        let hash = NoteVersion.fullHash(list.utf8)
+        let companion = "---\nsource: \(b.url.lastPathComponent)\nsource_hash: \(hash)\nleave_out: [p1]\n---\n"
+        try Data(companion.utf8).write(to: b.url.appendingPathExtension("md"))
+        #expect(throws: HandedLineError.notShared) { try b.hand(1) }
+        #expect(b.records.isEmpty)
+    }
+
     @Test func eachAIGetsItsOwnLinesOldestFirstAndARetryTheSame() throws {
         let b = try HandBench(list)
         try b.hand(2)
@@ -121,6 +160,10 @@ private let list = "# Trip\n- [ ] Find a venue\n- [ ] Call the bank\nplain words
         b.now += 2
         let second = try #require(try b.take("b"))
         #expect(second.claim != first.claim)
+        // The working report inserted a line before the next checkbox.
+        let next = try #require(try b.text().components(separatedBy: "\n").firstIndex(of: "- [ ] Call the bank"))
+        try b.hand(next)
+        #expect(try b.take("a") == nil)
         #expect(throws: HandedLineError.noSuchLine) { try b.report(first.claim, "Late", key: "late") }
     }
 
@@ -128,6 +171,10 @@ private let list = "# Trip\n- [ ] Find a venue\n- [ ] Call the bank\nplain words
         let b = try HandBench(list)
         try b.hand(1)
         try b.put(list.replacingOccurrences(of: "[ ] Find", with: "[x] Find"))
+        #expect(try b.take() == nil)
+        try b.put(list.replacingOccurrences(of: "- [ ] Find", with: "Find"))
+        #expect(try b.take() == nil)
+        try b.put(list.replacingOccurrences(of: "- [ ] Find", with: "Find") + "\nElsewhere\n- [ ] Find a venue\n")
         #expect(try b.take() == nil)
         try b.put(list.replacingOccurrences(of: "- [ ] Find a venue\n", with: ""))
         #expect(try b.take() == nil)
@@ -138,11 +185,40 @@ private let list = "# Trip\n- [ ] Find a venue\n- [ ] Call the bank\nplain words
     @Test func aSecretIsBlackedOutAsInTheWholeNote() throws {
         let b = try HandBench("- [ ] Log in with password: hunter2horse9 and look\n")
         try b.hand(0)
+        #expect(!String(decoding: b.records[0].base, as: UTF8.self).contains("hunter2horse9"))
         let taken = try #require(try b.take())
         #expect(!taken.text.contains("hunter2horse9"))
         #expect(taken.text.contains(BlackOut.mark))
         #expect(try b.report(taken.claim, "Looked").state == .saved)
+        #expect(b.records[0].given.isEmpty && b.records[0].base.isEmpty)
+        #expect(try b.take()?.text == "")
         #expect(try b.text() == "- [ ] Log in with password: hunter2horse9 and look\n  - Helper: Looked\n")
+    }
+
+    @Test func passwordsCannotBeUsedToDistinguishCheckboxes() throws {
+        let first = "- [ ] Log in with password: hunter2horse9 and look\n"
+        let second = "- [ ] Log in with password: hunter3horse8 and look\n"
+        let b = try HandBench("# Home\n" + first + "# Work\n" + second)
+        #expect(throws: HandedLineError.notShared) { try b.hand(1) }
+        try b.put("# Home\n" + first)
+        try b.hand(1)
+        let taken = try #require(try b.take())
+        let swapped = "# Home\n" + second + "# Work\n" + first
+        try b.put(swapped)
+        #expect(try b.take() == nil)
+        #expect(throws: HandedLineError.lineGone) { try b.report(taken.claim, "Yes") }
+        #expect(try b.text() == swapped)
+    }
+
+    @Test func progressDoesNotArchivePasswordsFromOtherLines() throws {
+        let b = try HandBench("password: hunter2horse9\n- [ ] Call the bank\n")
+        try b.hand(1)
+        let taken = try #require(try b.take())
+        #expect(taken.text == "Call the bank")
+        try b.report(taken.claim, "Calling", .working, key: "progress")
+        #expect(!String(decoding: b.records[0].base, as: UTF8.self).contains("hunter2horse9"))
+        #expect(try b.report(taken.claim, "Done").state == .saved)
+        #expect(try b.text() == "password: hunter2horse9\n- [ ] Call the bank\n  - Helper (working): Calling\n  - Helper: Done\n")
     }
 
     // MARK: Reporting
@@ -248,11 +324,28 @@ private let list = "# Trip\n- [ ] Find a venue\n- [ ] Call the bank\nplain words
         #expect(try b.report(claim, "Yes").reworded == "Find a venue for twenty")
     }
 
+    @Test func swappingProseAndCheckboxCannotMoveTheClaim() throws {
+        let home = "# Home\n- [ ] Call the bank\n# Work\nCall the bank\n"
+        let work = "# Home\nCall the bank\n# Work\n- [ ] Call the bank\n"
+        let b = try HandBench(home)
+        try b.hand(1)
+        try b.put(work)
+        #expect(try b.take() == nil)
+        try b.put(home)
+        let claim = try #require(try b.take()).claim
+        try b.put(work)
+        #expect(try b.take() == nil)
+        #expect(throws: HandedLineError.lineGone) { try b.report(claim, "Done") }
+        #expect(try b.text() == work)
+    }
+
     @Test func aLineThatIsGoneOrDoubledStopsTheAnswer() throws {
         let b = try HandBench(list)
         try b.hand(1)
         let claim = try #require(try b.take()).claim
-        for now in ["# Trip\n- [ ] Call the bank\n", list.replacingOccurrences(of: "- [ ] Find a venue\n", with: "- [ ] Find a venue\n- [ ] Find a venue\n")] {
+        for now in ["# Trip\n- [ ] Call the bank\n", list.replacingOccurrences(of: "- [ ] Find", with: "Find"),
+                    list.replacingOccurrences(of: "- [ ] Find", with: "Find") + "\nElsewhere\n- [ ] Find a venue\n",
+                    list.replacingOccurrences(of: "- [ ] Find a venue\n", with: "- [ ] Find a venue\n- [ ] Find a venue\n")] {
             try b.put(now)
             #expect(throws: HandedLineError.lineGone) { try b.report(claim, "Yes") }
             #expect(try b.text() == now)

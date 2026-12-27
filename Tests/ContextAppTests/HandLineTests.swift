@@ -9,6 +9,18 @@ import Testing
 @MainActor @Suite(.serialized) struct HandLineTests {
     private func records(_ desk: Desk) -> [HandedLine] { HandedLineFiles(vault: desk.vault).all() }
 
+    @Test func theMenuHandsTheSelectedLineToTheNamedClient() throws {
+        let desk = try Desk("- [ ] Call the bank")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        let selection = tv.selectedRange()
+        let item = try #require(desk.controller.noteMenuItems(for: .menuBar).first { $0.accessibilityIdentifier() == "note.handLine" })
+        let action = try #require(item.action)
+        #expect(NSApp.sendAction(action, to: item.target, from: item))
+        #expect(records(desk).map(\.agent) == ["servitor"])
+        #expect(tv.selectedRange() == selection)
+    }
+
     @Test func handsOverTheLineAtTheCursorWithWhatWasJustTyped() throws {
         let desk = try Desk("Sample\n- [ ] Find a venue\n- [ ] Call the bank")
         defer { desk.close() }

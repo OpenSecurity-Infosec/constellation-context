@@ -1,4 +1,5 @@
 import ContextDomain
+import CryptoKit
 import Foundation
 
 /// The stdio MCP server: one JSON-RPC message per line in, one per line out.
@@ -120,7 +121,9 @@ extension MCP {
             let name = params?["clientInfo"]?.objectValue?["name"]?.stringValue
             automation.session.app = ClientApp.named(name)
             automation.session.agent = AgentName.clean(name)
-            return resultObject(id: id, value: initializeResult(params: params))
+            let root = automation.workspace.vault.root.resolvingSymlinksInPath().standardizedFileURL
+            let scope = SHA256.hash(data: Data(root.path.utf8)).map { String(format: "%02x", $0) }.joined()
+            return resultObject(id: id, value: initializeResult(params: params, scope: scope))
         case "ping":
             return resultObject(id: id, value: .object([:]))
         case "tools/list":
@@ -133,13 +136,16 @@ extension MCP {
         }
     }
 
-    static func initializeResult(params: [String: JSONValue]?) -> JSONValue {
+    static func initializeResult(params: [String: JSONValue]?, scope: String) -> JSONValue {
         let requested = params?["protocolVersion"]?.stringValue
         let version = requested.flatMap { supportedProtocolVersions.contains($0) ? $0 : nil }
             ?? latestProtocolVersion
         return .object([
             "protocolVersion": .string(version),
-            "capabilities": .object(["tools": .object(["listChanged": .bool(false)])]),
+            "capabilities": .object([
+                "tools": .object(["listChanged": .bool(false)]),
+                "experimental": .object(["workspaceScope": .object(["id": .string(scope)])]),
+            ]),
             "serverInfo": .object(["name": .string("contextctl"), "version": .string("1.0")]),
         ])
     }

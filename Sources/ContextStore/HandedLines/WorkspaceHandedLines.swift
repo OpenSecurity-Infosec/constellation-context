@@ -9,6 +9,8 @@ extension Workspace {
         switch command {
         case .hand(let pad, let note, let line, let text, let agent, let now):
             return try files.locked { try hand(pad, note, line, text, to: agent, at: now, files) }
+        case .recall(let pad, let note, let line, let text, let agent, let now):
+            return try files.locked { try recall(pad, note, line, text, from: agent, at: now, files) }
         case .take(let id, let agent, let key, let now):
             return .taken(try files.locked { try take(id, agent, NoteVersion.fullHash(key.utf8), at: now, files) })
         case .report(let report, let saving, let now):
@@ -16,12 +18,16 @@ extension Workspace {
         }
     }
 
-    /// Lines `agent` could take with this key, the one it already has first.
+    /// A retry must never move on to a different task, even if its original
+    /// note disappeared or became private.
     /// Look at each note before asking for its line; `take` decides.
     public func handedLines(for agent: String, key: String, at now: Date) -> [HandedLinePlace] {
         let key = NoteVersion.fullHash(key.utf8)
-        let free = HandedLineFiles(vault: vault).all().filter { $0.agent == agent && $0.isFree(for: key, at: now) }
-        return (free.filter { $0.claim?.key == key } + free.filter { $0.claim?.key != key }).compactMap(place)
+        let records = HandedLineFiles(vault: vault).all().filter { $0.agent == agent }
+        guard !records.contains(where: { $0.retiredKeys?.contains(key) == true }) else { return [] }
+        let free = records.filter { $0.isFree(for: key, at: now) }
+        if let mine = free.first(where: { $0.claim?.key == key }) { return [mine].compactMap(place) }
+        return free.compactMap(place)
     }
 
     /// The line behind what `take` gave this AI, whatever became of it.
@@ -33,7 +39,30 @@ extension Workspace {
         path(of: line).map { HandedLinePlace(id: line.id, path: $0) }
     }
 
-    // MARK: - The three commands
+    // MARK: - Commands
+
+    /// Revocation is local. The person can still take a line back when the
+    /// note has become private. Never change their note or any earlier answer.
+    private func recall(
+        _ pad: Pad, _ id: UUID, _ index: Int, _ text: String, from agent: String, at now: Date, _ files: HandedLineFiles
+    ) throws -> HandedLineReply {
+        guard let path = turnPath(of: store(for: pad).fileURL(id: id)), let note = turnNote(path) else { throw HandedLineError.changed }
+        let lines = NoteLines(note.bytes)
+        guard lines.lines.indices.contains(index), let seen = NoteLines(text).lines.first,
+              seen.box != .none, seen.words == lines.lines[index].words else { throw HandedLineError.changed }
+        let anchors = Self.anchors(lines)
+        let matches = files.all().filter {
+            $0.agent == agent && $0.closed == nil && $0.note == id && $0.pad == pad && anchors.place(of: $0.line, from: NoteLines(Array($0.base))) == index
+        }
+        guard matches.count == 1, var line = matches.first else { throw HandedLineError.noSuchLine }
+        if let key = line.claim?.key { line.retiredKeys = (line.retiredKeys ?? []) + [key] }
+        line.closed = now
+        line.claim = nil
+        line.base = Data()
+        line.given = ""
+        try files.save(line)
+        return .recalled
+    }
 
     private func hand(
         _ pad: Pad, _ id: UUID, _ index: Int, _ text: String, to agent: String, at now: Date, _ files: HandedLineFiles
@@ -48,31 +77,37 @@ extension Workspace {
             throw HandedLineError.changed
         }
         files.tidy(at: now)
+        let anchors = Self.anchors(lines)
+        guard anchors.lines[index].box == .open, Self.distinct(anchors, index) else { throw HandedLineError.notShared }
         for known in files.all() where known.agent == agent && known.closed == nil && self.path(of: known) == note.path {
-            if lines.place(of: known.line, from: NoteLines(Array(known.base))) == index { return .handed(isNew: false) }
+            if anchors.place(of: known.line, from: NoteLines(Array(known.base))) == index { return .handed(isNew: false) }
         }
         try files.save(HandedLine(
-            id: Self.freshID("h"), agent: agent, path: note.path, pad: pad, note: id, base: Data(note.bytes), line: index, handed: now
+            id: Self.freshID("h"), agent: agent, path: note.path, pad: pad, note: id, base: Data(anchors.bytes), line: index, handed: now
         ))
         return .handed(isNew: true)
     }
 
     private func take(_ id: String, _ agent: String, _ key: String, at now: Date, _ files: HandedLineFiles) throws -> TakenLine {
-        guard var line = files.all().first(where: { $0.id == id && $0.agent == agent }), line.isFree(for: key, at: now),
+        let records = files.all().filter { $0.agent == agent }
+        guard !records.contains(where: { $0.retiredKeys?.contains(key) == true || ($0.claim?.key == key && $0.id != id) }),
+              var line = records.first(where: { $0.id == id }), line.isFree(for: key, at: now),
               let path = path(of: line), let note = sharedNote(path, with: agent) else { throw HandedLineError.noSuchLine }
         if let claim = line.claim, line.closed != nil {
-            return TakenLine(claim: claim.id, path: note.path, text: line.given, isFinished: true)
+            return TakenLine(claim: claim.id, path: note.path, text: "", isFinished: true)
         }
-        let lines = NoteLines(note.bytes)
+        let lines = Self.anchors(NoteLines(note.bytes))
         let isMine = line.claim?.key == key
         // The person has done it, or took the line away.
         guard let index = lines.place(of: line.line, from: NoteLines(Array(line.base))),
+              lines.lines[index].box != .none, Self.distinct(lines, index),
               isMine || lines.lines[index].box != .ticked else { throw HandedLineError.noSuchLine }
         let claim = isMine ? line.claim : nil
+        if !isMine, let old = line.claim { line.retiredKeys = (line.retiredKeys ?? []) + [old.key] }
         let taken = claim ?? HandedLine.Claim(id: Self.freshID("w"), key: key, at: now)
         line.claim = taken
-        line.given = Self.covered(lines, index)
-        (line.path, line.base, line.line) = (note.path, Data(note.bytes), index)
+        line.given = lines.lines[index].words
+        (line.path, line.base, line.line) = (note.path, Data(lines.bytes), index)
         try files.save(line)
         return TakenLine(claim: taken.id, path: note.path, text: line.given, isFinished: false)
     }
@@ -113,6 +148,7 @@ extension Workspace {
             if report.progress != .working {
                 line.closed = now
                 line.base = Data()
+                line.given = ""
             }
             // If this fails, a retry sees in the turn that it is done.
             try? files.save(line)
@@ -152,10 +188,12 @@ extension Workspace {
         for _ in 0..<4 {
             guard let path = path(of: line), let note = sharedNote(path, with: line.agent) else { throw HandedLineError.noSuchLine }
             let lines = NoteLines(note.bytes)
-            guard let here = lines.place(of: index, from: base) else { throw HandedLineError.lineGone }
+            let anchors = Self.anchors(lines)
+            guard let here = anchors.place(of: index, from: base), anchors.lines[here].box != .none,
+                  lines.lines[here].box != .none, Self.distinct(anchors, here) else { throw HandedLineError.lineGone }
             let answer = lines.answer(report.text, by: Self.heading(report), below: here)
             guard let change = HandedLineChange.make(adding: answer, at: lines.end(ofItem: here), in: note.bytes) else { throw HandedLineError.besideSecret }
-            let words = Self.covered(lines, here)
+            let words = anchors.lines[here].words
             let request = AgentEditRequest(
                 path: note.path, base: note.version, changes: [change], turn: entry.turn, agent: line.agent,
                 did: "Answer to “\(CleanText.line(words, limit: 80))”"
@@ -169,9 +207,10 @@ extension Workspace {
                 }
             }
             // From the note as it is now, so the next report starts closer.
-            (line.path, line.base, line.line) = (note.path, Data(note.bytes), here)
-            if let after = turnNote(note.path), case let new = NoteLines(after.bytes), let now = new.place(of: here, from: lines) {
-                (line.base, line.line) = (Data(after.bytes), now)
+            (line.path, line.base, line.line) = (note.path, Data(anchors.bytes), here)
+            if let after = sharedNote(note.path, with: line.agent), case let new = Self.anchors(NoteLines(after.bytes)),
+               let now = new.place(of: here, from: anchors), new.lines[now].box != .none, Self.distinct(new, now) {
+                (line.base, line.line) = (Data(new.bytes), now)
             }
             return words == line.given ? nil : words
         }
@@ -217,24 +256,37 @@ extension Workspace {
     private func sharedNote(_ path: String, with agent: String) -> TurnNote? {
         guard let hidden = try? vault.hiddenFromAIs(), let note = turnNote(path),
               !hidden.hides(at: vault.url(forRelativePath: path)), !hidden.hides(note.url, Data(note.bytes)),
-              case let text = note.text, !Companion.isCompanion(text), CompanionRule(vault: vault).noneIsPrivate(for: note.url)
+              case let text = note.text, !Companion.isCompanion(text),
+              CompanionRule(vault: vault).verdict(for: note.url, bytes: Data(note.bytes)) == .whole
         else { return nil }
         if let pack = PackManifest(parsing: text), pack.clientData, !pack.lists(agent) { return nil }
         return note
     }
 
-    /// A line's words with secrets blacked out as the whole note tells them:
-    /// what makes one a secret may stand on the line before.
-    private static func covered(_ lines: NoteLines, _ index: Int) -> String {
-        let range = lines.lines[index].range
-        var out: [UInt8] = [], at = range.lowerBound
-        for spot in BlackOut.cover(String(decoding: lines.bytes, as: UTF8.self)).spots.map(\.source) where spot.overlaps(range) {
-            if spot.lowerBound > at { out += lines.bytes[at..<spot.lowerBound] }
-            out += Array(BlackOut.mark.utf8)
-            at = min(spot.upperBound, range.upperBound)
+    /// Redaction can make two different tasks identical even when their
+    /// contents swap. Never rely on position to decide between them.
+    private static func distinct(_ anchors: NoteLines, _ index: Int) -> Bool {
+        let words = anchors.lines[index].words
+        return !words.contains(BlackOut.mark) || !anchors.lines.indices.contains {
+            $0 != index && anchors.lines[$0].words == words
         }
-        out += lines.bytes[at..<range.upperBound]
-        return NoteLines(out).lines[0].words
+    }
+
+    /// Scan the whole note before recording a relocation snapshot. Keep the
+    /// line numbers even for a multiline secret. Only the original note's
+    /// byte offsets are used to insert an answer.
+    private static func anchors(_ lines: NoteLines) -> NoteLines {
+        let spots = BlackOut.cover(String(decoding: lines.bytes, as: UTF8.self)).spots
+        guard !spots.isEmpty else { return lines }
+        var out: [UInt8] = [], at = 0
+        for spot in spots.map(\.source) {
+            out += lines.bytes[at..<spot.lowerBound]
+            out += Array(BlackOut.mark.utf8)
+            for byte in lines.bytes[spot] where byte == 0x0A { out.append(byte) }
+            at = spot.upperBound
+        }
+        out += lines.bytes[at...]
+        return NoteLines(out)
     }
 
     private static func freshID(_ kind: String) -> String {

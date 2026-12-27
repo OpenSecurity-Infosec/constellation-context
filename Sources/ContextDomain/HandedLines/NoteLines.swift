@@ -97,6 +97,11 @@ public struct NoteLines: Sendable {
         guard !mine.words.isEmpty else { return nil }
         let there = base.lines.indices.filter { base.lines[$0].box != .none && base.lines[$0].words == mine.words }
         var here = lines.indices.filter { lines[$0].box != .none && lines[$0].words == mine.words }
+        // If the original became prose and a new box has the same words,
+        // neither is a safe destination for the answer.
+        // Counting prose lines misses a swap between two sections. After
+        // an edit, even one prose twin makes the identity uncertain.
+        if !here.isEmpty, lines.contains(where: { $0.box == .none && $0.words == mine.words }) { return nil }
         if here.isEmpty, !base.lines.contains(where: { $0.box == .none && $0.words == mine.words }) {
             // The person may have taken the box away.
             here = lines.indices.filter { lines[$0].words == mine.words }

@@ -46,6 +46,8 @@ private final class Made {
 
     /// The error's text, or nil when it was sent.
     func refusal(_ arguments: [String: JSONValue]) async throws -> String? {
+        let hello = #"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"clientInfo":{"name":"example"}}}"#
+        _ = await MCP.respond(Data(hello.utf8), automation: api)
         do { _ = try await api.call("show", arguments: arguments) } catch let error as ToolError { return error.message }
         return nil
     }
