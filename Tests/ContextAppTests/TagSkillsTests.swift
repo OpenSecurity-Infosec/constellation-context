@@ -42,12 +42,7 @@ final class TagBench {
     }
 
     func until(_ what: String, _ condition: () async -> Bool) async throws {
-        let end = ContinuousClock.now + .seconds(300)
-        while ContinuousClock.now < end {
-            if await condition() { return }
-            desk.pump(0.005)
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        if await waitInTurns(what, pump: { desk.pump(0.005) }, condition) { return }
         Issue.record("Waited too long: \(what)")
         throw CancellationError()
     }

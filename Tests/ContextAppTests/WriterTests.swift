@@ -83,12 +83,8 @@ final class WriterDesk {
 
     /// Until the test's condition holds. The limit only ends a hang.
     func until(_ what: String = "", _ condition: () -> Bool) async {
-        let end = ContinuousClock.now + .seconds(120)
-        while !condition(), ContinuousClock.now < end {
-            desk.pump(0.002)
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-        #expect(condition(), "\(what)")
+        let came = await waitInTurns(what, pump: { desk.pump(0.002) }) { condition() }
+        #expect(came, "\(what): asked \(transport.bodies.count) times, a suggester \(ext.suggester != nil)")
     }
 
     /// The same without letting another test in between, for one that has

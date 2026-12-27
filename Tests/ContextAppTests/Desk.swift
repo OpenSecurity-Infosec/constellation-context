@@ -181,3 +181,26 @@ extension Desk {
         pump(0.01)
     }
 }
+
+/// Waits until `condition` holds, a turn at a time. Hundreds of tests share
+/// the main thread, and on a busy Mac one turn can take many seconds, so time
+/// alone doesn't say that something hangs: it gives up after two minutes and
+/// 2,000 turns, whichever comes last.
+@MainActor
+func waitInTurns(_ what: String, pump: () -> Void, _ condition: () async -> Bool) async -> Bool {
+    let start = ContinuousClock.now
+    var turns = 0, isLate = false
+    while !(await condition()) {
+        let waited = ContinuousClock.now - start
+        if waited > .seconds(120) {
+            if !isLate { print("LATE WAIT \(what): \(turns) turns in \(waited)") }
+            isLate = true
+            if turns >= 2_000 || waited > .seconds(1_500) { return false }
+        }
+        pump()
+        try? await Task.sleep(for: .milliseconds(2))
+        turns += 1
+    }
+    if isLate { print("LATE WAIT \(what) ended well: \(turns) turns in \(ContinuousClock.now - start)") }
+    return true
+}
