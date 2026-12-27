@@ -1,0 +1,356 @@
+import AppKit
+@testable import ContextApp
+@testable import ContextAutomation
+import ContextDomain
+import ContextIndex
+import ContextStore
+import ContextVault
+import Foundation
+import Testing
+
+/// The live map as the app has it: the real index, the real window, and an AI
+/// that reads through the real tools. Made-up notes in a temporary vault.
+@MainActor
+final class MapDesk {
+    let search: SearchDesk
+    private(set) var controller: MapWindowController?
+    var opened: [String] = []
+    var vault: BaseVault { search.desk.vault }
+    var view: MapView { map.view }
+    var model: MapModel { map.model }
+    private var map: MapWindowController {
+        guard let controller else { fatalError("open it first") }
+        return controller
+    }
+    /// Added to the time the map goes by.
+    var later: TimeInterval = 0
+
+    init(_ notes: [(path: String, text: String)] = []) throws {
+        search = try SearchDesk("# Scratch\n")
+        for note in notes { try search.write(note.path, note.text) }
+    }
+
+    func end() {
+        controller?.window.close()
+        search.close()
+    }
+
+    /// `line` is what it says when it can't show anything yet.
+    func open(isStill: Bool = false, saying line: String? = nil) async {
+        let model = MapModel(source: { [search] in
+            search.index.reader.map { MapSource(reader: $0, vault: search.desk.vault) }
+        }, clock: { [weak self] in Date().addingTimeInterval(self?.later ?? 0) })
+        controller = MapWindowController(model: model, index: search.index, pause: .milliseconds(30)) { [weak self] in
+            self?.opened.append($0)
+            return true
+        }
+        view.reducesMotion = { isStill }
+        controller?.window.appearance = NSAppearance(named: .darkAqua)
+        controller?.window.makeKeyAndOrderFront(nil)
+        if let line { return await until("it says why") { self.view.lines == [line] } }
+        await until("it is drawn") { self.model.hasLoaded && self.model.notice != .reading && self.view.isSettled }
+    }
+
+    func until(_ what: String, _ condition: () -> Bool) async {
+        let end = ContinuousClock.now + .seconds(300)
+        while !condition(), ContinuousClock.now < end {
+            controller?.window.displayIfNeeded()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(condition(), "\(what)")
+    }
+
+    /// Several looks at the log and the notes go by.
+    func pass() async {
+        for _ in 0..<5 { await model.refresh() }
+        await until("it is drawn") { self.view.isSettled }
+    }
+
+    func ai(_ name: String) async -> Automation {
+        let api = Automation(vault: vault, indexURL: search.support.appendingPathComponent("index.sqlite"))
+        let hello = #"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"clientInfo":{"name":"\#(name)","version":"1"}}}"#
+        _ = await MCP.respond(Data(hello.utf8), automation: api)
+        return api
+    }
+
+    func read(_ api: Automation, _ paths: [String]) async throws {
+        for path in paths { _ = try await api.call("read_note", arguments: ["path": .string(path)]) }
+    }
+
+    var names: [String] { model.scene.graph.nodes.map(\.name) }
+
+    // MARK: Board 14
+
+    static let groups: [(tag: String, count: Int)] = [
+        ("vpn", 19), ("finding", 23), ("larkspur", 21), ("phishing", 17), ("servitor", 20), ("reports", 16), ("homelab", 14), ("recipes", 12),
+    ]
+
+    /// About 150 notes, as someone has them who tags.
+    static func board() -> [(path: String, text: String)] {
+        var notes: [(String, String)] = []
+        for (tag, count) in groups {
+            for n in 1...count {
+                var body = "Checked on Monday, nothing moved."
+                if n % 4 == 1, n + 3 <= count { body += " See [[\(tag) \(n + 3)]]." }
+                notes.append(("Notes/\(tag)/\(tag) \(n).md", "# \(tag.capitalized) \(n)\n\n\(body) #\(tag)\n"))
+            }
+        }
+        // A few carry two tags, which joins the groups.
+        for (path, tag) in [("vpn/vpn 3", "finding"), ("vpn/vpn 5", "larkspur"), ("finding/finding 2", "reports"), ("larkspur/larkspur 4", "phishing"),
+                            ("larkspur/larkspur 7", "reports"), ("servitor/servitor 6", "finding"), ("servitor/servitor 3", "homelab"),
+                            ("reports/reports 2", "homelab"), ("vpn/vpn 9", "servitor"), ("finding/finding 11", "homelab"), ("recipes/recipes 3", "phishing")] {
+            if let index = notes.firstIndex(where: { $0.0 == "Notes/\(path).md" }) { notes[index].1 += "\nand #\(tag)\n" }
+        }
+        return notes + [
+            ("Notes/Larkspur kickoff.md", "# Larkspur kickoff\n\nWho owns the jump box? #larkspur #vpn\n"),
+            ("Notes/VPN portal.md", "# VPN portal\n\nStill on the old build. #vpn\n"),
+            ("Notes/Larkspur network.md", "# Larkspur network\n\nTwo ways in. #vpn #finding\n"),
+            ("Notes/Pop-up tools.md", "# Pop-up tools\n\nOne of them starts [[Strategy loop]]. #servitor\n"),
+            ("Notes/Strategy loop.md", "# Strategy loop\n\nAsks every hour. #servitor\n"),
+        ]
+    }
+
+    /// What the board shows being read.
+    func readTheBoard() async throws {
+        let claude = await ai("claude-code"), servitor = await ai("servitor")
+        try await read(claude, ["Notes/Pop-up tools.md", "Notes/Strategy loop.md"])
+        _ = try await servitor.call("search_context", arguments: ["query": .string("jump box")])
+        try await read(servitor, ["Notes/Larkspur kickoff.md", "Notes/VPN portal.md", "Notes/Larkspur network.md"]
+            + [4, 7, 10, 13, 16, 19].map { "Notes/finding/finding \($0).md" })
+    }
+}
+
+@MainActor
+@Suite(.serialized) struct MapWindowTests {
+    @Test func theWindowMenuOpensOneMapOfThisVault() async throws {
+        let search = try SearchDesk("# First\n\n#heron\n")
+        defer { search.close() }
+        await search.start()
+        let item = try #require(search.controller.features.windowMenuItems.first { $0.id == MapFeature.menuID })
+        #expect(item.title == "Live Map")
+        item.run(search.controller)
+        let window = search.controller.showLiveMap()
+        defer { window.close() }
+        let view = try #require(window.contentView as? MapView)
+        #expect(await search.eventually { view.model.scene.graph.noteCount == 1 })
+        #expect(view.model.scene.graph.ring("heron") != nil)
+        // A press opens the note where notes open, and any other file in the Library.
+        try search.write("Papers/Loose.md", "# Loose\n")
+        #expect(await search.eventually { view.model.scene.graph.note("Papers/Loose.md") != nil })
+        #expect(view.openNote("Papers/Loose.md"))
+        #expect(search.controller.library.model?.text == "# Loose\n")
+        #expect(!view.openNote("Papers/Not there.md"))
+        window.close()
+        #expect(!search.controller.features.windows.isOpen(MapFeature.menuID))
+    }
+
+    @Test func emptyAndUnreadVaultsSaySo() async throws {
+        let desk = try MapDesk()
+        defer { desk.end() }
+        await desk.open(saying: "Context is still reading your notes. They show up here when it's done.")
+        try FileManager.default.removeItem(at: desk.vault.scratch)
+        await desk.search.start()
+        await desk.until("nothing there") { desk.model.notice == .noNotes && desk.view.isSettled }
+        #expect(desk.view.lines == ["There are no notes here yet. Write one, and it shows up as a dot."])
+        try desk.search.write("Scratch/One.md", "# One\n")
+        try desk.search.write("Scratch/Two.md", "# Two\n")
+        await desk.until("two dots") { desk.model.scene.graph.noteCount == 2 && desk.view.isSettled }
+        #expect(desk.view.lines == [
+            "No AI has looked anything up yet. When one reads your notes through Context, its way lights up here.",
+            "None of your notes has a tag or a link to another yet, so no lines join them.",
+        ])
+        #expect(desk.view.accessibilityValue() as? String == desk.view.lines.joined(separator: "\n"))
+    }
+
+    @Test func whatAnAIReadsLightsUpWhileItReadsAndThenIsStill() async throws {
+        let desk = try MapDesk(MapDesk.board())
+        defer { desk.end() }
+        await desk.search.start()
+        await desk.open()
+        #expect(desk.model.trails.isEmpty && desk.view.moving == 0)
+
+        // Nothing is read: nothing moves, and nothing is drawn again.
+        let drawings = desk.view.drawings
+        await desk.pass()
+        desk.later = 3_600
+        await desk.pass()
+        desk.later = 0
+        await desk.pass()
+        #expect(desk.view.drawings == drawings)
+
+        try await desk.readTheBoard()
+        await desk.until("both ways") { desk.model.trails.count == 2 && desk.model.trails.contains { $0.lights.count == 11 } && desk.view.isSettled }
+        #expect(desk.view.lines == [
+            "Servitor\u{2002}searched “jump box”, followed #vpn and picked up 6 notes in #finding",
+            "Claude Code\u{2002}followed a link from Pop-up tools to Strategy loop",
+        ])
+        #expect(desk.view.moving == 11, "one light for each line: four and six, and one")
+        #expect(desk.view.frameShown.labels.map { desk.names[$0.node] }.prefix(3).contains("Larkspur network"))
+        #expect(!desk.view.frameShown.labels.contains { desk.names[$0.node].hasPrefix("Finding") }, "a group has no names")
+        let children = desk.view.accessibilityChildren() ?? []
+        let buttons = children.compactMap { $0 as? NSAccessibilityElement }
+        #expect(buttons.count == 11)
+        #expect(buttons.first?.accessibilityPerformPress() == true && desk.opened.count == 1)
+
+        // Half a minute after the last look-up it is still, and stays to be seen.
+        desk.later = 60
+        await desk.until("still") { desk.view.moving == 0 && desk.view.isSettled }
+        #expect(desk.model.trails.count == 2)
+        let quiet = desk.view.drawings
+        await desk.pass()
+        #expect(desk.view.drawings == quiet)
+        desk.later = 1_200
+        await desk.pass()
+        #expect(desk.view.drawings == quiet + 1, "it only fades")
+        #expect(desk.view.lines.first?.hasSuffix("20 minutes ago") == true)
+    }
+
+    @Test func reduceMotionStopsTheLight() async throws {
+        let desk = try MapDesk(MapDesk.board())
+        defer { desk.end() }
+        await desk.search.start()
+        try await desk.readTheBoard()
+        await desk.open(isStill: true)
+        #expect(desk.model.isLive && desk.model.trails.count == 2)
+        #expect(desk.view.moving == 0)
+        desk.view.reducesMotion = { false }
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        await desk.until("it moves again") { desk.view.moving == 11 }
+    }
+
+    @Test func aPrivateNoteIsNeverThereAndOneMadePrivateGoes() async throws {
+        let desk = try MapDesk([
+            ("Scratch/Open.md", "# Open\n\nsee [[Hidden heron]] and [[Turncoat]] #marsh\n"),
+            ("Scratch/Hidden heron.md", "# Hidden heron\n\n#private #marsh #egret\n"),
+            ("Scratch/Turncoat.md", "# Turncoat\n\n#marsh #bittern\n"),
+        ])
+        defer { desk.end() }
+        await desk.search.start()
+        let api = await desk.ai("servitor")
+        _ = try? await api.call("read_note", arguments: ["path": .string("Scratch/Hidden heron.md")])
+        try await desk.read(api, ["Scratch/Open.md", "Scratch/Turncoat.md"])
+        // A line someone else wrote into the log doesn't bring it back either.
+        LookupLog(vault: desk.vault).append(LookupRecord(at: Date(), reader: "servitor", run: "x", step: 1, to: ["Scratch/Hidden heron.md"], action: "read"))
+        await desk.open()
+        await desk.until("a way") { desk.model.trails.first?.lights.count == 3 && desk.view.isSettled }
+        func all() -> String { (desk.names + desk.view.lines + desk.model.scene.graph.nodes.map(\.key)).joined(separator: "\n").lowercased() }
+        #expect(all().contains("turncoat"))
+        #expect(!all().contains("heron") && !all().contains("egret"))
+        #expect(desk.model.scene.graph.ring("marsh").map { desk.model.scene.graph.nodes[$0].notes } == 2, "it isn't counted")
+
+        try desk.search.write("Scratch/Turncoat.md", "# Turncoat\n\n#marsh #bittern #private\n")
+        await desk.until("it is gone") { desk.model.scene.graph.note("Scratch/Turncoat.md") == nil && !all().contains("turncoat") && desk.view.isSettled }
+        #expect(!all().contains("bittern"))
+        #expect(desk.view.frameShown.points.count == desk.model.scene.graph.nodes.count)
+    }
+
+    private func mouse(_ type: NSEvent.EventType, _ point: CGPoint, _ view: MapView) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(
+            with: type, location: view.convert(point, to: nil), modifierFlags: [], timestamp: 0, windowNumber: view.window?.windowNumber ?? 0,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    @Test func itTurnsWhenDraggedAndAPressOpensTheNote() async throws {
+        let desk = try MapDesk(MapDesk.board())
+        defer { desk.end() }
+        await desk.search.start()
+        await desk.open()
+        let view = desk.view, before = view.frameShown.points
+        view.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 400, y: 300), view))
+        for x in stride(from: 410.0, through: 640, by: 10) { view.mouseDragged(with: try mouse(.leftMouseDragged, CGPoint(x: x, y: 330), view)) }
+        view.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 640, y: 330), view))
+        #expect(abs(view.camera.turn - 1.12) < 0.001 && abs(view.camera.tilt - (0.2 + 30.0 / 280)) < 0.001)
+        #expect(desk.opened.isEmpty, "a drag opens nothing")
+        await desk.until("it is turned") { view.isSettled && view.frameShown.points != before }
+
+        let note = try #require(desk.model.scene.graph.note("Notes/Larkspur kickoff.md"))
+        let place = view.frameShown.points[note]
+        view.mouseDown(with: try mouse(.leftMouseDown, place, view))
+        view.mouseUp(with: try mouse(.leftMouseUp, place, view))
+        #expect(desk.opened == ["Notes/Larkspur kickoff.md"])
+        // The arrow keys turn it as well.
+        let turn = view.camera.turn
+        let arrow = String(UnicodeScalar(UInt16(NSRightArrowFunctionKey)).map(Character.init) ?? " ")
+        view.keyDown(with: try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: view.window?.windowNumber ?? 0, context: nil,
+            characters: arrow, charactersIgnoringModifiers: arrow, isARepeat: false, keyCode: 124)))
+        #expect(view.camera.turn > turn)
+    }
+
+    /// 10,000 notes, from the click to the finished map. Counted in time on the
+    /// processor between two turns of the main thread, so that other programs
+    /// and tests that wait do not count.
+    @Test func tenThousandNotesLeaveTheMainThreadFree() async throws {
+        let words = String(repeating: "alpha bravo charlie delta echo foxtrot\n", count: 5)
+        let desk = try MapDesk((0..<10_000).map { n in
+            ("Notes/\(n % 40)/Note \(n).md", "# Note \(n)\n\n\(words)See [[Note \((n * 7 + 1) % 10_000)]]. #topic\(n % 90)\(n % 3 == 0 ? " #area\(n % 12)" : "")\n")
+        })
+        defer { desk.end() }
+        await desk.search.start()
+        let api = await desk.ai("servitor")
+        try await desk.read(api, ["Notes/1/Note 1.md", "Notes/8/Note 8.md", "Notes/17/Note 57.md"])
+
+        var (longest, isDone, turns) = (0.0, false, 0)
+        let watch = Task {
+            var last = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            while !isDone {
+                await Task.yield()
+                let now = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                longest = max(longest, Double(now - last) / 1e6)
+                last = now
+                turns += 1
+            }
+        }
+        let start = ContinuousClock.now
+        await desk.open()
+        await desk.until("all of it") { desk.model.scene.graph.noteCount == 10_001 && desk.model.trails.count == 1 && desk.view.isSettled }
+        let opening = longest, took = ContinuousClock.now - start
+        longest = 0
+        // And while it is turned.
+        for step in 1...30 {
+            desk.view.turn(to: MapCamera(turn: Double(step) * 0.05, tilt: 0.2))
+            desk.view.window?.displayIfNeeded()
+            CATransaction.flush()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await desk.until("turned") { desk.view.isSettled }
+        isDone = true
+        await watch.value
+        print(String(format: "MapPerf: 10,001 notes, %d lines: opened in %@, main thread held %.1f ms at most, %.1f ms while turned, %d pictures, %d turns",
+                     desk.model.scene.graph.tagLines.count + desk.model.scene.graph.links.count, "\(took)", opening, longest, desk.view.drawings, turns))
+        #expect(opening < 50 && longest < 50)
+        #expect(desk.model.scene.graph.links.count > 9_000)
+        if boardPicturesEnabled, let window = desk.view.window {
+            desk.view.turn(to: MapCamera())
+            await desk.until("turned back") { desk.view.isSettled }
+            try boardPicture(window, 143)
+        }
+    }
+
+    // MARK: - Pictures
+
+    @Test(.enabled(if: boardPicturesEnabled)) func board14LiveMap() async throws {
+        let desk = try MapDesk(MapDesk.board())
+        defer { desk.end() }
+        try FileManager.default.removeItem(at: desk.vault.scratch)
+        await desk.search.start()
+        await desk.open()
+        try boardPicture(try #require(desk.view.window), 141) // nothing looked up yet
+        try await desk.readTheBoard()
+        await desk.until("both ways") { desk.model.trails.count == 2 && desk.model.trails.contains { $0.lights.count == 11 } && desk.view.isSettled }
+        try boardPicture(try #require(desk.view.window), 14)
+        desk.view.turn(to: MapCamera(turn: 0.9, tilt: 0.5))
+        desk.later = 3_000
+        await desk.until("turned and faded") { desk.view.isSettled && desk.view.moving == 0 }
+        try boardPicture(try #require(desk.view.window), 144)
+    }
+
+    @Test(.enabled(if: boardPicturesEnabled)) func pictureOfAnEmptyVault() async throws {
+        let desk = try MapDesk()
+        defer { desk.end() }
+        try FileManager.default.removeItem(at: desk.vault.scratch)
+        await desk.search.start()
+        await desk.open()
+        try boardPicture(try #require(desk.view.window), 142)
+    }
+}
