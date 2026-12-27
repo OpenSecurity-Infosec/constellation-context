@@ -29,6 +29,21 @@ Exit check: spoken request through to a saved, editable note with working links.
 - After a pause, use the same plan menu action to resume under a fresh voice request. Preserve kept feedback, retire the old claim and refuse late replies. A pending suggestion still needs a decision. A fresh voice request by itself cannot take over a live session.
 - Delay named note delivery during typing or dictation, including in the Library. Check input before and after resolving the target. Recheck permissions and identity when Open is clicked. Cover an unsaved client list, a private companion, a failed save after navigation, and a project document reached through a link to Clipboard. A refusal must preserve edits, focus, selection and the saved file.
 - While the same caller holds Capacity, type the strikeout on Price and wait for the saved bytes. Only then let the caller report on Capacity and take the next step. Require Access both then and after explicit resume. Check a waiting suggestion and undo a fresh saved answer after typing below it in the running app.
+- A15 preview: reserve the recent walkthrough receipt in Servitor, ask on its current step over the approved MCP connection, and consume the resulting local stream once. Only start a separate listener after consent with normal voice off. Verify expiry, cancellation, loss of focus, late recognition and ambiguity. Do not route preview speech to the command engine. Keep the physical 20-command check separate.
+
+### Physical pointing check
+
+Use an unlocked test Mac with working speech recognition and a disposable vault. Use a picture with a visible label, a board with two distinct shapes and a table filtered to three rows. Keep all three panes in view. Agree on targets before each command. Open a fresh walkthrough each time, turn ordinary voice off, choose **Preview Pointing in Context…** while idle and click **Preview once**. Use a real microphone and pointer. Keep the pointer still over each target through its word. Finish by pressing Escape and checking the original editor.
+
+| Say | First target | Second target |
+| --- | --- | --- |
+| Compare this with that. | Picture | Board shape |
+| What links this to that? | First shape | Second shape |
+| Put this behind that. | Label | Outline around it |
+| Check this against that. | First row | Second row |
+| Explain this and that. | Third row | Picture |
+
+Repeat each phrase with the targets reversed, then repeat the ten trials at another window width with the board zoomed. Keep the targets visible. Count a trial only if the first preview gives both numbers on the correct objects in spoken order with no extras. A missing result or a question counts as a miss even if the person can clarify it. Record the number of correct trials out of 20, with a target of 18. Keep only trial numbers and outcomes. Stop on unexpected edits, movement or another command receiving speech. Separately try “here”, a change of target mid-word, cancellation and a change of focus.
 
 ## Verification on Cortex-02
 
@@ -55,3 +70,21 @@ Both named and confirmed delivery passed the panel click check after the client 
 All 14 walkthrough window tests, eight prompt tests and 37 Writer tests passed separately, including ordinary and Vim suggestion undo. The attribution group again ended before reporting a result, during the missing-source test.
 
 Running the three suites in their own processes gave complete results: 18 attribution tests (the optional board capture was skipped), 15 opening tests and eight lookup-log tests. The missing-source test passed. Nine domain tests passed for the walkthrough and pointing. The four pointing tests also passed alongside a new window test. The window kept its responder and the underlying editor kept its selection. A missing pane received no badge. A late result from a previous step was discarded. These tests supplied the target IDs and speech times directly.
+
+The measured walkthrough layout and pointing run passed (20 tests reported, optional board capture skipped). It covered narrow layouts, overlapping panes, headers, controls and cancellation on focus loss or resize. Servitor passed 24 listener and word tests after the microphone clock fixes. The broader 83-test run reported 30 issues, all from unavailable speech recognition assets on Cortex-02.
+
+The updated paired launch passed 126 checks with 25 keyboard checks undecided (locked screen). The saved answer replaced the pending suggestion without moving the caret. The same caller held Capacity through the saved strikeout on Price, then received Access. A resumed review kept Capacity, skipped Price and finished with two reviews and one summary. On a fresh page Undo removed the saved answer above the insertion point while preserving later text and the caret. The on-disk result matched the editor. The real data folders and link handler were unchanged.
+
+The next full run reported 2,519 of 2,879 tests. One Finder wiring test recorded five issues after waiting for a file created outside the editor. Another process ended without a result during concurrent window tests. The attribution tests now dispatch the enabled button’s action directly to avoid a nested click loop. The cause of the early exit remains uncertain.
+
+The first 37-test caller run found a disconnect bug. On Cortex-02 `poll` reported the FIFO writable even after the reader closed. A nonblocking write detected the missing reader. The preview now uses empty lines for that check. Review also identified a late hardware start during device preparation, a final without a speech start, and a caller disappearing before opening the pipe. Recheck all three before release.
+
+The caller then passed 67 tests in six suites, covering the FIFO reader leaving, late microphone startup, a final without a speech start, and closing capture before reporting the end of speech. Review cleared those fixes, the direct relay of speech boundaries, expiry independent of the menu, and closing the reader before a synchronous save on focus loss. A separate 75-test run reported 12 issues, all missing speech assets. The paired launch yielded to CI three times before starting.
+
+For the next window checks, try two rows in the same filtered result, an ambiguous transition between them and a zoomed board shape. Verify a change of layout clears the badges. The optional board 717 capture uses fabricated times and three local targets on the second step.
+
+After changing the button tests, a repeat of the 38 named suites from the incomplete process passed all 350 tests it selected. This includes the missing-source test. The original process had 360 tests assigned, so the repeat only covers part of it. Two focused builds copied the editor during changes to the drawing and clipping helpers and failed to compile.
+
+With both helpers present, 54 tests passed in four suites. The 1,180-point capture showed all three badges on the picture, the Admin page rectangle and the filtered row. The 390-point view stacked the panes and kept the controls visible. The capture uses a substitute recognition result for the image and synthetic pointing times. Review then found that rounded lines and filled arrowheads could extend past the bounds used for drawing and hit testing. Use the renderer’s curve and head geometry for the preview and its badges, including when the shaft is outside the visible area.
+
+The follow-up passed 131 tests in nine suites on Cortex-02. It included curves beyond the painter’s padding, arrowheads, invisible paint, choice collisions, local clarification and the capture. The previously failing Finder test opened the file created by another program and kept the typing. The full parallel run and the paired launch have separate checks.

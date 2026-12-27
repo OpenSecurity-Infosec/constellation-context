@@ -4,7 +4,11 @@ Dec 26 update: [display surface](display-surface.md) partial. All 125 combined l
 
 Updated Dec 24, 2026. This file says where each card stands, so a fresh thread can pick up. The plan it follows is `context-sprint.md`, a private document that is kept out of this public repository until Matt decides otherwise.
 
-Follow-up on the display branch: 126 checks passed in the paired run; the locked screen left 25 keyboard checks undecided. Both delivery paths respected revoked access. Price was crossed out and saved while Capacity was under review. The same client received Access next. Resume preserved feedback. Undo removed only the saved answer, preserving later typing in memory and on disk. A16 is review-only. All 43 outside-app and Reporter tests passed, including the actual fallback window. A15 is in development. Measured pane layout and local speech intervals passed separate tests. Live accuracy is unverified.
+Follow-up on the display branch: 126 checks passed in the paired run; the locked screen left 25 keyboard checks undecided. Both delivery paths respected revoked access. Price was crossed out and saved while Capacity was under review. The same client received Access next. Resume preserved feedback. Undo removed only the saved answer, preserving later typing in memory and on disk. A16 is review-only. All 43 outside-app and Reporter tests passed, including the actual fallback window.
+
+A15 is partial. Servitor passed 67 focused tests including a simulated microphone, one-use speech boundaries, revocation during startup and detecting the reader leaving. Review cleared cancellation before synchronous saves and speech boundaries while the menu is blocked. Live accuracy remains unverified. Cortex-02 lacks speech recognition assets.
+
+Context passed 131 tests in nine suites on Cortex-02. The capture shows one number on the picture, one on a board shape and one on the filtered row. Review cleared separate A/B choices, transparent objects, clipping, filled loops, arrowheads and curves that extend past their control points. The earlier Finder failure passed in this run. The physical 20-command check and paired preview are still open.
 
 ## Base
 

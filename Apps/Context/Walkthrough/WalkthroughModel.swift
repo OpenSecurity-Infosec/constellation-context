@@ -2,6 +2,19 @@ import ContextDomain
 import Foundation
 import Observation
 
+/// IDs have meaning only on this presentation step. A row is indexed in
+/// the already filtered result, so even two identical rows stay distinct.
+struct WalkthroughTarget: Hashable, Sendable {
+    enum Detail: Hashable, Sendable { case whole, row(Int), shape(String) }
+    let pane: Int
+    let detail: Detail
+
+    init(_ pane: Int, _ detail: Detail = .whole) {
+        self.pane = pane
+        self.detail = detail
+    }
+}
+
 /// Where the person is in a walkthrough, and what the panes of that step show.
 @MainActor
 @Observable
@@ -14,12 +27,16 @@ final class WalkthroughModel {
     private(set) var contents: [WalkthroughContent?] = []
     /// A spoken reference is a preview on this step only. Pane numbers are
     /// local indices and never identify a file to the speaker.
-    private(set) var references: [PointingSession<Int>.Preview] = []
-    @ObservationIgnored private var pointing: PointingSession<Int>?
+    private(set) var references: [PointingSession<WalkthroughTarget>.Preview] = []
+    private(set) var previewID = UUID()
+    var speechStatus: String?
+    @ObservationIgnored private(set) var pageID = UUID()
+    @ObservationIgnored var cancelSpeech: () -> Void = {}
+    @ObservationIgnored private var pointing: PointingSession<WalkthroughTarget>?
     @ObservationIgnored private var utterance: UUID?
     @ObservationIgnored var layout = WalkthroughLayout() {
         didSet {
-            if layout != oldValue, utterance != nil { clearReferences() }
+            if layout != oldValue, utterance != nil || speechStatus != nil || !references.isEmpty { clearReferences() }
         }
     }
 
@@ -62,6 +79,9 @@ final class WalkthroughModel {
     func stop() { loading?.cancel(); clearReferences() }
 
     func clearReferences() {
+        pageID = UUID()
+        cancelSpeech()
+        speechStatus = nil
         pointing = nil
         utterance = nil
         references = []
@@ -70,8 +90,8 @@ final class WalkthroughModel {
     /// Start only after the person opts in and speech begins. Observations
     /// and results from a previous step or utterance must never carry over.
     func beginPointing() -> UUID? {
-        clearReferences()
         guard isCurrent(), isReady else { return nil }
+        references = []
         let id = UUID()
         utterance = id
         pointing = PointingSession()
@@ -81,12 +101,20 @@ final class WalkthroughModel {
     func isPointing(during id: UUID) -> Bool { utterance == id && isCurrent() }
 
     func observe(pane: Int?, at time: Int, during id: UUID) {
+        observe(target: pane.map { WalkthroughTarget($0) }, at: time, during: id)
+    }
+
+    func observe(target: WalkthroughTarget?, at time: Int, during id: UUID) {
         guard id == utterance else { return }
         guard isCurrent() else { return clearReferences() }
-        let available = pane.flatMap { number -> Int? in
-            guard contents.indices.contains(number), let content = contents[number] else { return nil }
-            if case .sentence = content { return nil }
-            return number
+        let available = target.flatMap { hit -> WalkthroughTarget? in
+            guard contents.indices.contains(hit.pane), let content = contents[hit.pane] else { return nil }
+            switch (content, hit.detail) {
+            case (.table(let table), .row(let index)) where table.rows.indices.contains(index): return hit
+            case (.board, .shape): return hit
+            case (.words, .whole), (.word, .whole), (.picture, .whole): return hit
+            default: return nil
+            }
         }
         pointing?.observe(available, at: time)
     }
@@ -95,17 +123,61 @@ final class WalkthroughModel {
         guard id == utterance else { return }
         guard isCurrent() else { return clearReferences() }
         references = pointing?.finish(words: words, at: time) ?? []
+        previewID = UUID()
         pointing = nil
         utterance = nil
     }
 
-    func badges(for pane: Int) -> [String] {
+    var question: (number: Int, targets: [WalkthroughTarget])? {
+        var missing: Int?
+        for (i, reference) in references.enumerated() {
+            guard case .ask(let targets) = reference else { continue }
+            if !targets.isEmpty { return (i + 1, targets) }
+            if missing == nil { missing = i + 1 }
+        }
+        return missing.map { ($0, []) }
+    }
+
+    /// A clarification changes only the local preview. An old button cannot
+    /// answer a later question, even if the candidate panes are identical.
+    func clarify(_ target: WalkthroughTarget, number: Int, preview: UUID) {
+        guard isCurrent(), previewID == preview, let question, question.number == number,
+              question.targets.contains(target) else { return }
+        references[number - 1] = .highlight(target)
+    }
+
+    func badges(for pane: Int) -> [String] { badges(for: WalkthroughTarget(pane)) }
+
+    func badges(for target: WalkthroughTarget) -> [String] {
         references.enumerated().compactMap { index, match in
             switch match {
-            case .highlight(let number): number == pane ? "\(index + 1)" : nil
-            case .ask(let candidates): candidates.contains(pane) ? "\(index + 1)?" : nil
+            case .highlight(let hit): hit == target ? "\(index + 1)" : nil
+            case .ask(let candidates): candidates.contains(target) ? "\(index + 1)?" : nil
             }
         }
+    }
+
+    func badgeText(for target: WalkthroughTarget) -> String? {
+        let spoken = badges(for: target).joined(separator: " · ")
+        guard !spoken.isEmpty else { return nil }
+        if let choice = question?.targets.firstIndex(of: target) {
+            return (choice == 0 ? "A" : "B") + " · " + spoken
+        }
+        return spoken
+    }
+
+    func shapes(in pane: Int) -> [String: String] {
+        var result = [String: String]()
+        for reference in references {
+            let hits: [WalkthroughTarget] = switch reference {
+            case .highlight(let target): [target]
+            case .ask(let targets): targets
+            }
+            for hit in hits where hit.pane == pane {
+                if case .shape(let id) = hit.detail { result[id] = badgeText(for: hit) }
+            }
+        }
+        return result
     }
 
     private func show(_ next: Int) {

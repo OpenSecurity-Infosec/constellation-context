@@ -134,6 +134,10 @@ final class ContextWindowController {
             aiState = locked ? message : .idle
             render(preservingFocus: true)
         }
+        openNotes.beforeLeaving = { [weak self] window in
+            guard let self, window == nil || window === self.window else { return }
+            walkthrough?.model.clearReferences()
+        }
         openNotes.onSaved = { [weak self] in
             self?.refreshProjectFile()
             if self?.index != nil { self?.notices.remember() }

@@ -44,6 +44,26 @@ public struct DisplayExchange: Sendable {
         return false
     }
 
+    /// One local writer. Speech events travel through the kernel buffer only.
+    public func pointingChannel(_ id: UUID) throws -> FileHandle {
+        let path = folder.appendingPathComponent(id.uuidString + ".fifo").path
+        guard validFolder(), mkfifo(path, 0o600) == 0 else { throw Failure.unavailable }
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        var info = stat()
+        guard fd >= 0, fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFIFO,
+              info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
+            if fd >= 0 { close(fd) }
+            unlink(path)
+            throw Failure.unavailable
+        }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    public func retireChannel(_ id: UUID) {
+        guard validFolder() else { return }
+        unlink(folder.appendingPathComponent(id.uuidString + ".fifo").path)
+    }
+
     public func send(_ message: DisplayEnvelope, reply: Bool = false) throws {
         let data = try JSONEncoder().encode(message)
         guard data.count <= Self.limit, mkdir(folder.path, 0o700) == 0 || errno == EEXIST, validFolder() else { throw Failure.unavailable }
@@ -80,7 +100,7 @@ public struct DisplayExchange: Sendable {
 
     private func prune() {
         let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
-        for url in files ?? [] where ["request", "answer", "tmp", "wait"].contains(url.pathExtension) {
+        for url in files ?? [] where ["request", "answer", "tmp", "wait", "fifo"].contains(url.pathExtension) {
             if UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil,
                let changed = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                changed.timeIntervalSinceNow < -120 { unlink(url.path) }

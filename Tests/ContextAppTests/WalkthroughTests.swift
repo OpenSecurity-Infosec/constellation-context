@@ -272,6 +272,124 @@ import Testing
 
     // MARK: What is pointed at
 
+    @Test func aBoardPreviewUsesTheDisplayedCamera() async throws {
+        let desk = try Desk("My page")
+        defer { close(desk) }
+        try Self.fill(desk.vault.root)
+        _ = try desk.overlayView()
+        let page = desk.controller
+        let tour = Walkthrough(title: "Diagram", steps: [.init(caption: "Compare", panes: [Self.boardPane])])
+        try #require(page.presentWalkthrough(try envelope(.walkthrough(tour))))
+        let presenter = try #require(page.walkthrough), model = presenter.model
+        try await until("a board") { model.isReady && model.layout.panes[0] != nil }
+        desk.pump(0.25)
+        func board(in view: NSView) -> BoardStillView? {
+            if let board = view as? BoardStillView { return board }
+            for child in view.subviews { if let found = board(in: child) { return found } }
+            return nil
+        }
+        let hosting = try #require(presenter.view?.subviews.first)
+        let view = try #require(board(in: hosting))
+        let mark = try #require(view.mark)
+        let hit = try #require(presenter.target(at: hosting.convert(NSPoint(x: mark.midX, y: mark.minY + 7), from: view)))
+        #expect(hit == WalkthroughTarget(0, .shape("s3")))
+        let id = try #require(model.beginPointing())
+        for time in stride(from: 0, through: 400, by: 50) { model.observe(target: hit, at: time, during: id) }
+        model.preview(words: [120..<200], at: 430, during: id)
+        desk.pump(0.25)
+        #expect(view.badges == ["s3": "1"] && model.badges(for: 0).isEmpty)
+    }
+
+    @Test func twoRowsOfOneFilteredTableStaySeparate() async throws {
+        let desk = try Desk("My page")
+        defer { close(desk) }
+        try Self.fill(desk.vault.root)
+        _ = try desk.overlayView()
+        let page = desk.controller
+        let tour = Walkthrough(title: "Hosts", steps: [.init(caption: "Compare", panes: [Self.tablePane])])
+        try #require(page.presentWalkthrough(try envelope(.walkthrough(tour))))
+        let presenter = try #require(page.walkthrough), model = presenter.model
+        let first = WalkthroughTarget(0, .row(0)), second = WalkthroughTarget(0, .row(1))
+        try await until("filtered table") { model.isReady && model.layout.panes[0] != nil }
+        desk.pump(0.25)
+        let one = try #require(model.layout.rows[first]), two = try #require(model.layout.rows[second])
+        let a = try #require(presenter.target(at: CGPoint(x: one.minX + 45, y: one.midY)))
+        let b = try #require(presenter.target(at: CGPoint(x: two.minX + 45, y: two.midY)))
+        #expect(a == first && b == second)
+        let id = try #require(model.beginPointing())
+        for time in stride(from: 0, through: 800, by: 50) { model.observe(target: time < 450 ? a : b, at: time, during: id) }
+        model.preview(words: [100..<200, 400..<500, 650..<750], at: 810, during: id)
+        #expect(model.references == [.highlight(first), .ask([second, first]), .highlight(second)])
+        #expect(model.badgeText(for: first) == "B · 1 · 2?" && model.badgeText(for: second) == "A · 2? · 3")
+        model.clarify(first, number: 2, preview: model.previewID)
+        #expect(model.badgeText(for: first) == "1 · 2" && model.badgeText(for: second) == "3")
+        #expect(model.badges(for: 0).isEmpty)
+        model.layout.rows[first]?.origin.y += 10
+        #expect(model.references.isEmpty)
+        let next = try #require(model.beginPointing())
+        for time in stride(from: 1100, through: 1900, by: 50) { model.observe(target: time < 1550 ? a : b, at: time, during: next) }
+        model.preview(words: [100..<200, 1500..<1600], at: 1910, during: next)
+        #expect(model.question?.number == 2)
+        model.clarify(b, number: 2, preview: model.previewID)
+        #expect(model.question?.number == 1 && model.badges(for: b) == ["2"])
+    }
+
+    @Test func onlyOneSpokenPreviewCanUseAChannelAndClarificationStaysLocal() async throws {
+        let desk = try Desk("My page")
+        defer { close(desk) }
+        let page = desk.controller, view = try desk.overlayView()
+        let panes: [Walkthrough.Pane] = [.init(path: "Scratch/Sample.md"), .init(path: "Scratch/Sample.md")]
+        let tour = Walkthrough(title: "Compare", steps: [.init(caption: "Compare", panes: panes)])
+        try #require(page.presentWalkthrough(try envelope(.walkthrough(tour), agent: "servitor")))
+        let model = try #require(page.walkthrough?.model)
+        try await until("two pages") { model.isReady && model.layout.panes.count == 2 }
+        let responder = page.window.firstResponder, selection = view.selectedRange()
+        let exchange = DisplayExchange(desk.vault), channel = UUID()
+        let lease = try exchange.waitForAnswer(channel)
+        defer { try? lease.close(); exchange.retireChannel(channel); exchange.discard(channel) }
+        let reader = try exchange.pointingChannel(channel)
+        defer { try? reader.close() }
+        let absent = WalkthroughSpeech()
+        #expect(absent.update(reader.fileDescriptor, model: model, at: 0))
+        let expired = WalkthroughSpeech(start: ContinuousClock.now - .seconds(4))
+        #expect(!expired.update(reader.fileDescriptor, model: model, at: 0))
+        let pipe = Pipe()
+        try pipe.fileHandleForWriting.write(contentsOf: Data("\n".utf8))
+        try pipe.fileHandleForWriting.close()
+        #expect(absent.update(pipe.fileHandleForReading.fileDescriptor, model: model, at: 1))
+        #expect(!absent.update(pipe.fileHandleForReading.fileDescriptor, model: model, at: 2))
+        #expect(absent.sampling == nil)
+        let speech = WalkthroughSpeech()
+        #expect(!speech.receive("begin", model: model, at: 0))
+        try #require(speech.receive("ready", model: model, at: 10))
+        #expect(speech.sampling == nil)
+        try #require(speech.receive("begin", model: model, at: 100))
+        let id = try #require(speech.sampling)
+        for time in stride(from: 100, through: 800, by: 50) { model.observe(pane: time < 450 ? 0 : 1, at: time, during: id) }
+        try #require(speech.receive("end", model: model, at: 820))
+        #expect(speech.sampling == nil)
+        try #require(speech.receive("words 200:300 400:500", model: model, at: 900))
+        #expect(speech.done && model.badges(for: 0) == ["1", "2?"] && model.badges(for: 1) == ["2?"])
+        #expect(!speech.receive("words 500:750", model: model, at: 920))
+        model.clarify(.init(1), number: 2, preview: UUID())
+        model.clarify(.init(2), number: 2, preview: model.previewID)
+        #expect(model.question?.number == 2)
+        model.clarify(.init(1), number: 2, preview: model.previewID)
+        #expect(model.question == nil && model.badges(for: 0) == ["1"] && model.badges(for: 1) == ["2"])
+        #expect(page.window.firstResponder === responder && view.selectedRange() == selection && view.string == "My page")
+    }
+
+    @Test func rowBadgesFollowTheVisibleCellsAfterHorizontalScrolling() {
+        let viewport = CGRect(x: 50, y: 100, width: 340, height: 200)
+        let row = CGRect(x: -450, y: 90, width: 1200, height: 42)
+        let visible = WalkthroughLayout.visiblePart(of: row, in: viewport)
+        #expect(visible == CGRect(x: 500, y: 10, width: 340, height: 32))
+        let key = WalkthroughTarget(0, .row(3))
+        let frames = WalkthroughLayout(tables: [0: viewport], rows: [key: row])
+        #expect(frames.row(at: CGPoint(x: 85, y: 115), pane: 0) == key)
+        #expect(frames.row(at: CGPoint(x: 85, y: 95), pane: 0) == nil)
+    }
+
     @Test func pointingExcludesControlsHeadersAndOverlappingPanes() {
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 600)
         let layout = WalkthroughLayout(panes: [0: CGRect(x: 0, y: -200, width: 390, height: 520),
@@ -312,6 +430,9 @@ import Testing
         let interrupted = try #require(model.beginPointing())
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: page.window)
         #expect(!model.isPointing(during: interrupted))
+        let hidden = try #require(model.beginPointing())
+        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: page.window)
+        #expect(!model.isPointing(during: hidden))
         let resizing = try #require(model.beginPointing())
         model.layout.controls.origin.x += 2
         #expect(!model.isPointing(during: resizing))
@@ -352,11 +473,38 @@ import Testing
         view.frame = NSRect(x: 0, y: 0, width: 588, height: 330)
         let mark = try #require(view.mark)
         #expect(view.bounds.contains(mark) && mark.width > 60)
+        #expect(view.shape(at: NSPoint(x: mark.midX, y: mark.minY + 7)) == "s3")
+        #expect(view.shape(at: NSPoint(x: mark.midX, y: mark.midY)) == "s14")
+        #expect(view.shape(at: NSPoint(x: -1, y: 0)) == nil)
         #expect(BoardStillView(file: file, shape: "nope", zoom: 1).mark == nil)
         let near = BoardStillView(file: file, shape: "s3", zoom: 3)
         near.frame = view.frame
         let large = try #require(near.mark)
+        #expect(near.shape(at: NSPoint(x: large.midX, y: large.minY + 7)) == "s3")
         #expect(abs(large.midX - 294) < 1 && abs(large.midY - 165) < 1 && large.width > mark.width * 2)
+    }
+
+    @Test func bothChoicesStayVisibleWhenTheirCornersOverlap() throws {
+        let json = #"""
+        {"type":"excalidraw","version":2,"elements":[
+          {"id":"outer","type":"rectangle","x":0,"y":0,"width":100,"height":90,"index":"a0"},
+          {"id":"inner","type":"rectangle","x":50,"y":0,"width":50,"height":40,"index":"a1"}
+        ]}
+        """#
+        func check(_ file: BoardFile, _ first: String, _ second: String) throws {
+            let view = BoardStillView(file: file, shape: first, zoom: 1)
+            view.frame = NSRect(x: 0, y: 0, width: 274, height: 164)
+            view.badges = [first: "A · 1?", second: "B · 1?"]
+            let viewport = view.bounds.insetBy(dx: 12, dy: 8)
+            let placed = view.placedBadges(in: viewport)
+            try #require(placed.map(\.text) == ["A · 1?", "B · 1?"])
+            #expect(placed.allSatisfy { viewport.contains($0.frame) })
+            #expect(!placed[0].frame.intersects(placed[1].frame))
+            view.badges = [second: "B · 1?", first: "A · 1?"]
+            #expect(view.placedBadges(in: viewport).map(\.frame) == placed.map(\.frame))
+        }
+        try check(BoardFile(Data(json.utf8)), "outer", "inner")
+        try check(BoardFile(WhiteboardBoardTests.network()), "s3", "s14")
     }
 
     @Test func drawingLargerKeepsTheEdgesOutOfSight() {
@@ -436,6 +584,17 @@ import Testing
             for content in model.contents { if case .sentence(let text)? = content { Issue.record("step \(step): \(text)") } }
             try await Task.sleep(for: .milliseconds(400))
             try boardPicture(window, number)
+            if step == 1 {
+                let preview = try #require(model.beginPointing())
+                let hits = [WalkthroughTarget(0), WalkthroughTarget(1, .shape("s3")), WalkthroughTarget(2, .row(1))]
+                for time in stride(from: 0, to: 1200, by: 50) {
+                    model.observe(target: hits[time / 400], at: time, during: preview)
+                }
+                model.preview(words: [100..<200, 500..<600, 900..<1000], at: 1200, during: preview)
+                try await Task.sleep(for: .milliseconds(250))
+                #expect(model.references.count == 3)
+                try boardPicture(window, 717)
+            }
         }
         while model.index > 1 { model.previous() }
         try await until("the second step again") { model.isReady && !model.contents.indices.contains(where: model.isWaiting) }

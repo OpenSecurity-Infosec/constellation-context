@@ -95,6 +95,21 @@ enum BoardGeometry {
         ElementGeometry.distance(from: point, to: cornered(element))
     }
 
+    /// Intersect the segment's parameter range with both axes of the viewport.
+    static func nearVisibleSegment(_ point: Point2D, _ a: Point2D, _ b: Point2D, in viewport: Rect2D, reach: Double) -> Bool {
+        var start = 0.0, end = 1.0
+        let delta = b - a
+        func clip(_ origin: Double, _ span: Double, _ low: Double, _ high: Double) -> Bool {
+            if span == 0 { return low <= origin && origin <= high }
+            let u = (low - origin) / span, v = (high - origin) / span
+            start = max(start, min(u, v))
+            end = min(end, max(u, v))
+            return start <= end
+        }
+        guard clip(a.x, delta.x, viewport.minX, viewport.maxX), clip(a.y, delta.y, viewport.minY, viewport.maxY) else { return false }
+        return ElementGeometry.distancePointToSegment(point, a + delta * start, a + delta * end) <= reach
+    }
+
     static func isSamePlace(_ first: CanvasElement, _ second: CanvasElement) -> Bool {
         first.x == second.x && first.y == second.y && first.width == second.width && first.height == second.height
             && first.angle == second.angle && points(of: first) == points(of: second)

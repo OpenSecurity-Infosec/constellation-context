@@ -99,6 +99,8 @@ final class OpenNotes: NSObject {
 
     /// After typing was written.
     var onSaved: (() -> Void)?
+    /// Revoke any live preview before a synchronous save can delay it.
+    var beforeLeaving: ((NSWindow?) -> Void)?
     /// Other programs changed, added or removed notes of a pad: what lists
     /// them is to be made again.
     var onPadChanged: ((Pad) -> Void)?
@@ -184,6 +186,7 @@ final class OpenNotes: NSObject {
     /// Nothing typed waits while its window is out of sight.
     @objc private func left(_ notification: Notification) {
         guard concerns(notification) else { return }
+        beforeLeaving?(notification.object as? NSWindow)
         if notification.name == NSWindow.willCloseNotification {
             for editor in editors where editor.window === notification.object as? NSWindow { editor.commitComposition() }
         }
@@ -191,6 +194,7 @@ final class OpenNotes: NSObject {
     }
 
     @objc private func quitting(_ notification: Notification) {
+        beforeLeaving?(nil)
         editors.forEach { $0.commitComposition() }
         save(certain: true)
         // A file that is locked can't have it, and memory is about to go.

@@ -85,6 +85,21 @@ final class PageRequests {
                 exchange.discard(envelope.id)
             }
         }
+        if envelope.kind == "pointing" {
+            guard panel == nil, envelope.agent == "servitor", let tour = page.walkthrough,
+                  tour.model.agent == envelope.agent, tour.canPreview,
+                  let id = UUID(uuidString: String(decoding: envelope.payload, as: UTF8.self)),
+                  tour.receipt == id, Date().timeIntervalSince(envelope.created) < 5 else { answer(); return true }
+            let step = tour.model.pageID
+            let alive = { [weak tour] in tour?.model.pageID == step && tour?.canPreview == true && exchange.isWaiting(envelope.id) }
+            present(on: page, title: "Let Servitor listen once? Context matches this step’s pointer rests to speech times. Nothing will move.",
+                    choices: ["Preview once"], seconds: 18, alive: alive) { [weak tour] choice in
+                guard choice == 0, alive(), Date().timeIntervalSince(envelope.created) < 24,
+                      let channel = tour?.consent(to: id, exchange: exchange) else { answer(); return }
+                answer(Data(channel.uuidString.utf8))
+            }
+            return true
+        }
         if envelope.kind == "show_note" {
             guard Date().timeIntervalSince(envelope.created) < 16, let path = String(data: envelope.payload, encoding: .utf8) else {
                 answer(); return true

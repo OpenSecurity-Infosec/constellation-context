@@ -126,6 +126,17 @@ extension MCP {
             return resultObject(id: id, value: initializeResult(params: params, scope: scope))
         case "ping":
             return resultObject(id: id, value: .object([:]))
+        case "experimental/pointing":
+            // A local UI request, deliberately absent from the model's tools.
+            guard automation.toolContext.agent == "servitor", params?.count == 1,
+                  let receipt = params?["walkthrough"]?.stringValue.flatMap(UUID.init(uuidString:)) else {
+                return fail(invalidParams, "Expected a walkthrough receipt.")
+            }
+            guard let data = try? await automation.toolContext.response(kind: "pointing", payload: Data(receipt.uuidString.utf8), seconds: 25),
+                  let channel = UUID(uuidString: String(decoding: data, as: UTF8.self)) else {
+                return fail(-32000, "Pointing unavailable.")
+            }
+            return resultObject(id: id, value: .object(["channel": .string(channel.uuidString)]))
         case "tools/list":
             let tools = automation.registry.tools.map(\.listEntry)
             return resultObject(id: id, value: .object(["tools": .array(tools)]))
@@ -144,7 +155,7 @@ extension MCP {
             "protocolVersion": .string(version),
             "capabilities": .object([
                 "tools": .object(["listChanged": .bool(false)]),
-                "experimental": .object(["workspaceScope": .object(["id": .string(scope)])]),
+                "experimental": .object(["workspaceScope": .object(["id": .string(scope)]), "pointing": .integer(1)]),
             ]),
             "serverInfo": .object(["name": .string("contextctl"), "version": .string("1.0")]),
         ])

@@ -9,6 +9,26 @@ import Testing
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private var vault: BaseVault { BaseVault(root: root) }
 
+    @Test func pointingNeedsAReceiptAndIsAbsentFromTheToolList() async throws {
+        let receipt = UUID(), channel = UUID()
+        let api = await connection { request in
+            #expect(request.kind == "pointing")
+            #expect(request.payload == Data(receipt.uuidString.utf8))
+            return Data(channel.uuidString.utf8)
+        }
+        #expect(!api.registry.names.contains("pointing"))
+        func result(_ fields: String) async throws -> String? {
+            let call = #"{"jsonrpc":"2.0","method":"experimental/pointing","params":{\#(fields)},"id":1}"#
+            let data = await MCP.respond(Data(call.utf8), automation: api)
+            let object = try JSONDecoder().decode(JSONValue.self, from: #require(data))
+            return object.objectValue?["result"]?.objectValue?["channel"]?.stringValue
+        }
+        let valid = #""walkthrough":"\#(receipt.uuidString)""#
+        #expect(try await result(valid) == channel.uuidString)
+        #expect(try await result("") == nil)
+        #expect(try await result(valid + #", "words":[]"#) == nil)
+    }
+
     @Test func singleUseVaultScopedAndExpiring() throws {
         let exchange = DisplayExchange(vault)
         let envelope = DisplayEnvelope(agent: "servitor", kind: "look", payload: Data("secret".utf8))

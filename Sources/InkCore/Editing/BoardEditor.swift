@@ -50,6 +50,8 @@ public final class BoardEditor {
     /// The shape being drawn.
     private var drawing: CanvasElement?
     private var cachedScene: BoardScene?
+    private var presentedPaths: [String: BoardDrawing.PresentedPath] = [:]
+    private let presenting: Bool
     private var cachedFrame: (revision: Int, selection: [String], frame: SelectionFrame?)?
 
     public var canUndo: Bool { !undoStack.isEmpty }
@@ -60,12 +62,14 @@ public final class BoardEditor {
 
     public init(
         file: BoardFile,
+        presenting: Bool = false,
         now: (() -> Int)? = nil,
         makeID: (() -> String)? = nil,
         makeNonce: (() -> Int)? = nil,
         makeSeed: (() -> UInt32)? = nil
     ) {
         self.file = file
+        self.presenting = presenting
         self.now = now ?? { Int(Date().timeIntervalSince1970 * 1000) }
         self.makeID = makeID ?? { UUID().uuidString }
         self.makeNonce = makeNonce ?? { Int.random(in: 0...1_000_000_000) }
@@ -91,6 +95,7 @@ public final class BoardEditor {
     /// Call after `file` was replaced or changed.
     func boardChanged() {
         cachedScene = nil
+        presentedPaths.removeAll()
         revision += 1
     }
 
@@ -131,7 +136,11 @@ public final class BoardEditor {
         var result: [CanvasElement] = []
         for (position, bounds) in zip(scene.shown, scene.bounds) {
             if overlay.isEmpty {
-                if touches(bounds, rect) { result.append(scene.elements[position]) }
+                let element = scene.elements[position]
+                // A curve or arrowhead can be in the walkthrough even when
+                // its control points are outside the painter's padded tile.
+                let extent = presenting ? presentedPath(element)?.bounds ?? bounds : bounds
+                if touches(extent, rect) { result.append(element) }
             } else if let changed = overlay[scene.elements[position].id] {
                 if touches(BoardGeometry.bounds(of: changed), rect) { result.append(changed) }
             } else if touches(bounds, rect) {
@@ -323,11 +332,87 @@ public final class BoardEditor {
     }
 
     public func hitID(at point: Point2D) -> String? {
+        hitID(at: point, viewport: nil)
+    }
+
+    /// Presentation follows paint order even for shapes locked against
+    /// editing. A fully transparent element cannot obscure a visible one.
+    public func presentedID(at point: Point2D, in viewport: Rect2D) -> String? {
+        guard viewport.contains(point) else { return nil }
+        return hitID(at: point, viewport: viewport)
+    }
+
+    private func presentedPath(_ element: CanvasElement) -> BoardDrawing.PresentedPath? {
+        if let cached = presentedPaths[element.id] { return cached }
+        switch element {
+        case .arrow: break
+        case .shape(let shape) where shape.shapeKind == .line: break
+        default: return nil
+        }
+        let path = BoardDrawing.PresentedPath(element)
+        presentedPaths[element.id] = path
+        return path
+    }
+
+    public func presentedBounds(of id: String) -> Rect2D? {
+        guard let element = scene[id] else { return nil }
+        return presentedPath(element)?.bounds ?? BoardGeometry.bounds(of: element)
+    }
+
+    private func presented(_ element: CanvasElement, path: BoardDrawing.PresentedPath?, at point: Point2D, in viewport: Rect2D, reach: Double) -> Bool {
+        guard element.opacity > 0 else { return false }
+        func visible(_ color: String) -> Bool {
+            !color.isEmpty && ColorMath.displayedColor(forStoredHex: color, context: .boardLight).a > 0
+        }
+        let solid: Bool
+        switch element {
+        case .shape, .arrow, .stroke:
+            solid = visible(element.backgroundColor) && BoardDrawing.canFill(element)
+            guard solid || visible(element.strokeColor) else { return false }
+        case .text(let label):
+            guard label.text.contains(where: { !$0.isWhitespace }) else { return false }
+            solid = true
+        case .image: solid = true
+        case .frame: solid = false
+        case .unknown: return false
+        }
+        // Only the visible part of a segment gets hit tolerance. A diagonal
+        // can be entirely clipped even when its bounds cover the pointer.
+        func hits(_ path: [Point2D], closed: Bool, filled: Bool) -> Bool {
+            guard let first = path.first, let last = path.last else { return false }
+            if filled && ElementGeometry.pointInPolygon(point, polygon: path) { return true }
+            if closed && BoardGeometry.nearVisibleSegment(point, last, first, in: viewport, reach: reach) { return true }
+            return zip(path, path.dropFirst()).contains { a, b in
+                BoardGeometry.nearVisibleSegment(point, a, b, in: viewport, reach: reach)
+            }
+        }
+        if let path {
+            return path.ink.contains { hits($0, closed: true, filled: true) } || path.paths.contains { hits($0, closed: solid, filled: solid) }
+        }
+        if case .stroke(let stroke) = element, stroke.points.count == 1, let dot = BoardGeometry.path(of: element)?.first {
+            return viewport.contains(dot) && point.distance(to: dot) <= reach
+        }
+        let outline = ElementGeometry.outline(of: BoardGeometry.cornered(element))
+        return outline.polygons.contains { hits($0, closed: true, filled: solid) } || outline.polylines.contains { hits($0, closed: solid, filled: solid) }
+    }
+
+    private func hitID(at point: Point2D, viewport: Rect2D?) -> String? {
         let scene = scene
         let slack = 8 / camera.zoom
         for (position, bounds) in zip(scene.shown, scene.bounds).reversed() {
             let element = scene.elements[position]
             let reach = slack + max(element.strokeWidth, 4)
+            if let viewport {
+                let path = presentedPath(element), extent = path?.bounds ?? bounds
+                guard viewport.intersects(extent), extent.expanded(by: reach).contains(point) else { continue }
+                let radius = switch element {
+                case .text, .image: slack / 2
+                case .frame: slack
+                default: reach
+                }
+                if presented(element, path: path, at: point, in: viewport, reach: radius) { return element.id }
+                continue
+            }
             guard !element.locked, bounds.expanded(by: reach + 20).contains(point) else { continue }
             switch element {
             case .frame:

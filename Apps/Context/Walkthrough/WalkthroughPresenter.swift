@@ -11,6 +11,9 @@ import SwiftUI
 @MainActor
 final class WalkthroughPresenter {
     let model: WalkthroughModel
+    private(set) var receipt: UUID?
+    private var listening: Task<Void, Never>?
+    private var speechReader: FileHandle?
     private(set) var view: WalkthroughOverlay?
     private weak var window: NSWindow?
 
@@ -29,7 +32,8 @@ final class WalkthroughPresenter {
     var focusPage: () -> Void = {}
     var onEnd: () -> Void = {}
 
-    init(_ walkthrough: Walkthrough, agent: String, over window: NSWindow, vault: BaseVault, helper: ReaderHelper = ReaderHelper(), before: Before? = nil) {
+    init(_ walkthrough: Walkthrough, agent: String, over window: NSWindow, vault: BaseVault, helper: ReaderHelper = ReaderHelper(), before: Before? = nil, receipt: UUID? = nil) {
+        self.receipt = receipt
         self.window = window
         self.before = before ?? Before(responder: window.firstResponder, wasVisible: window.isVisible)
         model = WalkthroughModel(
@@ -53,6 +57,7 @@ final class WalkthroughPresenter {
         page.addSubview(view)
         self.view = view
         model.onEnd = { [weak self] in self?.end() }
+        model.cancelSpeech = { [weak self] in self?.cancelSpeech() }
         model.onStep = { [weak self] step in self?.announce(step.caption) }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated { self?.takes(event) == true } ? nil : event
@@ -79,8 +84,80 @@ final class WalkthroughPresenter {
         let point = window.mouseLocationOutsideOfEventStream
         let screen = window.convertPoint(toScreen: point)
         let visible = NSWindow.windowNumber(at: screen, belowWindowWithWindowNumber: 0) == window.windowNumber
-        let pane = visible ? model.layout.pane(at: hosting.convert(point, from: nil), in: hosting.bounds) : nil
-        model.observe(pane: pane, at: Int(ProcessInfo.processInfo.systemUptime * 1000), during: id)
+        let local = hosting.convert(point, from: nil)
+        let time = Int(ProcessInfo.processInfo.systemUptime * 1000)
+        model.observe(target: visible ? target(at: local) : nil, at: time, during: id)
+    }
+
+    /// Coordinates in the hosting view. The board owns its actual camera,
+    /// including zoom. Table rows also need to be inside their scroll view.
+    func target(at point: NSPoint) -> WalkthroughTarget? {
+        guard let hosting, !model.layout.controls.offsetBy(dx: 0, dy: -44).contains(point),
+              let pane = model.layout.pane(at: point, in: hosting.bounds), model.contents.indices.contains(pane),
+              let content = model.contents[pane] else { return nil }
+        switch content {
+        case .sentence: return nil
+        case .table: return model.layout.row(at: point, pane: pane)
+        case .board:
+            func shape(in view: NSView) -> String? {
+                guard !view.isHidden else { return nil }
+                if let board = view as? BoardStillView, board.pane == pane {
+                    let local = board.convert(point, from: hosting)
+                    return board.visibleRect.contains(local) ? board.shape(at: local) : nil
+                }
+                for child in view.subviews {
+                    if let id = shape(in: child) { return id }
+                }
+                return nil
+            }
+            return shape(in: hosting).map { WalkthroughTarget(pane, .shape($0)) }
+        default: return WalkthroughTarget(pane)
+        }
+    }
+
+    var canPreview: Bool {
+        guard let window else { return false }
+        return model.isReady && model.isCurrent() && view?.window === window && window.isVisible && window.isKeyWindow &&
+            NSApp.isActive && window.attachedSheet == nil && NSApp.modalWindow == nil && !model.layout.controls.isEmpty
+    }
+
+    private func cancelSpeech() {
+        // Revocation must precede any synchronous work on leaving the page.
+        // The task may not resume to run its defer until much later.
+        try? speechReader?.close()
+        speechReader = nil
+        listening?.cancel()
+        listening = nil
+    }
+
+    func consent(to id: UUID, exchange: DisplayExchange) -> UUID? {
+        guard receipt == id, canPreview, listening == nil else { return nil }
+        receipt = nil
+        let channel = UUID()
+        guard let reader = try? exchange.pointingChannel(channel) else { return nil }
+        model.clearReferences()
+        speechReader = reader
+        model.speechStatus = "Starting microphone…"
+        let start = ContinuousClock.now
+        listening = Task { [weak self] in
+            defer {
+                try? reader.close()
+                if self?.speechReader === reader { self?.speechReader = nil }
+                exchange.retireChannel(channel)
+            }
+            let stream = WalkthroughSpeech(start: start)
+            let deadline = start + .seconds(25)
+            while !Task.isCancelled, ContinuousClock.now < deadline {
+                guard let self, canPreview else { break }
+                let now = Int(ProcessInfo.processInfo.systemUptime * 1000)
+                guard stream.update(reader.fileDescriptor, model: model, at: now) else { break }
+                if stream.done { listening = nil; return }
+                if let session = stream.sampling { samplePointing(during: session) }
+                do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
+            }
+            if !Task.isCancelled { self?.model.clearReferences() }
+        }
+        return channel
     }
 
     private func announce(_ caption: String) {
@@ -200,16 +277,16 @@ extension ContextWindowController {
             openOriginal(path, agent: agent)
             return true
         case .walkthrough(let steps):
-            return present(steps, agent: agent)
+            return present(steps, agent: agent, receipt: envelope.id)
         }
     }
 
-    private func present(_ steps: Walkthrough, agent: String) -> Bool {
+    private func present(_ steps: Walkthrough, agent: String, receipt: UUID) -> Bool {
         // What an input method is still composing is kept, as when leaving a note.
         if walkthrough == nil { commitMarkedText() }
         flushNow()
         let before = walkthrough?.replace()
-        let presenter = WalkthroughPresenter(steps, agent: agent, over: window, vault: workspace.vault, before: before)
+        let presenter = WalkthroughPresenter(steps, agent: agent, over: window, vault: workspace.vault, before: before, receipt: receipt)
         let vault = workspace.vault
         presenter.model.isCurrent = { [weak self] in self?.workspace.vault == vault }
         presenter.focusPage = { [weak self] in self?.focusTextView() }

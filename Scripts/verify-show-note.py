@@ -58,6 +58,7 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
     static var buttons: [Int: CGRect] = [:]
     static var clicked = 0
     static var handled = 0
+    static var simulatedPane: Int?
 
     // Drive the actual control in this panel only. The panel's hosting
     // view is flipped; AppKit expects mouse locations in window space.
@@ -109,6 +110,7 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
               let number = order["number"] as? Int, number > done else { return }
         done = number
         switch order["do"] as? String {
+        case "simulatePane": simulatedPane = order["pane"] as? Int
         case "hide": main.window.orderOut(nil)
         case "prompt": main.prompt.open()
         case "closePrompt": main.prompt.close()
@@ -171,6 +173,9 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
             }
             if let model = main.walkthrough?.model {
                 state["step"] = model.progress
+                state["badges"] = model.contents.indices.map { model.badges(for: $0) }
+                state["speech"] = model.speechStatus
+                state["measured"] = model.layout.panes.count == model.contents.count && !model.layout.controls.isEmpty
                 state["loaded"] = model.isReady && model.contents.allSatisfy { if case .words? = $0 { true } else { false } }
             }
             if let page = main.editor.view {
@@ -217,6 +222,16 @@ def set_apart():
          "    public func setSecret(_ value: String?, for account: String) throws {\n"
          "        if service != \"\" { throw VaultError.unavailable(\"test\") }\n        let base")
     main = "Apps/Context/ContextAppMain.swift"
+    # A locked desktop has no key app. Only for the simulated test, use
+    # synthetic pane hits and never read the system pointer or microphone.
+    tour = "Apps/Context/Walkthrough/WalkthroughPresenter.swift"
+    swap(tour, "        guard model.isPointing(during: id) else { return }",
+         "        guard model.isPointing(during: id) else { return }\n"
+         "        if let pane = ShowNoteProbe.simulatedPane {\n"
+         "            model.observe(pane: pane, at: Int(ProcessInfo.processInfo.systemUptime * 1000), during: id)\n"
+         "            return\n        }")
+    swap(tour, "window.isVisible && window.isKeyWindow &&\n            NSApp.isActive && window.attachedSheet",
+         "window.isVisible && (ShowNoteProbe.simulatedPane != nil || (window.isKeyWindow && NSApp.isActive)) && window.attachedSheet")
     swap(main, "    private var main: ContextWindowController?", "    var main: ContextWindowController?")
     # Measure SwiftUI's laid-out button frames. Leave the actions untouched.
     for identifier, index in [("page.dismiss", "-1"), (r"page.choice.\(i)", "i")]:
@@ -586,6 +601,7 @@ def verify_servitor(checkout):
 
     verify_page_exchange(path, "gateway")
     verify_servitor_exchange(project, env, path)
+    verify_pointing_exchange(project, env, path)
     print("\n-- Hand a checkbox to Servitor")
     task = make("# List\n\n- [ ] Find a venue", "task")["path"]
     tool("show_note", path=task)
@@ -719,6 +735,44 @@ def verify_turn_undo(project, env):
     now = order("undoSaved")
     check("undo: just the answer went away, including on disk", now.get("text") == page(task) == original + later and
           now.get("focus") and now.get("caret") == [len(original + later), 0] and not now.get("savedBy"), now)
+
+
+def verify_pointing_exchange(project, env, path):
+    print("\n-- Preview one utterance with simulated hits and word intervals")
+    previous, saved = state(), notes()
+    with ThreadPoolExecutor(max_workers=1) as jobs:
+        result = jobs.submit(sh, "swift", "test", "--skip-build", "--filter", "isolatedContextDisplay",
+                             cwd=project, env=dict(env, TEST_POINT_PATH=path), timeout=100)
+        now = wait(lambda s: s.get("offered") or result.done(), 20)
+        check("pointing: Open offered before any sampling", now.get("offered") and not now.get("panelKey") and not now.get("speech"), now)
+        if now.get("offered"):
+            order("open")
+            now = wait(lambda s: s.get("loaded") and s.get("measured"), 12)
+            check("pointing: both panes ready", now.get("loaded") and now.get("measured"), now)
+            order("simulatePane", pane=0)
+            (RUN / "tour-open").touch(exist_ok=False)
+            now = wait(lambda s: s.get("offered") or result.done(), 15)
+            check("pointing: separate non-key consent", now.get("offered") and not now.get("panelKey") and
+                  not now.get("speech") and now.get("badges") == [[], []], now)
+            if now.get("offered"):
+                order("answer", choice=0)
+                now = wait(lambda s: s.get("speech") == "Listening…" or result.done(), 12)
+                check("pointing: the approved stream began", now.get("speech") == "Listening…", now)
+                if now.get("speech") == "Listening…":
+                    (RUN / "first-hit").touch(exist_ok=False)
+                    wait(lambda _: (RUN / "first-word").exists() or result.done(), 8)
+                    order("simulatePane", pane=1)
+                    (RUN / "second-hit").touch(exist_ok=False)
+                    now = wait(lambda s: s.get("badges") == [["1"], ["2"]], 6)
+                    check("pointing: numbered references in order", now.get("badges") == [["1"], ["2"]], now)
+            order("escape")
+            order("simulatePane")
+        done = result.result(timeout=105)
+        check("pointing: one-use caller", done.returncode == 0 and "isolatedContextDisplay() passed" in done.stdout + done.stderr,
+              (done.stdout + done.stderr)[-1600:])
+    now = state()
+    check("pointing: unchanged editor after Escape", now.get("focus") and "step" not in now and notes() == saved and
+          all(now.get(k) == previous.get(k) for k in ("note", "scroll", "caret", "text")), now)
 
 
 def verify_servitor_exchange(project, env, path):
