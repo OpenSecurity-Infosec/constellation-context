@@ -13,11 +13,11 @@ import Testing
 /// Made-up words only.
 @MainActor
 @Suite(.serialized) struct JoinedFeaturesTests {
-    static let pdf = "Work/Statement of work.pdf"
-    static let note = "Midnight heron"
+    nonisolated static let pdf = "Work/Statement of work.pdf"
+    nonisolated static let note = "Midnight heron"
 
     /// What a companion says, by what the person did.
-    enum Mark: CaseIterable {
+    enum Mark: CaseIterable, Sendable {
         case wholeFile, someParts, onlyANote
         func text(hash: String) -> String {
             let head = "---\nsource: Statement of work.pdf\nsource_hash: \(hash)\n"
