@@ -6,6 +6,7 @@ import ContextIndex
 import ContextStore
 import ContextVault
 import Foundation
+import IOSurface
 import SwiftUI
 import Testing
 
@@ -208,6 +209,40 @@ final class MapDesk {
         #expect(desk.view.lines.first?.hasSuffix("20 minutes ago") == true)
     }
 
+    /// Without a graphics chip Core Graphics draws the network, and the same.
+    @Test func bothWaysToDrawTheNetworkAgree() throws {
+        let palette = MapPalette.current(try #require(NSAppearance(named: .darkAqua)))
+        let strokes = [
+            MapMetal.Stroke(from: SIMD2(10, 10), to: SIMD2(90, 40), half: 2, alpha: 0.8, isDot: 0),
+            MapMetal.Stroke(from: SIMD2(50, 70), to: SIMD2(50, 70), half: 8, alpha: 1, isDot: 1),
+        ]
+        func image() throws -> (IOSurface, CGContext) {
+            let image = try #require(IOSurface(properties: [.width: 200, .height: 200, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA]))
+            let context = try #require(CGContext(
+                data: image.baseAddress, width: 200, height: 200, bitsPerComponent: 8, bytesPerRow: image.bytesPerRow, space: try #require(CGColorSpace(name: CGColorSpace.sRGB)),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
+            context.setFillColor(palette.sky)
+            context.fill(CGRect(x: 0, y: 0, width: 200, height: 200))
+            context.translateBy(x: 0, y: 200)
+            context.scaleBy(x: 2, y: -2)
+            context.setLineCap(.round)
+            return (image, context)
+        }
+        let (one, slow) = try image(), (two, _) = try image()
+        MapPainter.draw(strokes, slow, palette)
+        slow.flush()
+        let metal = try #require(MapMetal.shared, "this Mac has a graphics chip")
+        #expect(metal.draw(strokes, into: two, scale: 2, palette: palette))
+        func pixel(_ image: IOSurface, _ x: Int, _ y: Int) -> [Int] {
+            (0..<4).map { Int((image.baseAddress + y * image.bytesPerRow + x * 4 + $0).load(as: UInt8.self)) }
+        }
+        // The sky, the middle of the line, the middle of the dot, just outside it.
+        for (x, y) in [(5, 195), (100, 50), (100, 140), (100, 160)] {
+            #expect(zip(pixel(one, x, y), pixel(two, x, y)).allSatisfy { abs($0 - $1) <= 3 }, "\(x) \(y): \(pixel(one, x, y)) \(pixel(two, x, y))")
+        }
+        #expect(pixel(two, 100, 140) != pixel(two, 5, 195) && pixel(two, 100, 50) != pixel(two, 5, 195))
+    }
+
     /// The light is a layer of its own, and must lie on the line beneath it.
     @Test func theLightRunsOnTheWay() async throws {
         let desk = try MapDesk(MapDesk.board())
@@ -222,11 +257,18 @@ final class MapDesk {
             (light.opacity, light.strokeStart, light.strokeEnd) = (1, 0.4, 0.6)
         }
         let picture = try windowPicture(try #require(desk.view.window))
-        for pulse in desk.view.frameShown.pulses {
+        let frame = desk.view.frameShown
+        var checked = 0
+        for pulse in frame.pulses {
             let middle = Path(pulse.path).trimmedPath(from: 0.49, to: 0.51).boundingRect
+            // What is lit, and its name, lie over it.
+            guard !frame.points.contains(where: { hypot($0.x - middle.midX, $0.y - middle.midY) < 26 }), !frame.labels.contains(where: { $0.box.insetBy(dx: -6, dy: -6).intersects(middle) })
+            else { continue }
+            checked += 1
             let color = try #require(picture.colorAt(x: Int(middle.midX), y: Int(middle.midY)))
             #expect(min(color.redComponent, color.greenComponent, color.blueComponent) > 0.8, "\(middle)")
         }
+        #expect(checked >= 2)
     }
 
     @Test func reduceMotionStopsTheLight() async throws {
@@ -362,7 +404,7 @@ final class MapDesk {
         }
         let followed = desk.view.drawings - drawn
         desk.view.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 400, y: 700), desk.view))
-        await desk.until("turned, and drawn whole again") { desk.view.isSettled && desk.view.frameShown.base.map { $0.width == Int(1180 * (desk.view.window?.backingScaleFactor ?? 0)) } == true }
+        await desk.until("turned") { desk.view.isSettled }
         isDone = true
         await watch.value
         print(String(format: "MapPerf: 10,001 notes, %d lines: opened in %@, main thread held %.1f ms at most, %.1f ms while dragged, %d pictures of the drag, %d turns",
@@ -376,12 +418,12 @@ final class MapDesk {
             let three = ContinuousClock.now
             let palette = MapPalette.current(desk.view.effectiveAppearance)
             var spent: [String] = []
-            for isRough in [false, true] {
+            for scale in [2.0, 1] {
                 let four = ContinuousClock.now
-                _ = MapPainter.draw(MapPicture(scene: scene, size: CGSize(width: 1180, height: 760), scale: isRough ? 1 : 2, palette: palette, now: Date(), isRough: isRough))
+                _ = MapPainter.draw(MapPicture(scene: scene, size: CGSize(width: 1180, height: 760), scale: scale, palette: palette, now: Date()))
                 spent.append("\(ContinuousClock.now - four)")
             }
-            print("MapPerf: reading \(two - one), laying out \(three - two), drawing whole and while dragged \(spent)")
+            print("MapPerf: reading \(two - one), laying out \(three - two), drawing at 2x and 1x \(spent)")
         }
         #expect(desk.model.scene.graph.links.count > 9_000)
         if boardPicturesEnabled, let window = desk.view.window {

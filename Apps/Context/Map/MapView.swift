@@ -25,7 +25,7 @@ final class MapView: NSView {
     private let rows = NSStackView()
     private let hoverName = MapHoverName()
     private var palette: MapPalette?
-    private var isDrawing = false, isStale = false, isRoughNow = false
+    private var isDrawing = false, isStale = false
     private var hovered: Int? { didSet { if hovered != oldValue { showHovered() } } }
     private var press: (at: NSPoint, camera: MapCamera, isDrag: Bool)?
     private nonisolated(unsafe) var motionWatch: NSObjectProtocol?
@@ -119,13 +119,9 @@ final class MapView: NSView {
         guard !isDrawing else { return isStale = true }
         (isDrawing, isStale) = (true, false)
         drawings += 1
-        // So that a large map follows the hand. It is drawn whole when let go.
-        let graph = model.scene.graph
-        let isRough = press?.isDrag == true && graph.noteCount + graph.tagLines.count + graph.links.count > 2 * MapPainter.roughLines
         let picture = MapPicture(
-            scene: model.scene, trails: model.trails, camera: camera, size: bounds.size, scale: isRough ? 1 : window?.backingScaleFactor ?? 2,
-            palette: palette, now: model.now, hasPulses: model.isLive && !reducesMotion(), isRough: isRough)
-        isRoughNow = isRough
+            scene: model.scene, trails: model.trails, camera: camera, size: bounds.size, scale: window?.backingScaleFactor ?? 2,
+            palette: palette, now: model.now, hasPulses: model.isLive && !reducesMotion())
         Task { [weak self] in
             let frame = await Task.detached(priority: .userInitiated) { MapPainter.draw(picture) }.value
             guard let self else { return }
@@ -293,9 +289,7 @@ final class MapView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        let press = press
-        self.press = nil
-        if isRoughNow { draw() }
+        defer { press = nil }
         let place = convert(event.locationInWindow, from: nil)
         if press?.isDrag == false, let node = frameShown.node(at: place) { open(node) }
         point(at: place)

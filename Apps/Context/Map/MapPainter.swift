@@ -55,8 +55,6 @@ struct MapPicture: Sendable {
     /// Light runs along the ways, so what is lit is drawn over it, in a
     /// picture of its own.
     var hasPulses = false
-    /// While it is dragged.
-    var isRough = false
 }
 
 /// A drawn map. The pictures never change once made.
@@ -85,7 +83,7 @@ struct MapFrame: @unchecked Sendable {
     }
 }
 
-/// Draws the map with Core Graphics, on any thread. The main thread only shows
+/// Draws the map, on any thread but the main one. The main thread only shows
 /// what comes out, so a vault of any size never holds it.
 enum MapPainter {
     /// Room for the network inside the window: names to the right, and what
@@ -148,9 +146,8 @@ enum MapPainter {
         frame.points = seen.map { CGPoint(x: $0.x, y: $0.y) }
 
         let lights = lit(picture)
-        base.flush()
-        web(baseImage, graph, seen, picture)
-        dots(base, graph, seen, lights, picture.palette)
+        network(base, baseImage, graph, seen, lights, picture)
+        rings(base, graph, seen, lights, picture.palette)
         let ways = picture.trails.map { trail in (trail, trail.hops.map { hop in (hop, way(hop, places, lens, 0)) }) }
         threads(base, ways, places, lens, picture)
 
@@ -191,78 +188,45 @@ enum MapPainter {
 
     // MARK: - The network
 
-    /// The lines, onto the empty sky. Core Graphics needs seconds for the
-    /// lines of 10,000 notes, so these are added up by hand: how much of each
-    /// pixel is covered, and then one pass that mixes sky and line.
-    private static func web(_ image: IOSurface, _ graph: MapGraph, _ seen: [Seen], _ picture: MapPicture) {
-        let count = graph.tagLines.count + graph.links.count
-        guard count > 0 else { return }
-        // Very many lines would be one gray cloud.
-        let thin = min(max((700 / Double(count)).squareRoot(), 0.22), 1)
-        let every = picture.isRough ? max(count / roughLines, 1) : 1
-        let width = image.width, height = image.height, scale = picture.scale, thick = max(Int(scale.rounded()), 1)
-        var cover = [Float](repeating: 0, count: width * height)
-        cover.withUnsafeMutableBufferPointer { cover in
-            guard let cover = cover.baseAddress else { return }
-            var number = 0
-            for line in [graph.tagLines, graph.links].joined() {
-                number += 1
-                guard number % every == 0 else { continue }
+    /// Every line, and every dot that is not lit, onto the empty sky.
+    private static func network(_ context: CGContext, _ image: IOSurface, _ graph: MapGraph, _ seen: [Seen], _ lights: [Int: Light], _ picture: MapPicture) {
+        let lines = graph.tagLines.count + graph.links.count
+        // Very many lines would be one gray cloud, and very many dots another.
+        let thin = min(max((700 / Double(max(lines, 1))).squareRoot(), 0.15), 1)
+        let small = smallness(graph)
+        var strokes: [MapMetal.Stroke] = []
+        strokes.reserveCapacity(lines + graph.noteCount)
+        for part in [graph.tagLines, graph.links] {
+            for line in part {
                 let a = seen[line.from], b = seen[line.to]
-                let dx = (b.x - a.x) * scale, dy = (b.y - a.y) * scale, steps = max(abs(dx), abs(dy))
-                guard steps >= 1 else { continue }
-                let isFlat = abs(dx) > abs(dy)
-                // Along the longer side one pixel at a time, `thick` across.
-                let along = isFlat ? 1 : width, across = isFlat ? width : 1
-                let most = isFlat ? width : height, wide = (isFlat ? height : width) - thick - 1
-                let alpha = Float(0.24 * min(a.clear, b.clear) * thin * hypot(dx, dy) / steps)
-                let step = Float((isFlat ? dy : dx) / steps), way = (isFlat ? dx : dy) > 0 ? 1 : -1
-                var at = Int(((isFlat ? a.x : a.y) * scale).rounded()), side = Float((isFlat ? a.y : a.x) * scale) - Float(thick) / 2
-                for _ in 0...Int(steps) {
-                    let whole = Int(side)
-                    if at >= 0, at < most, whole >= 0, whole < wide {
-                        let part = side - Float(whole)
-                        var pixel = cover + at * along + whole * across
-                        pixel.pointee += alpha * (1 - part)
-                        for _ in 1..<max(thick, 1) {
-                            pixel += across
-                            pixel.pointee += alpha
-                        }
-                        pixel += across
-                        pixel.pointee += alpha * part
-                    }
-                    at += way
-                    side += step
-                }
+                strokes.append(MapMetal.Stroke(
+                    from: SIMD2(Float(a.x), Float(a.y)), to: SIMD2(Float(b.x), Float(b.y)), half: 0.5, alpha: Float(0.24 * min(a.clear, b.clear) * thin), isDot: 0))
             }
-            func parts(_ color: CGColor) -> (Float, Float, Float) {
-                let parts = (color.components ?? []).map { Float($0) * 255 }
-                return parts.count >= 3 ? (parts[0], parts[1], parts[2]) : (0, 0, 0)
-            }
-            let sky = parts(picture.palette.sky), web = parts(picture.palette.web), row = image.bytesPerRow
-            for y in 0..<height {
-                let pixels = (image.baseAddress + y * row).assumingMemoryBound(to: UInt32.self), covers = cover + y * width
-                for x in 0..<width where covers[x] > 0 {
-                    let much = min(covers[x], 0.7)
-                    let red = UInt32(sky.0 + (web.0 - sky.0) * much), green = UInt32(sky.1 + (web.1 - sky.1) * much), blue = UInt32(sky.2 + (web.2 - sky.2) * much)
-                    pixels[x] = (0xFF00_0000 | red << 16 | green << 8 | blue).littleEndian
-                }
-            }
+        }
+        for (index, node) in graph.nodes.enumerated() where node.kind == .note && lights[index] == nil {
+            let at = seen[index], place = SIMD2(Float(at.x), Float(at.y))
+            strokes.append(MapMetal.Stroke(from: place, to: place, half: Float(max(2.9 * at.size * small, 0.7)), alpha: Float(0.85 * at.clear), isDot: 1))
+        }
+        context.flush()
+        if MapMetal.shared?.draw(strokes, into: image, scale: picture.scale, palette: picture.palette) != true { draw(strokes, context, picture.palette) }
+    }
+
+    /// The same without a graphics chip, which is slow in a large vault.
+    static func draw(_ strokes: [MapMetal.Stroke], _ context: CGContext, _ palette: MapPalette) {
+        for stroke in strokes {
+            let color = stroke.isDot > 0 ? palette.dot : palette.web
+            context.setStrokeColor(color.copy(alpha: CGFloat(stroke.alpha)) ?? color)
+            context.setLineWidth(CGFloat(stroke.half * 2))
+            let to = CGPoint(x: CGFloat(stroke.to.x) + (stroke.isDot > 0 ? 0.001 : 0), y: CGFloat(stroke.to.y))
+            context.strokeLineSegments(between: [CGPoint(x: CGFloat(stroke.from.x), y: CGFloat(stroke.from.y)), to])
         }
     }
 
-    /// While a large map is dragged: this many lines, and a coarser picture.
-    static let roughLines = 5_000
+    private static func smallness(_ graph: MapGraph) -> Double { min(max((260 / Double(max(graph.noteCount, 1))).squareRoot(), 0.36), 1) }
 
-    /// Everything that is not lit, the farthest first.
-    private static func dots(_ context: CGContext, _ graph: MapGraph, _ seen: [Seen], _ lights: [Int: Light], _ palette: MapPalette) {
-        let small = min(max((260 / Double(max(graph.noteCount, 1))).squareRoot(), 0.36), 1)
-        for (index, node) in graph.nodes.enumerated() where node.kind == .note && lights[index] == nil {
-            let at = seen[index]
-            // One by one: a path of thousands takes many times as long.
-            context.setFillColor(palette.dot.copy(alpha: 0.85 * at.clear) ?? palette.dot)
-            context.fillEllipse(in: circle(at, max(2.9 * at.size * small, 0.7)))
-        }
+    /// The rings that are not lit.
+    private static func rings(_ context: CGContext, _ graph: MapGraph, _ seen: [Seen], _ lights: [Int: Light], _ palette: MapPalette) {
+        let small = smallness(graph)
         context.setLineWidth(2)
         context.setFillColor(palette.sky)
         for (index, node) in graph.nodes.enumerated() where node.kind == .tag && lights[index] == nil {
