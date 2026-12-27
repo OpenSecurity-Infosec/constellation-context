@@ -39,6 +39,15 @@ final class WriterFrom {
     @ObservationIgnored private var looking: Task<Void, Never>?
     @ObservationIgnored private var checking: Task<Void, Never>?
     @ObservationIgnored private var chosenAt: Shape?
+    /// What the person chose here, as the plan has it.
+    @ObservationIgnored private var chosen = WriterChoices.Page()
+    /// Compares the names of the clients with those of the choice, after the
+    /// index changed. No request leaves before it is done.
+    @ObservationIgnored private var naming: Task<Void, Never>?
+    /// It waits for the index to rest first.
+    @ObservationIgnored private var isNamingLater = false
+    /// The index changed while the vault was being read, or shortly before.
+    @ObservationIgnored private var isBehind = false
     /// Counts the times it chose. For tests.
     @ObservationIgnored private(set) var rounds = 0
     /// How long after the last key the page is looked at again.
@@ -76,7 +85,10 @@ final class WriterFrom {
         }
     }
 
-    init(ledger: WriterLedger, choices: WriterChoices) { (self.ledger, self.choices) = (ledger, choices) }
+    init(ledger: WriterLedger, choices: WriterChoices) {
+        (self.ledger, self.choices) = (ledger, choices)
+        choices.add(self)
+    }
 
     // MARK: - Following the page
 
@@ -90,6 +102,8 @@ final class WriterFrom {
         rules = newRules
         if !isSame {
             forget()
+            // For another note `pageChanged` came first: this one was renamed.
+            if let old = places, let new, old.vault.root == new.vault.root { choices.pageMoved(old, to: new) }
             places = new
         }
         // At once, from what is known: a tag that was just put in "Never from"
@@ -108,7 +122,8 @@ final class WriterFrom {
     private func forget() {
         looking?.cancel()
         checking?.cancel()
-        (found, chosenAt, sent, isLooking, noted, isLeaving, isRefused) = (nil, nil, nil, false, [], false, false)
+        naming?.cancel()
+        (found, chosenAt, sent, isLooking, noted, isLeaving, isRefused, naming, isBehind) = (nil, nil, nil, false, [], false, false, nil, false)
     }
 
     /// The page's text changed: looks at it once the keys have rested.
@@ -138,39 +153,93 @@ final class WriterFrom {
     func look() {
         looking?.cancel()
         guard let places, mayRead(), let text = text() else { isLooking = false; return }
-        isLooking = true
-        let (learn, added, ledger) = (rules.learnFrom, choices[WriterChoices.key(places)].added, ledger)
+        // The choice there is may be from before the index changed.
+        naming?.cancel()
+        (isLooking, isBehind, naming) = (true, isBehind || naming != nil, nil)
+        let (learn, ledger, choices) = (rules.learnFrom, ledger, choices)
         looking = Task { [weak self] in
+            // First where the files are that the person chose.
+            await choices.followFiles(in: places.vault, opened: places.path)
+            guard !Task.isCancelled else { return }
+            let added = choices[WriterChoices.key(places)].added
             let work = Task.detached(priority: .utility) {
                 (await WriterSources.find(places, text: text, learnFrom: learn, added: added, ledger: ledger), Shape(text))
             }
             let (found, shape) = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            // One may have been renamed while they were read.
+            await choices.followFiles(in: places.vault)
             guard !Task.isCancelled, let self, places.isSamePage(as: self.places) else { return }
+            choices.match(found.marks, in: places.vault)
             (self.found, self.chosenAt, self.isLooking) = (found, shape, false)
             self.rounds += 1
             self.choose()
+            if self.isBehind { self.indexChanged() }
             self.tellReady()
         }
     }
 
     var learnFrom: [String] { rules.learnFrom }
 
-    /// The index was built or has changed. Only the first time matters: a
-    /// choice is kept while the page is open.
+    /// The index was built or has changed. A choice is kept while the page is
+    /// open, but not when there are other clients than it knew of: a page can
+    /// be about one of them.
     func indexChanged() {
-        if places != nil, !isLooking, found?.sawIndex != true { look() }
+        guard let places else { return }
+        guard !isLooking else { isBehind = true; return }
+        isBehind = false
+        guard found?.sawIndex == true else { return look() }
+        // The marks of what was chosen by hand stay those of the last save.
+        Task { [choices] in await choices.followFiles(in: places.vault) }
+        compareNames(after: pause)
+    }
+
+    private func compareNames(after wait: Duration) {
+        guard let places, let reader = places.reader, let found else { return }
+        naming?.cancel()
+        isNamingLater = wait > .zero
+        naming = Task { [weak self] in
+            // The index changes with every save.
+            guard (try? await Task.sleep(for: wait)) != nil, !Task.isCancelled else { return }
+            self?.isNamingLater = false
+            let work = Task.detached(priority: .utility) { await WriterSources.names(of: reader, places.vault) }
+            let (names, isWhole) = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled, let self else { return }
+            self.naming = nil
+            guard names != found.clients || isWhole != found.isWhole else { return }
+            // What is asked meanwhile waits for the new choice, and goes when
+            // that is the same one.
+            self.isBehind = true
+            self.look()
+            if !self.isLooking { self.dropChoice() }
+        }
+    }
+
+    /// It is not what would be chosen now: nothing of it goes any more, and
+    /// there is a new one as soon as it is read.
+    private func dropChoice() {
+        found = nil
+        choose()
+        look()
     }
 
     private func choose() {
-        guard let places, let found else {
+        chosen = places.map { choices[WriterChoices.key($0)] } ?? WriterChoices.Page()
+        guard let places, let reading = found?.reading else {
             plan = PartsPlan()
             plan.parts.told = rules.told
             plan.parts.roomTokens = max(500, rules.roomTokens)
             return
         }
-        plan = PartsPlanner.plan(
-            page: found.page, sources: found.sources, clients: found.clients, rules: rules, aiMarks: found.aiMarks,
-            takenOut: Set(choices[WriterChoices.key(places)].takenOut))
+        plan = PartsPlanner.plan(reading, rules: rules, takenOut: choices.takenOut(places))
+    }
+
+    /// The person chose something, here or in another window.
+    func choicesChanged() {
+        guard let places else { return }
+        let now = choices[WriterChoices.key(places)], isNewPage = now.added != chosen.added
+        guard now != chosen else { return }
+        choose()
+        if isNewPage { look() }
     }
 
     // MARK: - What the person does
@@ -179,51 +248,55 @@ final class WriterFrom {
     /// nothing else changes.
     func takeOut(_ id: String) {
         guard let places else { return }
-        let key = WriterChoices.key(places)
-        if !choices[key].takenOut.contains(id) { choices[key].takenOut.append(id) }
-        choose()
+        // Its marks, to know it and this page again by another name.
+        choices.change(places, marks: [id: found?.marks[id], places.path: found?.own]) { if !$0.takenOut.contains(id) { $0.takenOut.append(id) } }
     }
 
     func putBack(_ id: String) {
         guard let places else { return }
-        choices[WriterChoices.key(places)].takenOut.removeAll { $0 == id }
-        choose()
+        choices.putBack(id, on: places)
     }
 
     /// Asks for a page to go along here. It still has to pass every rule.
     func add(_ path: String) {
         guard let places, path != places.path else { return }
-        let key = WriterChoices.key(places)
-        choices[key].takenOut.removeAll { $0 == path }
-        if !choices[key].added.contains(path) { choices[key].added.append(path) }
-        look()
+        choices.putBack(path, on: places)
+        choices.change(places, marks: [places.path: found?.own]) { if !$0.added.contains(path) { $0.added.append(path) } }
     }
 
     // MARK: - Sending
 
     /// Asked right before each request leaves, with the start it holds. It may
     /// go only when that is what would be chosen now, so nothing goes that was
-    /// taken out since or was found changed for another model's request. Then
-    /// the files its text came from are read once more, off the main thread.
+    /// taken out since, in any window, or was found changed for another
+    /// model's request. Then the files its text came from are read once more,
+    /// off the main thread: what they say, and whose they are.
     func mayStillGo(_ system: String) async -> Bool {
         isLeaving = true
-        guard system == plan.parts.systemText else { return refuse() }
+        // The index changed: first whether there is a new client.
+        while true {
+            if naming != nil, isNamingLater { compareNames(after: .zero) }
+            guard let reading = naming ?? (isLooking && isBehind ? looking : nil) else { break }
+            await reading.value
+        }
+        guard isChosen(system) else { return refuse() }
         guard let places, let found, !plan.picks.isEmpty else { return true }
-        let files = Array(Set(plan.picks.flatMap(\.files))), text = text()
+        // A table's own file too, not only its rows.
+        let files = Set(plan.picks.flatMap(\.files)).union(plan.picks.map(\.id).filter { found.marks[$0] != nil }), text = text()
         let isSame = await Task.detached(priority: .userInitiated) {
-            guard WriterSources.mayStillGo(files, found.hashes, in: places.vault) else { return false }
+            guard WriterSources.mayStillGo(files, found, in: places.vault) else { return false }
             return text.map { PartsPlanner.isForSameClients(WriterSources.page($0, places), as: found.page, sources: found.sources, clients: found.clients) } ?? false
         }.value
-        guard places.isSamePage(as: self.places), system == plan.parts.systemText else { return refuse() }
-        guard isSame else {
-            // Not what was chosen any more: without it from now on, and a new
-            // choice as soon as it is read.
-            self.found = nil
-            choose()
-            look()
-            return refuse()
-        }
+        guard places.isSamePage(as: self.places), isChosen(system) else { return refuse() }
+        guard isSame else { dropChoice(); return refuse() }
         return true
+    }
+
+    /// The start is that of the plan, and nothing in the plan was taken out.
+    private func isChosen(_ system: String) -> Bool {
+        guard system == plan.parts.systemText else { return false }
+        let out = places.map(choices.takenOut) ?? []
+        return out.isEmpty || plan.picks.allSatisfy { !out.contains($0.id) && out.isDisjoint(with: $0.files) }
     }
 
     private func refuse() -> Bool {

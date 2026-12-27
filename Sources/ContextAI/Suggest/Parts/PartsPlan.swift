@@ -33,6 +33,15 @@ public struct PartsSource: Equatable, Sendable, Identifiable {
     public var rows: [PartsSource]?
     /// A row with all of its text, for when there is room for more than `text`.
     public var whole: String?
+    /// What `PartsReading` found in the text.
+    var read = Read()
+
+    struct Read: Equatable, Sendable {
+        /// The clients it names.
+        var named = Set<String>()
+        var aiShare = 0.0
+        var words = 0
+    }
 
     public init(id: String, kind: Kind, title: String, text: String, about: String? = nil) {
         (self.id, self.kind, self.title, self.text) = (id, kind, title, text)

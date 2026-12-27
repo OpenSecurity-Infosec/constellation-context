@@ -19,10 +19,18 @@ public enum PartsPlanner {
         page: PartsPage, sources: [PartsSource], clients names: [String], rules: PartsRules, aiMarks: Set<UInt64> = [],
         takenOut: Set<String> = [], now: Date = Date(), calendar: Calendar = .current
     ) -> PartsPlan {
+        plan(PartsReading(page: page, sources: sources, clients: names, aiMarks: aiMarks), rules: rules, takenOut: takenOut, now: now, calendar: calendar)
+    }
+
+    /// The same from what was read before: quick enough for the main thread.
+    public static func plan(
+        _ reading: PartsReading, rules: PartsRules, takenOut: Set<String> = [], now: Date = Date(), calendar: Calendar = .current
+    ) -> PartsPlan {
+        let (page, sources, aiMarks) = (reading.page, reading.sources, reading.aiMarks)
         var plan = PartsPlan()
         plan.parts.told = rules.told.trimmingCharacters(in: .whitespacesAndNewlines)
         plan.parts.roomTokens = max(500, rules.roomTokens)
-        let gate = Gate(page: page, sources: sources, names: names, rules: rules, aiMarks: aiMarks, takenOut: takenOut)
+        let gate = Gate(reading, rules: rules)
 
         // What the page needs, with some room to grow before parts are chosen again.
         let room = Double(max(500, rules.roomTokens))
@@ -209,7 +217,7 @@ public enum PartsPlanner {
         return named.count == 1 ? named : []
     }
 
-    private static func names(_ page: PartsPage, _ sources: [PartsSource], _ names: [String]) -> ClientNames {
+    static func names(_ page: PartsPage, _ sources: [PartsSource], _ names: [String]) -> ClientNames {
         ClientNames(names + page.clients + sources.flatMap { $0.clients + ($0.rows ?? []).flatMap(\.clients) })
     }
 
@@ -226,17 +234,14 @@ public enum PartsPlanner {
     private struct Gate {
         var page: PartsPage
         var rules: PartsRules
-        var aiMarks: Set<UInt64>
         var names: ClientNames
         var own: Set<String>
         var pageTags: Set<String>
         var learn: Set<String>
         var never: [String]
 
-        init(page: PartsPage, sources: [PartsSource], names: [String], rules: PartsRules, aiMarks: Set<UInt64>, takenOut: Set<String>) {
-            (self.page, self.rules, self.aiMarks) = (page, rules, aiMarks)
-            self.names = PartsPlanner.names(page, sources, names)
-            own = PartsPlanner.clients(of: page, names: self.names)
+        init(_ reading: PartsReading, rules: PartsRules) {
+            (page, self.rules, names, own) = (reading.page, rules, reading.names, reading.own)
             pageTags = Self.tags(page.tags, page.type)
             learn = Set(rules.learnFrom.map(PartsPlanner.tag).filter { !$0.isEmpty })
             never = rules.neverFrom.map(PartsPlanner.tag).filter { !$0.isEmpty }
@@ -251,7 +256,7 @@ public enum PartsPlanner {
             if let blocked = source.blocked { return blocked }
             let tags = Self.tags(source.tags, source.type)
             if let tag = never.first(where: { PartsPlanner.has($0, in: tags) }) { return "it’s tagged #\(tag)" }
-            var clients = names.found(in: [source.id, source.title, source.about, source.text].joined(separator: "\n"))
+            var clients = source.read.named
             clients.formUnion(source.clients.map(ClientNames.plain))
             if let other = clients.filter({ !own.contains(names.id($0)) && !names.id($0).isEmpty }).sorted().first {
                 return "it’s about \(other)"
@@ -259,7 +264,7 @@ public enum PartsPlanner {
             // The note on how the person writes is kept by an AI, for them.
             guard source.kind != .skill, source.kind != .voice else { return nil }
             if source.madeBy != nil { return "an AI made it" }
-            let share = AIWords.share(of: source.text, writtenByAI: aiMarks)
+            let share = source.read.aiShare
             guard share > PartsRules.mostAIShare else { return nil }
             return share > 0.5 ? "an AI wrote most of it" : "an AI wrote \(Int((share * 100).rounded()))% of it"
         }
@@ -288,9 +293,9 @@ public enum PartsPlanner {
             let shared = Self.tags(source.tags, source.type).intersection(pageTags)
             score += Double(shared.intersection(learn).count) * 3 + Double(min(2, shared.subtracting(learn).count))
             if let modified = source.modified { score += min(1, max(0, 1 - now.timeIntervalSince(modified) / (365 * 86_400))) }
-            score += 1 - AIWords.share(of: source.text, writtenByAI: aiMarks)
+            score += 1 - source.read.aiShare
             // Of what no AI may see nobody knows here how long it is.
-            if source.blocked == nil, Passage.count(source.text) < Passage.goodLength.lowerBound { score -= 2 }
+            if source.blocked == nil, source.read.words < Passage.goodLength.lowerBound { score -= 2 }
             return score
         }
 
