@@ -55,6 +55,44 @@ private final class HandBench {
 private let list = "# Trip\n- [ ] Find a venue\n- [ ] Call the bank\nplain words\n- [x] Pack\n"
 
 @Suite struct HandedLineTests {
+    @Test func interruptedPlanReportIsRecoveredBeforeAnotherAnswer() throws {
+        let text = "- [ ] Plan: Venue\n  - [ ] Capacity\n  - [ ] Cost\n"
+        let b = try HandBench(text)
+        try b.ws.apply(.handedLine(.hand(.scratch, note: b.note, line: 0, text: "- [ ] Plan: Venue", to: "helper", at: b.now, plan: true)))
+        let id = try #require(b.records.first?.id)
+        let take = HandedLineCommand.take(id: id, agent: "helper", key: "review", at: b.now, plan: true)
+        guard case .handedLine(.taken(let first)) = try b.ws.apply(.handedLine(take)) else { Issue.record("No plan"); return }
+        var report = HandedLineReport(claim: first.claim, agent: "helper", label: "Helper", key: "a", progress: .working, text: "Room for 10")
+        report.step = try #require(first.step)
+        try b.ws.apply(.handedLine(.report(report, saving: .rightAway, at: b.now)))
+        func interrupt() throws {
+            var record = try #require(b.records.first)
+            record.reports[0].placed = false
+            try HandedLineFiles(vault: b.vault).save(record)
+        }
+        try interrupt()
+        report.key = "b"
+        report.text = "Seats 10"
+        #expect(throws: HandedLineError.lineGone) { try b.ws.apply(.handedLine(.report(report, saving: .rightAway, at: b.now))) }
+        try interrupt()
+        guard case .handedLine(.taken(let next)) = try b.ws.apply(.handedLine(take)) else { Issue.record("No plan"); return }
+        #expect(next.stepText == "Cost")
+        #expect(try b.text() == text + "  - Helper (working): Room for 10\n")
+    }
+
+    @Test func exactBaseProtectsTheStepAboveAnUnchangedAnchor() throws {
+        let text = "- [ ] Plan: Venue\n  - [ ] Capacity\n  - [ ] Cost\n"
+        let b = try HandBench(text)
+        let path = try #require(b.vault.relativePath(of: b.url))
+        let request = AgentEditRequest(path: path, base: NoteVersion.of(text.utf8), changes: [.init(find: "Cost", replace: "Cost\n  - Answer")], turn: "t-1", agent: "helper")
+        let changed = text.replacingOccurrences(of: "Capacity", with: "! Capacity")
+        try b.put(changed)
+        #expect(throws: AgentEditError.stale(change: 0, passage: nil, version: NoteVersion.of(changed.utf8))) {
+            try b.ws.applyAgent(.edit(request, saving: .rightAway), patience: .seconds(1), requireExactBase: true)
+        }
+        #expect(try b.text() == changed)
+    }
+
     // MARK: Handing over
 
     @Test func onlyAnOpenCheckboxLineThatIsStillThere() throws {

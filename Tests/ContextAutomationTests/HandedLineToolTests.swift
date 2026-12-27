@@ -31,9 +31,9 @@ private final class Table {
         try Data("{\"ais\": {\"known\": {\"helper\": {\"may\": \"\(level)\"}}, \"trustedEditsSaveRightAway\": \(trusted)}}".utf8).write(to: settings)
     }
 
-    func hand(_ line: Int = 0, to agent: String = "helper") throws {
+    func hand(_ line: Int = 0, to agent: String = "helper", plan: Bool = false) throws {
         let words = try text().components(separatedBy: "\n")[line]
-        try workspace.apply(.handedLine(.hand(.scratch, note: note, line: line, text: words, to: agent, at: Date())))
+        try workspace.apply(.handedLine(.hand(.scratch, note: note, line: line, text: words, to: agent, at: Date(), plan: plan)))
     }
 
     /// Its own process, as far as one test can: a new workspace each time.
@@ -49,6 +49,15 @@ private final class Table {
 }
 
 private extension Automation {
+    func plan(_ key: String = "review") async throws -> CheckedReply {
+        try await registry.call("take", arguments: ["key": .string(key), "plan": .bool(true)], context: toolContext)
+    }
+
+    func review(_ step: CheckedReply, key: String = "review1") async throws -> CheckedReply {
+        try await ask("report", ["line": try #require(step["line"]), "key": key, "step": try #require(step["step"]),
+                                 "text": "Reviewed", "status": "working"])
+    }
+
     func ask(_ tool: String, _ arguments: [String: String]) async throws -> CheckedReply {
         try await registry.call(tool, arguments: arguments.mapValues(JSONValue.string), context: toolContext)
     }
@@ -65,6 +74,86 @@ private extension CheckedReply {
 }
 
 @Suite struct HandedLineToolTests {
+    @Test func reviewRereadsTheListAndSkipsCrossedOutSteps() async throws {
+        let title = "- [ ] Plan: Venue\n"
+        let t = try Table(title + "  - [ ] Capacity\n  - [ ] Cost\n  - [ ] Address\n- [ ] Unrelated\n")
+        try t.hand(plan: true)
+        #expect(try await t.ai().take() == nil)
+        let first = try await t.ai().plan()
+        #expect(first["stepText"] == "Capacity")
+        #expect(!first.plainText.contains("Cost"))
+        let line = try #require(first["line"])
+        try t.put(title + "  - [ ] Capacity\n  - [ ] ~~Cost~~\n  - [x] Date\n  - [ ] Access\n  - [ ] Address\n- [ ] Unrelated\n")
+        #expect(try await t.ai().review(first)["state"] == "saved")
+        #expect(try await t.ai().review(first)["state"] == "saved")
+        let second = try await t.ai().plan()
+        #expect(second["line"] == line && second["stepText"] == "Access")
+        #expect(try await t.ai().report(line).isError)
+        try t.put(try t.text().replacingOccurrences(of: "[ ] Access", with: "[x] Access"))
+        #expect(try await t.ai().review(second, key: "stale").isError)
+        let last = try await t.ai().plan()
+        #expect(last["stepText"] == "Address")
+        #expect(try await t.ai().review(last, key: "review2")["state"] == "saved")
+        let end = try await t.ai().plan()
+        #expect(end["line"] == line && end.structuredContent?.objectValue?["step"] == .null)
+        #expect(try await t.ai().report(line)["state"] == "saved")
+        #expect(try t.text().components(separatedBy: "Reviewed").count == 3)
+        #expect(try t.text().hasPrefix(title))
+    }
+
+    @Test func handingThePlanBackResumesAfterAPauseAndRetiresTheOldSession() async throws {
+        let t = try Table("- [ ] Plan: Venue\n  - [ ] Capacity\n  - [ ] ! Cost\n  - [ ] Access\n")
+        try t.hand(plan: true)
+        let first = try await t.ai().plan()
+        #expect(try await t.ai().review(first)["state"] == "saved")
+        let paused = try await t.ai().plan()
+        #expect(paused["stepText"] == "! Cost")
+        try t.put(try t.text().replacingOccurrences(of: "[ ] ! Cost", with: "[x] ! Cost"))
+        #expect(try await t.ai().plan("new")["line"] == nil)
+        try t.hand(plan: true)
+        #expect(try await t.ai().plan()["line"] == nil)
+        let resumed = try await t.ai().plan("new")
+        #expect(resumed["stepText"] == "Access" && resumed["line"] != first["line"])
+        let old = try #require(first["line"])
+        #expect(try await t.ai().report(old, "Late", "stopped").isError)
+        #expect(try await t.ai().review(resumed, key: "next")["state"] == "saved")
+        #expect(try await t.ai().plan("new").structuredContent?.objectValue?["step"] == .null)
+        #expect(try t.text().components(separatedBy: "Reviewed").count == 3)
+        #expect(try !t.text().contains("Late"))
+    }
+
+    @Test func planStopsForPermissionAmbiguityAndPendingEdits() async throws {
+        let title = "- [ ] Plan: Venue\n"
+        let t = try Table(title + "  - [ ] Check availability\n  - [ ] Later\n")
+        try t.hand(plan: true)
+        let initial = try await t.ai().plan()
+        let claim = try #require(initial["line"])
+        let paused = title + "  - [ ] ! Book ~~Monday~~ Tuesday\n  - [ ] Later\n"
+        try t.put(paused)
+        #expect(try await t.ai().report(claim, "Stopped", "stopped").isError)
+        #expect(try await t.ai().report(claim, "Done", "done").isError)
+        #expect(try await t.ai().review(initial).isError)
+        #expect(try t.text() == paused)
+        let wait = try await t.ai().plan()
+        #expect(wait["line"] == claim)
+        #expect(wait["stepText"] == "! Book ~~Monday~~ Tuesday")
+        #expect(try await t.ai().review(wait).isError)
+        try t.put(title + "  - [ ] Check ~~old~~ price\n")
+        #expect(try await t.ai().plan().isError)
+        try t.put(title + "  - [ ] One\n  - [ ] One\n")
+        #expect(try await t.ai().plan().isError)
+        try t.put(title + "  - [ ] password: hunter2horse9\n")
+        #expect(try await t.ai().plan().isError)
+        try t.put(title + "  - [ ] One\n  - [ ] Two\n")
+        try t.allow("suggests")
+        let first = try await t.ai().plan()
+        #expect(try await t.ai().review(first)["state"] == "waiting")
+        #expect(try await t.ai().plan().isError)
+        #expect(throws: HandedLineError.changed) { try t.hand(plan: true) }
+        #expect(try await t.ai().plan("new")["line"] == nil)
+        #expect(try t.text() == title + "  - [ ] One\n  - [ ] Two\n")
+    }
+
     @Test func takeWorkAndAnswer() async throws {
         let t = try Table()
         try t.hand()

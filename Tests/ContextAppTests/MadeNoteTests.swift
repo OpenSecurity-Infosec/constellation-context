@@ -316,6 +316,29 @@ import Testing
         #expect(window.isVisible)
     }
 
+    @Test func thePromptClearsBothTheOpenerAndHeldChanges() async throws {
+        let desk = try desk()
+        defer { desk.close() }
+        _ = try open(desk)
+        let box = desk.controller.prompt, held = desk.controller.editor.held
+        let room = try #require(desk.controller.openerRoom)
+        box.open()
+        func bottom() throws -> CGFloat {
+            let overlay = try #require(box.overlay)
+            overlay.layoutSubtreeIfNeeded()
+            return try #require(overlay.hosting).frame.minY + PromptBox.bleed
+        }
+        #expect(try abs(bottom() - room) < 1)
+        try desk.ask("t-1", [(find: "guest Wi-Fi", replace: "the guest network")])
+        await desk.settleHeld()
+        #expect(held.rows == 1)
+        #expect(try bottom() >= room + HeldRow.height)
+        held.keepTurn()
+        await desk.settleHeld()
+        #expect(held.rows == 0)
+        #expect(try abs(bottom() - room) < 1)
+    }
+
     // MARK: - The board
 
     @Test(.enabled(if: boardPicturesEnabled)) func board13MadeNote() throws {

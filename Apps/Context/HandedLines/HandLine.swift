@@ -6,6 +6,7 @@ import ContextStore
 extension ContextWindowController {
     enum HandedOver: Equatable {
         case handed(mayAnswer: Bool)
+        case resumed
         case alreadyHanded
         case recalled
         case refused(HandedLineError)
@@ -15,6 +16,7 @@ extension ContextWindowController {
             switch self {
             case .handed(mayAnswer: true): "Handed to \(name). The answer comes below the line."
             case .handed(mayAnswer: false): "Handed to \(name), but it may only read. To let it answer here, change that in Settings, AIs."
+            case .resumed: "Ready to continue. Say “Review my handed plan.”"
             case .alreadyHanded: "\(name) already has this line."
             case .recalled: "Took the checkbox back. \(name) can no longer report on it."
             case .refused(.noSuchLine): "No matching checkbox was handed to \(name)."
@@ -31,19 +33,35 @@ extension ContextWindowController {
     func handLineToServitor() { handLine(to: "servitor", called: "Servitor") }
 
     /// `agent` is the name the AI connects with.
-    func handLine(to agent: String, called name: String, recalling: Bool = false) {
-        let message = handLine(to: agent, recalling: recalling).message(for: name)
-        switch aiState {
-        case .idle, .failed:
-            aiState = .failed(message)
-            render(preservingFocus: true)
-        // A proposal is on the page, or being made. It stays.
-        case .thinking, .ready: alert(message)
+    func handLine(to agent: String, called name: String, recalling: Bool = false, plan: Bool = false) {
+        let result = handLine(to: agent, recalling: recalling, plan: plan)
+        let message = switch (plan, result) {
+        case (true, .handed(mayAnswer: true)): "Plan handed to \(name). Say “Review my handed plan.”"
+        case (true, .refused(.notCheckbox)): "Use a Plan: checkbox with open steps indented two spaces below it."
+        case (true, .refused(.lineGone)): "Check that the plan and its steps are unambiguous and can be shared."
+        case (true, .alreadyHanded): "This line is already handed over. Take it back to change how it’s shared."
+        default: result.message(for: name)
         }
+        // Leave a pending proposal and its keyboard shortcuts alone.
+        handoffNotice = message
+        handoffExpiry?.cancel()
+        handoffExpiry = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard let self else { return }
+            self.clearHandoffNotice()
+            self.render(preservingFocus: true)
+        }
+        render(preservingFocus: true)
+    }
+
+    func clearHandoffNotice() {
+        handoffExpiry?.cancel()
+        handoffExpiry = nil
+        handoffNotice = nil
     }
 
     /// Hands over the line without a word to the person.
-    func handLine(to agent: String, at now: Date = Date(), recalling: Bool = false) -> HandedOver {
+    func handLine(to agent: String, at now: Date = Date(), recalling: Bool = false, plan: Bool = false) -> HandedOver {
         guard walkthrough == nil, prompt.phase != .solid, let view = editor.view, view.window === window,
               !view.hasMarkedText() else { return .refused(.notCheckbox) }
         flushNow()
@@ -60,8 +78,10 @@ extension ContextWindowController {
                 guard case .handedLine(.recalled) = try workspace.apply(.handedLine(command), patience: .milliseconds(200)) else { return .failed }
                 return .recalled
             }
-            let command = HandedLineCommand.hand(pad, note: noteID, line: number, text: text.substring(with: line), to: agent, at: now)
-            guard case .handedLine(.handed(let isNew)) = try workspace.apply(.handedLine(command), patience: .milliseconds(200)) else { return .failed }
+            let command = HandedLineCommand.hand(pad, note: noteID, line: number, text: text.substring(with: line), to: agent, at: now, plan: plan)
+            let reply = try workspace.apply(.handedLine(command), patience: .milliseconds(200))
+            if case .handedLine(.resumed) = reply { return .resumed }
+            guard case .handedLine(.handed(let isNew)) = reply else { return .failed }
             guard isNew else { return .alreadyHanded }
             return .handed(mayAnswer: ContextSettings.shared.ais.grant(for: agent).level != .reads)
         } catch let error as HandedLineError { return .refused(error) } catch { return .failed }

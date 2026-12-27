@@ -6,12 +6,12 @@ import Foundation
 
 extension Workspace {
     /// Call through `apply(.agent(…))`, on the thread that stages typing.
-    func applyAgent(_ command: AgentCommand, patience: Duration) throws -> AgentReply {
+    func applyAgent(_ command: AgentCommand, patience: Duration, requireExactBase: Bool = false) throws -> AgentReply {
         let files = TurnFiles(vault: vault, patience: patience)
         switch command {
         case .edit(let request, let saving):
             try request.checkShape()
-            return try files.locked { try edit(request, saving: saving, files) }
+            return try files.locked { try edit(request, saving: saving, files, requireExactBase: requireExactBase) }
         case .undo(let id, let agent):
             return try files.locked {
                 let turn = try own(id, of: agent, files)
@@ -109,7 +109,7 @@ extension Workspace {
         return note
     }
 
-    private func edit(_ request: AgentEditRequest, saving: AgentEditSaving, _ files: TurnFiles) throws -> AgentReply {
+    private func edit(_ request: AgentEditRequest, saving: AgentEditSaving, _ files: TurnFiles, requireExactBase: Bool) throws -> AgentReply {
         // To the second, which is what the file keeps.
         let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         var turn: AgentTurn
@@ -126,6 +126,10 @@ extension Workspace {
         if turn.did == nil, let did = request.did.map({ CleanText.line($0, limit: 120) }), !did.isEmpty { turn.did = did }
 
         guard let note = turnNote(request.path, for: .agent) else { throw AgentEditError.noSuchNote }
+        // A review also depends on the steps above its insertion point.
+        if requireExactBase, note.version != request.base {
+            throw AgentEditError.stale(change: 0, passage: nil, version: note.version)
+        }
         let ranges = try request.place(in: note.bytes)
         let edits = zip(ranges, request.changes).map { ByteEdit(range: $0, replacement: Array($1.replace.utf8), changes: []) }
             .sorted { $0.range.lowerBound < $1.range.lowerBound }
@@ -156,7 +160,9 @@ extension Workspace {
             try files.save(turn)
             outcome = .waiting(version: note.version)
         case .rightAway:
-            let result = keep(Set(added), at: note.path, of: &turn, files)
+            // For an exact edit, use the same bytes through the final
+            // compare-and-replace. A second read could rebase onto a new step.
+            let result = keep(Set(added), at: note.path, of: &turn, files, exact: requireExactBase ? note : nil)
             outcome = .init(result)
             if result == .readOnly { throw AgentEditError.readOnly }
             // It was to be saved or refused, never left waiting.
@@ -301,9 +307,9 @@ extension Workspace {
     /// `force` is the conflict the person has seen and answered. It counts
     /// only while the two versions are still the ones they were shown.
     private func keep(
-        _ ids: Set<Int>, at path: String, of turn: inout AgentTurn, _ files: TurnFiles, force: TurnConflict? = nil
+        _ ids: Set<Int>, at path: String, of turn: inout AgentTurn, _ files: TurnFiles, force: TurnConflict? = nil, exact: TurnNote? = nil
     ) -> TurnOutcome {
-        guard let note = turnNote(path) else { return .missing }
+        guard let note = exact ?? turnNote(path) else { return .missing }
         if note.isReadOnly { return .readOnly }
         let all = turn.placeWaiting(at: path, in: note.bytes)
         let plan = turn.placeWaiting(at: path, in: note.bytes, only: ids)

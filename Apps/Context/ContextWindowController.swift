@@ -24,6 +24,8 @@ final class ContextWindowController {
     var projectInfoCache: (pad: Pad, info: ProjectInfo?)?
     var aiState: AIState = .idle
     var aiTask: Task<Void, Never>?
+    var handoffNotice: String?
+    var handoffExpiry: Task<Void, Never>?
     /// Where AI actions are sent. Tests have a fake.
     var aiClient: () -> ModelClient = { AIConfig.client }
     /// The search index. Only the app says where its file is; without one
@@ -108,6 +110,7 @@ final class ContextWindowController {
         ContextTheme.themeChanged()
         editor.window = window
         editor.onTyped = { [weak self] in
+            self?.clearHandoffNotice()
             self?.chrome.typing()
             self?.render(preservingFocus: true)
         }
@@ -126,6 +129,7 @@ final class ContextWindowController {
         editor.onLocked = { [weak self] locked in
             guard let self else { return }
             let message = AIState.failed(OpenNotes.lockedMessage)
+            if locked { clearHandoffNotice() }
             guard aiState == (locked ? .idle : message) else { return }
             aiState = locked ? message : .idle
             render(preservingFocus: true)
@@ -831,7 +835,7 @@ final class ContextWindowController {
     // MARK: - Render
 
     func render(preservingFocus: Bool = false) {
-        if editor.note != openID { endWalkthrough(); pageRequests.close() }
+        if editor.note != openID { endWalkthrough(); pageRequests.close(); clearHandoffNotice() }
         if let opener, (opener.pad, opener.note) != (pad, noteID) { self.opener = nil }
         editor.show(openID)
         let origin = NoteOrigin(editor.text as NSString)
@@ -845,6 +849,7 @@ final class ContextWindowController {
             project: cachedProjectInfo,
             inspectorOpen: inspectorOpen,
             aiState: aiState,
+            handoffNotice: handoffNotice,
             liveCount: place?.count ?? 1,
             noteIndex: place?.index ?? 0,
             maker: origin?.maker,

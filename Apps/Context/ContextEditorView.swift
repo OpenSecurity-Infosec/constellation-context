@@ -16,6 +16,7 @@ struct ContextEditorRoot: View {
     var project: ProjectInfo?
     var inspectorOpen = false
     var aiState: AIState = .idle
+    var handoffNotice: String?
     var liveCount: Int
     var noteIndex: Int = 0
     /// See `NoteOrigin` and `OpenerPill`.
@@ -54,6 +55,11 @@ struct ContextEditorRoot: View {
                     .allowsHitTesting(chrome.header)
                 Spacer(minLength: 0)
                 VStack(spacing: 8) {
+                    if let handoffNotice {
+                        Text(verbatim: handoffNotice).font(.caption).foregroundStyle(Color.ctx(.secondary))
+                            .padding(8).background(Color(nsColor: ContextTheme.panelBackground), in: RoundedRectangle(cornerRadius: 10))
+                            .allowsHitTesting(false)
+                    }
                     if aiState != .idle {
                         // Above the line that says which mode Vim is in.
                         aiCard.padding(.bottom, vim.mode != nil && liveCount <= 1 ? VimLine.height - 10 : 0)

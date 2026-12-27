@@ -100,8 +100,9 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
                 let range = (page.string as NSString).range(of: words, options: .backwards)
                 if range.location != NSNotFound { page.setSelectedRange(range) }
             }
-        case "hand":
-            if let item = main.noteMenuItems(for: .menuBar).first(where: { $0.accessibilityIdentifier() == "note.handLine" }),
+        case "hand", "plan":
+            let id = order["do"] as? String == "plan" ? "note.handPlan" : "note.handLine"
+            if let item = main.noteMenuItems(for: .menuBar).first(where: { $0.accessibilityIdentifier() == id }),
                let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
         case "escape", "next":
             let escape = order["do"] as? String == "escape"
@@ -139,6 +140,7 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
             state["newest"] = path(main.workspace.store(for: main.pad).newestNote?.id)
             state["visible"] = main.window.isVisible
             state["key"] = main.window.isKeyWindow
+            state["handoff"] = main.handoffNotice
             state["offered"] = main.pageRequests.panel?.isVisible == true
             state["panelKey"] = main.pageRequests.panel?.isKeyWindow == true
             if let root = main.hosting?.rootView {
@@ -532,6 +534,14 @@ def verify_servitor(checkout):
     order("caret", at=now["text"].index("venue"))
     order("hand")
     original = page(task)
+    plan = make("# Review\n\n- [ ] Plan: Venue\n  - [ ] Capacity\n  - [ ] Price\n  - [ ] Access\n", "venue-plan")["path"]
+    tool("show_note", path=plan)
+    now = wait(lambda s: s.get("note") == plan and s.get("focus"), 12)
+    check("plan page is ready", now.get("note") == plan, now)
+    if now.get("note") != plan:
+        return
+    order("caret", at=now["text"].index("Venue"))
+    order("plan")
     quit_app()
     # A different voice turn, with the same identity on all four retries.
     env["TEST_DISPLAY_TIME"] = str(time.time())
@@ -547,6 +557,38 @@ def verify_servitor(checkout):
             check(f"{result}: no saved edit", page(task) == original)
         else:
             check(f"{result}: one answer under the unchecked line", page(task).rstrip() == original.rstrip() + "\n  - Servitor: The old mill")
+
+    print("\n-- Review the handed plan across fresh clients")
+    env["TEST_DISPLAY_TIME"] = str(time.time())
+    for step in ("Capacity", "Access", "end", "finished"):
+        done = sh("swift", "test", "--skip-build", "--filter", "isolatedContextDisplay", cwd=project,
+                  env=dict(env, TEST_PLAN_STEP=step), timeout=100)
+        check(f"plan: {step}", done.returncode == 0 and "isolatedContextDisplay() passed" in done.stdout + done.stderr,
+              (done.stdout + done.stderr)[-1400:])
+        if step == "Capacity":
+            # Reopen the disposable plan and edit with the review in progress.
+            STATE.unlink(missing_ok=True)
+            ORDER.unlink(missing_ok=True)
+            tool("show_note", path=plan)
+            now = wait(lambda s: s.get("note") == plan and s.get("focus"), 20)
+            check("plan: first review in the editor", now.get("note") == plan and
+                  now.get("text", "").count("Servitor (working): Reviewed Capacity") == 1, now)
+            if now.get("note") != plan:
+                return
+            order("select", text="Price")
+            now = order("type", text="~~Price~~")
+            check("plan: crossed out in the editor", "[ ] ~~Price~~" in now.get("text", ""), now)
+            before = order("caret", at=now["text"].index("Venue"))
+            now = order("plan")
+            check("plan: menu resumed the review without moving the cursor",
+                  "Ready to continue" in now.get("handoff", "") and now.get("focus") and
+                  now.get("caret") == before.get("caret") and now.get("scroll") == before.get("scroll"), now)
+            quit_app()
+            env["TEST_DISPLAY_TIME"] = str(time.time())
+    reviewed = page(plan)
+    check("plan: crossed-out step skipped, exactly two reviews and one summary",
+          "[ ] ~~Price~~" in reviewed and reviewed.count("Servitor (working):") == 2 and
+          reviewed.count("Servitor: Review complete") == 1 and "[ ] Plan: Venue" in reviewed)
 
 
 def verify_servitor_exchange(project, env, path):

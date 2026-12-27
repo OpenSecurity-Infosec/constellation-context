@@ -22,6 +22,8 @@ struct HandedLine: Codable, Equatable {
         var held: Bool
         var placed = false
         var at: Date
+        /// A review covers one specific step even when the list is reordered.
+        var step: String?
     }
 
     let id: String
@@ -38,6 +40,8 @@ struct HandedLine: Codable, Equatable {
     /// The line as the AI got it, with secrets blacked out.
     var given = ""
     let handed: Date
+    /// Only a parent explicitly marked Plan: when handed over can expose steps.
+    var plan: Bool?
     var claim: Claim?
     /// Old request keys cannot silently acquire the next checkbox after a
     /// recall or another session taking over. Only hashes are retained.
@@ -67,11 +71,11 @@ struct HandedLine: Codable, Equatable {
 public enum HandedLineCommand: Equatable, Sendable {
     /// Only for the person's own action. `line` counts from 0 and `text` is
     /// what they saw there. `to` is the name the AI connects with.
-    case hand(Pad, note: UUID, line: Int, text: String, to: String, at: Date)
+    case hand(Pad, note: UUID, line: Int, text: String, to: String, at: Date, plan: Bool = false)
     /// Only the person can stop future reports on this checkbox.
     case recall(Pad, note: UUID, line: Int, text: String, from: String, at: Date)
     /// For the AI it was handed to. The same key gets the same line.
-    case take(id: String, agent: String, key: String, at: Date)
+    case take(id: String, agent: String, key: String, at: Date, plan: Bool = false)
     case report(HandedLineReport, saving: AgentEditSaving, at: Date)
 }
 
@@ -91,6 +95,7 @@ public struct HandedLineReport: Equatable, Sendable {
     public var key: String
     public var progress: Progress
     public var text: String
+    public var step: String?
 
     public init(claim: String, agent: String, label: String, key: String, progress: Progress, text: String) {
         self.claim = claim
@@ -105,6 +110,8 @@ public struct HandedLineReport: Equatable, Sendable {
 public enum HandedLineReply: Equatable, Sendable {
     /// `isNew` is false when this AI already had the line.
     case handed(isNew: Bool)
+    /// The person handed the same plan over again. Kept reviews still count.
+    case resumed
     case recalled
     case taken(TakenLine)
     case reported(ReportedLine)
@@ -117,6 +124,9 @@ public struct TakenLine: Equatable, Sendable {
     public var text: String
     /// The answer is already there: this was a retry.
     public var isFinished: Bool
+    /// For a plan: the next step, or nil when there are no steps left.
+    public var step: String?
+    public var stepText: String?
 }
 
 public struct ReportedLine: Equatable, Sendable {

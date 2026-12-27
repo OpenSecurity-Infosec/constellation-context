@@ -23,6 +23,10 @@ The optional `experimental.workspaceScope.id` in MCP initialization identifies t
 
 Handing a checkbox to an AI and taking it back are explicit Note menu actions. They give the person control over where progress can appear without putting another control on the canvas. The AI can `take` only its own handed lines. `report` applies through the existing undoable turn mechanism and rechecks the AI’s current permission. Taking back a line stops future reports and leaves earlier work untouched. The AI cannot recall a task or tick the checkbox through these tools.
 
+The separate **Hand Plan to Servitor for Review** menu action makes the scope visible: a plan covers several child checkboxes, while a normal handoff covers one line. A review reads the saved children two spaces below an open `Plan:` checkbox. Only a named client with the same claim can report. Each working report names the current step by a digest of its normalized text. The store checks the order and step identity again against the version used for the edit. The same step in another position counts once. The review skips ticked and fully struck-out steps. A leading `!` requires the person to decide. This first version only allows feedback through undoable turns. It does not execute plan actions.
+
+After a pause, the person can repeat the plan menu action on the same parent. This retires the previous session and releases its claim immediately. A fresh request continues from the remaining saved steps. Accepted reviews still count. A waiting suggestion needs a decision first, and rejecting or undoing feedback stops continuation. A new voice request alone cannot displace an active claim.
+
 ## Consequences
 
 The caller owns the user's intent, retry key and fallback. For a write-up it must supply real source paths. Direct dictation can omit them. Reserve the provider across restarts before saving or claiming a checkbox. Reuse the key for retries within the ledger's 30 days. Keep the returned path after a successful save and retry only display. Launch Services accepting a link alone cannot prove that the editor received focus. Client identity is self-reported.
