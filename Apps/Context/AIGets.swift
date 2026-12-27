@@ -1,5 +1,6 @@
 import AppKit
 import ContextAI
+import ContextDomain
 import ContextVault
 import SwiftUI
 
@@ -11,6 +12,8 @@ struct AIGets: Equatable {
     enum Content: Equatable {
         /// No AI gets this note.
         case isPrivate
+        /// A pack for the AIs on its list only.
+        case clientData
         /// The file or its companion holds something back, so the app's AI
         /// actions, which send whole notes, refuse it.
         case heldBack
@@ -21,7 +24,9 @@ struct AIGets: Equatable {
     var content: Content
 
     init(text: String, textGuard: TextGuard, heldBack: Bool = false) {
-        if textGuard.isPrivate(text) {
+        if !PackManifest.mayOpen(text, ai: nil) {
+            content = .clientData
+        } else if textGuard.isPrivate(text) {
             content = .isPrivate
         } else if heldBack {
             content = .heldBack
@@ -69,6 +74,10 @@ struct AIGetsView: View {
             switch gets.content {
             case .isPrivate:
                 Text("This note is private. No AI gets it.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            case .clientData:
+                Text("This pack is marked Client data. Only the AIs on its list can open it. Context’s own AI won’t get it.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             case .heldBack:

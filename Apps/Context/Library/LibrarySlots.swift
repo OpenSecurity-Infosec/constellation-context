@@ -44,6 +44,18 @@ enum LibraryKindViews {
         guard let kind = kindOf(id, text), let make = table[kind] else { return nil }
         return make(LibraryNoteContext(id: id, text: text, kind: kind, model: model))
     }
+
+    /// Whether the note has a screen of its own.
+    static func has(_ id: LibraryItemID?, text: String) -> Bool {
+        guard let id, let kind = kindOf(id, text) else { return false }
+        return table[kind] != nil
+    }
+
+    /// The word in the middle of the title row: "Pack", "Skill".
+    static func title(for id: LibraryItemID?, text: String) -> String? {
+        guard has(id, text: text), let id else { return nil }
+        return kindOf(id, text).map { $0.rawValue.capitalized }
+    }
 }
 
 // MARK: - Side panels

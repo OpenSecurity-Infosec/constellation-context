@@ -452,6 +452,27 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         #expect(!words.items[0].pieces.contains { if case .picture = $0 { true } else { false } })
     }
 
+    /// The person's own screen counts a Client data pack whose list is still
+    /// empty, and gets just what an AI on the list would.
+    @Test func theScreenLooksWithoutBeingOnTheList() async throws {
+        let made = try Made()
+        try made.put("# Findings\nOpen port.\npassword: plum-Tractor-93\n", "Files/a.md")
+        try made.pack(clientData: true, ["{\"note\": \"Files/a.md\"}"])
+        await #expect(throws: PackError.notListed(ai: nil)) {
+            try await made.assembler.assemble(packPath: "Files/Pack.md", context: made.context(agent: nil))
+        }
+        let seen = try await made.assembler.look(packPath: "Files/Pack.md", context: made.context(agent: nil))
+        try made.pack(clientData: true, allowed: ["claude-code"], ["{\"note\": \"Files/a.md\"}"])
+        let sent = try await made.assembler.assemble(packPath: "Files/Pack.md", context: made.context())
+        #expect(seen.items == sent.items && seen.total == sent.total && seen.total > 0)
+        #expect(!"\(seen)".contains("plum-Tractor-93"))
+        // A private pack stays shut here as well.
+        try made.put("---\ntype: pack\nprivate: true\nitems:\n  - {\"note\": \"Files/a.md\"}\n---\n", "Files/Pack.md")
+        await #expect(throws: PackError.notFound) {
+            try await made.assembler.look(packPath: "Files/Pack.md", context: made.context(agent: nil))
+        }
+    }
+
     @Test func secretsInANoteAreBlackedOut() async throws {
         let made = try Made()
         try made.put("# Login\npassword: plum-Tractor-93\n", "Files/a.md")

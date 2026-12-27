@@ -7,7 +7,13 @@ import SwiftUI
 enum AIHistoryColors {
     static let palette: [ThemeToken] = [.accent, .warn, .good, .live, .bad, .strategy]
 
+    /// The ones most people have, so that no two of them look the same.
+    private static let known: [String: ThemeToken] = ["servitor": .accent, "claude-code": .warn, "local-model": .good]
+
+    /// "Claude Code" and "claude-code" are the same AI.
     static func agent(_ name: String) -> Color {
+        let name = String(name.lowercased().map { $0 == " " || $0 == "_" ? "-" : $0 })
+        if let token = known[name] { return .ctx(token) }
         let sum = name.unicodeScalars.reduce(UInt32(0)) { $0 &* 31 &+ $1.value }
         return .ctx(palette[Int(sum % UInt32(palette.count))])
     }
