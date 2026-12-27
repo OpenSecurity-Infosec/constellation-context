@@ -648,6 +648,98 @@ import Testing
         #expect(shows())
     }
 
+    // MARK: - The page stands still
+
+    enum Parts: String, CaseIterable, Sendable { case headings, links, prose, fewMarks }
+
+    /// A note of so many parts, each a line whose marks need more room and a
+    /// plain one.
+    func note(_ parts: Parts, _ count: Int) -> String {
+        (["# Larkspur report"] + (0..<count).flatMap { n -> [String] in
+            switch parts {
+            case .headings: ["## \(n) part with *some* words", "Priya, Tom and Ada were on the call and it went on for quite some time, as these do."]
+            case .links: ["\(n) see [the words](https://example.com/" + String(repeating: "a-long-path/", count: 12) + ") here", "Plain words that go on for a while after it."]
+            case .fewMarks: [(n % 150 == 7 ? "## \(n) a **bold** line " : "\(n) a plain line ") + String(repeating: "and more of them ", count: 6)]
+            case .prose: ["Halden \(n) **wants** a `first` look at *all* of it by January, and the full report comes **one** week later, says _Ada_.", ""]
+            }
+        }).joined(separator: "\n")
+    }
+
+    /// Down from the top as a person reads, until a place is in the lower part
+    /// of the page.
+    func read(_ desk: Desk, _ tv: ContextTextView, to index: Int) throws {
+        let clip = try #require(tv.enclosingScrollView?.contentView)
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        tv.scrollRangeToVisible(tv.selectedRange())
+        desk.pump(0.05)
+        for _ in 0..<200 {
+            let off = try #require(tv.top(of: index)) - clip.bounds.minY - clip.bounds.height * 0.7
+            if off < 1 { break }
+            tv.scroll(by: min(200, off))
+            desk.pump(0.02)
+        }
+        desk.pump(0.1)
+        try #require(clip.bounds.minY > 0)
+    }
+
+    /// A note opens at its top with the caret at its end, and a letter brings
+    /// the page there: the lines above the caret were never laid out.
+    @Test(arguments: [(Parts.headings, 25), (.headings, 60), (.links, 12), (.links, 60), (.prose, 60), (.fewMarks, 1_500)], [NSSize(width: 640, height: 760), NSSize(width: 720, height: 480)])
+    func selectingAllAtTheEndMovesNothing(note: (parts: Parts, count: Int), window: NSSize) throws {
+        let desk = try Desk(self.note(note.parts, note.count))
+        defer { desk.close() }
+        desk.controller.window.setContentSize(window)
+        let tv = try desk.overlayView(), clip = try #require(tv.enclosingScrollView?.contentView)
+        desk.pump(0.2)
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+        desk.type("e", into: tv)
+        tv.scrollRangeToVisible(tv.selectedRange())
+        desk.pump(0.2)
+        let end = (tv.string as NSString).length
+        func top() throws -> CGFloat { try #require(tv.top(of: end)) - clip.bounds.minY }
+        try #require(clip.bounds.minY > 0)
+        let before = try top()
+        for selection in [NSRange(location: 0, length: end), NSRange(location: end, length: 0)] {
+            tv.setSelectedRange(selection)
+            desk.pump(0.2)
+            let after = try top()
+            #expect(abs(after - before) < 3, "\(note) \(window) \(selection): \(before) \(after)")
+        }
+    }
+
+    /// Words are taken with the mouse where the caret was, or where it never
+    /// was. Then everything is.
+    @Test(arguments: [false, true]) func selectingWithTheMouseMovesNothing(isCaretInside: Bool) throws {
+        let desk = try Desk(note(.links, 80))
+        defer { desk.close() }
+        desk.controller.window.setContentSize(NSSize(width: 640, height: 760))
+        let tv = try desk.overlayView(), clip = try #require(tv.enclosingScrollView?.contentView), text = tv.string as NSString
+        desk.pump(0.2)
+        let caret = text.range(of: "\n40 see").location + 1
+        try read(desk, tv, to: caret)
+        if isCaretInside {
+            tv.setSelectedRange(NSRange(location: caret, length: 0))
+            desk.pump(0.1)
+        }
+        func place(_ down: CGFloat) -> NSPoint { NSPoint(x: tv.textContainerOrigin.x + 60, y: clip.bounds.minY + clip.bounds.height * down) }
+        func top(_ index: Int) throws -> CGFloat { try #require(tv.top(of: index)) - clip.bounds.minY }
+        let line = tv.characterIndexForInsertion(at: place(0.05)), from = tv.characterIndexForInsertion(at: place(0.2)), to = tv.characterIndexForInsertion(at: place(0.9))
+        try #require(line < from && from < caret && caret < to)
+        let before = try (top(line), top(from))
+        tv.quiet.willClick(1)
+        tv.isMouseSelecting = true
+        tv.setSelectedRange(NSRange(location: from, length: to - from))
+        tv.quiet.didClick(at: place(0.2))
+        tv.isMouseSelecting = false
+        desk.pump(0.2)
+        let after = try (top(line), top(from))
+        #expect(abs(after.0 - before.0) < 3 && abs(after.1 - before.1) < 3, "\(before) \(after)")
+        tv.selectAll(nil)
+        desk.pump(0.2)
+        let all = try top(from)
+        #expect(abs(all - after.1) < 3, "\(after) \(all)")
+    }
+
     /// A key in the properties styles its own line, not all of the note.
     @Test func typingInThePropertiesCostsALine() throws {
         let desk = try Desk("---\ntags: a\n---\n\n# Title\n" + String(repeating: "a line with **bold** words\n", count: 400) + "end")

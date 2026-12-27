@@ -25,7 +25,9 @@ final class QuietMarks: NSObject {
     /// Paragraphs that may be laid out as they were before their marks came
     /// or went. They are out of sight.
     private var waiting: [NSRange] = []
-    /// Where the caret was before the words that are selected now were.
+    /// The caret, or where it was before the words that are selected now were:
+    /// its line stays in its place. It is the start of the words when the caret
+    /// was somewhere else, or the mouse took them.
     private var caret: Int?
     private var isLayingOut = false
     private weak var storage: NSTextStorage?
@@ -82,7 +84,8 @@ final class QuietMarks: NSObject {
     func follow() {
         guard storage != nil, let text = view.textStorage?.mutableString, view.textStorage?.editedMask.isEmpty == true,
               !view.hasMarkedText(), !view.isMouseBusy else { return }
-        if view.selectedRange().length == 0 { caret = view.selectedRange().location }
+        let selection = view.selectedRange()
+        if !(caret.map { $0 >= selection.location && $0 <= NSMaxRange(selection) } ?? false) { caret = selection.location }
         var next: [NSRange] = []
         for value in view.selectedRanges {
             let start = min(value.rangeValue.location, text.length)
@@ -113,10 +116,10 @@ final class QuietMarks: NSObject {
         return left
     }
 
-    /// Has the paragraphs with marks among these laid out anew. When there are
-    /// many, as when everything is selected, only those near the window: the
-    /// height of a paragraph that isn't laid out is TextKit's guess, and the
-    /// page would land somewhere else. The others wait (`cameNear`).
+    /// Has the paragraphs with marks among these laid out anew, but only those
+    /// near the window: the height of a paragraph that isn't laid out is
+    /// TextKit's guess, and the page would land somewhere else unless all of a
+    /// long note were laid out. The others wait (`cameNear`).
     private func redraw(_ ranges: [NSRange]) {
         guard let storage else { return }
         let whole = NSRange(location: 0, length: storage.length)
@@ -127,7 +130,6 @@ final class QuietMarks: NSObject {
         }
         guard !parts.isEmpty else { return }
         marksCameOrWent = true
-        if let few = paragraphs(in: parts, atMost: 40) { return layOut(few) }
         waiting = Self.subtract(parts, from: waiting) + parts
         cameNear()
     }
@@ -145,7 +147,7 @@ final class QuietMarks: NSObject {
         let parts = waiting.map { NSIntersectionRange($0, near) }.filter { $0.length > 0 }
         guard !parts.isEmpty else { return }
         waiting = Self.subtract([near], from: waiting)
-        layOut(paragraphs(in: parts, atMost: .max) ?? [])
+        layOut(paragraphs(in: parts))
     }
 
     /// A line can break in another place without its marks; then the page is
@@ -160,8 +162,13 @@ final class QuietMarks: NSObject {
         // A page at its top stays there.
         let isScrolled = (view.enclosingScrollView?.contentView.bounds.minY ?? 0) > 0
         let place = isScrolled ? view.placeOnScreen(caretWas: caret) : nil
-        if let place, paragraphs.count > 40 {
-            // Some of these were only guesses yet, so what counts is the place.
+        // All are measured before the first one changes: laying that one out
+        // can lay out the next ones too, and they'd be measured as they will be.
+        let above = paragraphs.filter { paragraph in place.map { NSMaxRange(paragraph) <= $0.index } == true }
+        let before = above.map { height(of: $0, laidOut: false) }
+        if let place, paragraphs.count > 40 || before.contains(nil) {
+            // A guess says nothing of how much a paragraph grew, and it changes
+            // too, so what counts is the place.
             for paragraph in paragraphs { storage.edited(.editedAttributes, range: paragraph, changeInLength: 0) }
             for _ in 0..<2 {
                 if paragraphs[0].location < place.index { _ = height(of: NSRange(location: paragraphs[0].location, length: place.index - paragraphs[0].location), laidOut: true) }
@@ -171,10 +178,6 @@ final class QuietMarks: NSObject {
             }
             return view.needsLayout = true
         }
-        // All are measured before the first one changes: laying that one out
-        // can lay out the next ones too, and they'd be measured as they will be.
-        let above = paragraphs.filter { paragraph in place.map { NSMaxRange(paragraph) <= $0.index } == true }
-        let before = above.map { height(of: $0, laidOut: false) }
         for paragraph in paragraphs { storage.edited(.editedAttributes, range: paragraph, changeInLength: 0) }
         var grown: CGFloat = 0
         for (paragraph, before) in zip(above, before) {
@@ -188,20 +191,18 @@ final class QuietMarks: NSObject {
         view.needsLayout = true
     }
 
-    /// The paragraphs with marks in them. Nil when there are more.
-    private func paragraphs(in parts: [NSRange], atMost limit: Int) -> [NSRange]? {
-        guard let storage else { return nil }
+    /// The paragraphs with marks in them.
+    private func paragraphs(in parts: [NSRange]) -> [NSRange] {
+        guard let storage else { return [] }
         var found: [NSRange] = []
         for part in parts {
             var end = part.location
-            storage.enumerateAttribute(.quietMark, in: part) { value, range, stop in
+            storage.enumerateAttribute(.quietMark, in: part) { value, range, _ in
                 guard value != nil, NSMaxRange(range) > end else { return }
                 let paragraph = storage.mutableString.paragraphRange(for: range)
                 found.append(paragraph)
                 end = NSMaxRange(paragraph)
-                stop.pointee = ObjCBool(found.count > limit)
             }
-            if found.count > limit { return nil }
         }
         return found
     }
@@ -356,6 +357,7 @@ final class QuietMarks: NSObject {
     /// The first click of a double click showed the line's marks and moved
     /// its letters. The second one finds them where they were.
     func willClick(_ count: Int) {
+        caret = nil
         guard count > 1 else { return atClick = shown }
         guard let atClick, atClick != shown else { return }
         show(atClick)
