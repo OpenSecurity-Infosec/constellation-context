@@ -28,6 +28,9 @@ struct WriterMark: Codable, Equatable, Sendable {
         return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG ? info : nil
     }
 
+    /// The file's number alone. It reads nothing of it.
+    static func number(of url: URL) -> UInt64? { info(url).map { UInt64($0.st_ino) } }
+
     /// What became of a file since it was marked.
     enum Fate: Equatable, Sendable {
         /// It is still there. The mark as it is now, nil when there can't be one.
@@ -51,6 +54,25 @@ struct WriterMark: Codable, Equatable, Sendable {
         guard let there else { return .gone }
         if let old, WriterMark(there, hash: old.hash) == old { return .here(old) }
         return .here(WriterMark(of: url))
+    }
+
+    /// Whether these can all be true at once: no file in two places, and no
+    /// two in one. Otherwise one was renamed between the looks.
+    static func isOneMoment(_ fates: [(path: String, fate: Fate)]) -> Bool {
+        var places: [UInt64: String] = [:], numbers: [String: UInt64] = [:]
+        func fits(_ path: String, _ mark: WriterMark?) -> Bool {
+            guard let number = mark?.number else { return true }
+            if places[number] == nil { places[number] = path }
+            if numbers[path] == nil { numbers[path] = number }
+            return places[number] == path && numbers[path] == number
+        }
+        return fates.allSatisfy { path, fate in
+            switch fate {
+            case .here(let mark): fits(path, mark)
+            case .moved(let new, let mark, let left): fits(new, mark) && fits(path, left)
+            case .gone: true
+            }
+        }
     }
 
     /// Where the file with this number is in the vault. Nil when it is gone,

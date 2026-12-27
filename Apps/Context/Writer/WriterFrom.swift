@@ -42,12 +42,17 @@ final class WriterFrom {
     /// What the person chose here, as the plan has it.
     @ObservationIgnored private var chosen = WriterChoices.Page()
     /// Compares the names of the clients with those of the choice, after the
-    /// index changed. No request leaves before it is done.
+    /// index changed. No request leaves before it is done. Once it has begun
+    /// it is not stopped for another change: there may always be one more.
     @ObservationIgnored private var naming: Task<Void, Never>?
     /// It waits for the index to rest first.
     @ObservationIgnored private var isNamingLater = false
-    /// The index changed while the vault was being read, or shortly before.
-    @ObservationIgnored private var isBehind = false
+    /// Counts the changes of the index, and says how many of them the choice
+    /// knows of.
+    @ObservationIgnored private var changes = 0
+    @ObservationIgnored private var known = 0
+    /// For tests: waited for while the names are compared.
+    @ObservationIgnored var whileNaming: (() async -> Void)?
     /// Counts the times it chose. For tests.
     @ObservationIgnored private(set) var rounds = 0
     /// How long after the last key the page is looked at again.
@@ -123,7 +128,7 @@ final class WriterFrom {
         looking?.cancel()
         checking?.cancel()
         naming?.cancel()
-        (found, chosenAt, sent, isLooking, noted, isLeaving, isRefused, naming, isBehind) = (nil, nil, nil, false, [], false, false, nil, false)
+        (found, chosenAt, sent, isLooking, noted, isLeaving, isRefused, naming, known) = (nil, nil, nil, false, [], false, false, nil, changes)
     }
 
     /// The page's text changed: looks at it once the keys have rested.
@@ -153,9 +158,10 @@ final class WriterFrom {
     func look() {
         looking?.cancel()
         guard let places, mayRead(), let text = text() else { isLooking = false; return }
-        // The choice there is may be from before the index changed.
+        // It looks for the names too.
         naming?.cancel()
-        (isLooking, isBehind, naming) = (true, isBehind || naming != nil, nil)
+        (isLooking, naming) = (true, nil)
+        let began = changes
         let (learn, ledger, choices) = (rules.learnFrom, ledger, choices)
         looking = Task { [weak self] in
             // First where the files are that the person chose.
@@ -171,9 +177,10 @@ final class WriterFrom {
             guard !Task.isCancelled, let self, places.isSamePage(as: self.places) else { return }
             choices.match(found.marks, in: places.vault)
             (self.found, self.chosenAt, self.isLooking) = (found, shape, false)
+            self.known = began
             self.rounds += 1
             self.choose()
-            if self.isBehind { self.indexChanged() }
+            if self.changes > began { self.catchUp() }
             self.tellReady()
         }
     }
@@ -184,9 +191,12 @@ final class WriterFrom {
     /// open, but not when there are other clients than it knew of: a page can
     /// be about one of them.
     func indexChanged() {
+        changes += 1
+        if !isLooking { catchUp() }
+    }
+
+    private func catchUp() {
         guard let places else { return }
-        guard !isLooking else { isBehind = true; return }
-        isBehind = false
         guard found?.sawIndex == true else { return look() }
         // The marks of what was chosen by hand stay those of the last save.
         Task { [choices] in await choices.followFiles(in: places.vault) }
@@ -195,20 +205,27 @@ final class WriterFrom {
 
     private func compareNames(after wait: Duration) {
         guard let places, let reader = places.reader, let found else { return }
+        // One that has begun looks again by itself when it is done.
+        guard naming == nil || isNamingLater else { return }
         naming?.cancel()
         isNamingLater = wait > .zero
         naming = Task { [weak self] in
             // The index changes with every save.
             guard (try? await Task.sleep(for: wait)) != nil, !Task.isCancelled else { return }
+            guard let began = self?.changes else { return }
             self?.isNamingLater = false
+            await self?.whileNaming?()
             let work = Task.detached(priority: .utility) { await WriterSources.names(of: reader, places.vault) }
             let (names, isWhole) = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled, let self else { return }
             self.naming = nil
-            guard names != found.clients || isWhole != found.isWhole else { return }
+            guard names != found.clients || isWhole != found.isWhole else {
+                self.known = began
+                if self.changes > began { self.compareNames(after: self.pause) }
+                return
+            }
             // What is asked meanwhile waits for the new choice, and goes when
             // that is the same one.
-            self.isBehind = true
             self.look()
             if !self.isLooking { self.dropChoice() }
         }
@@ -254,7 +271,10 @@ final class WriterFrom {
 
     func putBack(_ id: String) {
         guard let places else { return }
+        let before = chosen
         choices.putBack(id, on: places)
+        // The list was from before the note got another name.
+        if chosen == before { look() }
     }
 
     /// Asks for a page to go along here. It still has to pass every rule.
@@ -273,10 +293,12 @@ final class WriterFrom {
     /// off the main thread: what they say, and whose they are.
     func mayStillGo(_ system: String) async -> Bool {
         isLeaving = true
-        // The index changed: first whether there is a new client.
-        while true {
+        // The index changed: first whether there is a new client. What
+        // changes from now on is for the next request.
+        let changes = changes
+        while known < changes {
             if naming != nil, isNamingLater { compareNames(after: .zero) }
-            guard let reading = naming ?? (isLooking && isBehind ? looking : nil) else { break }
+            guard let reading = naming ?? (isLooking ? looking : nil) else { break }
             await reading.value
         }
         guard isChosen(system) else { return refuse() }
@@ -291,6 +313,10 @@ final class WriterFrom {
         guard isSame else { dropChoice(); return refuse() }
         return true
     }
+
+    /// Asked last, with nothing to wait for after it: something may have been
+    /// taken out since `mayStillGo`.
+    func isUnchanged(_ system: String) -> Bool { isChosen(system) || refuse() }
 
     /// The start is that of the plan, and nothing in the plan was taken out.
     private func isChosen(_ system: String) -> Bool {

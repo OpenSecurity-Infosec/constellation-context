@@ -340,17 +340,13 @@ enum WriterSources {
         let filter = NoteRowFilter.any(tests)
         var found = Set<String>(), isWhole = true
         func look(_ folder: String?) async -> Bool? {
-            var offset = 0
-            while true {
-                let query = NoteRowQuery(folder: folder, filter: filter, columns: clientKeys + ["tag"], offset: offset, limit: NoteRowQuery.mostPerPage, scanLimit: scan)
-                guard let page = try? await reader.rows(query, includePrivate: true) else { return nil }
-                for row in page.rows {
-                    for key in clientKeys { found.formUnion((row.values[key] ?? []).map(ClientNames.plain)) }
-                    found.formUnion((row.values["tag"] ?? []).compactMap(clientTag))
-                }
-                offset += NoteRowQuery.mostPerPage
-                if offset >= page.total { return !page.isTruncated }
+            let query = NoteRowQuery(folder: folder, filter: filter, columns: clientKeys + ["tag"], scanLimit: scan)
+            guard let page = try? await reader.rows(query, includePrivate: true, inOnePage: true) else { return nil }
+            for row in page.rows {
+                for key in clientKeys { found.formUnion((row.values[key] ?? []).map(ClientNames.plain)) }
+                found.formUnion((row.values["tag"] ?? []).compactMap(clientTag))
             }
+            return !page.isTruncated
         }
         let top = ((try? FileManager.default.contentsOfDirectory(at: vault.root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? [])
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }

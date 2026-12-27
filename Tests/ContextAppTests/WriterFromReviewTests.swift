@@ -157,6 +157,57 @@ import Testing
         #expect(d.transport.bodies.count == count && !d.tv.string.contains("private"), "the page doesn't say so yet")
     }
 
+    /// The names of the clients can take long in a big vault.
+    @Test func aPageThatBecomesPrivateWhileTheNamesAreReadDoesNotGo() async throws {
+        let d = try await WriterFromDesk(Self.page, Self.vault)
+        defer { d.end() }
+        try await d.ask()
+        try await d.free()
+        d.desk.controller.flushNow()
+        d.from.pause = .seconds(100_000)
+        d.from.indexChanged()
+        let count = d.transport.bodies.count, text = try d.desk.file(), private_ = text.replacingOccurrences(of: "tags: [report]", with: "tags: [report, private]")
+        #expect(private_ != text)
+        var saves = 0
+        d.from.whileNaming = {
+            // The page's file may be read before this, if it is not read last.
+            try? await Task.sleep(for: .milliseconds(200))
+            if (try? d.desk.saveOutside(private_)) != nil { saves += 1 }
+        }
+        d.tv.keyDown(with: d.key(42, "\\", flags: .option))
+        try await d.until("the names") { saves > 0 }
+        try await d.free()
+        d.desk.pump(0.2)
+        #expect(d.transport.bodies.count == count)
+    }
+
+    /// A sync writes file after file: the index is never at rest.
+    @Test func aRequestLeavesWhileTheIndexKeepsChanging() async throws {
+        let d = try await WriterFromDesk(Self.page, Self.vault)
+        defer { d.end() }
+        try await d.ask()
+        try await d.free()
+        d.from.pause = .seconds(100_000)
+        let count = d.transport.bodies.count
+        var looks = 0, isOver = false
+        // Longer than from one change to the next.
+        d.from.whileNaming = {
+            looks += 1
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        d.from.indexChanged()
+        let changing = Task {
+            while !isOver {
+                d.from.indexChanged()
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        defer { isOver = true; changing.cancel() }
+        d.tv.keyDown(with: d.key(42, "\\", flags: .option))
+        try await d.until("a request") { d.transport.bodies.count > count }
+        #expect((1...2).contains(looks), "only what had changed when it was asked: \(looks)")
+    }
+
     // MARK: Another name
 
     @Test func aPageTakenOutStaysOutWhenItsFileIsRenamed() async throws {
@@ -268,5 +319,111 @@ import Testing
         try f.move("Fall.md", ".trash/Fall.md")
         await choices.followFiles(in: f.vault)
         #expect(choices[WriterChoices.key(f.places("Now.md"))].takenOut.contains("Fall.md"))
+    }
+
+    /// Many times: in which order they are looked at is left to chance.
+    @Test func notesThatHandOnTheirNamesKeepWhatWasChosen() async throws {
+        for _ in 0..<25 {
+            let f = Folder()
+            defer { f.end() }
+            for name in ["Now", "One", "Two", "Report", "Report new", "Left", "Right", "Other"] { try f.write(name, name + ".md") }
+            let choices = WriterChoices(file: f.file)
+            for path in ["Report.md", "Report new.md", "Left.md"] { await f.takeOut(path, on: "Now.md", choices) }
+            await f.takeOut("Other.md", on: "One.md", choices)
+            await f.takeOut("Now.md", on: "Two.md", choices)
+            await f.takeOut("Right.md", on: "Two.md", choices)
+            await f.takeOut("Left.md", on: "Report.md", choices)
+            await f.takeOut("Right.md", on: "Report new.md", choices)
+            // A chain, and two pairs that swap.
+            try f.move("Report.md", "Report old.md")
+            try f.move("Report new.md", "Report.md")
+            for (a, b) in [("Left.md", "Right.md"), ("One.md", "Two.md")] {
+                try f.move(a, "Between.md")
+                try f.move(b, a)
+                try f.move("Between.md", b)
+            }
+            let later = WriterChoices(file: f.file)
+            await later.followFiles(in: f.vault)
+            func out(_ page: String) -> Set<String> { Set(later[WriterChoices.key(f.places(page))].takenOut) }
+            #expect(out("Now.md") == ["Report old.md", "Report.md", "Right.md"])
+            #expect(out("Two.md") == ["Other.md"] && out("One.md") == ["Now.md", "Left.md"], "the pages that swapped")
+            #expect(out("Report old.md") == ["Right.md"] && out("Report.md") == ["Left.md"], "the pages of the chain")
+            // Their marks went along: they are known by the next name too.
+            try f.move("Report old.md", "Last.md")
+            await later.followFiles(in: f.vault)
+            #expect(out("Now.md") == ["Last.md", "Report.md", "Right.md"])
+        }
+    }
+
+    /// Each round every note takes the name the one after it just gave up,
+    /// while the files are being looked at.
+    @Test func namesHandedOnWhileTheFilesAreLookedAtLoseNothing() async throws {
+        let f = Folder()
+        defer { f.end() }
+        let choices = WriterChoices(file: nil), vault = f.vault, count = 12, rounds = 150
+        try f.write("now", "Now.md")
+        for n in 0..<count {
+            try f.write("note \(n)", "\(n).md")
+            choices.change(f.places("Now.md"), marks: [:]) { $0.takenOut.append("\(n).md") }
+        }
+        await choices.followFiles(in: vault)
+        for round in 0..<rounds {
+            let moving = Task.detached {
+                for n in (0..<count).reversed() { try FileManager.default.moveItem(at: vault.url(forRelativePath: "\(round + n).md"), to: vault.url(forRelativePath: "\(round + n + 1).md")) }
+            }
+            await choices.followFiles(in: vault)
+            try await moving.value
+            await choices.followFiles(in: vault)
+            let out = choices[WriterChoices.key(f.places("Now.md"))].takenOut
+            let lost = (1...count).map { "\(round + $0).md" }.filter { !out.contains($0) }
+            guard lost.isEmpty else {
+                Issue.record("round \(round): \(lost) are no longer left out")
+                return
+            }
+        }
+    }
+
+    @Test func aNewNoteUnderAnOldNameIsNotTheRenamedOne() async throws {
+        let f = Folder()
+        defer { f.end() }
+        for name in ["Now", "Other", "Third"] { try f.write(name, name + ".md") }
+        let choices = WriterChoices(file: nil)
+        func rename(_ old: String, _ new: String) throws {
+            try f.move(old, new)
+            WriterChoices.renamed(f.vault.url(forRelativePath: old), to: f.vault.url(forRelativePath: new))
+        }
+        await f.takeOut("Other.md", on: "Now.md", choices)
+        try rename("Other.md", "Else.md")
+        #expect(choices.takenOut(f.places("Now.md")) == ["Other.md", "Else.md"], "a list from before still has the old name")
+        try f.write("new", "Other.md")
+        #expect(choices.takenOut(f.places("Now.md")) == ["Else.md"])
+        choices.putBack("Other.md", on: f.places("Now.md"))
+        #expect(choices.takenOut(f.places("Now.md")) == ["Else.md"], "the renamed one stays out")
+
+        try rename("Now.md", "Then.md")
+        #expect(choices[WriterChoices.key(f.places("Now.md"))].takenOut == ["Else.md"], "a page that hasn't heard of it")
+        try f.write("new", "Now.md")
+        #expect(choices[WriterChoices.key(f.places("Now.md"))].isEmpty)
+        await f.takeOut("Third.md", on: "Now.md", choices)
+        choices.putBack("Third.md", on: f.places("Now.md"))
+        #expect(choices.takenOut(f.places("Now.md")).isEmpty, "put back, and not Then's")
+        #expect(choices.takenOut(f.places("Then.md")) == ["Else.md"])
+
+        // A window that hears of the rename only now takes nothing from the new page.
+        await f.takeOut("Third.md", on: "Now.md", choices)
+        choices.pageMoved(f.places("Now.md"), to: f.places("Then.md"))
+        #expect(choices.takenOut(f.places("Now.md")) == ["Third.md"] && choices.takenOut(f.places("Then.md")) == ["Else.md"])
+    }
+
+    @Test func aPageThatHasNotHeardOfItsNewNameCanPutEverythingBack() async throws {
+        let f = Folder()
+        defer { f.end() }
+        for name in ["Now", "Other"] { try f.write(name, name + ".md") }
+        let choices = WriterChoices(file: nil)
+        await f.takeOut("Other.md", on: "Now.md", choices)
+        try f.move("Now.md", "Then.md")
+        await choices.followFiles(in: f.vault)
+        choices.putBack("Other.md", on: f.places("Now.md"))
+        #expect(choices.takenOut(f.places("Now.md")).isEmpty && choices.takenOut(f.places("Then.md")).isEmpty)
     }
 }
