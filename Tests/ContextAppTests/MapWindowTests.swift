@@ -211,15 +211,17 @@ final class MapDesk {
 
     /// Without a graphics chip Core Graphics draws the network, and the same.
     @Test func bothWaysToDrawTheNetworkAgree() throws {
-        let palette = MapPalette.current(try #require(NSAppearance(named: .darkAqua)))
+        let dark = try #require(NSAppearance(named: .darkAqua))
+        let palette = MapPalette.current(dark)
         let strokes = [
             MapMetal.Stroke(from: SIMD2(10, 10), to: SIMD2(90, 40), half: 2, alpha: 0.8, isDot: 0),
             MapMetal.Stroke(from: SIMD2(50, 70), to: SIMD2(50, 70), half: 8, alpha: 1, isDot: 1),
         ]
+        let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         func image() throws -> (IOSurface, CGContext) {
             let image = try #require(IOSurface(properties: [.width: 200, .height: 200, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA]))
             let context = try #require(CGContext(
-                data: image.baseAddress, width: 200, height: 200, bitsPerComponent: 8, bytesPerRow: image.bytesPerRow, space: try #require(CGColorSpace(name: CGColorSpace.sRGB)),
+                data: image.baseAddress, width: 200, height: 200, bitsPerComponent: 8, bytesPerRow: image.bytesPerRow, space: sRGB,
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
             context.setFillColor(palette.sky)
             context.fill(CGRect(x: 0, y: 0, width: 200, height: 200))
