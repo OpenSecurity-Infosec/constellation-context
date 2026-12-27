@@ -224,6 +224,9 @@ final class QuietMarks: NSObject {
         var x: CGFloat, head: Int, anchor: Int, made: NSRange
         /// Marks came or went meanwhile.
         var isOff = false
+        /// The caret is behind the last letter of a row, not in front of the
+        /// first one of the next, which is the same place in the text.
+        var isAtRowEnd = false
     }
 
     private var column: Column?
@@ -239,21 +242,24 @@ final class QuietMarks: NSObject {
         let known = column.flatMap { $0.made == before ? $0 : nil }
         let ends = known == nil ? (left(of: before.location), left(of: NSMaxRange(before))) : (nil, nil)
         marksCameOrWent = false
-        if let known, known.isOff, extending, let head = destination(from: known.head, down: down) {
+        if let known, known.isOff, extending, let head = destination(from: known, down: down) {
             select(known.anchor, head, upstream: false)
         } else {
             move()
         }
         let after = view.selectedRange()
         guard var run = known ?? begun(before, after, ends) else { return column = nil }
-        let old = run.head
+        let old = run
         if !extending { run.anchor = after.location }
         run.head = after.location == run.anchor ? NSMaxRange(after) : after.location
         run.isOff = run.isOff || marksCameOrWent
         if run.isOff, let place = place(in: run, from: old, down: down) {
             if !extending { run.anchor = place.index }
             run.head = place.index
+            run.isAtRowEnd = place.upstream
             select(run.anchor, run.head, upstream: place.upstream)
+        } else {
+            run.isAtRowEnd = false
         }
         run.made = view.selectedRange()
         column = run
@@ -272,9 +278,9 @@ final class QuietMarks: NSObject {
         view.setSelectedRanges([NSValue(range: range)], affinity: upstream ? .upstream : .downstream, stillSelecting: false)
     }
 
-    private func destination(from head: Int, down: Bool) -> Int? {
-        guard let layout = view.textLayoutManager, let place = layout.location(layout.documentRange.location, offsetBy: head) else { return nil }
-        let start = NSTextSelection(place, affinity: .downstream)
+    private func destination(from run: Column, down: Bool) -> Int? {
+        guard let layout = view.textLayoutManager, let place = layout.location(layout.documentRange.location, offsetBy: run.head) else { return nil }
+        let start = NSTextSelection(place, affinity: run.isAtRowEnd ? .upstream : .downstream)
         let end = layout.textSelectionNavigation.destinationSelection(for: start, direction: down ? .down : .up, destination: .character, extending: false, confined: false)
         return end?.textRanges.first.map { layout.offset(from: layout.documentRange.location, to: $0.location) }
     }
@@ -284,7 +290,7 @@ final class QuietMarks: NSObject {
     ///
     /// Asked of the paragraph itself and not of a point on the page: the marks
     /// that just went from the line above have not moved this one yet.
-    private func place(in run: Column, from old: Int, down: Bool) -> (index: Int, upstream: Bool)? {
+    private func place(in run: Column, from old: Column, down: Bool) -> (index: Int, upstream: Bool)? {
         guard let text = storage?.mutableString else { return nil }
         let paragraph = text.paragraphRange(for: NSRange(location: run.head, length: 0))
         guard let rows = rows(of: paragraph), !rows.isEmpty else { return nil }
@@ -292,9 +298,9 @@ final class QuietMarks: NSObject {
         // Another paragraph is entered at its first row, or from below at its
         // last, wherever its letters went.
         var number = down ? 0 : rows.count - 1
-        if text.paragraphRange(for: NSRange(location: old, length: 0)) == paragraph {
+        if text.paragraphRange(for: NSRange(location: old.head, length: 0)) == paragraph {
             number = row(of: run.head)
-            guard number != row(of: old) else { return nil }
+            guard number != row(of: old.head) - (old.isAtRowEnd ? 1 : 0) else { return nil }
         }
         let (line, range, left) = rows[number]
         var end = NSMaxRange(range)

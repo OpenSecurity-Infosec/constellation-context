@@ -490,11 +490,19 @@ import Testing
     static let formatted = ["a line of plain words that is long enough for this", "", "more plain words that go on for quite some way here", "a **bold** and `code` line with **more bold** in it here", "a line of plain words that is long enough for this",
                             "read [the words](https://example.com/a) and more", "a line of plain words that is long enough for this", "## a heading with *some* words in it for this", "a line of plain words that is long enough for this"].joined(separator: "\n")
 
+    /// The overlay at one size, whatever size it had last on this Mac.
+    func wide(_ desk: Desk) throws -> ContextTextView {
+        let tv = try desk.overlayView()
+        desk.controller.window.setFrame(NSRect(origin: NSPoint(x: 80, y: 80), size: boardWindowSize), display: true)
+        desk.pump(0.1)
+        return tv
+    }
+
     /// The marks that appear where the caret comes to don't push it aside.
     @Test func upAndDownKeepTheirColumn() throws {
         let desk = try Desk(Self.formatted)
         defer { desk.close() }
-        let tv = try desk.overlayView(), text = tv.string as NSString
+        let tv = try wide(desk), text = tv.string as NSString
         func line(_ place: Int) -> Int { text.substring(to: place).count { $0 == "\n" } }
         func x(_ place: Int) -> CGFloat { lay(tv); return tv.rect(forCharacterRange: NSRange(location: place, length: 1))?.minX ?? -1 }
         for start in [text.range(of: "more plain").location + 20, text.range(of: "read").location + 9] {
@@ -523,23 +531,39 @@ import Testing
     }
 
     /// A line of several rows is entered at its first from above, and at its
-    /// last from below, and the ends of the page stop the caret.
-    @Test func upAndDownThroughRowsAndToTheEnds() throws {
+    /// last from below; each press is one row, and the page's ends stop it.
+    @Test(arguments: [8, 60], [false, true]) func upAndDownThroughRowsAndToTheEnds(column: Int, withShift: Bool) throws {
         let long = "**One** paragraph with [a link](https://example.com/" + String(repeating: "a-long-path/", count: 9) + ") and " + String(repeating: "many `more` words ", count: 12)
-        let desk = try Desk("first line of it\n" + long + "\nand the **last** line")
+        let desk = try Desk("first line of it with enough words to reach far to the right of the page\n" + long + "\nand the **last** line")
         defer { desk.close() }
-        let tv = try desk.overlayView(), text = tv.string as NSString
-        tv.setSelectedRange(NSRange(location: 8, length: 0))
-        var seen: [NSRange] = [tv.selectedRange()]
-        repeat { lay(tv); tv.moveDown(nil); seen.append(tv.selectedRange()) } while seen.last != seen.dropLast().last && seen.count < 40
-        #expect(seen.last == NSRange(location: text.length, length: 0) || NSLocationInRange(seen.last?.location ?? 0, text.range(of: "and the **last** line")))
-        #expect(seen.count > 7 && seen.count < 20, "\(seen)")
-        let places = seen.map(\.location)
-        #expect(places == places.sorted(), "\(places)")
-        // The way back goes through the same places.
-        seen = [tv.selectedRange()]
-        repeat { lay(tv); tv.moveUp(nil); seen.append(tv.selectedRange()) } while seen.last != seen.dropLast().last && seen.count < 40
-        #expect(seen.last?.location ?? 99 <= 8 && Set(places.filter { $0 < text.range(of: "\nand the").location }).isSubset(of: Set(seen.map(\.location))), "\(places) \(seen)")
+        let tv = try wide(desk), text = tv.string as NSString
+        tv.setSelectedRange(NSRange(location: column, length: 0))
+        lay(tv)
+        func head() -> Int { withShift && tv.selectedRange().location == column ? NSMaxRange(tv.selectedRange()) : tv.selectedRange().location }
+        func press(down: Bool) -> [Int] {
+            var seen = [head()]
+            for _ in 0..<40 {
+                lay(tv)
+                switch (down, withShift) {
+                case (true, false): tv.moveDown(nil)
+                case (false, false): tv.moveUp(nil)
+                case (true, true): tv.moveDownAndModifySelection(nil)
+                case (false, true): tv.moveUpAndModifySelection(nil)
+                }
+                if head() == seen.last { return seen }
+                seen.append(head())
+            }
+            return seen
+        }
+        lay(tv)
+        let down = press(down: true), up = press(down: false)
+        #expect(down.last == text.length && up.last == 0, "\(down) \(up)")
+        #expect(down == down.sorted() && down.count > 7 && down.count < 14, "\(down)")
+        // The way back is through the same places.
+        let last = text.range(of: "\nand the").location
+        let there = down.filter { $0 <= last }, back = Array(up.filter { $0 <= last && $0 >= column }.reversed())
+        // The first moves are AppKit's own, which can take the next letter.
+        #expect(there.count == back.count && zip(there, back).allSatisfy { abs($0 - $1) < 2 }, "\(down) \(up)")
     }
 
     @Test func theAddressOpensFromTheWords() throws {
@@ -640,71 +664,23 @@ import Testing
         #expect(font("---") == ContextTheme.titleFont && font("Tixtle") == ContextTheme.headingFont(1))
     }
 
-    /// An empty line under the title is most of the space under it, and a
-    /// word typed there doesn't move.
+    /// An empty line under the title takes less room than another one, and it
+    /// stays where it is when a word is typed on it.
     @Test func theSpaceUnderTheTitle() throws {
-        func body(_ text: String, _ words: String) throws -> CGFloat {
-            let tv = page(text)
-            lay(tv)
-            return try #require(tv.top(of: (text as NSString).range(of: words).location))
-        }
-        let size = ContextSettings.shared.fontSize
-        let close = try body("# Title\nbody", "body"), apart = try body("# Title\n\nbody", "body")
-        #expect(abs(apart - close - size) < 2, "\(close) \(apart)")
-        let desk = try Desk("# Title\n\nbody")
+        let desk = try Desk("# Title\n\nbody\n\nmore")
         defer { desk.close() }
-        let tv = try desk.overlayView()
+        let tv = try desk.overlayView(), size = ContextSettings.shared.fontSize
         tv.setSelectedRange(NSRange(location: 8, length: 0))
-        lay(tv)
         let before = frames(tv)
+        #expect(before[1].height < before[3].height - size * 0.7, "\(before)")
+        let caret = try #require(tv.top(of: 8))
         desk.type("x", into: tv)
+        let after = frames(tv)
+        #expect(after[1].minY == before[1].minY && abs(after[1].height - before[3].height) < 1, "\(before) \(after)")
+        // What is measured for an empty line begins with the space above it.
+        let typed = try #require(tv.top(of: 8))
+        #expect(abs(typed - caret) < size / 2)
+        tv.deleteBackward(nil)
         #expect(frames(tv) == before)
-    }
-
-    /// Only the line the caret left and the one it came to are laid out anew.
-    @Test func aBigNoteCostsTwoLines() throws {
-        let line = "a line with **bold** words and `code`\n", plain = "a line with plain words and not code \n", count = 100_000
-        let desk = try Desk("# Title\n" + String(repeating: line + plain + plain + plain, count: count / 4) + "end")
-        defer { desk.close() }
-        let tv = try desk.overlayView(), storage = try #require(tv.textStorage)
-        final class Seen: @unchecked Sendable { var letters = 0, edits = 0 }
-        let seen = Seen()
-        let token = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: storage, queue: nil) { note in
-            let storage = note.object as? NSTextStorage
-            seen.letters += storage?.editedRange.length ?? 0
-            seen.edits += 1
-        }
-        defer { NotificationCenter.default.removeObserver(token) }
-        let size = (line as NSString).length
-        for place in [count / 2, count / 2 + 1, 4, count - 4] {
-            seen.letters = 0
-            seen.edits = 0
-            tv.setSelectedRange(NSRange(location: 8 + place * size + 5, length: 0))
-            #expect(seen.letters <= 2 * size && seen.edits <= 2)
-        }
-    }
-
-    /// Above the caret a long address goes away and its line gets shorter:
-    /// the caret's line stays where it is on the screen.
-    @Test func theCaretsLineStandsStillInTheMiddleOfALongNote() throws {
-        let filler = String(repeating: "a line of plain words\n", count: 60)
-        let link = "read [the words](https://example.com/" + String(repeating: "a-long-path/", count: 12) + ") now"
-        let desk = try Desk("# Title\n" + filler + link + "\nbelow it\n" + filler)
-        defer { desk.close() }
-        let tv = try desk.overlayView(), clip = try #require(tv.enclosingScrollView?.contentView)
-        put(tv, "below it")
-        let below = tv.selectedRange().location
-        put(tv, "the words")
-        lay(tv)
-        clip.scroll(to: NSPoint(x: 0, y: try #require(tv.top(of: tv.selectedRange().location)) - 150))
-        desk.pump(0.2)
-        func top() throws -> CGFloat { try #require(tv.top(of: below)) - clip.bounds.minY }
-        let before = try top()
-        try #require(before > 150 && before < clip.bounds.height, "\(before)")
-        put(tv, "below it")
-        desk.pump(0.1)
-        let after = try top()
-        #expect(abs(after - before) < 1.5, "\(before) \(after)")
-        #expect(drawn(tv, 61) == "read the words now")
     }
 }

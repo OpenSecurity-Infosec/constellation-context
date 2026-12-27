@@ -1067,7 +1067,11 @@ final class ContextTextView: NSTextView {
         guard titleNow == titleBelowProperties.map({ $0 == .max ? .max : $0 + growth }) else { return nil }
         // The next line too: a line that comes in above changes what it is.
         let end = min(whole.range.location + (whole.replacement as NSString).length + 1, text.length)
-        let lines = text.lineRange(for: NSRange(location: whole.range.location, length: end - whole.range.location))
+        var lines = text.lineRange(for: NSRange(location: whole.range.location, length: end - whole.range.location))
+        // An empty line under the title is set by what is above it.
+        if NSLocationInRange(titleNow ?? 0, lines) {
+            lines = NSUnionRange(lines, text.lineRange(for: NSRange(location: NSMaxRange(lines), length: 0)))
+        }
         return MarkdownStyling.hasMarks("``", "~~", in: text, lines) ? nil : lines
     }
 
@@ -1084,23 +1088,19 @@ final class ContextTextView: NSTextView {
         ]
         let title: [NSAttributedString.Key: Any] = body.merging([
             .font: ContextTheme.titleFont,
-            .paragraphStyle: ContextTheme.titleParagraph(),
+            .paragraphStyle: ContextTheme.titleParagraph,
         ]) { _, new in new }
         let text = storage.mutableString
         titleBelowProperties = CanvasTypography.propertiesRange(in: text).map { _ in CanvasTypography.titleRange(in: text)?.location ?? .max }
-        let titleRange = titlesFirstLine && (lines.location == 0 || titleBelowProperties != nil) ? CanvasTypography.titleRange(in: text).flatMap { NSIntersectionRange($0, lines).length > 0 ? $0 : nil } : nil
+        let whole = titlesFirstLine ? CanvasTypography.titleRange(in: text) : nil
+        let titleRange = whole.flatMap { NSIntersectionRange($0, lines).length > 0 ? $0 : nil }
         storage.beginEditing()
         if storage.length > 0 {
             storage.setAttributes(body, range: lines)
         }
-        if let titleRange {
-            storage.addAttributes(title, range: titleRange)
-            // Only looked at when the title itself is styled: a word typed on
-            // the empty line must not push that line down.
-            let below = NSMaxRange(titleRange)
-            if below < text.length, text.character(at: below) == 0x0A {
-                storage.addAttribute(.paragraphStyle, value: ContextTheme.titleParagraph(overEmptyLine: true), range: titleRange)
-            }
+        if let titleRange { storage.addAttributes(title, range: titleRange) }
+        if let below = whole.map(NSMaxRange), NSLocationInRange(below, lines), text.character(at: below) == 0x0A {
+            storage.addAttribute(.paragraphStyle, value: ContextTheme.emptyLineUnderTitle, range: NSRange(location: below, length: 1))
         }
         storage.endEditing()
         defaultParagraphStyle = body[.paragraphStyle] as? NSParagraphStyle

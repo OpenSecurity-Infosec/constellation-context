@@ -940,7 +940,11 @@ struct CanvasReader: View {
                         let lines = s.components(separatedBy: "\n"), code = Self.fenced(lines)
                         ForEach(Array(lines.enumerated()), id: \.offset) { lineIndex, line in
                             if title, blockIndex == 0, lineIndex == 0 {
-                                Self.title(line, overEmptyLine: lines.count > 2 && lines[1].isEmpty)
+                                Self.title(line)
+                            } else if title, blockIndex == 0, lineIndex == 1, line.isEmpty {
+                                // As in `ContextTheme.emptyLineUnderTitle`.
+                                Self.row("", font: ContextTheme.bodyFont, height: 0)
+                                    .padding(.bottom, -ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing)
                             } else if code.contains(lineIndex) {
                                 Self.row(AttributedString(line), font: ContextTheme.monoFont, height: CanvasTypography.bodyLineHeight, color: .secondary)
                             } else {
@@ -980,9 +984,9 @@ struct CanvasReader: View {
     }
 
     /// A prose note's first line, set like the editor's title.
-    static func title(_ line: String, overEmptyLine: Bool) -> some View {
+    static func title(_ line: String) -> some View {
         row(styled(heading(line)?.words ?? line), font: ContextTheme.titleFont, height: CanvasTypography.titleLineHeight)
-            .padding(.bottom, overEmptyLine ? 0 : ContextSettings.shared.fontSize * (CanvasTypography.titleSpacing - CanvasTypography.paragraphSpacing))
+            .padding(.bottom, ContextSettings.shared.fontSize * (CanvasTypography.titleSpacing - CanvasTypography.paragraphSpacing))
     }
 
     /// One line of the note, whose rows are each `height` tall, as a share of

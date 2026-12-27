@@ -50,7 +50,7 @@ System sans for the interface and the body; the system serif (New York) for titl
 | --- | --- |
 | Page title | New York regular 36, line 46 |
 | Body | 18, line 28, 10 between lines (each line is its own paragraph) |
-| Title to body | 30; 10 to an empty line under it, which is space already |
+| Title to body | 30; an empty line under it is no taller than its letters |
 | Headings below the title | sans semibold: `##` 20 and smaller ones 18, line 28; a second `#` 23, line 32; 14 above and 6 below |
 | Column | 640 wide, scaling with the text size, never closer than 32 to the window's sides |
 | Title top | 96 from the window's top in a tall window, less in a short one; lines never pass under the header row |
