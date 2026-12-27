@@ -68,6 +68,8 @@ final class CodeFileModel {
     let language: CodeLanguage
     /// One sentence when the file can't be changed here.
     let onlyToLook: String?
+    /// Where the file is; nil when it is in no vault.
+    @ObservationIgnored var place: CodePlace?
     /// What the person sees at the foot of the page, if anything.
     private(set) var status: String?
     /// What is wrong with the text as it is now; empty until it is checked.
@@ -466,6 +468,7 @@ enum CodeFilePane {
             io: workspace.flatMap { workspace in path.map { CodeIO.vault(workspace, path: $0, url: file.url) } },
             load: { [url = file.url] in await CodeIO.read(url) })
         model.onGoesOn = host.follower()
+        if path != nil { model.place = workspace.map { CodePlace(vault: $0.vault, file: file.url) } }
         return pane(model)
     }
 
