@@ -216,6 +216,28 @@ func aKeyThatCannotBeCheckedMakesNoSecondNote(unreadable: String) async throws {
     #expect(scratchFiles(in: root).count == 1)
 }
 
+@Test func keyedRetryFollowsTheEditedNoteAfterRename() async throws {
+    let (api, root) = makeVault()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let args: [String: JSONValue] = ["text": .string("# Original"), "key": .string("renamed")]
+    let first = try structured(try await api.call("create_note", arguments: args))
+    let path = try #require(first["path"]?.stringValue)
+    guard case .note(let pad, let id) = api.workspace.locate(relativePath: path) else {
+        Issue.record("Missing new note"); return
+    }
+    try api.workspace.apply(.renameNote(pad, id: id, name: "Moved"))
+    let moved = root.appendingPathComponent("Scratch/Moved.md")
+    try Data("Edited by the person".utf8).write(to: moved)
+    let fresh = Automation(vault: BaseVault(root: root))
+    let retry = try structured(try await fresh.call("create_note", arguments: args))
+    #expect(retry["created"] == .bool(false) && retry["path"] == .string("Scratch/Moved.md"))
+    #expect(try String(contentsOf: moved, encoding: .utf8) == "Edited by the person")
+    try Data("#private".utf8).write(to: moved)
+    let message = await errorMessage(fresh, "create_note", args)
+    #expect(message.contains("Could not check") && !message.contains("Moved"))
+    #expect(scratchFiles(in: root).count == 1)
+}
+
 @Test func keyExpiresAfterThirtyDays() async throws {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent("note-tools-\(UUID().uuidString)")

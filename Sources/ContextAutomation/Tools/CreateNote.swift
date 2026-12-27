@@ -106,9 +106,9 @@ public struct CreateNoteTool: ContextTool {
         let workspace = context.workspace
         let result: (path: String, created: Bool)
         if let key {
-            result = try await Self.createWithKey(key, text: stamped, workspace: workspace, now: context.now())
+            result = try await Self.createWithKey(key, text: stamped, workspace: workspace, now: context.now(), agent: context.agent)
         } else {
-            result = (try Self.createVerified(text: stamped, workspace: workspace), true)
+            result = (try Self.createVerified(text: stamped, workspace: workspace).path, true)
         }
         let path = blackedOut(result.path)
         guard let link = NotePath.showURL(path) else {
@@ -177,7 +177,7 @@ public struct CreateNoteTool: ContextTool {
     /// succeeding only when the file on disk holds exactly `text`.
     /// `NoteStore.flush` leaves a note staged when the disk refuses the
     /// write, so the bytes are read back and compared before answering.
-    static func createVerified(text: String, workspace: Workspace) throws -> String {
+    static func createVerified(text: String, workspace: Workspace) throws -> (path: String, id: UUID) {
         guard case .note(let id) = try workspace.apply(.createNote(.scratch, text: text)) else {
             throw ToolError.message("The note could not be saved. Check the vault is writable and try again.")
         }
@@ -187,7 +187,7 @@ public struct CreateNoteTool: ContextTool {
            let data = try? Data(contentsOf: file),
            NoteFileText.decode(data) == text || String(decoding: data, as: UTF8.self) == text,
            let path = workspace.vault.relativePath(of: file) {
-            return path
+            return (path, id)
         }
         // Failure is reported, so nothing may remain staged: a later
         // flush would write this note and a retry would make two.
@@ -199,18 +199,18 @@ public struct CreateNoteTool: ContextTool {
     // MARK: - Keyed creation
 
     static func createWithKey(
-        _ key: String, text: String, workspace: Workspace, now: Date
+        _ key: String, text: String, workspace: Workspace, now: Date, agent: String?
     ) async throws -> (path: String, created: Bool) {
         let lockURL = workspace.vault.state.appendingPathComponent("create-note.lock")
         // Held for the whole sequence, which never suspends.
         let lock = try await ExclusiveFileLock.wait(for: lockURL)
         return try withExtendedLifetime(lock) {
-            try createLocked(key, text: text, workspace: workspace, now: now)
+            try createLocked(key, text: text, workspace: workspace, now: now, agent: agent)
         }
     }
 
     private static func createLocked(
-        _ key: String, text: String, workspace: Workspace, now: Date
+        _ key: String, text: String, workspace: Workspace, now: Date, agent: String?
     ) throws -> (path: String, created: Bool) {
         let keysURL = workspace.vault.state.appendingPathComponent("create-note-keys.json")
         var file = try CreateNoteKeys.load(from: keysURL)
@@ -220,13 +220,31 @@ public struct CreateNoteTool: ContextTool {
         let textHash = sha256Hex(text)
 
         if var entry = file.entries[keyHash] {
+            // A person may have renamed and edited the note before a retry.
+            // Prefer its identity, even if the old name is now in use again.
+            let gate = FileGate(vault: workspace.vault, agent: agent)
+            if let id = entry.noteID {
+                let store = workspace.store(for: .scratch)
+                _ = store.reloadFromDisk()
+                if let note = store.note(id: id), !note.isTrashed, let url = store.fileURL(id: id),
+                   let current = workspace.vault.relativePath(of: url) {
+                    guard (try? gate.open(current)) != nil else { throw CreateNoteKeys.unknown }
+                    entry.path = current
+                    file.entries[keyHash] = entry
+                    if file.entries != before { try file.save(to: keysURL) }
+                    return (current, false)
+                }
+            }
             if let path = entry.path, try workspace.locate(relativePath: path) != nil || isOnDisk(path, in: workspace.vault) {
+                guard (try? gate.open(path)) != nil else { throw CreateNoteKeys.unknown }
                 if file.entries != before { try file.save(to: keysURL) }
                 return (path, false)
             }
             // A rerun can yield different words. Recover the original intent
             // after an interrupted write, even if the new draft differs.
             if let adopted = adopt(textHash: entry.textHash, workspace: workspace) {
+                guard (try? gate.open(adopted)) != nil else { throw CreateNoteKeys.unknown }
+                if case .note(_, let id) = workspace.locate(relativePath: adopted) { entry.noteID = id }
                 entry.path = adopted
                 file.entries[keyHash] = entry
                 try file.save(to: keysURL)
@@ -246,8 +264,8 @@ public struct CreateNoteTool: ContextTool {
             try file.save(to: keysURL)
         }
 
-        let path = try createVerified(text: text, workspace: workspace)
-        file.entries[keyHash] = CreateNoteKeys.Entry(path: path, textHash: textHash, createdAt: now)
+        let (path, id) = try createVerified(text: text, workspace: workspace)
+        file.entries[keyHash] = CreateNoteKeys.Entry(path: path, textHash: textHash, createdAt: now, noteID: id)
         try file.save(to: keysURL)
         return (path, true)
     }
@@ -294,6 +312,7 @@ struct CreateNoteKeys: Codable, Equatable {
         var path: String?
         var textHash: String
         var createdAt: Date
+        var noteID: UUID?
     }
 
     static let unknown = ToolError.message(
