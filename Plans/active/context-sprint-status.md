@@ -1,6 +1,6 @@
 # Context sprint: status
 
-Dec 26 update: [display surface](display-surface.md) partial. C3 opened the requested note on cold, running and hidden launches in the isolated app. The locked test Mac leaves keyboard ownership unverified. S4 read and saved through a real helper and repeated the save with one resulting note. Board 13, A5 and A6 still to verify. Earlier entries below describe the prior sprint.
+Dec 26 update: [display surface](display-surface.md) partial. The combined launch run passed 94 checks; 25 keyboard checks need an unlocked test Mac. It covered cold, running and hidden launches, one edited note across fresh clients, source controls, walkthrough consent and restoration, page questions, one-time sharing, dismissal and checkbox reporting at three permission levels. All 14 walkthrough window tests and 52 checkbox tests passed separately. The editor confirmation and undo checks passed. Editable plan review and a large-file layout fix are in verification. Intel picture recognition, live voice and installed behavior remain unverified. Earlier entries below describe the prior sprint.
 
 Updated Dec 24, 2026. This file says where each card stands, so a fresh thread can pick up. The plan it follows is `context-sprint.md`, a private document that is kept out of this public repository until Matt decides otherwise.
 
