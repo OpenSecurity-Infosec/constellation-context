@@ -30,6 +30,7 @@ Every color is a named token, never a hex value in a view. A token is read as `C
 | `accent` | Selection, links, the caret | `8FB8FF` |
 | `strategy`, `good`, `bad`, `live`, `warn` | An AI's plan (purple), done (green), a problem (pink), work in progress (peach), a caution (yellow) | `C4B3FF`, `A6E3A1`, `F28CAA`, `FAB387`, `F9D698` |
 | `paperPage` | The light page of a document shown inside the app | `F4F3EF` |
+| `sky` | Behind the live map, darker than a window so that a faint light shows. The other themes use `deep` | `0B0D1C` |
 
 Color carries meaning and covers little of the surface. The accent is for what you can act on; the rest are signals.
 
