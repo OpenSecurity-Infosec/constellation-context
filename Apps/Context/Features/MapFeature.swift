@@ -18,10 +18,12 @@ extension ContextWindowController {
     func showLiveMap() -> NSWindow {
         NSApp.activate(ignoringOtherApps: true)
         return features.windows.show(id: MapFeature.menuID) {
+            let memory = features.store[MapFeature.menuID] as? MapMemory ?? MapMemory()
+            features.store[MapFeature.menuID] = memory
             let model = MapModel(source: { [weak self] in
                 guard let self, let reader = self.index?.reader else { return nil }
                 return MapSource(reader: reader, vault: self.workspace.vault)
-            })
+            }, memory: memory)
             return MapWindowController(model: model, index: index) { [weak self] in self?.openFromMap($0) ?? false }.window
         }
     }

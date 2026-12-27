@@ -39,10 +39,10 @@ final class MapDesk {
     }
 
     /// `line` is what it says when it can't show anything yet.
-    func open(isStill: Bool = false, saying line: String? = nil) async {
+    func open(isStill: Bool = false, saying line: String? = nil, memory: MapMemory = MapMemory()) async {
         let model = MapModel(source: { [search] in
             search.index.reader.map { MapSource(reader: $0, vault: search.desk.vault) }
-        }, clock: { [weak self] in self?.now ?? Date() })
+        }, memory: memory, clock: { [weak self] in self?.now ?? Date() })
         controller = MapWindowController(model: model, index: search.index, pause: .milliseconds(30)) { [weak self] in
             self?.opened.append($0)
             return true
@@ -84,7 +84,7 @@ final class MapDesk {
 
     // MARK: Board 14
 
-    static let groups: [(tag: String, count: Int)] = [
+    nonisolated static let groups: [(tag: String, count: Int)] = [
         ("vpn", 19), ("finding", 23), ("larkspur", 21), ("phishing", 17), ("servitor", 20), ("reports", 16), ("homelab", 14), ("recipes", 12),
     ]
 
@@ -207,6 +207,65 @@ final class MapDesk {
         await desk.pass()
         #expect(desk.view.drawings == quiet + 1, "it only fades")
         #expect(desk.view.lines.first?.hasSuffix("20 minutes ago") == true)
+    }
+
+    /// One search and then several of its hits, and beside it a second session
+    /// of the same AI, with the real tools.
+    @Test func aSearchAndItsHitsShowAWayAndLightOnIt() async throws {
+        let desk = try MapDesk(MapDesk.board())
+        defer { desk.end() }
+        await desk.search.start()
+        await desk.open()
+        let one = await desk.ai("claude-code")
+        let found = try await one.call("search_context", arguments: ["query": .string("Checked Monday finding")])
+        let hits = (found.structuredContent?.objectValue?["results"]?.arrayValue ?? []).compactMap { $0.objectValue?["path"]?.stringValue }.prefix(5)
+        #expect(hits.count == 5)
+        try await desk.read(one, Array(hits))
+        await desk.until("a way") { desk.model.trails.first?.hops.count == 4 && desk.view.isSettled }
+        #expect(desk.view.lines == ["Claude Code\u{2002}searched “Checked Monday finding” and read 5 notes it found"])
+        #expect(desk.view.moving == 4, "one light for each line")
+
+        try await desk.read(try await desk.ai("claude-code"), ["Notes/VPN portal.md"])
+        await desk.until("both") { desk.model.trails.count == 2 && desk.view.isSettled }
+        #expect(desk.view.lines.first == "Claude Code\u{2002}opened VPN portal" && desk.view.lines.count == 2)
+        #expect(desk.view.frameShown.litNotes.count == 6)
+        #expect(desk.view.moving == 5, "a note no line leads to has a ring of light")
+    }
+
+    /// The person writes while the map is open, and opens it again.
+    @Test func writingANoteMovesNothing() async throws {
+        let desk = try MapDesk(MapDesk.board())
+        defer { desk.end() }
+        await desk.search.start()
+        let memory = MapMemory()
+        await desk.open(memory: memory)
+        func places() -> [String: CGPoint] {
+            let frame = desk.view.frameShown
+            return Dictionary(uniqueKeysWithValues: zip(frame.graph.nodes.map { "\($0.kind) \($0.key)" }, frame.points))
+        }
+        let before = places()
+        func same() -> Bool { before.allSatisfy { places()[$0.key] == $0.value } }
+        // A press while the new picture is not there yet opens what is seen.
+        let changed = desk.model.onChange
+        desk.model.onChange = {
+            changed()
+            let view = desk.view
+            guard let note = view.frameShown.graph.note("Notes/Larkspur kickoff.md"), desk.opened.isEmpty else { return }
+            guard let down = try? mouse(.leftMouseDown, view.frameShown.points[note], view), let up = try? mouse(.leftMouseUp, view.frameShown.points[note], view) else { return }
+            #expect(view.frameShown.graph.nodes.count < desk.model.scene.graph.nodes.count)
+            view.mouseDown(with: down)
+            view.mouseUp(with: up)
+        }
+        try desk.search.write("Aardvark/Todo.md", "# Todo\n\nMilk. #errands\n")
+        await desk.until("it is there") { desk.view.frameShown.graph.ring("errands") != nil && desk.view.isSettled }
+        #expect(same() && places().count == before.count + 2)
+        #expect(desk.opened == ["Notes/Larkspur kickoff.md"])
+        try desk.search.write("Notes/homelab/homelab 5.md", "# Homelab 5\n\nMoved. #homelab #vpn\n")
+        await desk.until("it has the tag") { desk.view.frameShown.graph.ring("vpn").map { desk.view.frameShown.graph.nodes[$0].notes } == 23 && desk.view.isSettled }
+        #expect(same())
+        desk.view.window?.close()
+        await desk.open(memory: memory)
+        #expect(same() && places().count == before.count + 2)
     }
 
     /// Without a graphics chip Core Graphics draws the network, and the same.
@@ -450,11 +509,49 @@ final class MapDesk {
         try boardPicture(try #require(desk.view.window), 141) // nothing looked up yet
         try await desk.readTheBoard()
         await desk.until("both ways") { desk.model.trails.count == 2 && desk.model.trails.contains { $0.lights.count == 11 } && desk.view.isSettled }
+        // A picture of the window doesn't have what moves in it, so the lights
+        // are held where they are at one moment.
+        hold(desk.view, at: 1.9)
         try boardPicture(try #require(desk.view.window), 14)
         desk.view.turn(to: MapCamera(turn: 0.9, tilt: 0.5))
         desk.now += 3_000
         await desk.until("turned and faded") { desk.view.isSettled && desk.view.moving == 0 }
         try boardPicture(try #require(desk.view.window), 144)
+    }
+
+    /// Each light as its own animation has it, so long after a round began.
+    private func hold(_ view: MapView, at time: Double) {
+        for case let layer as CAShapeLayer in view.pulses.sublayers ?? [] {
+            guard let group = layer.animation(forKey: "run") as? CAAnimationGroup else { continue }
+            let begin = group.beginTime.truncatingRemainder(dividingBy: MapView.round), now = max(time - begin, 0) / MapView.round
+            func value(_ key: String) -> CGFloat {
+                guard let steps = group.animations?.compactMap({ $0 as? CAKeyframeAnimation }).first(where: { $0.keyPath == key }),
+                      let values = steps.values as? [Double], let times = steps.keyTimes?.map(\.doubleValue) else { return 0 }
+                let next = times.firstIndex { $0 > now } ?? times.count - 1
+                let part = (now - times[next - 1]) / (times[next] - times[next - 1])
+                return steps.calculationMode == .discrete ? values[next - 1] : values[next - 1] + part * (values[next] - values[next - 1])
+            }
+            let looks = (value("strokeStart"), value("strokeEnd"), time >= begin ? Float(value("opacity")) : 0)
+            layer.removeAllAnimations()
+            (layer.strokeStart, layer.strokeEnd, layer.opacity) = looks
+        }
+    }
+
+    /// One search and its hits, and two sessions side by side.
+    @Test(.enabled(if: boardPicturesEnabled)) func pictureOfASearch() async throws {
+        let desk = try MapDesk(MapDesk.board())
+        defer { desk.end() }
+        try FileManager.default.removeItem(at: desk.vault.scratch)
+        await desk.search.start()
+        let one = await desk.ai("claude-code")
+        let found = try await one.call("search_context", arguments: ["query": .string("Monday nothing moved")])
+        let hits = (found.structuredContent?.objectValue?["results"]?.arrayValue ?? []).compactMap { $0.objectValue?["path"]?.stringValue }
+        try await desk.read(one, Array(hits.prefix(5)))
+        try await desk.read(try await desk.ai("claude-code"), ["Notes/VPN portal.md"])
+        await desk.open()
+        await desk.until("both") { desk.model.trails.count == 2 && desk.view.isSettled }
+        hold(desk.view, at: 2.6)
+        try boardPicture(try #require(desk.view.window), 145)
     }
 
     @Test(.enabled(if: boardPicturesEnabled)) func pictureOfAnEmptyVault() async throws {

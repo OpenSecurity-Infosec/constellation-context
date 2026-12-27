@@ -84,6 +84,7 @@ final class MapView: NSView {
     override func updateLayer() {
         let now = MapPalette.current(effectiveAppearance)
         layer?.backgroundColor = now.sky
+        window?.backgroundColor = NSColor(cgColor: now.sky)
         guard now != palette else { return }
         palette = now
         mark.strokeColor = now.text
@@ -134,7 +135,9 @@ final class MapView: NSView {
     private func show(_ frame: MapFrame, of picture: MapPicture) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        let pointedAt = hovered.map { frameShown.graph.nodes[$0] }
         frameShown = frame
+        hovered = pointedAt.flatMap { $0.kind == .tag ? frame.graph.ring($0.key) : frame.graph.note($0.key) }
         for (layer, image) in [(base, frame.base), (lit, frame.lit)] {
             layer.contentsScale = picture.scale
             layer.frame = CGRect(origin: .zero, size: picture.size)
@@ -153,19 +156,27 @@ final class MapView: NSView {
         for (index, pulse) in wanted.enumerated() {
             if index == layers.count {
                 let layer = CAShapeLayer()
-                layer.actions = ["path": NSNull(), "strokeStart": NSNull(), "strokeEnd": NSNull(), "opacity": NSNull()]
+                layer.actions = ["path": NSNull(), "strokeStart": NSNull(), "strokeEnd": NSNull(), "opacity": NSNull(), "position": NSNull(), "lineWidth": NSNull()]
                 layer.fillColor = nil
-                layer.lineWidth = 2.4
                 layer.lineCap = .round
                 layer.opacity = 0
                 pulses.addSublayer(layer)
                 layers.append(layer)
             }
-            layers[index].strokeColor = palette?.pulse
-            layers[index].path = Self.upright(pulse.path, height)
-            if layers[index].value(forKey: "delay") as? Double != pulse.delay {
-                layers[index].setValue(pulse.delay, forKey: "delay")
-                layers[index].add(Self.run(after: pulse.delay), forKey: "run")
+            let layer = layers[index]
+            layer.strokeColor = palette?.pulse
+            if pulse.isRing {
+                // Around its own middle, so that it can grow.
+                let box = pulse.path.boundingBoxOfPath
+                (layer.position, layer.lineWidth) = (CGPoint(x: box.midX, y: height - box.midY), 1)
+                layer.path = CGPath(ellipseIn: CGRect(x: -box.width / 2, y: -box.height / 2, width: box.width, height: box.height), transform: nil)
+            } else {
+                (layer.position, layer.lineWidth, layer.path) = (.zero, 2.4, Self.upright(pulse.path, height))
+            }
+            let run = "\(pulse.isRing) \(pulse.delay)"
+            if layer.value(forKey: "runs") as? String != run {
+                layer.setValue(run, forKey: "runs")
+                layer.add(pulse.isRing ? Self.spread() : Self.run(after: pulse.delay), forKey: "run")
             }
         }
     }
@@ -176,22 +187,35 @@ final class MapView: NSView {
         return path.copy(using: &turn)
     }
 
+    /// How long until the light sets out again.
+    static let round = 4.2
+
+    private static func steps(_ key: String, _ values: [Double], _ times: [NSNumber], _ mode: CAAnimationCalculationMode = .linear) -> CAKeyframeAnimation {
+        let animation = CAKeyframeAnimation(keyPath: key)
+        (animation.values, animation.keyTimes, animation.calculationMode, animation.duration) = (values, times, mode, round)
+        return animation
+    }
+
+    /// All rounds begin together, also of lines that came later, so that the
+    /// light goes from each line on to the next.
+    private static func again(after delay: Double, _ animations: [CAAnimation]) -> CAAnimation {
+        let group = CAAnimationGroup()
+        (group.animations, group.duration, group.repeatCount) = (animations, round, .infinity)
+        group.beginTime = (CACurrentMediaTime() / round).rounded(.down) * round + delay
+        return group
+    }
+
+    /// For a note that no line leads to: a ring that grows and is gone.
+    private static func spread() -> CAAnimation {
+        again(after: 0, [steps("transform.scale", [1, 3.4, 3.4], [0, 0.3, 1]), steps("opacity", [0.9, 0, 0], [0, 0.3, 1])])
+    }
+
     /// Along the way in a fifth of the time, and then dark for the rest.
     private static func run(after delay: Double) -> CAAnimation {
-        func steps(_ key: String, _ values: [Double], _ times: [NSNumber], _ mode: CAAnimationCalculationMode = .linear) -> CAKeyframeAnimation {
-            let animation = CAKeyframeAnimation(keyPath: key)
-            (animation.values, animation.keyTimes, animation.calculationMode, animation.duration) = (values, times, mode, 4.2)
-            return animation
-        }
-        let group = CAAnimationGroup()
-        group.animations = [
+        again(after: delay, [
             steps("strokeEnd", [0, 1, 1], [0, 0.182, 1]), steps("strokeStart", [0, 0, 1, 1], [0, 0.018, 0.2, 1]),
             steps("opacity", [1, 0], [0, 0.2, 1], .discrete),
-        ]
-        group.duration = 4.2
-        group.repeatCount = .infinity
-        group.beginTime = CACurrentMediaTime() + delay
-        return group
+        ])
     }
 
     /// What moves by itself right now.
@@ -208,7 +232,9 @@ final class MapView: NSView {
         let text = NSColor(cgColor: palette.text) ?? .labelColor, quiet = NSColor(cgColor: palette.label) ?? .secondaryLabelColor
         let font = NSFont.systemFont(ofSize: 15)
         lines = []
-        for trail in model.trails {
+        // The window has room for four lines.
+        let said = model.trails.count > 4 ? 3 : 4
+        for trail in model.trails.prefix(said) {
             let color = palette.readers[trail.reader.color % palette.readers.count]
             let line = NSMutableAttributedString(string: trail.reader.name, attributes: [.font: NSFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: text])
             line.append(NSAttributedString(string: "\u{2002}", attributes: [.font: font]))
@@ -220,7 +246,9 @@ final class MapView: NSView {
             }
             add(line, color)
         }
-        for said in [model.notice?.text, model.remark].compactMap({ $0 }) {
+        let more = model.trails.count - said
+        let unsaid = more > 0 ? "\(more) more \(more == 1 ? "way is" : "ways are") on the map" : nil
+        for said in [unsaid, model.notice?.text, model.remark].compactMap({ $0 }) {
             add(NSAttributedString(string: said, attributes: [.font: font, .foregroundColor: quiet]), nil)
         }
         setAccessibilityValue(lines.joined(separator: "\n"))
@@ -229,7 +257,7 @@ final class MapView: NSView {
     private func add(_ line: NSAttributedString, _ color: CGColor?) {
         lines.append(line.string)
         let field = MapLineLabel(labelWithAttributedString: line)
-        field.maximumNumberOfLines = 2
+        field.maximumNumberOfLines = model.trails.count > 2 ? 1 : 2
         field.lineBreakMode = .byTruncatingTail
         field.cell?.wraps = true
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -266,7 +294,7 @@ final class MapView: NSView {
 
     private func point(at place: NSPoint) {
         hovered = frameShown.node(at: place)
-        (hovered.map { model.scene.graph.nodes.indices.contains($0) && model.scene.graph.nodes[$0].kind == .note } == true ? NSCursor.pointingHand : .openHand).set()
+        (hovered.map { frameShown.graph.nodes[$0].kind == .note } == true ? NSCursor.pointingHand : .openHand).set()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -316,17 +344,17 @@ final class MapView: NSView {
     }
 
     private func open(_ index: Int) {
-        guard model.scene.graph.nodes.indices.contains(index), model.scene.graph.nodes[index].kind == .note else { return }
-        if !openNote(model.scene.graph.nodes[index].key) { NSSound.beep() }
+        let node = frameShown.graph.nodes[index]
+        if node.kind == .note, !openNote(node.key) { NSSound.beep() }
     }
 
     /// The name of what is under the pointer, unless it stands there already.
     private func showHovered() {
-        guard let hovered, frameShown.points.indices.contains(hovered), model.scene.graph.nodes.indices.contains(hovered), let palette else {
+        guard let hovered, frameShown.points.indices.contains(hovered), let palette else {
             hoverName.isHidden = true
             return mark.isHidden = true
         }
-        let at = frameShown.points[hovered], node = model.scene.graph.nodes[hovered]
+        let at = frameShown.points[hovered], node = frameShown.graph.nodes[hovered]
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         mark.isHidden = false
@@ -341,12 +369,11 @@ final class MapView: NSView {
 
     /// What the readers did, and each note they read as a button that opens it.
     override func accessibilityChildren() -> [Any]? {
-        let graph = model.scene.graph
-        let notes = frameShown.litNotes.filter(graph.nodes.indices.contains).prefix(60).map { index -> MapNoteButton in
-            let at = frameShown.points.indices.contains(index) ? frameShown.points[index] : .zero
-            let button = MapNoteButton { [weak self] in self?.open(index) }
+        let notes = frameShown.litNotes.prefix(60).map { index -> MapNoteButton in
+            let at = frameShown.points[index], node = frameShown.graph.nodes[index]
+            let button = MapNoteButton { [weak self] in if self?.openNote(node.key) == false { NSSound.beep() } }
             button.setAccessibilityParent(self)
-            button.setAccessibilityLabel(graph.nodes[index].name)
+            button.setAccessibilityLabel(node.name)
             button.setAccessibilityFrameInParentSpace(NSRect(x: at.x - 9, y: bounds.height - at.y - 9, width: 18, height: 18))
             return button
         }

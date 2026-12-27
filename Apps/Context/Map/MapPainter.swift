@@ -21,7 +21,7 @@ struct MapPalette: @unchecked Sendable, Equatable {
                 (ContextTheme.color(token).usingColorSpace(.sRGB) ?? .black).cgColor
             }
             palette = MapPalette(
-                sky: color(.deep), web: color(.secondary), dot: color(.textSoft), ring: color(.secondary),
+                sky: color(.sky), web: color(.secondary), dot: color(.textSoft), ring: color(.secondary),
                 text: color(.text), label: color(.secondary), raised: color(.panel),
                 // Light on a dark sky, and ink on a light one.
                 pulse: isDark ? .white : color(.text), readers: readerTokens.map(color))
@@ -59,9 +59,16 @@ struct MapPicture: Sendable {
 
 /// A drawn map. The pictures never change once made.
 struct MapFrame: @unchecked Sendable {
-    struct Pulse { var path: CGPath, delay: Double }
+    struct Pulse {
+        var path: CGPath, delay: Double
+        /// Around the dot in the middle of `path`, which no line leads to.
+        var isRing = false
+    }
     struct Label: Equatable { var node: Int, box: CGRect }
 
+    /// What was drawn. The numbers below are numbers in this, which may be
+    /// older than what the model has by now.
+    var graph = MapGraph()
     /// Memory the window server reads itself, so showing one copies nothing.
     var base: IOSurface?
     var lit: IOSurface?
@@ -132,11 +139,11 @@ enum MapPainter {
 
         var lens = Lens(picture.camera)
         var low = SIMD2(Double.infinity, .infinity), high = -low
-        for place in places {
+        for place in picture.scene.layout.frame {
             let seen = lens.raw(place)
             (low, high) = (simd_min(low, SIMD2(seen.x, seen.y)), simd_max(high, SIMD2(seen.x, seen.y)))
         }
-        frame.base = baseImage
+        (frame.base, frame.graph) = (baseImage, graph)
         guard !places.isEmpty else { return frame }
         let room = CGSize(width: max(size.width - insets.left - insets.right, 60), height: max(size.height - insets.top - insets.bottom, 60))
         lens.zoom = min(room.width / max(high.x - low.x, 1), room.height / max(high.y - low.y, 1), 1.4)
@@ -154,11 +161,14 @@ enum MapPainter {
         // What is lit goes over the light that runs along the ways.
         let over = picture.hasPulses ? canvas(picture) : nil, top = over?.context ?? base
         glow(top, graph, seen, lights, picture.palette)
-        frame.labels = labels(top, graph, seen, lights, picture)
+        frame.labels = labels(top, graph, seen, lights, ways.flatMap { $0.1.map(\.1) }, picture)
         over?.image.unlock(options: [], seed: nil)
         frame.lit = over?.image
-        frame.pulses = picture.hasPulses
-            ? ways.filter { $0.0.isLive(at: picture.now) }.flatMap { $0.1.map { MapFrame.Pulse(path: $0.1, delay: Double($0.0.step) * 0.7) } } : []
+        for (trail, hops) in ways where picture.hasPulses && trail.isLive(at: picture.now) {
+            // One after another. On a long way the first sets out again meanwhile.
+            frame.pulses += hops.map { MapFrame.Pulse(path: $0.1.path, delay: Double($0.0.step % 6) * 0.7) }
+            if let entry = trail.entry { frame.pulses.append(MapFrame.Pulse(path: CGPath(ellipseIn: circle(seen[entry], 8), transform: nil), delay: 0, isRing: true)) }
+        }
         var known = Set<Int>()
         frame.litNotes = picture.trails.flatMap(\.lights).map(\.node).filter { graph.nodes[$0].kind == .note && known.insert($0).inserted }
         return frame
@@ -192,7 +202,7 @@ enum MapPainter {
     private static func network(_ context: CGContext, _ image: IOSurface, _ graph: MapGraph, _ seen: [Seen], _ lights: [Int: Light], _ picture: MapPicture) {
         let lines = graph.tagLines.count + graph.links.count
         // Very many lines would be one gray cloud, and very many dots another.
-        let thin = min(max((700 / Double(max(lines, 1))).squareRoot(), 0.15), 1)
+        let thin = min(max(pow(700 / Double(max(lines, 1)), 0.7), 0.07), 1)
         let small = smallness(graph)
         var strokes: [MapMetal.Stroke] = []
         strokes.reserveCapacity(lines + graph.noteCount)
@@ -205,7 +215,7 @@ enum MapPainter {
         }
         for (index, node) in graph.nodes.enumerated() where node.kind == .note && lights[index] == nil {
             let at = seen[index], place = SIMD2(Float(at.x), Float(at.y))
-            strokes.append(MapMetal.Stroke(from: place, to: place, half: Float(max(2.9 * at.size * small, 0.7)), alpha: Float(0.85 * at.clear), isDot: 1))
+            strokes.append(MapMetal.Stroke(from: place, to: place, half: Float(max(2.9 * at.size * small, 0.7)), alpha: Float(0.85 * at.clear * (0.4 + 0.6 * small)), isDot: 1))
         }
         context.flush()
         if MapMetal.shared?.draw(strokes, into: image, scale: picture.scale, palette: picture.palette) != true { draw(strokes, context, picture.palette) }
@@ -249,17 +259,26 @@ enum MapPainter {
     /// The newest way over a note gives it its color.
     private static func lit(_ picture: MapPicture) -> [Int: Light] {
         var lights: [Int: Light] = [:]
-        for trail in picture.trails.reversed() {
+        var newest: [Int: Date] = [:]
+        for trail in picture.trails {
             let color = picture.palette.readers[trail.reader.color % picture.palette.readers.count]
             for light in trail.lights where picture.scene.graph.nodes.indices.contains(light.node) {
+                if let other = newest[light.node], other >= light.at { continue }
+                newest[light.node] = light.at
                 lights[light.node] = Light(color: color, strength: MapTrail.strength(light.at, now: picture.now), isGroup: light.isGroup)
             }
         }
         return lights
     }
 
+    private struct Way {
+        var path: CGPath
+        /// Points along it, close enough that a name can't slip between two.
+        var points: [CGPoint]
+    }
+
     /// A line that hangs in space, `lift` above the straight one.
-    private static func way(_ hop: MapHop, _ places: [SIMD3<Double>], _ lens: Lens, _ extra: Double) -> CGPath {
+    private static func way(_ hop: MapHop, _ places: [SIMD3<Double>], _ lens: Lens, _ extra: Double) -> Way {
         let lift = extra > 0 ? extra : (hop.isGroup ? 6 : 26)
         let a = places[hop.from], b = places[hop.to]
         var middle = (a + b) / 2
@@ -269,13 +288,18 @@ enum MapPainter {
         let path = CGMutablePath()
         path.move(to: CGPoint(x: start.x, y: start.y))
         path.addQuadCurve(to: CGPoint(x: end.x, y: end.y), control: CGPoint(x: over.x, y: over.y))
-        return path
+        let count = min(Int(hypot(end.x - start.x, end.y - start.y) / 12) + 2, 120)
+        let points = (0...count).map { step -> CGPoint in
+            let t = Double(step) / Double(count), a = (1 - t) * (1 - t), b = 2 * t * (1 - t), c = t * t
+            return CGPoint(x: a * start.x + b * over.x + c * end.x, y: a * start.y + b * over.y + c * end.y)
+        }
+        return Way(path: path, points: points)
     }
 
-    private static func threads(_ context: CGContext, _ ways: [(MapTrail, [(MapHop, CGPath)])], _ places: [SIMD3<Double>], _ lens: Lens, _ picture: MapPicture) {
+    private static func threads(_ context: CGContext, _ ways: [(MapTrail, [(MapHop, Way)])], _ places: [SIMD3<Double>], _ lens: Lens, _ picture: MapPicture) {
         for (trail, hops) in ways.reversed() {
             let color = picture.palette.readers[trail.reader.color % picture.palette.readers.count]
-            for (hop, path) in hops {
+            for (hop, line) in hops {
                 let strength = MapTrail.strength(hop.at, now: picture.now)
                 func stroke(_ path: CGPath, _ width: Double, _ alpha: Double) {
                     context.setStrokeColor(color.copy(alpha: alpha * strength) ?? color)
@@ -283,8 +307,8 @@ enum MapPainter {
                     context.addPath(path)
                     context.strokePath()
                 }
-                for (width, alpha) in hop.isGroup ? [(5, 0.14), (1.5, 0.9)] : [(11, 0.1), (5, 0.22), (2.2, 0.95)] { stroke(path, width, alpha) }
-                if !hop.isGroup { for lift in [8.0, 44] { stroke(way(hop, places, lens, lift), 1, 0.35) } }
+                for (width, alpha) in hop.isGroup ? [(5, 0.14), (1.5, 0.9)] : [(11, 0.1), (5, 0.22), (2.2, 0.95)] { stroke(line.path, width, alpha) }
+                if !hop.isGroup { for lift in [8.0, 44] { stroke(way(hop, places, lens, lift).path, 1, 0.35) } }
             }
         }
     }
@@ -320,10 +344,13 @@ enum MapPainter {
 
     /// The names of what is lit, then those of the largest tags, wherever there
     /// is room for them.
-    private static func labels(_ context: CGContext, _ graph: MapGraph, _ seen: [Seen], _ lights: [Int: Light], _ picture: MapPicture) -> [MapFrame.Label] {
+    private static func labels(_ context: CGContext, _ graph: MapGraph, _ seen: [Seen], _ lights: [Int: Light], _ ways: [Way], _ picture: MapPicture) -> [MapFrame.Label] {
         var placed: [MapFrame.Label] = []
         var kept: [CGRect] = [], names: [CGRect] = []
-        func put(_ index: Int, _ light: Light?) {
+        let dots = Crowd(graph.nodes.indices.filter { lights[$0] == nil }.map { CGPoint(x: seen[$0].x, y: seen[$0].y) }), lines = Crowd(ways.flatMap(\.points))
+        /// How much a name would hide there. The dot it names is beside it.
+        func hides(_ box: CGRect) -> Int { dots.count(in: box.insetBy(dx: 0, dy: 4)) + 4 * lines.count(in: box.insetBy(dx: 0, dy: 3)) }
+        func put(_ index: Int, _ light: Light?, apart: CGSize = CGSize(width: 6, height: 0)) {
             let node = graph.nodes[index], at = seen[index]
             let isRing = node.kind == .tag
             let color = light.map { isRing ? $0.color : picture.palette.text } ?? picture.palette.label
@@ -343,9 +370,10 @@ enum MapPainter {
             let places = (isRing && light != nil ? [above, beside, left, below] : [beside, left, above, below])
                 .map { CGRect(origin: $0, size: CGSize(width: width, height: 22)) }
                 .filter { $0.minX > 8 && $0.maxX < picture.size.width - 8 }
-            func isFree(_ box: CGRect, of taken: [CGRect]) -> Bool { !taken.contains { $0.intersects(box.insetBy(dx: -4, dy: 3)) } }
+            func isFree(_ box: CGRect, of taken: [CGRect]) -> Bool { !taken.contains { $0.intersects(box.insetBy(dx: -apart.width, dy: 3 - apart.height)) } }
             // What is lit has its name, over a dot if there is no better place.
-            guard let box = places.first(where: { isFree($0, of: kept + names) }) ?? (light == nil ? nil : places.first { isFree($0, of: names) }) else { return }
+            let free = places.filter { isFree($0, of: kept + names) }.enumerated().min { (hides($0.element), $0.offset) < (hides($1.element), $1.offset) }?.element
+            guard let box = free ?? (light == nil ? nil : places.first { isFree($0, of: names) }) else { return }
             names.append(box.insetBy(dx: 0, dy: 3))
             placed.append(MapFrame.Label(node: index, box: box))
             context.saveGState()
@@ -363,10 +391,33 @@ enum MapPainter {
         for trail in picture.trails {
             for light in trail.lights.reversed() where !light.isGroup && !placed.contains(where: { $0.node == light.node }) { put(light.node, lights[light.node]) }
         }
-        for (index, node) in graph.nodes.enumerated() where node.kind == .tag && lights[index] == nil {
-            guard placed.count < mostNames else { break }
-            put(index, nil)
+        // First far apart, so that every part of a large map has a name, and
+        // then the largest that still have room.
+        for apart in [CGSize(width: 60, height: 40), CGSize(width: 12, height: 6)] {
+            for (index, node) in graph.nodes.enumerated() where node.kind == .tag && lights[index] == nil {
+                guard placed.count < mostNames else { break }
+                if !placed.contains(where: { $0.node == index }) { put(index, nil, apart: apart) }
+            }
         }
         return placed
+    }
+
+    /// Counts points in a box without looking at all of them.
+    private struct Crowd {
+        private static let side = 32.0
+        private var cells: [SIMD2<Int32>: [CGPoint]] = [:]
+
+        init(_ points: [CGPoint]) { for point in points { cells[Self.cell(point.x, point.y), default: []].append(point) } }
+
+        private static func cell(_ x: Double, _ y: Double) -> SIMD2<Int32> { SIMD2(Int32((x / side).rounded(.down)), Int32((y / side).rounded(.down))) }
+
+        func count(in box: CGRect) -> Int {
+            let low = Self.cell(box.minX, box.minY), high = Self.cell(box.maxX, box.maxY)
+            var count = 0
+            for x in low.x...high.x {
+                for y in low.y...high.y { count += (cells[SIMD2(x, y)] ?? []).reduce(0) { $0 + (box.contains($1) ? 1 : 0) } }
+            }
+            return count
+        }
     }
 }

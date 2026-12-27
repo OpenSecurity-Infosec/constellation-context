@@ -24,7 +24,6 @@ final class MapWindowController {
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
         window.contentMinSize = NSSize(width: 640, height: 440)
-        window.backgroundColor = ContextTheme.color(.deep)
         TrafficLights.attach(to: window)
         window.contentView = view
         window.initialFirstResponder = view

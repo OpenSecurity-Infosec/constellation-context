@@ -47,6 +47,7 @@ final class MapModel {
     var onChange: () -> Void = {}
 
     private let source: @MainActor () -> MapSource?
+    private let memory: MapMemory
     private let clock: () -> Date
     private var isGraphOld = true, isLogOld = true
     private var logSeen: LogStamp?
@@ -58,8 +59,8 @@ final class MapModel {
     private var loop: Task<Void, Never>?
     private var turn: Task<Void, Never>?
 
-    init(source: @escaping @MainActor () -> MapSource?, clock: @escaping () -> Date = { Date() }) {
-        (self.source, self.clock, self.now) = (source, clock, clock())
+    init(source: @escaping @MainActor () -> MapSource?, memory: MapMemory = MapMemory(), clock: @escaping () -> Date = { Date() }) {
+        (self.source, self.memory, self.clock, self.now) = (source, memory, clock, clock())
     }
 
     /// Light runs along the ways only while an AI reads.
@@ -121,11 +122,13 @@ final class MapModel {
         if isGraphOld, nextLoad <= .now {
             isGraphOld = false
             let start = ContinuousClock.now, old = scene
-            let result = await Self.load(source.reader, old)
+            let result = await Self.load(source.reader, old, after: memory.scene(of: source.vault.root))
             // A large vault that changes all the time is not read all the time.
             nextLoad = .now + min((.now - start) * 5, .seconds(10))
             switch result {
-            case .success(let new): (scene, problem) = (new, nil)
+            case .success(let new):
+                (scene, problem) = (new, nil)
+                memory.keep(new, of: source.vault.root)
             case .failure(let error):
                 // What was there may be private by now, so it goes.
                 (scene, problem) = (scene.graph.noteCount == 0 ? scene : .empty, error.notice)
@@ -183,9 +186,9 @@ final class MapModel {
     /// It may be over at the next look, so it is tried again.
     private struct Failure: Error { var notice: Notice }
 
-    private nonisolated static func load(_ reader: IndexReader, _ old: MapScene) async -> Result<MapScene, Failure> {
+    private nonisolated static func load(_ reader: IndexReader, _ old: MapScene, after before: MapScene?) async -> Result<MapScene, Failure> {
         do {
-            let new = MapScene(items: try await reader.mapItems())
+            let new = MapScene(items: try await reader.mapItems(), after: before)
             return .success(new.looks(like: old) ? old : new)
         } catch is HiddenListError {
             return .failure(Failure(notice: .hiddenListUnknown))

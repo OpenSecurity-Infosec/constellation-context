@@ -65,6 +65,8 @@ struct MapTrail: Equatable, Sendable {
     var hops: [MapHop]
     /// What it read, each once, in order.
     var lights: [MapLight]
+    /// The note it read last, if it came there by itself: no line leads to it.
+    var entry: Int?
     /// "searched “jump box”, followed #vpn and picked up 6 notes in #finding"
     var words: [MapWords]
 
@@ -73,11 +75,16 @@ struct MapTrail: Equatable, Sendable {
     /// While a reader reads, light runs along its way. It counts as reading
     /// for this long after its last look-up.
     static let liveFor: TimeInterval = 30
-    /// Older ways are only shown when there is nothing newer.
+    /// The last run of a reader stays this long. Older ones are only shown when
+    /// there is nothing newer.
     static let shownFor: TimeInterval = 24 * 3600
-    static let mostReaders = 3
+    /// Its earlier runs, and those beside it, until they have faded.
+    static let fadesFor: TimeInterval = 3600
+    static let mostShown = 6
     static let mostSteps = 12
     static let mostSaid = 4
+    /// More notes than this, picked up one after another, have no names.
+    static let mostNamed = 6
 
     func isLive(at now: Date) -> Bool { now.timeIntervalSince(last) < Self.liveFor }
 
@@ -87,35 +94,42 @@ struct MapTrail: Equatable, Sendable {
     static func strength(_ at: Date, now: Date) -> Double {
         let age = now.timeIntervalSince(at)
         guard age > 120 else { return 1 }
-        let raw = 1 - 0.6 * min((age - 120) / 3_480, 1)
+        let raw = 1 - 0.6 * min((age - 120) / (fadesFor - 120), 1)
         return (raw * 20).rounded() / 20
     }
 
     // MARK: - From the log
 
-    /// The last run of each reader, the most recent first.
+    /// The last run of each reader, and what else was read within the hour:
+    /// two sessions of one AI are two ways. Those that read now come first,
+    /// the last to begin at the top, so that they do not change places with
+    /// every look-up.
     static func all(_ records: [LookupRecord], in graph: MapGraph, now: Date) -> [MapTrail] {
-        var runs: [String: [LookupRecord]] = [:], order: [String] = []
-        for record in records {
-            let id = MapReader.key(record.reader) + "\n" + record.run
-            if runs[id] == nil { order.append(id) }
-            runs[id, default: []].append(record)
+        struct Run { var key: String, first: Int, last = 0, records: [LookupRecord] = [], at = Date.distantPast }
+        var runs: [Run] = [], number: [String: Int] = [:]
+        for (index, record) in records.enumerated() {
+            let key = MapReader.key(record.reader), id = key + "\n" + record.run
+            let run = number[id] ?? runs.count
+            if run == runs.count {
+                number[id] = run
+                runs.append(Run(key: key, first: index))
+            }
+            runs[run].records.append(record)
+            // The log counts in seconds, so of two in one second the later line wins.
+            (runs[run].last, runs[run].at) = (index, record.at)
         }
-        var latest: [String: [LookupRecord]] = [:], place: [String: Int] = [:]
-        // The log counts in seconds, so of two in one second the later line wins.
-        for (index, record) in records.enumerated() { place[MapReader.key(record.reader)] = index }
-        for id in order {
-            guard let run = runs[id], let last = run.last else { continue }
-            let key = MapReader.key(last.reader)
-            if let other = latest[key]?.last, other.at > last.at { continue }
-            latest[key] = run
+        runs.sort { ($1.at, $1.last) < ($0.at, $0.last) }
+        var known = Set<String>()
+        let recent = runs.filter { run in
+            let age = now.timeIntervalSince(run.at), isLatest = known.insert(run.key).inserted
+            return age < (isLatest ? shownFor : fadesFor)
         }
-        let readers = MapReader.all(latest.values.compactMap { $0.last?.reader })
-        var trails = latest.keys.sorted { (latest[$1]?.last?.at ?? .distantPast, place[$1] ?? 0) < (latest[$0]?.last?.at ?? .distantPast, place[$0] ?? 0) }
-            .compactMap { key in readers[key].flatMap { MapTrail(latest[key] ?? [], by: $0, in: graph) } }
-        let recent = trails.filter { now.timeIntervalSince($0.last) < shownFor }
-        trails = recent.isEmpty ? Array(trails.prefix(1)) : recent
-        return Array(trails.prefix(mostReaders))
+        let readers = MapReader.all(runs.compactMap { $0.records.last?.reader })
+        let shown = (recent.isEmpty ? Array(runs.prefix(1)) : recent).prefix(mostShown).compactMap { run in
+            readers[run.key].flatMap { MapTrail(run.records, by: $0, in: graph) }.map { (run: run, trail: $0) }
+        }
+        let live = shown.filter { $0.trail.isLive(at: now) }.sorted { $1.run.first < $0.run.first }
+        return (live + shown.filter { !$0.trail.isLive(at: now) }).map(\.trail)
     }
 
     /// One part of the way: a search with what was read of it, a tag with the
@@ -124,9 +138,35 @@ struct MapTrail: Equatable, Sendable {
         enum Kind: Equatable { case search(String), again(String), tag(String), link, folder(String), meaning, pack, opened }
         var kind: Kind
         var from: String?
-        var notes: [(path: String, at: Date)] = []
+        /// As they were read, so a note may be there more than once.
+        var visits: [(path: String, at: Date)] = []
         var found = 0
         var at: Date
+
+        /// Each once. Going back to where a tag was followed from is nothing new.
+        var notes: [String] {
+            var seen = Set<String>()
+            if case .tag = kind, let from { seen.insert(from) }
+            return visits.map(\.path).filter { seen.insert($0).inserted }
+        }
+
+        /// The reader went from each of its notes to the next: along links, or
+        /// down the list of what a search found. The notes of a tag all hang
+        /// on its ring, and those just opened on nothing.
+        var isChain: Bool {
+            switch kind {
+            case .search, .again, .link, .folder, .meaning: true
+            case .tag, .pack, .opened: false
+            }
+        }
+
+        var isGroup: Bool {
+            switch kind {
+            case .tag: notes.count >= 3
+            case .link: false
+            default: notes.count > MapTrail.mostNamed
+            }
+        }
     }
 
     private init?(_ run: [LookupRecord], by reader: MapReader, in graph: MapGraph) {
@@ -134,14 +174,14 @@ struct MapTrail: Equatable, Sendable {
         var parts = Self.parts(run.enumerated().sorted { ($0.element.step, $0.offset) < ($1.element.step, $1.offset) }.map(\.element))
         // "opened A, followed a link from A to B" says A twice.
         for index in parts.indices.dropLast().reversed()
-        where parts[index].kind == .opened && parts[index].notes.count == 1 && parts[index + 1].kind == .link && parts[index + 1].from == parts[index].notes[0].path {
+        where parts[index].kind == .opened && parts[index].notes.count == 1 && parts[index + 1].kind == .link && parts[index + 1].from == parts[index].notes.first {
             parts.remove(at: index)
         }
         let before = max(parts.count - Self.mostSteps, 0)
         parts.removeFirst(before)
 
         (self.reader, self.last, hops, lights, words) = (reader, last.at, [], [], [])
-        var lights: [MapLight] = [], hops: [MapHop] = [], lit: [Int: Int] = [:]
+        var lights: [MapLight] = [], hops: [MapHop] = [], lit: [Int: Int] = [:], gone: [MapLine: Int] = [:]
         func light(_ node: Int, _ isGroup: Bool, _ at: Date) {
             if let index = lit[node] {
                 lights[index].at = max(lights[index].at, at)
@@ -151,32 +191,50 @@ struct MapTrail: Equatable, Sendable {
                 lights.append(MapLight(node: node, isGroup: isGroup, at: at))
             }
         }
-        for (step, part) in parts.enumerated() {
-            let isGroup = part.notes.count >= 3 && part.kind != .link
-            let start = part.from.flatMap(graph.note)
-            var from = start
+        // Going back over a line makes it as bright as new, and is no second line.
+        func go(_ from: Int, _ to: Int, _ step: Int, _ isGroup: Bool, _ at: Date) {
+            guard from != to else { return }
+            let line = MapLine(min(from, to), max(from, to))
+            if let index = gone[line] {
+                hops[index].at = max(hops[index].at, at)
+                hops[index].isGroup = hops[index].isGroup && isGroup
+            } else {
+                gone[line] = hops.count
+                hops.append(MapHop(from: from, to: to, step: step, isGroup: isGroup, at: at))
+            }
+        }
+        var step = 0
+        for (number, part) in parts.enumerated() {
+            let isGroup = part.isGroup, start = part.from.flatMap(graph.note)
             if let start { light(start, false, part.at) }
-            if case .tag(let tag) = part.kind, let ring = graph.ring(tag), !part.notes.isEmpty {
+            var from = start, walked = 0
+            if case .tag(let tag) = part.kind, let ring = graph.ring(tag), !part.visits.isEmpty {
                 light(ring, false, part.at)
-                if let start { hops.append(MapHop(from: start, to: ring, step: step, isGroup: false, at: part.at)) }
-                from = ring
+                if let start { go(start, ring, step, false, part.at) }
+                (from, walked) = (ring, 1)
             }
-            for note in part.notes {
-                guard let node = graph.note(note.path) else { continue }
-                light(node, isGroup, note.at)
-                guard let source = from, source != node else { continue }
-                hops.append(MapHop(from: source, to: node, step: step + (graph.nodes[source].kind == .tag ? 1 : 0), isGroup: isGroup, at: note.at))
-                if part.kind == .link { from = node }
+            for note in part.visits {
+                let node = graph.note(note.path)
+                if let node { light(node, isGroup, note.at) }
+                if let node, let from { go(from, node, step + walked, isGroup, note.at) }
+                if part.isChain {
+                    // Not on the map, and then no line goes past it.
+                    from = node
+                    walked += 1
+                }
             }
+            step += part.isChain ? max(walked, 1) : 1
             // Nothing was read of a search yet: what it found glows a little.
-            if case .search = part.kind, part.notes.isEmpty, step == parts.count - 1 {
+            if case .search = part.kind, part.visits.isEmpty, number == parts.count - 1 {
                 for path in run.last?.to ?? [] { graph.note(path).map { light($0, true, part.at) } }
             }
         }
         func name(_ path: String) -> String {
             graph.note(path).map { graph.nodes[$0].name } ?? ((path as NSString).lastPathComponent as NSString).deletingPathExtension
         }
-        (self.hops, self.lights, words) = (hops, lights, Self.words(parts, before: before, name))
+        func ring(_ tag: String) -> String { graph.ring(tag).map { graph.nodes[$0].name } ?? "#" + tag }
+        entry = parts.last?.visits.last.flatMap { graph.note($0.path) }.flatMap { note in hops.contains { $0.from == note || $0.to == note } ? nil : note }
+        (self.hops, self.lights, words) = (hops, lights, Self.words(parts, before: before, name, ring))
         guard !words.isEmpty else { return nil }
     }
 
@@ -196,11 +254,13 @@ struct MapTrail: Equatable, Sendable {
             case .pack: .pack
             case nil: .opened
             }
-            for path in record.to where parts.last?.notes.last?.path != path {
-                if let last = parts.last, joins(kind, last, record) {
-                    parts[parts.count - 1].notes.append((path, record.at))
+            for path in record.to {
+                if let last = parts.indices.last, let visit = parts[last].visits.indices.last, parts[last].visits[visit].path == path {
+                    parts[last].visits[visit].at = record.at
+                } else if let last = parts.last, joins(kind, last, record) {
+                    parts[parts.count - 1].visits.append((path, record.at))
                 } else {
-                    parts.append(Part(kind: kind, from: record.from.last, notes: [(path, record.at)], at: record.at))
+                    parts.append(Part(kind: kind, from: record.from.last, visits: [(path, record.at)], at: record.at))
                 }
             }
         }
@@ -215,10 +275,10 @@ struct MapTrail: Equatable, Sendable {
 
     // MARK: - In words
 
-    private static func words(_ parts: [Part], before: Int, _ name: (String) -> String) -> [MapWords] {
+    private static func words(_ parts: [Part], before: Int, _ name: (String) -> String, _ ring: (String) -> String) -> [MapWords] {
         var said: [[MapWords]] = parts.flatMap { part -> [[MapWords]] in
             let count = part.notes.count
-            let one = part.notes.last.map { name($0.path) } ?? ""
+            let one = part.visits.last.map { name($0.path) } ?? ""
             func plain(_ text: String) -> [MapWords] { [MapWords(text: text)] }
             switch part.kind {
             case .search(let query):
@@ -227,7 +287,7 @@ struct MapTrail: Equatable, Sendable {
             case .again(let query):
                 return [plain(count == 1 ? "went back to “\(query)” for \(one)" : "went back to “\(query)” for \(notes(count))")]
             case .tag(let tag):
-                let name = MapWords(text: "#" + tag, isTag: true)
+                let name = MapWords(text: ring(tag), isTag: true)
                 return [count >= 3 ? [MapWords(text: "picked up \(notes(count)) in "), name] : [MapWords(text: "followed "), name]]
             case .link:
                 let from = part.from.map(name) ?? ""
