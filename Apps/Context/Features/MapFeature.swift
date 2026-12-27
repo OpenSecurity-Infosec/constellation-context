@@ -1,5 +1,6 @@
 import AppKit
 import ContextStore
+import ContextVault
 
 /// The live map (board 14): the notes as a network, and the way of each AI
 /// through it as it reads. The work is in `Apps/Context/Map`; this puts the
@@ -29,7 +30,8 @@ extension ContextWindowController {
     private func openFromMap(_ path: String) -> Bool {
         if openNote(path: path) { return true }
         guard index?.isThere(path) == true else { return false }
-        library.show(selecting: .file(path))
+        let isNote = (path as NSString).pathExtension.lowercased() == "md"
+        library.show(selecting: isNote ? .linked(VaultNoteRef(vaultID: Workspace.baseSourceID, noteID: path)) : .file(path))
         return true
     }
 }

@@ -79,13 +79,20 @@ struct MapLayout: Equatable, Sendable {
 
     /// The `i`th of `count` notes: evenly turned around the middle, a few in a
     /// shell and very many filling the ball.
-    private static func around(_ i: Int, of count: Int, turn: Double, radius: Double) -> SIMD3<Double> {
+    private static func around(_ index: Int, of count: Int, turn: Double, radius: Double) -> SIMD3<Double> {
+        // Those that come after one another often belong together, and a way
+        // between them should be seen, so they do not lie side by side.
+        var skip = max(Int(Double(count) * 0.382), 1)
+        while divisor(skip, count) != 1 { skip += 1 }
+        let i = index * skip % count
         let u = Double(i) * 2.399 + turn, v = acos(1 - 2 * ((Double(i) + 0.5) / Double(count)))
         let step = Double(i * 7 % 10) / 10
         let far = count <= 60 ? 0.6 + 0.4 * step : 0.25 + 0.75 * cbrt(fraction(Double(i) * 0.618_033_988_75))
         let d = radius * far
         return SIMD3(d * sin(v) * cos(u), d * 0.85 * cos(v), d * sin(v) * sin(u))
     }
+
+    private static func divisor(_ a: Int, _ b: Int) -> Int { b == 0 ? a : divisor(b, a % b) }
 
     private static func fraction(_ x: Double) -> Double { x - x.rounded(.down) }
 
@@ -143,6 +150,13 @@ struct MapLayout: Equatable, Sendable {
                 }
             }
         }
+        // As wide as the window is, for its height.
+        func reach(_ side: (SIMD3<Double>) -> Double) -> Double {
+            let ends = groups.map { (side($0.center) - $0.radius, side($0.center) + $0.radius) }
+            return (ends.map(\.1).max() ?? 0) - (ends.map(\.0).min() ?? 0)
+        }
+        let wider = min(max(reach(\.y) * 2 / max(reach(\.x), 1), 1), 2.5)
+        for index in 0..<count { groups[index].center.x *= wider }
     }
 }
 

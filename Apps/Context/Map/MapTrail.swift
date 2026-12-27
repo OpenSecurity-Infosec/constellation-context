@@ -101,7 +101,9 @@ struct MapTrail: Equatable, Sendable {
             if runs[id] == nil { order.append(id) }
             runs[id, default: []].append(record)
         }
-        var latest: [String: [LookupRecord]] = [:]
+        var latest: [String: [LookupRecord]] = [:], place: [String: Int] = [:]
+        // The log counts in seconds, so of two in one second the later line wins.
+        for (index, record) in records.enumerated() { place[MapReader.key(record.reader)] = index }
         for id in order {
             guard let run = runs[id], let last = run.last else { continue }
             let key = MapReader.key(last.reader)
@@ -109,8 +111,8 @@ struct MapTrail: Equatable, Sendable {
             latest[key] = run
         }
         let readers = MapReader.all(latest.values.compactMap { $0.last?.reader })
-        var trails = latest.compactMap { key, run in readers[key].flatMap { MapTrail(run, by: $0, in: graph) } }
-            .sorted { ($1.last, $0.reader.name) < ($0.last, $1.reader.name) }
+        var trails = latest.keys.sorted { (latest[$1]?.last?.at ?? .distantPast, place[$1] ?? 0) < (latest[$0]?.last?.at ?? .distantPast, place[$0] ?? 0) }
+            .compactMap { key in readers[key].flatMap { MapTrail(latest[key] ?? [], by: $0, in: graph) } }
         let recent = trails.filter { now.timeIntervalSince($0.last) < shownFor }
         trails = recent.isEmpty ? Array(trails.prefix(1)) : recent
         return Array(trails.prefix(mostReaders))

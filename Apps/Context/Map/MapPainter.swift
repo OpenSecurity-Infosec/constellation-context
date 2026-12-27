@@ -1,5 +1,6 @@
 import AppKit
 import ContextDomain
+import IOSurface
 import simd
 
 /// The colors of the map, taken from the theme on the main thread and used on
@@ -54,6 +55,8 @@ struct MapPicture: Sendable {
     /// Light runs along the ways, so what is lit is drawn over it, in a
     /// picture of its own.
     var hasPulses = false
+    /// While it is dragged.
+    var isRough = false
 }
 
 /// A drawn map. The pictures never change once made.
@@ -61,8 +64,9 @@ struct MapFrame: @unchecked Sendable {
     struct Pulse { var path: CGPath, delay: Double }
     struct Label: Equatable { var node: Int, box: CGRect }
 
-    var base: CGImage?
-    var lit: CGImage?
+    /// Memory the window server reads itself, so showing one copies nothing.
+    var base: IOSurface?
+    var lit: IOSurface?
     var pulses: [Pulse] = []
     /// Where each node is, from the top left.
     var points: [CGPoint] = []
@@ -72,13 +76,12 @@ struct MapFrame: @unchecked Sendable {
 
     /// The note or ring under the pointer.
     func node(at point: CGPoint) -> Int? {
-        if let label = labels.first(where: { $0.box.contains(point) }) { return label.node }
         var best: (node: Int, far: CGFloat)?
         for (index, place) in points.enumerated() {
             let far = hypot(place.x - point.x, place.y - point.y)
             if far < (best?.far ?? 9) { best = (index, far) }
         }
-        return best?.node
+        return best?.node ?? labels.first { $0.box.contains(point) }?.node
     }
 }
 
@@ -124,7 +127,8 @@ enum MapPainter {
         var frame = MapFrame()
         let graph = picture.scene.graph, places = picture.scene.layout.places
         let size = picture.size
-        guard size.width >= 1, size.height >= 1, let base = canvas(picture) else { return frame }
+        guard size.width >= 1, size.height >= 1, let (base, baseImage) = canvas(picture) else { return frame }
+        defer { baseImage.unlock(options: [], seed: nil) }
         base.setFillColor(picture.palette.sky)
         base.fill(CGRect(origin: .zero, size: size))
 
@@ -134,10 +138,8 @@ enum MapPainter {
             let seen = lens.raw(place)
             (low, high) = (simd_min(low, SIMD2(seen.x, seen.y)), simd_max(high, SIMD2(seen.x, seen.y)))
         }
-        guard !places.isEmpty else {
-            frame.base = base.makeImage()
-            return frame
-        }
+        frame.base = baseImage
+        guard !places.isEmpty else { return frame }
         let room = CGSize(width: max(size.width - insets.left - insets.right, 60), height: max(size.height - insets.top - insets.bottom, 60))
         lens.zoom = min(room.width / max(high.x - low.x, 1), room.height / max(high.y - low.y, 1), 1.4)
         lens.middle = (low + high) / 2
@@ -146,19 +148,18 @@ enum MapPainter {
         frame.points = seen.map { CGPoint(x: $0.x, y: $0.y) }
 
         let lights = lit(picture)
-        web(base, graph, seen, picture.palette)
+        base.flush()
+        web(baseImage, graph, seen, picture)
         dots(base, graph, seen, lights, picture.palette)
         let ways = picture.trails.map { trail in (trail, trail.hops.map { hop in (hop, way(hop, places, lens, 0)) }) }
         threads(base, ways, places, lens, picture)
 
         // What is lit goes over the light that runs along the ways.
-        let top = picture.hasPulses ? canvas(picture) : base
-        if let top {
-            glow(top, graph, seen, lights, picture.palette)
-            frame.labels = labels(top, graph, seen, lights, picture)
-        }
-        frame.base = base.makeImage()
-        if picture.hasPulses { frame.lit = top?.makeImage() }
+        let over = picture.hasPulses ? canvas(picture) : nil, top = over?.context ?? base
+        glow(top, graph, seen, lights, picture.palette)
+        frame.labels = labels(top, graph, seen, lights, picture)
+        over?.image.unlock(options: [], seed: nil)
+        frame.lit = over?.image
         frame.pulses = picture.hasPulses
             ? ways.filter { $0.0.isLive(at: picture.now) }.flatMap { $0.1.map { MapFrame.Pulse(path: $0.1, delay: Double($0.0.step) * 0.7) } } : []
         var known = Set<Int>()
@@ -166,55 +167,101 @@ enum MapPainter {
         return frame
     }
 
-    /// Points from the top left, as the window counts them.
-    private static func canvas(_ picture: MapPicture) -> CGContext? {
+    /// Points from the top left, as the window counts them. Unlock the image
+    /// when it is drawn.
+    private static func canvas(_ picture: MapPicture) -> (context: CGContext, image: IOSurface)? {
         let width = Int((picture.size.width * picture.scale).rounded(.up)), height = Int((picture.size.height * picture.scale).rounded(.up))
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let context = CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let image = IOSurface(properties: [
+            .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]) else { return nil }
+        if let kind = space.copyPropertyList() { IOSurfaceSetValue(unsafeBitCast(image, to: IOSurfaceRef.self), kIOSurfaceColorSpace, kind) }
+        image.lock(options: [], seed: nil)
+        guard let context = CGContext(
+            data: image.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: image.bytesPerRow, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
+            image.unlock(options: [], seed: nil)
+            return nil
+        }
+        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: picture.scale, y: -picture.scale)
         context.setLineCap(.round)
-        return context
+        return (context, image)
     }
 
     // MARK: - The network
 
-    private static func web(_ context: CGContext, _ graph: MapGraph, _ seen: [Seen], _ palette: MapPalette) {
-        let lines = graph.tagLines.count + graph.links.count
-        guard lines > 0 else { return }
+    /// The lines, onto the empty sky. Core Graphics needs seconds for the
+    /// lines of 10,000 notes, so these are added up by hand: how much of each
+    /// pixel is covered, and then one pass that mixes sky and line.
+    private static func web(_ image: IOSurface, _ graph: MapGraph, _ seen: [Seen], _ picture: MapPicture) {
+        let count = graph.tagLines.count + graph.links.count
+        guard count > 0 else { return }
         // Very many lines would be one gray cloud.
-        let thin = min(max((700 / Double(lines)).squareRoot(), 0.22), 1)
-        var levels = Array(repeating: [CGPoint](), count: 12)
-        for line in [graph.tagLines, graph.links].joined() {
-            let a = seen[line.from], b = seen[line.to]
-            let level = min(Int(min(a.clear, b.clear) * 12), 11)
-            levels[level].append(CGPoint(x: a.x, y: a.y))
-            levels[level].append(CGPoint(x: b.x, y: b.y))
-        }
-        context.setLineWidth(1)
-        for (level, points) in levels.enumerated() where !points.isEmpty {
-            context.setStrokeColor(palette.web.copy(alpha: 0.24 * (Double(level) + 0.5) / 12 * thin) ?? palette.web)
-            // In parts: Core Graphics is slow with one enormous path.
-            for start in stride(from: 0, to: points.count, by: 512) {
-                context.strokeLineSegments(between: Array(points[start..<min(start + 512, points.count)]))
+        let thin = min(max((700 / Double(count)).squareRoot(), 0.22), 1)
+        let every = picture.isRough ? max(count / roughLines, 1) : 1
+        let width = image.width, height = image.height, scale = picture.scale, thick = max(Int(scale.rounded()), 1)
+        var cover = [Float](repeating: 0, count: width * height)
+        cover.withUnsafeMutableBufferPointer { cover in
+            guard let cover = cover.baseAddress else { return }
+            var number = 0
+            for line in [graph.tagLines, graph.links].joined() {
+                number += 1
+                guard number % every == 0 else { continue }
+                let a = seen[line.from], b = seen[line.to]
+                let dx = (b.x - a.x) * scale, dy = (b.y - a.y) * scale, steps = max(abs(dx), abs(dy))
+                guard steps >= 1 else { continue }
+                let isFlat = abs(dx) > abs(dy)
+                // Along the longer side one pixel at a time, `thick` across.
+                let along = isFlat ? 1 : width, across = isFlat ? width : 1
+                let most = isFlat ? width : height, wide = (isFlat ? height : width) - thick - 1
+                let alpha = Float(0.24 * min(a.clear, b.clear) * thin * hypot(dx, dy) / steps)
+                let step = Float((isFlat ? dy : dx) / steps), way = (isFlat ? dx : dy) > 0 ? 1 : -1
+                var at = Int(((isFlat ? a.x : a.y) * scale).rounded()), side = Float((isFlat ? a.y : a.x) * scale) - Float(thick) / 2
+                for _ in 0...Int(steps) {
+                    let whole = Int(side)
+                    if at >= 0, at < most, whole >= 0, whole < wide {
+                        let part = side - Float(whole)
+                        var pixel = cover + at * along + whole * across
+                        pixel.pointee += alpha * (1 - part)
+                        for _ in 1..<max(thick, 1) {
+                            pixel += across
+                            pixel.pointee += alpha
+                        }
+                        pixel += across
+                        pixel.pointee += alpha * part
+                    }
+                    at += way
+                    side += step
+                }
+            }
+            func parts(_ color: CGColor) -> (Float, Float, Float) {
+                let parts = (color.components ?? []).map { Float($0) * 255 }
+                return parts.count >= 3 ? (parts[0], parts[1], parts[2]) : (0, 0, 0)
+            }
+            let sky = parts(picture.palette.sky), web = parts(picture.palette.web), row = image.bytesPerRow
+            for y in 0..<height {
+                let pixels = (image.baseAddress + y * row).assumingMemoryBound(to: UInt32.self), covers = cover + y * width
+                for x in 0..<width where covers[x] > 0 {
+                    let much = min(covers[x], 0.7)
+                    let red = UInt32(sky.0 + (web.0 - sky.0) * much), green = UInt32(sky.1 + (web.1 - sky.1) * much), blue = UInt32(sky.2 + (web.2 - sky.2) * much)
+                    pixels[x] = (0xFF00_0000 | red << 16 | green << 8 | blue).littleEndian
+                }
             }
         }
     }
 
+    /// While a large map is dragged: this many lines, and a coarser picture.
+    static let roughLines = 5_000
+
     /// Everything that is not lit, the farthest first.
     private static func dots(_ context: CGContext, _ graph: MapGraph, _ seen: [Seen], _ lights: [Int: Light], _ palette: MapPalette) {
         let small = min(max((260 / Double(max(graph.noteCount, 1))).squareRoot(), 0.36), 1)
-        var levels = Array(repeating: CGMutablePath(), count: 12)
-        for index in levels.indices { levels[index] = CGMutablePath() }
         for (index, node) in graph.nodes.enumerated() where node.kind == .note && lights[index] == nil {
             let at = seen[index]
-            levels[min(Int(at.clear * 12), 11)].addEllipse(in: circle(at, max(2.9 * at.size * small, 0.7)))
-        }
-        for (level, path) in levels.enumerated() where !path.isEmpty {
-            context.setFillColor(palette.dot.copy(alpha: 0.85 * (Double(level) + 0.5) / 12) ?? palette.dot)
-            context.addPath(path)
-            context.fillPath()
+            // One by one: a path of thousands takes many times as long.
+            context.setFillColor(palette.dot.copy(alpha: 0.85 * at.clear) ?? palette.dot)
+            context.fillEllipse(in: circle(at, max(2.9 * at.size * small, 0.7)))
         }
         context.setLineWidth(2)
         context.setFillColor(palette.sky)
@@ -311,7 +358,7 @@ enum MapPainter {
     /// is room for them.
     private static func labels(_ context: CGContext, _ graph: MapGraph, _ seen: [Seen], _ lights: [Int: Light], _ picture: MapPicture) -> [MapFrame.Label] {
         var placed: [MapFrame.Label] = []
-        var kept: [CGRect] = []
+        var kept: [CGRect] = [], names: [CGRect] = []
         func put(_ index: Int, _ light: Light?) {
             let node = graph.nodes[index], at = seen[index]
             let isRing = node.kind == .tag
@@ -326,11 +373,16 @@ enum MapPainter {
             let width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
             // Beside its dot; a lit ring's stands over it. On the other side
             // where the window ends.
-            var box = CGRect(x: at.x + (light == nil ? 11 : isRing ? 2 : 15), y: at.y - (isRing && light != nil ? 34 : 11), width: width, height: 22)
-            if box.maxX > picture.size.width - 8 { box.origin.x = at.x - (light == nil ? 11 : 15) - width }
-            let tight = box.insetBy(dx: -4, dy: 3)
-            guard !kept.contains(where: { $0.intersects(tight) }) else { return }
-            kept.append(tight)
+            let gap = light == nil ? 11.0 : 15
+            let beside = CGPoint(x: at.x + gap, y: at.y - 11), left = CGPoint(x: at.x - gap - width, y: at.y - 11)
+            let above = CGPoint(x: at.x + 2, y: at.y - 34), below = CGPoint(x: at.x + 2, y: at.y + 12)
+            let places = (isRing && light != nil ? [above, beside, left, below] : [beside, left, above, below])
+                .map { CGRect(origin: $0, size: CGSize(width: width, height: 22)) }
+                .filter { $0.minX > 8 && $0.maxX < picture.size.width - 8 }
+            func isFree(_ box: CGRect, of taken: [CGRect]) -> Bool { !taken.contains { $0.intersects(box.insetBy(dx: -4, dy: 3)) } }
+            // What is lit has its name, over a dot if there is no better place.
+            guard let box = places.first(where: { isFree($0, of: kept + names) }) ?? (light == nil ? nil : places.first { isFree($0, of: names) }) else { return }
+            names.append(box.insetBy(dx: 0, dy: 3))
             placed.append(MapFrame.Label(node: index, box: box))
             context.saveGState()
             context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)

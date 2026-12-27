@@ -20,11 +20,12 @@ final class MapView: NSView {
     var isSettled: Bool { !isDrawing && !isStale && frameShown.base != nil }
 
     private let canvas = NSView()
-    private let base = CALayer(), pulses = CALayer(), lit = CALayer(), mark = CAShapeLayer()
+    let pulses = CALayer()
+    private let base = CALayer(), lit = CALayer(), mark = CAShapeLayer()
     private let rows = NSStackView()
     private let hoverName = MapHoverName()
     private var palette: MapPalette?
-    private var isDrawing = false, isStale = false
+    private var isDrawing = false, isStale = false, isRoughNow = false
     private var hovered: Int? { didSet { if hovered != oldValue { showHovered() } } }
     private var press: (at: NSPoint, camera: MapCamera, isDrag: Bool)?
     private nonisolated(unsafe) var motionWatch: NSObjectProtocol?
@@ -118,9 +119,13 @@ final class MapView: NSView {
         guard !isDrawing else { return isStale = true }
         (isDrawing, isStale) = (true, false)
         drawings += 1
+        // So that a large map follows the hand. It is drawn whole when let go.
+        let graph = model.scene.graph
+        let isRough = press?.isDrag == true && graph.noteCount + graph.tagLines.count + graph.links.count > 2 * MapPainter.roughLines
         let picture = MapPicture(
-            scene: model.scene, trails: model.trails, camera: camera, size: bounds.size, scale: window?.backingScaleFactor ?? 2,
-            palette: palette, now: model.now, hasPulses: model.isLive && !reducesMotion())
+            scene: model.scene, trails: model.trails, camera: camera, size: bounds.size, scale: isRough ? 1 : window?.backingScaleFactor ?? 2,
+            palette: palette, now: model.now, hasPulses: model.isLive && !reducesMotion(), isRough: isRough)
+        isRoughNow = isRough
         Task { [weak self] in
             let frame = await Task.detached(priority: .userInitiated) { MapPainter.draw(picture) }.value
             guard let self else { return }
@@ -139,14 +144,14 @@ final class MapView: NSView {
             layer.frame = CGRect(origin: .zero, size: picture.size)
             layer.contents = image
         }
-        light(frame.pulses)
+        light(frame.pulses, height: picture.size.height)
         CATransaction.commit()
         showHovered()
     }
 
     /// One short piece of light for each part of a way, again and again. Those
     /// that run go on where they are when the map is turned.
-    private func light(_ wanted: [MapFrame.Pulse]) {
+    private func light(_ wanted: [MapFrame.Pulse], height: CGFloat) {
         var layers = (pulses.sublayers ?? []).compactMap { $0 as? CAShapeLayer }
         while layers.count > wanted.count { layers.removeLast().removeFromSuperlayer() }
         for (index, pulse) in wanted.enumerated() {
@@ -161,12 +166,18 @@ final class MapView: NSView {
                 layers.append(layer)
             }
             layers[index].strokeColor = palette?.pulse
-            layers[index].path = pulse.path
+            layers[index].path = Self.upright(pulse.path, height)
             if layers[index].value(forKey: "delay") as? Double != pulse.delay {
                 layers[index].setValue(pulse.delay, forKey: "delay")
                 layers[index].add(Self.run(after: pulse.delay), forKey: "run")
             }
         }
+    }
+
+    /// The painter counts from the top, layers from the bottom.
+    private static func upright(_ path: CGPath, _ height: CGFloat) -> CGPath? {
+        var turn = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: height)
+        return path.copy(using: &turn)
     }
 
     /// Along the way in a fifth of the time, and then dark for the rest.
@@ -282,7 +293,9 @@ final class MapView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { press = nil }
+        let press = press
+        self.press = nil
+        if isRoughNow { draw() }
         let place = convert(event.locationInWindow, from: nil)
         if press?.isDrag == false, let node = frameShown.node(at: place) { open(node) }
         point(at: place)
@@ -323,7 +336,7 @@ final class MapView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         mark.isHidden = false
-        mark.path = CGPath(ellipseIn: CGRect(x: at.x - 9, y: at.y - 9, width: 18, height: 18), transform: nil)
+        mark.path = Self.upright(CGPath(ellipseIn: CGRect(x: at.x - 9, y: at.y - 9, width: 18, height: 18), transform: nil), bounds.height)
         CATransaction.commit()
         let isNamed = frameShown.labels.contains { $0.node == hovered }
         guard node.kind == .tag || !isNamed else { return hoverName.isHidden = true }

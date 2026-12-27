@@ -6,6 +6,7 @@ import ContextIndex
 import ContextStore
 import ContextVault
 import Foundation
+import SwiftUI
 import Testing
 
 /// The live map as the app has it: the real index, the real window, and an AI
@@ -22,8 +23,9 @@ final class MapDesk {
         guard let controller else { fatalError("open it first") }
         return controller
     }
-    /// Added to the time the map goes by.
-    var later: TimeInterval = 0
+    /// The time the map goes by, held still: a busy Mac may need minutes for
+    /// what a person sees at once.
+    var now = Date()
 
     init(_ notes: [(path: String, text: String)] = []) throws {
         search = try SearchDesk("# Scratch\n")
@@ -39,7 +41,7 @@ final class MapDesk {
     func open(isStill: Bool = false, saying line: String? = nil) async {
         let model = MapModel(source: { [search] in
             search.index.reader.map { MapSource(reader: $0, vault: search.desk.vault) }
-        }, clock: { [weak self] in Date().addingTimeInterval(self?.later ?? 0) })
+        }, clock: { [weak self] in self?.now ?? Date() })
         controller = MapWindowController(model: model, index: search.index, pause: .milliseconds(30)) { [weak self] in
             self?.opened.append($0)
             return true
@@ -116,7 +118,7 @@ final class MapDesk {
         try await read(claude, ["Notes/Pop-up tools.md", "Notes/Strategy loop.md"])
         _ = try await servitor.call("search_context", arguments: ["query": .string("jump box")])
         try await read(servitor, ["Notes/Larkspur kickoff.md", "Notes/VPN portal.md", "Notes/Larkspur network.md"]
-            + [4, 7, 10, 13, 16, 19].map { "Notes/finding/finding \($0).md" })
+            + [4, 7, 10, 12, 16, 19].map { "Notes/finding/finding \($0).md" })
     }
 }
 
@@ -172,9 +174,9 @@ final class MapDesk {
         // Nothing is read: nothing moves, and nothing is drawn again.
         let drawings = desk.view.drawings
         await desk.pass()
-        desk.later = 3_600
+        desk.now += 3_600
         await desk.pass()
-        desk.later = 0
+        desk.now -= 3_600
         await desk.pass()
         #expect(desk.view.drawings == drawings)
 
@@ -193,16 +195,38 @@ final class MapDesk {
         #expect(buttons.first?.accessibilityPerformPress() == true && desk.opened.count == 1)
 
         // Half a minute after the last look-up it is still, and stays to be seen.
-        desk.later = 60
+        let last = try #require(desk.model.trails.first?.last)
+        desk.now = last + 60
         await desk.until("still") { desk.view.moving == 0 && desk.view.isSettled }
         #expect(desk.model.trails.count == 2)
         let quiet = desk.view.drawings
         await desk.pass()
         #expect(desk.view.drawings == quiet)
-        desk.later = 1_200
+        desk.now = last + 1_205
         await desk.pass()
         #expect(desk.view.drawings == quiet + 1, "it only fades")
         #expect(desk.view.lines.first?.hasSuffix("20 minutes ago") == true)
+    }
+
+    /// The light is a layer of its own, and must lie on the line beneath it.
+    @Test func theLightRunsOnTheWay() async throws {
+        let desk = try MapDesk(MapDesk.board())
+        defer { desk.end() }
+        await desk.search.start()
+        try await desk.readTheBoard()
+        await desk.open()
+        let lights = (desk.view.pulses.sublayers ?? []).compactMap { $0 as? CAShapeLayer }
+        #expect(lights.count == 11)
+        for light in lights {
+            light.removeAllAnimations()
+            (light.opacity, light.strokeStart, light.strokeEnd) = (1, 0.4, 0.6)
+        }
+        let picture = try windowPicture(try #require(desk.view.window))
+        for pulse in desk.view.frameShown.pulses {
+            let middle = Path(pulse.path).trimmedPath(from: 0.49, to: 0.51).boundingRect
+            let color = try #require(picture.colorAt(x: Int(middle.midX), y: Int(middle.midY)))
+            #expect(min(color.redComponent, color.greenComponent, color.blueComponent) > 0.8, "\(middle)")
+        }
     }
 
     @Test func reduceMotionStopsTheLight() async throws {
@@ -232,7 +256,7 @@ final class MapDesk {
         // A line someone else wrote into the log doesn't bring it back either.
         LookupLog(vault: desk.vault).append(LookupRecord(at: Date(), reader: "servitor", run: "x", step: 1, to: ["Scratch/Hidden heron.md"], action: "read"))
         await desk.open()
-        await desk.until("a way") { desk.model.trails.first?.lights.count == 3 && desk.view.isSettled }
+        await desk.until("a way") { desk.model.trails.first?.lights.count == 2 && desk.view.isSettled }
         func all() -> String { (desk.names + desk.view.lines + desk.model.scene.graph.nodes.map(\.key)).joined(separator: "\n").lowercased() }
         #expect(all().contains("turncoat"))
         #expect(!all().contains("heron") && !all().contains("egret"))
@@ -242,6 +266,27 @@ final class MapDesk {
         await desk.until("it is gone") { desk.model.scene.graph.note("Scratch/Turncoat.md") == nil && !all().contains("turncoat") && desk.view.isSettled }
         #expect(!all().contains("bittern"))
         #expect(desk.view.frameShown.points.count == desk.model.scene.graph.nodes.count)
+    }
+
+    @Test func anotherVaultShowsNothingOfTheOneBefore() async throws {
+        let one = try MapDesk([("Scratch/Heron.md", "# Heron\n\n#marsh\n")]), two = try MapDesk([("Scratch/Reed.md", "# Reed\n\n#pond\n")])
+        defer { one.end(); two.end() }
+        await one.search.start()
+        try await one.read(await one.ai("servitor"), ["Scratch/Heron.md"])
+        var now = one
+        let model = MapModel(source: { now.search.index.reader.map { MapSource(reader: $0, vault: now.vault) } })
+        await model.refresh()
+        #expect(model.trails.count == 1 && model.scene.graph.ring("marsh") != nil)
+        // The index of the other vault isn't there yet.
+        now = two
+        await model.refresh()
+        #expect(model.scene.graph.noteCount == 0 && model.trails.isEmpty)
+        await two.search.start()
+        #expect(await two.search.eventually {
+            await model.refresh()
+            return model.scene.graph.ring("pond") != nil
+        })
+        #expect(model.scene.graph.ring("marsh") == nil && model.trails.isEmpty)
     }
 
     private func mouse(_ type: NSEvent.EventType, _ point: CGPoint, _ view: MapView) throws -> NSEvent {
@@ -306,19 +351,38 @@ final class MapDesk {
         await desk.until("all of it") { desk.model.scene.graph.noteCount == 10_001 && desk.model.trails.count == 1 && desk.view.isSettled }
         let opening = longest, took = ContinuousClock.now - start
         longest = 0
-        // And while it is turned.
-        for step in 1...30 {
-            desk.view.turn(to: MapCamera(turn: Double(step) * 0.05, tilt: 0.2))
+        // And while it is dragged.
+        let drawn = desk.view.drawings
+        desk.view.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 100, y: 700), desk.view))
+        for step in 1...60 {
+            desk.view.mouseDragged(with: try mouse(.leftMouseDragged, CGPoint(x: 100 + step * 5, y: 700), desk.view))
             desk.view.window?.displayIfNeeded()
             CATransaction.flush()
             try await Task.sleep(for: .milliseconds(10))
         }
-        await desk.until("turned") { desk.view.isSettled }
+        let followed = desk.view.drawings - drawn
+        desk.view.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 400, y: 700), desk.view))
+        await desk.until("turned, and drawn whole again") { desk.view.isSettled && desk.view.frameShown.base.map { $0.width == Int(1180 * (desk.view.window?.backingScaleFactor ?? 0)) } == true }
         isDone = true
         await watch.value
-        print(String(format: "MapPerf: 10,001 notes, %d lines: opened in %@, main thread held %.1f ms at most, %.1f ms while turned, %d pictures, %d turns",
-                     desk.model.scene.graph.tagLines.count + desk.model.scene.graph.links.count, "\(took)", opening, longest, desk.view.drawings, turns))
+        print(String(format: "MapPerf: 10,001 notes, %d lines: opened in %@, main thread held %.1f ms at most, %.1f ms while dragged, %d pictures of the drag, %d turns",
+                     desk.model.scene.graph.tagLines.count + desk.model.scene.graph.links.count, "\(took)", opening, longest, followed, turns))
         #expect(opening < 50 && longest < 50)
+        if let reader = desk.search.index.reader {
+            let one = ContinuousClock.now
+            let items = try await reader.mapItems()
+            let two = ContinuousClock.now
+            let scene = MapScene(items: items)
+            let three = ContinuousClock.now
+            let palette = MapPalette.current(desk.view.effectiveAppearance)
+            var spent: [String] = []
+            for isRough in [false, true] {
+                let four = ContinuousClock.now
+                _ = MapPainter.draw(MapPicture(scene: scene, size: CGSize(width: 1180, height: 760), scale: isRough ? 1 : 2, palette: palette, now: Date(), isRough: isRough))
+                spent.append("\(ContinuousClock.now - four)")
+            }
+            print("MapPerf: reading \(two - one), laying out \(three - two), drawing whole and while dragged \(spent)")
+        }
         #expect(desk.model.scene.graph.links.count > 9_000)
         if boardPicturesEnabled, let window = desk.view.window {
             desk.view.turn(to: MapCamera())
@@ -340,7 +404,7 @@ final class MapDesk {
         await desk.until("both ways") { desk.model.trails.count == 2 && desk.model.trails.contains { $0.lights.count == 11 } && desk.view.isSettled }
         try boardPicture(try #require(desk.view.window), 14)
         desk.view.turn(to: MapCamera(turn: 0.9, tilt: 0.5))
-        desk.later = 3_000
+        desk.now += 3_000
         await desk.until("turned and faded") { desk.view.isSettled && desk.view.moving == 0 }
         try boardPicture(try #require(desk.view.window), 144)
     }
