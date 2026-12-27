@@ -378,6 +378,31 @@ private final class Spy: EditorExtension {
         #expect(!tv.isGrammarCheckingEnabled && !tv.isAutomaticSpellingCorrectionEnabled)
     }
 
+    /// macOS makes "---" one long dash and quotes curly, by itself and a moment
+    /// after the edit. In a note's front matter that would undo `private: true`.
+    @Test func theSystemNeverRewritesDashesOrQuotes() async throws {
+        let text = "---\nprivate: true\nnote: \"a -- b\"\n---\n# Title\n\n---\n\n```sh\nrun --all \"x\" 'y'\n```\n"
+        let desk = try Desk(text)
+        defer { desk.close() }
+        let was = ContextSettings.shared.general.spelling
+        defer { ContextSettings.shared.general.spelling = was; EditorSwitches.didChange() }
+        ContextSettings.shared.general.spelling = true
+        EditorSwitches.didChange()
+        for tv in [try desk.overlayView(), try desk.libraryView()] {
+            tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+            for letter in ["a", " ", "\"", "b", "\"", " ", "-", "-", " ", "c", "\n", "-", "-", "-", "\n"] { desk.type(letter, into: tv) }
+            let typed = tv.string
+            #expect(typed.hasPrefix(text) && typed.hasSuffix("a \"b\" -- c\n---\n"))
+            // The person's own switch in the menu, and all of the text checked.
+            tv.isAutomaticDashSubstitutionEnabled = true
+            tv.isAutomaticQuoteSubstitutionEnabled = true
+            tv.applyEditorSwitches()
+            tv.checkTextInDocument(nil)
+            for _ in 0..<40 { desk.pump(0.02); try await Task.sleep(for: .milliseconds(25)) }
+            #expect(tv.string == typed, "\(tv.string)")
+        }
+    }
+
     @Test func typewriterScrollKeepsTheCaretLineAtOneHeight() throws {
         let body = (1...120).map { "line \($0) of the page" }.joined(separator: "\n")
         let desk = try Desk("Title\n" + body)
