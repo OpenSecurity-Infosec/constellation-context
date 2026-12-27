@@ -64,9 +64,10 @@ import Testing
 
     @Test func findIsFilteredToShownIDs() {
         let model = Recorder().model()
-        // `writing.learnFrom` is in the registry but its feature is not built.
         model.query = "learn how"
-        #expect(model.results.isEmpty)
+        #expect(model.results.map(\.id) == ["writing.learnFrom"])
+        // `refresh.jobs` is in the registry but its feature is not built.
+        #expect(SettingsRegistry.info("refresh.jobs") != nil && !SettingsShown.ids.contains("refresh.jobs"))
         #expect(!model.matchesLinkedVaultsFind)
         // The linked-vaults section is found as a custom result.
         model.query = "obsidian"
@@ -94,7 +95,7 @@ import Testing
         #expect(model.reveal(SettingsShown.linkedVaultsID))
         #expect(model.selectedTab == .knowledge)
         // A registry id that is not shown cannot be revealed.
-        #expect(!model.reveal("writing.learnFrom"))
+        #expect(!model.reveal("refresh.jobs"))
         #expect(model.highlightedID == SettingsShown.linkedVaultsID)
     }
 

@@ -181,6 +181,7 @@ extension ContextWindowController {
             rememberForUndo(proposal, target)
             if target.pad.isProject { projects.refreshSoon(workspace.project(target.pad.title), workspace: workspace) }
         }
+        WriterLedger.shared.wrote(proposal.proposed, replacing: proposal.original, in: workspace.store(for: target.pad).fileURL(id: target.noteID).flatMap(workspace.vault.relativePath(of:)))
         aiState = .idle
         render(preservingFocus: true)
     }

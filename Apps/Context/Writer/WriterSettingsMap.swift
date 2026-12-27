@@ -39,12 +39,28 @@ enum WriterSettingsMap {
         return s
     }
 
-    /// The first part of every request: what the person told it.
+    /// The first part of every request: what the person told it, in place of
+    /// the original.
     static func parts(from writing: WritingSettings) -> SuggestParts {
         var parts = SuggestParts()
         parts.told = writing.instructions ?? ""
+        parts.roomTokens = rules(from: writing).roomTokens
         return parts
     }
+
+    /// How what goes along is chosen.
+    static func rules(from writing: WritingSettings) -> PartsRules {
+        var rules = PartsRules()
+        rules.told = writing.instructions ?? ""
+        rules.learnFrom = writing.learnFrom
+        rules.neverFrom = writing.neverFrom
+        rules.roomTokens = min(max(roomTokens.lowerBound, writing.roomTokens), roomTokens.upperBound)
+        return rules
+    }
+
+    /// "Room for your own writing", from the least that holds one passage to
+    /// what still answers in time.
+    static let roomTokens = 1_000...10_000
 
     /// Whether the writer runs. Off until the switch is on and there is a key
     /// to ask with: nothing is sent without one, so without it nothing shows.

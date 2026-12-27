@@ -300,13 +300,25 @@ public struct SuggestChoice: Equatable, Sendable {
         stop()
         guard mayRead(), !clients.isEmpty else { return }
         settle(place)
-        let window = place.page as String
+        let (system, page) = request(at: place)
         round = Round(
-            place: place, system: parts().systemText,
-            page: place.location > settings.pageLimit ? SuggestPage.cleanStart(window) : window,
+            place: place, system: system, page: page,
             byHand: byHand, askedAll: settings.asksEveryModel
         )
         ask(settings.asksEveryModel ? clients.indices : 0..<1, byHand: byHand)
+    }
+
+    /// What asking here sends, whoever asks. Nil without a page or a cursor,
+    /// and for a private note.
+    public func nextRequest() -> (system: String, page: String)? {
+        guard isUpToDate, let place, mayRead() else { return nil }
+        return request(at: place)
+    }
+
+    private func request(at place: Place) -> (system: String, page: String) {
+        let parts = parts(), window = place.page as String
+        let page = place.location > settings.pageLimit ? SuggestPage.cleanStart(window) : window
+        return (parts.systemText, parts.fitting(page, limit: settings.pageLimit))
     }
 
     private func ask(_ models: Range<Int>, byHand: Bool) {

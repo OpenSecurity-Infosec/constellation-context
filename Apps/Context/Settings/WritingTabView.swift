@@ -1,14 +1,15 @@
+import ContextAI
 import ContextDomain
 import SwiftUI
 
 /// Writing, as the canvas draws it: whether and when the writer suggests, how
-/// much, and which models on the left; what it is told on the right. Each row
-/// is one the writer follows today. "Room for your own writing", "Learn how I
-/// write from", "Never from", "Last 30 days" and "Try it on a page" wait for
-/// their features (D36).
+/// much, and which models on the left; what it is told, what it learns from
+/// and how it did on the right. Each row is one the writer follows today.
 struct WritingTabView: View {
     @Bindable var model: SettingsPanelModel
     @FocusState private var tellFocused: Bool
+    /// Why "Try it on a page" could not.
+    @State private var tryProblem: String?
 
     private var writing: WritingSettings { model.settings.writing }
 
@@ -17,6 +18,8 @@ struct WritingTabView: View {
             left
         } right: {
             right
+        } rightFoot: {
+            tryIt
         }
         .onDisappear { model.commitInstructions() }
     }
@@ -181,8 +184,9 @@ struct WritingTabView: View {
                     .accessibilityLabel("Model \(place + 1)")
                     .accessibilityValue(ModelsTabView.displayName(name))
                     Spacer(minLength: 12)
-                    // Only the first is sent a thinking level.
-                    if place == 0, let thinking = model.resolvedJob(SettingsContributions.suggestJob)?.thinking {
+                    // Only the first is sent a thinking level, so the others
+                    // answer without one: instant.
+                    if let thinking = place == 0 ? model.resolvedJob(SettingsContributions.suggestJob)?.thinking : .instant {
                         Text(thinking.rawValue).ctxLine(15, .secondary)
                     }
                 }
@@ -229,13 +233,55 @@ struct WritingTabView: View {
 
     private var right: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SettingsAsideTitle(title: "What it’s told", line: "Goes along with every suggestion.")
-            gap(17)
-            tell
+            Group {
+                SettingsAsideTitle(title: "What it’s told")
+                gap(10)
+                tell
+                gap(24)
+                roomForPages
+                gap(23)
+                WriterTagRow(model: model, id: "writing.learnFrom", title: "Learn how I write from")
+                gap(20)
+                WriterTagRow(model: model, id: "writing.neverFrom", title: "Never from", fixed: ["#private"], fixedWords: ["what an AI wrote"])
+            }
+            .disabled(!writing.on)
+            .opacity(writing.on ? 1 : 0.45)
+            gap(24)
+            Rectangle().fill(Color.ctx(.line)).frame(height: 1)
+            gap(15)
+            WriterRecordView(model: model)
         }
         .frame(maxWidth: 440, alignment: .leading)
-        .disabled(!writing.on)
-        .opacity(writing.on ? 1 : 0.45)
+    }
+
+    private var roomForPages: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsBlockLabel(text: "Room for your own writing")
+            SettingsSlider(
+                model: model, id: "writing.roomTokens", value: Double(WriterSettingsMap.rules(from: writing).roomTokens),
+                range: Double(WriterSettingsMap.roomTokens.lowerBound)...Double(WriterSettingsMap.roomTokens.upperBound), step: 500,
+                label: "Room for your own writing", text: { "\(WriterFromView.short(Int($0))) tokens" }
+            )
+            .accessibilityIdentifier("settings.writing.roomTokens")
+            .padding(.top, 10)
+            Text("More room sounds more like you, and answers slower.").ctxLine(14, .secondary).frame(height: 21, alignment: .leading).padding(.top, 7)
+        }
+        .settingHighlight(model, "writing.roomTokens")
+    }
+
+    @ViewBuilder private var tryIt: some View {
+        if let run = model.writing.tryIt {
+            VStack(alignment: .leading, spacing: 6) {
+                if let tryProblem { Text(tryProblem).ctxLine(14, .live).fixedSize(horizontal: false, vertical: true) }
+                SettingsButton(title: "Try it on a page", width: 190) {
+                    model.commitInstructions()
+                    tryProblem = run()
+                }
+                .accessibilityIdentifier("settings.writing.tryIt")
+                .disabled(!writing.on)
+                .opacity(writing.on ? 1 : 0.45)
+            }
+        }
     }
 
     private var tell: some View {
@@ -253,8 +299,8 @@ struct WritingTabView: View {
                     .onAppear { tellFocused = true }
             } else {
                 ScrollView {
-                    Text(writing.instructions ?? "Nothing of yours yet. Say how you write, or what it should never do.")
-                        .ctxLine(14, writing.instructions == nil ? .secondary : .text)
+                    Text(writing.instructions ?? SuggestParts.original)
+                        .ctxLine(14)
                         .lineSpacing(6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
@@ -264,10 +310,10 @@ struct WritingTabView: View {
                 if model.instructionsDraft != nil {
                     link("Done", .accent, id: "done") { model.commitInstructions() }
                 } else {
-                    link("Edit", .accent, id: "edit") { model.instructionsDraft = writing.instructions ?? "" }
+                    link("Edit", .accent, id: "edit") { model.instructionsDraft = writing.instructions ?? SuggestParts.original }
                     Spacer()
                     if writing.instructions != nil {
-                        link("Take it out", .secondary, id: "clear") { model.setText("writing.instructions", nil) }
+                        link("Put back the original", .secondary, id: "original") { model.setText("writing.instructions", nil) }
                     }
                 }
             }

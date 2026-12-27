@@ -1,6 +1,7 @@
 import AppKit
 import ContextAI
 import ContextDomain
+import ContextIndex
 import ContextMeter
 import ContextVault
 import Foundation
@@ -17,6 +18,10 @@ struct WriterEnvironment {
     var clock: any SuggestClock = SystemSuggestClock()
     /// How the page finds its note, its file and its vault.
     var privacy: (ContextTextView) -> WriterPrivacy
+    /// Where the page looks for something to write from. Nil: nowhere.
+    var places: (ContextTextView) -> WriterPlaces? = { _ in nil }
+    var ledger = WriterLedger(file: nil)
+    var choices = WriterChoices(file: nil)
 
     private static var isTesting: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil
@@ -29,7 +34,9 @@ struct WriterEnvironment {
             hasKey: { Self.isTesting ? false : KeychainSecretStore().secret(for: AIConfig.keyAccount) != nil },
             baseClient: { AIConfig.client(for: .suggest) },
             markOutcome: { id, outcome in Task { await UsageMetering.recorder.markOutcome(callID: id, outcome: outcome) } },
-            privacy: { view in WriterExtension.privacy(for: view) })
+            privacy: { view in WriterExtension.privacy(for: view) },
+            places: { view in WriterExtension.places(for: view) },
+            ledger: .shared, choices: .shared)
     }
 }
 
@@ -52,9 +59,21 @@ final class WriterExtension: EditorExtension {
     private var keyCheck: (at: Date, has: Bool)?
     private var monitor = MonitorBox()
     private var settingsWatch = WatchBox()
-    /// The call that was on the page and was neither taken nor passed yet.
-    private var lastShown: SuggestShown?
+    /// The calls that were on the page since it was last empty, each model's
+    /// own. Those that aren't taken were passed.
+    private var wereShown: [UUID] = []
     private var taken = Set<UUID>()
+    /// Words taken one by one from the same line, to know them as an AI's.
+    private var wordByWord: (call: UUID, text: String)?
+    /// What the page writes from, and the panel that shows it.
+    let from: WriterFrom
+    private(set) lazy var panel = WriterFromPanel(self)
+    private var mouse = MonitorBox()
+    private var indexWatch = WatchBox()
+    private var holding: Task<Void, Never>?
+    private var onPage: LibraryItemID?
+    /// How long ⌥ is held before the panel opens.
+    var holdTime: Duration = .milliseconds(350)
     private var reserved: (height: CGFloat, line: Int)?
     /// How much taller than its line the suggestion was when last placed.
     private var room: CGFloat = 0
@@ -85,7 +104,13 @@ final class WriterExtension: EditorExtension {
     /// and not at its next key.
     nonisolated static let settingsChanged = Notification.Name("ContextWriterSettingsChanged")
 
-    init(_ environment: WriterEnvironment = .live) { self.environment = environment }
+    init(_ environment: WriterEnvironment = .live) {
+        self.environment = environment
+        from = WriterFrom(ledger: environment.ledger, choices: environment.choices)
+    }
+
+    /// The page this is on.
+    var page: ContextTextView? { textView }
 
     // MARK: - Setting up
 
@@ -104,6 +129,13 @@ final class WriterExtension: EditorExtension {
         // a suggestion first, so in Vim a monitor sees the key first.
         monitor.token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated { self?.preempt(event) ?? false } ? nil : event
+        }
+        mouse.token = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+            MainActor.assumeIsolated { self?.watch(event) }
+            return event
+        }
+        indexWatch.token = NotificationCenter.default.addObserver(forName: AppIndex.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sync(); self?.from.indexChanged() }
         }
         settingsWatch.token = NotificationCenter.default.addObserver(forName: Self.settingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.followSettings() }
@@ -127,6 +159,9 @@ final class WriterExtension: EditorExtension {
     func textChanged(edit: TextEdit) {
         textVersion += 1
         privacy?.textChanged()
+        holding?.cancel()
+        panel.close()
+        from.textChanged()
         sync()
     }
 
@@ -149,6 +184,7 @@ final class WriterExtension: EditorExtension {
     }
 
     private func handle(_ event: NSEvent) -> Bool {
+        holding?.cancel()
         guard let view = textView, !view.hasMarkedText() else { return false }
         sync()
         guard let keys, let key = keys.key(for: event, showing: suggester?.shown != nil) else { return false }
@@ -187,6 +223,7 @@ final class WriterExtension: EditorExtension {
 
     /// Esc puts the suggestion away: true when the press was used up here.
     func escape() -> Bool {
+        if panel.isOpen { panel.close(); return true }
         guard let suggester, suggester.shown != nil else { return false }
         suggester.clear()
         render()
@@ -206,6 +243,9 @@ final class WriterExtension: EditorExtension {
         view.closeUndoStep()
         view.breakUndoCoalescing()
         environment.markOutcome(shown.callID, .taken)
+        let whole = wordByWord?.call == shown.callID ? (wordByWord?.text ?? "") + text : text
+        wordByWord = (shown.callID, whole)
+        environment.ledger.wrote(whole, in: from.places?.path, isSuggestion: true)
         // `update` reports the rest of the line, or nothing.
         sync()
     }
@@ -234,6 +274,15 @@ final class WriterExtension: EditorExtension {
         let next = Signature(
             writing: s.writing, models: s.models, aiModel: s.aiModel, aiBaseURL: s.aiBaseURL, hasKey: currentKeyState())
         if next != signature { rebuild(next) }
+        let note = view.heldPage?.openEditor.note
+        if note != onPage {
+            onPage = note
+            panel.close()
+            from.pageChanged()
+        }
+        if isOn, let privacy {
+            from.follow(environment.places(view), rules: WriterSettingsMap.rules(from: s.writing), text: { [weak view] in view?.string }, mayRead: { privacy.mayRead() })
+        }
         guard let suggester, isOn else {
             // Put back what was taken over, once; a writer that is off
             // changes nothing.
@@ -263,14 +312,16 @@ final class WriterExtension: EditorExtension {
         guard WriterSettingsMap.isOn(next.writing, hasKey: next.hasKey), let privacy else { return }
         let models = WriterSettingsMap.models(next.writing, pinned: next.aiModel)
         let base = environment.baseClient()
-        let clients = WriterClients.make(models: models, base: base)
+        let clients = WriterClients.make(models: models, base: base) { [weak self] request in
+            Task { @MainActor in self?.from.didSend(request) }
+        }
         let suggester = Suggester(
             clients: clients, settings: WriterSettingsMap.suggest(from: next.writing, effort: base.config.reasoningEffort), clock: environment.clock,
             mayRead: { privacy.mayRead() },
             // The switch too: whatever turned it off, nothing leaves after.
-            mayReadAtSend: { [environment] in environment.settings().writing.on && privacy.mayReadNow() },
+            mayReadAtSend: { [environment, from] in environment.settings().writing.on && privacy.mayReadNow() && from.mayStillGo() },
             isBlackedOut: { BlackOut.holdsMark($0) },
-            parts: { [writing = next.writing] in WriterSettingsMap.parts(from: writing) })
+            parts: { [from] in from.plan.parts })
         suggester.onChange = { [weak self] in self?.render() }
         self.suggester = suggester
     }
@@ -298,7 +349,7 @@ final class WriterExtension: EditorExtension {
         let choices = suggester.choices
         if choices.count > 1 { strip.show(choices.map { ($0.model, $0.seconds, $0.isShown) }) } else { strip.isHidden = true }
         makeRoom(place(at: box, in: view), atCaret: caret, in: view, layer: layer)
-        lastShown = shown
+        if !wereShown.contains(shown.callID) { wereShown.append(shown.callID) }
     }
 
     /// The caret's box on the page, or nil while its line is not laid out.
@@ -382,12 +433,62 @@ final class WriterExtension: EditorExtension {
         reserved = wanted > 0 ? (wanted, line.location) : nil
     }
 
-    /// A call that left the page without being taken was passed.
+    /// What left the page without being taken was passed, the lines of the
+    /// other models too.
     private func outcome() {
-        guard let last = lastShown, suggester?.shown == nil else { return }
-        if !taken.contains(last.callID) { environment.markOutcome(last.callID, .passed) }
-        lastShown = nil
+        guard !wereShown.isEmpty, suggester?.shown == nil else { return }
+        for call in wereShown where !taken.contains(call) { environment.markOutcome(call, .passed) }
+        wereShown = []
     }
+
+    // MARK: - What it's writing from
+
+    /// ⌥ held over the faded words opens the panel. Any key ends it, so ⌥→
+    /// and ⌥\\ stay what they are.
+    private func watch(_ event: NSEvent) {
+        guard let view = textView, let window = view.window else { return }
+        guard event.type == .flagsChanged else {
+            if panel.isOpen, event.window === window, !panel.holds(event.locationInWindow) { panel.close() }
+            return
+        }
+        holding?.cancel()
+        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock) == .option, !panel.isOpen,
+              window.firstResponder === view, isOverWords(window.mouseLocationOutsideOfEventStream) else { return }
+        holding = Task { [weak self, holdTime] in
+            guard (try? await Task.sleep(for: holdTime)) != nil, let self, let window = self.textView?.window,
+                  self.isOverWords(window.mouseLocationOutsideOfEventStream) else { return }
+            self.openPanel()
+        }
+    }
+
+    /// Whether a place in the window is over the faded words.
+    func isOverWords(_ point: NSPoint) -> Bool {
+        guard !ghost.isHidden else { return false }
+        return ghost.convert(ghost.bounds, to: nil).insetBy(dx: -4, dy: -4).contains(point)
+    }
+
+    /// "Try it on a page": asks at the caret. Gives back why it can't.
+    func askNow() -> String? {
+        sync()
+        guard isOn else { return signature?.hasKey == false ? "There is no key for a model yet. Add one on the Models tab." : "Suggestions are off." }
+        guard privacy?.mayRead() == true else { return "The page in front is private. Open another one and try again." }
+        guard let view = textView, view.string.contains(where: \.isLetter) else { return "The page in front is empty. Write a line there and try again." }
+        guard view.selectedRange().length == 0, suggester?.nextRequest() != nil else { return "Put the caret where the text goes on and try again." }
+        perform(.suggestNow)
+        return nil
+    }
+
+    /// Why it can't be shown, for the person. Nil when it opened.
+    @discardableResult
+    func openPanel() -> String? {
+        guard isOn else { return "Suggestions are off, so nothing goes to a model." }
+        guard privacy?.mayRead() == true else { return "This page is private, so nothing of it goes to a model." }
+        panel.open()
+        return nil
+    }
+
+    /// The request to show in the panel.
+    var request: WriterRequest? { from.shown(next: suggester?.nextRequest()) }
 
     /// Faded, not dimmed: halfway between the violet every theme has for an
     /// AI's words and the theme's quiet text, so a paragraph that is only out
@@ -453,6 +554,23 @@ final class WriterExtension: EditorExtension {
     }
 
     // MARK: - The note behind a page
+
+    /// The page's note in the vault, and the index of that vault. Nil for a
+    /// note of another vault: its words don't mix with this one's.
+    static func places(for view: ContextTextView) -> WriterPlaces? {
+        guard let editor = view.heldPage?.openEditor, let note = editor.note, let source = NoteTableSource.of(editor.notes),
+              let url = editor.notes.url(of: note) else { return nil }
+        let vault = editor.notes.workspace().vault
+        if let last = lastPlace, last.url == url, last.places.vault.root == vault.root, last.reader === source.index.reader { return last.places }
+        guard let path = vault.relativePath(of: url) else { return nil }
+        let reader = source.index.vaultRoot == vault.root ? source.index.reader : nil
+        let places = WriterPlaces(vault: vault, path: path, reader: reader, skillUses: SkillPlaces.app?.uses)
+        lastPlace = (url, source.index.reader, places)
+        return places
+    }
+
+    /// The last answer: this is asked at every key.
+    private static var lastPlace: (url: URL, reader: IndexReader?, places: WriterPlaces)?
 
     static func privacy(for view: ContextTextView) -> WriterPrivacy {
         func editor() -> OpenEditor? { view.heldPage?.openEditor }

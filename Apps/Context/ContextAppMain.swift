@@ -45,6 +45,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         migrateObsidianSetting()
         let controller = ContextWindowController(index: AppIndex(databaseURL: IndexStore.defaultDatabaseURL()))
         main = controller
+        WritingHooks.controller = controller
         PackEnvironment.current.indexURL = IndexStore.defaultDatabaseURL()
         let status = ContextStatusItem()
         self.status = status

@@ -66,6 +66,12 @@ enum SettingsContributions {
                 if case .text(let v) = $1, let value = v.flatMap(C.init(rawValue:)) { $0[keyPath: path] = value }
             })
         }
+        // One tag on each line.
+        func lines(_ path: WritableKeyPath<WritingSettings, [String]>) -> Binding {
+            made({ .text($0[keyPath: path].joined(separator: "\n")) }, {
+                if case .text(let v) = $1 { $0[keyPath: path] = (v ?? "").split(separator: "\n").map(String.init) }
+            })
+        }
         func made(_ get: @escaping (WritingSettings) -> Value, _ set: @escaping (inout WritingSettings, Value) -> Void) -> Binding {
             Binding(title: SettingsRegistry.info(id)?.title ?? id, get: { get($0.writing) }, set: { set(&$0.writing, $1) })
         }
@@ -84,6 +90,9 @@ enum SettingsContributions {
             made({ .text($0.models.joined(separator: "\n")) }, {
                 if case .text(let v) = $1 { $0.models = (v ?? "").split(separator: "\n").map(String.init) }
             })
+        case "writing.roomTokens": number(\.roomTokens)
+        case "writing.learnFrom": lines(\.learnFrom)
+        case "writing.neverFrom": lines(\.neverFrom)
         case "writing.instructions":
             made({ .text($0.instructions) }, { if case .text(let v) = $1 { $0.instructions = v } })
         default: nil
