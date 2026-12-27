@@ -87,13 +87,60 @@ import Testing
 
     @Test func aNameIsFoundHoweverItIsWritten() {
         let names = ClientNames(["Nordlys Åpen", "Acme", "Orion", "[[Clients/Blue Heron|Heron]]", "AB"])
-        #expect(names.all == ["Nordlys Åpen", "Acme", "Orion", "Blue Heron"], "two letters are found everywhere")
+        #expect(names.all == ["Nordlys Åpen", "Acme", "Orion", "Blue Heron", "AB"])
         for text in ["nordlys apen", "NordlysÅpen", "#nordlys-apen", "the Nordlys report"] { #expect(names.found(in: text) == ["Nordlys Åpen"], "\(text)") }
         #expect(names.found(in: "Acme's, and two Acmes") == ["Acme"])
         #expect(names.found(in: "blue-heron.example") == ["Blue Heron"] && names.found(in: "the myblueheron app") == ["Blue Heron"])
         // Not a part of another word, not across two words, not a common first word.
         #expect(names.found(in: "an orionid, acmeist, blue sky, Blue, tab lets").isEmpty)
         #expect(ClientNames(["Larkin Sound"]).found(in: "a dark insound").isEmpty)
+    }
+
+    /// People write "Halden", whatever the client is called in full and
+    /// however the tag or the folder spells it.
+    @Test(arguments: [
+        ("halden shipping", "Halden"), ("halden-shipping", "Halden"), ("Halden Shipping", "halden"), ("The Halden Group", "Halden"), ("Acme Corp", "Acme"),
+        ("acme corp", "ACME"), ("Acme Logistics", "Acme"), ("EY", "EY"), ("ey", "EY"), ("H&M", "H&M"), ("BP plc", "BP"), ("Nord Lys AS", "Nord Lys"),
+        ("Target Corp", "Target"), ("Halden Shipping", "haldenvpn.example"), ("3M", "3M"),
+    ]) func anotherClientsShortNameKeepsAPageOut(_ client: String, _ written: String) {
+        var report = page("The Larkspur portal.")
+        report.clients = ["Larkspur Logistics"]
+        let plan = plan(report, [source("Theirs", .page, Self.prose("quiet") + " \(written) had it worse."), source("Mine")], clients: ["Larkspur Logistics", client])
+        #expect(plan.picks.map(\.id) == ["Mine"] && plan.leftOut.map(\.why) == ["it’s about \(client)"], "\(client): \(plan.leftOut)")
+        #expect(!plan.parts.systemText.lowercased().contains(written.lowercased()))
+    }
+
+    @Test func anOrdinaryWordIsNoClient() {
+        let names = ClientNames(["EY", "Target Corp", "United Inc", "New Horizons", "IT Partners", "Shell plc", "Northern Lights Group"])
+        let text = "They hit the target, eyed a shell, and united the company. New rules for IT. Northern winds."
+        #expect(names.found(in: text).isEmpty, "\(names.found(in: text))")
+        #expect(names.found(in: "the northern lights") == ["Northern Lights Group"])
+    }
+
+    @Test func aClientWrittenInTwoWaysIsOne() {
+        var report = page("The Larkspur portal.")
+        report.clients = ["Larkspur"]
+        var long = source("Long", .page, Self.prose("long") + " Larkspur did well.")
+        long.clients = ["Larkspur Logistics AS"]
+        let short = source("Short", .page, Self.prose("short") + " Larkspur did well.")
+        #expect(Set(plan(report, [long, short], clients: ["Larkspur", "Larkspur Logistics AS"]).picks.map(\.id)) == ["Long", "Short"])
+        report.clients = ["Larkspur Logistics"]
+        #expect(plan(report, [long, short], clients: ["larkspur", "Larkspur Logistics AS"]).picks.count == 2)
+        // Two of that name, so nobody can say which one it is.
+        let two = plan(report, [long, short], clients: ["Larkspur", "Larkspur Logistics AS", "Larkspur Foods"])
+        #expect(two.picks.isEmpty && two.leftOut.count == 2)
+        let names = ClientNames(["Halden", "Halden Shipping", "Target", "Target Foods"])
+        #expect(names.id("Halden") == names.id("the Halden Shipping Ltd") && names.id("Target") != names.id("Target Foods"))
+    }
+
+    /// The page became another client's after its parts were chosen.
+    @Test func aPageThatChangesItsClientIsSeen() {
+        let clients = ["Larkspur Logistics", "Halden Shipping"], then = page("The Larkspur portal.")
+        #expect(PartsPlanner.isForSameClients(page("The Larkspur portal. It held."), as: then, sources: [], clients: clients))
+        #expect(!PartsPlanner.isForSameClients(page("The Larkspur portal. Halden."), as: then, sources: [], clients: clients))
+        var theirs = then
+        theirs.clients = ["Halden Shipping"]
+        #expect(!PartsPlanner.isForSameClients(theirs, as: then, sources: [], clients: clients))
     }
 
     // MARK: Whose words they are
@@ -182,7 +229,24 @@ import Testing
         #expect(Passage.pick(from: "Two words.", least: 60, mostTokens: 200, aiMarks: []) == nil)
     }
 
+    /// The room is for the person's own writing, so what is left is used.
+    @Test func passagesGrowIntoTheRoomThatIsLeft() {
+        func long(_ id: String) -> PartsSource { source(id, .page, (0..<40).map { Self.prose("\(id.lowercased())\($0)x", 60) }.joined(separator: "\n\n")) }
+        let two = plan(page(), [long("A"), long("B")])
+        #expect(two.picks.count == 2 && (1_700...2_000).contains(Passage.tokens(two.parts.samples)), "\(two.picks.map(\.tokens))")
+        for pick in two.picks { #expect((150...Passage.mostWords).contains(Passage.count(pick.text))) }
+        #expect(plan(page(), [long("A"), long("B"), long("C"), long("D")]).picks.count == 3)
+    }
+
     // MARK: Skills, the voice note and facts
+
+    @Test func aHeadingThatSaysTheSameIsNotSentTwice() {
+        let plan = plan(page(), [
+            source("Mine", .voice, "# How I write\n\nShort words.", tags: []), source("Portal", .fact, "# portal\n\nIt runs 9.1.", tags: []),
+            source("Notes", .fact, "# The VPN\n\nIt runs too.", tags: []),
+        ])
+        #expect(plan.parts.voice == "Short words." && plan.parts.facts == "Portal\nIt runs 9.1.\n\nNotes\n# The VPN\n\nIt runs too.")
+    }
 
     @Test func threeSkillsGoWithTheirTextAndTheRestByName() {
         let skills = ["a", "b", "c", "d"].map { name -> PartsSource in
@@ -209,9 +273,30 @@ import Testing
         var page = page()
         page.clients = ["Larkspur"]
         let plan = plan(page, [table], clients: ["Larkspur", "Halden Shipping"])
-        #expect(plan.picks.map(\.why) == ["two rows in the table"])
+        #expect(plan.picks.map(\.why) == ["two of four rows in the table"] && plan.picks.map(\.files) == [["R1", "R3"]])
         #expect(plan.parts.facts == "Findings.base\n- R1: old build\n- R3: reset link")
-        #expect(self.plan(page, [table], clients: [], out: ["R3"]).parts.facts == "Findings.base\n- R1: old build")
+        #expect(plan.leftOut.map { "\($0.title), \($0.why)" } == ["R2, it’s about Halden Shipping", "R4, it’s private"], "what is missing can be seen")
+        let without = self.plan(page, [table], clients: [], out: ["R3"])
+        #expect(without.parts.facts == "Findings.base\n- R1: old build" && without.leftOut.contains { $0.id == "R3" && $0.isByHand })
+        // The page itself is no row, and many of a kind are one line.
+        table.rows = [row("Work/Now.md", "this"), row("R1", "old build")] + (5..<9).map { row("R\($0)", "x", "Halden Shipping") }
+        let many = self.plan(page, [table], clients: ["Larkspur", "Halden Shipping"])
+        #expect(many.picks.map(\.files) == [["R1"]] && many.leftOut.map { "\($0.title), \($0.why)" } == ["4 rows of Findings.base, it’s about Halden Shipping"], "\(many.leftOut)")
+    }
+
+    @Test func rowsSayAllTheyHaveWhereThereIsRoom() {
+        func row(_ id: String, _ words: Int) -> PartsSource {
+            var row = source(id, .fact, "- \(id): short", tags: [])
+            row.whole = "- \(id): short; " + Self.prose(id.lowercased(), words)
+            return row
+        }
+        var table = source("Findings", .fact, "", tags: [])
+        table.rows = [row("Ra", 50), row("Rb", 50)]
+        let all = plan(page(), [table])
+        #expect(all.picks.map(\.why) == ["two rows in the table"] && all.parts.facts.contains("rb40 held") && all.parts.facts.split(separator: "\n").count == 3)
+        table.rows = [row("Ra", 3_000), row("Rb", 3_000)]
+        let cut = plan(page(), [table])
+        #expect(cut.parts.facts.contains("ra0") && cut.parts.facts.contains("rb0") && Passage.tokens(cut.parts.facts) <= 800 && cut.parts.facts.hasSuffix("."))
     }
 
     // MARK: Room

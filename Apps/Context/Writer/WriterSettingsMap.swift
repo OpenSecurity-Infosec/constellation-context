@@ -43,15 +43,22 @@ enum WriterSettingsMap {
     /// the original.
     static func parts(from writing: WritingSettings) -> SuggestParts {
         var parts = SuggestParts()
-        parts.told = writing.instructions ?? ""
+        parts.told = told(writing) ?? ""
         parts.roomTokens = rules(from: writing).roomTokens
         return parts
+    }
+
+    /// What the person told it. What they saved while it was still added to the
+    /// original stands with the original, so it says what it said then.
+    static func told(_ writing: WritingSettings) -> String? {
+        guard let text = writing.instructions, text.contains(where: { !$0.isWhitespace }) else { return nil }
+        return writing.toldInFull ? text : SuggestParts.original + "\n\n" + text
     }
 
     /// How what goes along is chosen.
     static func rules(from writing: WritingSettings) -> PartsRules {
         var rules = PartsRules()
-        rules.told = writing.instructions ?? ""
+        rules.told = told(writing) ?? ""
         rules.learnFrom = writing.learnFrom
         rules.neverFrom = writing.neverFrom
         rules.roomTokens = min(max(roomTokens.lowerBound, writing.roomTokens), roomTokens.upperBound)

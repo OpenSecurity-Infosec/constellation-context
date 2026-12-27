@@ -319,10 +319,14 @@ final class WriterExtension: EditorExtension {
             clients: clients, settings: WriterSettingsMap.suggest(from: next.writing, effort: base.config.reasoningEffort), clock: environment.clock,
             mayRead: { privacy.mayRead() },
             // The switch too: whatever turned it off, nothing leaves after.
-            mayReadAtSend: { [environment, from] in environment.settings().writing.on && privacy.mayReadNow() && from.mayStillGo() },
+            mayReadAtSend: { [environment, from] system in
+                // The page itself last, with nothing to wait for after it.
+                await from.mayStillGo(system) && environment.settings().writing.on && privacy.mayReadNow()
+            },
             isBlackedOut: { BlackOut.holdsMark($0) },
             parts: { [from] in from.plan.parts })
         suggester.onChange = { [weak self] in self?.render() }
+        from.onReady = { [weak suggester] in suggester?.askAgain() }
         self.suggester = suggester
     }
 
@@ -492,11 +496,12 @@ final class WriterExtension: EditorExtension {
 
     /// Faded, not dimmed: halfway between the violet every theme has for an
     /// AI's words and the theme's quiet text, so a paragraph that is only out
-    /// of focus never looks like a suggestion. Navy comes out close to the
-    /// board's #939CD6. The accent is left out: in Paper and Forest it is the
+    /// of focus never looks like a suggestion. Navy has the
+    /// board's own color. The accent is left out: in Paper and Forest it is the
     /// opposite of violet, and the two together make gray.
     static func ghostColor(in theme: ColorTheme = ContextTheme.current) -> NSColor {
-        NSColor(name: "Context.\(theme.rawValue).suggestion") { appearance in
+        if theme == .navy { return ContextTheme.hex("939CD6") }
+        return NSColor(name: "Context.\(theme.rawValue).suggestion") { appearance in
             let dark = !theme.followsSystem || appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             let violet = ContextTheme.resolved(.strategy, in: theme, dark: dark)
             return violet.blended(withFraction: 0.5, of: ContextTheme.resolved(.tertiary, in: theme, dark: dark)) ?? violet

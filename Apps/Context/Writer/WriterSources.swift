@@ -48,11 +48,7 @@ enum WriterSources {
     private static let clientKeys = ["client", "clients", "customer", "customers"]
 
     static func find(_ places: WriterPlaces, text: String, learnFrom: [String], added: [String], ledger: WriterLedger) async -> WriterFound {
-        let document = MarkdownDocument(parsing: text), facts = IndexReader.facts(path: places.path, text: text)
-        var page = PartsPage(id: places.path, title: document.title, text: document.body)
-        page.tags = facts.tags
-        page.type = value("type", document).first
-        page.clients = clients(document, path: places.path, places.vault)
+        let page = page(text, places), facts = IndexReader.facts(path: places.path, text: text)
         var found = WriterFound(page: page)
         guard let gate = Gate(places.vault) else { return found }
         let learned = await ledger.marks(places.vault)
@@ -137,16 +133,16 @@ enum WriterSources {
                 source.why = "linked from this page"
                 keep(source)
             }
-            for (table, hashes) in await tables(in: document.body, places, reader, gate) {
+            for (table, hashes) in await tables(in: page.text, places, reader, gate) {
                 found.hashes.merge(hashes) { _, new in new }
                 keep(table)
             }
             if !isWhole {
                 // Some notes were not looked through for the names of clients,
                 // so only what says it is for this page's client may go.
-                let own = Set(page.clients.map { ClientNames.plain($0).lowercased() })
+                let known = ClientNames(names + page.clients), own = Set(page.clients.map(known.id))
                 for at in found.sources.indices where found.sources[at].kind != .skill && found.sources[at].kind != .voice && !found.sources[at].isAdded {
-                    if own.isEmpty || Set(found.sources[at].clients.map { ClientNames.plain($0).lowercased() }).isDisjoint(with: own) {
+                    if own.isEmpty || Set(found.sources[at].clients.map(known.id)).isDisjoint(with: own) {
                         found.sources[at].blocked = found.sources[at].blocked ?? "the vault is too large to check whose it is"
                     }
                 }
@@ -158,6 +154,16 @@ enum WriterSources {
             keep(source)
         }
         return found
+    }
+
+    /// The page as the chooser takes it.
+    static func page(_ text: String, _ places: WriterPlaces) -> PartsPage {
+        let document = MarkdownDocument(parsing: text)
+        var page = PartsPage(id: places.path, title: document.title, text: document.body)
+        page.tags = IndexReader.facts(path: places.path, text: text).tags
+        page.type = value("type", document).first
+        page.clients = clients(document, path: places.path, places.vault)
+        return page
     }
 
     static func facts(_ text: String) -> NoteSkillFacts { IndexReader.facts(path: "", text: text) }
@@ -216,12 +222,14 @@ enum WriterSources {
         func source(_ path: String, _ kind: PartsSource.Kind, title: String? = nil) -> (PartsSource, String?)? {
             guard let data = data(path) else { return nil }
             let url = vault.url(forRelativePath: path), name = NoteTableSource.linkName(path)
+            let saved = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let why = refusal(url, data) {
                 var source = PartsSource(id: path, kind: kind, title: title ?? name, text: "")
                 source.blocked = why
                 // To know whether it would have gone. The words stay here.
                 let document = MarkdownDocument(parsing: WriterSources.text(data) ?? "")
                 (source.tags, source.type) = (document.tags, WriterSources.value("type", document).first)
+                source.modified = WriterSources.day(document) ?? saved
                 return (source, nil)
             }
             guard let raw = WriterSources.text(data) else { return nil }
@@ -233,7 +241,7 @@ enum WriterSources {
                 text: BlackOut.cover(document.body).text.trimmingCharacters(in: .whitespacesAndNewlines), about: raw)
             source.tags = IndexReader.facts(path: path, text: raw).tags
             source.type = type
-            source.modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            source.modified = WriterSources.day(document) ?? saved
             source.clients = WriterSources.clients(document, path: path, vault)
             source.madeBy = WriterSources.value("opened_by", document).first
             return (source, WriterSources.hash(data))
@@ -253,6 +261,19 @@ enum WriterSources {
         let list = document.list(for: key)
         return (list.isEmpty ? [document.value(for: key)].compactMap(\.self) : list)
             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) }.filter { !$0.isEmpty }
+    }
+
+    /// The day a note says it is from. Its file's date is a new one after a
+    /// copy or a sync. Not a day to come: that is when something is due.
+    static func day(_ document: MarkdownDocument, now: Date = Date(), calendar: Calendar = .current) -> Date? {
+        for key in ["date", "created"] {
+            guard let words = value(key, document).first?.prefix(10) else { continue }
+            let parts = words.split(separator: "-").map { Int($0) }
+            guard words.count == 10, parts.count == 3, let year = parts[0], let month = parts[1], let day = parts[2], (1...12).contains(month), (1...31).contains(day),
+                  let date = calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12)) else { continue }
+            if date.timeIntervalSince(now) < 86_400 { return date }
+        }
+        return nil
     }
 
     // MARK: - Clients
@@ -284,7 +305,7 @@ enum WriterSources {
 
     /// The names of all clients, and false when some notes could not be looked
     /// at. No names without an index.
-    private static func names(of reader: IndexReader, _ vault: BaseVault) async -> ([String]?, Bool) {
+    static func names(of reader: IndexReader, _ vault: BaseVault, scan: Int = NoteRowQuery.mostScanned) async -> ([String]?, Bool) {
         var tests: [NoteRowFilter] = []
         for key in clientKeys { tests.append(.test(key: key, op: .isNotEmpty, value: "")) }
         for tag in ["client", "clients", "customer"] { tests.append(.test(key: "", op: .hasTag, value: tag)) }
@@ -293,7 +314,7 @@ enum WriterSources {
         func look(_ folder: String?) async -> Bool? {
             var offset = 0
             while true {
-                let query = NoteRowQuery(folder: folder, filter: filter, columns: clientKeys + ["tag"], offset: offset, limit: NoteRowQuery.mostPerPage, scanLimit: NoteRowQuery.mostScanned)
+                let query = NoteRowQuery(folder: folder, filter: filter, columns: clientKeys + ["tag"], offset: offset, limit: NoteRowQuery.mostPerPage, scanLimit: scan)
                 guard let page = try? await reader.rows(query, includePrivate: true) else { return nil }
                 for row in page.rows {
                     for key in clientKeys { found.formUnion((row.values[key] ?? []).map(ClientNames.plain)) }
@@ -309,6 +330,10 @@ enum WriterSources {
         if !isAll {
             // Too many notes for one look: folder by folder.
             for folder in top where folder.lastPathComponent != "Clipboard" { isWhole = await look(folder.lastPathComponent) == true && isWhole }
+            // And the notes in no folder, which can't be asked for alone.
+            let (loose, isRead) = looseNames(in: vault)
+            found.formUnion(loose)
+            isWhole = isWhole && isRead
         }
         for folder in top where ["clients", "customers"].contains(folder.lastPathComponent.lowercased()) {
             let each = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
@@ -316,6 +341,23 @@ enum WriterSources {
             found.formUnion(each.map { ClientNames.plain($0.lastPathComponent) }.filter { !notClients.contains($0.lowercased()) })
         }
         return (found.filter { !$0.isEmpty }.sorted(), isWhole)
+    }
+
+    /// The clients named by the notes at the top of the vault, read from the
+    /// files. False when one could not be read or there are too many.
+    static func looseNames(in vault: BaseVault, most: Int = 3_000) -> (names: Set<String>, isWhole: Bool) {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey]
+        guard let all = try? FileManager.default.contentsOfDirectory(at: vault.root, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]) else { return ([], false) }
+        let notes = all.filter { $0.pathExtension.lowercased() == "md" }
+        var names = Set<String>(), isWhole = notes.count <= most
+        for url in notes.prefix(most) {
+            guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true, (values.fileSize ?? .max) <= mostBytes,
+                  let text = (try? Data(contentsOf: url)).flatMap(WriterSources.text) else { isWhole = false; continue }
+            names.formUnion(clients(MarkdownDocument(parsing: text), path: url.lastPathComponent, vault))
+            // A tag in the text too, not only one in the front matter.
+            if text.contains("#") { names.formUnion(facts(text).tags.compactMap(clientTag)) }
+        }
+        return (names, isWhole)
     }
 
     // MARK: - Facts
@@ -374,6 +416,8 @@ enum WriterSources {
                 var words = ["- " + row.name] + cells
                 if !lead.isEmpty { words.append(lead) }
                 one.text = BlackOut.cover(words.joined(separator: "; ")).text
+                let all = source.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                if !all.isEmpty { one.whole = BlackOut.cover((["- " + row.name] + cells + [all]).joined(separator: "; ")).text }
                 return one
             }
             out.append((table, hashes))

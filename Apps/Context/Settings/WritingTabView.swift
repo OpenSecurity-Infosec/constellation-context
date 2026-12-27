@@ -299,7 +299,7 @@ struct WritingTabView: View {
                     .onAppear { tellFocused = true }
             } else {
                 ScrollView {
-                    Text(writing.instructions ?? SuggestParts.original)
+                    Text(WriterSettingsMap.told(writing) ?? SuggestParts.original)
                         .ctxLine(14)
                         .lineSpacing(6)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -310,9 +310,9 @@ struct WritingTabView: View {
                 if model.instructionsDraft != nil {
                     link("Done", .accent, id: "done") { model.commitInstructions() }
                 } else {
-                    link("Edit", .accent, id: "edit") { model.instructionsDraft = writing.instructions ?? SuggestParts.original }
+                    link("Edit", .accent, id: "edit") { model.instructionsDraft = WriterSettingsMap.told(writing) ?? SuggestParts.original }
                     Spacer()
-                    if writing.instructions != nil {
+                    if WriterSettingsMap.told(writing) != nil {
                         link("Put back the original", .secondary, id: "original") { model.setText("writing.instructions", nil) }
                     }
                 }

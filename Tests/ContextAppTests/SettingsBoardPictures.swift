@@ -62,6 +62,7 @@ import Testing
 
     @Test(.enabled(if: boardPicturesEnabled)) func board40Writing() throws {
         var settings = ContextSettings()
+        settings.writing.toldInFull = true
         settings.writing.instructions = "Continue the page in Sam\u{2019}s own voice. Match the samples for word choice, sentence length and tone. Stay with the point he\u{2019}s making. Never add a fact that isn\u{2019}t in the page or the notes. If you aren\u{2019}t sure where he\u{2019}s going, send nothing."
         try picture(40, tab: .writing, settings: settings) { model in
             var record = WriterRecord(kept: 0.8)
@@ -71,7 +72,10 @@ import Testing
             model.writing.tryIt = { nil }
         }
         // As it comes, with the original text and nothing counted.
-        try picture(340, tab: .writing, settings: ContextSettings()) { $0.writing.tryIt = { nil } }
+        try picture(340, tab: .writing, settings: ContextSettings()) {
+            $0.writerRecord = WriterRecord()
+            $0.writing.tryIt = { nil }
+        }
     }
 
     @Test(.enabled(if: boardPicturesEnabled)) func board44Ais() throws {

@@ -32,13 +32,14 @@ public enum PartsPlanner {
         let scale = min(1, Double(max(0, left)) / (room * (shares.voice + shares.skills + shares.pages + shares.facts)))
         func share(_ part: Double) -> Int { min(left, Int(room * part * scale)) }
 
-        func keep(_ source: PartsSource, title: String, why: String, text: String, block: String) {
+        func keep(_ source: PartsSource, title: String, why: String, text: String, block: String, files: [String]? = nil) {
             let tokens = Passage.tokens(block + "\n\n")
             left -= tokens
-            plan.picks.append(PartsPick(id: source.id, kind: source.kind, title: title, why: why, text: text, tokens: tokens))
+            plan.picks.append(PartsPick(id: source.id, kind: source.kind, title: title, why: why, text: text, tokens: tokens, files: files ?? [source.id]))
         }
         func leave(_ source: PartsSource, _ why: String, byHand: Bool = false) {
-            guard !plan.leftOut.contains(where: { $0.id == source.id && $0.kind == source.kind }) else { return }
+            // Once, also when it is both linked and a row.
+            guard !plan.leftOut.contains(where: { $0.id == source.id }) else { return }
             plan.leftOut.append(PartsLeftOut(id: source.id, kind: source.kind, title: source.title, why: why, isByHand: byHand))
         }
         /// Those of a kind that may go, in the order given.
@@ -54,7 +55,7 @@ public enum PartsPlanner {
 
         // How the person writes.
         if let voice = allowed(.voice).first {
-            let text = Passage.lines(of: voice.text.trimmingCharacters(in: .whitespacesAndNewlines), mostTokens: share(shares.voice) - 5)
+            let text = Passage.lines(of: Passage.body(of: voice.text, under: ["How I write", voice.title]), mostTokens: share(shares.voice) - 5)
             if !text.isEmpty {
                 plan.parts.voice = text
                 keep(voice, title: voice.title, why: voice.why, text: text, block: "How I write\n" + text)
@@ -84,37 +85,57 @@ public enum PartsPlanner {
         budget = share(shares.facts)
         let added = Set(sources.filter { $0.kind == .page && $0.isAdded }.map(\.id))
         for fact in allowed(.fact) where !added.contains(fact.id) {
-            var (text, why) = (fact.text, fact.why)
-            if let rows = fact.rows {
-                let open = rows.filter { gate.refusal(of: $0) == nil && !takenOut.contains($0.id) && $0.id != page.id }
+            var (text, why, files) = (Passage.body(of: fact.text, under: [fact.title]), fact.why, [fact.id])
+            if let rows = fact.rows?.filter({ $0.id != page.id }) {
+                var open: [PartsSource] = [], refused: [(why: String, rows: [PartsSource])] = []
+                for row in rows {
+                    if takenOut.contains(row.id) { leave(row, "you took it out", byHand: true); continue }
+                    guard let why = gate.refusal(of: row) else { open.append(row); continue }
+                    if let at = refused.firstIndex(where: { $0.why == why }) { refused[at].rows.append(row) } else { refused.append((why, [row])) }
+                }
+                for (why, rows) in refused {
+                    if rows.count < 3 { rows.forEach { leave($0, why) }; continue }
+                    var several = fact
+                    (several.id, several.title) = (fact.id + "#" + why, "\(rows.count) rows of \(fact.title)")
+                    leave(several, why)
+                }
                 guard !open.isEmpty else { continue }
                 var kept: [String] = []
+                func cost() -> Int { Passage.tokens(kept.joined(separator: "\n") + fact.title) + 5 }
                 for row in open {
-                    let line = row.text
-                    guard Passage.tokens((kept + [line]).joined(separator: "\n") + fact.title) + 5 <= budget else { break }
-                    kept.append(line)
+                    kept.append(row.text)
+                    if cost() > budget { kept.removeLast(); break }
+                }
+                // What is left is for more of each, the first ones first.
+                for at in kept.indices {
+                    guard let whole = open[at].whole else { continue }
+                    let more = Passage.lines(of: whole, mostTokens: Passage.tokens(kept[at]) + (budget - cost()) / (kept.count - at))
+                    if more.count > kept[at].count { kept[at] = more }
                 }
                 text = kept.joined(separator: "\n")
-                why = kept.count == 1 ? "a row in the table" : "\(spelled(kept.count)) rows in the table"
+                files = open.prefix(kept.count).map(\.id)
+                why = kept.count == rows.count
+                    ? (kept.count == 1 ? "the row in the table" : "\(spelled(kept.count)) rows in the table")
+                    : "\(spelled(kept.count)) of \(spelled(rows.count)) rows in the table"
             }
             let head = fact.title + "\n"
             text = Passage.lines(of: text.trimmingCharacters(in: .whitespacesAndNewlines), mostTokens: budget - Passage.tokens(head) - 3)
             guard !text.isEmpty else { continue }
             facts.append(head + text)
             budget -= Passage.tokens(head + text) + 1
-            keep(fact, title: fact.title, why: why, text: text, block: head + text)
+            keep(fact, title: fact.title, why: why, text: text, block: head + text, files: files)
         }
         plan.parts.facts = facts.joined(separator: "\n\n")
 
         // Pages like it. Their titles stay at home: the model is to hear how
         // they are written, not what they are about.
         budget = min(left, Int(room * shares.pages))
-        var passages: [String] = []
+        var passages: [(source: PartsSource, text: String)] = []
+        func head(_ place: Int) -> String { "Passage \(place + 1)\n" }
         let used = Set(plan.picks.map(\.id))
         let pages = allowed(.page).filter { !used.contains($0.id) }
         for (source, _) in pages.map({ ($0, gate.score($0, now: now)) }).sorted(by: { Self.isBefore($0, $1) }) where passages.count < mostPages || source.isAdded {
-            let head = "Passage \(passages.count + 1)\n"
-            let most = budget - Passage.tokens(head) - 3
+            let head = head(passages.count), most = budget - Passage.tokens(head) - 3
             guard most > (source.isAdded ? 20 : 80) else {
                 if source.isAdded { leave(source, "there is no room left for it") }
                 continue
@@ -123,11 +144,22 @@ public enum PartsPlanner {
                 if source.isAdded { leave(source, "it has no running text to learn from") }
                 continue
             }
-            passages.append(head + text)
+            passages.append((source, text))
             budget -= Passage.tokens(head + text) + 1
-            keep(source, title: source.title, why: gate.reason(source, now: now, calendar: calendar), text: text, block: head + text)
         }
-        plan.parts.samples = passages.joined(separator: "\n\n")
+        // The person set this room aside for their own writing: what is left
+        // of it makes the passages longer, the nearest page's first.
+        for at in passages.indices where budget > 0 {
+            let (source, text) = passages[at], had = Passage.tokens(text)
+            guard let more = Passage.pick(from: source.text, least: 1, mostWords: Passage.mostWords, mostTokens: had + budget - 1, aiMarks: aiMarks),
+                  more.count > text.count else { continue }
+            passages[at].text = more
+            budget -= Passage.tokens(more) - had
+        }
+        for (at, one) in passages.enumerated() {
+            keep(one.source, title: one.source.title, why: gate.reason(one.source, now: now, calendar: calendar), text: one.text, block: head(at) + one.text)
+        }
+        plan.parts.samples = passages.enumerated().map { head($0.offset) + $0.element.text }.joined(separator: "\n\n")
 
         // What the person did stands first, then what was nearest to going.
         let score = Dictionary(sources.map { ($0.id, gate.score($0, now: now)) }, uniquingKeysWith: max)
@@ -168,17 +200,25 @@ public enum PartsPlanner {
     /// names, else the one its text names. With more than one, or none, it is
     /// for nobody, and then no page that names a client goes along.
     static func clients(of page: PartsPage, names: ClientNames) -> Set<String> {
-        let said = Set(page.clients.map(key).filter { !$0.isEmpty })
+        func ids(_ clients: some Sequence<String>) -> Set<String> { Set(clients.map(names.id).filter { !$0.isEmpty }) }
+        let said = ids(page.clients)
         if !said.isEmpty { return said }
-        let titled = names.found(in: page.title)
-        if titled.count == 1 { return Set(titled.map(key)) }
-        let named = names.found(in: page.text)
-        return named.count == 1 ? Set(named.map(key)) : []
+        let titled = ids(names.found(in: page.title))
+        if titled.count == 1 { return titled }
+        let named = ids(names.found(in: page.text))
+        return named.count == 1 ? named : []
     }
 
-    static func key(_ client: String) -> String {
-        ClientNames.plain(client).folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-            .lowercased().filter { $0.isLetter || $0.isNumber }
+    private static func names(_ page: PartsPage, _ sources: [PartsSource], _ names: [String]) -> ClientNames {
+        ClientNames(names + page.clients + sources.flatMap { $0.clients + ($0.rows ?? []).flatMap(\.clients) })
+    }
+
+    /// Whether a page is still for the clients it was for when its parts were
+    /// chosen: what is for one client must not go along with a page that has
+    /// become another's.
+    public static func isForSameClients(_ now: PartsPage, as then: PartsPage, sources: [PartsSource], clients: [String]) -> Bool {
+        let names = names(then, sources, clients + now.clients)
+        return Self.clients(of: now, names: names) == Self.clients(of: then, names: names)
     }
 
     // MARK: - May it go, and how well does it fit
@@ -195,7 +235,7 @@ public enum PartsPlanner {
 
         init(page: PartsPage, sources: [PartsSource], names: [String], rules: PartsRules, aiMarks: Set<UInt64>, takenOut: Set<String>) {
             (self.page, self.rules, self.aiMarks) = (page, rules, aiMarks)
-            self.names = ClientNames(names + page.clients + sources.flatMap { $0.clients + ($0.rows ?? []).flatMap(\.clients) })
+            self.names = PartsPlanner.names(page, sources, names)
             own = PartsPlanner.clients(of: page, names: self.names)
             pageTags = Self.tags(page.tags, page.type)
             learn = Set(rules.learnFrom.map(PartsPlanner.tag).filter { !$0.isEmpty })
@@ -213,7 +253,7 @@ public enum PartsPlanner {
             if let tag = never.first(where: { PartsPlanner.has($0, in: tags) }) { return "it’s tagged #\(tag)" }
             var clients = names.found(in: [source.id, source.title, source.about, source.text].joined(separator: "\n"))
             clients.formUnion(source.clients.map(ClientNames.plain))
-            if let other = clients.filter({ !own.contains(PartsPlanner.key($0)) && !PartsPlanner.key($0).isEmpty }).sorted().first {
+            if let other = clients.filter({ !own.contains(names.id($0)) && !names.id($0).isEmpty }).sorted().first {
                 return "it’s about \(other)"
             }
             // The note on how the person writes is kept by an AI, for them.
@@ -247,9 +287,10 @@ public enum PartsPlanner {
             if isSameType(source) { score += 3 }
             let shared = Self.tags(source.tags, source.type).intersection(pageTags)
             score += Double(shared.intersection(learn).count) * 3 + Double(min(2, shared.subtracting(learn).count))
-            if let modified = source.modified { score += max(0, 1 - now.timeIntervalSince(modified) / (365 * 86_400)) }
+            if let modified = source.modified { score += min(1, max(0, 1 - now.timeIntervalSince(modified) / (365 * 86_400))) }
             score += 1 - AIWords.share(of: source.text, writtenByAI: aiMarks)
-            if Passage.count(source.text) < Passage.goodLength.lowerBound { score -= 2 }
+            // Of what no AI may see nobody knows here how long it is.
+            if source.blocked == nil, Passage.count(source.text) < Passage.goodLength.lowerBound { score -= 2 }
             return score
         }
 

@@ -94,7 +94,7 @@ enum SettingsContributions {
         case "writing.learnFrom": lines(\.learnFrom)
         case "writing.neverFrom": lines(\.neverFrom)
         case "writing.instructions":
-            made({ .text($0.instructions) }, { if case .text(let v) = $1 { $0.instructions = v } })
+            made({ .text(WriterSettingsMap.told($0)) }, { if case .text(let v) = $1 { ($0.instructions, $0.toldInFull) = (v, v != nil) } })
         default: nil
         }
     }

@@ -78,6 +78,7 @@ public struct SuggestChoice: Equatable, Sendable {
     private let clients: [ModelClient]
     private let clock: any SuggestClock
     private let mayRead: @MainActor @Sendable () -> Bool
+    private let mayReadAtSend: @MainActor @Sendable (_ system: String) async -> Bool
     private let isBlackedOut: @Sendable (String) -> Bool
     private let parts: @MainActor () -> SuggestParts
 
@@ -98,6 +99,8 @@ public struct SuggestChoice: Equatable, Sendable {
     /// isn't sent at all.
     private var running: [Int: (id: UUID, task: Task<Void, Never>)] = [:]
     private var waiting: [Int: (id: UUID, round: Round, byHand: Bool)] = [:]
+    /// What ends a model's request when it takes too long, one for each model.
+    private var limits: [Int: Task<Void, Never>] = [:]
     private var passedInARow = 0
     private var quietParagraph: Int?
     /// Tasks that haven't ended yet, cancelled ones too. For tests.
@@ -110,23 +113,22 @@ public struct SuggestChoice: Equatable, Sendable {
     ///     or asked, so it must be cheap: look up a stored answer, don't
     ///     read the note.
     ///   - mayReadAtSend: the same question, asked right before a request
-    ///     leaves. Pass one that skips any stored answer; nil asks `mayRead`.
+    ///     leaves, for each request by itself, with the start it holds. Pass
+    ///     one that skips any stored answer; nil asks `mayRead`. After a no
+    ///     that `askAgain` can make good, call that.
     ///   - isBlackedOut: whether a reply holds a blacked-out secret.
     public init(
         clients: [ModelClient], settings: SuggestSettings = SuggestSettings(), clock: any SuggestClock = SystemSuggestClock(),
         mayRead: @escaping @MainActor @Sendable () -> Bool,
-        mayReadAtSend: (@MainActor @Sendable () -> Bool)? = nil,
+        mayReadAtSend: (@MainActor @Sendable (_ system: String) async -> Bool)? = nil,
         isBlackedOut: @escaping @Sendable (String) -> Bool,
         parts: @escaping @MainActor () -> SuggestParts = { SuggestParts() }
     ) {
-        self.clients = clients.map { client in
-            var client = client
-            client.transport = PrivacyCheckedTransport(base: client.transport, mayRead: mayReadAtSend ?? mayRead)
-            return client
-        }
+        self.clients = clients
         self.settings = settings
         self.clock = clock
         self.mayRead = mayRead
+        self.mayReadAtSend = mayReadAtSend ?? { _ in mayRead() }
         self.isBlackedOut = isBlackedOut
         self.parts = parts
     }
@@ -254,8 +256,10 @@ public struct SuggestChoice: Equatable, Sendable {
     // MARK: - Asking
 
     private struct Round {
+        let id = UUID()
         var place: Place
-        var system: String
+        /// The page as it was when the round began. What goes along with it is
+        /// put together for each request, right before it leaves.
         var page: String
         var byHand: Bool
         var askedAll: Bool
@@ -264,6 +268,9 @@ public struct SuggestChoice: Equatable, Sendable {
         var current = 0
         /// The writer typed or took all of it.
         var isFinished = false
+        /// The models whose request was stopped right before it left.
+        var heldBack = Set<Int>()
+        var askedAgain = false
     }
 
     private func waitThenAsk() {
@@ -300,12 +307,19 @@ public struct SuggestChoice: Equatable, Sendable {
         stop()
         guard mayRead(), !clients.isEmpty else { return }
         settle(place)
-        let (system, page) = request(at: place)
-        round = Round(
-            place: place, system: system, page: page,
-            byHand: byHand, askedAll: settings.asksEveryModel
-        )
+        round = Round(place: place, page: request(at: place).page, byHand: byHand, askedAll: settings.asksEveryModel)
         ask(settings.asksEveryModel ? clients.indices : 0..<1, byHand: byHand)
+    }
+
+    /// What goes along was chosen again after a request with the old choice
+    /// was stopped: asks those models once more, while the cursor is still
+    /// where it was. Once only, so a file that changes all the time can't
+    /// keep it asking.
+    public func askAgain() {
+        guard let round, !round.heldBack.isEmpty, !round.askedAgain, typedSinceAsking(round) != nil else { return }
+        self.round?.askedAgain = true
+        self.round?.heldBack = []
+        ask(round.heldBack.sorted(), byHand: round.byHand)
     }
 
     /// What asking here sends, whoever asks. Nil without a page or a cursor,
@@ -321,13 +335,14 @@ public struct SuggestChoice: Equatable, Sendable {
         return (parts.systemText, parts.fitting(page, limit: settings.pageLimit))
     }
 
-    private func ask(_ models: Range<Int>, byHand: Bool) {
+    private func ask(_ models: some Sequence<Int>, byHand: Bool) {
         guard let round, mayRead() else { return stop() }
         for model in models {
             let id = UUID()
             waiting[model] = (id, round, byHand)
             sendWaiting(to: model)
-            start { [weak self, clock, limit = settings.answerWithinMilliseconds] in
+            limits[model]?.cancel()
+            limits[model] = start { [weak self, clock, limit = settings.answerWithinMilliseconds] in
                 guard (try? await clock.sleep(milliseconds: limit)) != nil, let self else { return }
                 if self.waiting[model]?.id == id { self.waiting[model] = nil }
                 if self.running[model]?.id == id { self.running[model]?.task.cancel() }
@@ -337,12 +352,21 @@ public struct SuggestChoice: Equatable, Sendable {
 
     private func sendWaiting(to model: Int) {
         guard running[model] == nil, let next = waiting.removeValue(forKey: model) else { return }
-        let task = start { [weak self, client = clients[model], cap = settings.outputCap] in
+        // Put together now, not when the round began: what the person took out
+        // since then is not in it.
+        let request = request(at: next.round.place)
+        var client = clients[model]
+        client.transport = PrivacyCheckedTransport(base: client.transport) { [weak self, mayReadAtSend, id = next.round.id] in
+            if await mayReadAtSend(request.system) { return true }
+            if let self, self.round?.id == id { self.round?.heldBack.insert(model) }
+            return false
+        }
+        let task = start { [weak self, client, cap = settings.outputCap] in
             do {
                 let began = Date()
                 // No timeout here: `ask` has one, on our clock.
                 let reply = try await client.complete(
-                    job: .suggest, system: next.round.system, user: next.round.page, maxOutputTokens: cap, timeout: 0)
+                    job: .suggest, system: request.system, user: request.page, maxOutputTokens: cap, timeout: 0)
                 self?.arrived(reply, seconds: Date().timeIntervalSince(began))
             } catch let error as ModelError {
                 if next.byHand, !Task.isCancelled, self?.mayRead() == true { self?.notice = error.message }
@@ -370,6 +394,7 @@ public struct SuggestChoice: Equatable, Sendable {
         for task in tasks { task.cancel() }
         tasks = []
         waiting = [:]
+        limits = [:]
         round = nil
         shown = nil
     }
@@ -466,7 +491,7 @@ private struct Place: Equatable {
 /// right before it is sent.
 private struct PrivacyCheckedTransport: ModelTransport {
     var base: any ModelTransport
-    var mayRead: @MainActor @Sendable () -> Bool
+    var mayRead: @MainActor @Sendable () async -> Bool
 
     func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
         // The one error the usage counts as nothing sent.

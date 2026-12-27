@@ -135,13 +135,105 @@ import Testing
         let url = d.desk.vault.url(forRelativePath: "Work/Autumn report.md")
         let text = try String(contentsOf: url, encoding: .utf8), count = d.transport.bodies.count
         try d.desk.saveOutside(text.replacingOccurrences(of: "tags: [report]", with: "tags: [report, private]"), to: url)
-        try await d.until("the model to be free") { (d.writer.suggester?.unfinishedTasks ?? 0) <= 1 }
+        try await d.free()
         let rounds = d.from.rounds
         d.tv.keyDown(with: d.key(42, "\\", flags: .option))
         try await d.until("a new choice") { d.from.rounds > rounds && !d.from.isLooking }
-        #expect(d.transport.bodies.count == count, "nothing left with it")
+        try await d.until("the question, asked again") { d.transport.bodies.count > count }
+        #expect(d.transport.bodies.dropFirst(count).allSatisfy { !$0.contains("autumn") }, "nothing left with it")
         #expect(d.leftOut["Autumn report"] == "it’s tagged #private")
         #expect(try await !d.ask().system.contains("autumn"))
+    }
+
+    /// Each request is checked for what it holds itself, not for what is
+    /// chosen by then.
+    @Test func noModelGetsAPageThatTurnedPrivate() async throws {
+        let d = try await WriterFromDesk(Self.page, Self.vault, models: ["a", "b", "c"]) { $0.settings.value.writing.askOthers = .everyTime }
+        defer { d.end() }
+        try await d.ask()
+        try await d.free()
+        #expect(d.transport.bodies.suffix(3).allSatisfy { $0.contains("autumn") })
+        let count = d.transport.bodies.count, url = d.desk.vault.url(forRelativePath: "Work/Autumn report.md")
+        try d.desk.saveOutside(String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "tags: [report]", with: "tags: [report, private]"), to: url)
+        d.tv.keyDown(with: d.key(42, "\\", flags: .option))
+        try await d.until("all three again") { d.transport.bodies.count >= count + 3 }
+        let after = d.transport.bodies.dropFirst(count)
+        #expect(after.allSatisfy { !$0.contains("autumn") } && d.leftOut["Autumn report"] == "it’s tagged #private")
+        let models = try after.map { try #require(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])["model"] as? String }
+        #expect(Set(models) == ["a", "b", "c"], "each is asked once more, without it: \(models)")
+    }
+
+    @Test func whatWasTakenOutDoesNotGoToTheNextModelEither() async throws {
+        let d = try await WriterFromDesk(Self.page, Self.vault, models: ["a", "b"])
+        defer { d.end() }
+        #expect(try await d.ask().system.contains("autumn"))
+        try await d.until("words") { d.shown != nil }
+        d.writer.openPanel()
+        d.from.takeOut("Work/Autumn report.md")
+        let promised = try #require(d.writer.request)
+        d.escape()
+        #expect(!d.writer.panel.isOpen && d.shown != nil)
+        let count = d.transport.bodies.count
+        d.tv.keyDown(with: d.key(48, "\t", flags: .control))
+        try await d.until("the second model") { d.transport.bodies.count > count }
+        let sent = try WriterFromDesk.read(#require(d.transport.bodies.last))
+        #expect(!sent.system.contains("autumn") && sent.system == promised.system && sent.page == promised.page, "what the panel said goes next")
+    }
+
+    /// The page is a row of its own table, and each save changes its file.
+    @Test func aPageInItsOwnTableStillGetsSuggestions() async throws {
+        let d = try await WriterFromDesk(Self.page.replacingOccurrences(of: "client: L", with: "kind: finding\nclient: L"), Self.vault)
+        defer { d.end() }
+        #expect(d.picked.contains("Findings"))
+        for word in ["One", "Two", "Three"] {
+            d.desk.type("\(word) more held. ", into: d.tv)
+            d.desk.controller.flushNow()
+            let rounds = d.from.rounds
+            #expect(try await d.ask().page.contains("\(word) more held."))
+            #expect(d.from.rounds == rounds, "the choice stands")
+        }
+        // A row that is refused may change too.
+        let theirs = d.desk.vault.url(forRelativePath: "Rows/Open door.md")
+        try d.desk.saveOutside(String(contentsOf: theirs, encoding: .utf8) + "More.\n", to: theirs)
+        let rounds = d.from.rounds
+        try await d.ask()
+        #expect(d.from.rounds == rounds && d.leftOut["Open door"] == "it’s about Halden Shipping" && d.leftOut["Quiet one"] == "no AI may see it", "\(d.leftOut)")
+    }
+
+    /// It turned into the other client's page a moment ago.
+    @Test func aPageThatBecomesAnotherClientsTakesNothingAlong() async throws {
+        let d = try await WriterFromDesk(Self.page, Self.vault)
+        defer { d.end() }
+        #expect(try await d.ask().system.contains("autumn"))
+        d.from.pause = .seconds(100_000)
+        let range = (d.tv.string as NSString).range(of: "Larkspur Logistics")
+        d.tv.insertText("Halden Shipping", replacementRange: range)
+        d.tv.setSelectedRange(NSRange(location: (d.tv.string as NSString).length, length: 0))
+        let count = d.transport.bodies.count
+        try await d.ask()
+        try await d.until("another choice") { d.from.plan.parts.systemText.contains("winter0") }
+        #expect(try await d.ask().system.contains("winter0"))
+        for body in d.transport.bodies.dropFirst(count) {
+            let system = try WriterFromDesk.read(body).system
+            #expect(!system.lowercased().contains("larkspur") && !system.contains("autumn"))
+        }
+    }
+
+    /// Too many notes for one look, and a client named only at the top.
+    @Test func aClientNamedOnlyAtTheTopOfABigVaultIsKnown() async throws {
+        var files = ["Halden.md": "---\nclient: Halden Shipping\n---\n# Halden\n", "Tagged.md": "# Tagged #client/orvik-marine\n"]
+        for n in 0..<8 { files["Work/\(n).md"] = "# \(n)\n" }
+        let d = try await WriterFromDesk("# Now\n\nIt held. ", files) { early in
+            for name in ["Halden.md", "Tagged.md"] {
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: early.vault.root.appendingPathComponent(name).path)
+            }
+        }
+        defer { d.end() }
+        let reader = try #require(d.index.reader)
+        let (names, isWhole) = await WriterSources.names(of: reader, d.desk.vault, scan: 9)
+        #expect(names == ["Halden Shipping", "orvik marine"] && isWhole, "\(names ?? [])")
+        #expect(await !WriterSources.names(of: reader, d.desk.vault, scan: 3).1, "a folder with too many is not whole")
+        #expect(!WriterSources.looseNames(in: d.desk.vault, most: 1).isWhole)
     }
 
     @Test func aWordTheWriterWroteIsNeverLearnedFrom() async throws {

@@ -6,6 +6,8 @@ import Foundation
 enum Passage {
     /// What a page of the person's should give, in words.
     static let goodLength = 150...400
+    /// How long one may get when there is room that nothing else takes.
+    static let mostWords = 800
 
     /// Nil when there is no prose in it, or not `least` words of it.
     static func pick(from body: String, least: Int, mostWords: Int = goodLength.upperBound, mostTokens: Int, aiMarks: Set<UInt64>) -> String? {
@@ -94,6 +96,16 @@ enum Passage {
         let digits = line.prefix(while: \.isNumber)
         if !digits.isEmpty, let mark = line.dropFirst(digits.count).first, ".)".contains(mark) { return true }
         return false
+    }
+
+    /// A note's text without its first line when that says only what stands
+    /// above it already.
+    static func body(of text: String, under titles: [String]) -> String {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines), line = text.prefix { !$0.isNewline }
+        guard line.hasPrefix("# ") else { return text }
+        let heading = line.dropFirst(2).trimmingCharacters(in: .whitespaces)
+        guard titles.contains(where: { $0.compare(heading, options: [.caseInsensitive]) == .orderedSame }) else { return text }
+        return text[line.endIndex...].trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// About four characters to a token, the way the client counts them.

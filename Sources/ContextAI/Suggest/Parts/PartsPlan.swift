@@ -31,6 +31,8 @@ public struct PartsSource: Equatable, Sendable, Identifiable {
     public var isAdded = false
     /// The rows of a table, when it is one. Each is checked by itself.
     public var rows: [PartsSource]?
+    /// A row with all of its text, for when there is room for more than `text`.
+    public var whole: String?
 
     public init(id: String, kind: Kind, title: String, text: String, about: String? = nil) {
         (self.id, self.kind, self.title, self.text) = (id, kind, title, text)
@@ -75,6 +77,8 @@ public struct PartsPick: Equatable, Sendable, Identifiable {
     public var text: String
     /// About how many tokens it adds to the request.
     public var tokens: Int
+    /// The files its text came from: itself, or the rows of a table.
+    public var files: [String]
 }
 
 public struct PartsLeftOut: Equatable, Sendable, Identifiable {

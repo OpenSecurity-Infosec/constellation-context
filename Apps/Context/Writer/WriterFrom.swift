@@ -46,6 +46,9 @@ final class WriterFrom {
     /// Whose use was written down already on this page.
     @ObservationIgnored private var noted = Set<String>()
     @ObservationIgnored private var isLeaving = false
+    /// A request was stopped. `onReady` is called once there is a choice again.
+    @ObservationIgnored private var isRefused = false
+    @ObservationIgnored var onReady: (() -> Void)?
 
     /// What of the page makes a new choice needed.
     struct Shape: Equatable, Sendable {
@@ -105,7 +108,7 @@ final class WriterFrom {
     private func forget() {
         looking?.cancel()
         checking?.cancel()
-        (found, chosenAt, sent, isLooking, noted, isLeaving) = (nil, nil, nil, false, [], false)
+        (found, chosenAt, sent, isLooking, noted, isLeaving, isRefused) = (nil, nil, nil, false, [], false, false)
     }
 
     /// The page's text changed: looks at it once the keys have rested.
@@ -146,6 +149,7 @@ final class WriterFrom {
             (self.found, self.chosenAt, self.isLooking) = (found, shape, false)
             self.rounds += 1
             self.choose()
+            self.tellReady()
         }
     }
 
@@ -197,27 +201,42 @@ final class WriterFrom {
 
     // MARK: - Sending
 
-    /// Asked right before a request leaves, on the main thread. Reads the few
-    /// files that are in it once more.
-    func mayStillGo() -> Bool {
+    /// Asked right before each request leaves, with the start it holds. It may
+    /// go only when that is what would be chosen now, so nothing goes that was
+    /// taken out since or was found changed for another model's request. Then
+    /// the files its text came from are read once more, off the main thread.
+    func mayStillGo(_ system: String) async -> Bool {
         isLeaving = true
-        guard let places, let found else { return true }
-        // A table goes by its rows; what is blocked was never in it.
-        var ids: [String] = []
-        for pick in plan.picks {
-            if let rows = found.sources.first(where: { $0.id == pick.id && $0.kind == pick.kind })?.rows {
-                ids += rows.filter { $0.blocked == nil }.map(\.id)
-            } else { ids.append(pick.id) }
-        }
-        guard WriterSources.mayStillGo(ids, found.hashes, in: places.vault) else {
+        guard system == plan.parts.systemText else { return refuse() }
+        guard let places, let found, !plan.picks.isEmpty else { return true }
+        let files = Array(Set(plan.picks.flatMap(\.files))), text = text()
+        let isSame = await Task.detached(priority: .userInitiated) {
+            guard WriterSources.mayStillGo(files, found.hashes, in: places.vault) else { return false }
+            return text.map { PartsPlanner.isForSameClients(WriterSources.page($0, places), as: found.page, sources: found.sources, clients: found.clients) } ?? false
+        }.value
+        guard places.isSamePage(as: self.places), system == plan.parts.systemText else { return refuse() }
+        guard isSame else {
             // Not what was chosen any more: without it from now on, and a new
             // choice as soon as it is read.
             self.found = nil
             choose()
             look()
-            return false
+            return refuse()
         }
         return true
+    }
+
+    private func refuse() -> Bool {
+        isRefused = true
+        // After the one who asked has heard the no.
+        if !isLooking { Task { tellReady() } }
+        return false
+    }
+
+    private func tellReady() {
+        guard isRefused, !isLooking else { return }
+        isRefused = false
+        onReady?()
     }
 
     /// What really left, after the passwords in it were covered.

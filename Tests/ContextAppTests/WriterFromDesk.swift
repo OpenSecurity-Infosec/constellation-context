@@ -90,10 +90,16 @@ final class WriterFromDesk {
         throw CancellationError()
     }
 
+    /// Every model has answered: only its time limit is still counted.
+    func free() async throws {
+        let most = settings.value.writing.askOthers == .everyTime ? settings.value.writing.models.count : 1
+        try await until("the models to be free") { (self.writer.suggester?.unfinishedTasks ?? 0) <= most }
+    }
+
     /// Asks by hand and gives back the request that left.
     @discardableResult
     func ask() async throws -> (system: String, page: String, body: String) {
-        try await until("the model to be free") { (self.writer.suggester?.unfinishedTasks ?? 0) <= 1 }
+        try await free()
         let before = transport.bodies.count
         tv.keyDown(with: key(42, "\\", flags: .option))
         try await until("a request") { self.transport.bodies.count > before && self.from.sent != nil }

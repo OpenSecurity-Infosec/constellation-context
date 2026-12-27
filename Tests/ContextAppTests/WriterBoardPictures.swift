@@ -88,8 +88,8 @@ import Testing
         """
         func times(_ text: String, _ count: Int) -> String { (0..<count).map { "\(text) That was day \($0 + 1)." }.joined(separator: "\n\n") }
         return [
-            "Work/Autumn report, summary.md": "---\ntags: [report]\ntype: report\n---\n# Autumn report, summary\n\n" + times(summary, 4),
-            "Work/Birch retest, letter.md": "---\ntags: [report]\n---\n# Birch retest, letter\n\n" + times(letter, 4),
+            "Work/Autumn report, summary.md": "---\ntags: [report]\ntype: report\ndate: 2026-10-16\n---\n# Autumn report, summary\n\n" + times(summary, 7),
+            "Work/Birch retest, letter.md": "---\ntags: [report]\ndate: 2026-11-20\n---\n# Birch retest, letter\n\n" + times(letter, 9),
             "Work/Call with Priya.md": "# Call with Priya\n\n#report #private\n\n" + letter,
             "Work/Larkspur draft 1.md": "---\ntags: [report]\nclient: Larkspur\n---\n# Larkspur draft 1\n\n" + writerProse("draft", 300),
             "Larkspur findings.base": "filters:\n  and:\n    - kind == \"finding\"\nviews:\n  - type: table\n    name: All\n    order: [file.name, severity, where]\n",
@@ -101,7 +101,7 @@ import Testing
     }
 
     private func fromDesk() async throws -> WriterFromDesk {
-        let text = Self.text.replacingOccurrences(of: "# What we", with: "---\nclient: Larkspur\ntags: [report]\ntype: report\n---\n# What we") + "\n\n![[Larkspur findings.base]]\n"
+        let text = Self.text.replacingOccurrences(of: "# What we", with: "---\nclient: Larkspur\ntags: [report]\n---\n# What we") + "\n\n![[Larkspur findings.base]]\n"
         let d = try await WriterFromDesk(text, Self.fromVault(), size: boardWindowSize, after: [NoteTableExtension()]) { early in
             early.ledger.wrote(writerProse("draft", 300), in: nil)
             early.transport.reply = { _, _ in "they’re a way in: look up the build, find one old reset email, and you’re signed in as somebody else." }
