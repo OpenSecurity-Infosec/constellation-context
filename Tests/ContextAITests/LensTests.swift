@@ -1,0 +1,264 @@
+@testable import ContextAI
+import Foundation
+import Testing
+
+/// Answers with what it is told, and keeps each request.
+private final class LensTransport: ModelTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _bodies: [String] = []
+    let answer: String
+    init(_ answer: String) { self.answer = answer }
+    var bodies: [String] { lock.withLock { _bodies } }
+
+    func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
+        lock.withLock { _bodies.append(String(decoding: body, as: UTF8.self)) }
+        return (200, try JSONSerialization.data(withJSONObject: ["model": "m", "choices": [["message": ["content": answer]]]]))
+    }
+}
+
+/// The page of board 25.
+private let findings = """
+# Larkspur findings
+
+The gateway runs 9.1.4 build 2207, out of support since March, and prints that on /remote/login.
+
+| Finding | Severity | Evidence |
+| --- | --- | --- |
+| Password reset link never expires | High | No TTL on token |
+| Session survives sign-out | Medium | JWT not revoked |
+
+Note to self: Tom was annoyed about the VPN one. Go easy.
+"""
+
+@Suite struct LensPageTests {
+    private func kinds(_ text: String) -> [LensPassage.Kind] { LensPage.read(text).passages.map(\.kind) }
+
+    @Test func everyLineIsKnownForWhatItIs() {
+        #expect(kinds(findings) == [.title, .text, .head, .rule, .row, .row, .text])
+        #expect(kinds("---\ntype: report\n---\n# T\n\ntext here\n- item\n1. one\n> said\n## H\n***\n```\n| a | b |\n```\n%% mine %%\n![[a.png]]\n#one #two\n<!--\nx\n-->\nend")
+            == [.properties, .properties, .properties, .title, .text, .item, .item, .quote, .heading(2), .rule, .code, .code, .code, .comment, .other, .other, .comment, .comment, .comment, .text])
+        // Without an end it is a rule and no header.
+        #expect(kinds("T\n---\ntext")[1] == .rule)
+        #expect(kinds("").isEmpty && kinds("\n\n").isEmpty)
+    }
+
+    @Test func aRowHasItsCellsAndTheirPlaces() throws {
+        let page = LensPage.read(findings), row = page.passages[4], ns = findings as NSString
+        #expect(row.cells.map(\.words) == ["Password reset link never expires", "High", "No TTL on token"])
+        #expect(row.cells.map { ns.substring(with: $0.range) } == row.cells.map(\.words))
+        #expect(row.columns == ["Finding", "Severity", "Evidence"] && row.table == 0)
+        // A severity alone is never said another way.
+        #expect(row.openCells == [0, 2])
+        let other = LensPage.read("T\na | `b|c` | [[N\\|the note]]\n--|--|--\n1 | 2 | 3\n\n| x |\n|--|\n| y |").passages
+        #expect(other[1].cells.map(\.words) == ["a", "b|c", "the note"])
+        #expect(other.map(\.table) == [nil, 0, 0, 0, 1, 1, 1])
+    }
+
+    @Test func aPlaceOnThePageFindsItsLine() {
+        let page = LensPage.read(findings), ns = findings as NSString
+        #expect(page.index(at: ns.range(of: "9.1.4").location) == 1)
+        #expect(page.index(at: ns.range(of: "9.1.4").location - 10) == 1)
+        #expect(page.index(at: ns.range(of: "\n\nThe gateway").location + 1) == nil, "an empty line")
+        #expect(page.index(at: ns.length + 9) == nil)
+    }
+
+    @Test func marksAreNoWords() {
+        #expect(LensText.plain("**Bold** and *slanted* `code` [words](https://x.y) [[Note|name]] [[Other]] 2 * 3 * 4 a_b_c") == "Bold and slanted code words name Other 2 * 3 * 4 a_b_c")
+    }
+
+    @Test(arguments: [
+        "Note to self: Tom was annoyed.", "- [ ] **Note to self:** Tom", "> notes to self", "TODO ask Tom", "Private: he is leaving", "Upgrade done (note to self: ask Tom)",
+        "Don’t send this before Friday", "Internal: margin is thin", "Notiz an mich: Tom fragen", "| Admin page | High | note to self: check again |", "ask #private/x",
+    ]) func aNoteToOneselfIsKnown(line: String) {
+        let head = line.hasPrefix("|") ? "| a | b | c |\n|--|--|--|\n" : ""
+        #expect(LensPage.read("T\n\n\(head)\(line)\n").passages.last?.isForSelf == true)
+    }
+
+    @Test(arguments: ["Todoist is used by the team.", "The internal network is flat.", "Private keys are readable by everyone.", "Selfridges is a shop.", "Internal IP 10.0.0.4 answers."])
+    func otherWordsAreNot(line: String) {
+        #expect(LensPage.read("T\n\n\(line)\n").passages.last?.isForSelf == false)
+    }
+
+    @Test func whatBelongsToANoteToOneselfIsLeftOutToo() {
+        func own(_ text: String) -> [String] { LensPage.read("T\n\n" + text).passages.filter(\.isForSelf).map(\.words) }
+        // The next line of the same thought, but nothing after an empty line.
+        #expect(own("Note to self: Tom is cross.\nGo easy.\n\nThe page.") == ["Note to self: Tom is cross.", "Go easy."])
+        #expect(own("- Note to self: Tom\n  - why he is\n- the fix") == ["Note to self: Tom", "why he is"])
+        #expect(own("## Internal\nmargin\n### more\nx\n## Fix\nupdate") == ["Internal", "margin", "more", "x"])
+        #expect(own("## Internal network\nflat").isEmpty)
+    }
+
+    @Test func aLongPageIsReadQuickly() {
+        let text = "# T\n" + String(repeating: "| Admin page is **reachable** from guest Wi-Fi | High | 443 open from VLAN 40 |\nA line with [[a link]] and some words in it.\n", count: 6_000)
+        let start = ContinuousClock.now
+        #expect(LensPage.read(text).passages.count == 12_001)
+        #expect(ContinuousClock.now - start < .seconds(20))
+    }
+}
+
+@Suite struct LensGuardTests {
+    private func holds(_ answer: String, _ page: String, known: Set<String> = []) -> Bool { LensGuard.holds(answer, original: page, known: known) }
+
+    @Test func numbersStayWithWhatTheyCount() {
+        let page = "The gateway runs 9.1.4 build 2207 and a token lives 72 hours, or 10,000 calls."
+        #expect(holds("Your remote sign-in is on 9.1.4, build 2207, and a link lives 72 hours or 10000 calls.", page))
+        #expect(!holds("Your remote sign-in is on 9.1.5, build 2207, and a link lives 72 hours or 10,000 calls.", page))
+        #expect(!holds("Your remote sign-in is old.", page), "a number that is gone")
+        #expect(!holds("It is on 9.1.4, build 2207, and a link lives 72 days or 10,000 calls.", page), "another unit")
+        #expect(!holds("It is on 9.1.4, build 2207; a link lives 72 hours or 10,000 calls. Fix: 2 days.", page), "one more")
+        #expect(!holds("It costs $500 by 8 AM.", "It costs €500 by 8 PM."))
+        #expect(holds("It takes 72-hour shifts.", "It takes 72 hours."))
+        #expect(!holds("5% of them", "5 of them"))
+    }
+
+    @Test func numbersInWordsCountToo() {
+        #expect(holds("We found 3 ways in.", "There are three ways in."))
+        #expect(!holds("We found many ways in.", "There are three ways in."))
+        #expect(!holds("Two of them matter.", "Some of them matter."))
+        #expect(holds("The link works for days.", "The one link still works for days."), "one counts nothing here")
+        #expect(!holds("It takes a day.", "It takes one day."))
+    }
+
+    @Test func severitiesStayInTheirOrder() {
+        #expect(holds("This is High: guests get in.", "Rated high, guest reachable."))
+        #expect(!holds("This is medium: guests get in.", "Rated high, guest reachable."))
+        #expect(!holds("Guests get in.", "Rated high, guest reachable."))
+        #expect(!holds("Guests get in, which is critical.", "Guest reachable."))
+        #expect(!holds("3 high and 2 low ones", "2 high and 3 low ones"), "changed places")
+        #expect(holds("Traffic is higher now.", "There is more traffic now."))
+    }
+
+    @Test func namesStay() {
+        let page = "The portal at Larkspur is run by Tom Baker with SonicWall since March."
+        #expect(holds("At Larkspur, Tom Baker has looked after the SonicWall box since March.", page))
+        #expect(!holds("Tom Baker has looked after the SonicWall box since March.", page))
+        #expect(!holds("At Larkspur, Tim Baker has looked after the SonicWall box since March.", page))
+        #expect(!holds("At Larkspur, Tom Baker of Halden has looked after the SonicWall box since March.", page))
+        #expect(!holds("The box asked Priya.", "The box asked him."))
+        #expect(!holds("Today Ada tells Tom.", "Today Tom tells Ada."), "changed places")
+        // Short words of the trade may go, and nobody is called VPN.
+        #expect(holds("The link never runs out", "No TTL on token"))
+        #expect(holds("Your VPN page shows it.", "The portal shows it."))
+        #expect(!holds("Reachable by everyone", "Reachable from IBM"))
+    }
+
+    @Test func aNameAtTheStartOfASentenceIsKnownFromThePage() {
+        let known = LensGuard.names(ofPage: "We called Larkspur.\nthen Tom came. Passwords are weak.")
+        #expect(known == ["Larkspur", "Tom"])
+        #expect(!holds("Somebody was cross.", "Tom was cross.", known: known))
+        #expect(holds("Weak passwords.", "Passwords are weak.", known: known))
+        #expect(holds("It was Tom’s idea.", "Tom had the idea.", known: known))
+    }
+
+    @Test func aHeadingInCapitalsHasNoNamesButTheKnownOnes() {
+        #expect(holds("Guests can open the admin page", "Admin Page Reachable From Guest Network"))
+    }
+
+    @Test func germanNounsAreNoNames() {
+        #expect(holds("Gäste kommen ohne Kennwort auf die Seite der Verwaltung.", "Die Verwaltungsseite ist für jeden Gast ohne ein Passwort im Netzwerk erreichbar."))
+    }
+
+    /// A11: twenty findings, and whatever a model does to a number, a name or
+    /// a severity is caught.
+    @Test func noChangedNumberNameOrSeverityGetsThroughIn20Findings() {
+        for index in 1...20 {
+            let severity = ["Critical", "High", "Medium", "Low"][index % 4], who = ["Tom", "Priya", "Ada", "Halden"][index % 4]
+            let page = "Port \(8000 + index) of the box that \(who) runs is open, rated \(severity), for \(index + 12) days."
+            let good = "The box that \(who) looks after leaves door \(8000 + index) open, a \(severity) risk, for \(index + 12) days."
+            #expect(holds(good, page), "a name may stand elsewhere in the sentence")
+            let kept = "Door \(8000 + index) of the box that \(who) looks after is open, a \(severity) risk, for \(index + 12) days."
+            #expect(holds(kept, page))
+            for (old, new) in [("\(8000 + index)", "\(9000 + index)"), (who, "Bob"), (severity, severity == "Low" ? "Medium" : "Low"), ("\(index + 12) days", "\(index + 13) days"), ("days", "weeks"), (" a \(severity) risk,", "")] {
+                #expect(!holds(kept.replacingOccurrences(of: old, with: new), page), "\(old) to \(new)")
+            }
+        }
+    }
+}
+
+@Suite struct LensAskerTests {
+    private let page = LensPage.read(findings)
+    private var under: [LensPassage] { [1, 4, 5, 6].map { page.passages[$0] } }
+
+    private func ask(_ answer: String, _ passages: [LensPassage]? = nil, lens: Lens = .client, isPrivate: @escaping @Sendable (String) -> Bool = { _ in false },
+                     refusal: @escaping @Sendable () async -> AIActionError? = { nil }) async throws -> ([LensAnswer], [String]) {
+        let transport = LensTransport(answer)
+        let asker = LensAsker(
+            client: ModelClient(config: ModelConfig(baseURL: URL(string: "https://example.invalid/v1")!, model: "m"), apiKey: "k", transport: transport),
+            textGuard: TextGuard(isPrivate: isPrivate, cover: { $0.replacingOccurrences(of: "hunter2", with: "[blacked out]") }, holdsMark: { $0.contains("[blacked out]") }))
+        return (try await asker.read(passages ?? under, through: lens, known: LensGuard.names(ofPage: findings), refusal: refusal), transport.bodies)
+    }
+
+    private func words(_ answer: LensAnswer) -> [String]? {
+        guard case .reading(let reading) = answer else { return nil }
+        return reading.cells.map { $0.map(\.text).joined() }
+    }
+
+    private let good = #"""
+    {"items":[
+      {"id":1,"text":"Your remote sign-in runs 9.1.4, build 2207, which its maker stopped fixing in March, and it tells visitors so."},
+      {"id":2,"cells":["Old reset links still open accounts","Low","The link never runs out"]},
+      {"id":3,"cells":["Signing out doesn’t fully sign you out","Medium","The old sign-in stays good"]}]}
+    """#
+
+    @Test func onlyWhatIsUnderItIsSentAndTheRowKeepsItsSeverity() async throws {
+        let (answers, bodies) = try await ask(good)
+        #expect(bodies.count == 1)
+        #expect(words(answers[0])?.first?.hasPrefix("Your remote sign-in") == true)
+        // The model said Low. That cell is the page's own, whatever it says.
+        #expect(words(answers[1]) == ["Old reset links still open accounts", "High", "The link never runs out"])
+        #expect(words(answers[2])?[1] == "Medium")
+        // The note to oneself didn't go, and neither did the title.
+        #expect(answers[3] == .differs)
+        #expect(!bodies[0].contains("annoyed") && !bodies[0].contains("Larkspur findings"))
+        #expect(bodies[0].contains("Password reset link never expires") && bodies[0].contains("Severity"))
+    }
+
+    @Test func anAnswerThatDiffersShowsThePagesWords() async throws {
+        let bad = good.replacingOccurrences(of: "9.1.4", with: "9.2").replacingOccurrences(of: "The link never runs out", with: "Fix: 2 days")
+        let (answers, _) = try await ask(bad)
+        #expect(answers[0] == .differs && answers[1] == .differs)
+        #expect(words(answers[2]) != nil, "the others show")
+        // Too few cells, one missing, and no text at all.
+        #expect(try await ask(#"{"items":[{"id":2,"cells":["a b","High"]},{"id":3}]}"#).0 == [.differs, .differs, .differs, .differs])
+    }
+
+    @Test func anAnswerThatIsNoneIsAnError() async throws {
+        await #expect(throws: LensError.unusable) { _ = try await ask("I can't do that.") }
+    }
+
+    @Test func riskyMarksThePagesOwnWords() async throws {
+        let reply = #"{"items":[{"id":1,"words":"out of support since March","why":"nothing here proves it"},{"id":2,"words":"never made up","why":"x"},{"id":3,"words":"JWT not revoked","why":"3 clients saw it"}]}"#
+        let (answers, _) = try await ask(reply, lens: .risky)
+        guard case .reading(let first) = answers[0] else { Issue.record("no reading"); return }
+        #expect(first.cells[0].filter { $0.style != .remark }.map(\.text).joined() == under[0].words, "not a letter of the page is other")
+        #expect(first.cells[0].contains(LensPiece("out of support since March", .marked)))
+        #expect(answers[1] == .differs, "words that aren't there")
+        #expect(answers[2] == .differs, "a number of its own")
+        #expect(try await ask(#"{"items":[]}"#, lens: .risky).0.prefix(3) == [.nothing, .nothing, .nothing])
+    }
+
+    @Test func nothingPrivateGoes() async throws {
+        let (answers, bodies) = try await ask(good, isPrivate: { $0.contains("gateway") })
+        #expect(answers[0] == .differs && bodies.allSatisfy { !$0.contains("gateway runs") })
+        // Refused at the last moment: nothing leaves.
+        await #expect(throws: AIActionError.privateNote) { _ = try await ask(good, refusal: { .privateNote }) }
+        #expect(try await ask(good, [page.passages[6]]).1.isEmpty)
+        #expect(try await ask(good, lens: .changed).1.isEmpty)
+    }
+
+    @Test func aPasswordIsBlackedOutAndTheMarkNeverComesBack() async throws {
+        let text = LensPage.read("T\nThe box opens with hunter2 for everyone.\n").passages
+        let (answers, bodies) = try await ask(#"{"items":[{"id":1,"text":"Anyone gets in with [blacked out]."}]}"#, [text[1]])
+        #expect(answers == [.differs])
+        #expect(bodies.count == 1 && !bodies[0].contains("hunter2"))
+    }
+
+    @Test func theKeyIsLensPassageAndModel() {
+        let row = page.passages[4]
+        #expect(Lens.client.key(row, model: "a") == Lens.client.key(row, model: "a"))
+        #expect(Set([Lens.client.key(row, model: "a"), Lens.risky.key(row, model: "a"), Lens.client.key(row, model: "b"), Lens.client.key(page.passages[5], model: "a")]).count == 4)
+        // The same row further down is the same passage, and under another head it isn't.
+        #expect(LensPage.read("\n\n" + findings).passages[4].hash == row.hash)
+        #expect(LensPage.read(findings.replacingOccurrences(of: "Evidence", with: "Fix")).passages[4].hash != row.hash)
+    }
+}
