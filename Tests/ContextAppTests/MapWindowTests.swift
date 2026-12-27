@@ -256,7 +256,8 @@ final class MapDesk {
         #expect(lights.count == 11)
         for light in lights {
             light.removeAllAnimations()
-            (light.opacity, light.strokeStart, light.strokeEnd) = (1, 0.4, 0.6)
+            // The whole way: a layer measures a part of a curve its own way.
+            (light.opacity, light.strokeStart, light.strokeEnd) = (1, 0, 1)
         }
         let picture = try windowPicture(try #require(desk.view.window))
         let frame = desk.view.frameShown
