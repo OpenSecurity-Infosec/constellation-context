@@ -272,6 +272,20 @@ import Testing
 
     // MARK: What is pointed at
 
+    @Test func pointingExcludesControlsHeadersAndOverlappingPanes() {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 600)
+        let layout = WalkthroughLayout(panes: [0: CGRect(x: 0, y: -200, width: 390, height: 520),
+                                               1: CGRect(x: 0, y: 310, width: 390, height: 340)],
+                                       controls: CGRect(x: 16, y: 510, width: 358, height: 52))
+        func hit(_ y: CGFloat) -> Int? { layout.pane(at: CGPoint(x: 85, y: y), in: bounds) }
+        #expect(hit(20) == nil)
+        #expect(hit(75) == 0)
+        #expect(hit(315) == nil)
+        #expect(hit(340) == 1)
+        #expect(hit(530) == nil)
+        #expect(hit(635) == nil)
+    }
+
     @Test func pointingPreviewsStayOnTheirOwnStepAndLeaveTheEditorAlone() async throws {
         let desk = try Desk("My page")
         defer { close(desk) }
@@ -282,7 +296,10 @@ import Testing
         let tour = Walkthrough(title: "Two pages", steps: [step, step])
         try #require(page.presentWalkthrough(try envelope(.walkthrough(tour))))
         let model = try #require(page.walkthrough?.model)
-        try await until("both panes") { model.isReady }
+        try await until("both panes") { model.isReady && model.layout.panes.count == 2 && !model.layout.controls.isEmpty }
+        let bounds = try #require(page.walkthrough?.view?.bounds)
+        let pane = try #require(model.layout.panes[0])
+        #expect(model.layout.pane(at: CGPoint(x: pane.midX, y: pane.minY + 60), in: bounds) == 0)
         let id = try #require(model.beginPointing())
         for time in stride(from: 0, through: 700, by: 50) {
             model.observe(pane: time < 350 ? 0 : 1, at: time, during: id)
@@ -292,6 +309,12 @@ import Testing
         #expect(model.badges(for: 0) == ["1", "2?"])
         #expect(model.badges(for: 1).isEmpty)
         #expect(page.window.firstResponder === responder && view.selectedRange() == selection)
+        let interrupted = try #require(model.beginPointing())
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: page.window)
+        #expect(!model.isPointing(during: interrupted))
+        let resizing = try #require(model.beginPointing())
+        model.layout.controls.origin.x += 2
+        #expect(!model.isPointing(during: resizing))
         let stale = try #require(model.beginPointing())
         for time in stride(from: 0, through: 300, by: 50) { model.observe(pane: 0, at: time, during: stale) }
         model.next()

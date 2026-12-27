@@ -24,6 +24,29 @@ enum WalkthroughLook {
     static let pointerLine: CGFloat = 3
 }
 
+/// In the walkthrough's own coordinate system, including scroll offsets.
+/// The header, the controls and the area between panes have no target.
+struct WalkthroughLayout: Equatable {
+    var panes: [Int: CGRect] = [:]
+    var controls = CGRect.zero
+
+    func pane(at point: CGPoint, in bounds: CGRect) -> Int? {
+        guard bounds.contains(point), point.y >= WalkthroughLook.header, !controls.isEmpty,
+              !controls.contains(point) else { return nil }
+        let hits = panes.filter { $0.value.contains(point) }
+        return hits.count == 1 ? hits.first?.key : nil
+    }
+}
+
+private struct WalkthroughFrames: PreferenceKey {
+    static let defaultValue = WalkthroughLayout()
+    static func reduce(value: inout WalkthroughLayout, nextValue: () -> WalkthroughLayout) {
+        let next = nextValue()
+        if !next.controls.isEmpty { value.controls = next.controls }
+        value.panes.merge(next.panes) { _, new in new }
+    }
+}
+
 struct WalkthroughView: View {
     let model: WalkthroughModel
 
@@ -45,10 +68,16 @@ struct WalkthroughView: View {
                     panes(proxy.size)
                 }
                 pill(min(WalkthroughLook.pill.width, proxy.size.width - 32))
+                    .background(GeometryReader { pill in
+                        Color.clear.preference(key: WalkthroughFrames.self, value: WalkthroughLayout(controls: pill.frame(in: .global)))
+                    })
                     .padding(.bottom, WalkthroughLook.pillBottom)
             }
         }
         .background(Color.ctx(.window))
+        .onPreferenceChange(WalkthroughFrames.self) { [weak model] frames in
+            MainActor.assumeIsolated { model?.layout = frames }
+        }
         .ignoresSafeArea()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Walkthrough from \(model.agent): \(model.walkthrough.title)")
@@ -109,6 +138,9 @@ struct WalkthroughView: View {
             caption: number == 0 ? step.caption : nil,
             isAtFoot: number == step.panes.count - 1 || number == 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(GeometryReader { pane in
+            Color.clear.preference(key: WalkthroughFrames.self, value: WalkthroughLayout(panes: [number: pane.frame(in: .global)]))
+        })
         // An overlay keeps the same content under the pointer and leaves the
         // underlying editor, scroll position and first responder alone.
         .overlay(alignment: .topTrailing) {

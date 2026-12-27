@@ -22,6 +22,8 @@ final class WalkthroughPresenter {
 
     private let before: Before
     private var monitor: Any?
+    private var lostFocus: NSObjectProtocol?
+    private weak var hosting: NSHostingView<WalkthroughView>?
     private var covered: [NSView] = []
     /// The keyboard goes back to the page when nothing else had it.
     var focusPage: () -> Void = {}
@@ -40,6 +42,7 @@ final class WalkthroughPresenter {
         let view = WalkthroughOverlay(frame: page.bounds)
         view.autoresizingMask = [.width, .height]
         let hosting = NSHostingView(rootView: WalkthroughView(model: model))
+        self.hosting = hosting
         // It takes the window's size and never asks for another.
         hosting.sizingOptions = []
         hosting.frame = view.bounds
@@ -54,6 +57,9 @@ final class WalkthroughPresenter {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated { self?.takes(event) == true } ? nil : event
         }
+        lostFocus = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.model.clearReferences() }
+        }
         window.makeFirstResponder(view)
         model.start()
         return true
@@ -62,6 +68,19 @@ final class WalkthroughPresenter {
     /// The window coming forward can have given it to the page.
     func takeKeyboard() {
         if let view, let window, window.firstResponder !== view { window.makeFirstResponder(view) }
+    }
+
+    /// Called only by the owner of the active, consented speech session.
+    /// A late request must never sample the pointer, even on the same step.
+    func samplePointing(during id: UUID) {
+        guard model.isPointing(during: id) else { return }
+        guard let window, let hosting, hosting.window === window, window.isVisible, window.isKeyWindow,
+              NSApp.isActive, window.attachedSheet == nil, NSApp.modalWindow == nil else { return model.clearReferences() }
+        let point = window.mouseLocationOutsideOfEventStream
+        let screen = window.convertPoint(toScreen: point)
+        let visible = NSWindow.windowNumber(at: screen, belowWindowWithWindowNumber: 0) == window.windowNumber
+        let pane = visible ? model.layout.pane(at: hosting.convert(point, from: nil), in: hosting.bounds) : nil
+        model.observe(pane: pane, at: Int(ProcessInfo.processInfo.systemUptime * 1000), during: id)
     }
 
     private func announce(_ caption: String) {
@@ -114,6 +133,8 @@ final class WalkthroughPresenter {
         guard let view else { return }
         self.view = nil
         model.stop()
+        if let lostFocus { NotificationCenter.default.removeObserver(lostFocus) }
+        lostFocus = nil
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         covered.forEach { $0.setAccessibilityHidden(false) }

@@ -17,6 +17,11 @@ final class WalkthroughModel {
     private(set) var references: [PointingSession<Int>.Preview] = []
     @ObservationIgnored private var pointing: PointingSession<Int>?
     @ObservationIgnored private var utterance: UUID?
+    @ObservationIgnored var layout = WalkthroughLayout() {
+        didSet {
+            if layout != oldValue, utterance != nil { clearReferences() }
+        }
+    }
 
     @ObservationIgnored var onEnd: () -> Void = {}
     @ObservationIgnored var onStep: (Walkthrough.Step) -> Void = { _ in }
@@ -72,6 +77,8 @@ final class WalkthroughModel {
         pointing = PointingSession()
         return id
     }
+
+    func isPointing(during id: UUID) -> Bool { utterance == id && isCurrent() }
 
     func observe(pane: Int?, at time: Int, during id: UUID) {
         guard id == utterance else { return }
