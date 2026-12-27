@@ -22,6 +22,8 @@ final class NoteTableExtension: EditorExtension {
         var header = false
         var title = false
         var tables: Set<Int> = []
+        /// See `tail`.
+        var hasTail = false
     }
     private(set) var now = Open()
     /// ⌫ right behind the last table opens it, though the caret is at its end.
@@ -57,9 +59,11 @@ final class NoteTableExtension: EditorExtension {
     private struct Dress: Equatable {
         var isOpen = false
         var height: CGFloat = 0
+        /// The line above has the room for this table.
+        var isBelowTail = false
     }
 
-    private enum Piece: Hashable { case header, title, blank, table(Int) }
+    private enum Piece: Hashable { case header, title, blank, table(Int), tail }
     private var dressed: [Piece: Dress] = [:]
     private var length = 0
     private var needsWhole = false
@@ -101,8 +105,11 @@ final class NoteTableExtension: EditorExtension {
         }
         length = storage.length
         if parts.tables.count != before.tables.count { dressed = dressed.filter { if case .table = $0.key { false } else { true } } }
+        let hadTail = now.hasTail
         now = whatIsOpen(view.selectedRange())
         dress(storage, in: lines)
+        // At once, or the table would move for a moment.
+        if hadTail != now.hasTail { dress(storage, in: nil) }
         // Only the lines of the edit were set plain. Others may have been part
         // of the front matter a moment ago.
         if lines != nil {
@@ -215,8 +222,19 @@ final class NoteTableExtension: EditorExtension {
             for (index, table) in parts.tables.enumerated() where isHeld(table.lines) || holds(table.lines) && !(isBehind && index == parts.tables.count - 1) {
                 open.tables.insert(index)
             }
+            // What an AI would add below the line above needs that place.
+            if let tail { open.hasTail = !marks.contains { $0.location < NSMaxRange(tail) && NSMaxRange($0) >= tail.location } }
         }
         return open
+    }
+
+    /// The line above a table that ends the note, with the empty line behind
+    /// it. The room for that table is below this line. TextKit gives the empty
+    /// line the look of the one before it, and with the room above that, the
+    /// caret would stand far below the table.
+    private var tail: NSRange? {
+        guard isShowingTables, let text = textView?.textStorage?.mutableString, let table = parts.tables.last?.lines, table.location > 0, NSMaxRange(table) == text.length, endsWithBreak else { return nil }
+        return text.lineRange(for: NSRange(location: table.location - 1, length: 0))
     }
 
     // MARK: - How the lines look
@@ -261,6 +279,8 @@ final class NoteTableExtension: EditorExtension {
         if let title = parts.title { all.append((.title, title)) }
         if let blank = parts.blankAfterTitle { all.append((.blank, blank)) }
         if isShowingTables { all += parts.tables.enumerated().map { (.table($0.offset), $0.element.lines) } }
+        // After the others: it only adds to how they look.
+        if now.hasTail, let tail { all.append((.tail, tail)) }
         return all
     }
 
@@ -269,9 +289,12 @@ final class NoteTableExtension: EditorExtension {
         case .header: Dress(isOpen: now.header, height: parts.title == nil && !isTitleDue ? shownHeight : 0)
         case .title: Dress(isOpen: now.title, height: shownHeight)
         case .blank: Dress(height: shownHeight)
-        case .table(let index): Dress(isOpen: now.tables.contains(index), height: tableHeights.indices.contains(index) ? tableHeights[index] : 0)
+        case .table(let index): Dress(isOpen: now.tables.contains(index), height: height(ofTable: index), isBelowTail: now.hasTail && index == parts.tables.count - 1)
+        case .tail: Dress(height: height(ofTable: parts.tables.count - 1))
         }
     }
+
+    private func height(ofTable index: Int) -> CGFloat { tableHeights.indices.contains(index) ? tableHeights[index] : 0 }
 
     /// The parts that don't look as they should by now.
     private var stale: [(piece: Piece, range: NSRange)] { pieces.filter { dressed[$0.piece] != wanted($0.piece) } }
@@ -279,10 +302,19 @@ final class NoteTableExtension: EditorExtension {
     /// Those in `lines`, which were just set plain; without lines the stale
     /// ones. Never the rest of the note, however long it is.
     private func dress(_ storage: NSTextStorage, in lines: NSRange?) {
-        let some = lines.map { lines in pieces.filter { NSIntersectionRange($0.range, lines).length > 0 } } ?? stale
-        guard !some.isEmpty else { return }
+        var some = lines.map { lines in pieces.filter { NSIntersectionRange($0.range, lines).length > 0 } } ?? stale
+        // Its line may be one of these, and has just lost what was added.
+        if now.hasTail, let last = pieces.last, !some.contains(where: { $0.piece == .tail }), some.contains(where: { NSIntersectionRange($0.range, last.range).length > 0 }) { some.append(last) }
+        let losesTail = !now.hasTail && dressed[.tail] != nil
+        guard !some.isEmpty || losesTail else { return }
         storage.beginEditing()
         defer { storage.endEditing() }
+        if losesTail {
+            dressed[.tail] = nil
+            storage.enumerateAttribute(.tableRoom, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+                if value != nil { style(tail: range, room: 0, storage) }
+            }
+        }
         for (piece, range) in some where NSMaxRange(range) <= storage.length {
             let look = wanted(piece)
             switch piece {
@@ -290,6 +322,7 @@ final class NoteTableExtension: EditorExtension {
             case .title: style(title: range, look, storage)
             case .blank: style(blank: range, look, storage)
             case .table: style(table: range, look, storage)
+            case .tail: style(tail: range, room: gapAbove + look.height + gapBelow, storage)
             }
             dressed[piece] = look
         }
@@ -338,12 +371,20 @@ final class NoteTableExtension: EditorExtension {
         storage.addAttributes([.paragraphStyle: style, .font: NSFont.systemFont(ofSize: 11 * scale)], range: blank)
     }
 
+    private func style(tail: NSRange, room: CGFloat, _ storage: NSTextStorage) {
+        guard tail.length > 0 else { return }
+        let paragraph = (storage.attribute(.paragraphStyle, at: tail.location, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+        paragraph.paragraphSpacing += room - (storage.attribute(.tableRoom, at: tail.location, effectiveRange: nil) as? CGFloat ?? 0)
+        storage.addAttribute(.paragraphStyle, value: paragraph, range: tail)
+        if room > 0 { storage.addAttribute(.tableRoom, value: room, range: tail) } else { storage.removeAttribute(.tableRoom, range: tail) }
+    }
+
     /// The table stands above its own line, in the space before it. That space
     /// is there also for the last line of a note, and the caret behind the
     /// table is then below it.
     private func style(table lines: NSRange, _ look: Dress, _ storage: NSTextStorage) {
         let text = storage.mutableString, isOpen = look.isOpen
-        let room = (lines.location > 0 ? gapAbove : 0) + look.height + gapBelow
+        let room = look.isBelowTail ? 0 : (lines.location > 0 ? gapAbove : 0) + look.height + gapBelow
         storage.setAttributes(isOpen ? opened() : hidden(), range: lines)
         let first = text.lineRange(for: NSRange(location: lines.location, length: 0)), last = text.lineRange(for: NSRange(location: NSMaxRange(lines) - 1, length: 0))
         let isEnd = NSMaxRange(lines) == text.length && !endsWithBreak
@@ -615,6 +656,32 @@ final class NoteTableExtension: EditorExtension {
         if let drawn, drawn != (scale, width, ContextTheme.current) || whatIsOpen(view.selectedRange()) != now {
             if drawn != (scale, width, ContextTheme.current) { syncSoon() } else { restyleSoon() }
         }
+        place(view)
+        placeAgain(times: 4)
+    }
+
+    private var frames: [NSRect] { [properties.frame, linked.frame] + tables.map(\.host.frame) }
+    private var willPlace = false
+
+    /// TextKit moves lines it had only guessed at after the page was laid out,
+    /// and tells nobody. So the places are looked at again until they are the
+    /// same twice.
+    private func placeAgain(times: Int) {
+        guard !willPlace, times > 0 else { return }
+        willPlace = true
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.willPlace = false
+                guard let view = self.textView, view.window != nil else { return }
+                let before = self.frames
+                self.place(view)
+                if self.frames != before { self.placeAgain(times: times - 1) }
+            }
+        }
+    }
+
+    private func place(_ view: ContextTextView) {
         let left = view.textContainerOrigin.x
         properties.isHidden = parts.properties.isEmpty || now.header
         if !properties.isHidden, let y = propertyTop(view) { properties.place(NSRect(x: left, y: y, width: width, height: propertyHeight)) }
@@ -662,18 +729,19 @@ final class NoteTableExtension: EditorExtension {
 
     private func placeLinks(_ view: ContextTextView, _ text: NSString, _ left: CGFloat) {
         guard !links.isEmpty else { return }
-        var end = view.textContainerOrigin.y
+        var end = view.textContainerOrigin.y, isLastTable = false
         // The last line with something on it, or the table that stands there.
         var last = text.length
         while last > 0, [0x20, 0x09, 0x0A, 0x0D].contains(text.character(at: last - 1)) { last -= 1 }
         if let index = parts.tables.indices.last(where: { NSLocationInRange(last - 1, parts.tables[$0].lines) }), tables.indices.contains(index), !now.tables.contains(index) {
             end = tables[index].host.frame.maxY
+            isLastTable = NSMaxRange(parts.tables[index].lines) == text.length
         } else if last > 0 {
             guard let box = view.rect(forCharacterRange: NSRange(location: last - 1, length: 1)) else { return linked.isHidden = true }
             end = max(box.maxY, properties.isHidden ? 0 : properties.frame.maxY)
         }
         // Never on the empty lines the person has made at the end.
-        let caret = (view.top(of: text.length) ?? end) + (text.length > last || now.tables.isEmpty ? 28 : 0) * scale
+        let caret = isLastTable ? end + gapBelow + 28 * scale : (view.top(of: text.length) ?? end) + (text.length > last || now.tables.isEmpty ? 28 : 0) * scale
         linked.isHidden = false
         linked.place(NSRect(x: left, y: max(end + 38 * scale, caret + 2 * scale), width: width, height: linkedHeight))
     }
@@ -695,6 +763,11 @@ final class NoteTableExtension: EditorExtension {
             for host in [properties, linked] { host.animator().alphaValue = value }
         }
     }
+}
+
+extension NSAttributedString.Key {
+    /// How much of the space below a line is the room for a table.
+    fileprivate static let tableRoom = NSAttributedString.Key("ContextTableRoom")
 }
 
 extension PageParts {

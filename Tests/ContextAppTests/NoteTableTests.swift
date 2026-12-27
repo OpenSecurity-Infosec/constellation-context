@@ -439,6 +439,27 @@ final class TableDesk {
         #expect(part.reads == reads && part.wholeStyles == styles)
     }
 
+    @Test func whatLinksHereFollowsTheTableAbove() async throws {
+        let desk = try TableDesk()
+        defer { desk.close() }
+        desk.controller.window.setContentSize(boardWindowSize)
+        await desk.search.start()
+        let tv = try desk.open(), part = try desk.part(tv), model = try await desk.table(tv)
+        #expect(await desk.search.eventually { part.links.count == 2 })
+        func gap() -> CGFloat { part.linked.frame.minY - part.tables[0].host.frame.maxY }
+        for (name, act) in [("table", {}), ("board", { model.look = .board }), ("table again", { model.look = .table }),
+            ("its line", { tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: "![[").location + 4, length: 0)) }),
+            ("the front matter", { tv.setSelectedRange(NSRange(location: 6, length: 0)) }), ("the words", { tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: "Two of").location, length: 0)) })] as [(String, () -> Void)] {
+            act()
+            await desk.settle()
+            let room: ClosedRange<CGFloat> = name == "its line" ? 38...100 : 38...45
+            // The empty line below the table is where one sees it.
+            let caret = (tv.top(of: (tv.string as NSString).length) ?? 0) - part.tables[0].host.frame.maxY
+            #expect((5...40).contains(caret), "\(name): \(caret)")
+            #expect(room.contains(gap()) && !part.linked.isHidden && part.linked.alphaValue == 1, "\(name): \(gap()) \(part.linked.frame) \(part.linked.alphaValue)")
+        }
+    }
+
     private func size(_ tv: ContextTextView, _ at: Int) -> CGFloat { (tv.textStorage?.attribute(.font, at: at, effectiveRange: nil) as? NSFont)?.pointSize ?? 0 }
 
     @Test func whatAnAIWouldTakeAwayIsSeen() async throws {
