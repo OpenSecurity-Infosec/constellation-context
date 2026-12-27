@@ -151,15 +151,17 @@ final class TagBench {
         let bench = try await TagBench("# Birch\n\n")
         defer { bench.end() }
         try await bench.open("#retest")
+        let top = bench.tv.enclosingScrollView?.contentView.bounds.minY
         bench.click(skill: 0)
         #expect(bench.off == ["client-report"] && bench.list.isOpen, "\(bench.tv.string)")
         #expect(bench.tv.selectedRange().location == (bench.tv.string as NSString).length)
+        #expect(bench.tv.enclosingScrollView?.contentView.bounds.minY == top, "the page doesn't move away from its first line")
         // The line of the tag looks as it did, and not like the title.
         let last = (bench.tv.string as NSString).length - 1
         #expect(bench.tv.textStorage?.attribute(.font, at: last, effectiveRange: nil) as? NSFont == ContextTheme.bodyFont)
         #expect(bench.tv.textStorage?.attribute(.foregroundColor, at: last, effectiveRange: nil) as? NSColor == ContextTheme.ink)
         bench.click(skill: 1)
-        #expect(bench.off == ["client-report", "severity-words"])
+        #expect(bench.off == ["client-report", "severity-words"] && bench.list.footer.words == "No AI that opens this note gets these.")
         bench.click(skill: 0)
         bench.click(skill: 1)
         #expect(bench.off.isEmpty && bench.tv.string == "# Birch\n\n#retest", "ticked again, the lines are gone: \(bench.tv.string)")

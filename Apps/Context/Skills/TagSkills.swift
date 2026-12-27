@@ -150,7 +150,10 @@ final class TagSkillsExtension: EditorExtension {
         }
         list.onPick = { [weak self] in self?.pick(tag: $0) }
         list.onToggle = { [weak self] in self?.toggle($0) }
-        list.onMark = { [weak self] in self?.save() }
+        list.onMark = { [weak self] in
+            self?.sayWhatGoes()
+            self?.save()
+        }
         list.onSize = { [weak self] in self?.place() }
         // Vim takes Return and the arrows before an extension is asked.
         monitor.token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -227,6 +230,7 @@ final class TagSkillsExtension: EditorExtension {
         wasOff = off
         list.show(choices, counts: counts)
         (list.isHidden, footer.isHidden) = (false, false)
+        sayWhatGoes()
         place()
         count(shelf)
         // "#ret" was ticked and is "#retest" now.
@@ -337,15 +341,18 @@ final class TagSkillsExtension: EditorExtension {
     }
 
     private var changes: (off: Set<String>, on: Set<String>)? {
-        let shown = Set(list.choices.first { $0.tag == list.chosenTag }?.skills.map(\.name) ?? [])
+        let shown = list.shownSkills
         let off = list.off.subtracting(wasOff).intersection(shown), on = wasOff.subtracting(list.off).intersection(shown)
         return off.isEmpty && on.isEmpty ? nil : (off, on)
     }
 
     private func toggle(_ skill: String) {
         if list.off.contains(skill) { list.off.remove(skill) } else { list.off.insert(skill) }
+        sayWhatGoes()
         save()
     }
+
+    private func sayWhatGoes() { footer.isEmpty = list.shownSkills.isSubset(of: list.off) }
 
     /// The ticks under a tag that is there already. The list stays.
     private func save() {
@@ -384,12 +391,21 @@ final class TagSkillsExtension: EditorExtension {
         guard let view = textView else { return }
         isWriting = true
         defer { isWriting = false }
+        let clip = view.enclosingScrollView?.contentView, place = clip?.bounds.origin
         view.closeUndoStep()
         view.breakUndoCoalescing()
         view.insertText(new, replacementRange: range)
         // The text that was written again took the look of its first letter,
         // and the page restyles only the lines that say something else.
-        if range.location == 0 { view.refreshStyling() }
+        // Meanwhile it was taller too, and may have scrolled to the caret.
+        if range.location == 0 {
+            view.refreshStyling()
+            if let clip, let place {
+                clip.scroll(to: place)
+                view.enclosingScrollView?.reflectScrolledClipView(clip)
+                view.scrollRangeToVisible(view.selectedRange())
+            }
+        }
         view.nameLastStep(name)
         view.closeUndoStep()
         view.breakUndoCoalescing()

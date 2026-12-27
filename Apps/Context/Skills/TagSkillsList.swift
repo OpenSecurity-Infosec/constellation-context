@@ -65,6 +65,8 @@ final class TagSkillsList: NSView {
     var chosenTag: String? { choices.indices.contains(chosen) ? choices[chosen].tag : nil }
     /// The tag under the mark, and nil on a skill.
     var markedTag: String? { if case .tag = marked { chosenTag } else { nil } }
+    /// Of the chosen tag, whether or not they are ticked.
+    var shownSkills: Set<String> { choices.indices.contains(chosen) ? Set(choices[chosen].skills.map(\.name)) : [] }
     var markedSkill: TagSkills.Skill? {
         guard case .skill(let tag, let index) = marked, choices.indices.contains(tag), choices[tag].skills.indices.contains(index) else { return nil }
         return choices[tag].skills[index]
@@ -260,8 +262,12 @@ final class TagSkillsFooter: NSView {
     /// The note is private, or on the person's list.
     var isKept = false { didSet { needsDisplay = true; setAccessibilityValue(words) } }
 
+    /// Every skill on the list is unticked.
+    var isEmpty = false { didSet { if isEmpty != oldValue { needsDisplay = true; setAccessibilityValue(words) } } }
+
     var words: String {
-        isKept ? "This note is kept from AIs, so none of them gets these." : "Any AI that opens this note gets these too."
+        if isEmpty, !isKept { return "No AI that opens this note gets these." }
+        return isKept ? "This note is kept from AIs, so none of them gets these." : "Any AI that opens this note gets these too."
     }
 
     override var isFlipped: Bool { true }
