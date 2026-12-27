@@ -334,6 +334,13 @@ final class FileHost {
         var onlyToLook: String?
     }
 
+    /// The open PDF, to make its pages ready for an AI. Nil for another file,
+    /// and in a linked vault, where nothing can be left out.
+    var pages: PageForAI? {
+        guard let document = pane?.pdf?.document, let place, let vault = place.workspace?.vault, let path = vault.relativePath(of: place.url) else { return nil }
+        return PageForAI(document: document, path: path, vault: vault, limits: marks.pdf.limits)
+    }
+
     /// How long a save may take before the person is asked, and how long after
     /// "Keep Waiting" they are asked again.
     @ObservationIgnored var patience = (first: Duration.seconds(5), again: Duration.seconds(30))
@@ -518,7 +525,7 @@ final class FileHost {
     var boardMustSettle: Bool { pane?.board?.isTouched == true }
 
     /// The same, or marks are being saved, which takes a moment.
-    var mustSettle: Bool { boardMustSettle || marks.unsaved > 0 }
+    var mustSettle: Bool { boardMustSettle || marks.mustSettle }
 
     /// Saves the board. When that can't be, or takes too long, the person says
     /// what to do. True when it may go.

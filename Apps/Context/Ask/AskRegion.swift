@@ -140,7 +140,7 @@ struct AskRegion {
 
     /// Paints over the boxes and, outside the circle, the page's own color.
     /// Nil when the picture can't be read or drawn: never the picture as it was.
-    static func paint(_ png: Data, part: LassoBox, lasso: Lasso, black: [LassoBox]) -> RegionPicture? {
+    static func paint(_ png: Data, part: LassoBox, lasso: Lasso, black: [LassoBox], outside page: NSColor = ContextTheme.color(.deep)) -> RegionPicture? {
         guard let source = NSBitmapImageRep(data: png)?.cgImage, source.width > 0, source.height > 0,
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
@@ -159,7 +159,7 @@ struct AskRegion {
         outside.addRect(CGRect(x: 0, y: 0, width: width, height: height))
         outside.addLines(between: lasso.points.map { CGPoint(x: ($0.x - part.minX) * sx, y: ($0.y - part.minY) * sy) })
         outside.closeSubpath()
-        ctx.setFillColor(ContextTheme.color(.deep).usingColorSpace(.sRGB)?.cgColor ?? CGColor(gray: 0.1, alpha: 1))
+        ctx.setFillColor(page.usingColorSpace(.sRGB)?.cgColor ?? CGColor(gray: 0.1, alpha: 1))
         ctx.addPath(outside)
         ctx.fillPath(using: .evenOdd)
         // Secrets and pictures: solid black.

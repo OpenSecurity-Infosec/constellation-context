@@ -33,9 +33,9 @@ import Testing
 @Suite struct PageStackTests {
     @Test func pagesOfDifferentSizesAreFoundByTheirPlace() {
         let stack = PageStack([CGSize(width: 100, height: 200), CGSize(width: 200, height: 100), CGSize(width: 100, height: 400)], scale: 2)
-        #expect(stack.frames.map(\.minY) == [64, 480, 696])
-        #expect(stack.height == 1_560)
-        #expect([-50, 0, 463, 481, 679, 700, 9_000].map { stack.number(at: $0) } == [1, 1, 1, 2, 2, 3, 3])
+        #expect(stack.frames.map(\.minY) == [64, 488, 712])
+        #expect(stack.height == 1_576)
+        #expect([-50, 0, 463, 489, 687, 720, 9_000].map { stack.number(at: $0) } == [1, 1, 1, 2, 2, 3, 3])
         #expect(stack.numbers(from: 0, to: 300) == [1, 2])
         #expect(PageStack([], scale: 1).numbers(from: 0, to: 300).isEmpty)
     }

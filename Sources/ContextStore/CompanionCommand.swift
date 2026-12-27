@@ -32,8 +32,8 @@ extension Workspace {
             let new = try store.save(change, for: visible(path), basedOn: old)
             return CompanionSaved(companion: new, step: CompanionStep(from: old, to: new))
         case .reattach(let old, let path, let hash):
-            let new = try store.reattach(old, to: visible(path), fileHash: hash)
-            return CompanionSaved(companion: new, step: CompanionStep(from: old, to: new))
+            let file = try visible(path), new = try store.reattach(old, to: file, fileHash: hash)
+            return CompanionSaved(companion: new, step: CompanionStep(from: old, to: new, takenOverBy: file))
         case .startOver(let old, let path, let hash):
             let new = try store.startOver(old, for: visible(path), fileHash: hash)
             return CompanionSaved(companion: new, step: CompanionStep(from: old, to: new))

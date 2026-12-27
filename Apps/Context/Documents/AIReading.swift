@@ -63,6 +63,8 @@ struct AIReading: Sendable {
     var companion: Companion?
     /// Passwords and keys that are blacked out.
     var secrets = 0
+    /// Where they are on the pages.
+    var secretAreas: [PassageArea] = []
     /// Only its name, kind and size go out.
     var isNameOnly = false
 
@@ -157,6 +159,10 @@ actor AIReadingDesk {
         if parts.first?.lowercased() == "clipboard" { return nothing(.never("AIs never get what is in Clipboard.")) }
         if parts.contains(where: { $0.hasPrefix(".") }) { return nothing(.never("AIs never get what is in a hidden folder.")) }
 
+        // The person's own list, in Settings: folders and tags.
+        guard let hidden = try? vault.hiddenFromAIs() else { return nothing(.never(HiddenListError.messageForPerson)) }
+        if hidden.hides(at: url) { return nothing(.never("You keep this place from AIs, so they get nothing from this file.")) }
+
         let rule = CompanionRule(vault: vault)
         do {
             let document = try await document(at: url, shown: shown)
@@ -164,12 +170,12 @@ actor AIReadingDesk {
             var reading = AIReading(path: path, kind: document.file.kind, hash: document.file.hash, standing: .shared)
             reading.isNote = ["md", "markdown"].contains(url.pathExtension.lowercased())
             reading.isNameOnly = document.isNameOnly
-            if let sentence = Self.ownText(of: document.file) {
+            if let sentence = Self.ownText(of: document.file, hidden) {
                 reading.standing = sentence
                 return reading
             }
             let verdict = rule.verdict(for: url, hash: document.file.hash)
-            (reading.standing, reading.companion) = standing(of: url, document, in: workspace, verdict)
+            (reading.standing, reading.companion) = standing(of: url, document, in: workspace, hidden, verdict)
             var marks: LeaveOut?
             switch verdict {
             case .whole: marks = .nothing
@@ -225,7 +231,7 @@ actor AIReadingDesk {
     }
 
     /// What a text file says about itself comes before any companion.
-    private static func ownText(of file: DocumentFile) -> AIReading.Standing? {
+    private static func ownText(of file: DocumentFile, _ hidden: HiddenFromAIs) -> AIReading.Standing? {
         let isText = switch file.format {
         case .markdown, .plainText, .sourceCode, .csv, .tsv, .excalidraw, .excalidrawMarkdown: true
         case .png, .jpeg, .gif, .webp, .heic, .tiff, .pdf, .docx, .sqlite, .unknown:
@@ -239,13 +245,13 @@ actor AIReadingDesk {
             return .never("Context can’t read all of this file as text, so AIs don’t get it.")
         }
         if Companion.isCompanion(text) { return .never("This note says what AIs may read of another file. They never get it.") }
-        return NotePrivacy.isPrivate(data: data) ? .saysPrivate(inNote: false) : nil
+        return hidden.hides(data: data) ? .saysPrivate(inNote: false) : nil
     }
 
     /// `verdict` decides whether anything goes out. This only finds the words
     /// for it, and where it can't, nothing may look shared.
     private func standing(
-        of url: URL, _ document: OpenedDocument, in workspace: Workspace, _ verdict: CompanionRule.Verdict
+        of url: URL, _ document: OpenedDocument, in workspace: Workspace, _ hidden: HiddenFromAIs, _ verdict: CompanionRule.Verdict
     ) -> (AIReading.Standing, Companion?) {
         let store = CompanionStore(base: workspace.vault, linkedFolders: workspace.linkedFolders), hash = document.file.hash
         let place = (try? store.location(for: url)).flatMap(workspace.vault.relativePath) ?? ""
@@ -263,10 +269,10 @@ actor AIReadingDesk {
         case (.found(let companion), .parts(let ids, let marked)):
             let fits = (try? document.passagesForAI(leaving: LeaveOut(ids: ids, sourceHash: marked))) != nil
             return (fits ? .shared : .changed(lost: Self.lost(companion, in: document)), companion)
-        case (.found(let companion), .hidden) where NotePrivacy.isPrivate(companion.document):
+        case (.found(let companion), .hidden) where hidden.hides(data: Data(companion.document.text.utf8)):
             var open = companion.document
             open.setValue(nil, for: "private")
-            return (NotePrivacy.isPrivate(open) ? .saysPrivate(inNote: true) : .kept, companion)
+            return (hidden.hides(data: Data(open.text.utf8)) ? .saysPrivate(inNote: true) : .kept, companion)
         case (.found(let companion), .unclear): return (.changed(lost: Self.lost(companion, in: document)), companion)
         case (.movedFrom(let companions), _): return (.movedFrom(companions), nil)
         case (.notFullyChecked, _): return (.notFullyChecked, nil)
@@ -293,6 +299,7 @@ actor AIReadingDesk {
         }
         let covered = CoveredPassages(all.filter { !left.contains($0.id) })
         reading.secrets = covered.secrets.reduce(into: Set<Int>()) { $0.formUnion($1) }.count
+        reading.secretAreas = covered.areasToCover ?? []
         var kept = covered.passages.makeIterator(), place: String?
         reading.rows = all.map { passage in
             let isLeftOut = left.contains(passage.id)

@@ -111,6 +111,21 @@ import Testing
             let reading = try await panel(desk, path)
             #expect(reading.standing == .shared, "\(path)")
             try await compare(desk, path)
+            // What the person wrote about it goes out with every kind of file,
+            // so the panel shows it. Without one there is no empty box.
+            #expect(desk.model.ai.canNote == (reading.kind == .pdf), "\(path)")
+            let place = path + ".md", name = (path as NSString).lastPathComponent
+            try write(desk, "---\nsource: \(name)\nsource_hash: \(reading.hash)\n---\nLarkspur pays late.\n", place)
+            try await again(desk, "the note about \(path)") { $0.companion != nil }
+            #expect(desk.model.ai.canNote && desk.model.ai.note == "Larkspur pays late.", "\(path)")
+            #expect(await readFile(desk, path)?.contains("Larkspur pays late.") == true, "\(path)")
+            // Taken out here, it is gone for the AI too.
+            desk.model.ai.note = ""
+            #expect(desk.model.ai.canNote)
+            desk.model.ai.saveNote(isSure: true)
+            await desk.model.ai.settle()
+            #expect(desk.model.ai.notice == nil && desk.model.ai.note.isEmpty)
+            #expect(await readFile(desk, path)?.contains("pays late") == false, "\(path)")
             if reading.canMark, let row = reading.rows.last {
                 marked += 1
                 desk.model.ai.toggle(row.id)

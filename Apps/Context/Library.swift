@@ -305,6 +305,7 @@ final class LibraryModel {
     /// Nothing stays open behind a closed window.
     func windowClosed() {
         isShown = false
+        ai.keepTyped()
         file.close()
     }
 
@@ -538,7 +539,7 @@ final class LibraryModel {
 
     /// Marks that are being saved are saved for the file as it is called now.
     private func afterMarks(_ work: @escaping @MainActor () -> Void) {
-        guard ai.unsaved > 0 else { return work() }
+        guard ai.mustSettle else { return work() }
         Task {
             await ai.settle()
             work()

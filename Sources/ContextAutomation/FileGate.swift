@@ -27,6 +27,8 @@ struct FileGate {
         /// Inside the vault, spelled as on disk.
         let path: String
         let marks: LeaveOut
+        /// What the person wrote about it.
+        var note: String?
     }
 
     enum Refusal: Error {
@@ -101,13 +103,14 @@ struct FileGate {
         do { file = try DocumentFile(reading: url) } catch DocumentError.changedWhileReading {
             throw Refusal.failed(.changedWhileReading)
         } catch is CancellationError { throw CancellationError() } catch { throw Refusal.notFound }
-        return Allowed(file: file, path: path, marks: try marks(for: file))
+        return Allowed(file: file, path: path, marks: try marks(for: file), note: companions.note(for: file.url, hash: file.hash))
     }
 
     /// Call it when the answer is ready. The person may have made the file
     /// private or left something out while it was being made.
     func confirm(_ allowed: Allowed) throws {
-        guard try marks(for: allowed.file) == allowed.marks else { throw Refusal.failed(.changedWhileReading) }
+        guard try marks(for: allowed.file) == allowed.marks,
+              companions.note(for: allowed.file.url, hash: allowed.file.hash) == allowed.note else { throw Refusal.failed(.changedWhileReading) }
         do { try allowed.file.checkUnchanged() } catch { throw Refusal.failed(.changedWhileReading) }
     }
 

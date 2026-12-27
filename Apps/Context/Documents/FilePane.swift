@@ -23,6 +23,8 @@ struct FilePane {
     var board: OpenBoard?
     /// The table's rows, filter and sort, when it is one.
     var table: TablePaneModel?
+    /// The PDF as it was read, and the size of its pages, when it is one.
+    var pdf: (document: OpenedDocument, sizes: [CGSize])?
 
     static func make(
         for file: FoundFile, marks: AIReadingModel, openOutside: @escaping () -> Void, onRetry: @escaping () -> Void = {},
@@ -91,15 +93,17 @@ struct FilePane {
         _ file: FoundFile, _ marks: AIReadingModel, _ openOutside: @escaping () -> Void, _ onRetry: @escaping () -> Void = {}
     ) -> FilePane {
         guard case .pdf(let document, let pageSizes) = file.content else { return facts(file, file.problem, openOutside, retry: onRetry) }
+        let place = marks.pdf.place
+        place.reset()
         return FilePane(view: AnyView(VStack(spacing: 0) {
             FileTitle(name: file.name).zIndex(1) // the pane's background reaches up behind the title
             Marked(marks: marks) { passages, leftOut in
                 PDFPane(
                     title: TableNames.shown(file.name), pageSizes: pageSizes, passages: passages, leftOutIDs: leftOut, selection: marks.selection,
-                    loadPage: { try await ReaderHelper().picture(ofPage: $0, in: document, longSide: $1) },
+                    place: place, loadPage: { try await ReaderHelper().picture(ofPage: $0, in: document, longSide: $1) },
                     onOpenLink: { NSWorkspace.shared.open($0) }, onToggleLeaveOut: { marks.toggle($0.id) })
             }
-        }), takesKeys: true)
+        }), takesKeys: true, pdf: (document, pageSizes))
     }
 
     private static func picture(
