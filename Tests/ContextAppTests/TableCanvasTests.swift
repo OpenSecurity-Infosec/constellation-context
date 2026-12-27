@@ -49,12 +49,8 @@ import Testing
         return url
     }
 
-    static func until(_ what: String, _ condition: () -> Bool) async throws {
-        let end = ContinuousClock.now.advanced(by: .seconds(120))
-        while ContinuousClock.now < end {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+    static func until(_ what: String, _ condition: () -> Bool) async {
+        if await waitInTurns(what, pump: {}, { condition() }) { return }
         Issue.record("Waited too long: \(what)")
     }
 
@@ -91,12 +87,12 @@ import Testing
         let url = try Self.makeDatabase(in: folder)
         let model = TablePaneModel(url: url, pasteboard: PrivateTablePasteboard())
         await model.load()
-        try await Self.until("counts") { model.totals.count == 3 }
+        await Self.until("counts") { model.totals.count == 3 }
         #expect(model.tables.map(\.name) == ["hosts", "ports", "scans"])
         #expect(model.totals["hosts"] == .exact(214) && model.totals["ports"] == .exact(1908) && model.totals["scans"] == .exact(12))
         await model.applyFilter(TableFilter(column: "system", op: .contains, value: "Windows"))
         await model.applySort(TableSort(column: "open ports", direction: .descending))
-        try await Self.until("matching") { model.matching != nil }
+        await Self.until("matching") { model.matching != nil }
         #expect(model.footerText == "61 of 214 rows")
         #expect(model.cell(row: 0, column: 0) == .text("lk-dc-01"))
         #expect(model.monospacedColumns == [0, 1])
@@ -107,7 +103,7 @@ import Testing
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.contentView = NSHostingView(rootView: TablePane(model: model, title: "hosts.sqlite"))
-        try await Self.until("columns") { window.layoutIfNeeded(); return Self.grid(in: window.contentView)?.numberOfColumns == 5 }
+        await Self.until("columns") { window.layoutIfNeeded(); return Self.grid(in: window.contentView)?.numberOfColumns == 5 }
         let table = try #require(Self.grid(in: window.contentView))
         #expect(table.tableColumns.map(\.title) == ["name", "address", "system", "open ports ↓", "last seen"])
         #expect(table.rowHeight == 42)
@@ -130,11 +126,11 @@ import Testing
         desk.window.makeKeyAndOrderFront(nil)
         try await desk.open("hosts.sqlite")
         let model = try #require(desk.model.file.pane?.table)
-        try await Self.until("counts") { model.totals.count == 3 }
+        await Self.until("counts") { model.totals.count == 3 }
         await model.applyFilter(TableFilter(column: "system", op: .contains, value: "Windows"))
         await model.applySort(TableSort(column: "open ports", direction: .descending))
-        try await Self.until("matching") { model.matching != nil && model.cell(row: 0, column: 0) != nil }
-        try await Self.until("the rows") { desk.window.layoutIfNeeded(); return desk.grid?.numberOfRows == 61 }
+        await Self.until("matching") { model.matching != nil && model.cell(row: 0, column: 0) != nil }
+        await Self.until("the rows") { desk.window.layoutIfNeeded(); return desk.grid?.numberOfRows == 61 }
         desk.grid?.selectRowIndexes([2], byExtendingSelection: false)
         desk.model.pointer(CGPoint(x: 600, y: 10)) // the tiles
         #expect(model.footerText == "61 of 214 rows")
@@ -162,10 +158,10 @@ import Testing
         // about the exact answer, and a debug build on a busy Mac needs longer.
         let model = TablePaneModel(pasteboard: PrivateTablePasteboard()) { try await CSVTableFile.open(url, timeLimit: .seconds(600)) }
         await model.load()
-        try await Self.until("count") { model.totals["big"] == .exact(100_000) || model.totals.values.contains(.exact(100_000)) }
+        await Self.until("count") { model.totals["big"] == .exact(100_000) || model.totals.values.contains(.exact(100_000)) }
         #expect(model.visibleRowCount == 100_000)
         model.ensureRow(99_999)
-        try await Self.until("the last page") { model.cell(row: 99_999, column: 0) != nil }
+        await Self.until("the last page") { model.cell(row: 99_999, column: 0) != nil }
         #expect(model.cell(row: 99_999, column: 0) == .text("99999"))
         #expect(model.loadedRowCount <= TablePaneModel.pageSize * TablePaneModel.mostPages)
 
@@ -175,7 +171,7 @@ import Testing
         let second = Task { await model.applyFilter(TableFilter(column: "note", op: .contains, value: "seven")) }
         await first.value
         await second.value
-        try await Self.until("matching") { model.matching != nil }
+        await Self.until("matching") { model.matching != nil }
         #expect(model.filter?.value == "seven")
         #expect(model.matching == .exact(14_286))
         #expect(model.cell(row: 0, column: 0) == .text("0"))
@@ -194,13 +190,13 @@ import Testing
         try Data(text.utf8).write(to: url)
         let model = TablePaneModel(url: url, pasteboard: PrivateTablePasteboard())
         await model.load()
-        try await Self.until("rows") { model.cell(row: 0, column: 0) != nil }
+        await Self.until("rows") { model.cell(row: 0, column: 0) != nil }
         #expect(model.monospacedColumns == [0, 1])
         await model.applyFilter(TableFilter(column: "tag", op: .contains, value: "two"))
-        try await Self.until("filtered rows") { model.cell(row: 0, column: 0) == .text("two words 300") }
+        await Self.until("filtered rows") { model.cell(row: 0, column: 0) == .text("two words 300") }
         #expect(model.monospacedColumns == [0, 1])
         await model.applySort(TableSort(column: "tag", direction: .descending))
-        try await Self.until("sorted rows") { model.cell(row: 0, column: 0) != nil }
+        await Self.until("sorted rows") { model.cell(row: 0, column: 0) != nil }
         #expect(model.monospacedColumns == [0, 1])
         await model.close()
     }
