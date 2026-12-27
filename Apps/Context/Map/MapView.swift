@@ -12,6 +12,11 @@ final class MapView: NSView {
     var openNote: (String) -> Bool = { _ in false }
     var reducesMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
+    /// The colors for an appearance. Only a test changes it: the look is shared
+    /// by everything in the process, and a map asked for nothing is not to be
+    /// drawn again because another window's test turned the theme for a while.
+    var palette: (NSAppearance) -> MapPalette = { MapPalette.current($0) }
+
     private(set) var camera = MapCamera()
     private(set) var frameShown = MapFrame()
     /// How many pictures were asked for. A map nobody reads asks for none.
@@ -24,7 +29,7 @@ final class MapView: NSView {
     private let base = CALayer(), lit = CALayer(), mark = CAShapeLayer()
     private let rows = NSStackView()
     private let hoverName = MapHoverName()
-    private var palette: MapPalette?
+    private var shownPalette: MapPalette?
     private var isDrawing = false, isStale = false
     private var hovered: Int? { didSet { if hovered != oldValue { showHovered() } } }
     private var press: (at: NSPoint, camera: MapCamera, isDrag: Bool)?
@@ -82,11 +87,11 @@ final class MapView: NSView {
 
     /// The theme changed, or the window shows for the first time.
     override func updateLayer() {
-        let now = MapPalette.current(effectiveAppearance)
+        let now = palette(effectiveAppearance)
         layer?.backgroundColor = now.sky
         window?.backgroundColor = NSColor(cgColor: now.sky)
-        guard now != palette else { return }
-        palette = now
+        guard now != shownPalette else { return }
+        shownPalette = now
         mark.strokeColor = now.text
         showWords()
         draw()
@@ -116,7 +121,7 @@ final class MapView: NSView {
     /// Asks for a picture of how things are now. While one is being drawn the
     /// next waits, and only the last of those that wait is drawn.
     private func draw() {
-        guard window != nil, let palette else { return }
+        guard window != nil, let palette = shownPalette else { return }
         guard !isDrawing else { return isStale = true }
         (isDrawing, isStale) = (true, false)
         drawings += 1
@@ -164,7 +169,7 @@ final class MapView: NSView {
                 layers.append(layer)
             }
             let layer = layers[index]
-            layer.strokeColor = palette?.pulse
+            layer.strokeColor = shownPalette?.pulse
             if pulse.isRing {
                 // Around its own middle, so that it can grow.
                 let box = pulse.path.boundingBoxOfPath
@@ -228,7 +233,7 @@ final class MapView: NSView {
 
     private func showWords() {
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        guard let palette else { return }
+        guard let palette = shownPalette else { return }
         let text = NSColor(cgColor: palette.text) ?? .labelColor, quiet = NSColor(cgColor: palette.label) ?? .secondaryLabelColor
         let font = NSFont.systemFont(ofSize: 15)
         lines = []
@@ -350,7 +355,7 @@ final class MapView: NSView {
 
     /// The name of what is under the pointer, unless it stands there already.
     private func showHovered() {
-        guard let hovered, frameShown.points.indices.contains(hovered), let palette else {
+        guard let hovered, frameShown.points.indices.contains(hovered), let palette = shownPalette else {
             hoverName.isHidden = true
             return mark.isHidden = true
         }

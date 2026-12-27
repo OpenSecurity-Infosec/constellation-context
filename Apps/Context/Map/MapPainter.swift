@@ -13,12 +13,12 @@ struct MapPalette: @unchecked Sendable, Equatable {
     static var readerCount: Int { readerTokens.count }
 
     @MainActor
-    static func current(_ appearance: NSAppearance) -> MapPalette {
+    static func current(_ appearance: NSAppearance, theme: ColorTheme = ContextTheme.current) -> MapPalette {
         var palette: MapPalette?
-        let isDark = ContextTheme.current == .navy || appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let isDark = theme == .navy || appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         appearance.performAsCurrentDrawingAppearance {
             func color(_ token: ThemeToken) -> CGColor {
-                (ContextTheme.color(token).usingColorSpace(.sRGB) ?? .black).cgColor
+                (ContextTheme.color(token, in: theme).usingColorSpace(.sRGB) ?? .black).cgColor
             }
             palette = MapPalette(
                 sky: color(.sky), web: color(.secondary), dot: color(.textSoft), ring: color(.secondary),

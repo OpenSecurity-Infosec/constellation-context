@@ -48,6 +48,9 @@ final class MapDesk {
             return true
         }
         view.reducesMotion = { isStill }
+        // Other tests turn the look of the whole process for a while, and a
+        // map is rightly drawn again for that. This one is about reading.
+        view.palette = { MapPalette.current($0, theme: .navy) }
         controller?.window.appearance = NSAppearance(named: .darkAqua)
         controller?.window.makeKeyAndOrderFront(nil)
         if let line { return await until("it says why") { self.view.lines == [line] } }
