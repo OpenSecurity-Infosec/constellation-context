@@ -491,7 +491,8 @@ final class LensExtension: EditorExtension {
         guard hasMoved || isResting, let ground = now, ground.isFull else { return (hasMoved ? model.said : Self.hint, false) }
         let spots = spots()
         if spots.contains(where: { if case .page(_, isRefused: true) = $0.sight { true } else { false } }) {
-            return ("Marked lines are the page’s own: the AI changed a number, name or severity.", true)
+            return (lens == .risky ? "At the marked lines the AI’s remark didn’t match the page, so it isn’t shown."
+                : "Marked lines are the page’s own: the AI’s version didn’t match their facts.", true)
         }
         if !hasMoved { return (Self.hint, false) }
         let hasReading = spots.contains { if case .reading = $0.sight { true } else { false } }
