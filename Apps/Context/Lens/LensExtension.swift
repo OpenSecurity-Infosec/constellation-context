@@ -42,10 +42,15 @@ struct LensEnvironment {
 final class LensExtension: EditorExtension {
     static let hint = "Drag it anywhere. The page underneath never changes."
 
-    /// One passage under the lens.
+    /// One passage under the lens, or something the page draws over its text.
     struct Spot {
+        /// Of the page's lines. Nil for an empty one and for what is drawn.
         var index: Int?
-        var fragment: NSTextLayoutFragment
+        var passage: LensPassage?
+        var fragment: NSTextLayoutFragment?
+        /// It is a row of a drawn table of notes.
+        var row: LensRow?
+        var isBoard = false
         /// In the text view.
         var frame: NSRect
         /// Of its first line, in the text view.
@@ -75,10 +80,19 @@ final class LensExtension: EditorExtension {
     private var pending: Set<String> = []
     private var failure: String?
     private var hasMoved = false
+    /// What the model left out of its reply: asked again after a move.
+    private var unanswered: Set<String> = []
+    /// Whether an AI may read the notes that the rows of drawn tables are from.
+    private var rowIsOpen: [String: Bool] = [:]
+    private var checking: Task<Void, Never>?
+    private var rows: [String: LensRow] = [:]
+    private var rowWidths: [Int: [CGFloat]] = [:]
     private var drawings: [String: LensDrawing?] = [:]
     private var drawnFor = ""
+    static let mostAtOnce = 10_000
     private var columns: [Int: [CGFloat]] = [:]
     private var watches: [NSObjectProtocol] = []
+    private var watching: NSKeyValueObservation?
     private var lastSaid = ""
     /// How often the whole text was read, for the tests.
     private(set) var reads = 0
@@ -123,9 +137,13 @@ final class LensExtension: EditorExtension {
         glass.onDrag = { [weak self] in self?.move(by: $0) }
         glass.onArrow = { [weak self] in self?.arrow($0, $1, isFar: $2) }
         glass.onNextLens = { [weak self] in self?.nextLens($0) }
-        glass.onAskAgain = { [weak self] in self?.rested() }
+        glass.onAskAgain = { [weak self] in self?.askAgain() }
         glass.onClose = { [weak self] in self?.close() }
-        glass.spoken = { [weak self] in self?.spoken ?? "" }
+        glass.spoken = { [weak self] in
+            guard let self else { return "" }
+            let words = spoken
+            return words.isEmpty ? model.said : words
+        }
         overlay.onResize = { [weak self] in self?.resized() }
         overlay.foot = scroll.contentInsets.bottom
         scroll.contentView.postsBoundsChangedNotifications = true
@@ -134,13 +152,20 @@ final class LensExtension: EditorExtension {
                 MainActor.assumeIsolated { self?.moved() }
             },
         ]
-        // A page of a usual length is read before the lens shows.
-        if (view.textStorage?.length ?? 0) < 150_000, let text = view.textStorage?.string {
+        // The hotkey hides the overlay with the lens on it. It opens ready to
+        // type again, so the lens goes with it.
+        watching = view.window?.observe(\.isVisible) { [weak self] window, _ in
+            MainActor.assumeIsolated { if !window.isVisible { self?.close() } }
+        }
+        // A short page is read before the lens shows. A longer one would hold
+        // everything up.
+        if (view.textStorage?.length ?? 0) < Self.mostAtOnce, let text = view.textStorage?.string {
             ground = LensGround(text: text, titlesFirstLine: view.titlesFirstLine)
             groundVersion = version
             reads += 1
         }
         read()
+        checkRows()
         settleOnALine(glass)
         view.window?.makeFirstResponder(glass)
         moved()
@@ -154,7 +179,10 @@ final class LensExtension: EditorExtension {
         let window = overlay.window, hadKeys = (window?.firstResponder as? NSView)?.isDescendant(of: overlay) == true
         for watch in watches { NotificationCenter.default.removeObserver(watch) }
         watches = []
+        watching = nil
         reading?.cancel()
+        checking?.cancel()
+        (checking, rowIsOpen, rows, rowWidths, unanswered) = (nil, [:], [:], [:], [])
         resting?.invalidate()
         rereading?.invalidate()
         for task in asking.values { task.cancel() }
@@ -174,7 +202,7 @@ final class LensExtension: EditorExtension {
 
     /// It opens between two lines, not across one.
     private func settleOnALine(_ glass: LensGlass) {
-        guard let view = textView, let first = spots().first, first.lines == 1 else { return }
+        guard let view = textView, let first = spots().first, first.sight != .through, first.lines == 1 else { return }
         let frame = glass.convert(first.frame, from: view), edge = -frame.minY < frame.maxY ? frame.minY : frame.maxY
         guard abs(edge) < 40 else { return }
         glass.setFrameOrigin(NSPoint(x: glass.frame.minX, y: max(8, (glass.frame.minY + edge - 5).rounded())))
@@ -245,6 +273,7 @@ final class LensExtension: EditorExtension {
     private func moved() {
         guard let overlay else { return }
         isResting = false
+        unanswered = []
         resting?.invalidate()
         let timer = Timer(timeInterval: environment.rest, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.rested() }
@@ -259,8 +288,17 @@ final class LensExtension: EditorExtension {
         resting?.invalidate()
         isResting = true
         failure = nil
+        if lens.needsModel { checkRows() }
         ask()
         say()
+    }
+
+    /// Return: what was refused, or left out of the reply, is asked once more.
+    private func askAgain() {
+        for passage in spots().compactMap(\.passage) where environment.cache[key(passage)] == .differs { environment.cache[key(passage)] = nil }
+        (unanswered, drawings) = ([], [:])
+        overlay?.glass.redraw()
+        rested()
     }
 
     func choose(_ lens: Lens) {
@@ -303,11 +341,17 @@ final class LensExtension: EditorExtension {
         guard noteID == note else { return close() }
         drawings = [:]
         columns = [:]
+        (rows, rowWidths) = ([:], [:])
         overlay?.glass.redraw()
         if lines == nil { read() }
     }
 
-    func laidOut() { overlay?.glass.redraw() }
+    func laidOut() {
+        guard isOpen else { return }
+        // A drawn table lays the page out when its rows are others.
+        (rows, rowWidths) = ([:], [:])
+        overlay?.glass.redraw()
+    }
 
     func escape() -> Bool {
         guard isOpen else { return false }
@@ -356,6 +400,13 @@ final class LensExtension: EditorExtension {
         let origin = view.textContainerOrigin, rect = view.convert(glass.bounds, from: glass)
         let seen = rect.intersection(view.visibleRect)
         guard !seen.isEmpty else { return [] }
+        let part = tables
+        /// The page shows these lines as something else, which is drawn over them.
+        func isDrawnOver(_ place: Int) -> Bool {
+            guard let part else { return false }
+            if let header = part.parts.header, !part.now.header, NSLocationInRange(place, header) { return true }
+            return part.parts.tables.enumerated().contains { part.tables.indices.contains($0) && !part.now.tables.contains($0) && NSLocationInRange(place, $1.lines) }
+        }
         let start = layout.textLayoutFragment(for: CGPoint(x: 1, y: max(0, seen.minY - origin.y)))?.rangeInElement.location ?? layout.documentRange.location
         var out: [Spot] = []
         layout.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout]) { fragment in
@@ -363,19 +414,101 @@ final class LensExtension: EditorExtension {
             guard frame.minY < seen.maxY else { return false }
             guard frame.maxY > seen.minY, let first = fragment.textLineFragments.first else { return true }
             let place = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+            guard !isDrawnOver(place) else { return true }
             let index = now?.page.index(at: place)
             out.append(Spot(
-                index: index, fragment: fragment, frame: frame, baseline: frame.minY + first.typographicBounds.minY + first.glyphOrigin.y,
+                index: index, passage: index.flatMap { now?.page.passages[$0] }, fragment: fragment, frame: frame, baseline: frame.minY + first.typographicBounds.minY + first.glyphOrigin.y,
                 lines: max(1, fragment.textLineFragments.count { $0.characterRange.length > 0 }), sight: sight(index)))
             return out.count < 200
         }
+        guard let part else { return out }
+        return (out + drawn(by: part, in: seen)).sorted { $0.frame.minY < $1.frame.minY }
+    }
+
+    // MARK: - What the page draws over its text
+
+    private var tables: NoteTableExtension? { textView?.extensions.lazy.compactMap { $0 as? NoteTableExtension }.first }
+
+    /// The rows of the drawn tables are passages like any other. What is not
+    /// for reading, like a table's buttons, shows through the lens.
+    private func drawn(by part: NoteTableExtension, in seen: NSRect) -> [Spot] {
+        var out: [Spot] = []
+        func add(_ frame: NSRect, _ sight: LensSight, row: LensRow? = nil, isBoard: Bool = false) {
+            guard frame.height > 0, frame.intersects(seen) else { return }
+            out.append(Spot(passage: row?.passage, row: row, isBoard: isBoard, frame: frame, baseline: frame.midY + ContextSettings.shared.fontSize * 0.3, lines: 1, sight: sight))
+        }
+        func notForOthers(_ why: String) -> LensSight { lens.isForOthers ? .leftOut(why) : .through }
+        if !part.properties.isHidden { add(part.properties.frame, notForOthers("Left out: the note’s properties")) }
+        if !part.linked.isHidden { add(part.linked.frame, notForOthers("Left out: the notes that link here")) }
+        for (index, table) in part.tables.enumerated() where !table.host.isHidden && table.host.frame.intersects(seen) {
+            let frame = table.host.frame, model = table.model
+            guard model.problem == nil, model.total != nil, let metrics = table.host.key as? NoteTableMetrics else { add(frame, .through); continue }
+            guard model.look == .table else { add(frame, notForOthers("Left out: a board of notes"), isBoard: true); continue }
+            let shown = model.shown, top = frame.minY + metrics.top, foot = top + CGFloat(shown.count) * metrics.row
+            add(NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: metrics.top), .through)
+            add(NSRect(x: frame.minX, y: foot, width: frame.width, height: max(0, frame.maxY - foot)), .through)
+            let first = max(0, Int(((seen.minY - top) / metrics.row).rounded(.down))), last = min(shown.count, Int(((seen.maxY - top) / metrics.row).rounded(.up)))
+            guard first < last else { continue }
+            let widths = rowWidths[index] ?? metrics.widths(model)
+            rowWidths[index] = widths
+            for at in first..<last {
+                let key = "\(index)|\(shown[at].path)", row = rows[key] ?? LensRow(shown[at], in: model, metrics, widths: widths)
+                rows[key] = row
+                add(NSRect(x: frame.minX, y: top + CGFloat(at) * metrics.row, width: frame.width, height: metrics.row), sight(row), row: row)
+            }
+        }
         return out
+    }
+
+    private func sight(_ row: LensRow) -> LensSight {
+        let isOpen = row.isHidden ? false : rowIsOpen[row.path], passage = row.passage
+        switch lens {
+        case .changed: return .page(isQuiet: true)
+        case .source:
+            let folder = NoteTableSource.name((row.path as NSString).deletingLastPathComponent)
+            return .reading(.remarked(passage, folder.isEmpty ? "← a note of its own" : "← a note in \(folder)"))
+        case .risky:
+            if isOpen == false { return .reading(.remarked(passage, "Private: no AI reads it.")) }
+            if passage.isForSelf { return .reading(.remarked(passage, "A note to yourself.")) }
+            if row.isSecret { return .reading(.remarked(passage, "Holds a password or key.")) }
+            if passage.hasComment { return .reading(.remarked(passage, "Holds a comment that is still in the file.")) }
+        default:
+            // Nobody else sees a word of it before it is known to be open.
+            guard let isOpen else { return .bars }
+            if !isOpen { return .leftOut("Left out: a private note") }
+            if passage.isForSelf { return .leftOut("Left out: a note to yourself") }
+            if row.isSecret { return .leftOut("Left out: a password or key") }
+        }
+        return answered(passage)
+    }
+
+    /// Looks at the notes of the rows, off the main thread: those under the
+    /// lens each time it rests, the others once.
+    private func checkRows(thenAsks: Bool = true) {
+        guard isOpen, let part = tables, let vault = workspace?.vault else { return }
+        var paths = spots().compactMap { $0.row?.path }
+        for table in part.tables where table.model.look == .table { paths += table.model.shown.prefix(200).map(\.path).filter { rowIsOpen[$0] == nil } }
+        guard !paths.isEmpty else { return }
+        checking?.cancel()
+        checking = Task { [weak self, paths] in
+            let found = await LensRow.open(paths, in: vault)
+            guard let self, !Task.isCancelled, isOpen else { return }
+            checking = nil
+            if found.contains(where: { self.rowIsOpen[$0.key] != $0.value }) {
+                rowIsOpen.merge(found) { $1 }
+                drawings = [:]
+                overlay?.glass.redraw()
+            }
+            if thenAsks, isResting { ask() }
+            say()
+        }
     }
 
     private func key(_ passage: LensPassage) -> String { lens.key(passage, model: environment.model()) }
 
     func sight(_ index: Int?) -> LensSight {
-        guard let ground = now else { return lens.isForOthers ? .bars : .page(isQuiet: true) }
+        // Somebody else sees nothing before it is known what holds a password.
+        guard let ground = now, ground.isFull || !lens.isForOthers else { return lens.isForOthers ? .bars : .page(isQuiet: true) }
         // An empty line.
         guard let index, let text = textView?.textStorage?.mutableString else { return .page(isQuiet: true) }
         let passage = ground.page.passages[index]
@@ -386,16 +519,22 @@ final class LensExtension: EditorExtension {
             if passage.isForSelf { return .reading(.remarked(passage, "A note to yourself.")) }
             if passage.kind == .comment { return .reading(.remarked(passage, "A comment that is still in the file.")) }
             if ground.secrets.contains(index) { return .reading(.remarked(passage, "Holds a password or key.")) }
+            if passage.hasComment { return .reading(.remarked(passage, "Holds a comment that is still in the file.")) }
         default:
             if passage.isForSelf || passage.kind == .comment { return .leftOut("Left out: a note to yourself") }
             if passage.kind == .properties { return .leftOut("Left out: the note’s properties") }
             if ground.secrets.contains(index) { return .leftOut("Left out: a password or key") }
         }
+        return answered(passage)
+    }
+
+    private func answered(_ passage: LensPassage) -> LensSight {
         guard passage.isAskable else { return .page(isQuiet: lens == .risky) }
-        return switch environment.cache[key(passage)] {
+        let key = key(passage)
+        return switch environment.cache[key] {
         case .reading(let reading): .reading(reading)
         case .differs: .page(isQuiet: false, isRefused: true)
-        case .nothing, nil: .page(isQuiet: true)
+        case .nothing, .missing, nil: unanswered.contains(key) ? .page(isQuiet: false, isRefused: true) : .page(isQuiet: true)
         }
     }
 
@@ -414,19 +553,28 @@ final class LensExtension: EditorExtension {
     /// nor on their way.
     private func ask() {
         guard lens.needsModel, isResting, let ground = now, ground.isFull, let workspace else { return }
-        var wanted: [(key: String, passage: LensPassage)] = []
-        for index in Set(spots().compactMap(\.index)).sorted() where !ground.secrets.contains(index) {
-            let passage = ground.page.passages[index], key = key(passage)
-            guard passage.isAskable, environment.cache[key] == nil, !pending.contains(key), !wanted.contains(where: { $0.key == key }) else { continue }
+        var wanted: [(key: String, passage: LensPassage)] = [], paths: Set<String> = []
+        for spot in spots() {
+            guard let passage = spot.passage, spot.index.map({ !ground.secrets.contains($0) }) ?? true else { continue }
+            if let row = spot.row { guard rowIsOpen[row.path] == true, !row.isHidden, !row.isSecret else { continue } }
+            // The lens for risks says itself what a comment is.
+            if lens == .risky, passage.hasComment { continue }
+            let key = key(passage)
+            if let row = spot.row, wanted.contains(where: { $0.key == key }) || (passage.isAskable && environment.cache[key] == nil) { paths.insert(row.path) }
+            guard passage.isAskable, environment.cache[key] == nil, !unanswered.contains(key), !pending.contains(key), !wanted.contains(where: { $0.key == key }) else { continue }
             wanted.append((key, passage))
         }
         guard !wanted.isEmpty else { return }
         guard environment.hasKey() else { return failure = ModelError.missingKey.message }
         guard mayAsk() else { return failure = AIActionError.privateNote.message }
         let note = note, file = file, vault = workspace.vault
+        let notes = Array(paths)
         let refusal: @Sendable () async -> AIActionError? = { [weak self] in
             guard await self?.mayAsk(about: note) == true else { return .privateNote }
-            return await StretchExtension.isPrivate(file, in: vault) ? .privateNote : nil
+            guard await !StretchExtension.isPrivate(file, in: vault) else { return .privateNote }
+            // Each row is from a note of its own.
+            let found = await LensRow.open(notes, in: vault)
+            return notes.allSatisfy { found[$0] == true } ? nil : .privateNote
         }
         let asker = LensAsker(client: environment.client(), textGuard: ContextWindowController.textGuard(vault), maxTokens: environment.maxTokens())
         let lens = lens, window = LargeJobWindowBox(textView?.window), id: UUID? = if case .note(_, let id)? = note { id } else { nil }
@@ -438,12 +586,18 @@ final class LensExtension: EditorExtension {
                 do {
                     let answers = try await asker.read(wanted.map(\.passage), through: lens, known: ground.known, noteID: id, refusal: refusal)
                     guard !Task.isCancelled, let self else { return }
-                    for (key, answer) in zip(keys, answers) { self.environment.cache[key] = answer }
+                    for (key, answer) in zip(keys, answers) {
+                        if answer == .missing { self.unanswered.insert(key) } else { self.environment.cache[key] = answer }
+                    }
                     self.drawings = [:]
                 } catch is CancellationError {
                     return
                 } catch {
                     said = Self.message(error)
+                    if !notes.isEmpty, error as? AIActionError == .privateNote, let self, !Task.isCancelled, self.mayAsk(about: note) {
+                        said = "One of these notes is private now, so nothing was sent. Press Return to ask about the others."
+                        self.checkRows(thenAsks: false)
+                    }
                 }
                 guard !Task.isCancelled, let self else { return }
                 self.asking[job] = nil
@@ -456,7 +610,7 @@ final class LensExtension: EditorExtension {
     }
 
     /// A request is on its way.
-    var isAsking: Bool { !asking.isEmpty }
+    var isAsking: Bool { !asking.isEmpty || checking != nil }
 
     private static func message(_ error: Error) -> String {
         switch error {
@@ -489,11 +643,12 @@ final class LensExtension: EditorExtension {
     private func line() -> (String, Bool) {
         if let failure { return (failure, true) }
         guard hasMoved || isResting, let ground = now, ground.isFull else { return (hasMoved ? model.said : Self.hint, false) }
-        let spots = spots()
+        let spots = readable
         if spots.contains(where: { if case .page(_, isRefused: true) = $0.sight { true } else { false } }) {
-            return (lens == .risky ? "At the marked lines the AI’s remark didn’t match the page, so it isn’t shown."
-                : "Marked lines are the page’s own: the AI’s version didn’t match their facts.", true)
+            return (lens == .risky ? "What the AI said of the marked lines didn’t match the page. Return asks again."
+                : "Marked lines are the page’s own words: the AI’s didn’t match. Return asks again.", true)
         }
+        if spots.contains(where: \.isBoard) { return ("The lens can’t look through a board. Show it as a table first.", true) }
         if !hasMoved { return (Self.hint, false) }
         let hasReading = spots.contains { if case .reading = $0.sight { true } else { false } }
         switch lens {
@@ -508,35 +663,50 @@ final class LensExtension: EditorExtension {
                 let name = "\(LensGround.agent(change)), \(LensGround.day(change.date))"
                 if !who.contains(name) { who.append(name) }
             }
+            if who.isEmpty, spots.contains(where: { $0.row != nil }) { return ("Each row is a note of its own. Open it to see what changed there.", false) }
             return (who.isEmpty ? "No AI changed anything here." : "Changed by " + who.prefix(3).joined(separator: " and ") + ".", false)
-        case .source: return (hasReading ? "" : "Nothing here says where it is from.", false)
+        case .source:
+            if let whole = ground.sourceOfPage { return ("This page is from \(whole).", false) }
+            return (hasReading ? "" : "Nothing here says where it is from.", false)
         case .risky: return (hasReading || isWaiting(spots) ? "" : "Nothing risky found here.", false)
         default: return ("", false)
         }
     }
 
+    /// The passages with at least one line that is not cut by the lens's edge.
+    private var readable: [Spot] {
+        guard let glass = overlay?.glass, let view = textView else { return [] }
+        let seen = view.convert(glass.bounds, from: glass)
+        return spots().filter { spot in
+            spot.fragment == nil || (0..<spot.lines).contains { line in
+                let base = spot.baseline + CGFloat(line) * StretchText.line
+                return base - ContextTheme.bodyFont.capHeight >= seen.minY && base <= seen.maxY
+            }
+        }
+    }
+
     private func isWaiting(_ spots: [Spot]) -> Bool {
         guard lens.needsModel, let ground = now else { return false }
-        return spots.compactMap(\.index).contains { index in
-            let passage = ground.page.passages[index]
-            return passage.isAskable && !ground.secrets.contains(index) && environment.cache[key(passage)] == nil
+        return spots.contains { spot in
+            guard let passage = spot.passage, spot.sight == .page(isQuiet: true) || spot.sight == .bars else { return false }
+            return passage.isAskable && !(spot.index.map(ground.secrets.contains) ?? false) && environment.cache[key(passage)] == nil
         }
     }
 
     /// What VoiceOver reads of the lens.
     var spoken: String {
-        guard let ground = now else { return "Reading the page" }
-        return spots().compactMap { spot -> String? in
-            guard let index = spot.index else { return nil }
-            let passage = ground.page.passages[index]
+        guard now != nil else { return "Reading the page" }
+        return readable.compactMap { spot -> String? in
+            guard let passage = spot.passage else { if case .leftOut(let why) = spot.sight { return why } else { return nil } }
             switch spot.sight {
             case .reading(let reading): return reading.spoken
             case .leftOut(let why): return why
-            case .bars: return nil
+            case .bars, .through: return nil
             case .page(_, let isRefused):
-                if passage.kind == .rule || passage.words.isEmpty { return nil }
+                let words = lens.isForOthers ? passage.openWords.filter { !$0.isEmpty }.joined(separator: " | ") : passage.words
+                if passage.kind == .rule || words.isEmpty { return nil }
                 let isWaiting = lens.needsModel && passage.isAskable && environment.cache[key(passage)] == nil
-                return (isWaiting ? "Not ready yet: " : isRefused ? "As on the page: " : "") + passage.words
+                return (isWaiting ? "Not ready yet: " : isRefused ? "As on the page: " : "") + words
             }
         }.joined(separator: ". ")
     }
@@ -544,31 +714,51 @@ final class LensExtension: EditorExtension {
     // MARK: - Drawing
 
     private func draw() {
-        guard let glass = overlay?.glass, let view = textView, let column, let context = NSGraphicsContext.current?.cgContext else { return }
+        guard let glass = overlay?.glass, let context = NSGraphicsContext.current?.cgContext else { return }
+        guard let view = textView, let column else {
+            ContextTheme.color(.selected).setFill()
+            return glass.bounds.fill()
+        }
         let look = "\(ContextTheme.typographyKey)|\(column.width)"
         if look != drawnFor { (drawnFor, drawings, columns) = (look, [:], [:]) }
         let shift = glass.convert(NSPoint.zero, from: view)
+        let spots = spots()
+        fill(glass.bounds, around: spots.filter { $0.sight == .through }.map { $0.frame.offsetBy(dx: shift.x, dy: shift.y) })
+        context.clip(to: wholeLines(of: spots, shift.y, in: glass.bounds))
         var leftOut: (index: Int, why: LensSight)?
-        for spot in spots() {
+        for spot in spots {
             let frame = spot.frame.offsetBy(dx: shift.x, dy: shift.y), baseline = spot.baseline + shift.y, left = column.minX + shift.x
-            let passage = spot.index.flatMap { now?.page.passages[$0] }
+            let passage = spot.passage
+            func put(_ drawing: LensDrawing) {
+                if spot.row != nil { drawing.draw(left: frame.minX, middle: frame.midY) } else { drawing.draw(left: left, baseline: baseline) }
+            }
+            func say(_ why: String) {
+                let font = NSFont.systemFont(ofSize: ContextSettings.shared.fontSize * 14 / 18), line = NSLayoutManager()
+                let y = spot.fragment == nil ? frame.midY - line.defaultLineHeight(for: font) / 2 : baseline - line.defaultBaselineOffset(for: font)
+                NSAttributedString(string: why, attributes: [.font: font, .foregroundColor: ContextTheme.color(.tertiary)]).draw(at: NSPoint(x: left, y: y))
+            }
             func markAtSide() {
                 ContextTheme.color(.warn).setFill()
                 NSBezierPath(roundedRect: NSRect(x: left - 14, y: frame.minY + 6, width: 3, height: max(8, frame.height - 14)), xRadius: 1.5, yRadius: 1.5).fill()
             }
             func own(isQuiet: Bool) {
+                // What the page draws of it isn't its words, or not for others.
+                let isOther = lens.isForOthers && passage?.holdsBack == true
+                var drawing: LensDrawing?
+                if let passage, passage.kind != .rule, spot.row != nil || passage.table != nil || isOther || isHeld(passage) {
+                    drawing = self.drawing(.own(passage, forOthers: lens.isForOthers), of: passage, spot, column.width, isOwn: true)
+                }
+                if drawing == nil, isOther { return say("Left out: a comment") }
                 context.saveGState()
+                defer { context.restoreGState() }
                 if isQuiet { context.setAlpha(0.45); context.beginTransparencyLayer(auxiliaryInfo: nil) }
-                if let passage, passage.table != nil, passage.kind != .rule, let drawing = drawing(.own(passage), of: passage, spot, column.width, isOwn: true) {
-                    drawing.draw(left: left, baseline: baseline)
-                } else if passage?.table == nil || passage?.kind != .rule {
-                    spot.fragment.draw(at: frame.origin, in: context)
+                if let drawing { put(drawing) } else if passage?.table == nil || passage?.kind != .rule {
+                    spot.fragment?.draw(at: frame.origin, in: context)
                 }
                 if isQuiet { context.endTransparencyLayer() }
-                context.restoreGState()
             }
             // A thin line between the rows, as the board has it.
-            if let passage, passage.table != nil, passage.kind != .rule {
+            if let passage, spot.row != nil || passage.table != nil, passage.kind != .rule {
                 ContextTheme.color(.line).setFill()
                 NSRect(x: left, y: frame.maxY.rounded(), width: column.width, height: 1).fill()
             }
@@ -579,7 +769,7 @@ final class LensExtension: EditorExtension {
             case .reading(let reading):
                 guard let passage else { continue }
                 if let drawing = drawing(reading, of: passage, spot, column.width, isOwn: false) {
-                    drawing.draw(left: left, baseline: baseline)
+                    put(drawing)
                 } else {
                     // It has no room for all of it: the page's own words do.
                     own(isQuiet: false)
@@ -589,11 +779,10 @@ final class LensExtension: EditorExtension {
                 // Said once for lines in a row.
                 defer { leftOut = spot.index.map { ($0, spot.sight) } }
                 if let leftOut, leftOut.index + 1 == spot.index, leftOut.why == spot.sight { continue }
-                let font = NSFont.systemFont(ofSize: ContextSettings.shared.fontSize * 14 / 18)
-                NSAttributedString(string: why, attributes: [.font: font, .foregroundColor: ContextTheme.color(.tertiary)])
-                    .draw(at: NSPoint(x: left, y: baseline - NSLayoutManager().defaultBaselineOffset(for: font)))
+                say(why)
+            case .through: continue
             case .bars:
-                guard spot.fragment.textLineFragments.first.map({ $0.characterRange.length > 1 }) == true else { continue }
+                guard spot.row != nil || spot.fragment?.textLineFragments.first.map({ $0.characterRange.length > 1 }) == true else { continue }
                 ContextTheme.color(.line).setFill()
                 for line in 0..<spot.lines {
                     let bar = NSRect(x: left, y: baseline - 8 + CGFloat(line) * StretchText.line, width: column.width * StretchLayout.barWidth(line, of: spot.lines), height: 7)
@@ -603,20 +792,84 @@ final class LensExtension: EditorExtension {
         }
     }
 
+    /// An AI waits with a change to it. The page draws that change in its own
+    /// place, and here half of it would show.
+    private func isHeld(_ passage: LensPassage) -> Bool {
+        guard let marks = textView?.held?.marks, !marks.isEmpty else { return false }
+        switch passage.kind {
+        case .title, .heading, .text, .item, .quote, .row, .head: break
+        case .rule, .code, .properties, .comment, .other: return false
+        }
+        return marks.contains { $0.old.location <= NSMaxRange(passage.range) && NSMaxRange($0.old) >= passage.range.location }
+    }
+
+    /// The page's own words show, set by the lens, and not as the page draws
+    /// them. For the tests.
+    func showsOwnWords(of words: String) -> Bool {
+        spots().contains { spot in spot.passage.map { $0.words == words && isHeld($0) && drawing(.own($0), of: $0, spot, column?.width ?? 0, isOwn: true) != nil } ?? false }
+    }
+
+    /// The lens covers the page, but for what the page draws itself and the
+    /// lens can't read: that shows through, quiet.
+    private func fill(_ bounds: NSRect, around holes: [NSRect]) {
+        let holes = holes.map { NSIntersectionRect($0.insetBy(dx: -bounds.width, dy: 0), bounds) }.filter { !$0.isEmpty }
+        let path = NSBezierPath(rect: bounds)
+        for hole in holes { path.appendRect(hole) }
+        path.windingRule = .evenOdd
+        ContextTheme.color(.selected).setFill()
+        path.fill()
+        Self.veil.setFill()
+        for hole in holes { hole.fill(using: .sourceOver) }
+    }
+
+    /// Half see-through, and over the page the same colour as the lens.
+    private static var veil: NSColor {
+        let half: CGFloat = 0.5
+        guard let lens = ContextTheme.color(.selected).usingColorSpace(.sRGB), let page = ContextTheme.color(.window).usingColorSpace(.sRGB) else { return ContextTheme.color(.selected).withAlphaComponent(half) }
+        func mix(_ part: (NSColor) -> CGFloat) -> CGFloat { min(1, max(0, (part(lens) - (1 - half) * part(page)) / half)) }
+        return NSColor(srgbRed: mix(\.redComponent), green: mix(\.greenComponent), blue: mix(\.blueComponent), alpha: half)
+    }
+
+    /// Only lines that lie under the lens with all of their letters. Else half
+    /// a line of the page and half a line of the lens would make one nobody
+    /// can read.
+    private func wholeLines(of spots: [Spot], _ shift: CGFloat, in bounds: NSRect) -> NSRect {
+        var top = bounds.minY, bottom = bounds.maxY
+        for spot in spots where spot.sight != .through {
+            let font: NSFont = switch spot.passage?.kind {
+            case .title?: ContextTheme.titleFont
+            case .heading(let level)?: ContextTheme.headingFont(level)
+            default: ContextTheme.bodyFont
+            }
+            for line in 0..<spot.lines {
+                let base = spot.baseline + shift + CGFloat(line) * max(StretchText.line, ContextTheme.naturalLine(font))
+                let high = base - font.capHeight - 2, low = base - font.descender
+                if high < bounds.minY, low > bounds.minY { top = max(top, low) }
+                if high < bounds.maxY, low > bounds.maxY { bottom = min(bottom, high) }
+            }
+        }
+        return NSRect(x: bounds.minX, y: top, width: bounds.width, height: max(0, bottom - top))
+    }
+
     private func drawing(_ reading: LensReading, of passage: LensPassage, _ spot: Spot, _ width: CGFloat, isOwn: Bool) -> LensDrawing? {
-        let key = "\(passage.range.location)|\(spot.lines)|\(isOwn)"
+        let key = spot.row.map { "\($0.path)|\(passage.hash)|\(isOwn)" } ?? "\(passage.range.location)|\(spot.lines)|\(isOwn)"
         if let made = drawings[key] { return made }
         // A row draws its cells in the table's columns, a head like a row.
         var passage = passage, place = LensDrawing.Place(width: width, lines: spot.lines)
-        if let table = passage.table {
+        if let row = spot.row {
+            (place.columns, place.dots, place.height) = (row.columns, row.dots, row.height)
+        } else if let table = passage.table {
             if passage.kind == .head { passage.kind = .row }
             if columns[table] == nil { columns[table] = LensDrawing.columns(of: now?.page.passages.filter { $0.table == table && $0.kind != .rule } ?? [], width: width) }
             place.columns = columns[table] ?? []
         }
-        let made = LensDrawing(reading, of: passage, in: place, remark: lens == .source ? .accent : .warn, lastColumn: lens.isForOthers && !isOwn ? .good : nil)
+        let made = LensDrawing(reading, of: passage, in: place, remark: lens == .source ? .accent : .warn, lastColumn: lens.isForOthers && !isOwn && passage.openCells.last == passage.cells.count - 1 ? .good : nil)
         drawings[key] = .some(made)
         return made
     }
 
-    deinit { for task in asking.values { task.cancel() } }
+    deinit {
+        checking?.cancel()
+        for task in asking.values { task.cancel() }
+    }
 }

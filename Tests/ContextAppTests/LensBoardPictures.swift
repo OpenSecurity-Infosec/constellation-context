@@ -109,6 +109,39 @@ extension LensTests {
             await d.settle()
             try boardPicture(d.desk.controller.window, 329)
         }
+        // Over a table of notes that the page draws, a change that waits, and
+        // a lens that cuts lines.
+        try await onTheBoard {
+            let d = try await LensTableDesk()
+            defer { d.close() }
+            d.t.controller.window.appearance = NSAppearance(named: .darkAqua)
+            d.t.controller.window.setFrame(NSRect(origin: d.t.controller.window.frame.origin, size: boardWindowSize), display: true)
+            await d.t.settle()
+            d.transport.reply = { _, page in lensAnswer(page) { Self.plain[$0] ?? $0 } }
+            for (number, lens, row) in [(330, Lens.client, 1), (331, .source, 1), (332, .risky, 4), (333, .changed, 0)] {
+                if d.ext.isOpen { d.ext.choose(lens); try await d.hold(overRow: row) } else { try await d.open(lens, overRow: row) }
+                d.t.search.desk.pump(0.3)
+                try boardPicture(d.t.controller.window, number)
+            }
+            d.ext.choose(.client)
+            d.ext.move(by: CGSize(width: 0, height: 170))
+            await d.settle()
+            try boardPicture(d.t.controller.window, 334)
+            d.ext.move(to: NSPoint(x: try #require(d.ext.overlay).glass.frame.minX, y: 100))
+            await d.settle()
+            try boardPicture(d.t.controller.window, 335)
+        }
+        try await onTheBoard {
+            let d = try desk()
+            defer { d.close() }
+            _ = try d.desk.ask("t-h", [("out of support since March", "without support since the end of March")])
+            await d.desk.settleHeld()
+            await d.open(.source)
+            try await d.hold(over: "The gateway")
+            d.ext.move(by: CGSize(width: 0, height: 22))
+            await d.settle()
+            try boardPicture(d.desk.controller.window, 336)
+        }
         for (theme, name) in [(ColorTheme.navy, "narrow"), (.paper, "light")] {
             try await onTheBoard(theme: theme) {
                 let d = try desk(size: theme == .navy ? NSSize(width: 560, height: 640) : boardWindowSize)

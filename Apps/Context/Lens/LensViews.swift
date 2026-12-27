@@ -199,9 +199,9 @@ private final class LensPane: NSView {
     required init?(coder: NSCoder) { fatalError("built in code only") }
 
     override func draw(_ dirtyRect: NSRect) {
-        ContextTheme.color(.selected).setFill()
-        bounds.fill()
+        NSGraphicsContext.saveGraphicsState()
         drawing?(dirtyRect)
+        NSGraphicsContext.restoreGraphicsState()
         ContextTheme.color(.accent).setStroke()
         let edge = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: LensGlass.radius - 1, yRadius: LensGlass.radius - 1)
         edge.lineWidth = 2

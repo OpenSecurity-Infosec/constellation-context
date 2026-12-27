@@ -69,12 +69,13 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
     @Test(arguments: [
         "Note to self: Tom was annoyed.", "- [ ] **Note to self:** Tom", "> notes to self", "TODO ask Tom", "Private: he is leaving", "Upgrade done (note to self: ask Tom)",
         "Don’t send this before Friday", "Internal: margin is thin", "Notiz an mich: Tom fragen", "| Admin page | High | note to self: check again |", "ask #private/x",
+        "(Private) we were sloppy here.", "Do not mention this to the client.", "Please don’t mention it to them.", "Confidential: they owe money.", "My own note: we never tested this.",
     ]) func aNoteToOneselfIsKnown(line: String) {
         let head = line.hasPrefix("|") ? "| a | b | c |\n|--|--|--|\n" : ""
         #expect(LensPage.read("T\n\n\(head)\(line)\n").passages.last?.isForSelf == true)
     }
 
-    @Test(arguments: ["Todoist is used by the team.", "The internal network is flat.", "Private keys are readable by everyone.", "Selfridges is a shop.", "Internal IP 10.0.0.4 answers."])
+    @Test(arguments: ["Todoist is used by the team.", "The internal network is flat.", "Private keys are readable by everyone.", "Selfridges is a shop.", "Internal IP 10.0.0.4 answers.", "The docs do not mention TLS.", "Confidential data leaves the network."])
     func otherWordsAreNot(line: String) {
         #expect(LensPage.read("T\n\n\(line)\n").passages.last?.isForSelf == false)
     }
@@ -86,6 +87,38 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
         #expect(own("- Note to self: Tom\n  - why he is\n- the fix") == ["Note to self: Tom", "why he is"])
         #expect(own("## Internal\nmargin\n### more\nx\n## Fix\nupdate") == ["Internal", "margin", "more", "x"])
         #expect(own("## Internal network\nflat").isEmpty)
+        #expect(own("> [!private] Mine\n> do we even know this\n\n> said") == ["[!private] Mine", "do we even know this"])
+    }
+
+    /// A comment is for the person, wherever it stands: no reader draws it.
+    @Test func aCommentIsNoneOfTheWords() {
+        func words(_ text: String) -> [String] { LensPage.read("T\n\n" + text).passages.dropFirst().map(\.words) }
+        #expect(words("The gateway is old. %%Tom will be furious%% It needs an update.") == ["The gateway is old. It needs an update."])
+        #expect(words("The gateway is old. <!-- we forgot to test this --> It needs an update.") == ["The gateway is old. It needs an update."])
+        #expect(words("Start here %% and then\nwe never tested the second half\n\nnor this\nend %% again words.") == ["Start here", "", "", "", "again words."])
+        #expect(words("One <!-- a\nb --> two <!-- c --> three") == ["One", "two three"])
+        #expect(words("| a %%x | y%% | b |\n|--|--|\n| c <!-- d --> | e |") == ["a | b", "|--|--|", "c | e"])
+        #expect(words("- [ ] Ask %%Tom%% now\n## Next %%later%%") == ["Ask now", "Next"])
+        // In code it is one of the words, and without an end it hides the rest
+        // of its paragraph.
+        #expect(words("Type `%%d` and `<!--` there") == ["Type %%d and <!-- there"])
+        #expect(words("It is %%secret\nstill\n\nThe page.") == ["It is", "", "The page."])
+        let page = LensPage.read("T\n\nold %%mine%% build\n%%x%%\nplain"), text = "T\n\nold %%mine%% build" as NSString
+        #expect(page.passages.map(\.hasComment) == [false, true, true, false] && page.passages[2].kind == .comment)
+        // The places on the page stay.
+        let row = LensPage.read("T\n\n| a |\n|--|\n| %%mine%% | build |").passages[3]
+        #expect(row.cells.map(\.words) == ["", "build"] && row.cells[1].range.length == 5)
+        #expect(page.passages[1].range == NSRange(location: 3, length: text.length - 3))
+    }
+
+    @Test func aColumnForOneselfIsNotForOthers() {
+        func row(_ head: String) -> LensPassage { LensPage.read("T\n\n| Finding | \(head) |\n|--|--|\n| Door stands wide open | we forgot to test the back |").passages[3] }
+        for head in ["Internal note", "Private remarks", "Note to self", "**Internal**", "My notes", "Interne Notiz"] {
+            let row = row(head)
+            #expect(row.selfCells == [1] && row.openCells == [0] && row.openWords == ["Door stands wide open", ""], "\(head)")
+            #expect(LensReading.own(row, forOthers: true).spoken == "Door stands wide open, Left out")
+        }
+        for head in ["Internal IP", "Private key", "Evidence", "Note"] { #expect(row(head).selfCells.isEmpty, "\(head)") }
     }
 
     @Test func aLongPageIsReadQuickly() {
@@ -158,6 +191,38 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
         #expect(holds("Gäste kommen ohne Kennwort auf die Seite der Verwaltung.", "Die Verwaltungsseite ist für jeden Gast ohne ein Passwort im Netzwerk erreichbar."))
     }
 
+    /// Each of these once came through as if it were the same.
+    @Test(arguments: [
+        ("Halden refused to patch the gateway", "Larkspur refused to patch the gateway"), ("Halden refused to patch the gateway", "The company refused to patch the gateway"),
+        ("Zorvex runs the old build", "Kelbrin runs the old build"), ("The company refused to patch it", "Halden refused to patch it"),
+        ("The box mail.larkspur.example takes old passwords", "The box mail.halden.example takes old passwords"), ("The server srv-mail is reachable", "The server srv-backup is reachable"),
+        ("The account svc_backup has too many rights", "The account svc_admin has too many rights"), ("Write to ada@halden.example", "Write to tom@halden.example"),
+        ("It sits in vlan40 there", "It sits in there"), ("See https://a.example/x for it", "See https://b.example/x for it"),
+        ("The banner on /remote/login shows it", "The banner on /remote/admin shows it"), ("The banner shows it", "The banner on /remote/login shows it"),
+        ("Damage could reach $1.2m a year", "Damage could reach $1.2 a year"), ("The fine is 5bn", "The fine is 5"), ("The token lives 90d", "The token lives 90"),
+        ("The change was -5 percent", "The change was 5 percent"), ("The second port is open", "The third port is open"), ("It failed the 3rd time", "It failed 3 times"),
+        ("Eine kritische Lücke in der Anmeldung", "Eine geringe Lücke in der Anmeldung"), ("Das ist eine hohe Gefahr", "Das ist eine niedrige Gefahr"),
+        ("This is the highest risk we found", "This is the lowest risk we found"), ("An urgent problem in the login", "A small problem in the login"),
+        ("It is due on monday", "It is due on friday"),
+    ]) func whatOnceGotThrough(page: String, answer: String) {
+        #expect(!holds(answer, page))
+    }
+
+    @Test(arguments: [
+        ("The banner on /remote/login shows it", "Anyone can read it there"), ("The fine is $1.2m", "The fine is $1.2 million"), ("The token lives 90d", "The link works for 90 days"),
+        ("Unauthenticated users can read it", "Anyone can read it"), ("Misconfigured firewalls and/or routers", "Network boxes set up wrongly"), ("Sign-in is reachable, e.g. from home", "People can sign in from home"),
+        ("Passwords are stored in clear text", "Anyone who gets in can read them"), ("Pages 5-10 are open", "Pages 5-10 can be read"), ("Wi-Fi guests reach it over re-used keys", "Guests get to it"),
+    ]) func plainWordsMayBeOthers(page: String, answer: String) {
+        #expect(holds(answer, page))
+    }
+
+    @Test func theClientAndTheTitleGiveNames() {
+        let known = LensGuard.names(ofPage: "---\nclient: Apple Orchard\nstatus: draft\n---\n# Banner review\n\nPasswords are weak.\n")
+        #expect(known == ["Apple", "Orchard", "Banner"])
+        #expect(!holds("The firm refused.", "Apple refused.", known: known))
+        #expect(!LensGuard.names(ofPage: "# Password findings\n\nEvery password is weak.\n").contains("Password"), "also there in small letters")
+    }
+
     /// A11: twenty findings, and whatever a model does to a number, a name or
     /// a severity is caught.
     @Test func noChangedNumberNameOrSeverityGetsThroughIn20Findings() {
@@ -219,7 +284,7 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
         #expect(answers[0] == .differs && answers[1] == .differs)
         #expect(words(answers[2]) != nil, "the others show")
         // Too few cells, one missing, and no text at all.
-        #expect(try await ask(#"{"items":[{"id":2,"cells":["a b","High"]},{"id":3}]}"#).0 == [.differs, .differs, .differs, .differs])
+        #expect(try await ask(#"{"items":[{"id":2,"cells":["a b","High"]},{"id":3}]}"#).0 == [.missing, .differs, .differs, .differs])
     }
 
     @Test func anAnswerThatIsNoneIsAnError() async throws {
@@ -251,6 +316,14 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
         let (answers, bodies) = try await ask(#"{"items":[{"id":1,"text":"Anyone gets in with [blacked out]."}]}"#, [text[1]])
         #expect(answers == [.differs])
         #expect(bodies.count == 1 && !bodies[0].contains("hunter2"))
+    }
+
+    @Test func aCommentAndACellForOneselfDontGo() async throws {
+        let text = LensPage.read("T\n\nThe gateway is old. %%Tom will be furious%% It needs work.\n\n| Finding | Internal note |\n|--|--|\n| Door stands open | we forgot it |\n").passages
+        let reply = #"{"items":[{"id":1,"text":"It is out of date and needs work."},{"id":2,"cells":["Anyone can come in",""]}]}"#
+        let (answers, bodies) = try await ask(reply, [text[1], text[4]])
+        #expect(bodies.count == 1 && !bodies[0].contains("furious") && !bodies[0].contains("forgot"))
+        #expect(words(answers[0]) == ["It is out of date and needs work."] && words(answers[1]) == ["Anyone can come in", "Left out"])
     }
 
     @Test func theKeyIsLensPassageAndModel() {

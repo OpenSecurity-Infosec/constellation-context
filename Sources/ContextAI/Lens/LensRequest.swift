@@ -5,6 +5,8 @@ public enum LensAnswer: Equatable, Sendable {
     case reading(LensReading)
     /// Nothing to say about it.
     case nothing
+    /// The model left it out of its reply. Not kept, so it is asked again.
+    case missing
     /// The answer had another number, name or severity, or couldn't be read:
     /// the page's own words show.
     case differs
@@ -19,7 +21,7 @@ struct LensRequest {
 
     var marks: Bool { lens.id == Lens.risky.id }
 
-    var maxOutputTokens: Int { 1_500 + passages.reduce(0) { $0 + LensText.wordCount($1.words) } * 5 }
+    var maxOutputTokens: Int { 1_500 + passages.reduce(0) { $0 + LensText.wordCount($1.openWords.joined(separator: " ")) } * 5 }
 
     var system: String {
         let safety = """
@@ -55,7 +57,7 @@ struct LensRequest {
         let items = passages.enumerated().map { index, passage -> [String: Any] in
             var item: [String: Any] = ["id": index + 1]
             if case .row = passage.kind {
-                item["cells"] = passage.cells.map(\.words)
+                item["cells"] = passage.openWords
                 if !passage.columns.isEmpty { item["columns"] = passage.columns }
             } else {
                 item["text"] = passage.words
@@ -83,7 +85,7 @@ struct LensRequest {
             byID[id] = item
         }
         return passages.enumerated().map { index, passage in
-            guard let item = byID[index + 1] else { return marks ? .nothing : .differs }
+            guard let item = byID[index + 1] else { return marks ? .nothing : .missing }
             let words = [item["text"], item["words"], item["why"]].compactMap { $0 as? String } + (item["cells"] as? [Any] ?? []).compactMap { $0 as? String }
             guard !words.contains(where: holdsMark) else { return .differs }
             return marks ? marked(passage, item) : told(passage, item)
@@ -102,6 +104,7 @@ struct LensRequest {
         }
         var out: [[LensPiece]] = []
         for (index, cell) in passage.cells.enumerated() {
+            if passage.selfCells.contains(index) { out.append([lens.isForOthers ? LensReading.leftOut : LensPiece(cell.words)]); continue }
             // Numbers, names and severities that stand alone are the page's own.
             guard passage.openCells.contains(index) else { out.append([LensPiece(cell.words)]); continue }
             guard let words = Self.clean(answer[index]), LensText.wordCount(words) <= LensText.wordCount(cell.words) * 2 + 8,
@@ -115,10 +118,11 @@ struct LensRequest {
     private func marked(_ passage: LensPassage, _ item: [String: Any]) -> LensAnswer {
         guard let quote = (item["words"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !quote.isEmpty,
               let why = (item["why"] as? String).flatMap(Self.clean), LensText.wordCount(why) <= 20 else { return .nothing }
-        guard let index = passage.cells.firstIndex(where: { $0.words.contains(quote) }) else { return .differs }
+        guard let index = passage.openWords.firstIndex(where: { $0.contains(quote) }) else { return .differs }
         // What it says about them has no number, name or severity of its own.
         let said = LensGuard.facts(why, known: known), page = LensGuard.facts(passage.words, known: known.union(said.names))
-        guard Set(said.amounts).isSubset(of: page.amounts), Set(said.names).isSubset(of: page.names) else { return .differs }
+        guard Set(said.amounts).isSubset(of: page.amounts), Set(said.names).isSubset(of: page.names), Set(said.marks).isSubset(of: page.marks),
+              Set(LensGuard.technical(why).paths).isSubset(of: LensGuard.technical(passage.words).paths) else { return .differs }
         return .reading(Self.reading(passage, marking: quote, in: index, why: why))
     }
 
@@ -148,7 +152,7 @@ struct LensRequest {
 public enum LensError: Error, Equatable, Sendable {
     case unusable
 
-    public var message: String { "The AI’s answer couldn’t be read, so the page’s own words show. Move the lens to ask again." }
+    public var message: String { "The AI’s answer couldn’t be read, so the page’s own words show. Press Return to ask again." }
 }
 
 /// Asks about the passages under a lens, through the same checks as every AI
@@ -173,7 +177,7 @@ public struct LensAsker: Sendable {
         _ passages: [LensPassage], through lens: Lens, known: Set<String> = [], noteID: UUID? = nil,
         refusal: @escaping @Sendable () async -> AIActionError? = { nil }
     ) async throws -> [LensAnswer] {
-        let sent = passages.indices.filter { passages[$0].isAskable && !textGuard.isPrivate(passages[$0].words) }
+        let sent = passages.indices.filter { passages[$0].isAskable && !textGuard.isPrivate(passages[$0].openWords.joined(separator: " | ")) }
         guard lens.needsModel, !sent.isEmpty else { return passages.map { _ in .differs } }
         var client = client
         client.gate = { [gate = client.gate] job, model, tokens, call in

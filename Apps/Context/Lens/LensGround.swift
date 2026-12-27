@@ -138,8 +138,14 @@ struct LensGround: Sendable {
         }
     }
 
-    /// Where a passage is from: its links, then the page's own source, then
-    /// the AI that wrote in it. Nil when nothing says.
+    /// What the page says in its properties that all of it is from.
+    var sourceOfPage: String? {
+        let all = (sources?.ofPage ?? []).map(name)
+        return all.isEmpty ? nil : all.prefix(3).joined(separator: ", ")
+    }
+
+    /// Where a passage is from: its links, then the AI that wrote in it. Nil
+    /// when nothing says.
     func source(_ index: Int, in text: NSString) -> LensReading? {
         let passage = page.passages[index]
         guard NSMaxRange(passage.range) <= text.length else { return nil }
@@ -148,7 +154,6 @@ struct LensGround: Sendable {
         case .heading, .text, .item, .quote, .row, .other: break
         }
         var said = (sources?.sources(of: text.substring(with: passage.range)) ?? []).map(name)
-        if said.isEmpty, case .heading = passage.kind {} else if said.isEmpty { said = (sources?.ofPage ?? []).map { "the page: " + name($0) } }
         for change in changes(in: index) {
             let line = "\(Self.agent(change)), \(Self.day(change.date))"
             if !said.contains(line) { said.append(line) }
@@ -200,6 +205,7 @@ final class LensCache {
         get { answers[key] }
         set {
             if answers[key] == nil, newValue != nil { order.append(key) }
+            if newValue == nil { order.removeAll { $0 == key } }
             answers[key] = newValue
             while order.count > Self.most { answers[order.removeFirst()] = nil }
         }

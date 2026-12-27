@@ -263,11 +263,58 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
         #expect(d.shown("The gateway") == .page(isQuiet: false, isRefused: true))
         #expect(d.ext.model.isWarning && d.ext.model.said.contains("page’s own"))
         #expect(d.ext.spoken.contains("9.1.4") && !d.ext.spoken.contains("9.1.5"))
-        // It isn't asked again and again.
+        // It isn't asked again and again, but Return does.
         let count = d.transport.bodies.count
-        try d.key(36)
+        d.ext.move(by: CGSize(width: 4, height: 0))
         await d.settle()
         #expect(d.transport.bodies.count == count)
+        d.transport.reply = { _, page in lensAnswer(page) }
+        try d.key(36)
+        await d.settle()
+        #expect(d.transport.bodies.count == count + 1 && d.reading("The gateway")?.spoken.hasSuffix("indeed") == true && !d.ext.model.isWarning)
+        // What is known is not asked again.
+        try d.key(36)
+        await d.settle()
+        #expect(d.transport.bodies.count == count + 1)
+    }
+
+    @Test func aLineTheModelLeftOutIsAskedAgain() async throws {
+        let d = try LensDesk(lensPage) { $0.transport.reply = { _, _ in #"{"items":[]}"# } }
+        defer { d.close() }
+        await d.open()
+        try await d.hold(over: "The gateway")
+        #expect(d.shown("The gateway") == .page(isQuiet: false, isRefused: true) && d.ext.model.isWarning)
+        d.transport.reply = { _, page in lensAnswer(page) }
+        d.ext.move(by: CGSize(width: 4, height: 0))
+        await d.settle()
+        #expect(d.reading("The gateway") != nil && !d.ext.model.isWarning)
+    }
+
+    @Test func aCommentInTheLineIsNeitherSentNorShown() async throws {
+        let d = try LensDesk("# T\n\nThe gateway is old. %%Tom will be furious%% It needs an update.\nStart <!-- here\nwe never tested it --> and go on.\n") {
+            $0.transport.reply = { _, page in lensAnswer(page) { $0 + " 7" } }
+        }
+        defer { d.close() }
+        await d.open()
+        try await d.hold(over: "The gateway")
+        // Refused, so the page's words show, and those are without it too.
+        #expect(d.shown("The gateway") == .page(isQuiet: false, isRefused: true))
+        #expect(d.ext.spoken.contains("The gateway is old. It needs an update."))
+        for hidden in ["furious", "never tested", "here"] {
+            #expect(!d.ext.spoken.contains(hidden) && !d.transport.bodies.contains { $0.contains(hidden) }, "\(hidden)")
+        }
+        d.ext.choose(.risky)
+        await d.settle()
+        #expect(d.reading("The gateway")?.cells[0].first?.text == "Holds a comment that is still in the file.")
+    }
+
+    @Test func aColumnForOneselfIsNeitherSentNorShown() async throws {
+        let d = try LensDesk("# T\n\n| Finding | Internal note |\n| --- | --- |\n| Door stands wide open | we forgot to test the back |\n\nMore words here.\n")
+        defer { d.close() }
+        await d.open()
+        try await d.hold(over: "Door stands")
+        #expect(d.reading("Door stands")?.spoken == "Door stands wide open indeed, Left out")
+        #expect(!d.transport.bodies.isEmpty && !d.transport.bodies.contains { $0.contains("forgot") } && !d.ext.spoken.contains("forgot"))
     }
 
     /// A11: a lens for the client over twenty findings, with a model that gets
@@ -402,6 +449,46 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
     }
 
     // MARK: - The page goes on
+
+    /// The hotkey hides the overlay and shows it again ready to type.
+    @Test func hidingTheOverlayPutsItAway() async throws {
+        let d = try LensDesk(lensPage)
+        defer { d.close() }
+        await d.open(.source)
+        let controller = d.desk.controller
+        controller.toggle()
+        d.desk.pump(0.1)
+        #expect(!d.ext.isOpen)
+        controller.toggle()
+        d.desk.pump(0.3)
+        #expect(!d.ext.isOpen && controller.window.firstResponder === d.tv)
+        let before = d.tv.string
+        d.desk.type("x", into: try #require(controller.window.firstResponder as? ContextTextView))
+        #expect(d.tv.string != before)
+    }
+
+    /// The page strikes what an AI would take and shows the rest beside it.
+    /// Half of that would say something else.
+    @Test func aChangeThatWaitsDoesNotShowByHalves() async throws {
+        let d = try LensDesk(lensPage)
+        defer { d.close() }
+        _ = try d.desk.ask("t-h", [("out of support since March", "without support since the end of March")])
+        await d.desk.settleHeld()
+        await d.open(.source)
+        try await d.hold(over: "The gateway")
+        #expect(d.tv.held?.marks.isEmpty == false)
+        #expect(d.ext.showsOwnWords(of: "The gateway runs 9.1.4 build 2207, out of support since March, and prints that on /remote/login."))
+    }
+
+    @Test func aLongNoteOpensAtOnce() async throws {
+        let text = "# Long\n\n" + (1...2_300).map { "Line \($0) of a long note, with a few **words** and [[a link]]." }.joined(separator: "\n") + "\n"
+        let d = try LensDesk(text)
+        defer { d.close() }
+        d.ext.model.chosen = .source
+        #expect(d.ext.open() == nil && d.ext.ground == nil, "read off the main thread")
+        await d.settle()
+        #expect(!d.ext.spots().isEmpty && d.ext.spots().allSatisfy { $0.passage != nil || $0.index == nil })
+    }
 
     @Test func typingUnderItShowsTheNewWords() async throws {
         let d = try LensDesk(lensPage)

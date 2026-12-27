@@ -12,6 +12,9 @@ enum LensSight: Equatable {
     case leftOut(String)
     /// The page is being read again after an edit: lines without words.
     case bars
+    /// The page draws something there that the lens can't read. It shows
+    /// through, quiet.
+    case through
 }
 
 /// The words of one passage, set in the place it has on the page. Made once
@@ -24,6 +27,10 @@ struct LensDrawing {
         var lines: Int
         /// Left edges and widths of the columns, for a row.
         var columns: [CGFloat] = []
+        /// Only for a row that the page draws: how tall it is, and the dots
+        /// before its cells.
+        var height: CGFloat?
+        var dots: [Int: ThemeToken] = [:]
     }
 
     private struct Part {
@@ -33,6 +40,7 @@ struct LensDrawing {
         var height: CGFloat
         /// From the top to the first line's letters.
         var baseline: CGFloat
+        var dot: ThemeToken?
     }
 
     private var parts: [Part] = []
@@ -44,14 +52,25 @@ struct LensDrawing {
     init?(_ reading: LensReading, of passage: LensPassage, in place: Place, remark: ThemeToken, lastColumn: ThemeToken? = nil) {
         let isRow = if case .row = passage.kind { true } else { false }
         if isRow {
-            for (index, cell) in reading.cells.enumerated() {
-                guard index * 2 + 1 < place.columns.count else { return nil }
-                let isLast = index == reading.cells.count - 1 && index > 0
-                let size = ContextSettings.shared.fontSize * (isLast ? 15 : 16) / 18
-                guard let part = Self.fit(
-                    [cell, reading.short?[index]].compactMap { $0 }, font: .systemFont(ofSize: size), x: place.columns[index * 2], width: place.columns[index * 2 + 1],
-                    height: ContextTheme.naturalLine(.systemFont(ofSize: size)) + CGFloat(place.lines - 1) * StretchText.line + 2, isWhole: reading.isWhole, remark: remark,
-                    plain: isLast ? lastColumn ?? .secondary : .text) else { return nil }
+            guard reading.cells.count * 2 <= place.columns.count else { return nil }
+            let last = reading.cells.count - 1, scale = ContextSettings.shared.fontSize / 18, isDrawn = place.height != nil
+            // A remark in a narrow last column takes the room of those before
+            // it, but never of the first or of the words it is about.
+            var from = last
+            if reading.cells.last?.contains(where: { $0.style == .remark }) == true {
+                let end = place.columns[last * 2] + place.columns[last * 2 + 1]
+                while from > 1, end - place.columns[from * 2] < 200 * scale, !reading.cells[from - 1].contains(where: { $0.style == .marked }) { from -= 1 }
+            }
+            for (index, cell) in reading.cells.enumerated() where index < from || index == last {
+                let isLast = index == last && index > 0, size = scale * (isLast && !isDrawn ? 15 : 16), column = isLast ? from : index
+                let dot = cell.contains { $0.style == .remark } ? nil : place.dots[index], indent = dot == nil ? 0 : 16 * scale
+                let x = place.columns[column * 2] + indent, width = place.columns[last * 2] + place.columns[last * 2 + 1] - x
+                let isDone = isDrawn && CellText.isDone(cell.map(\.text).joined())
+                guard var part = Self.fit(
+                    [cell, reading.short?[index]].compactMap { $0 }, font: .systemFont(ofSize: size), x: x, width: isLast ? width : place.columns[index * 2 + 1] - indent,
+                    height: place.height ?? ContextTheme.naturalLine(.systemFont(ofSize: size)) + CGFloat(place.lines - 1) * StretchText.line + 2, isWhole: reading.isWhole, remark: remark,
+                    plain: isLast ? lastColumn ?? (isDrawn && !isDone ? .text : .secondary) : isDone ? .secondary : .text) else { return nil }
+                part.dot = dot
                 parts.append(part)
             }
         } else {
@@ -61,7 +80,8 @@ struct LensDrawing {
             default: ContextTheme.bodyFont
             }
             // The heading's own mark isn't drawn on the page either.
-            let mark: [LensPiece] = if case .heading = passage.kind { [] } else { passage.mark.isEmpty ? [] : [LensPiece(passage.mark, .quiet)] }
+            let isHeading = switch passage.kind { case .title, .heading: true; default: false }
+            let mark: [LensPiece] = if isHeading { [] } else { passage.mark.isEmpty ? [] : [LensPiece(passage.mark, .quiet)] }
             let line = max(StretchText.line, ContextTheme.naturalLine(font))
             guard let part = Self.fit(
                 [reading.cells.first, reading.short?.first].compactMap { $0 }.map { mark + $0 }, font: font, x: 0, width: place.width,
@@ -132,6 +152,19 @@ struct LensDrawing {
         }
     }
 
+    /// The same for a row that the page draws: each cell in the middle of it.
+    func draw(left: CGFloat, middle: CGFloat) {
+        let scale = ContextSettings.shared.fontSize / 18
+        for part in parts {
+            if let dot = part.dot {
+                ContextTheme.color(dot).setFill()
+                NSBezierPath(ovalIn: NSRect(x: left + part.x - 16 * scale, y: middle - 4.5 * scale, width: 9 * scale, height: 9 * scale)).fill()
+            }
+            part.text.draw(
+                with: NSRect(x: left + part.x, y: middle - part.height / 2, width: part.width, height: ceil(part.height)), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
+    }
+
     // MARK: - Columns
 
     /// Left edge and width of each column: as wide as the words in them need,
@@ -140,14 +173,18 @@ struct LensDrawing {
         let count = rows.map(\.cells.count).max() ?? 0
         guard count > 0 else { return [] }
         let font = NSFont.systemFont(ofSize: ContextSettings.shared.fontSize * 16 / 18)
-        var needs = Array(repeating: CGFloat(24), count: count)
+        var needs = Array(repeating: CGFloat(24), count: count), isOpen = Array(repeating: false, count: count)
         for row in rows.prefix(60) {
+            if case .row = row.kind { for index in row.openCells { isOpen[index] = true } }
             for (index, cell) in row.cells.enumerated() { needs[index] = max(needs[index], ceil(NSAttributedString(string: cell.words, attributes: [.font: font]).size().width)) }
         }
         let room = max(CGFloat(count) * 24, width - CGFloat(count - 1) * columnGap), sum = needs.reduce(0, +)
+        // What is left over goes to the columns whose words may come out
+        // longer. A severity stays as it is.
+        let open = CGFloat(isOpen.count { $0 })
         var x: CGFloat = 0, out: [CGFloat] = []
-        for need in needs {
-            let wide = (need * room / sum).rounded(.down)
+        for (need, isOpen) in zip(needs, isOpen) {
+            let wide = (room < sum || open == 0 ? need * room / sum : need + (isOpen ? (room - sum) / open : 0)).rounded(.down)
             out += [x, wide]
             x += wide + columnGap
         }

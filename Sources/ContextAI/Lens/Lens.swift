@@ -99,8 +99,11 @@ extension LensReading {
         return LensReading(cells: [[LensPiece(why, .remark), LensPiece("   " + passage.words, .quiet)]])
     }
 
-    /// The page's words as they are.
-    public static func own(_ passage: LensPassage) -> LensReading {
-        LensReading(cells: passage.cells.map { [LensPiece($0.words)] }, isWhole: true)
+    /// The page's words as they are. For somebody else a cell that is for
+    /// oneself is left out, and says so.
+    public static func own(_ passage: LensPassage, forOthers: Bool = false) -> LensReading {
+        LensReading(cells: passage.cells.enumerated().map { forOthers && passage.selfCells.contains($0) ? [leftOut] : [LensPiece($1.words)] }, isWhole: true)
     }
+
+    static let leftOut = LensPiece("Left out", .quiet)
 }
