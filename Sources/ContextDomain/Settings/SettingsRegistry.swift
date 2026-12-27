@@ -147,6 +147,10 @@ public enum SettingsRegistry {
         setting("writing.instructions", .writing, "What it's told",
                 ["prompt", "instructions", "voice", "tone", "original"], ai: false,
                 why: "The person can read and correct exactly what the model is asked to do."),
+        // Set with the one above, and never shown by itself.
+        setting("writing.toldInFull", .writing, "Your own text replaces the original",
+                ["original", "replace"], ai: false,
+                why: "Text saved while it was added to the original keeps that meaning."),
         setting("writing.roomTokens", .writing, "Room for your own writing",
                 ["samples", "context", "tokens", "examples"], ai: false,
                 why: "More samples sound more like the person, and cost tokens and time."),

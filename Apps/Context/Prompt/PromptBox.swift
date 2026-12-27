@@ -724,6 +724,7 @@ final class PromptBox: ObservableObject {
             view.replaceCharacters(in: range, with: insert)
             view.didChangeText()
             view.undoManager?.setActionName("Insert answer")
+            WriterLedger.shared.wrote(text, in: nil)
             view.setSelectedRange(NSRange(location: at + (insert as NSString).length, length: 0))
         }
         outcome = .idle

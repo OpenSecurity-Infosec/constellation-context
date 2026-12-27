@@ -109,6 +109,8 @@ final class SettingsPanelModel {
     var endpointError: String?
     /// "What it's told" on the Writing tab while it is being changed.
     var instructionsDraft: String?
+    /// "Last 30 days" on the Writing tab, once it has been counted.
+    var writerRecord: WriterRecord?
     /// Text typed into the add-an-AI field on the AIs tab.
     var aiNameDraft = ""
     /// One plain line when a typed AI name is refused.
@@ -144,6 +146,8 @@ final class SettingsPanelModel {
     /// Every turn on record, for "Last here" and "This week". Set by the
     /// window; when nil, only `turnAgentNamesProvider` is asked.
     @ObservationIgnored var turnsProvider: (@MainActor () -> [AgentTurn])?
+    /// What the Writing tab asks of the rest of the app.
+    @ObservationIgnored var writing = WritingHooks()
     /// The clock, so a test can say what day it is.
     @ObservationIgnored var now: () -> Date = { Date() }
     /// The panel's one undo manager, handed to the window by its delegate.

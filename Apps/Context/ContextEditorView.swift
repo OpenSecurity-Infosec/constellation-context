@@ -430,8 +430,20 @@ final class ContextTextView: NSTextView {
 
     override var textContainerOrigin: NSPoint {
         let origin = super.textContainerOrigin
-        return NSPoint(x: origin.x, y: origin.y - (bottomExtra + typewriterRoom) / 2)
+        return NSPoint(x: origin.x + sideShift, y: origin.y - (bottomExtra + typewriterRoom) / 2)
     }
+
+    /// Room a panel over the page takes from its right side. The column moves
+    /// to the left of it. 0 puts it back in the middle.
+    var sideRoom: CGFloat = 0 {
+        didSet {
+            guard sideRoom != oldValue else { return }
+            placePage()
+            invalidateTextContainerOrigin()
+            needsDisplay = true
+        }
+    }
+    private var sideShift: CGFloat = 0
 
     /// Whether the page is set in the centred column of the design. The
     /// column's width scales with the text size and keeps 32 points from
@@ -467,7 +479,18 @@ final class ContextTextView: NSTextView {
         let height = window?.contentView?.bounds.height ?? enclosingScrollView?.bounds.height ?? 0
         guard width > 0, height > 0 else { return }
         let page = CanvasTypography.page(width: width, height: height, textSize: ContextSettings.shared.fontSize)
-        let inset = NSSize(width: page.sideInset, height: max(ZenMetrics.textInset.height, page.titleTop - ZenMetrics.headerHeight) + (bottomExtra + typewriterRoom) / 2)
+        var side = page.sideInset, shift: CGFloat = 0
+        if sideRoom > 0 {
+            let left = min(page.sideInset, 70), column = min(page.column, max(240, width - sideRoom - left - 50))
+            side = (width - column) / 2
+            shift = left - side
+        }
+        if shift != sideShift {
+            sideShift = shift
+            invalidateTextContainerOrigin()
+            needsLayout = true
+        }
+        let inset = NSSize(width: side, height: max(ZenMetrics.textInset.height, page.titleTop - ZenMetrics.headerHeight) + (bottomExtra + typewriterRoom) / 2)
         guard abs(inset.width - textContainerInset.width) > 0.01 || abs(inset.height - textContainerInset.height) > 0.01 else { return }
         textContainerInset = inset
         needsLayout = true
