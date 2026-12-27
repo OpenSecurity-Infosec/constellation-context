@@ -124,6 +124,9 @@ import Testing
         let desk = try Desk(Self.sample)
         defer { desk.close() }
         let tv = try desk.overlayView()
+        // Room for the chip in its line at any text size: other tests change
+        // the shared one while this one waits.
+        tv.window?.setContentSize(NSSize(width: 1180, height: 480))
         tv.setSelectedRange(NSRange(location: 0, length: 0))
         try desk.ask("t-a", [("never expires", "is good for an hour")])
         await desk.settleHeld()
@@ -152,6 +155,9 @@ import Testing
         let desk = try Desk(Self.sample)
         defer { desk.close() }
         let tv = try desk.overlayView()
+        // Room for the chip in its line at any text size: other tests change
+        // the shared one while this one waits.
+        tv.window?.setContentSize(NSSize(width: 1180, height: 480))
         tv.setSelectedRange(NSRange(location: 0, length: 0))
         try desk.ask("t-a", [("never expires", "is good for an hour")])
         await desk.settleHeld()
