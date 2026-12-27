@@ -32,7 +32,8 @@ struct PDFPane: View {
     @State private var middle = Middle()
     /// Where the pane was told to go. Until it is there, what it reports is
     /// the old place on pages of a new size.
-    @State private var goingTo: (y: CGFloat, until: ContinuousClock.Instant)?
+    @State private var goingTo: (point: CGPoint, until: ContinuousClock.Instant)?
+    @State private var tries = 0
     @State private var zoom = 1.0
     @GestureState private var pinch = 1.0
     @FocusState private var isFocused: Bool
@@ -73,9 +74,19 @@ struct PDFPane: View {
             .focusEffectDisabled()
             .focused($isFocused)
             .onAppear { isFocused = true }
-            .onScrollGeometryChange(for: CGRect.self, of: \.visibleRect) {
-                shown = $1
-                if let goingTo, abs($1.minY - goingTo.y) > 1, .now < goingTo.until { return }
+            .onScrollGeometryChange(for: Reported.self) { Reported(shown: $0.visibleRect, height: $0.contentSize.height) } action: { _, now in
+                shown = now.shown
+                // Pages of a new size, still at the old place: `keepPlace` is next.
+                if middle.scale > 0, middle.scale != stack.scale { return }
+                if let goingTo, abs(now.shown.minY - goingTo.point.y) > 1, ContinuousClock.now < goingTo.until {
+                    // It couldn't go below the pages as they were. Again, now
+                    // that they are longer.
+                    tries += 1
+                    // The same place again would be no change to the scroll view.
+                    let point = CGPoint(x: goingTo.point.x, y: goingTo.point.y - CGFloat(tries % 5 + 1) * 0.1)
+                    Task { position.scrollTo(point: point) }
+                    return
+                }
                 goingTo = nil
                 noteMiddle(in: stack)
             }
@@ -133,21 +144,28 @@ struct PDFPane: View {
     }
 
     private func go(to point: CGPoint) {
-        goingTo = abs(point.y - shown.minY) > 1 ? (point.y, .now + .seconds(1)) : nil
+        goingTo = abs(point.y - shown.minY) > 1 ? (point, ContinuousClock.now + .seconds(1)) : nil
         shown.origin = point
         position.scrollTo(point: point)
+    }
+
+    private struct Reported: Equatable {
+        let shown: CGRect
+        let height: CGFloat
     }
 
     private struct Middle {
         var page = 0
         /// From the top of that page, in its own points.
         var y: CGFloat = 0
+        /// The size the pages had then. Nothing is known before the first.
+        var scale: CGFloat = 0
     }
 
     private func noteMiddle(in stack: PageStack) {
         guard !stack.frames.isEmpty, stack.scale > 0 else { return }
         let page = stack.number(at: shown.midY) - 1
-        middle = Middle(page: page, y: (shown.midY - stack.frames[page].minY) / stack.scale)
+        middle = Middle(page: page, y: (shown.midY - stack.frames[page].minY) / stack.scale, scale: stack.scale)
     }
 
     private func showPage(_ number: Int, in stack: PageStack) {
@@ -161,6 +179,7 @@ struct PDFPane: View {
     /// another width, which happens in many small steps.
     private func keepPlace(in new: PageStack, by factor: CGFloat) {
         guard new.frames.indices.contains(middle.page) else { return }
+        middle.scale = new.scale
         let y = new.frames[middle.page].minY + middle.y * new.scale - shown.height / 2
         go(to: CGPoint(x: max(0, shown.midX * factor - shown.width / 2), y: min(max(y, 0), max(0, new.height - shown.height))))
     }

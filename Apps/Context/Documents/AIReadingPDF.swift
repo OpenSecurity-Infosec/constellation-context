@@ -183,9 +183,7 @@ struct PageAskView: View {
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.ctx(.faint)))
             .padding(.top, 6)
             label("Send as").padding(.top, 22)
-            HStack(spacing: 8) {
-                ForEach(PageAsk.SendAs.allCases, id: \.self) { form in choice(form) }
-            }
+            ViewThatFits(in: .horizontal) { choices(20); choices(12); choices(6) }
             .padding(.top, 4)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Send as")
@@ -202,13 +200,17 @@ struct PageAskView: View {
         Text(words).font(.system(size: 13)).foregroundStyle(Color.ctx(.secondary)).frame(height: 20)
     }
 
-    private func choice(_ form: PageAsk.SendAs) -> some View {
+    private func choices(_ air: CGFloat) -> some View {
+        HStack(spacing: 8) { ForEach(PageAsk.SendAs.allCases, id: \.self) { form in choice(form, air) } }
+    }
+
+    private func choice(_ form: PageAsk.SendAs, _ air: CGFloat) -> some View {
         let isChosen = pdf.sendAs == form
         return Button { pdf.sendAs = form } label: {
             Text(form.title)
                 .font(.system(size: 14))
                 .foregroundStyle(Color.ctx(isChosen ? .deep : .text))
-                .padding(.horizontal, 20)
+                .padding(.horizontal, air)
                 .frame(height: 34)
                 .background(isChosen ? Color.ctx(.text) : .clear, in: RoundedRectangle(cornerRadius: CtxMetrics.buttonRadius))
                 .overlay(RoundedRectangle(cornerRadius: CtxMetrics.buttonRadius).strokeBorder(Color.ctx(isChosen ? .text : .faint)))

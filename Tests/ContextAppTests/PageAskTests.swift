@@ -377,20 +377,21 @@ enum SamplePDF {
 
     /// The panel takes a part of the pane's width, so the pages get smaller
     /// under the person's eyes. They stay on their page.
-    @Test func openingThePanelAndResizingTheWindowKeepThePage() async throws {
+    @Test(arguments: [5, 9]) func openingThePanelAndResizingTheWindowKeepThePage(page: Int) async throws {
         let desk = try desk()
         defer { desk.end() }
         let ai = desk.model.ai
         try await desk.open(Self.path)
         try await desk.until("the pages") { ai.pdf.place.count == 9 }
-        ai.pdf.place.wanted = 5
-        try await desk.until("page 5") { ai.pdf.place.number == 5 }
+        ai.pdf.place.wanted = page
+        try await desk.until("page \(page)") { ai.pdf.place.number == page }
         /// Long enough for the slide, and a second look for a late jump.
         func settled(_ what: String) async throws {
             try await Task.sleep(for: .seconds(1))
-            try await desk.until(what) { ai.pdf.place.number == 5 }
+            #expect(ai.pdf.place.number == page, "\(what)")
             try await Task.sleep(for: .seconds(1))
-            #expect(ai.pdf.place.number == 5, "\(what)")
+            let scrolls = desk.views(NSScrollView.self).map { "\($0.documentVisibleRect) of \($0.documentView?.frame.height ?? 0)" }
+            #expect(ai.pdf.place.number == page, "\(what), later: \(scrolls)")
         }
         desk.model.toggleAIReading()
         try await desk.until("the panel") { ai.showsPages }
