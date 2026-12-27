@@ -183,9 +183,12 @@ private struct WindowServer {
         window.appearance = NSAppearance(named: .darkAqua)
         window.setFrame(NSRect(origin: NSPoint(x: 80, y: 80), size: boardWindowSize), display: true)
         window.makeKeyAndOrderFront(nil)
-        controller.appendToCurrent("Larkspur kickoff\nPriya, Tom and Ada on the call\nstart Jan 11, two weeks\nweb app + VPN portal, not payroll\ntests after 8pm only\nreport to Priya, not the board\nwho owns the jump box? ask Tom")
+        controller.appendToCurrent("# Larkspur kickoff\nPriya, Tom and Ada on the call\nstart Jan 11, two weeks\nweb app + VPN portal, **not** payroll\ntests after 8pm only\nreport to Priya, not the board\nwho owns the jump box? ask To")
         controller.render()
         controller.chrome.pointer(nil, height: boardWindowSize.height)
+        // Text that comes in from elsewhere leaves the caret on the title.
+        let tv = try #require(ContextTextView.active)
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
         let url = try boardPicture(window, 1)
         window.appearance = nil
         #expect(FileManager.default.fileExists(atPath: url.path))
