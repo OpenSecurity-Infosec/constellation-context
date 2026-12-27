@@ -143,6 +143,8 @@ import Testing
             seen += page.rows.map(\.name)
         }
         #expect(seen == all)
+        let whole = try await reader.rows(NoteRowQuery(folder: "Findings", columns: [], sort: sort, offset: 2, limit: 2), includePrivate: true, inOnePage: true)
+        #expect(whole.rows.map(\.name) == all && !whole.isTruncated)
         #expect(try await reader.rows(NoteRowQuery(columns: [], offset: 99), includePrivate: true).rows.isEmpty)
         #expect(try await reader.rows(NoteRowQuery(columns: [], offset: -3, limit: -1), includePrivate: true).rows.isEmpty)
 
