@@ -345,6 +345,29 @@ final class OpenNotes: NSObject {
         return pages[id]?.isDirty ?? false
     }
 
+    /// Check before locating the note: a disk refresh can itself merge and
+    /// save typing. Include a Library page even if its last save failed.
+    func hasPendingEdits(at file: URL) -> Bool {
+        let workspace = workspace()
+        guard let companions = CompanionRule(vault: workspace.vault).places(for: file) else { return true }
+        var pending = Set(pages.compactMap { $0.value.isDirty ? $0.key : nil })
+        for editor in editors {
+            guard let id = editor.note else { continue }
+            if editor.view?.hasMarkedText() == true || editor.view?.isMouseBusy == true {
+                pending.insert(id)
+            }
+        }
+        return ([file] + companions).contains { candidate in
+            if workspace.hasUnsavedPadEdits(at: candidate) { return true }
+            let target = FileIdentity(of: candidate)
+            return pending.contains { id in
+                guard let url = url(of: id) else { return false }
+                return url.standardizedFileURL.path == candidate.standardizedFileURL.path ||
+                    (target != nil && (target == identity(of: id) || target == FileIdentity(of: url)))
+            }
+        }
+    }
+
     func followAll(asStep: Bool) {
         cancelFollow?()
         cancelFollow = nil

@@ -46,6 +46,18 @@ struct ShownFileGate: Sendable {
         }
     }
 
+    /// A named note link must designate the same file by its real vault path.
+    /// Check permissions on the bytes we are about to show, even on a retry.
+    func note(_ path: String) -> URL? {
+        guard NotePath.isSafe(path), let (url, inside) = locate(path), inside == path,
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Self.largestText,
+              let data = try? Data(contentsOf: url), saysItIsPublic(data) else { return nil }
+        switch CompanionRule(vault: vault).verdict(for: url, bytes: data) {
+        case .whole, .parts: return url
+        case .unclear, .hidden: return nil
+        }
+    }
+
     private func locate(_ path: String) -> (url: URL, path: String)? {
         guard ShowRequest.isSafe(path),
               let root = Self.realPath(vault.root.path), let real = Self.realPath(vault.root.path + "/" + path) else { return nil }
@@ -77,7 +89,12 @@ struct ShownFileGate: Sendable {
     }
 
     private func saysItIsPublic(_ file: DocumentFile) -> Bool {
-        guard let data = try? file.data(limit: Self.largestText), let hidden = try? vault.hiddenFromAIs(), !hidden.hides(data: data),
+        guard let data = try? file.data(limit: Self.largestText) else { return false }
+        return saysItIsPublic(data)
+    }
+
+    private func saysItIsPublic(_ data: Data) -> Bool {
+        guard let hidden = try? vault.hiddenFromAIs(), !hidden.hides(data: data),
               let text = Self.decode(data), !Companion.isCompanion(text) else { return false }
         guard let pack = PackManifest(parsing: text), pack.clientData else { return true }
         return pack.lists(agent)

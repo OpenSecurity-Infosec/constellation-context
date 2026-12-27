@@ -221,7 +221,7 @@ extension ContextWindowController {
                 }
                 return
             }
-            guard let allowed else {
+            guard let allowed, !openNotes.hasPendingEdits(at: allowed.url) else {
                 let message = "That file isn’t in Context anymore."
                 if let missingNoteAlert { missingNoteAlert(message) } else { alert(message) }
                 return

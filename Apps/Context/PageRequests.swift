@@ -14,10 +14,41 @@ final class PageRequests {
     private var accept: (() -> Void)?
     func openOfferedPage() { accept?() }
 
+    /// For both named links and confirmed deliveries. Call again on Open:
+    /// the same path may have changed owners or become private meanwhile.
+    func target(_ path: String, from agent: String, on page: ContextWindowController) -> NoteLocation? {
+        let vault = page.workspace.vault
+        guard let file = ShownFileGate(vault: vault, agent: agent).note(path),
+              !page.openNotes.hasPendingEdits(at: file) else { return nil }
+        return page.workspace.locate(relativePath: path)
+    }
+
     func busy(_ page: ContextWindowController) -> Bool {
-        page.prompt.phase == .solid || page.window.attachedSheet != nil || NSApp.modalWindow != nil ||
-            page.editor.view?.hasMarkedText() == true || page.editor.view?.isMouseBusy == true ||
+        page.prompt.phase == .solid || page.library.prompt.phase == .solid ||
+            page.window.attachedSheet != nil || page.library.window?.attachedSheet != nil || NSApp.modalWindow != nil ||
+            page.openNotes.editors.contains { editor in
+                editor.view?.hasMarkedText() == true || editor.view?.isMouseBusy == true ||
+                    editor.lastInput.map { $0.duration(to: .now) < .milliseconds(1200) } == true
+            } ||
             CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 1.2
+    }
+
+    enum Delivery { case refused, offered, opened(NoteLocation) }
+
+    func deliver(_ path: String, from agent: String, on page: ContextWindowController, needsClick: Bool = false) -> Delivery {
+        // A slow disk check must never outlast the protection for recent input.
+        let wasBusy = needsClick || busy(page)
+        guard panel == nil, let destination = target(path, from: agent, on: page) else { return .refused }
+        let name = agent == "servitor" ? "Servitor" : agent
+        if wasBusy || busy(page) {
+            let offered = offer(page, from: name) { [weak page] in
+                guard let page, page.pageRequests.target(path, from: agent, on: page) == destination else { return }
+                if page.prompt.phase == .solid { page.prompt.close() }
+                _ = page.openNote(path: path, openedBy: name)
+            }
+            return offered ? .offered : .refused
+        }
+        return page.openNote(path: path, openedBy: name) ? .opened(destination) : .refused
     }
 
     @discardableResult
@@ -43,6 +74,7 @@ final class PageRequests {
                 page.presentWalkthrough(envelope)
             }
         }
+        let receivingInput = envelope.kind == "show_note" && busy(page)
         let exchange = DisplayExchange(page.workspace.vault)
         guard exchange.isWaiting(envelope.id) else { return true }
         func answer(_ data: Data = Data()) {
@@ -54,33 +86,25 @@ final class PageRequests {
             }
         }
         if envelope.kind == "show_note" {
-            guard Date().timeIntervalSince(envelope.created) < 16, let path = String(data: envelope.payload, encoding: .utf8),
-                  panel == nil, NotePath.isSafe(path), var check = LookupPath(vault: page.workspace.vault), check.isVisible(path),
-                  let target = page.workspace.locate(relativePath: path) else { answer(); return true }
-            if busy(page) {
-                let offered = offer(page, from: name) { [weak page] in
-                    guard let page, var check = LookupPath(vault: page.workspace.vault), check.isVisible(path) else { return }
-                    if page.prompt.phase == .solid { page.prompt.close() }
-                    page.showNote(path: path, openedBy: name)
-                }
-                answer(offered ? Data("waiting".utf8) : Data())
-            } else {
-                guard page.showNote(path: path, openedBy: name) else { answer(); return true }
-                switch target {
-                case .document: answer(Data("presented".utf8))
-                case .note(let pad, let id):
-                    Task { @MainActor [weak page] in
-                        for _ in 0..<40 {
-                            guard let page, page.pad == pad, page.noteID == id, page.window.isVisible,
-                                  exchange.isWaiting(envelope.id) else { break }
-                            if let view = page.editor.view, view.window === page.window,
-                               page.window.firstResponder === view, page.window.isKeyWindow, NSApp.isActive {
-                                answer(Data("presented".utf8)); return
-                            }
-                            try? await Task.sleep(for: .milliseconds(50))
+            guard Date().timeIntervalSince(envelope.created) < 16, let path = String(data: envelope.payload, encoding: .utf8) else {
+                answer(); return true
+            }
+            switch deliver(path, from: envelope.agent, on: page, needsClick: receivingInput) {
+            case .refused: answer()
+            case .offered: answer(Data("waiting".utf8))
+            case .opened(.document): answer(Data("presented".utf8))
+            case .opened(.note(let pad, let id)):
+                Task { @MainActor [weak page] in
+                    for _ in 0..<40 {
+                        guard let page, page.pad == pad, page.noteID == id, page.window.isVisible,
+                              exchange.isWaiting(envelope.id) else { break }
+                        if let view = page.editor.view, view.window === page.window,
+                           page.window.firstResponder === view, page.window.isKeyWindow, NSApp.isActive {
+                            answer(Data("presented".utf8)); return
                         }
-                        answer(Data("unconfirmed".utf8))
+                        try? await Task.sleep(for: .milliseconds(50))
                     }
+                    answer(Data("unconfirmed".utf8))
                 }
             }
             return true
@@ -123,9 +147,9 @@ final class PageRequests {
         let vault = page.workspace.vault
         guard page.pad != .clipboard, let note = page.editor.note, let url = page.openNotes.url(of: note),
               vault.relativePath(of: url) == path, NotePath.isSafe(path),
-              page.editor.view?.hasMarkedText() == false,
+              page.editor.view != nil, !page.openNotes.hasPendingEdits(at: url),
               let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 512 * 1024,
-              var check = LookupPath(vault: vault), check.isVisible(path),
+              ShownFileGate(vault: vault, agent: agent).note(path) != nil,
               let file = try? DocumentFile(reading: url), let data = try? file.data(limit: 512 * 1024),
               let text = String(data: data, encoding: .utf8), OpenNotes.shown(text) == page.openText,
               !Companion.isCompanion(text), BlackOut.cover(text).text == text,

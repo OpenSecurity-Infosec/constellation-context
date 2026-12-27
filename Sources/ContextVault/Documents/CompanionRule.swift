@@ -143,7 +143,8 @@ public struct CompanionRule: Sendable {
         }
     }
 
-    private func places(for file: URL) -> [URL]? {
+    /// Every location whose unsaved edits can change the file's visibility.
+    public func places(for file: URL) -> [URL]? {
         try? stores(for: file).map { try $0.location(for: file) }
     }
 }

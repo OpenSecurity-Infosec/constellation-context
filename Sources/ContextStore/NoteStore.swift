@@ -289,6 +289,18 @@ public final class NoteStore: @unchecked Sendable {
         lock.withLock { entries[id]?.dirty ?? false }
     }
 
+    /// A failed save can outlive the editor that made it. Check only the
+    /// dirty entries, without refreshing the folder or retrying a write.
+    func hasUnsavedFile(_ url: URL, identity: FileIdentity?) -> Bool {
+        lock.withLock {
+            entries.dirty.contains { id in
+                guard let entry = entries[id], let file = entry.url else { return false }
+                return file.standardizedFileURL.path == url.standardizedFileURL.path ||
+                    (identity != nil && (identity == entry.identity || identity == FileIdentity(of: file)))
+            }
+        }
+    }
+
     /// Whether a file has to be looked at again after `moment`.
     public var isInDoubt: Bool {
         lock.withLock { !entries.inDoubt.isEmpty }

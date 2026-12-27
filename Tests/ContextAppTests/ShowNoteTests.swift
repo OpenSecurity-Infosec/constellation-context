@@ -111,6 +111,182 @@ import Testing
         #expect(exchange.take(request.id, reply: true)?.payload.isEmpty == true)
     }
 
+    private let pack = "---\ntype: pack\nclient_data: true\nallowed_ais: [servitor]\n---\n"
+
+    private func deliver(_ path: String, to controller: ContextWindowController) throws -> Data? {
+        let exchange = DisplayExchange(controller.workspace.vault)
+        let request = DisplayEnvelope(agent: "servitor", kind: "show_note", payload: Data(path.utf8))
+        let lease = try exchange.waitForAnswer(request.id)
+        defer { try? lease.close(); exchange.discard(request.id) }
+        #expect(controller.pageRequests.receive(request, on: controller))
+        return exchange.take(request.id, reply: true)?.payload
+    }
+
+    @Test func editingWithoutAKeyHoldsDeliveryAndOpenRechecksTheClientList() throws {
+        let (ws, vault) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let path = "Scratch/Target.md"
+        _ = try scratchNote(ws, named: "Target", text: pack)
+        let here = try scratchNote(ws, named: "Here", text: "Example text")
+        let controller = makeController(ws)
+        defer { putAway(controller) }
+        #expect(controller.showNote(path: "Scratch/Here.md"))
+        pump()
+        let view = try textView(controller)
+        view.insertText(" today", replacementRange: view.selectedRange())
+        let caret = view.selectedRange(), responder = controller.window.firstResponder
+        #expect(try deliver(path, to: controller) == Data("waiting".utf8))
+        #expect(controller.noteID == here && controller.window.firstResponder === responder)
+        #expect(view.selectedRange() == caret)
+        let denied = pack.replacingOccurrences(of: "[servitor]", with: "[other]")
+        try Data(denied.utf8).write(to: vault.url(forRelativePath: path), options: .atomic)
+        controller.pageRequests.openOfferedPage()
+        #expect(controller.noteID == here && controller.window.firstResponder === responder)
+        #expect(view.selectedRange() == caret && view.string.hasSuffix(" today"))
+        #expect(try deliver(path, to: controller) == Data())
+        #expect(controller.pageRequests.panel == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func openingTheCurrentNoteLeavesAnUncommittedRestrictionAlone(composing: Bool) throws {
+        let (ws, vault) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let path = "Scratch/Target.md"
+        let id = try scratchNote(ws, named: "Target", text: pack)
+        let controller = makeController(ws)
+        defer { putAway(controller) }
+        #expect(controller.showNote(path: path))
+        pump()
+        let view = try textView(controller)
+        // Leave a fresh input timestamp but no pending change when the offer arrives.
+        view.insertText("Body", replacementRange: view.selectedRange())
+        controller.flushNow()
+        #expect(try deliver(path, to: controller) == Data("waiting".utf8))
+        let url = vault.url(forRelativePath: path)
+        let saved = try Data(contentsOf: url)
+        let range = (view.string as NSString).range(of: "servitor")
+        try #require(range.location != NSNotFound)
+        if composing {
+            view.setMarkedText("other", selectedRange: NSRange(location: 2, length: 0), replacementRange: range)
+        } else {
+            view.insertText("other", replacementRange: range)
+            view.setSelectedRange(NSRange(location: range.location, length: 5))
+        }
+        let selection = view.selectedRange(), responder = controller.window.firstResponder
+        #expect(view.string.contains("[other]"))
+        controller.pageRequests.openOfferedPage()
+        #expect(controller.pageRequests.panel == nil && controller.opener == nil)
+        #expect(controller.pageRequests.target(path, from: "servitor", on: controller) == nil)
+        #expect(try deliver(path, to: controller) == Data())
+        #expect(controller.noteID == id && controller.window.firstResponder === responder)
+        #expect(view.selectedRange() == selection && view.string.contains("[other]"))
+        #expect(view.hasMarkedText() == composing)
+        #expect(try Data(contentsOf: url) == saved)
+    }
+
+    @Test func aLibraryEditBlocksDeliveryBeforeItCanBeFlushed() throws {
+        let (ws, vault) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        _ = try ws.apply(.createProject(name: "Apollo"))
+        let path = "Projects/Apollo/docs/Guide.md", url = vault.url(forRelativePath: path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(pack.utf8).write(to: url)
+        let controller = makeController(ws)
+        defer { putAway(controller) }
+        controller.libraryRegistry = LinkedVaultRegistry(fileURL: vault.state.appendingPathComponent("vaults.json"))
+        #expect(controller.showNote(path: path))
+        pump()
+        let editor = try #require(controller.library.model?.editor)
+        #expect(controller.pageRequests.target(path, from: "servitor", on: controller) != nil)
+        let denied = pack.replacingOccurrences(of: "[servitor]", with: "[other]")
+        editor.typed(denied)
+        #expect(controller.pageRequests.busy(controller))
+        #expect(try deliver(path, to: controller) == Data())
+        #expect(controller.pageRequests.panel == nil && editor.text == denied)
+        #expect(try Data(contentsOf: url) == Data(pack.utf8))
+    }
+
+    @Test func anUnsavedPrivateCompanionBlocksTheOfferedNote() throws {
+        let (ws, vault) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let path = "Scratch/Target.md"
+        _ = try scratchNote(ws, named: "Target", text: "Public text")
+        let companion = vault.url(forRelativePath: path + ".md")
+        try Data("Details".utf8).write(to: companion)
+        let controller = makeController(ws)
+        defer { putAway(controller) }
+        try #require(controller.showNote(path: path + ".md"))
+        pump()
+        let view = try textView(controller)
+        guard case .offered = controller.pageRequests.deliver(path, from: "servitor", on: controller, needsClick: true) else {
+            Issue.record("No Open offer"); return
+        }
+        view.insertText(" #private", replacementRange: view.selectedRange())
+        let range = view.selectedRange(), responder = controller.window.firstResponder
+        controller.pageRequests.openOfferedPage()
+        #expect(try deliver(path, to: controller) == Data())
+        #expect(controller.opener == nil && controller.pageRequests.panel == nil)
+        #expect(view.string == "Details #private" && view.selectedRange() == range)
+        #expect(controller.window.firstResponder === responder)
+        #expect(try Data(contentsOf: companion) == Data("Details".utf8))
+    }
+
+    @Test func aFailedSaveStillBlocksDeliveryAfterLeavingTheNote() throws {
+        let (ws, vault) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let path = "Scratch/Target.md", url = vault.url(forRelativePath: path)
+        let target = try scratchNote(ws, named: "Target", text: pack)
+        let other = try scratchNote(ws, named: "Other", text: "Elsewhere")
+        let controller = makeController(ws)
+        defer { putAway(controller) }
+        #expect(controller.showNote(path: path))
+        pump()
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+        let denied = pack.replacingOccurrences(of: "[servitor]", with: "[other]")
+        controller.editor.typed(denied)
+        #expect(controller.showNote(path: "Scratch/Other.md"))
+        try #require(ws.store(for: .scratch).isUnsaved(id: target))
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        #expect(try deliver(path, to: controller) == Data())
+        #expect(controller.noteID == other && controller.pageRequests.panel == nil)
+        #expect(ws.store(for: .scratch).note(id: target)?.text == denied)
+        #expect(try Data(contentsOf: url) == Data(pack.utf8))
+    }
+
+    @Test func aProjectFolderCannotOfferClipboardFiles() throws {
+        let (ws, vault) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let project = vault.projects.appendingPathComponent("Apollo")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: project.appendingPathComponent("docs"), withDestinationURL: vault.clipboard)
+        try Data("Clipboard sample".utf8).write(to: vault.clipboard.appendingPathComponent("Clip.md"))
+        let controller = makeController(ws)
+        defer { putAway(controller) }
+        let path = "Projects/Apollo/docs/Clip.md"
+        #expect(controller.pageRequests.target(path, from: "servitor", on: controller) == nil)
+        #expect(try deliver(path, to: controller) == Data())
+        #expect(controller.library.window == nil && controller.pageRequests.panel == nil)
+    }
+
+    @Test func libraryPromptKeepsItsKeyboardWhenANoteArrives() throws {
+        let (ws, vault) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        _ = try scratchNote(ws, named: "Target", text: "Other")
+        let here = try scratchNote(ws, named: "Here", text: "Example text")
+        let controller = makeController(ws)
+        defer { putAway(controller) }
+        controller.libraryRegistry = LinkedVaultRegistry(fileURL: vault.state.appendingPathComponent("vaults.json"))
+        controller.library.show(selecting: .note(.scratch, here))
+        controller.library.model?.editing = true
+        pump()
+        try #require(controller.library.prompt.open())
+        let window = try #require(controller.library.window)
+        let responder = window.firstResponder
+        #expect(try deliver("Scratch/Target.md", to: controller) == Data("waiting".utf8))
+        #expect(controller.library.prompt.phase == .solid && window.firstResponder === responder)
+        #expect(!controller.window.isVisible)
+    }
+
     @Test func promptKeepsItsKeyboardWhenANoteArrives() throws {
         let (ws, vault) = makeWorkspace()
         defer { try? FileManager.default.removeItem(at: vault.root) }

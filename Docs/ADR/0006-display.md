@@ -13,6 +13,8 @@ Use the existing stdio MCP server directly. `create_note` goes through `Workspac
 
 `show_note` takes a vault-relative path. For compatibility the default is to send a link with the current client's label. A bare link has no attribution for the display. A named client can set `confirm: true` to wait for the app to acknowledge opening that path or offering it for a click. Display never rewrites the note.
 
+Named links and confirmed delivery share one decision in the editor. Check for input in both windows before and after resolving the path. An active prompt, composition, selection drag or recent typing (including dictation) leaves an Open offer. Refuse a target with pending edits to it or its possible companions, including a failed save after navigation. Recheck the real path, client list, privacy, companion marks and destination on Open before changing focus. A bare link from the person still works for a private note.
+
 Confirmed delivery, `ask` and `look` use one-use UUID links. Only an opaque identifier travels through Launch Services. The two processes exchange size-limited messages in a private temporary directory scoped to the vault. They check ownership, age, message type and the page again. The app label is self-reported and confers no permissions. The local user account is the trust boundary.
 
 The Vision calls for the page to stay ready for typing. A single non-activating panel lets the person accept a delayed note, answer one question or consent to sharing the current saved selection and a picture of the visible text. Dismissal, switching pages or expiry gives the caller no page content.

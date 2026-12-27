@@ -147,6 +147,12 @@ public final class Workspace: @unchecked Sendable {
         for s in lock.withLock({ Array(stores.values) }) { s.flush() }
     }
 
+    /// Checks the same pads as flushAll, including notes no longer on screen.
+    public func hasUnsavedPadEdits(at file: URL) -> Bool {
+        let identity = FileIdentity(of: file)
+        return lock.withLock { Array(stores.values) }.contains { $0.hasUnsavedFile(file, identity: identity) }
+    }
+
     /// `patience` is how long an `.agent`, `.turn` or `.handedLine` command waits
     /// while another process changes the same records. A button on the main thread passes a short one.
     @discardableResult

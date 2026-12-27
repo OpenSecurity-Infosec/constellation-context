@@ -150,13 +150,9 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             return true
         case .show(let path, let openedBy):
             guard let main else { return false }
-            if let openedBy, main.pageRequests.busy(main) {
-                main.pageRequests.offer(main, from: openedBy) { [weak main] in
-                    _ = main?.showNote(path: path, openedBy: openedBy)
-                }
-                return true
-            }
-            return main.showNote(path: path, openedBy: openedBy)
+            guard let openedBy else { return main.showNote(path: path) }
+            _ = main.pageRequests.deliver(path, from: openedBy, on: main)
+            return true
         case .present(let id):
             // A stale link, a different vault or a declined request must never front a window.
             guard let main, let envelope = DisplayExchange(main.workspace.vault).take(id) else { return true }

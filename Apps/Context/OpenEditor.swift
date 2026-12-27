@@ -21,6 +21,8 @@ final class OpenEditor {
     var onText: ((String) -> Void)?
     /// The person changed the text; it is in the store already.
     var onTyped: (() -> Void)?
+    /// Includes dictation and other input that has no physical key event.
+    private(set) var lastInput: ContinuousClock.Instant?
     /// The note goes by another id now: renamed outside, or put back.
     var onMoved: ((LibraryItemID) -> Void)?
     /// Another version was put in a note of its own.
@@ -127,6 +129,7 @@ final class OpenEditor {
         notes.accept(result, for: note)
         view?.show(result, asStep: isStep)
         guard changed else { return }
+        lastInput = .now
         held.textChanged(byHand: true)
         onText?(result)
         onTyped?()
