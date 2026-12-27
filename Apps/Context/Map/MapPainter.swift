@@ -294,11 +294,11 @@ enum MapPainter {
                 context.setLineWidth(2)
                 context.strokeEllipse(in: circle(at, 9 * size))
             } else {
-                let big = light.isGroup ? 0.62 : 1
+                let big = light.isGroup ? 0.62 : 1.0
                 // The dot itself hides the line that ends in it.
                 context.setFillColor(palette.sky)
                 context.fillEllipse(in: circle(at, 6 * size * big))
-                for (radius, alpha) in [(21, 0.11), (12, 0.24), (6, 1)] { fill(radius * big, alpha) }
+                for (radius, alpha) in [(21.0, 0.11), (12.0, 0.24), (6.0, 1.0)] { fill(radius * big, alpha) }
             }
         }
     }
