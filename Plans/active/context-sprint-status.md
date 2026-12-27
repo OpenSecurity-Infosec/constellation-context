@@ -4,6 +4,8 @@ Dec 26 update: [display surface](display-surface.md) partial. All 125 combined l
 
 Updated Dec 24, 2026. This file says where each card stands, so a fresh thread can pick up. The plan it follows is `context-sprint.md`, a private document that is kept out of this public repository until Matt decides otherwise.
 
+Follow-up on the display branch: both delivery paths respected a revoked client permission when Open was clicked. All 43 outside-app and Reporter tests passed, including the actual fallback window. A16 is review-only. A15 is in development: local word timing and numbered pane previews. No microphone or pointer session is connected yet.
+
 ## Base
 
 `origin/master` at `907b315`. All 381 tests in 66 suites pass on it on Matt's Mac (Dec 24, 2026).

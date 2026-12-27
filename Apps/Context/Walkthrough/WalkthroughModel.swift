@@ -12,6 +12,11 @@ final class WalkthroughModel {
     private(set) var index = 0
     /// Nil while a pane is being read.
     private(set) var contents: [WalkthroughContent?] = []
+    /// A spoken reference is a preview on this step only. Pane numbers are
+    /// local indices and never identify a file to the speaker.
+    private(set) var references: [PointingSession<Int>.Preview] = []
+    @ObservationIgnored private var pointing: PointingSession<Int>?
+    @ObservationIgnored private var utterance: UUID?
 
     @ObservationIgnored var onEnd: () -> Void = {}
     @ObservationIgnored var onStep: (Walkthrough.Step) -> Void = { _ in }
@@ -49,9 +54,55 @@ final class WalkthroughModel {
     func start() { show(0) }
     func next() { if !isLast { show(index + 1) } }
     func previous() { if !isFirst { show(index - 1) } }
-    func stop() { loading?.cancel() }
+    func stop() { loading?.cancel(); clearReferences() }
+
+    func clearReferences() {
+        pointing = nil
+        utterance = nil
+        references = []
+    }
+
+    /// Start only after the person opts in and speech begins. Observations
+    /// and results from a previous step or utterance must never carry over.
+    func beginPointing() -> UUID? {
+        clearReferences()
+        guard isCurrent(), isReady else { return nil }
+        let id = UUID()
+        utterance = id
+        pointing = PointingSession()
+        return id
+    }
+
+    func observe(pane: Int?, at time: Int, during id: UUID) {
+        guard id == utterance else { return }
+        guard isCurrent() else { return clearReferences() }
+        let available = pane.flatMap { number -> Int? in
+            guard contents.indices.contains(number), let content = contents[number] else { return nil }
+            if case .sentence = content { return nil }
+            return number
+        }
+        pointing?.observe(available, at: time)
+    }
+
+    func preview(words: [Range<Int>], at time: Int, during id: UUID) {
+        guard id == utterance else { return }
+        guard isCurrent() else { return clearReferences() }
+        references = pointing?.finish(words: words, at: time) ?? []
+        pointing = nil
+        utterance = nil
+    }
+
+    func badges(for pane: Int) -> [String] {
+        references.enumerated().compactMap { index, match in
+            switch match {
+            case .highlight(let number): number == pane ? "\(index + 1)" : nil
+            case .ask(let candidates): candidates.contains(pane) ? "\(index + 1)?" : nil
+            }
+        }
+    }
 
     private func show(_ next: Int) {
+        clearReferences()
         guard isCurrent() else { return onEnd() }
         loading?.cancel()
         index = next

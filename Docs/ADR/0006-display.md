@@ -29,6 +29,8 @@ The separate **Hand Plan to Servitor for Review** menu action makes the scope vi
 
 After a pause, the person can repeat the plan menu action on the same parent. This retires the previous session and releases its claim immediately. A fresh request continues from the remaining saved steps. Accepted reviews still count. A waiting suggestion needs a decision first, and rejecting or undoing feedback stops continuation. A new voice request alone cannot displace an active claim.
 
+For pointing, a numbered preview lets the person check what an AI would act on without interrupting the editor (Vision § AI works on the page). Match measured microphone intervals to local pane IDs on one walkthrough step. The clock is milliseconds of system uptime on the same Mac. Keep at most ten seconds of observations, only during speech with permission. A match needs a 150 ms rest spanning the word. Show nearby possibilities with question marks when unsure. Ending a session consumes its observations; moving to another step clears the preview. A match grants no permission and triggers no action. The initial implementation has no live input connection.
+
 ## Consequences
 
 The caller owns the user's intent, retry key and fallback. For a write-up it must supply real source paths. Direct dictation can omit them. Reserve the provider across restarts before saving or claiming a checkbox. Reuse the key for retries within the ledger's 30 days. Keep the returned path after a successful save and retry only display. Launch Services accepting a link alone cannot prove that the editor received focus. Client identity is self-reported.

@@ -109,6 +109,22 @@ struct WalkthroughView: View {
             caption: number == 0 ? step.caption : nil,
             isAtFoot: number == step.panes.count - 1 || number == 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // An overlay keeps the same content under the pointer and leaves the
+        // underlying editor, scroll position and first responder alone.
+        .overlay(alignment: .topTrailing) {
+            let badges = model.badges(for: number)
+            if !badges.isEmpty {
+                Text(badges.joined(separator: " · "))
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.ctx(.deep))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Color.ctx(.accent), in: Capsule())
+                    .padding(10)
+                    .accessibilityLabel("Spoken reference: \(badges.joined(separator: ", "))")
+                    .accessibilityIdentifier("walkthrough.references.\(number)")
+                    .allowsHitTesting(false)
+            }
+        }
         // Another step is another pane, also when it shows the same file.
         .id("\(index)-\(number)")
     }

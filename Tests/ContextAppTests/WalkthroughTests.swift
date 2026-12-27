@@ -272,6 +272,36 @@ import Testing
 
     // MARK: What is pointed at
 
+    @Test func pointingPreviewsStayOnTheirOwnStepAndLeaveTheEditorAlone() async throws {
+        let desk = try Desk("My page")
+        defer { close(desk) }
+        let page = desk.controller, view = try desk.overlayView()
+        let selection = view.selectedRange()
+        let panes: [Walkthrough.Pane] = [.init(path: "Scratch/Sample.md"), .init(path: "Scratch/Missing.md")]
+        let step = Walkthrough.Step(caption: "Compare", panes: panes)
+        let tour = Walkthrough(title: "Two pages", steps: [step, step])
+        try #require(page.presentWalkthrough(try envelope(.walkthrough(tour))))
+        let model = try #require(page.walkthrough?.model)
+        try await until("both panes") { model.isReady }
+        let id = try #require(model.beginPointing())
+        for time in stride(from: 0, through: 700, by: 50) {
+            model.observe(pane: time < 350 ? 0 : 1, at: time, during: id)
+        }
+        let responder = page.window.firstResponder
+        model.preview(words: [120..<220, 400..<520], at: 800, during: id)
+        #expect(model.badges(for: 0) == ["1", "2?"])
+        #expect(model.badges(for: 1).isEmpty)
+        #expect(page.window.firstResponder === responder && view.selectedRange() == selection)
+        let stale = try #require(model.beginPointing())
+        for time in stride(from: 0, through: 300, by: 50) { model.observe(pane: 0, at: time, during: stale) }
+        model.next()
+        try await until("same panes on next step") { model.isReady }
+        model.preview(words: [100..<200], at: 320, during: stale)
+        #expect(model.references.isEmpty)
+        page.endWalkthrough()
+        #expect(view.selectedRange() == selection && view.string == "My page")
+    }
+
     @Test func rowsAreFilteredAndOneIsMarked() async throws {
         let desk = try Desk("Mine")
         defer { close(desk) }
