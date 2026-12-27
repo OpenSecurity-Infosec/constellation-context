@@ -202,11 +202,11 @@ enum WriterSources {
             guard let text = WriterSources.text(data) else { return "it can't be read" }
             if hidden.hides(url, data) || hidden.hides(text: text) {
                 let tags = MarkdownDocument(parsing: text).tags.map { $0.lowercased() }
-                return tags.contains("private") ? "it's tagged #private" : "no AI may see it"
+                return tags.contains("private") ? "it’s tagged #private" : "no AI may see it"
             }
-            if !PackManifest.mayOpen(text, ai: nil) { return "it's marked Client data" }
+            if !PackManifest.mayOpen(text, ai: nil) { return "it’s marked Client data" }
             switch rule.verdict(for: url, bytes: data) {
-            case .whole: return Companion.isCompanion(text) ? "it's a note about another file" : nil
+            case .whole: return Companion.isCompanion(text) ? "it’s a note about another file" : nil
             case .hidden: return "no AI may see it"
             case .parts, .unclear: return "parts of it are left out for AIs"
             }

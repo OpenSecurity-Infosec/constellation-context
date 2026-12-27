@@ -20,9 +20,9 @@ public struct SuggestParts: Equatable, Sendable {
 
     /// What the writer is told when the person has said nothing else.
     public static let original = """
-        Continue the page in the writer's own voice. Match the samples for word choice, \
+        Continue the page in the writer’s own voice. Match the samples for word choice, \
         sentence length and tone. Stay with the point being made. Never add a fact that \
-        isn't in the page or the notes. If you aren't sure where the writer is going, send nothing.
+        isn’t in the page or the notes. If you aren’t sure where the writer is going, send nothing.
         """
 
     /// Always sent, whatever the person wrote above it: without the first line

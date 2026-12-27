@@ -47,8 +47,8 @@ import Testing
         for word in ["halden", "winter", "spring", "todo0", "quiet one", "open door", "4.2"] { #expect(!start.contains(word), "\(word)") }
         // The only place it is named is the page itself, by its own writer.
         #expect(sent.page.contains("[[Halden facts]]"))
-        #expect(d.leftOut["Winter report"] == "it's about Halden Shipping" && d.leftOut["Spring report"] == "it's about Halden Shipping"
-            && d.leftOut["halden-only"] == "it's about Halden Shipping" && d.leftOut["Halden facts"] == "it's about Halden Shipping", "\(d.leftOut)")
+        #expect(d.leftOut["Winter report"] == "it’s about Halden Shipping" && d.leftOut["Spring report"] == "it’s about Halden Shipping"
+            && d.leftOut["halden-only"] == "it’s about Halden Shipping" && d.leftOut["Halden facts"] == "it’s about Halden Shipping", "\(d.leftOut)")
     }
 
     @Test func theListIsTheRequestWordForWordAndAddsUp() async throws {
@@ -102,7 +102,7 @@ import Testing
         let rounds = d.from.rounds
         d.from.add("Work/Halden facts.md")
         try await d.until("another choice") { d.from.rounds > rounds }
-        #expect(d.leftOut["Halden facts"] == "it's about Halden Shipping")
+        #expect(d.leftOut["Halden facts"] == "it’s about Halden Shipping")
         #expect(try await !d.ask().system.contains("Halden"))
     }
 
@@ -124,7 +124,7 @@ import Testing
         defer { d.end() }
         let sent = try await d.ask()
         for word in ["call0", "flag0", "draft0", "made0", "pack0", "prompt0", "clip0", "hunter2"] { #expect(!sent.body.contains(word), "\(word)") }
-        #expect(d.leftOut == ["Call": "it's tagged #private", "Flag": "no AI may see it", "Draft": "it's tagged #draft", "Made": "an AI made it"], "\(d.leftOut)")
+        #expect(d.leftOut == ["Call": "it’s tagged #private", "Flag": "no AI may see it", "Draft": "it’s tagged #draft", "Made": "an AI made it"], "\(d.leftOut)")
         #expect(d.picked.contains("Day"))
     }
 
@@ -140,12 +140,12 @@ import Testing
         d.tv.keyDown(with: d.key(42, "\\", flags: .option))
         try await d.until("a new choice") { d.from.rounds > rounds && !d.from.isLooking }
         #expect(d.transport.bodies.count == count, "nothing left with it")
-        #expect(d.leftOut["Autumn report"] == "it's tagged #private")
+        #expect(d.leftOut["Autumn report"] == "it’s tagged #private")
         #expect(try await !d.ask().system.contains("autumn"))
     }
 
     @Test func aWordTheWriterWroteIsNeverLearnedFrom() async throws {
-        let own = writerProse("own"), robot = writerProse("robot", 300)
+        let own = writerProse("own"), robot = (0..<30).map { "Our robot\($0) parts keep their shape for a whole year." }.joined(separator: " ")
         let d = try await WriterFromDesk("# Now #report\n\nIt held. ", [
             "Mine.md": "# Mine #report\n\n" + own, "Theirs.md": "# Theirs #report\n\n" + robot + "\n\n" + writerProse("bit", 60),
         ]) { early in
@@ -206,7 +206,7 @@ import Testing
         #expect(d.picked.contains("Plain blog"))
         d.settings.value.writing.neverFrom.append("#blog")
         NotificationCenter.default.post(name: WriterExtension.settingsChanged, object: nil)
-        #expect(!d.picked.contains("Plain blog") && d.leftOut["Plain blog"] == "it's tagged #blog")
+        #expect(!d.picked.contains("Plain blog") && d.leftOut["Plain blog"] == "it’s tagged #blog")
         d.settings.value.writing.roomTokens = 1_000
         NotificationCenter.default.post(name: WriterExtension.settingsChanged, object: nil)
         #expect(try #require(d.writer.request).tokens <= 1_000)
@@ -237,6 +237,30 @@ import Testing
         #expect(!d.writer.panel.isOpen && d.tv.string == text + "x")
         d.tv.insertText(" #private", replacementRange: d.tv.selectedRange())
         #expect(d.writer.openPanel() != nil && !d.writer.panel.isOpen)
+    }
+
+    /// What another extension draws on the page moves with its words, at once.
+    @Test func thePropertiesAndTheTableMoveWithThePage() async throws {
+        let table = NoteTableExtension()
+        let d = try await WriterFromDesk(Self.page, Self.vault, size: NSSize(width: 1_180, height: 760), after: [table])
+        defer { d.end() }
+        // With the caret in the front matter that is shown as it is.
+        d.tv.setSelectedRange(NSRange(location: (d.tv.string as NSString).length, length: 0))
+        func isInPlace() -> Bool {
+            let left = d.tv.textContainerOrigin.x
+            return !table.properties.isHidden && abs(table.properties.frame.minX - left) <= 1
+                && table.tables.count == 1 && !table.tables[0].host.isHidden && table.tables[0].host.frame.minX <= left && table.tables[0].host.frame.minX > left - 40
+        }
+        try await d.until("the table") { isInPlace() }
+        let left = d.tv.textContainerOrigin.x
+        d.writer.openPanel()
+        #expect(d.tv.textContainerOrigin.x < left && isInPlace(), "\(table.properties.frame) \(table.tables.map(\.host.frame)) \(d.tv.textContainerOrigin)")
+        d.desk.pump(0.2)
+        let width = d.tv.textContainer?.size.width ?? 0
+        #expect(isInPlace() && abs(table.properties.frame.width - width) <= 1, "\(table.properties.frame) \(width)")
+        d.writer.panel.close()
+        d.desk.pump(0.2)
+        #expect(abs(d.tv.textContainerOrigin.x - left) < 0.01 && isInPlace())
     }
 
     @Test func everyLineThatShowedIsTakenOrPassed() async throws {

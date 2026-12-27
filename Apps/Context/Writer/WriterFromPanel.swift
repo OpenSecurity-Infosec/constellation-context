@@ -132,9 +132,8 @@ struct WriterFromView: View {
             }
             .padding(.top, 20)
             .layoutPriority(-1)
-            Rectangle().fill(Color.ctx(.line)).frame(height: 1).padding(.top, 14)
+            Rectangle().fill(Color.ctx(.line)).frame(height: 1).padding(.top, 4)
             leftOut(plan.leftOut)
-            Spacer(minLength: 12)
             HStack(spacing: 40) {
                 link("+ Add a page", id: "add") { isAdding = true }
                     .disabled(from.places?.reader == nil)
@@ -142,6 +141,7 @@ struct WriterFromView: View {
                 link("Read the whole prompt", id: "prompt") { isReadingAll = true }
             }
             .frame(height: 22)
+            .padding(.top, 19)
         }
     }
 
@@ -159,7 +159,7 @@ struct WriterFromView: View {
                         Text(noPages).ctxLine(14, .secondary).fixedSize(horizontal: false, vertical: true).padding(.leading, 18).padding(.top, 5).padding(.bottom, 9)
                     }
                     ForEach(picks) { row($0) }
-                    Spacer().frame(height: 8)
+                    Spacer().frame(height: 13)
                 }
             }
         }
@@ -176,7 +176,7 @@ struct WriterFromView: View {
 
     private func row(_ pick: PartsPick) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: -1) {
                 Text(pick.title).ctxLine(15).lineLimit(1).truncationMode(.middle).frame(height: 22).help(pick.title)
                 Text(pick.why).ctxLine(14, .secondary).lineLimit(1).truncationMode(.tail).frame(height: 20).help(pick.why)
             }

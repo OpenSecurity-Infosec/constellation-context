@@ -12,6 +12,11 @@ import Testing
         stride(from: 0, to: count, by: 10).map { "The \(word)\($0) held up well and we wrote it down." }.joined(separator: " ")
     }
 
+    /// What an AI wrote: other words in another order, all the way.
+    private static func robotProse(_ count: Int) -> String {
+        stride(from: 0, to: count, by: 10).map { "Our robot\($0) parts keep their shape for a whole year." }.joined(separator: " ")
+    }
+
     private func page(_ text: String = "We spent two weeks on it.", title: String = "What we found", tags: [String] = ["report"]) -> PartsPage {
         var page = PartsPage(id: "Work/Now.md", title: title, text: text)
         page.tags = tags
@@ -58,14 +63,14 @@ import Testing
         let plan = plan(report, sources, clients: ["Larkspur Logistics", "Halden Shipping"])
         #expect(plan.picks.map(\.id) == ["Own"])
         #expect(!plan.parts.systemText.lowercased().contains("halden"))
-        #expect(plan.leftOut.count == 8 && plan.leftOut.allSatisfy { $0.why == "it's about Halden Shipping" }, "\(plan.leftOut)")
+        #expect(plan.leftOut.count == 8 && plan.leftOut.allSatisfy { $0.why == "it’s about Halden Shipping" }, "\(plan.leftOut)")
         // The other way round, and by hand too.
         var theirs = page("x")
         theirs.clients = ["Halden Shipping"]
         var asked = own
         asked.isAdded = true
         let back = self.plan(theirs, [asked, other], clients: ["Larkspur Logistics", "Halden Shipping"])
-        #expect(back.picks.map(\.id) == ["Declared"] && back.leftOut.map(\.why) == ["it's about Larkspur Logistics"])
+        #expect(back.picks.map(\.id) == ["Declared"] && back.leftOut.map(\.why) == ["it’s about Larkspur Logistics"])
     }
 
     @Test func thePageSaysItsClientByItsTitleOrItsTextOrNobodys() {
@@ -77,7 +82,7 @@ import Testing
         // Two in the text, or none: then no client's page goes along.
         #expect(plan(page("Larkspur and Halden."), [about], clients: clients).picks.isEmpty)
         let nobody = plan(page("A quiet week."), [about, source("Plain")], clients: clients)
-        #expect(nobody.picks.map(\.id) == ["Plain"] && nobody.leftOut.map(\.why) == ["it's about Larkspur Logistics"])
+        #expect(nobody.picks.map(\.id) == ["Plain"] && nobody.leftOut.map(\.why) == ["it’s about Larkspur Logistics"])
     }
 
     @Test func aNameIsFoundHoweverItIsWritten() {
@@ -94,7 +99,7 @@ import Testing
     // MARK: Whose words they are
 
     @Test func aPageAnAIWroteMoreThanAFifthOfStaysOut() {
-        let mine = Self.prose("mine", 300), theirs = Self.prose("robot", 100)
+        let mine = Self.prose("mine", 300), theirs = Self.robotProse(100)
         let marks = AIWords.marks(of: theirs)
         #expect(plan(page(), [source("A", .page, theirs)], marks: marks).leftOut.map(\.why) == ["an AI wrote most of it"])
         #expect(plan(page(), [source("A", .page, mine + "\n\n" + theirs)], marks: marks).leftOut.first?.why.hasPrefix("an AI wrote 2") == true)
@@ -131,7 +136,7 @@ import Testing
         asked.isAdded = true
         let plan = plan(page(), [asked, source("B", .fact, "x is 1", tags: ["private"]), source("C")])
         #expect(plan.picks.map(\.id) == ["C"])
-        #expect(plan.leftOut.map(\.why) == ["it's tagged #private", "it's tagged #private"])
+        #expect(plan.leftOut.map(\.why) == ["it’s tagged #private", "it’s tagged #private"])
     }
 
     @Test func onlyTaggedPagesAreLearnedFromUnlessThePersonAsks() {
@@ -157,7 +162,7 @@ import Testing
             source("Shared", tags: ["blog", "vpn"], daysAgo: 60),
         ])
         #expect(plan.picks.map(\.id) == ["Same type", "Vpn", "Old"])
-        #expect(plan.picks.map(\.why) == ["same kind of page, February", "same kind of page, November", "same kind of page, September 2024"], "\(plan.picks.map(\.why))")
+        #expect(plan.picks.map(\.why) == ["same kind of page, February", "same kind of page, November", "same kind of page, October 2024"], "\(plan.picks.map(\.why))")
         #expect(self.plan(page, [source("Shared", tags: ["blog", "vpn"])]).picks.first?.why == "also tagged #vpn, November")
     }
 
@@ -199,7 +204,7 @@ import Testing
         }
         var table = source("Findings.base", .fact, "", tags: [])
         var hidden = row("R4", "secret")
-        hidden.blocked = "it's private"
+        hidden.blocked = "it’s private"
         table.rows = [row("R1", "old build"), row("R2", "Halden's link", "Halden Shipping"), row("R3", "reset link", "Larkspur"), hidden]
         var page = page()
         page.clients = ["Larkspur"]

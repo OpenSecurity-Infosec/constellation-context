@@ -41,7 +41,7 @@ struct WritingTabView: View {
             gap(16)
             VStack(alignment: .leading, spacing: 0) {
                 when
-                gap(18)
+                gap(20)
                 howMuch
                 gap(22)
                 models
@@ -65,7 +65,7 @@ struct WritingTabView: View {
                 .opacity(writing.onlyWhenAsked ? 0.45 : 1)
                 check("Only when I press \(model.chord(.suggestNow).display)", "writing.onlyWhenAsked", writing.onlyWhenAsked)
             }
-            gap(16)
+            gap(20)
             HStack(spacing: 0) {
                 Text("Wait this long first").ctxLine(15).lineLimit(1).frame(width: 186, alignment: .leading)
                 SettingsSlider(
@@ -149,7 +149,7 @@ struct WritingTabView: View {
         let next = model.chord(.nextModel).display
         VStack(alignment: .leading, spacing: 0) {
             CtxSectionLabel(text: "Models, in \(next) order").frame(height: 20, alignment: .leading)
-            gap(6)
+            gap(8)
             if let only = model.modelForEveryJob {
                 Text(ModelsTabView.displayName(only)).ctxLine(15).lineLimit(1).truncationMode(.middle).frame(height: 24)
                 Text("One model is set for every job, under Change on the Models tab.")
@@ -207,7 +207,7 @@ struct WritingTabView: View {
     }
 
     private func askOthers(_ next: String) -> some View {
-        let count = model.writerModels.count
+        let count = model.writerModels.count, all = count == 2 ? "both" : count == 3 ? "all three" : "all of them"
         return VStack(alignment: .leading, spacing: 0) {
             gap(19)
             HStack(spacing: 12) {
@@ -222,8 +222,8 @@ struct WritingTabView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Ask the other models")
             }
-            Text("Asking all of them every time uses about \(count) times the tokens.")
-                .ctxLine(14, .secondary).frame(minHeight: 21, alignment: .leading).padding(.top, 6)
+            Text("Asking \(all) every time \(writing.askOthers == .whenPressed ? "would use" : "uses") about \(count) times the tokens.")
+                .ctxLine(14, .secondary).frame(minHeight: 21, alignment: .leading).padding(.top, 7)
         }
     }
 

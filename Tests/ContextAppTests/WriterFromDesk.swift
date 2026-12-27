@@ -39,6 +39,8 @@ final class WriterFromDesk {
         let index = AppIndex(databaseURL: folder.appendingPathComponent("support/index.sqlite"), registry: .standard)
         self.index = index
         index.start(vaultRoot: root)
+        // For the tables, when a test puts them on the page.
+        NoteTableSource.connect(desk.controller, index)
         if let size { desk.controller.window.setFrame(NSRect(origin: NSPoint(x: 60, y: 60), size: size), display: true) }
         tv = try desk.overlayView()
         let transport = transport, settings = settings, box = outcomes, vault = desk.vault
@@ -53,7 +55,11 @@ final class WriterFromDesk {
             ledger: ledger, choices: choices))
         try await until("the index") { (try? await index.find("", inProject: nil).notice) == .some(nil) }
         writer.from.pause = .milliseconds(1)
+        // The window comes with every feature. What those drew goes with them,
+        // and the ones put here are told what is on the page.
+        for layer in tv.subviews where layer is PageLayer { layer.removeFromSuperview() }
         tv.install([writer] + after, scroll: try #require(tv.enclosingScrollView))
+        tv.refreshStyling()
         writer.from.indexChanged()
         try await until("the first choice") { self.isChosen }
     }

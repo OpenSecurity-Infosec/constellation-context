@@ -136,13 +136,14 @@ struct WriterRecordView: View {
     @Bindable var model: SettingsPanelModel
     /// Changes when the offer was answered, so that it goes at once.
     @State private var answers = 0
+    @State private var isRead = false
 
     private var record: WriterRecord? { model.writerRecord }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsBlockLabel(text: "Last 30 days")
-            Text(record?.line ?? " ").ctxLine(15).lineLimit(1).minimumScaleFactor(0.9).frame(height: 22).padding(.top, 5)
+            Text(record?.line ?? (isRead ? "This can’t be read right now." : " ")).ctxLine(15).lineLimit(1).minimumScaleFactor(0.9).frame(height: 22).padding(.top, 5)
                 .accessibilityIdentifier("settings.writing.record")
             if let record, record.taken > 0 {
                 Text(record.byModel).ctxLine(15, .secondary).lineLimit(1).truncationMode(.tail).frame(height: 22).padding(.top, 4)
@@ -162,7 +163,10 @@ struct WriterRecordView: View {
                 .buttonStyle(.plain).frame(height: 22).padding(.top, 6)
             }
         }
-        .task { model.writerRecord = await model.writing.record() }
+        .task {
+            model.writerRecord = await model.writing.record()
+            isRead = true
+        }
     }
 
     /// Asked once, whatever the answer.

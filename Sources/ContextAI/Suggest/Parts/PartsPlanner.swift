@@ -210,11 +210,11 @@ public enum PartsPlanner {
         func refusal(of source: PartsSource) -> String? {
             if let blocked = source.blocked { return blocked }
             let tags = Self.tags(source.tags, source.type)
-            if let tag = never.first(where: { PartsPlanner.has($0, in: tags) }) { return "it's tagged #\(tag)" }
+            if let tag = never.first(where: { PartsPlanner.has($0, in: tags) }) { return "it’s tagged #\(tag)" }
             var clients = names.found(in: [source.id, source.title, source.about, source.text].joined(separator: "\n"))
             clients.formUnion(source.clients.map(ClientNames.plain))
             if let other = clients.filter({ !own.contains(PartsPlanner.key($0)) && !PartsPlanner.key($0).isEmpty }).sorted().first {
-                return "it's about \(other)"
+                return "it’s about \(other)"
             }
             // The note on how the person writes is kept by an AI, for them.
             guard source.kind != .skill, source.kind != .voice else { return nil }

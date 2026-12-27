@@ -65,7 +65,7 @@ import Testing
         settings.writing.instructions = "Continue the page in Sam\u{2019}s own voice. Match the samples for word choice, sentence length and tone. Stay with the point he\u{2019}s making. Never add a fact that isn\u{2019}t in the page or the notes. If you aren\u{2019}t sure where he\u{2019}s going, send nothing."
         try picture(40, tab: .writing, settings: settings) { model in
             var record = WriterRecord(kept: 0.8)
-            record.models = [.init(id: "muse-ember-1.1", taken: 31, shown: 100), .init(id: "claude-opus-5-6", taken: 24, shown: 100), .init(id: "gpt-6.1-terra", taken: 15, shown: 60)]
+            record.models = [.init(id: "muse-ember-1.1", taken: 93, shown: 300), .init(id: "claude-opus-5-6", taken: 48, shown: 200), .init(id: "gpt-6.1-terra", taken: 6, shown: 40)]
             model.writerRecord = record
             model.writing.record = { record }
             model.writing.tryIt = { nil }
