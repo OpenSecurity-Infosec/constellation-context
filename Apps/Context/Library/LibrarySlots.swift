@@ -39,6 +39,13 @@ struct LibraryNoteContext {
 enum LibraryKindViews {
     static var table: [AIFileKind: (LibraryNoteContext) -> AnyView] = [:]
     static var kindOf: (_ id: LibraryItemID, _ text: String) -> AIFileKind? = { _, _ in nil }
+    /// The small words in the middle of the header over such a page, where they
+    /// are not simply the kind's name: "Skills".
+    static var titles: [AIFileKind: String] = [:]
+
+    /// Kinds whose page has the editor in it: ⌘E turns the page itself to its
+    /// text, as in a plain note.
+    static var editInPlace: Set<AIFileKind> = []
 
     static func view(for id: LibraryItemID, text: String, model: LibraryModel) -> AnyView? {
         guard let kind = kindOf(id, text), let make = table[kind] else { return nil }
@@ -51,10 +58,17 @@ enum LibraryKindViews {
         return table[kind] != nil
     }
 
-    /// The word in the middle of the title row: "Pack", "Skill".
+    /// Whether that screen takes the place of the page: ⌘E changes from it to
+    /// the plain editor.
+    static func replacesPage(_ id: LibraryItemID?, text: String) -> Bool {
+        guard has(id, text: text), let id, let kind = kindOf(id, text) else { return false }
+        return !editInPlace.contains(kind)
+    }
+
+    /// The word in the middle of the title row: "Pack", "Skills".
     static func title(for id: LibraryItemID?, text: String) -> String? {
         guard has(id, text: text), let id else { return nil }
-        return kindOf(id, text).map { $0.rawValue.capitalized }
+        return kindOf(id, text).map { titles[$0] ?? $0.rawValue.capitalized }
     }
 }
 

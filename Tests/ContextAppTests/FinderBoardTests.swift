@@ -3,6 +3,7 @@ import AppKit
 import ContextDocuments
 import ContextDomain
 import ContextIndex
+import ContextStore
 import Foundation
 import PDFKit
 import SQLite3
@@ -177,7 +178,15 @@ private struct PictureWords: DocumentReader {
             try vault.write("Prompts/Ask for the missing evidence.md", "---\ntype: prompt\n---\n# Ask for the missing evidence\n\nBefore the report goes out.\n")
             try vault.write("Projects/Larkspur/AGENTS.md", "# AGENTS.md, constellation-context\n\nRead the report first.\n")
             try vault.write("Packs/Larkspur.md", "---\ntype: pack\n---\n# Larkspur\n\n7 things for the report.\n")
+            try vault.write("Clients/Halden report.md", "# Halden\n")
             await vault.start()
+            // A copy in the other app, and it was read.
+            let places = SkillPlaces(index: vault.database, claude: vault.folder.appendingPathComponent("claude/skills"), registry: .standard)
+            try await SkillShelves.open(vault.root, places).put("client-report", in: "claude-code")
+            defer { SkillShelves.close(vault.root) }
+            let ledger = try SkillLedger(path: places.uses.path)
+            for _ in 0..<14 { try ledger.record(SkillUse(skill: "client-report", note: "Clients/Halden report.md", reader: "claude-code", at: Date(), tokens: 440)) }
+            ledger.close()
             let window = page()
             defer { window.orderOut(nil) }
             let finder = FinderController(index: vault.index, actions: FinderActions(open: { _, _ in }))
@@ -187,7 +196,7 @@ private struct PictureWords: DocumentReader {
             // The best name first and marked, then skills before the rest.
             #expect(finder.model.markedItem?.name == "client-report")
             #expect(finder.model.rows.compactMap(\.item).map(\.kindName) == ["Skill", "Skill", "Voice", "Prompt", "Rules", "Pack"])
-            #expect(finder.model.rows.first?.item?.snippet == "comes with #report, #retest, Clients/")
+            #expect(finder.model.rows.first?.item?.snippet == "comes with #report, #retest, Clients/, in 1 app")
             try boardPicture(window, 41)
         }
     }
@@ -309,6 +318,46 @@ private struct PictureWords: DocumentReader {
         try Data("# client-report\n\nWrite it. #report\n".utf8).write(to: folder.appendingPathComponent("Skills/client-report/SKILL.md"))
         let broken = await FinderPreview.load(try #require(row.first), vaultRoot: folder, registry: .standard, terms: [])
         #expect(broken.body == .kind(FinderKindFacts(summary: "Write it. #report", tags: [])))
+    }
+
+    @Test func whatIsKnownOfASkillIsAddedToItsPreview() async throws {
+        let vault = try FinderVault()
+        defer { vault.finish() }
+        try vault.write("Skills/client-report/SKILL.md", Self.skill("client-report", "Write it.", "report"))
+        await vault.start()
+        let places = SkillPlaces(index: vault.database, claude: vault.folder.appendingPathComponent("claude/skills"), registry: .standard)
+        let shelf = SkillShelves.open(vault.root, places)
+        defer { SkillShelves.close(vault.root) }
+        let row = await FinderModel.rows(for: PersonAnswer(hits: [finderHit("Skills/client-report/SKILL.md", title: "client-report", aiKind: .skill)], terms: ["x"])).compactMap(\.item)
+        let item = try #require(row.first)
+        func facts() async -> FinderKindFacts? {
+            guard case .kind(let facts) = await FinderPreview.load(item, vaultRoot: vault.root, registry: .standard, terms: []).body else { return nil }
+            return facts
+        }
+        // Not there and never read: neither is said.
+        var now = try #require(await facts())
+        #expect(now.livesIn.map(\.name) == ["Context"] && now.used.isEmpty && now.tokens > 0)
+        #expect(await shelf.apps(with: ["client-report"]).isEmpty)
+        try await shelf.put("client-report", in: "claude-code")
+        // The row says it too, among the things for the AIs.
+        #expect(await shelf.apps(with: ["client-report", "other"]) == ["client-report": 1])
+        var hit = finderHit("Skills/client-report/SKILL.md", title: "client-report", aiKind: .skill)
+        hit.comesWith = ["#report"]
+        func line(_ apps: [String: Int]) async -> String? {
+            await FinderModel.rows(for: PersonAnswer(hits: [hit], terms: ["x"]), forMyAIs: true, apps: apps).first?.item?.snippet
+        }
+        #expect(await line(["client-report": 1]) == "comes with #report, in 1 app")
+        #expect(await line([:]) == "comes with #report")
+        let ledger = try SkillLedger(path: places.uses.path)
+        try ledger.record(SkillUse(skill: "client-report", note: "Clients/Halden report.md", reader: "claude-code", at: Date()))
+        now = try #require(await facts())
+        #expect(now.livesIn.map(\.name) == ["Context", "Claude Code"] && now.livesIn.last?.state == "same")
+        #expect(now.used == "Once this month, last on Halden report")
+        try ledger.record(SkillUse(skill: "client-report", note: nil, reader: "claude-code", at: Date()))
+        ledger.close()
+        try Data("edited".utf8).write(to: places.claude.appendingPathComponent("client-report/SKILL.md"))
+        now = try #require(await facts())
+        #expect(now.used == "Twice this month, last on its own" && now.livesIn.last?.state == "edited over there")
     }
 
     @Test func everyKindHasItsOwnSign() throws {

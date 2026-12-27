@@ -175,7 +175,7 @@ final class LibraryModel {
     /// A pack or another note with a screen of its own is shown as its text.
     private(set) var showsKindAsText = false
     /// The open note shows its own screen, and not the page.
-    var showsKind: Bool { !showsKindAsText && LibraryKindViews.has(selection, text: text) }
+    var showsKind: Bool { !showsKindAsText && LibraryKindViews.replacesPage(selection, text: text) }
     /// Called when such a screen comes or goes, for what lies over the page.
     @ObservationIgnored var onKindShown: () -> Void = {}
     /// What the screens of such notes keep for this window, by kind.
@@ -183,7 +183,7 @@ final class LibraryModel {
 
     /// ⌘E: reading and editing, or a note's own screen and its text.
     func toggleEditing() {
-        guard LibraryKindViews.has(selection, text: text) else { return editing.toggle() }
+        guard LibraryKindViews.replacesPage(selection, text: text) else { return editing.toggle() }
         showsKindAsText.toggle()
         editing = showsKindAsText
     }

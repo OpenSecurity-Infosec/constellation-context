@@ -64,7 +64,9 @@ public enum SkillCopyOutcome: Equatable, Sendable {
 /// gap is small. Calls are synchronous and read files: the screen should call
 /// them off the main actor.
 public final class SkillCopies: Sendable {
-    public typealias Hides = @Sendable (_ file: URL, _ data: Data) -> Bool
+    /// Whether a file is kept from AIs. `data` is nil for one that can't be
+    /// read as text, such as a PDF or a Word file: then the place decides.
+    public typealias Hides = @Sendable (_ file: URL, _ data: Data?) -> Bool
 
     public let ledger: SkillCopyLedger
     public let targets: [any SkillTarget]
@@ -74,9 +76,10 @@ public final class SkillCopies: Sendable {
     private let workRoot: URL?
 
     /// `hides` is the one privacy check: pass `HiddenFromAIs.hides(_:_:)` from the
-    /// vault. The default only knows `#private`.
+    /// vault, and `hides(at:)` for a file without text. The default only knows
+    /// `#private`.
     public init(ledger: SkillCopyLedger, targets: [any SkillTarget],
-                hides: @escaping Hides = { _, data in NotePrivacy.isPrivate(data: data) },
+                hides: @escaping Hides = { _, data in data.map { NotePrivacy.isPrivate(data: $0) } ?? false },
                 limits: SkillSnapshot.Limits = SkillSnapshot.Limits(),
                 workRoot: URL? = nil) {
         self.workRoot = workRoot
@@ -88,13 +91,17 @@ public final class SkillCopies: Sendable {
 
     // MARK: - Reading
 
+    /// Changes nothing in any app. A copy of Context's that is the same again,
+    /// because somebody made one edit on both sides, is learned as it is now:
+    /// it can be taken away then, and the next edit here is one edit.
     public func rows(for skill: SkillSource) -> [SkillCopyRow] {
         turn.lock(); defer { turn.unlock() }
         let here = try? SkillSnapshot.read(skill.folder, limits: limits)
         return targets.map { target in
-            SkillCopyRow(target: target.id, displayName: target.displayName,
-                         enabled: (try? ledger.isEnabled(target.id)) ?? false,
-                         state: here.flatMap { state(skill.name, here: $0, target) })
+            let state = here.flatMap { self.state(skill.name, here: $0, target) }
+            if state == .same, let here { try? remember(skill, target, here) }
+            return SkillCopyRow(target: target.id, displayName: target.displayName,
+                                enabled: (try? ledger.isEnabled(target.id)) ?? false, state: state)
         }
     }
 
@@ -174,20 +181,35 @@ public final class SkillCopies: Sendable {
         guard !enabled else { return [] }
         var removed: [String] = []
         for record in try ledger.records(target: id) {
-            guard let folder = target.folder(for: record.skill) else { continue }
-            guard let there = try? SkillSnapshot.read(folder, limits: limits) else {
-                // Already gone: nothing to remove. Anything unreadable stays.
-                if !FileManager.default.fileExists(atPath: folder.path), (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path)) == nil {
-                    try ledger.forget(skill: record.skill, target: id)
-                }
-                continue
-            }
-            guard there.fingerprint == record.sentHash else { continue }
-            do { try FileManager.default.removeItem(at: folder) } catch { continue }
-            try ledger.forget(skill: record.skill, target: id)
-            removed.append(record.skill)
+            if try takeAway(record, from: target) { removed.append(record.skill) }
         }
         return removed
+    }
+
+    /// Takes one skill's copy out of one app, and leaves the app's switch and
+    /// the other skills as they are. By the same rule: only a copy Context put
+    /// there that nobody has edited goes. False when it stays.
+    public func remove(_ skill: String, target id: String) throws -> Bool {
+        turn.lock(); defer { turn.unlock() }
+        let target = try find(id)
+        guard let record = try ledger.record(skill: skill, target: id) else { return false }
+        return try takeAway(record, from: target)
+    }
+
+    /// True when the copy was there, was Context's own, and is gone now.
+    private func takeAway(_ record: SkillCopyLedger.Record, from target: any SkillTarget) throws -> Bool {
+        guard let folder = target.folder(for: record.skill) else { return false }
+        guard let there = try? SkillSnapshot.read(folder, limits: limits) else {
+            // Already gone: nothing to remove. Anything unreadable stays.
+            if !FileManager.default.fileExists(atPath: folder.path), (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path)) == nil {
+                try ledger.forget(skill: record.skill, target: target.id)
+            }
+            return false
+        }
+        guard there.fingerprint == record.sentHash else { return false }
+        do { try FileManager.default.removeItem(at: folder) } catch { return false }
+        try ledger.forget(skill: record.skill, target: target.id)
+        return true
     }
 
     // MARK: - Steps
@@ -268,7 +290,9 @@ public final class SkillCopies: Sendable {
         guard let destination = target.folder(for: skill.name) else { throw SkillCopyError.badName }
         guard here.files.contains(where: { $0.path == "SKILL.md" }) else { throw SkillCopyError.missing }
         // Anything private or hidden stops the whole skill: fail closed.
-        for file in try here.checkable() where hides(skill.folder.appendingPathComponent(file.path), file.data) {
+        // Every file is asked about, also one without text to look in.
+        let text = Set(try here.checkable().map(\.path))
+        for file in here.files where hides(skill.folder.appendingPathComponent(file.path), text.contains(file.path) ? file.data : nil) {
             throw SkillCopyError.hiddenFromAIs
         }
         let scripts = here.scripts

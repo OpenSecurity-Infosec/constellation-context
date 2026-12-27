@@ -298,7 +298,8 @@ struct LibraryCanvas: View {
             Color.clear
         } else if !model.showsKindAsText, let id = model.selection, let kind = LibraryKindViews.view(for: id, text: model.text, model: model) {
             kind
-                .overlay(alignment: .bottom) { heldRow { model.toggleEditing() } }
+                // A page with the editor in it says this itself.
+                .overlay(alignment: .bottom) { if model.showsKind { heldRow { model.toggleEditing() } } }
                 .belowHeader()
         } else if model.editing {
             VStack(spacing: 0) {

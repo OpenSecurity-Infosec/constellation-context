@@ -101,7 +101,8 @@ private struct LibraryMoreTile: View {
             Button("New Note") { model.createNote() }.keyboardShortcut("n").accessibilityIdentifier("library.new")
             Button("Rename Note…") { model.renameNote() }.disabled(!model.canRename).accessibilityIdentifier("library.rename")
             Button("Move to The Void") { model.deleteNote() }.disabled(!model.canDelete).accessibilityIdentifier("library.trash")
-            if !isFile, let kind = LibraryKindViews.title(for: model.selection, text: model.text) {
+            if !isFile, LibraryKindViews.replacesPage(model.selection, text: model.text),
+               let kind = LibraryKindViews.title(for: model.selection, text: model.text) {
                 Button(model.showsKind ? "Edit as Text" : "Show as \(kind)") { model.toggleEditing() }
                     .accessibilityIdentifier("library.kindText")
             }
