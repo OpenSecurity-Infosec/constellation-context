@@ -657,7 +657,12 @@ import Testing
             seen.letters = 0
             desk.type("x", into: tv)
             #expect(seen.letters < 60, "\(words): \(seen.letters)")
-            #expect(font("le") == ContextTheme.titleFont && font("gs: a") == ContextTheme.bodyFont)
+            #expect(font("le") == ContextTheme.titleFont)
+            // Plain fixed-width text while the caret is in them, folded away
+            // a moment after it left.
+            desk.pump(0.1)
+            let properties = try #require(font("gs: a"))
+            #expect(words == "Title" ? properties.pointSize < 1 : properties.isFixedPitch && properties.pointSize > 1, "\(words): \(properties)")
         }
         // The rule that ends them gone, all of it is styled again.
         tv.insertText("x", replacementRange: NSRange(location: storage.mutableString.range(of: "---\n\n").location, length: 0))

@@ -87,7 +87,7 @@ import Testing
 
     @Test(.enabled(if: boardPicturesEnabled)) func board43() async throws {
         try await onTheBoard {
-            let bench = try await TagBench("# Birch retest\nBirch \u{00B7} \n\nthree fixed, one still open\nreset link now dies after 15 min, tested twice\nguest wifi still reaches the admin page")
+            let bench = try await TagBench("# Birch retest\nBirch \u{00B7} \n\nthree fixed, one still open\nreset link now dies after 15 min, tested twice\nguest wifi still reaches the admin page", before: [NoteTableExtension()])
             defer { bench.end() }
             let window = bench.desk.controller.window
             window.setFrame(NSRect(x: 100, y: 100, width: 1180, height: 760), display: true)

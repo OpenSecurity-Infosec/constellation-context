@@ -17,7 +17,8 @@ final class TagBench {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-tags-\(UUID().uuidString)", isDirectory: true)
     private let index: AppIndex
 
-    init(_ text: String, retests: Int = 6, vim: Bool = false) async throws {
+    /// `before` and `after` are the other features of the page, in the app's order.
+    init(_ text: String, retests: Int = 6, vim: Bool = false, before: [EditorExtension] = [], after: [EditorExtension] = []) async throws {
         desk = try Desk(text)
         let root = desk.vault.root
         try SampleFiles.write(Data(SkillBench.report.replacingOccurrences(of: "Write a client report the way we do it.", with: "how we write these.").utf8), "Skills/client-report/SKILL.md", in: root)
@@ -29,7 +30,7 @@ final class TagBench {
         SkillShelves.open(root, places)
         index.start(vaultRoot: root)
         tv = try desk.overlayView()
-        tv.install([list], scroll: try #require(tv.enclosingScrollView))
+        tv.install(before + [list] + after, scroll: try #require(tv.enclosingScrollView))
         try await until("the index") { (try? await self.index.find("", inProject: nil).notice) == .some(nil) }
     }
 
