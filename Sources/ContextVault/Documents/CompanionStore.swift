@@ -400,6 +400,15 @@ public struct CompanionStore: Sendable {
     /// the files still say what the change left in them.
     public func putBack(_ step: CompanionStep) throws {
         guard step.parts.allSatisfy({ Self.data(at: $0.url) == $0.after }) else { throw CompanionError.conflict }
+        // Marks under the old name are only found again for the bytes they were
+        // made for. Once the file changed, nobody would know of them, and what
+        // the person left out would go to AIs.
+        if let file = step.file, step.parts.contains(where: { $0.before != nil && $0.after == nil }) {
+            guard let now = try? Data(contentsOf: file, options: .mappedIfSafe), let there = step.parts.compactMap(\.before).first,
+                  let companion = try? Companion(url: file, text: String(decoding: there, as: UTF8.self)),
+                  companion.sourceHash == SHA256.hash(data: now).map({ String(format: "%02x", $0) }).joined()
+            else { throw CompanionError.changedSinceMarked }
+        }
         // Marks appear in one place before they go from the other.
         for part in step.parts where part.before != nil {
             guard let before = part.before else { continue }

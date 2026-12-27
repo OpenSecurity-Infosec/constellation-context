@@ -63,6 +63,20 @@ public struct CompanionRule: Sendable {
         verdict(for: file, hash: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
     }
 
+    /// What the person wrote about the file, for an AI that gets the file
+    /// (D46). Ask only after `verdict` said that something of the file may go
+    /// out: a note that holds the file back is never handed over. Nil when
+    /// there is none, and when the file's companion can't be read.
+    public func note(for file: URL, hash: String) -> String? {
+        guard let hidden = try? vault.hiddenFromAIs() else { return nil }
+        let notes = stores(for: file).compactMap { store -> String? in
+            guard case .found(let companion)? = try? store.find(for: file, fileHash: hash),
+                  !hidden.hides(data: Data(companion.document.text.utf8)) else { return nil }
+            return companion.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
+        return notes.isEmpty ? nil : notes.joined(separator: "\n\n")
+    }
+
     /// Reads only the notes that have the companion's name. Any such note
     /// counts, even one the person wrote by hand with nothing in it but
     /// "private". Cheap, so ask before reading a large file.
