@@ -21,31 +21,28 @@ struct AskEnvironment {
     var openSettings: () -> Void = { SettingsWindowController.shared.show(settingID: "aiModel") }
 }
 
-/// Circle part of a board and ask about it. One of these is made for each ask
-/// and thrown away when it closes. It draws the loop, makes the part ready,
-/// asks, shows the answer, and only when told draws the answer on the board.
+/// Circle part of a board or of a PDF's page and ask about it. One of these is
+/// made for each ask and thrown away when it closes. It draws the loop, has
+/// the part made ready, asks, shows the answer, and only when told draws the
+/// answer on the board.
 ///
 /// The four checks of the plan: the person acts on the thing itself (the
 /// loop), the answer shows before it counts (nothing is on the board until
 /// Draw), Esc lets go of everything, and it needs few words.
 @MainActor
 final class AskCircle {
-    static let privateBoard = "This board is private, so nothing was sent to the AI."
+    nonisolated static let privateBoard = "This board is private, so nothing was sent to the AI."
     static let unknownBoard = "Ask works on boards in your Context vault for now. This one is somewhere else, so nothing was sent."
     static let nothingThere = "There is nothing inside that circle to ask about."
     static let cannotDraw = "This board can't take the answer here. It is still shown above."
 
-    let model = AskBarModel()
-    let env: AskEnvironment
-    private weak var open: OpenBoard?
-    private let container: WhiteboardContainerView
+    let talk: AskTalk
+    let ground: any AskGround
     private(set) var overlay: LassoOverlay?
     private(set) var host: AskHostingView?
-    private(set) var region: AskRegion?
     private(set) var lasso: Lasso?
-    private var task: Task<Void, Never>?
-    private var exchange: [AskTurn] = []
-    private var modelIndex = 0
+    /// Nil until the part is ready.
+    private(set) var part: AskPart?
     private var constraints: [NSLayoutConstraint] = []
     private var watch: AnyCancellable?
     private var leaving: [AnyCancellable] = []
@@ -53,13 +50,20 @@ final class AskCircle {
     /// Said when the card closes. Tests use it.
     var onClose: () -> Void = {}
 
-    init(board: OpenBoard, environment: AskEnvironment) {
-        open = board
-        container = board.container
-        env = environment
+    var model: AskBarModel { talk.model }
+    var env: AskEnvironment { talk.env }
+    private var container: NSView { ground.container }
+    /// The part of a board. Nil for anything else.
+    var region: AskRegion? { (ground as? BoardGround)?.region }
+
+    init(on ground: any AskGround, environment: AskEnvironment) {
+        self.ground = ground
+        talk = AskTalk(environment: environment)
     }
 
-    private var view: WhiteboardView { container.boardView }
+    convenience init(board: OpenBoard, environment: AskEnvironment) {
+        self.init(on: BoardGround(board, workspace: environment.workspace), environment: environment)
+    }
 
     // MARK: - Starting
 
@@ -67,10 +71,9 @@ final class AskCircle {
     func begin() {
         guard !isOpen else { return }
         isOpen = true
-        view.commitTextField()
-        let overlay = LassoOverlay(board: view)
-        overlay.frame = container.bounds
-        container.addSubview(overlay, positioned: .above, relativeTo: container.overlay)
+        ground.begin()
+        let overlay = LassoOverlay(surface: ground.surface, frame: container.bounds)
+        container.addSubview(overlay, positioned: .above, relativeTo: ground.under)
         overlay.onCancel = { [weak self] in self?.close() }
         overlay.onCircled = { [weak self] lasso in self?.circled(lasso) }
         overlay.onCircleSeen = { [weak self] in self?.circleWhatIsThere() }
@@ -84,17 +87,21 @@ final class AskCircle {
                     MainActor.assumeIsolated { if self?.container.window == nil { self?.close() } }
                 },
         ]
-        refreshModel()
-        if !view.editor.selection.isEmpty, let bounds = view.editor.selectionBounds, let loop = Self.loop(round: bounds, room: 2) {
+        if let loop = ground.selected {
             overlay.show(loop)
             circled(loop)
         } else {
-            container.window?.makeFirstResponder(overlay)
-            overlay.window?.invalidateCursorRects(for: overlay)
-            NSAccessibility.post(element: overlay, notification: .announcementRequested, userInfo: [
-                .announcement: "Draw round part of the board, or press Return to circle all that you can see. Escape lets go.",
-            ])
+            takeKeyboard()
         }
+    }
+
+    /// The loop's layer gets the keys. Called again by a ground whose view
+    /// comes into the window only after the ask began.
+    func takeKeyboard() {
+        guard isOpen, let overlay, !overlay.isFinished, let window = container.window else { return }
+        window.makeFirstResponder(overlay)
+        window.invalidateCursorRects(for: overlay)
+        NSAccessibility.post(element: overlay, notification: .announcementRequested, userInfo: [.announcement: ground.invitation])
     }
 
     /// A loop round a box, with a little room.
@@ -105,11 +112,9 @@ final class AskCircle {
         ])
     }
 
-    /// Return with no loop drawn: all of the board that can be seen.
+    /// Return with no loop drawn: all of it that can be seen.
     func circleWhatIsThere() {
-        let editor = view.editor
-        let seen = editor.camera.visibleWorldRect(screenSize: editor.viewportSize)
-        guard let loop = Self.loop(round: seen, room: -2) ?? Self.loop(round: seen, room: 0) else { return }
+        guard let loop = ground.seen else { return }
         overlay?.show(loop)
         circled(loop)
     }
@@ -117,23 +122,25 @@ final class AskCircle {
     /// The loop is closed: make the part ready and show the card.
     func circled(_ lasso: Lasso) {
         self.lasso = lasso
-        let made = AskRegion.make(lasso: lasso, in: view)
-        region = made
-        model.picture = made.picture.flatMap { NSImage(data: $0.data) }
-        model.told = made.told
-        model.canDraw = canDrawBack
-        let count = made.inCircle
-        model.shapeLine = count == 0 ? "No shapes in it" : "Plus the \(count) shape\(count == 1 ? "" : "s") in it" + (model.canDraw ? ", so it can draw back" : "")
-        model.stage = made.picture == nil && made.shapes.isEmpty ? .failed(Self.nothingThere, needsSettings: false) : .asking
+        part = nil
+        model.canDraw = ground.canDraw
+        model.stage = .asking
+        ground.prepare(lasso) { [weak self] part, line in
+            guard let self, isOpen, self.lasso == lasso else { return }
+            self.part = part
+            model.picture = part.picture.flatMap { NSImage(data: $0.data) }
+            model.partTitle = part.picture == nil ? "No picture of this part" : "This part of the \(part.what), as a picture"
+            model.told = part.told
+            model.shapeLine = line
+            if part.isEmpty, !model.isWorking { model.stage = .failed(part.told ?? Self.nothingThere, needsSettings: false) }
+        }
+        if part == nil { (model.partTitle, model.shapeLine) = ("Making this part ready…", "") }
         wire()
         showCard()
         watch = model.$stage.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.reposition() }
         }
     }
-
-    /// The answer can be written on this board.
-    private var canDrawBack: Bool { !view.isReadOnly && !view.editor.isObsidian }
 
     private func wire() {
         model.onSend = { [weak self] in self?.send() }
@@ -180,7 +187,7 @@ final class AskCircle {
         let bounds = container.bounds
         let width = AskBarModel.width + 2 * Self.bleed
         let height = max(host.fittingSize.height, 200)
-        let loop = view.viewRect(Rect2D(x: lasso.box.minX, y: lasso.box.minY, width: lasso.box.width, height: lasso.box.height))
+        let loop = ground.frame(of: lasso)
         let x = min(max(loop.minX - Self.bleed, 8 - Self.bleed), max(bounds.width - width - 8 + Self.bleed, 0))
         // Measured from the top, whichever way up the container is.
         var top = loop.maxY + 12 - Self.bleed
@@ -197,31 +204,10 @@ final class AskCircle {
         NSLayoutConstraint.activate(constraints)
     }
 
-    // MARK: - Models
-
-    private func refreshModel() {
-        let models = env.models()
-        modelIndex = models.isEmpty ? 0 : min(modelIndex, models.count - 1)
-        model.modelName = models.isEmpty ? "" : models[modelIndex].model
-        model.canSwitch = models.count > 1
-    }
-
-    /// ⇥ goes to the next model that is set up; with one it does nothing.
-    @discardableResult
-    func switchModel() -> Bool {
-        let models = env.models()
-        guard models.count > 1, !model.isWorking else { return false }
-        modelIndex = (modelIndex + 1) % models.count
-        refreshModel()
-        return true
-    }
-
     // MARK: - Asking
 
-    private func fail(_ sentence: String, needsSettings: Bool = false) {
-        task = nil
-        model.stage = .failed(sentence, needsSettings: needsSettings)
-    }
+    @discardableResult
+    func switchModel() -> Bool { talk.switchModel() }
 
     /// Whether this board may not go to an AI, looked at now and on the disk:
     /// where the file is, what it says, and what is beside it. A board whose
@@ -238,106 +224,23 @@ final class AskCircle {
     }
 
     func send() {
-        let question = model.words.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !model.isWorking, !question.isEmpty, let region, region.picture != nil || !region.shapes.isEmpty else { return }
-        let workspace = env.workspace()
-        do { _ = try workspace.vault.hiddenFromAIs() } catch { return fail(HiddenListError.messageForPerson) }
-        guard let board = open, board.place != nil else { return fail(Self.unknownBoard) }
-        let path = board.place?.path
-        var client = env.client()
-        let models = env.models()
-        // Only the model and its thinking change: the endpoint and the output
-        // settings stay the client's own.
-        if modelIndex < models.count {
-            client.config.model = models[modelIndex].model
-            client.config.reasoningEffort = models[modelIndex].reasoningEffort
-        }
-        let request = RegionRequest(
-            question: question, what: "board", picture: region.picture, shapes: region.shapes, inCircle: region.inCircle,
-            earlier: exchange, notes: region.notes)
-        let asker = RegionAsker(client: client, textGuard: ContextWindowController.textGuard(workspace.vault))
-        let refusal: @Sendable () async -> AIActionError? = {
-            await AskCircle.isPrivate(path: path, in: workspace) ? .privateNote : nil
-        }
-        model.stage = .working
-        let relay: @Sendable (String) -> Void = { [weak self] text in
-            Task { @MainActor in self?.streamed(text) }
-        }
-        let window = LargeJobWindowBox(container.window)
-        task = Task { @MainActor [weak self] in
-            await LargeJobWindow.$current.withValue(window) {
-                do {
-                    if let reason = await refusal() { throw reason }
-                    let result = try await asker.ask(request, refusal: refusal, onAnswer: relay)
-                    guard !Task.isCancelled, let self else { return }
-                    self.finish(result, question: question)
-                } catch is CancellationError {
-                    return
-                } catch let error as ModelError {
-                    guard !Task.isCancelled else { return }
-                    if case .missingKey = error { self?.fail(error.message, needsSettings: true) } else { self?.fail(error.message) }
-                } catch let error as AIActionError {
-                    guard !Task.isCancelled else { return }
-                    self?.fail(error == .privateNote ? AskCircle.privateBoard : error.message)
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    self?.fail("The AI request failed. Nothing was changed.")
-                }
-            }
-        }
+        // A part that isn't ready yet is made while it is sent.
+        guard let lasso, part?.isEmpty != true else { return }
+        talk.send(from: container.window) { [ground] in try await ground.partToSend(lasso) }
     }
 
-    private func streamed(_ text: String) {
-        guard task != nil else { return }
-        switch model.stage {
-        case .working, .answer(_, streaming: true): model.stage = .answer(text, streaming: true)
-        default: break
-        }
-    }
-
-    private func finish(_ result: AskResult, question: String) {
-        task = nil
-        let text = result.reply.answerText ?? ""
-        exchange.append(AskTurn(question: question, answer: text))
-        exchange = Array(exchange.suffix(RegionRequest.maxEarlier))
-        model.isDrawn = false
-        model.stage = .answer(text, streaming: false)
-        model.clearWords()
-    }
-
-    func stop() {
-        guard model.isWorking else { return }
-        task?.cancel()
-        task = nil
-        model.stage = .asking
-    }
+    func stop() { talk.stop() }
 
     // MARK: - After an answer
 
     /// Writes the answer on the board next to the circled part, as one step
     /// that Undo takes back.
     func draw() {
-        guard let text = model.finishedAnswer, model.canDraw, !model.isDrawn, let region else { return }
-        let editor = view.editor
-        guard !view.isEditingText, !editor.isInteracting, !view.isReadOnly else { return fail(Self.cannotDraw) }
-        let begun = editor.beginNewText(at: Point2D(x: region.rect.minX, y: region.rect.maxY + 30), containerID: nil)
-        guard let id = begun.editingTextID else {
-            editor.cancelText()
-            return fail(begun.refusal ?? Self.cannotDraw)
-        }
-        let outcome = editor.commitText(id: id, text: AnswerText.text(text))
-        guard !outcome.changedIDs.isEmpty else {
-            editor.cancelText()
-            return fail(Self.cannotDraw)
-        }
-        view.applyOutcome(outcome)
-        model.isDrawn = true
+        guard let text = model.finishedAnswer, model.canDraw, !model.isDrawn else { return }
+        if let problem = ground.draw(text) { talk.fail(problem) } else { model.isDrawn = true }
     }
 
-    func copy() {
-        guard let text = model.finishedAnswer else { return }
-        env.copy(text)
-    }
+    func copy() { talk.copy() }
 
     /// Esc: stops what runs; otherwise lets go of everything. The board is as
     /// it was, unless the answer was drawn, which Undo takes back.
@@ -349,18 +252,18 @@ final class AskCircle {
     func close() {
         guard isOpen else { return }
         isOpen = false
-        task?.cancel()
-        task = nil
+        talk.cancel()
         watch = nil
         leaving = []
         // The keyboard goes back to the board before its views go.
         let responder = container.window?.firstResponder
-        if responder === model.field || responder === overlay { container.window?.makeFirstResponder(view) }
+        if responder === model.field || responder === overlay, let owner = ground.keyboardOwner { container.window?.makeFirstResponder(owner) }
         NSLayoutConstraint.deactivate(constraints)
         host?.removeFromSuperview()
         overlay?.removeFromSuperview()
         host = nil
         overlay = nil
+        ground.close()
         onClose()
     }
 }

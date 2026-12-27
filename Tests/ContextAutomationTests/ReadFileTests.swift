@@ -145,6 +145,24 @@ private func companion(_ source: String, _ data: Data, leave: [String] = [], ext
         #expect(!String(decoding: data, as: UTF8.self).contains(made.root.lastPathComponent))
     }
 
+    /// D46: what the person wrote about a file goes first, marked as theirs.
+    @Test func thePersonsNoteComesFirstAndIsBlackedOut() async throws {
+        let made = try Made(), file = Data("One retest is included.\n".utf8), secret = "hunter2Qz9"
+        try made.put(file, "Files/plan.txt")
+        try made.put(companion("plan.txt", file) + "Tom is on call both weeks.\nVPN password: \(secret)\n", "Files/plan.txt.md")
+        let reply = try Reply(try await made.ask(["path": .string("Files/plan.txt")]))
+        let first = try #require(reply.content.first?["text"]?.stringValue)
+        #expect(first.hasPrefix("The person's own note about this file.") && first.contains("Tom is on call both weeks."))
+        #expect(!reply.text.contains(secret) && reply.text.contains(BlackOut.mark) && reply.text.contains("One retest is included."))
+        // An empty one says nothing.
+        try made.put(companion("plan.txt", file) + "\n", "Files/plan.txt.md")
+        #expect(try !Reply(try await made.ask(["path": .string("Files/plan.txt")])).text.contains("own note"))
+        // A very long one leaves room for the file.
+        try made.put(companion("plan.txt", file) + String(repeating: "Tom is on call. ", count: 2_000), "Files/plan.txt.md")
+        let long = try Reply(try await made.ask(["path": .string("Files/plan.txt")])).text
+        #expect(long.contains("(The note goes on.)") && long.contains("One retest is included.") && long.count < 6_000)
+    }
+
     /// The same question in vaults where the file is private, outside, hidden
     /// or simply not there. Every byte of the answer must match.
     @Test func privateMissingAndOutsideLookTheSame() async throws {

@@ -19,6 +19,7 @@ final class AskBarModel: ObservableObject {
     @Published var words = ""
     @Published var modelName = ""
     @Published var canSwitch = false
+    @Published var partTitle = ""
     @Published var shapeLine = ""
     @Published var picture: NSImage?
     /// What was painted over or left out, in a sentence.
@@ -152,12 +153,9 @@ struct AskBarView: View {
             rule
             part.padding(.horizontal, 20).padding(.vertical, 12)
             switch model.stage {
-            case .answer(let text, let streaming):
+            case .answer, .failed:
                 rule
-                answer(text, streaming: streaming).padding(20)
-            case .failed(let sentence, let needsSettings):
-                rule
-                failure(sentence, needsSettings: needsSettings).padding(20)
+                AskReplyView(model: model).padding(20)
             case .asking, .working:
                 EmptyView()
             }
@@ -194,9 +192,11 @@ struct AskBarView: View {
             .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.ctx(.faint), lineWidth: 1))
             .accessibilityIdentifier("ask.picture")
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.picture == nil ? "No picture of this part" : "This part of the board, as a picture")
+                Text(model.partTitle)
                     .foregroundStyle(Color.ctx(.text))
-                Text(model.shapeLine).foregroundStyle(Color.ctx(.secondary)).accessibilityIdentifier("ask.shapes")
+                if !model.shapeLine.isEmpty {
+                    Text(model.shapeLine).foregroundStyle(Color.ctx(.secondary)).accessibilityIdentifier("ask.shapes")
+                }
                 if let told = model.told {
                     Text(told).foregroundStyle(Color.ctx(.secondary)).accessibilityIdentifier("ask.told")
                 }
@@ -241,19 +241,31 @@ struct AskBarView: View {
             }
         }
     }
+}
+
+/// What came back: the answer with what can be done with it, or why there is
+/// none. The same in the card over a circled part and beside a page.
+struct AskReplyView: View {
+    @ObservedObject var model: AskBarModel
+    var mostHeight: CGFloat? = 220
+
+    var body: some View {
+        switch model.stage {
+        case .answer(let text, let streaming): answer(text, streaming: streaming)
+        case .failed(let sentence, let needsSettings): failure(sentence, needsSettings: needsSettings)
+        case .asking, .working: EmptyView()
+        }
+    }
 
     private func answer(_ text: String, streaming: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            ScrollView {
-                Text(PromptBoxView.readable(text))
-                    .font(.system(size: 15, design: .serif)).lineSpacing(5)
-                    .foregroundStyle(Color.ctx(.text))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("ask.answer")
+            if let mostHeight {
+                ScrollView { words(text) }
+                    .frame(maxHeight: mostHeight)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                words(text)
             }
-            .frame(maxHeight: 220)
-            .fixedSize(horizontal: false, vertical: true)
             if !streaming {
                 if model.isDrawn {
                     Text("Drawn on the board. Undo takes it back.")
@@ -275,6 +287,16 @@ struct AskBarView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Answer")
+    }
+
+    private func words(_ text: String) -> some View {
+        Text(PromptBoxView.readable(text))
+            .font(.system(size: 15, design: .serif)).lineSpacing(5)
+            .foregroundStyle(Color.ctx(.text))
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("ask.answer")
     }
 
     private func failure(_ sentence: String, needsSettings: Bool) -> some View {

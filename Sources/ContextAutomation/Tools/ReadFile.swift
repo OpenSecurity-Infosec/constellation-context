@@ -87,7 +87,12 @@ public struct ReadFileTool: ContextTool {
         if let file = gate.locate(path)?.url { gate.companionNames = await context.companionNames(beside: file) }
         do {
             let allowed = try gate.open(path)
-            let pieces = try await maker.make(request, file: allowed.file, name: flattened(allowed.path), marks: allowed.marks)
+            // The person's own words about it come first (D46).
+            let note = allowed.note.map { PersonsNote($0) }
+            var request = request
+            if let note { request.maxTokens = max(Self.tokenRange.lowerBound, request.maxTokens - note.tokens) }
+            let made = try await maker.make(request, file: allowed.file, name: flattened(allowed.path), marks: allowed.marks)
+            let pieces = (note.map { [.text($0.text)] } ?? []) + made
             try gate.confirm(allowed)
             return ToolReply(handover: pieces)
         } catch FileGate.Refusal.notFound {

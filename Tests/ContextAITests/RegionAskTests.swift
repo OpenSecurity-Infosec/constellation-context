@@ -182,6 +182,34 @@ import Testing
         #expect(messages.last?["content"] is String)
     }
 
+    @Test func aPageGoesAsAPictureAndItsWordsWithThePersonsNoteApart() async throws {
+        let (asker, fake) = asker("ANSWER\nHigh ones only.")
+        let page = RegionRequest(
+            question: "Does it cover medium findings?", what: "PDF", picture: Self.picture, notes: ["Reference material."], scope: .page(3),
+            words: "One retest is included. \(Self.token)", remark: "Tom is on call.")
+        let result = try await asker.ask(page)
+        #expect(result.reply == .answer("High ones only."))
+        let messages = try #require(fake.lastBody["messages"] as? [[String: Any]])
+        let user = try #require(messages.last?["content"] as? [[String: Any]])
+        #expect(user.map { $0["type"] as? String } == ["text", "image_url", "text"])
+        #expect(user[0]["text"] as? String == "Page 3 of the PDF, as a picture.")
+        let words = user[2]["text"] as? String ?? ""
+        #expect(words.contains("<<<NOTE\nTom is on call.\nNOTE>>>") && words.contains("<<<WORDS\nOne retest is included. [blacked out]\nWORDS>>>"))
+        #expect(words.hasSuffix("The person's question: Does it cover medium findings?") && !words.contains("SHAPES"))
+        #expect(!sent(fake).contains(Self.token))
+        #expect(page.partTokens == Self.picture.tokens + ((page.words?.count ?? 0) + 3) / 4)
+    }
+
+    @Test func aPageWithAPrivateWordOnItOrInTheNoteIsNotSent() async {
+        for (words, remark) in [("#private payroll", "Tom is on call."), ("One retest.", "#private")] {
+            let (asker, fake) = asker("ANSWER\nok")
+            await #expect(throws: AIActionError.privateNote) {
+                try await asker.ask(RegionRequest(question: "What?", what: "PDF", scope: .page(1), words: words, remark: remark))
+            }
+            #expect(fake.lastBody.isEmpty)
+        }
+    }
+
     @Test func aPrivateShapeSendsNothingEvenOneOutsideTheCircle() async {
         let (asker, fake) = asker("ANSWER\nok")
         var shapes = request().shapes

@@ -19,7 +19,7 @@ A side panel in the Library lists what an AI gets of the open file, part by part
 ## What is missing
 
 1. ~~The `NoteStore` hook~~ Done on master (`NoteStore.couldBeCompanion`, `CompanionScanTests`, `IndexedCompanionsTests`), merged here.
-2. ~~The random test~~ `AIReadingRandomTests`: three seeds, 14 steps each (marks, whole-file switch, saves by another program, rename, undo, redo); no left-out word comes out of `read_file`, `read_note`, `search_context` or `print_context`, and kept words stay in `read_file`.
+2. ~~The random test~~ `AIReadingRandomTests`: three seeds, 14 steps each (marks, whole-file switch, saves by another program, rename, undo, redo); no left-out word comes out of `read_file`, `read_note`, `search_context` or `print_context`, and kept words stay in `read_file`. Since 2026-12-26 also `LeaveOutRandomTests`: five seeds, 1,000 steps each, on the vault itself (marks, notes, the switch, renames and saves in Context and by another program, trash, undo, redo), with and without the index, against what the test itself knows was left out.
 3. ~~`search_context`~~ is compared in the same test, without an index (the file scan). With the index it is not compared.
 4. Not tested: linked vaults, "Show the Hidden Words" on a scan, text recognition that isn't ready, keyboard and VoiceOver in the panel, clicks in the real window.
 5. The panel and the page don't share the selection for notes, tables and Word files. No plan for it.
@@ -30,11 +30,11 @@ A side panel in the Library lists what an AI gets of the open file, part by part
 ## Questions and the answers given
 
 1. *May `NoteStore` get a hook?* Yes, see "missing" 1. It comes with the rewritten `scan` of `fix/big-vaults`. Trashed companions go to `.trash/Companions/…`.
-2. *Does the person's note about a file reach AIs?* Decision D46: yes, first and marked as the person's words, checked for `private` and blacked out. It is a follow-up after N4b. Until then the panel has no field for it, because we don't show things that do nothing (D43). An existing note stays untouched.
+2. *Does the person's note about a file reach AIs?* Decision D46: yes, first and marked as the person's words, checked for `private` and blacked out. It is a follow-up after N4b. Until then the panel has no field for it, because we don't show things that do nothing (D43). An existing note stays untouched. **Done on 2026-12-26 for files:** `read_file` and "Ask with this page" put it first (`PersonsNote`), and the PDF panel has the field. Not in packs.
 3. *What about notes with marks?* Say in one sentence that AIs can't open them as a note or edit them and get the rest as a file and in search. The first part and "as a file" are proven by a test; "in search" is not.
 4. *Linked vaults?* Say it, offer no marks.
 5. *Hidden words in a scan?* Showing them to the person is enough.
-6. *What of the screen is left out?* Thumbnails, "About 4,000 tokens a page", "Ask with this page" and "Send as". The heading is "What the AI gets", the button "What the AI reads".
+6. *What of the screen is left out?* Thumbnails, "About 4,000 tokens a page", "Ask with this page" and "Send as". **On the screen since 2026-12-26** (`AIReadingPDF`, `PDFThumbs`, `PageAsk`). The number is counted on the page that would go. The heading is "What the AI gets", the button "What the AI reads".
 7. *Companions in lists?* ⌘K hides them all. The Library shows those without a file.
 8. *May `ContextAppTests` depend on `ContextAutomation`?* Yes, tests only.
 9. *Another ending typed in a rename?* The file always keeps its own.

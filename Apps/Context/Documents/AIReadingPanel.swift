@@ -17,7 +17,34 @@ struct AIReadingPanel: View {
             Text("What the AI gets")
                 .font(.system(size: 18, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
-                .padding(.top, 48)
+                .frame(height: 27)
+                .padding(.top, 64)
+                .padding(.leading, 28)
+            if let reading = model.reading, model.showsPages, let document = model.document {
+                AIReadingPDF(model: model, reading: reading, document: document)
+                    .padding(.top, 1)
+                keepSwitch.padding(.leading, 28).padding(.bottom, 24)
+            } else { whole.padding(.leading, 28) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // Between the page's color and the tiles', which are over it.
+        .background { ZStack { Color.ctx(.window); Color.ctx(.panel).opacity(0.5) } }
+        .overlay(alignment: .leading) { Rectangle().fill(Color.ctx(.line)).frame(width: 1) }
+        .contentShape(Rectangle())
+        // With the keyboard here, ⌘Z is about the marks and not the note.
+        .focusable()
+        .focusEffectDisabled()
+        .focused($isFocused)
+        .onTapGesture { isFocused = true }
+        // Beside a page there are fields to type in, and the page has the keys.
+        .marksPassagesWithKeys(model.showsPages ? [] : model.markable.all, selection: model.selection) { model.toggle($0.id) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("What the AI gets")
+        .accessibilityIdentifier("library.ai")
+    }
+
+    private var whole: some View {
+        VStack(alignment: .leading, spacing: 0) {
             if let reading = model.reading {
                 Text(Words.summary(reading, isKept: model.isKept, leftOut: model.leftOut.count))
                     .font(.system(size: 14)).foregroundStyle(.secondary)
@@ -27,6 +54,7 @@ struct AIReadingPanel: View {
                     .accessibilityIdentifier("library.ai.summary")
                 if reading.canKeep { keepSwitch }
                 if !model.isKept { question(reading) }
+                if model.canNote, !model.isKept { AIReadingNote(model: model).padding(.top, 21).padding(.leading, -12).padding(.trailing, 16) }
                 if let notice = model.notice { say(notice).accessibilityIdentifier("library.ai.notice") }
                 if !model.isKept, reading.canMark || (reading.standing.isOut && !reading.isNameOnly) { list(reading) }
             } else {
@@ -36,20 +64,7 @@ struct AIReadingPanel: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.leading, 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(Color.ctxPanelBackground)
-        .overlay(alignment: .leading) { Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1) }
-        .contentShape(Rectangle())
-        // With the keyboard here, ⌘Z is about the marks and not the note.
-        .focusable()
-        .focusEffectDisabled()
-        .focused($isFocused)
-        .onTapGesture { isFocused = true }
-        .marksPassagesWithKeys(model.markable.all, selection: model.selection) { model.toggle($0.id) }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("What the AI gets")
-        .accessibilityIdentifier("library.ai")
     }
 
     private var keepSwitch: some View {

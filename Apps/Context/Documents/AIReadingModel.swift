@@ -1,3 +1,4 @@
+import ContextAI
 import ContextDocuments
 import ContextDomain
 import ContextStore
@@ -39,6 +40,8 @@ final class AIReadingModel {
     private(set) var isKept = false
     /// Shared by the panel and the page.
     let selection = PassageSelection()
+    /// The page of a PDF that is in sight, and asking with it.
+    let pdf = PageAsk()
 
     /// What a page can show outlines for.
     var markable: PagePassages { isOpen && reading?.canMark == true ? reading?.pages ?? .none : .none }
@@ -56,6 +59,21 @@ final class AIReadingModel {
     @ObservationIgnored private var looking: Task<Void, Never>?
     @ObservationIgnored private var number = 0
 
+    init() {
+        pdf.maker = { [weak self] in self?.pageForAI }
+        pdf.environment = { [weak self] in
+            guard let self, let first = workspace() else { return nil }
+            return AskEnvironment(
+                workspace: { [weak self] in self?.workspace() ?? first }, client: { AIConfig.client },
+                models: { AskEnvironment.models(settings: ContextSettings.shared) })
+        }
+        pdf.settle = { [weak self] in
+            await self?.settle()
+            // The box shows other words than the ones that would go.
+            if self?.isNoteUnsaved == true { throw AskStop(sentence: "Your note to the AI isn’t saved yet, so nothing was sent. Press Return in it first.") }
+        }
+    }
+
     // MARK: - Looking
 
     func toggle() {
@@ -65,6 +83,8 @@ final class AIReadingModel {
 
     /// Something may have changed: the file, its marks, or which one is open.
     func look() {
+        // What was typed is about the file that is going.
+        if !isOpen || goesOn { saveNote() }
         number += 1
         looking?.cancel()
         looking = nil
@@ -110,6 +130,12 @@ final class AIReadingModel {
         }
     }
 
+    /// Another file is open now, or none.
+    private var goesOn: Bool {
+        if case .file(let next, _) = target(), next == path { return false }
+        return true
+    }
+
     private func stand(on path: String?, _ words: String) {
         clear()
         self.path = path
@@ -119,7 +145,9 @@ final class AIReadingModel {
     private func clear() {
         (reading, sentence, mayRetry, notice, shown) = (nil, nil, false, nil, nil)
         (clicks, draft, keepClick, hiddenWords, isShowingHidden) = ([:], nil, nil, [:], false)
+        (typed, typedOver, sent) = (nil, "", nil)
         selection.id = nil
+        pdf.reset()
         settleMarks()
     }
 
@@ -132,6 +160,7 @@ final class AIReadingModel {
         (reading, sentence, mayRetry) = (new, nil, false)
         settleMarks()
         if let id = selection.id, !new.rows.contains(where: { $0.id == id }) { selection.id = nil }
+        if showsPages { pdf.count() }
     }
 
     func tryAgain() {
@@ -180,6 +209,25 @@ final class AIReadingModel {
         }
     }
 
+    /// Everything that is left out of one page, as one change.
+    func putBack(_ ids: Set<String>) {
+        guard let reading, reading.standing == .shared, !leftOut.isDisjoint(with: ids) else { return }
+        clickNumber += 1
+        let click = clickNumber
+        for id in ids { clicks[id] = (false, click) }
+        settleMarks()
+        save("Put Back") { now in
+            guard now.standing == .shared, now.hash == reading.hash else {
+                return .refuse("This file changed, so that wasn’t saved. Look at it and choose again.")
+            }
+            let left = now.leftOut.subtracting(ids)
+            if left == now.leftOut { return .done }
+            return .save(.save(.leaveOut(now.marks(leaving: left), fileHash: now.hash), file: now.path, basedOn: now.companion))
+        } settled: { model in
+            for id in ids where model.clicks[id]?.number == click { model.clicks[id] = nil }
+        }
+    }
+
     /// The whole file, with one switch.
     func keepFromAIs(_ isOn: Bool) {
         guard let reading, reading.canKeep, isOn != isKept else { return }
@@ -194,6 +242,75 @@ final class AIReadingModel {
         } settled: { model in
             if model.keepClick?.number == click { model.keepClick = nil }
         }
+    }
+
+    // MARK: - The person's note to the AI
+
+    /// Typed and not saved yet.
+    private var typed: String?
+    /// What the note was when typing began. Another program can change it.
+    @ObservationIgnored private var typedOver = ""
+    /// Is being saved.
+    @ObservationIgnored private var sent: String?
+
+    /// `CompanionRule.note` hands the same words to every AI.
+    private static func words(_ reading: AIReading?) -> String {
+        reading?.companion?.note.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    var note: String {
+        get { typed ?? Self.words(reading) }
+        set {
+            guard newValue != note else { return }
+            if typed == nil { typedOver = Self.words(reading) }
+            typed = newValue
+        }
+    }
+
+    var isNoteUnsaved: Bool { typed.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) != Self.words(reading) } ?? false }
+
+    /// There is something that isn't on the disk yet.
+    var mustSettle: Bool { unsaved > 0 || (isNoteUnsaved && typed != sent) }
+
+    /// The note can be written where it reaches an AI, or holds the file back.
+    var canNote: Bool {
+        guard let reading, reading.kind == .pdf else { return false }
+        return reading.standing == .shared || (reading.standing == .saysPrivate(inNote: true) && reading.companion != nil)
+    }
+
+    /// Return says `isSure`: it replaces what another program wrote there.
+    func saveNote(isSure: Bool = false) {
+        guard let typed, typed != sent, canNote, let reading else { return }
+        let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard words != Self.words(reading) else { return self.typed = nil }
+        guard isSure || typedOver == Self.words(reading) else { return }
+        let over = isSure ? Self.words(reading) : typedOver
+        sent = typed
+        var isSaved = false
+        save("Change Note to the AI") { now in
+            if Self.words(now) == words { isSaved = true; return .done }
+            guard now.standing == reading.standing, Self.words(now) == over else {
+                return .refuse("Your note was changed somewhere else too, so what you typed isn’t saved. Press Return in it to put it there instead.")
+            }
+            isSaved = true
+            return .save(.save(.note(words.isEmpty ? "" : words + "\n", fileHash: now.hash), file: now.path, basedOn: now.companion))
+        } settled: { model in
+            guard model.sent == typed else { return }
+            model.sent = nil
+            if isSaved, model.typed == typed { model.typed = nil } else if isSaved { model.typedOver = words }
+        }
+    }
+
+    // MARK: - Pages
+
+    /// A PDF is shown page by page; everything else as a list of its parts.
+    var showsPages: Bool { reading?.kind == .pdf && reading?.standing == .shared && !isKept && shown != nil }
+
+    var document: OpenedDocument? { shown }
+
+    private var pageForAI: PageForAI? {
+        guard showsPages, let shown, let path, let workspace = workspace() else { return nil }
+        return PageForAI(document: shown, path: path, vault: workspace.vault, limits: pdf.limits)
     }
 
     // MARK: - Answers
@@ -264,6 +381,7 @@ final class AIReadingModel {
 
     /// Everything the person decided is on disk, or they were told.
     func settle() async {
+        saveNote()
         repeat {
             await settleSaves()
             await looking?.value
@@ -370,6 +488,7 @@ final class AIReadingModel {
                     ? "The marks changed since, so that wasn’t undone." : (error as? CompanionError)?.message ?? CompanionError.notSaved.message
             }
             draft = nil
+            if change.path == path { typed = nil }
             await finish(change.path, problem) { _ in }
             if change.path != path { notice = problem ?? "Changed for “\(TableNames.shown((change.path as NSString).lastPathComponent))”." }
         }

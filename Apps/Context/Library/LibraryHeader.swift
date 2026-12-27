@@ -10,6 +10,9 @@ import SwiftUI
 struct LibraryHeader: View {
     @Bindable var model: LibraryModel
     let isFile: Bool
+    /// The width of the panel beside the canvas. The tiles are at the right of
+    /// the window, so over that panel; the title is over the canvas.
+    var side: CGFloat = 0
     @State private var shareAnchor = ViewBox()
     @FocusState private var focused: Bool
 
@@ -17,7 +20,7 @@ struct LibraryHeader: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            if model.selection != nil { tiles }
+            if model.selection != nil { tiles.offset(x: side) }
             if isFile, !model.file.name.isEmpty {
                 title(TableNames.shown(model.file.name), spoken: "File \(TableNames.shown(model.file.name))")
             } else if !isFile, let kind = LibraryKindViews.title(for: model.selection, text: model.text) {

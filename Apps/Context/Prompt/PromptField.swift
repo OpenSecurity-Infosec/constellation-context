@@ -82,7 +82,7 @@ final class PromptTextView: NSTextView {
         let padding = textContainer?.lineFragmentPadding ?? 0
         // On the line the first word will be on.
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: Self.font, .foregroundColor: ContextTheme.color(.tertiary), .paragraphStyle: defaultParagraphStyle ?? NSParagraphStyle.default,
+            .font: font ?? Self.font, .foregroundColor: ContextTheme.color(.tertiary), .paragraphStyle: defaultParagraphStyle ?? NSParagraphStyle.default,
         ]
         (placeholder as NSString).draw(at: NSPoint(x: inset.width + padding, y: inset.height), withAttributes: attributes)
     }
