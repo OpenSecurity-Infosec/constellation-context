@@ -8,6 +8,7 @@ what the window shows, and then drives the real `contextctl mcp`.
 Every change to the copy must match, or nothing is built: a source that moved
 on can't quietly leave the test using the person's own data.
 """
+import base64
 import json
 import os
 import plistlib
@@ -17,6 +18,7 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 if len(sys.argv) < 2 or not re.fullmatch(r"[0-9a-f]{8}", sys.argv[1]):
@@ -53,6 +55,7 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
     static let run = "@RUN@"
     static var urls: [String] = []
     static var done = 0
+    static var answer: ((Int?) -> Void)?
 
     /// Before anything else: the person's own files, the clipboard and the
     /// network are out of reach, or the app ends here.
@@ -90,6 +93,23 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
         done = number
         switch order["do"] as? String {
         case "hide": main.window.orderOut(nil)
+        case "open": main.pageRequests.openOfferedPage()
+        case "answer": answer?(order["choice"] as? Int)
+        case "select":
+            if let page = main.editor.view, let words = order["text"] as? String {
+                let range = (page.string as NSString).range(of: words, options: .backwards)
+                if range.location != NSNotFound { page.setSelectedRange(range) }
+            }
+        case "hand":
+            if let item = main.noteMenuItems(for: .menuBar).first(where: { $0.accessibilityIdentifier() == "note.handLine" }),
+               let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
+        case "escape", "next":
+            let escape = order["do"] as? String == "escape"
+            if let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: main.window.windowNumber,
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: escape ? 53 : 124) {
+                _ = main.walkthrough?.takes(key)
+            }
         case "caret": ContextTextView.active?.setSelectedRange(NSRange(location: order["at"] as? Int ?? 0, length: 0))
         case "type":
             // To this window only, by the way a key press takes in it.
@@ -119,7 +139,21 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
             state["newest"] = path(main.workspace.store(for: main.pad).newestNote?.id)
             state["visible"] = main.window.isVisible
             state["key"] = main.window.isKeyWindow
-            if let page = ContextTextView.active {
+            state["offered"] = main.pageRequests.panel?.isVisible == true
+            state["panelKey"] = main.pageRequests.panel?.isKeyWindow == true
+            if let root = main.hosting?.rootView {
+                state["maker"] = root.maker
+                state["opener"] = root.opener
+                state["request"] = root.request
+            }
+            if let model = main.walkthrough?.model {
+                state["step"] = model.progress
+                state["loaded"] = model.isReady && model.contents.allSatisfy { if case .words? = $0 { true } else { false } }
+            }
+            if let page = main.editor.view {
+                state["hidden"] = page.collapsedHeader
+                state["links"] = page.sourcesRow?.buttons.filter { $0.isEnabled && $0.window === main.window }.compactMap { $0.link.path } ?? []
+                state["scroll"] = page.enclosingScrollView?.contentView.bounds.origin.y
                 state["text"] = page.string
                 state["focus"] = page.window === main.window && main.window.firstResponder === page
                 state["caret"] = [page.selectedRange().location, page.selectedRange().length]
@@ -159,6 +193,12 @@ def set_apart():
          "        if service != \"\" { throw VaultError.unavailable(\"test\") }\n        let base")
     main = "Apps/Context/ContextAppMain.swift"
     swap(main, "    private var main: ContextWindowController?", "    var main: ContextWindowController?")
+    # Drive the exact callback the choices use, only in this disposable app.
+    swap("Apps/Context/PageRequests.swift", "        self.panel = panel\n",
+         "        self.panel = panel\n        ShowNoteProbe.answer = finish\n")
+    swap("Apps/Context/PageRequests.swift", "            self.panel = nil\n",
+         "            self.panel = nil\n            ShowNoteProbe.answer = nil\n")
+    swap("Apps/Context/ContextWindowController.swift", "private var hosting: NSHostingView<ContextEditorRoot>?", "var hosting: NSHostingView<ContextEditorRoot>?")
     swap(main, "    static func main() {\n", "    static func main() {\n        ShowNoteProbe.lockDown()\n")
     swap(main, "        app.delegate = delegate\n", "        app.delegate = delegate\n        ShowNoteProbe.start(delegate)\n")
     swap(main, "        guard URLScheme.parse(url) != nil else { return }\n",
@@ -410,13 +450,31 @@ def verify():
     saved = notes()
     check("what was typed is saved in that note only",
           saved == {**before, second["path"]: before[second["path"]] + b"xyz"}, sorted(saved))
-    order("caret", at=3)
+    previous = order("caret", at=now.get("hidden", 0) + 3)
     tool("show_note", path=second["path"])
     now = wait(lambda s: len(s["urls"]) == 6)
     print(f"note  showing the open note again leaves a moved cursor at {now.get('caret')}")
     check("a moved cursor: still the note, with nothing changed", now.get("note") == second["path"] and notes() == saved, now)
+    check("a moved cursor stays where it was", previous.get("caret") == now.get("caret"), now.get("caret"))
+    reply = tool("show", title="Example", steps=[{"caption": "First", "panes": [{"path": first["path"]}]},
+                                                  {"caption": "Second", "panes": [{"path": second["path"]}]}])
+    check("walkthrough sent", reply.get("structuredContent", {}).get("sent") is True, reply)
+    now = wait(lambda s: s.get("offered"), 8)
+    check("walkthrough waits for Open with editor unchanged", now.get("offered") and "step" not in now and
+          now.get("focus") and now.get("caret") == previous.get("caret"), now)
+    order("open")
+    now = wait(lambda s: s.get("step") == "1 of 2" and s.get("loaded"), 12)
+    check("walkthrough first note loaded", now.get("step") == "1 of 2" and now.get("loaded"), now)
+    order("next")
+    now = wait(lambda s: s.get("step") == "2 of 2" and s.get("loaded"), 12)
+    check("walkthrough second note loaded", now.get("step") == "2 of 2" and now.get("loaded"), now)
+    now = order("escape")
+    check("Escape restored note, scroll, selection and editor focus", "step" not in now and now.get("focus") and
+          all(now.get(k) == previous.get(k) for k in ("note", "text", "scroll", "caret")) and notes() == saved, now)
     if "--servitor" in sys.argv:
         verify_servitor(sys.argv[3])
+    else:
+        verify_page_exchange(second["path"], "xyz")
 
 
 def verify_servitor(checkout):
@@ -451,6 +509,9 @@ def verify_servitor(checkout):
         path = created.pop()
         now = wait(lambda s: len(s.get("urls", [])) == count and s.get("note") == path, 12)
         on_note(label, now, path, page(path), count)
+        check(f"{label}: creator and original request on the page", now.get("maker") == "Servitor" and
+              now.get("opener") == "Servitor" and now.get("request") == "Write up the Larkspur VPN and open it.", now)
+        check(f"{label}: metadata collapsed, source button enabled", now.get("hidden", 0) > 0 and now.get("links") == [source["path"]], now)
         keyboard(f"{label}: Servitor opened the editor", now, is_locked)
         if count == 1:
             order("type", text="abc")
@@ -459,9 +520,106 @@ def verify_servitor(checkout):
         else:
             check("replay preserves the edit in the original file", after[path] == original + b"abc")
 
+    verify_page_exchange(path, "gateway")
+    verify_servitor_exchange(project, env, path)
+    print("\n-- Hand a checkbox to Servitor")
+    task = make("# List\n\n- [ ] Find a venue", "task")["path"]
+    tool("show_note", path=task)
+    now = wait(lambda s: s.get("note") == task and s.get("focus"), 12)
+    check("checkbox page is ready", now.get("note") == task, now)
+    if now.get("note") != task:
+        return
+    order("caret", at=now["text"].index("venue"))
+    order("hand")
+    original = page(task)
+    quit_app()
+    # A different voice turn, with the same identity on all four retries.
+    env["TEST_DISPLAY_TIME"] = str(time.time())
+    for level, result in [("reads", "refused"), ("suggests", "waiting"), ("writes", "saved"), ("writes", "finished")]:
+        config = json.loads(settings.read_text())
+        config["ais"] = {"known": {"servitor": {"may": level}}, "trustedEditsSaveRightAway": True}
+        settings.write_text(json.dumps(config))
+        done = sh("swift", "test", "--skip-build", "--filter", "isolatedContextDisplay", cwd=project,
+                  env=dict(env, TEST_HANDOFF_RESULT=result), timeout=100)
+        check(f"handoff: {result}", done.returncode == 0 and "isolatedContextDisplay() passed" in done.stdout + done.stderr,
+              (done.stdout + done.stderr)[-1400:])
+        if result in ("refused", "waiting"):
+            check(f"{result}: no saved edit", page(task) == original)
+        else:
+            check(f"{result}: one answer under the unchecked line", page(task).rstrip() == original.rstrip() + "\n  - Servitor: The old mill")
+
+
+def verify_servitor_exchange(project, env, path):
+    """Drive the same choices through Servitor's desk and image decoder."""
+    print("\n-- Page replies through Servitor")
+    before, previous = notes(), state()
+    is_locked = locked()
+    keyboard("Servitor: keyboard before page exchange", previous, is_locked)
+    with ThreadPoolExecutor(max_workers=1) as requests:
+        result = requests.submit(sh, "swift", "test", "--skip-build", "--filter", "isolatedContextDisplay",
+                                 cwd=project, env=dict(env, TEST_PAGE_PATH=path), timeout=100)
+        for label, choice in [("answer", 1), ("share once", 0), ("decline", None)]:
+            now = wait(lambda s: s.get("offered") or result.done(), 25)
+            check(f"Servitor {label}: one non-key offer", now.get("offered") and not now.get("panelKey") and
+                  not result.done() and now.get("focus") and now.get("caret") == previous.get("caret"))
+            if not now.get("offered"):
+                break
+            keyboard(f"Servitor {label}: keyboard during offer", now, is_locked)
+            keyboard(f"Servitor {label}: keyboard after choice", order("answer", choice=choice), is_locked)
+        done = result.result(timeout=105)
+        check("Servitor receives a choice, a picture with selected words, then no content on dismissal",
+              done.returncode == 0 and "isolatedContextDisplay() passed" in done.stdout + done.stderr,
+              (done.stdout + done.stderr)[-1600:])
+    now = state()
+    keyboard("Servitor: keyboard after page exchange", now, is_locked)
+    check("Servitor exchange preserved the page", notes() == before and now.get("focus") and not now.get("offered") and
+          all(now.get(k) == previous.get(k) for k in ("note", "scroll", "caret")))
+
+
+def verify_page_exchange(path, selection):
+    """The real named client waits for a choice in the disposable app."""
+    print("\n-- One question and one view at a time")
+    before = notes()
+    previous = order("select", text=selection)
+    is_locked = locked()
+    keyboard("keyboard before page exchange", previous, is_locked)
+    check("text selected for the page exchange", previous.get("caret", [0, 0])[1] == len(selection))
+    with ThreadPoolExecutor(max_workers=1) as requests:
+        def exchange(name, choice, **args):
+            result = requests.submit(tool, name, **args)
+            now = wait(lambda s: s.get("offered") or result.done(), 12)
+            check(f"{name}: waits for a click and leaves the editor alone",
+                  now.get("offered") and not now.get("panelKey") and not result.done() and now.get("focus") and
+                  all(now.get(k) == previous.get(k) for k in ("note", "scroll", "caret")))
+            if now.get("offered"):
+                keyboard(f"{name}: keyboard during offer", now, is_locked)
+                keyboard(f"{name}: keyboard after choice", order("answer", choice=choice), is_locked)
+            return result.result(timeout=125)
+
+        def no_page(reply):
+            return (reply.get("isError") is True and not reply.get("structuredContent") and
+                    reply.get("content") == [{"type": "text", "text": "No answer was shared."}])
+
+        answer = exchange("ask", 1, path=path, question="Which source?", choices=["First", "Second"])
+        check("ask: the named client receives the selected answer", answer.get("structuredContent") == {"choice": 1}
+              and answer.get("content", [{}])[0].get("text") == "Second")
+        denied = exchange("look", None)
+        check("look: dismissing shares no selection, path or picture", no_page(denied))
+        shared = exchange("look", 0)
+        pictures = [block.get("data", "") for block in shared.get("content", []) if block.get("mimeType") == "image/png"]
+        check("look: Share once returns the selected words and a PNG", shared.get("structuredContent") ==
+              {"path": path, "selection": selection} and len(pictures) == 1 and
+              base64.b64decode(pictures[0]).startswith(b"\x89PNG\r\n\x1a\n"))
+        denied = exchange("look", None)
+        check("look: the previous permission cannot be reused", no_page(denied))
+    now = state()
+    keyboard("keyboard after page exchange", now, is_locked)
+    check("page exchange preserved note, selection, scroll and focus", notes() == before and now.get("focus") and
+          not now.get("offered") and all(now.get(k) == previous.get(k) for k in ("note", "scroll", "caret")))
+
 
 def page(path):
-    """The text the page should have: the file's, after its front matter."""
+    """The editor retains file offsets, including any collapsed front matter."""
     return (VAULT / path).read_text()
 
 
