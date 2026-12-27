@@ -54,7 +54,7 @@ Ember 1.1 is offered by provider `muse` when that is enabled, and otherwise by `
 - Every vault source goes through the `VaultConnector` interface. Every harness delivery goes through `HarnessConnector`. No app-specific code paths around them.
 - One mutation path. Every change to a note, pad, project, or vault is a typed operation that the UI, AI actions, CLI, and MCP share. This is new direction; current controller code migrates incrementally, and new code must follow it.
 - SwiftUI views never call model providers, the network, or the file system directly.
-- No production dependency without an ADR. There are none today.
+- No production dependency without an ADR. Yams is covered by ADR-0006.
 - No force unwraps on reachable production paths.
 - Never log note bodies, clipboard contents, project context, OCR text, secrets, or full file paths.
 - Secrets live in the Keychain only. That includes the model API key and Anytype credentials. Never copy them from `~/.config/opencode/` into the repo or logs.
