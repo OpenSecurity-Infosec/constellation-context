@@ -12,13 +12,14 @@ final class PageGround: AskGround, LassoSurface {
     private let sizes: [CGSize]
     /// Makes the part ready. Nil outside the vault, where nothing is asked.
     private let maker: (() -> PageForAI)?
-    /// What the person decided is on the disk before it is read.
-    private let settle: () async -> Void
+    /// What the person decided is on the disk before it is read. It stops when
+    /// a note to the AI is typed but could not be saved.
+    private let settle: () async throws -> Void
     private var page: Int
     private var making: Task<Void, Never>?
     weak var ask: AskCircle?
 
-    init(_ place: PagePlace, sizes: [CGSize], settle: @escaping () async -> Void = {}, maker: (() -> PageForAI)?) {
+    init(_ place: PagePlace, sizes: [CGSize], settle: @escaping () async throws -> Void = {}, maker: (() -> PageForAI)?) {
         (self.place, self.sizes, self.settle, self.maker) = (place, sizes, settle, maker)
         page = place.number
         layer.onWindow = { [weak self] in self?.ask?.takeKeyboard() }
@@ -28,7 +29,7 @@ final class PageGround: AskGround, LassoSurface {
     convenience init?(_ file: FileHost) {
         guard let pdf = file.pane?.pdf else { return nil }
         let marks = file.marks
-        self.init(marks.pdf.place, sizes: pdf.sizes, settle: { await marks.settle() }, maker: file.pages.map { pages in { pages } })
+        self.init(marks.pdf.place, sizes: pdf.sizes, settle: { try await marks.pdf.settle() }, maker: file.pages.map { pages in { pages } })
     }
 
     var container: NSView { layer }
@@ -113,7 +114,7 @@ final class PageGround: AskGround, LassoSurface {
     func partToSend(_ lasso: Lasso) async throws -> AskPart {
         guard let maker else { throw AskStop(PagePermit.Refusal.elsewhere) }
         let page = page, size = size
-        await settle()
+        try await settle()
         return try await maker().circled(lasso, onPage: page, of: size)
     }
 

@@ -618,6 +618,18 @@ enum SamplePDF {
         return (ask, ground)
     }
 
+    /// A note to the AI that is typed but not saved stops a circled part too.
+    @Test func aCircledPartStopsWhileTheNoteIsUnsaved() async throws {
+        let tap = AskTap(reply: "ANSWER\nok")
+        let desk = try desk()
+        defer { desk.end() }
+        let (ask, ground) = try await circle(desk, tap)
+        defer { ask.close() }
+        desk.model.file.marks.pdf.settle = { throw AskStop(sentence: "Your note to the AI isn’t saved yet, so nothing was sent. Press Return in it first.") }
+        let loop = try #require(ground.seen)
+        await #expect(throws: AskStop.self) { _ = try await ground.partToSend(loop) }
+    }
+
     private func mouse(_ type: NSEvent.EventType, _ point: Point2, _ ground: PageGround, _ desk: FileDesk) throws -> NSEvent {
         let place = ground.lassoPlace(.init(x: point.x, y: point.y))
         return try #require(NSEvent.mouseEvent(

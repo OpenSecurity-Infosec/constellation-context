@@ -299,7 +299,7 @@ final class AIReadingModel {
     }
 
     private func sayKept(_ path: String) {
-        notice = "Your note to the AI about “\(TableNames.shown((path as NSString).lastPathComponent))” isn’t saved. Context keeps what you typed until you open that file again."
+        notice = "Your note to the AI about “\(TableNames.shown((path as NSString).lastPathComponent))” isn’t saved. Context keeps what you typed until you open that file again, or until Context quits."
     }
 
     private func bringBackTyped() {
