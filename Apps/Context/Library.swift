@@ -937,10 +937,12 @@ struct CanvasReader: View {
                 switch block {
                 case .text(let s):
                     VStack(alignment: .leading, spacing: ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing) {
-                        let lines = s.components(separatedBy: "\n")
+                        let lines = s.components(separatedBy: "\n"), code = Self.fenced(lines)
                         ForEach(Array(lines.enumerated()), id: \.offset) { lineIndex, line in
                             if title, blockIndex == 0, lineIndex == 0 {
                                 Self.title(line, overEmptyLine: lines.count > 2 && lines[1].isEmpty)
+                            } else if code.contains(lineIndex) {
+                                Self.row(AttributedString(line), font: ContextTheme.monoFont, height: CanvasTypography.bodyLineHeight, color: .secondary)
                             } else {
                                 Self.line(line)
                                     .environment(\.openURL, OpenURLAction { url in
@@ -979,10 +981,40 @@ struct CanvasReader: View {
 
     /// A prose note's first line, set like the editor's title.
     static func title(_ line: String, overEmptyLine: Bool) -> some View {
-        Text(styled(heading(line)?.words ?? line))
-            .font(Font(ContextTheme.titleFont))
-            .foregroundStyle(Color.ctx(.text))
+        row(styled(heading(line)?.words ?? line), font: ContextTheme.titleFont, height: CanvasTypography.titleLineHeight)
             .padding(.bottom, overEmptyLine ? 0 : ContextSettings.shared.fontSize * (CanvasTypography.titleSpacing - CanvasTypography.paragraphSpacing))
+    }
+
+    /// One line of the note, whose rows are each `height` tall, as a share of
+    /// the text size. The font's own height is part of that, and the rest is
+    /// above and below the letters.
+    static func row(_ words: AttributedString, font: NSFont, height: CGFloat, color: ThemeToken = .text) -> some View {
+        let room = max(0, ContextSettings.shared.fontSize * height - ContextTheme.naturalLine(font))
+        return Text(words)
+            .font(Font(font))
+            .foregroundStyle(Color.ctx(color))
+            .lineSpacing(room)
+            // An empty line is as tall as one with words.
+            .frame(minHeight: ContextTheme.naturalLine(font))
+            .padding(.vertical, room / 2)
+    }
+
+    /// The lines of code blocks, with the fences around them.
+    static func fenced(_ lines: [String]) -> Set<Int> {
+        var found: Set<Int> = [], open: String?
+        for (index, line) in lines.enumerated() {
+            let words = line.trimmingCharacters(in: .whitespaces)
+            if let fence = open {
+                found.insert(index)
+                if words.hasPrefix(fence), words.allSatisfy({ $0 == fence.first }) { open = nil }
+            } else if let mark = words.first, mark == "`" || mark == "~" {
+                let fence = String(words.prefix { $0 == mark })
+                guard fence.count > 2, mark == "~" || !words.dropFirst(fence.count).contains("`") else { continue }
+                found.insert(index)
+                open = fence
+            }
+        }
+        return found
     }
 
     /// The level and the words of a line like `## Findings`.
@@ -993,9 +1025,18 @@ struct CanvasReader: View {
     }
 
     private static func styled(_ text: String) -> AttributedString {
-        (try? AttributedString(
+        guard var words = try? AttributedString(
             markdown: linkedMarkdown(text), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(text)
+        ) else { return AttributedString(text) }
+        for run in words.runs {
+            if run.link != nil {
+                words[run.range].foregroundColor = Color.ctx(.accent)
+                words[run.range].underlineStyle = .single
+            } else if run.inlinePresentationIntent?.contains(.code) == true {
+                words[run.range].foregroundColor = Color.ctx(.secondary)
+            }
+        }
+        return words
     }
 
     static func wikiTargets(_ line: String) -> [String] {
@@ -1018,18 +1059,20 @@ struct CanvasReader: View {
         return result as String
     }
 
-    /// Headings below the title are set as in the editor.
+    /// Headings below the title, list marks and quotes, as in the editor.
     static func line(_ line: String) -> some View {
         let heading = heading(line), size = ContextSettings.shared.fontSize
-        let font = heading.map { ContextTheme.headingFont($0.level) } ?? ContextTheme.bodyFont
-        let lineHeight = size * (heading.map { CanvasTypography.headingLineHeight($0.level) } ?? CanvasTypography.bodyLineHeight)
-        return Text(styled(heading?.words ?? line))
-            .font(Font(font))
-            .foregroundStyle(Color.ctx(.text))
-            // A line is `lineHeight` tall; the font's own height is part of it.
-            .lineSpacing(max(0, lineHeight - ContextTheme.naturalLine(font)))
-            .padding(.top, heading == nil ? 0 : size * CanvasTypography.headingAbove)
-            .padding(.bottom, heading == nil ? 0 : size * (CanvasTypography.headingBelow - CanvasTypography.paragraphSpacing))
+        let mark = heading == nil ? line.prefixMatch(of: /[ \t]*(?:[-+*]|[0-9]+[.)])[ \t]+(?:\[[ xX]\])?/)?.output ?? "" : ""
+        var first = AttributedString(mark)
+        first.foregroundColor = Color.ctx(.secondary)
+        return row(
+            first + styled(heading?.words ?? String(line.dropFirst(mark.count))),
+            font: heading.map { ContextTheme.headingFont($0.level) } ?? ContextTheme.bodyFont,
+            height: heading.map { CanvasTypography.headingLineHeight($0.level) } ?? CanvasTypography.bodyLineHeight,
+            color: line.prefixMatch(of: /[ ]{0,3}>/) == nil ? .text : .secondary
+        )
+        .padding(.top, heading == nil ? 0 : size * CanvasTypography.headingAbove)
+        .padding(.bottom, heading == nil ? 0 : size * (CanvasTypography.headingBelow - CanvasTypography.paragraphSpacing))
     }
 }
 

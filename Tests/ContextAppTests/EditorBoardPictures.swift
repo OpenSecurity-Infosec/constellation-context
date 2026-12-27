@@ -121,8 +121,66 @@ import Testing
         try take(107, open: { $0.newNoteWithText(Self.obsidian) }) { $0.setSelectedRange(NSRange(location: 60, length: 0)) }
     }
 
-    @Test(.enabled(if: boardPicturesEnabled)) func anEmptyNoteAndItsTitleBeingTyped() throws {
-        try take(108) { $0.newNote() }
+    @Test(.enabled(if: boardPicturesEnabled)) func aTitleBeingTyped() throws {
         try take(109, open: { $0.newNote() }) { $0.insertText("# Larkspur kick", replacementRange: $0.selectedRange()) }
+    }
+
+    private func onTheBoard(_ body: () async throws -> Void) async throws {
+        let saved = (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme)
+        defer {
+            (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = saved
+            ContextTheme.themeChanged()
+        }
+        useBoardLook()
+        try await body()
+    }
+
+    /// Again just before a picture: another test can have changed the look.
+    private func useBoardLook() {
+        (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = (18, .navy)
+        ContextTheme.themeChanged()
+    }
+
+    /// The Library as it opens, which is for reading, and after ⌘E.
+    @Test(.enabled(if: boardPicturesEnabled)) func theLibraryReadsAndEditsAlike() async throws {
+        try await onTheBoard {
+            let today = "# 2026-12-26\n\n" + Self.kickoff.split(separator: "\n").dropFirst().joined(separator: "\n")
+            for (number, text) in [(110, Self.obsidian), (112, today), (114, "---\ntags: client\n---\n\n" + Self.kickoff)] {
+                let desk = try Desk(text)
+                defer { desk.close() }
+                let tv = try desk.libraryView(), window = try #require(tv.window)
+                window.styleMask.insert(.fullSizeContentView)
+                window.titlebarAppearsTransparent = true
+                window.titleVisibility = .hidden
+                window.appearance = NSAppearance(named: .darkAqua)
+                window.setFrame(NSRect(origin: NSPoint(x: 80, y: 80), size: boardWindowSize), display: true)
+                for (offset, isEditing) in [(0, false), (1, true)] {
+                    desk.model.editing = isEditing
+                    desk.pump(0.4)
+                    useBoardLook()
+                    #expect(FileManager.default.fileExists(atPath: try boardPicture(window, number + offset).path))
+                }
+            }
+        }
+    }
+
+    /// What an AI would change in lines with marks in them.
+    @Test(.enabled(if: boardPicturesEnabled)) func heldEditsAmongMarks() async throws {
+        try await onTheBoard {
+            let desk = try Desk(Self.obsidian)
+            defer { desk.close() }
+            let tv = try desk.overlayView(), window = desk.controller.window
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.setFrame(NSRect(origin: NSPoint(x: 80, y: 80), size: boardWindowSize), display: true)
+            desk.controller.chrome.pointer(nil, height: boardWindowSize.height)
+            tv.setSelectedRange(NSRange(location: 0, length: 0))
+            try desk.ask("t-a", agent: "Claude Code", [("the reset link *never expires*", "the reset link **stays valid**"), ("- [ ] Password reset link never expires", "- [ ] The password reset link never expires"), ("Always check", "Always check this")])
+            await desk.settleHeld()
+            tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: "1. Session").location, length: 0))
+            tv.scrollToBeginningOfDocument(nil)
+            desk.pump(0.3)
+            useBoardLook()
+            #expect(FileManager.default.fileExists(atPath: try boardPicture(window, 116).path))
+        }
     }
 }
