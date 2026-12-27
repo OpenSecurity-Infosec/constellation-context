@@ -232,17 +232,26 @@ import Testing
         #expect(!tv.string.contains("Made from"))
     }
 
+    // Exercise target/action directly. performClick spins a nested AppKit
+    // event loop while unrelated window tests are using the same process.
+    private func press(_ button: SourceButton) throws {
+        try #require(button.isEnabled)
+        let target = try #require(button.target)
+        let action = try #require(button.action)
+        try #require(button.sendAction(action, to: target))
+    }
+
     @Test func pressingASourceOpensIt() throws {
         let desk = try desk()
         defer { desk.close(); desk.controller.library.window?.orderOut(nil) }
         let tv = try open(desk)
         let row = try #require(tv.sourcesRow)
-        row.buttons[0].performClick(nil)
+        try press(row.buttons[0])
         #expect(desk.controller.library.model?.selection == .file("Files/VPN portal.png"))
-        row.buttons[1].performClick(nil)
+        try press(row.buttons[1])
         #expect(desk.controller.library.model?.selection == .file("Boards/Larkspur network.excalidraw"))
         #expect(desk.controller.opener != nil, "the note is still on the page")
-        row.buttons[2].performClick(nil)
+        try press(row.buttons[2])
         #expect(desk.controller.note.text == "kickoff")
         #expect(desk.controller.opener == nil)
         desk.pump(0.1)
@@ -256,7 +265,7 @@ import Testing
         var said: String?
         desk.controller.missingNoteAlert = { said = $0 }
         try FileManager.default.removeItem(at: desk.vault.root.appendingPathComponent("Files/VPN portal.png"))
-        tv.sourcesRow?.buttons[0].performClick(nil)
+        try press(#require(tv.sourcesRow?.buttons.first))
         #expect(said == "That file isn't in Context anymore.")
     }
 
