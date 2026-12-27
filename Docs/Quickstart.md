@@ -156,3 +156,5 @@ that text as editable Markdown tasks, and `::code` wraps it in a safe Markdown
 fence. Each command is one undoable edit. `::timer` inserts elapsed time, starting
 an in-memory stopwatch for the note on its first call; it has no running display
 or persisted state. Clipboard collects copies independently of the current note.
+
+For the dedicated skills CLI and MCP server see [Broker skills](Broker-Skills.md).
