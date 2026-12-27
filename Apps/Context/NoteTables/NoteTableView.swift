@@ -43,7 +43,7 @@ struct NoteTableMetrics: Equatable {
         var widths = model.columns.enumerated().map { index, column -> CGFloat in
             guard index != wide else { return 0 }
             let dot: CGFloat = model.isRanked(column) ? 16 * scale : 0
-            let cells = model.shown.prefix(200).map { measure(model.text($0, column), font) + dot }.max() ?? 0
+            let cells = model.shown.prefix(200).map { measure(model.shownText($0, column), font) + dot }.max() ?? 0
             let isLast = index == model.columns.count - 1
             let least = (isLast ? 80 : model.isRanked(column) ? 110 : 120) * scale
             return min(220 * scale, max(least, ceil(max(cells, measure(column.title, small))) + (isLast ? 6 : 30) * scale))
@@ -178,6 +178,7 @@ struct NoteTableView: View {
         }
         .contextMenu {
             Button("Open Note") { model.open?(row.path) }
+            if model.hasGuess(row) { Button("Keep the Guesses") { model.keepGuesses(of: row.path) } }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(row.name)
@@ -185,19 +186,19 @@ struct NoteTableView: View {
 
     @ViewBuilder
     private func cell(_ row: NoteRow, _ column: NoteTableModel.Column) -> some View {
-        let place = NoteTableModel.Cell(path: row.path, column: column.key), text = model.text(row, column)
+        let place = NoteTableModel.Cell(path: row.path, column: column.key), text = model.text(row, column), isGuess = model.isGuess(row, column)
         if model.editing == place {
             CellField(text: $model.draft, prompt: column.title, size: 16 * s) { model.finish(place) } done: { model.onDone?() } cancel: { model.cancel() }
             .padding(.trailing, 8 * s)
         } else {
             Button {
-                if column.isFile { model.open?(row.path) } else if model.choices(column).isEmpty { model.edit(place) } else { choose(place) }
+                if column.isFile { model.press(row) } else if model.choices(column).isEmpty { model.edit(place) } else { choose(place) }
             } label: {
                 HStack(spacing: 7 * s) {
                     if model.isRanked(column), let rank = CellText.rank(text) {
                         Circle().fill(Color.ctx(rank.token)).frame(width: 9 * s, height: 9 * s).accessibilityHidden(true)
                     }
-                    Text(text).font(.system(size: 16 * s)).lineLimit(1).truncationMode(.tail)
+                    Text(model.shownText(row, column)).font(.system(size: 16 * s)).lineLimit(1).truncationMode(.tail)
                         .foregroundStyle(Color.ctx(CellText.isDone(text) ? .secondary : .text))
                     Spacer(minLength: 0)
                 }
@@ -207,8 +208,8 @@ struct NoteTableView: View {
                 .ctxFocusRing(radius: 4)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(column.title), \(text.isEmpty ? "empty" : text)")
-            .accessibilityHint(column.isFile ? "Opens the note" : "Changes it")
+            .accessibilityLabel("\(column.title), \(text.isEmpty ? "empty" : text)\(isGuess ? ", a guess" : "")")
+            .accessibilityHint(column.isFile ? (model.photo(of: row) == nil ? "Opens the note" : "Shows its spot in the photo") : isGuess ? "Keeps or changes it" : "Changes it")
         }
     }
 
@@ -255,7 +256,7 @@ struct NoteTableView: View {
     private func card(_ row: NoteRow, _ stack: NoteTableModel.Stack, _ stacks: [NoteTableModel.Stack], _ width: CGFloat) -> some View {
         let facts = model.columns.filter { !$0.isFile && $0.key != model.group?.key && !model.text(row, $0).isEmpty }
         let isDragged = dragged?.path == row.path
-        return Button { model.open?(row.path) } label: {
+        return Button { model.press(row) } label: {
             VStack(alignment: .leading, spacing: 5 * s) {
                 Text(row.name).font(.system(size: 15 * s)).foregroundStyle(Color.ctx(.text)).lineLimit(2).multilineTextAlignment(.leading)
                 HStack(spacing: 7 * s) {
@@ -263,7 +264,7 @@ struct NoteTableView: View {
                         if model.isRanked(column), let rank = CellText.rank(model.text(row, column)) {
                             Circle().fill(Color.ctx(rank.token)).frame(width: 8 * s, height: 8 * s).accessibilityHidden(true)
                         }
-                        Text(model.text(row, column)).lineLimit(1).padding(.trailing, 5 * s)
+                        Text(model.shownText(row, column)).lineLimit(1).padding(.trailing, 5 * s)
                     }
                 }
                 .font(.system(size: 13 * s)).foregroundStyle(Color.ctx(.secondary))
@@ -293,13 +294,14 @@ struct NoteTableView: View {
         })
         .contextMenu {
             Button("Open Note") { model.open?(row.path) }
+            if model.hasGuess(row) { Button("Keep the Guesses") { model.keepGuesses(of: row.path) } }
             Menu("Move to") {
                 ForEach(stacks.filter { $0.value != stack.value }) { other in
                     Button(other.value.isEmpty ? "None" : other.value) { model.move(row.path, to: other.value) }
                 }
             }
         }
-        .accessibilityLabel(([row.name] + facts.map { model.text(row, $0) }).joined(separator: ", "))
+        .accessibilityLabel(([row.name] + facts.map { model.text(row, $0) + (model.isGuess(row, $0) ? ", a guess" : "") }).joined(separator: ", "))
         .accessibilityActions {
             ForEach(stacks.filter { $0.value != stack.value }) { other in
                 Button("Move to \(other.value.isEmpty ? "None" : other.value)") { model.move(row.path, to: other.value) }

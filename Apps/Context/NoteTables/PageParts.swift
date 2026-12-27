@@ -1,3 +1,4 @@
+import ContextDomain
 import ContextVault
 import Foundation
 
@@ -211,12 +212,13 @@ struct ShownProperty: Equatable, Identifiable {
 
     /// Names that say how a file is kept and not what it is about.
     private static let plumbing: Set<String> = [
-        "title", "aliases", "alias", "cssclass", "cssclasses", "id", "uid", "position", "publish", "permalink", "created", "updated", "modified",
+        "title", "aliases", "alias", "cssclass", "cssclasses", "id", "uid", "position", "publish", "permalink", "created", "updated", "modified", PhotoSource.guessedKey,
     ]
 
     /// In the order of the file, which is the person's own.
     static func all(_ document: MarkdownDocument, in header: NSString) -> [ShownProperty] {
-        document.keys.compactMap { raw in
+        let guessed = Set(document.list(for: PhotoSource.guessedKey).map { $0.lowercased() })
+        return document.keys.compactMap { raw in
             let key = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
             guard !plumbing.contains(key.lowercased()) else { return nil }
             let values = document.list(for: raw).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -224,6 +226,11 @@ struct ShownProperty: Equatable, Identifiable {
             let text = isTag ? values.map { $0.hasPrefix("#") ? $0 : "#" + $0 }.joined(separator: " ") : values.map { CellText.shown($0) }.joined(separator: ", ")
             guard !text.isEmpty else { return nil }
             let place = place(of: raw, in: header)
+            // The photo a row was read in, without where in it.
+            if key.lowercased() == PhotoSource.key, values.count == 1, let source = PhotoSource(values[0]) {
+                return ShownProperty(key: key, text: (source.photo as NSString).lastPathComponent, place: place)
+            }
+            if guessed.contains(key.lowercased()) { return ShownProperty(key: key, text: text + "?", place: place) }
             // A word or a name says what it is. A date, a number or a switch
             // needs its name with it: "due Jan 22", "cost 12", "private".
             if values.count == 1, let value = values.first {
