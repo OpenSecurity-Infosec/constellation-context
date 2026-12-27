@@ -221,14 +221,18 @@ struct CtxSegmented<Option: Hashable>: View {
     @Binding var selection: Option
     var style: CtxSegmentStyle = .pill
     var label = ""
+    /// For one that stands on a page and grows with its text.
+    var scale: CGFloat = 1
+    /// Of each segment.
+    var minWidth: CGFloat = 0
 
     var body: some View {
-        HStack(spacing: style == .pill ? 3 : 4) {
+        HStack(spacing: (style == .pill ? 3 : 4) * scale) {
             ForEach(options, id: \.self) { option in
-                CtxSegment(title: title(option), chosen: option == selection, style: style) { selection = option }
+                CtxSegment(title: title(option), chosen: option == selection, style: style, scale: scale, minWidth: minWidth) { selection = option }
             }
         }
-        .padding(style == .pill ? 3 : 0)
+        .padding(style == .pill ? 3 * scale : 0)
         .background(
             RoundedRectangle(cornerRadius: CtxMetrics.tileRadius, style: .continuous)
                 .fill(style == .pill ? Color.ctx(.panel) : Color.clear)
@@ -242,15 +246,18 @@ private struct CtxSegment: View {
     var title: String
     var chosen: Bool
     var style: CtxSegmentStyle
+    var scale: CGFloat
+    var minWidth: CGFloat
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: style == .pill ? 13 : 14))
+                .font(.system(size: (style == .pill ? 13 : 14) * scale))
                 .foregroundStyle(Color.ctx(chosen ? .text : .secondary))
-                .padding(.horizontal, style == .pill ? 14 : 12)
-                .frame(height: style == .pill ? 26 : 28)
+                .padding(.horizontal, (style == .pill ? 14 : 12) * scale)
+                .frame(minWidth: minWidth * scale)
+                .frame(height: (style == .pill ? 26 : 28) * scale)
                 .background(
                     RoundedRectangle(cornerRadius: style == .pill ? 6 : 7, style: .continuous)
                         .fill(chosen ? Color.ctx(style == .pill ? .panelRaised : .selected) : Color.clear)

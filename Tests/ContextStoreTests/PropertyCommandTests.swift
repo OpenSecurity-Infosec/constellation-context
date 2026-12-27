@@ -218,6 +218,32 @@ import Testing
         #expect(try text(workspace, path) == Self.finding)
     }
 
+    @Test func aNewRowIsTakenBackOnlyWhileItIsNew() throws {
+        let (workspace, root) = try bench()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try workspace.apply(.createProject(name: "Apollo"))
+        for folder in ["Scratch", "Projects/Apollo/docs"] { try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        let entries = [PropertyEntry(key: "status", value: .text("Open")), PropertyEntry(key: "tags", value: .list(["web"]))]
+        for folder in ["Findings", "", "Scratch", "Projects/Apollo/docs"] {
+            guard case .row(let path) = try workspace.apply(.property(.create(folder: folder, name: "New one", properties: entries))) else { return #expect(Bool(false)) }
+            let url = workspace.vault.url(forRelativePath: path)
+            #expect(FileManager.default.fileExists(atPath: url.path))
+            try workspace.apply(.property(.takeBack(path: path, properties: entries)))
+            #expect(!FileManager.default.fileExists(atPath: url.path), "\(path)")
+        }
+        // It went to the trash, where it can be found again.
+        let trashed = FileManager.default.enumerator(at: workspace.vault.trash, includingPropertiesForKeys: nil)?.compactMap { ($0 as? URL)?.lastPathComponent } ?? []
+        #expect(trashed.filter { $0.hasPrefix("New one") }.count >= 3)
+
+        guard case .row(let path) = try workspace.apply(.property(.create(folder: "Findings", name: "Kept", properties: entries))) else { return #expect(Bool(false)) }
+        let url = workspace.vault.url(forRelativePath: path)
+        try Data((try text(workspace, path) + "words\n").utf8).write(to: url)
+        #expect(throws: WorkspaceError.changedSince) { try workspace.apply(.property(.takeBack(path: path, properties: entries))) }
+        #expect(try text(workspace, path).hasSuffix("words\n"))
+        #expect(throws: WorkspaceError.noSuchNote) { try workspace.apply(.property(.takeBack(path: "Findings/None.md", properties: entries))) }
+        #expect(throws: WorkspaceError.noSuchNote) { try workspace.apply(.property(.takeBack(path: "../out.md", properties: entries))) }
+    }
+
     @Test func aNewRowRefusesBadNamesFoldersAndProperties() throws {
         let (workspace, root) = try bench(["Clipboard/clip.md": "x\n"])
         defer { try? FileManager.default.removeItem(at: root) }
