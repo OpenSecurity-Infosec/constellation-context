@@ -22,32 +22,32 @@ import Testing
 
     // MARK: - Slots
 
-    @Test func aMakerForCodeFilesIsAskedFirst() async throws {
-        // Over a megabyte a code file is not opened as a note, so the table decides.
-        let big = Data(repeating: UInt8(ascii: "x"), count: 1_100_000)
-        let desk = try desk { try SampleFiles.write(big, "Work/big.py", in: $0) }
-        defer { desk.end(); FilePaneMakers.table = [:] }
-        try await desk.open("Work/big.py")
+    /// Not with code files: the app's own code feature registers those, and any
+    /// test that installs the features puts its maker in this same table.
+    @Test func aMakerForAKindIsAskedFirst() async throws {
+        let desk = try desk { try SampleFiles.write(Data(repeating: 0xA5, count: 900), "Work/thing.zzz", in: $0) }
+        defer { desk.end(); FilePaneMakers.table[.other] = nil }
+        try await desk.open("Work/thing.zzz")
         #expect(desk.model.file.pane?.takesKeys == false) // the plain facts first
         desk.model.selection = nil
         // Or `open` below finds the old pane still there and does not wait for the new one.
         try await desk.until("the plain facts are gone") { desk.model.file.pane == nil }
 
         var asked: [String] = []
-        FilePaneMakers.table[.code] = { file, _ in
+        FilePaneMakers.table[.other] = { file, _ in
             asked.append(file.name)
-            return FilePane(view: AnyView(Text("fake code")), takesKeys: true)
+            return FilePane(view: AnyView(Text("fake")), takesKeys: true)
         }
-        try await desk.open("Work/big.py")
-        #expect(asked == ["big.py"] && desk.model.file.pane?.takesKeys == true)
+        try await desk.open("Work/thing.zzz")
+        #expect(asked == ["thing.zzz"] && desk.model.file.pane?.takesKeys == true)
         // A kind without a maker is made as before.
         try await desk.open("Work/a.csv")
-        #expect(asked == ["big.py"] && desk.model.file.pane?.takesKeys == false)
+        #expect(asked == ["thing.zzz"] && desk.model.file.pane?.takesKeys == false)
     }
 
     @Test func aMakerThatSaysNilLeavesTheKindAlone() async throws {
         let desk = try desk()
-        defer { desk.end(); FilePaneMakers.table = [:] }
+        defer { desk.end(); FilePaneMakers.table[.table] = nil }
         FilePaneMakers.table[.table] = { _, _ in nil }
         try await desk.open("Work/a.csv")
         #expect(desk.model.file.pane != nil && desk.model.file.message == nil)

@@ -34,6 +34,11 @@ final class CodeExtension: NSObject, EditorExtension {
     /// How many times the reader was made again from the whole text: on a new
     /// text, or when it fell behind. Typing must not add to it.
     private(set) var rebuilds = 0
+    /// This is measuring or painting the page right now, see `moved`.
+    private var isBusy = false
+    private var willLookAgain = false
+    /// How many times the page moved or grew and was looked at again; for tests.
+    private(set) var looks = 0
     /// The part of the page that is painted around what is on screen.
     static let margin = 3000
     private static let longestPainted = 150_000
@@ -118,8 +123,27 @@ final class CodeExtension: NSObject, EditorExtension {
 
     // MARK: - Painting
 
-    /// Scrolling inside what is painted needs only the ruler.
+    /// The page moved or grew. Scrolling inside what is painted needs only the
+    /// ruler. Asking AppKit where a letter is lays out more of a large file,
+    /// which gives the page another height, which calls this again: answered
+    /// at once, that never ended and the app hung. So a call from inside its
+    /// own work is answered once, on the next turn of the run loop.
     private func moved() {
+        guard !isBusy else {
+            guard !willLookAgain else { return }
+            willLookAgain = true
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.willLookAgain = false
+                    self?.moved()
+                }
+            }
+            return
+        }
+        guard !isClosed else { return }
+        looks += 1
+        isBusy = true
+        defer { isBusy = false }
         if let shown = textView?.shownRange, painted.location != NSNotFound,
            NSIntersectionRange(shown, painted) == shown, screenIsFinal {
             refreshSides()
@@ -142,6 +166,9 @@ final class CodeExtension: NSObject, EditorExtension {
 
     /// Sets the colors of what is on screen. Display attributes only.
     func paint() {
+        let wasBusy = isBusy
+        isBusy = true
+        defer { isBusy = wasBusy }
         // What an input method is composing has its own look, and isn't text yet.
         guard !isClosed, let textView, !textView.hasMarkedText(), let storage = textView.textStorage else { return }
         // The reader and the page must agree, or colors land on the wrong text.
@@ -200,6 +227,9 @@ final class CodeExtension: NSObject, EditorExtension {
     /// Everything beside and under the text: numbers, marks, the tint behind
     /// the problem's line and the sentence under it.
     func refreshSides() {
+        let wasBusy = isBusy
+        isBusy = true
+        defer { isBusy = wasBusy }
         ruler?.refresh()
         placeProblem()
     }
@@ -255,6 +285,9 @@ final class CodeExtension: NSObject, EditorExtension {
     /// Where each line on screen starts, in the page's coordinates. A line
     /// that wraps has the place of its first row.
     func visibleLines(limit: Int = 400) -> [Row] {
+        let wasBusy = isBusy
+        isBusy = true
+        defer { isBusy = wasBusy }
         guard let tv = textView, let storage = tv.textStorage else { return [] }
         let lines = highlighter.lines
         guard lines.utf16Length == storage.length else { return [] }
