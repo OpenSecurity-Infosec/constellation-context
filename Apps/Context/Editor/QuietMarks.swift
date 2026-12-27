@@ -25,6 +25,8 @@ final class QuietMarks: NSObject {
     /// Paragraphs that may be laid out as they were before their marks came
     /// or went. They are out of sight.
     private var waiting: [NSRange] = []
+    /// Where the caret was before the words that are selected now were.
+    private var caret: Int?
     private var isLayingOut = false
     private weak var storage: NSTextStorage?
 
@@ -70,6 +72,7 @@ final class QuietMarks: NSObject {
         }
         shown = shown.map(moved)
         waiting = waiting.map(moved)
+        caret = caret.map { moved(NSRange(location: $0, length: 0)).location }
     }
 
     // MARK: - Following the caret
@@ -79,6 +82,7 @@ final class QuietMarks: NSObject {
     func follow() {
         guard storage != nil, let text = view.textStorage?.mutableString, view.textStorage?.editedMask.isEmpty == true,
               !view.hasMarkedText(), !view.isMouseBusy else { return }
+        if view.selectedRange().length == 0 { caret = view.selectedRange().location }
         var next: [NSRange] = []
         for value in view.selectedRanges {
             let start = min(value.rangeValue.location, text.length)
@@ -146,7 +150,8 @@ final class QuietMarks: NSObject {
 
     /// A line can break in another place without its marks; then the page is
     /// scrolled by as much, and what is on screen stays where it is: the
-    /// caret's line, or the first one that shows.
+    /// caret's line, or the first one that shows. When all is selected, that is
+    /// the line the caret was on: the lines above it grow by their marks.
     private func layOut(_ paragraphs: [NSRange]) {
         let paragraphs = paragraphs.sorted { $0.location < $1.location }
         guard let storage, !paragraphs.isEmpty else { return }
@@ -154,7 +159,7 @@ final class QuietMarks: NSObject {
         defer { isLayingOut = false }
         // A page at its top stays there.
         let isScrolled = (view.enclosingScrollView?.contentView.bounds.minY ?? 0) > 0
-        let place = isScrolled ? view.placeOnScreen() : nil
+        let place = isScrolled ? view.placeOnScreen(caretWas: caret) : nil
         if let place, paragraphs.count > 40 {
             // Some of these were only guesses yet, so what counts is the place.
             for paragraph in paragraphs { storage.edited(.editedAttributes, range: paragraph, changeInLength: 0) }
@@ -166,13 +171,19 @@ final class QuietMarks: NSObject {
             }
             return view.needsLayout = true
         }
+        // All are measured before the first one changes: laying that one out
+        // can lay out the next ones too, and they'd be measured as they will be.
+        let above = paragraphs.filter { paragraph in place.map { NSMaxRange(paragraph) <= $0.index } == true }
+        let before = above.map { height(of: $0, laidOut: false) }
+        for paragraph in paragraphs { storage.edited(.editedAttributes, range: paragraph, changeInLength: 0) }
         var grown: CGFloat = 0
-        for paragraph in paragraphs {
-            let before = place.map { NSMaxRange(paragraph) <= $0.index } == true ? height(of: paragraph, laidOut: false) : nil
-            storage.edited(.editedAttributes, range: paragraph, changeInLength: 0)
+        for (paragraph, before) in zip(above, before) {
             if let before, let after = height(of: paragraph, laidOut: true) { grown += after - before }
         }
         view.scroll(by: grown)
+        // The lines below move now. AppKit drops the request for another pass
+        // when this is part of one (`cameNear`).
+        if grown != 0 { view.textLayoutManager?.textViewportLayoutController.layoutViewport() }
         // What is drawn over the page finds its place again.
         view.needsLayout = true
     }

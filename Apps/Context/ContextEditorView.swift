@@ -663,11 +663,15 @@ final class ContextTextView: NSTextView {
     }
 
     /// The caret if it shows, or else the first letter that does, and how far
-    /// down the visible part it is.
-    func placeOnScreen() -> (index: Int, top: CGFloat)? {
+    /// down the visible part it is. For selected words it is the place in them
+    /// where the caret was before, if that is given, or else their start.
+    func placeOnScreen(caretWas: Int? = nil) -> (index: Int, top: CGFloat)? {
         guard window != nil, let visible = enclosingScrollView?.contentView.bounds else { return nil }
-        let caret = selectedRange().location
-        if let top = top(of: caret), top >= visible.minY, top < visible.maxY { return (caret, top - visible.minY) }
+        let selection = selectedRange()
+        let before = caretWas.flatMap { $0 >= selection.location && $0 <= NSMaxRange(selection) ? $0 : nil }
+        for caret in [before, selection.location].compactMap({ $0 }) {
+            if let top = top(of: caret), top >= visible.minY, top < visible.maxY { return (caret, top - visible.minY) }
+        }
         let first = characterIndexForInsertion(at: NSPoint(x: textContainerOrigin.x, y: visible.minY + 1))
         return top(of: first).map { (first, $0 - visible.minY) }
     }

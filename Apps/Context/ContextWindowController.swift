@@ -75,7 +75,8 @@ final class ContextWindowController {
     /// Where the window's size and place are saved.
     static let frameName = "ContextMainWindow2"
 
-    /// Tests pass a temporary workspace. `live` remains source-compatible; no rate fetch occurs.
+    /// Tests pass a temporary workspace, and `live` false: the window's size is
+    /// neither read from the last run nor saved for the next.
     init(workspace: Workspace? = nil, live: Bool = true, index: AppIndex? = nil) {
         self.workspace = workspace ?? Self.openWorkspace()
         self.index = index
@@ -98,7 +99,7 @@ final class ContextWindowController {
         window.isFloatingPanel = true
         window.level = .floating
         // A new autosave name: frames saved before the page was redrawn are small.
-        WindowPlacement.place(window, autosaveName: Self.frameName)
+        WindowPlacement.place(window, autosaveName: live ? Self.frameName : nil)
         window.isMovableByWindowBackground = false
         window.onSwipe = { [weak self] direction in self?.applySwipe(direction) }
         ContextTheme.themeChanged()
