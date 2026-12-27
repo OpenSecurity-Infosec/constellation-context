@@ -25,6 +25,7 @@ struct ModelsTabView: View {
         Job(raw: "read", title: "Read a note", detail: "For Extract", glyph: nil),
         Job(raw: "ask", title: "Ask my notes", detail: "For circling part of a board and asking", glyph: .search),
         Job(raw: "stretch", title: "Stretch a paragraph", detail: "For pulling one shorter, or into plainer words", glyph: nil),
+        Job(raw: "lens", title: "Look through a lens", detail: "For the client, and what is risky", glyph: nil),
     ]
 
     /// The older name for `jobs`.
