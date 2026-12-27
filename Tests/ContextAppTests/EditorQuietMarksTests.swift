@@ -591,13 +591,21 @@ import Testing
         #expect(took < 30, "\(piece) \(took)")
     }
 
-    /// The page stands still when everything is selected and let go again.
-    @Test(arguments: [1_500, 12_000]) func selectingAllMovesNothing(count: Int) throws {
-        let lines = (0..<count).map { $0 % 3 == 0 ? "\($0) a line with **bold** words " + String(repeating: "and more of them ", count: 6) : "\($0) a line with **bold** words" }
+    /// The page stands still when everything is selected and let go again: also
+    /// in a window of 640 points, where most of the long lines above the caret
+    /// need one more row for their marks. Every note has the same lines around
+    /// the caret.
+    @Test(arguments: [
+        (36, NSSize(width: 640, height: 760)), (1_500, NSSize(width: 1180, height: 760)), (1_500, NSSize(width: 640, height: 760)),
+        (12_000, NSSize(width: 720, height: 480)), (12_000, NSSize(width: 1180, height: 760)), (12_000, NSSize(width: 640, height: 760)),
+    ]) func selectingAllMovesNothing(count: Int, window: NSSize) throws {
+        let middle = 6_000
+        let lines = (middle - count / 2..<middle + count / 2).map { $0 % 3 == 0 ? "\($0) a line with **bold** words " + String(repeating: "and more of them ", count: 6) : "\($0) a line with **bold** words" }
         let desk = try Desk("# Title\n" + lines.joined(separator: "\n"))
         defer { desk.close() }
+        desk.controller.window.setContentSize(window)
         let tv = try desk.overlayView(), clip = try #require(tv.enclosingScrollView?.contentView), text = tv.string as NSString
-        let caret = text.range(of: "\n\(count / 2 + 1) ").location + 5
+        let caret = text.range(of: "\n\(middle + 1) ").location + 5
         tv.setSelectedRange(NSRange(location: caret, length: 0))
         tv.scrollRangeToVisible(tv.selectedRange())
         desk.pump(0.3)
@@ -605,10 +613,11 @@ import Testing
         func shows() -> Bool { tv.shownRange.map { NSLocationInRange(caret, $0) } ?? false }
         let before = try top()
         try #require(before > 0 && before < clip.bounds.height, "\(before)")
+        try #require(clip.bounds.minY > 0)
         for selection in [NSRange(location: 0, length: text.length), NSRange(location: caret, length: 0), NSRange(location: 40, length: text.length - 80), NSRange(location: caret + 1, length: 0)] {
             let started = Date()
             tv.setSelectedRange(selection)
-            print("select \(count) \(selection) \(Date().timeIntervalSince(started))")
+            print("select \(count) \(Int(window.width)) \(selection) \(Date().timeIntervalSince(started))")
             desk.pump(0.2)
             let after = try top()
             // With the marks of its line in front of it the caret can be one row down.
