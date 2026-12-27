@@ -42,7 +42,9 @@ final class NoteTableExtension: EditorExtension {
     private var note: LibraryItemID?
     private var propertyHeight: CGFloat = 0
     private var tableHeights: [CGFloat] = []
-    private var drawn: (scale: CGFloat, width: CGFloat, theme: ColorTheme)?
+    private var drawn: (scale: CGFloat, width: CGFloat, theme: ColorTheme, hasMargin: Bool)?
+    /// Beside the rows an AI would change.
+    private var bars: [HeldBar] = []
     private var willSync = false
     private var linking: Task<Void, Never>?
     private let undo: UndoManager = {
@@ -240,7 +242,9 @@ final class NoteTableExtension: EditorExtension {
     // MARK: - How the lines look
 
     private var scale: CGFloat { ContextSettings.shared.fontSize / CanvasTypography.referenceSize }
-    private var metrics: NoteTableMetrics { NoteTableMetrics(scale: scale, width: width) }
+    private var metrics: NoteTableMetrics { NoteTableMetrics(scale: scale, width: width, hasReasons: !hasMargin && tables.contains { $0.model.held.values.contains { !$0.why.isEmpty } }) }
+    private var margin: MarginNotes? { textView.flatMap(MarginNotes.of) }
+    private var hasMargin: Bool { margin?.room != nil }
     private var width: CGFloat {
         guard let view = textView else { return 0 }
         return max(120, view.textContainer?.size.width ?? view.bounds.width - 2 * view.textContainerOrigin.x)
@@ -493,12 +497,14 @@ final class NoteTableExtension: EditorExtension {
             write(false, animated: false)
             lookForLinks()
         }
-        drawn = (scale, width, ContextTheme.current)
+        drawn = (scale, width, ContextTheme.current, hasMargin)
         // Their lines are text again.
         if wasShowing, !isShowingTables, !parts.tables.isEmpty { needsWhole = true }
 
         propertyHeight = showProperties()
         syncTables()
+        // Other rows may have what an AI would change.
+        view.heldPage?.tablesChanged()
         tableHeights = tables.map { metrics.height($0.model) }
         showLinks()
         now = whatIsOpen(view.selectedRange())
@@ -562,6 +568,9 @@ final class NoteTableExtension: EditorExtension {
 
     private func connect(_ model: NoteTableModel, _ host: PageHost) {
         model.onChange = { [weak self] in self?.syncSoon() }
+        model.decide = { [weak self] key, keep in
+            if keep { self?.textView?.heldPage?.keep(key) } else { self?.textView?.heldPage?.undo(key) }
+        }
         model.open = { [weak self] path in
             guard let self, let source = self.source else { return }
             source.open(path, self.isInLibrary)
@@ -635,6 +644,8 @@ final class NoteTableExtension: EditorExtension {
     }
 
     private var linkedHeight: CGFloat = 0
+    /// What an AI would add below the last line.
+    private var heldRoom: CGFloat = 0
     private var roomTried: CGFloat = 0
 
     private func showLinks() {
@@ -649,7 +660,7 @@ final class NoteTableExtension: EditorExtension {
         }
         // Room below the last line, which the page has for this already.
         let hangs = parts.tables.last.map { isShowingTables && $0.lines.location == 0 && NSMaxRange($0.lines) == view.textStorage?.length } == true
-        let extra = ZenMetrics.textBottomExtra + (hangs ? (tableHeights.last ?? 0) + 8 * scale : 0) + (links.isEmpty ? 0 : (38 + 12) * scale + linkedHeight)
+        let extra = ZenMetrics.textBottomExtra + (hangs ? (tableHeights.last ?? 0) + 8 * scale : 0) + (links.isEmpty ? 0 : (38 + 12) * scale + linkedHeight + heldRoom)
         if view.stylesAsMarkdown, abs(view.bottomExtra - extra) > 0.5 {
             view.bottomExtra = extra
             view.placePage()
@@ -660,8 +671,9 @@ final class NoteTableExtension: EditorExtension {
 
     func laidOut() {
         guard let view = textView, view.window != nil else { return }
-        if let drawn, drawn != (scale, width, ContextTheme.current) || whatIsOpen(view.selectedRange()) != now {
-            if drawn != (scale, width, ContextTheme.current) { syncSoon() } else { restyleSoon() }
+        let look = (scale, width, ContextTheme.current, hasMargin)
+        if let drawn, drawn != look || whatIsOpen(view.selectedRange()) != now {
+            if drawn != look { syncSoon() } else { restyleSoon() }
         }
         place(view)
         placeAgain(times: 4)
@@ -708,8 +720,35 @@ final class NoteTableExtension: EditorExtension {
             table.host.alphaValue = isGoing ? 0.4 : 1
             table.host.place(NSRect(x: left - metrics.inset, y: y, width: width + 2 * metrics.inset, height: height))
         }
+        placeHeld(view, left)
         placeLinks(view, text, left)
         makeRoom(view)
+    }
+
+    /// The marks beside the rows an AI would change, and its reasons.
+    private func placeHeld(_ view: ContextTextView, _ left: CGFloat) {
+        var places: [(frame: NSRect, color: ThemeToken)] = [], notes: [MarginNotes.Note] = []
+        for table in tables where !table.model.held.isEmpty && !table.host.isHidden {
+            for row in table.model.shown {
+                for change in table.model.held(in: row.path) {
+                    guard let cell = table.model.held.first(where: { $0.value == change })?.key, let frame = metrics.frame(of: cell, in: table.model) else { continue }
+                    let middle = table.host.frame.minY + frame.midY
+                    places.append((NSRect(x: max(2, left - HeldBar.gap), y: (middle - 15 * scale).rounded(), width: 3, height: 30 * scale), HeldAgent.token(change.agent)))
+                    if !change.why.isEmpty { notes.append(.init(key: change.key, agent: change.agent, why: change.why, y: middle)) }
+                }
+            }
+        }
+        while bars.count > places.count { bars.removeLast().removeFromSuperview() }
+        while bars.count < places.count {
+            let bar = HeldBar()
+            bars.append(bar)
+            layer?.addSubview(bar)
+        }
+        for (bar, place) in zip(bars, places) {
+            if bar.frame != place.frame { bar.frame = place.frame }
+            bar.color = place.color
+        }
+        margin?.show(notes, from: .tables)
     }
 
     /// The page's height is known only after its lines are set, and it isn't
@@ -749,8 +788,13 @@ final class NoteTableExtension: EditorExtension {
         }
         // Never on the empty lines the person has made at the end.
         let caret = isLastTable ? end + gapBelow + 28 * scale : (view.top(of: text.length) ?? end) + (text.length > last || now.tables.isEmpty ? 28 : 0) * scale
+        let held = view.held?.bottom ?? 0, room = max(0, held - end)
+        if abs(room - heldRoom) > 0.5 {
+            heldRoom = room
+            syncSoon()
+        }
         linked.isHidden = false
-        linked.place(NSRect(x: left, y: max(end + 38 * scale, caret + 2 * scale), width: width, height: linkedHeight))
+        linked.place(NSRect(x: left, y: max(end + 38 * scale, caret + 2 * scale, held + 20 * scale), width: width, height: linkedHeight))
     }
 
     // MARK: - While writing
@@ -768,6 +812,32 @@ final class NoteTableExtension: EditorExtension {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.18
             for host in [properties, linked] { host.animator().alphaValue = value }
+        }
+    }
+}
+
+// MARK: - What an AI would change in a row
+
+extension NoteTableExtension: HeldFollower {
+    func follow(_ cells: [HeldCell], on page: HeldPage) -> Set<HeldKey> {
+        var shown = Set<HeldKey>(), isNew = false
+        for table in tables {
+            let next = table.model.cells(for: cells)
+            if table.model.held != next {
+                table.model.held = next
+                isNew = true
+            }
+            shown.formUnion(next.values.map(\.key))
+        }
+        if isNew { syncSoon() }
+        // One the page shows only a part of still counts as another note's.
+        let parts = cells.filter { change in change.hasMore || !tables.contains { $0.model.held.values.contains(change) } }
+        return shown.subtracting(parts.map(\.key))
+    }
+
+    func kept(_ keys: Set<HeldKey>) {
+        for table in tables {
+            for (cell, change) in table.model.held where keys.contains(change.key) { table.model.kept(cell, change.new) }
         }
     }
 }

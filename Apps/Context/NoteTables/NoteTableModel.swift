@@ -53,6 +53,8 @@ final class NoteTableModel {
     private(set) var sort: NoteRowSort?
     /// The row under the pointer.
     var pointed: String?
+    /// What AIs would change in these cells.
+    var held: [Cell: HeldCell] = [:]
     private(set) var editing: Cell?
     /// What is typed in that cell so far, and what it said before.
     var draft = ""
@@ -66,6 +68,8 @@ final class NoteTableModel {
     /// Something was done that ⌘Z takes back.
     @ObservationIgnored var onStep: ((_ name: String, _ takeBack: @escaping @MainActor () throws -> Void) -> Void)?
     @ObservationIgnored var open: ((String) -> Void)?
+    /// Keeps or undoes what an AI would change.
+    @ObservationIgnored var decide: ((_ key: HeldKey, _ keep: Bool) -> Void)?
     /// Typing in a cell is over, so the keyboard goes back to the note.
     @ObservationIgnored var onDone: (() -> Void)?
 
@@ -126,7 +130,7 @@ final class NoteTableModel {
         guard !isSame else { return }
         let isTyped = next != source && note == self.note
         (source, self.note, self.data) = (next, note, data)
-        if !isTyped { (waiting, waitingRows, total, rows, made, known, editing, isAdding) = ([:], [], nil, [], [], [:], nil, false) }
+        if !isTyped { (waiting, waitingRows, total, rows, made, known, held, editing, isAdding) = ([:], [], nil, [], [], [:], [:], nil, false) }
         if let kept = Self.looks[memory], look != kept { look = kept }
         load(after: isTyped ? .milliseconds(300) : .zero)
     }
@@ -290,8 +294,9 @@ final class NoteTableModel {
 
     // MARK: - Cells
 
-    func text(_ row: NoteRow, _ column: Column) -> String {
-        let values = row.values[column.key] ?? []
+    func text(_ row: NoteRow, _ column: Column) -> String { text(row.values[column.key] ?? [], column) }
+
+    func text(_ values: [String], _ column: Column) -> String {
         // The first line of a longer text says only that one follows.
         if values.count == 1, [">", "|", ">-", "|-", ">+", "|+"].contains(values[0]) { return "…" }
         if column.key.lowercased() == "file.mtime", let value = values.first { return CellText.shown(String(value.prefix(10))) }
@@ -302,6 +307,34 @@ final class NoteTableModel {
             default: column.isTags ? "#" + value : CellText.shown(value)
             }
         }.joined(separator: column.isTags ? " " : ", ")
+    }
+
+    /// The changes of AIs to a row, each once.
+    func held(in row: String) -> [HeldCell] {
+        var seen = Set<HeldKey>()
+        return columns.compactMap { held[Cell(path: row, column: $0.key)] }.filter { seen.insert($0.key).inserted }
+    }
+
+    /// Which cells of the rows on the page these are.
+    func cells(for changes: [HeldCell]) -> [Cell: HeldCell] {
+        guard look == .table, !changes.isEmpty else { return [:] }
+        let paths = Set(shown.map(\.path))
+        var found: [Cell: HeldCell] = [:]
+        for change in changes where paths.contains(change.path) {
+            for column in columns where !column.isFile && (Self.plain(column.key) == change.property || column.isTags && ["tag", "tags"].contains(change.property)) {
+                found[Cell(path: change.path, column: column.key)] = change
+            }
+        }
+        return found
+    }
+
+    /// The index reads the note again a moment later, and until then the cell
+    /// would show the old word.
+    func kept(_ cell: Cell, _ values: [String]) {
+        guard let index = rows.firstIndex(where: { $0.path == cell.path }) else { return }
+        waiting[cell] = (values, Date().addingTimeInterval(-2))
+        rows[index].values[cell.column] = values
+        held[cell] = nil
     }
 
     /// Every value of the column is a rank, so each gets its dot.

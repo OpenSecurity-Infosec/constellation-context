@@ -22,6 +22,11 @@ final class HeldTurns {
     struct Read: Sendable {
         /// Those with something waiting.
         var waiting: [AgentTurn] = []
+        /// Those an AI was at when this was read, with or without something
+        /// waiting. Ask `isWriting`: one of them may have gone quiet since.
+        var unfinished: [AgentTurn] = []
+        /// What would change in the front matter of notes, for tables of them.
+        var cells: [HeldCell] = []
         var fresh: [Fresh] = []
         /// Notes an AI's words may be shown for. Private and missing ones aren't here.
         var open: Set<String> = []
@@ -37,6 +42,9 @@ final class HeldTurns {
     private var known: [HeldKey: AgentChange.State]?
     /// What was decided here since the last read.
     private var decided: [HeldKey: AgentChange.State] = [:]
+    /// The turns stopped here since the last read.
+    private var stopped: Set<String> = []
+    private var cancelQuiet: (() -> Void)?
     private var generation = 0
     private(set) var isReading = false
     private var readAgain = false
@@ -50,7 +58,7 @@ final class HeldTurns {
         self.workspace = workspace
     }
 
-    var isEmpty: Bool { read.waiting.isEmpty }
+    var isEmpty: Bool { read.waiting.isEmpty && read.unfinished.isEmpty }
 
     /// For a file watcher; paths as `AppIndex.onFilesChanged` has them. Also a
     /// touched note counts: with its old text back, a kept change waits again.
@@ -62,15 +70,16 @@ final class HeldTurns {
         guard !isReading else { return readAgain = true }
         isReading = true
         generation += 1
-        let mine = generation, workspace = workspace(), known = known
+        let mine = generation, workspace = workspace(), known = known, now = notes.timing.now()
         Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) { Self.read(workspace, known: known) }.value
+            let result = await Task.detached(priority: .userInitiated) { Self.read(workspace, known: known, now: now) }.value
             guard let self, generation == mine else { return }
             isReading = false
             if !isStale {
                 read = result
                 self.known = result.states
-                decided = [:]
+                (decided, stopped) = ([:], [])
+                waitForQuiet()
                 notes.heldChanged(fresh: result.fresh)
             }
             if isStale || readAgain {
@@ -86,12 +95,35 @@ final class HeldTurns {
         (isReading, readAgain, isStale) = (false, false, false)
         read = Read()
         known = nil
-        decided = [:]
+        (decided, stopped) = ([:], [])
+        waitForQuiet()
         notes.heldChanged(fresh: [])
         refresh()
     }
 
-    private nonisolated static func read(_ workspace: Workspace, known: [HeldKey: AgentChange.State]?) -> Read {
+    /// An AI that died writes nothing more, so no watcher tells of it: the
+    /// pages are told when the first open turn has been quiet for too long.
+    private func waitForQuiet() {
+        cancelQuiet?()
+        cancelQuiet = nil
+        let now = notes.timing.now()
+        guard let next = read.unfinished.filter({ isWriting($0.id) }).compactMap(\.quietAt).min() else { return }
+        cancelQuiet = notes.timing.after(max(0, next.timeIntervalSince(now)) + 0.05) { [weak self] in
+            guard let self else { return }
+            waitForQuiet()
+            notes.heldChanged(fresh: [])
+        }
+    }
+
+    /// The AI is at it still, as far as anyone can tell.
+    func isWriting(_ id: String) -> Bool {
+        !stopped.contains(id) && read.unfinished.first { $0.id == id }?.isWriting(at: notes.timing.now()) == true
+    }
+
+    /// The turns being written that have to do with a note, newest first.
+    func writing(at path: String) -> [AgentTurn] { read.unfinished.filter { $0.paths.contains(path) && isWriting($0.id) } }
+
+    private nonisolated static func read(_ workspace: Workspace, known: [HeldKey: AgentChange.State]?, now: Date) -> Read {
         var out = Read(), sights: [String: Bool] = [:]
         func isOpen(_ path: String) -> Bool {
             if let open = sights[path] { return open }
@@ -110,6 +142,14 @@ final class HeldTurns {
                 if change.state == .kept, let known, known[key] == nil, isOpen(change.path) { fresh.insert(change.id) }
             }
             if !turn.waiting.isEmpty { out.waiting.append(turn) }
+            if turn.isWriting(at: now) {
+                out.unfinished.append(turn)
+                for path in turn.paths { _ = isOpen(path) }
+            }
+            for path in Set(turn.waiting.map(\.path)) where isOpen(path) {
+                guard let data = try? Data(contentsOf: workspace.vault.url(forRelativePath: path)) else { continue }
+                out.cells += HeldCell.all(of: turn, at: path, in: String(decoding: data, as: UTF8.self))
+            }
             if !fresh.isEmpty { out.fresh.append(Fresh(turn: turn, changes: fresh)) }
         }
         return out
@@ -118,7 +158,10 @@ final class HeldTurns {
     /// Still waiting as far as is known here.
     func isWaiting(_ key: HeldKey) -> Bool { decided[key] == nil }
 
-    func turn(_ id: String) -> AgentTurn? { read.waiting.first { $0.id == id } }
+    func turn(_ id: String) -> AgentTurn? { read.waiting.first { $0.id == id } ?? read.unfinished.first { $0.id == id } }
+
+    /// Changes to the front matter of notes that still wait.
+    var cells: [HeldCell] { read.cells.filter { isWaiting($0.key) } }
 
     /// What the turn has waiting in other notes that may be shown.
     func waiting(in turn: String, outside path: String?) -> [AgentChange] {
@@ -126,6 +169,23 @@ final class HeldTurns {
     }
 
     // MARK: - Commands
+
+    /// The turn takes no more edits. No note is touched.
+    func stop(_ turn: AgentTurn) -> Outcome {
+        var result = Outcome()
+        do {
+            guard case .turn(let report) = try workspace().apply(.turn(.stop(turn: turn.id)), patience: .milliseconds(200)) else { return result }
+            stopped.insert(turn.id)
+            result.line = AIHistoryModel.resultLine(.stop(turn: turn.id), report)
+            result.isPlain = true
+        } catch {
+            result.line = AIHistoryModel.refusalLine(error)
+        }
+        isStale = isReading
+        waitForQuiet()
+        refresh()
+        return result
+    }
 
     struct Outcome {
         var line = ""
@@ -144,7 +204,7 @@ final class HeldTurns {
         switch command {
         case .keep(_, let some): (isKeep, ids) = (true, some ?? [])
         case .drop(_, let some): ids = some ?? []
-        case .undo, .redo, .settle: break
+        case .undo, .redo, .settle, .stop: break
         }
         notes.beforeChange()
         do {
