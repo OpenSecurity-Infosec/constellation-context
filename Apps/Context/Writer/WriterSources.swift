@@ -26,11 +26,24 @@ struct WriterFound: Sendable {
     /// Every client the vault names. Only ever used to keep a page out.
     var clients: [String] = []
     var aiMarks = Set<UInt64>()
-    /// The bytes each source was read from, to see before a request leaves
-    /// whether it is still the same.
-    var hashes: [String: String] = [:]
+    /// The file each source was read from, to see before a request leaves
+    /// whether it is still the same, and to know it by another name.
+    var marks: [String: WriterMark] = [:]
+    /// The page's own file.
+    var own: WriterMark?
     /// False while there was no index to ask.
     var sawIndex = false
+    /// False when not every note could be asked for the names of clients.
+    var isWhole = true
+    /// All of it, gone through once for choosing.
+    var reading: PartsReading?
+
+    /// The clients of each source that was read, as they were then.
+    func owners() -> [String: [String]] {
+        var all: [String: [String]] = [:]
+        for source in sources.flatMap({ [$0] + ($0.rows ?? []) }) where source.blocked == nil { all[source.id] = source.clients }
+        return all
+    }
 }
 
 /// Finds and reads what a page could be written from. Everything here runs off
@@ -48,6 +61,13 @@ enum WriterSources {
     private static let clientKeys = ["client", "clients", "customer", "customers"]
 
     static func find(_ places: WriterPlaces, text: String, learnFrom: [String], added: [String], ledger: WriterLedger) async -> WriterFound {
+        var found = await collect(places, text: text, learnFrom: learnFrom, added: added, ledger: ledger)
+        found.own = WriterMark(of: places.vault.url(forRelativePath: places.path))
+        found.reading = PartsReading(page: found.page, sources: found.sources, clients: found.clients, aiMarks: found.aiMarks)
+        return found
+    }
+
+    private static func collect(_ places: WriterPlaces, text: String, learnFrom: [String], added: [String], ledger: WriterLedger) async -> WriterFound {
         let page = page(text, places), facts = IndexReader.facts(path: places.path, text: text)
         var found = WriterFound(page: page)
         guard let gate = Gate(places.vault) else { return found }
@@ -61,8 +81,8 @@ enum WriterSources {
             found.sources.append(source)
         }
         func read(_ path: String, _ kind: PartsSource.Kind, title: String? = nil) -> PartsSource? {
-            guard let (source, hash) = gate.source(path, kind, title: title) else { return nil }
-            if let hash { found.hashes[source.id] = hash }
+            guard let (source, mark) = gate.source(path, kind, title: title) else { return nil }
+            if let mark { found.marks[source.id] = mark }
             return source
         }
 
@@ -70,7 +90,7 @@ enum WriterSources {
             let (names, isWhole) = await names(of: reader, places.vault)
             // Without the names of all clients nobody can say whose a page is.
             guard let names else { return found }
-            (found.clients, found.sawIndex) = (names, true)
+            (found.clients, found.sawIndex, found.isWhole) = (names, true, isWhole)
             let asides = Set(((try? await reader.aiItems(includePrivate: true, limit: 2_000)) ?? []).map(\.path))
 
             // How the person writes.
@@ -133,8 +153,8 @@ enum WriterSources {
                 source.why = "linked from this page"
                 keep(source)
             }
-            for (table, hashes) in await tables(in: page.text, places, reader, gate) {
-                found.hashes.merge(hashes) { _, new in new }
+            for (table, marks) in await tables(in: page.text, places, reader, gate) {
+                found.marks.merge(marks) { _, new in new }
                 keep(table)
             }
             if !isWhole {
@@ -148,7 +168,8 @@ enum WriterSources {
                 }
             }
         }
-        for path in added where path != page.id {
+        // Without the index nobody knows whose they are.
+        for path in added where path != page.id && found.sawIndex {
             guard var source = read(path, .page) else { continue }
             source.isAdded = true
             keep(source)
@@ -169,15 +190,22 @@ enum WriterSources {
     static func facts(_ text: String) -> NoteSkillFacts { IndexReader.facts(path: "", text: text) }
 
     /// Reads what is going once more, right before a request leaves: a note
-    /// made private or changed since is not sent. False asks for a new choice.
-    static func mayStillGo(_ ids: [String], _ hashes: [String: String], in vault: BaseVault) -> Bool {
+    /// made private or changed since is not sent, nor one that is another
+    /// client's now. That can be said by its project and not by itself. False
+    /// asks for a new choice.
+    static func mayStillGo(_ ids: Set<String>, _ found: WriterFound, in vault: BaseVault) -> Bool {
         guard !ids.isEmpty else { return true }
         guard let gate = Gate(vault) else { return false }
+        let owners = found.owners()
         return ids.allSatisfy { id in
-            guard let data = gate.data(id), let known = hashes[id], hash(data) == known else { return false }
-            return gate.refusal(vault.url(forRelativePath: id), data) == nil
+            guard let data = gate.data(id), hash(data) == found.marks[id]?.hash, gate.refusal(vault.url(forRelativePath: id), data) == nil,
+                  let text = WriterSources.text(data) else { return false }
+            // A table is nobody's by itself: its rows are asked.
+            return isTable(id) || clients(MarkdownDocument(parsing: text), path: id, vault) == owners[id]
         }
     }
+
+    private static func isTable(_ path: String) -> Bool { path.lowercased().hasSuffix(".base") }
 
     // MARK: - One file
 
@@ -219,7 +247,7 @@ enum WriterSources {
         }
 
         /// Nil when there is no such file, or it is no page of the person's.
-        func source(_ path: String, _ kind: PartsSource.Kind, title: String? = nil) -> (PartsSource, String?)? {
+        func source(_ path: String, _ kind: PartsSource.Kind, title: String? = nil) -> (PartsSource, WriterMark?)? {
             guard let data = data(path) else { return nil }
             let url = vault.url(forRelativePath: path), name = NoteTableSource.linkName(path)
             let saved = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
@@ -244,7 +272,7 @@ enum WriterSources {
             source.modified = WriterSources.day(document) ?? saved
             source.clients = WriterSources.clients(document, path: path, vault)
             source.madeBy = WriterSources.value("opened_by", document).first
-            return (source, WriterSources.hash(data))
+            return (source, WriterMark(of: url, data: data))
         }
     }
 
@@ -389,27 +417,37 @@ enum WriterSources {
 
     /// The tables on the page, each with its rows, and each row read and
     /// checked like any other note.
-    private static func tables(in body: String, _ places: WriterPlaces, _ reader: IndexReader, _ gate: Gate) async -> [(PartsSource, [String: String])] {
-        var out: [(PartsSource, [String: String])] = []
+    private static func tables(in body: String, _ places: WriterPlaces, _ reader: IndexReader, _ gate: Gate) async -> [(PartsSource, [String: WriterMark])] {
+        var out: [(PartsSource, [String: WriterMark])] = []
         for line in body.components(separatedBy: "\n") where out.count < 3 {
             guard case .file(let target, let view)? = PageParts.embed(line),
                   let base = NoteTableSource.find(target, from: places.path, in: places.vault.root) else { continue }
-            let file = BaseFile(parsing: base.text)
+            var table = PartsSource(id: base.path, kind: .fact, title: NoteTableSource.name(base.path), text: "")
+            let url = places.vault.url(forRelativePath: base.path)
+            // The names of its columns are its own words, wherever its rows are.
+            let data = gate.data(base.path)
+            table.blocked = data.map { gate.refusal(url, $0) } ?? "it can't be read"
+            guard table.blocked == nil, let data, let text = WriterSources.text(data), let own = WriterMark(of: url, data: data) else {
+                table.blocked = table.blocked ?? "it can't be read"
+                out.append((table, [:]))
+                continue
+            }
+            let file = BaseFile(parsing: text)
             let index = view.flatMap { name in file.views.firstIndex { $0.name == name } } ?? 0
             guard let page = try? await reader.rows(NoteRowQuery(base: file, view: index, limit: mostRows), includePrivate: true) else { continue }
             let columns = (file.views.indices.contains(index) ? file.views[index].order : []).filter { !$0.hasPrefix("file.") }
-            var table = PartsSource(id: base.path, kind: .fact, title: NoteTableSource.name(base.path), text: "")
-            var hashes: [String: String] = [:]
+            var marks = [base.path: own]
             table.rows = page.rows.compactMap { row in
-                guard let (source, hash) = gate.source(row.path, .fact, title: row.name) else { return nil }
-                guard source.blocked == nil, let hash else { return source }
-                hashes[row.path] = hash
+                guard let (source, mark) = gate.source(row.path, .fact, title: row.name) else { return nil }
+                guard source.blocked == nil, let mark else { return source }
+                marks[row.path] = mark
                 var one = source
                 let document = MarkdownDocument(parsing: source.about)
                 let cells = columns.compactMap { column -> String? in
                     let name = column.hasPrefix("note.") ? String(column.dropFirst(5)) : column
-                    let words = value(name, document).joined(separator: ", ")
-                    return words.isEmpty ? nil : "\(file.displayNames[column] ?? name): \(words)"
+                    let shown = file.displayNames[column] ?? file.displayNames[name] ?? file.displayNames["note." + name] ?? name
+                    let words = value(name, document).map { covered($0, as: [name, shown]) }.joined(separator: ", ")
+                    return words.isEmpty ? nil : "\(shown): \(words)"
                 }
                 // Its first words too: a finding is more than its properties.
                 let lead = lead(of: source.text, title: row.name)
@@ -420,9 +458,21 @@ enum WriterSources {
                 if !all.isEmpty { one.whole = BlackOut.cover((["- " + row.name] + cells + [all]).joined(separator: "; ")).text }
                 return one
             }
-            out.append((table, hashes))
+            out.append((table, marks))
         }
         return out
+    }
+
+    /// A cell without the password it holds. The property's own name says that
+    /// it is one, and the table may show another name.
+    private static func covered(_ value: String, as labels: [String]) -> String {
+        for label in labels {
+            if let covered = BlackOut.cover(value: value, label: label) { return covered.text }
+            // What is only partly one, as it is covered in the note itself.
+            let line = BlackOut.cover("\(label): \(value)")
+            if !line.spots.isEmpty { return line.text.hasPrefix(label + ": ") ? String(line.text.dropFirst(label.count + 2)) : BlackOut.mark }
+        }
+        return value
     }
 
     /// The first line of running text, or some of it.

@@ -321,7 +321,8 @@ final class WriterExtension: EditorExtension {
             // The switch too: whatever turned it off, nothing leaves after.
             mayReadAtSend: { [environment, from] system in
                 // The page itself last, with nothing to wait for after it.
-                await from.mayStillGo(system) && environment.settings().writing.on && privacy.mayReadNow()
+                guard await privacy.mayReadFile() else { return false }
+                return await from.mayStillGo(system) && environment.settings().writing.on && privacy.mayReadNow()
             },
             isBlackedOut: { BlackOut.holdsMark($0) },
             parts: { [from] in from.plan.parts })

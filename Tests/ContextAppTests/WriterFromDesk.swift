@@ -18,6 +18,7 @@ final class WriterFromDesk {
     let desk: Desk
     let tv: ContextTextView
     let writer: WriterExtension
+    let environment: WriterEnvironment
     let transport = WriterTransport()
     let settings = SettingsBox()
     let ledger = WriterLedger(file: nil)
@@ -28,10 +29,10 @@ final class WriterFromDesk {
     var from: WriterFrom { writer.from }
 
     init(
-        _ text: String, _ files: [String: String], models: [String] = ["muse-ember-1.1"], size: NSSize? = nil,
+        _ text: String, _ files: [String: String], models: [String] = ["muse-ember-1.1"], size: NSSize? = nil, hiddenList: HiddenList = .standard,
         after: [EditorExtension] = [], before prepare: (WriterFromDesk.Early) throws -> Void = { _ in }
     ) async throws {
-        desk = try Desk(text, named: "Now")
+        desk = try Desk(text, named: "Now", hiddenList: hiddenList)
         let root = desk.vault.root
         for (path, text) in files { try SampleFiles.write(Data(text.utf8), path, in: root) }
         settings.value.writing.models = models
@@ -44,7 +45,7 @@ final class WriterFromDesk {
         if let size { desk.controller.window.setFrame(NSRect(origin: NSPoint(x: 60, y: 60), size: size), display: true) }
         tv = try desk.overlayView()
         let transport = transport, settings = settings, box = outcomes, vault = desk.vault
-        writer = WriterExtension(WriterEnvironment(
+        environment = WriterEnvironment(
             settings: { settings.value }, hasKey: { true },
             baseClient: { ModelClient(config: ModelConfig(baseURL: URL(string: "https://example.invalid/v1")!, model: "base"), apiKey: "k", transport: transport) },
             markOutcome: { box.items.append(($0, $1)) }, clock: QuickClock(), privacy: { WriterExtension.privacy(for: $0) },
@@ -52,7 +53,8 @@ final class WriterFromDesk {
                 guard let editor = view.heldPage?.openEditor, let note = editor.note, let url = editor.notes.url(of: note), let path = vault.relativePath(of: url) else { return nil }
                 return WriterPlaces(vault: vault, path: path, reader: index.reader)
             },
-            ledger: ledger, choices: choices))
+            ledger: ledger, choices: choices)
+        writer = WriterExtension(environment)
         try await until("the index") { (try? await index.find("", inProject: nil).notice) == .some(nil) }
         writer.from.pause = .milliseconds(1)
         // The window comes with every feature. What those drew goes with them,
@@ -108,6 +110,24 @@ final class WriterFromDesk {
         return try Self.read(#require(transport.bodies.last))
     }
 
+    /// The same note in the Library's window, with a writer of its own.
+    func inLibrary() async throws -> (page: ContextTextView, writer: WriterExtension) {
+        let page = try desk.libraryView(), other = WriterExtension(environment)
+        other.from.pause = .milliseconds(1)
+        for layer in page.subviews where layer is PageLayer { layer.removeFromSuperview() }
+        page.install([other], scroll: try #require(page.enclosingScrollView))
+        page.refreshStyling()
+        try await until("the choice in the Library") { other.from.rounds > 0 && !other.from.isLooking }
+        return (page, other)
+    }
+
+    /// Until the index has a note under this name in this place.
+    func untilIndexed(_ path: String, _ value: (key: String, value: String)? = nil) async throws {
+        let reader = try #require(index.reader)
+        let query = NoteRowQuery(filter: value.map { .test(key: $0.key, op: .equals, value: $0.value) }, columns: ["file.name"], limit: 500, scanLimit: NoteRowQuery.mostScanned)
+        try await until("\(path) in the index") { (try? await reader.rows(query, includePrivate: true))?.rows.contains { $0.path == path } == true }
+    }
+
     static func read(_ body: String) throws -> (system: String, page: String, body: String) {
         let json = try #require(try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
         let messages = try #require(json["messages"] as? [[String: Any]])
@@ -115,8 +135,9 @@ final class WriterFromDesk {
         return (text("system"), text("user"), body)
     }
 
-    func key(_ code: UInt16, _ characters: String = "", flags: NSEvent.ModifierFlags = []) -> NSEvent {
-        NSEvent.keyEvent(
+    func key(_ code: UInt16, _ characters: String = "", flags: NSEvent.ModifierFlags = [], in tv: ContextTextView? = nil) -> NSEvent {
+        let tv = tv ?? self.tv
+        return NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: tv.window?.windowNumber ?? 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
             isARepeat: false, keyCode: code)!

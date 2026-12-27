@@ -41,6 +41,23 @@ import Testing
         PartsPlanner.plan(page: page, sources: sources, clients: clients, rules: rules ?? self.rules, aiMarks: marks, takenOut: out, now: Self.now, calendar: Self.calendar)
     }
 
+    /// The person waits for a new choice after each ×, so what takes long is
+    /// done once, before: whom each page names and how much an AI wrote.
+    @Test func choosingAgainDoesNotGoThroughEveryPageAgain() {
+        let clients = (0..<150).map { "Client\($0) Shipping" }
+        let sources = (0..<24).map { source("Report \($0)", .page, Self.prose("word\($0)x", 3_000), daysAgo: Double($0)) }
+        let clock = ContinuousClock(), marks = AIWords.marks(of: Self.robotProse(500))
+        var reading: PartsReading?
+        let once = clock.measure { reading = PartsReading(page: page(), sources: sources, clients: clients, aiMarks: marks) }
+        guard let reading else { return }
+        var again: PartsPlan?
+        let each = (0..<3).map { _ in clock.measure { again = PartsPlanner.plan(reading, rules: rules, takenOut: ["Report 0"], now: Self.now, calendar: Self.calendar) } }.min() ?? .zero
+        #expect(again == plan(page(), sources, clients: clients, marks: marks, out: ["Report 0"]))
+        #expect(again?.picks.isEmpty == false && again?.picks.contains { $0.id == "Report 0" } == false)
+        #expect(each * 2 < once, "\(each) each time, \(once) once")
+        print("CHOOSING \(each) each time, \(once) once")
+    }
+
     // MARK: Whose it is
 
     @Test func twoClientsNeverMeet() {

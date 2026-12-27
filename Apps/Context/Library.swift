@@ -520,12 +520,16 @@ final class LibraryModel {
             do {
                 switch id {
                 case .note(let pad, let note):
-                    let old = workspace().store(for: pad).fileURL(id: note)?.deletingPathExtension().lastPathComponent
+                    let file = workspace().store(for: pad).fileURL(id: note), old = file?.deletingPathExtension().lastPathComponent
                     try workspace().apply(.renameNote(pad, id: note, name: name))
-                    if let old, old != workspace().store(for: pad).fileURL(id: note)?.deletingPathExtension().lastPathComponent { undo("Rename") { $0.rename(id, to: old) } }
+                    let now = workspace().store(for: pad).fileURL(id: note)
+                    if let old, old != now?.deletingPathExtension().lastPathComponent { undo("Rename") { $0.rename(id, to: old) } }
+                    if let file, let now { WriterChoices.renamed(file, to: now) }
                 case .doc(let project, let file):
                     let result = try workspace().apply(.renameDocument(project: project, fileName: file, name: name))
                     guard case .document(_, let new) = result, new != file else { return }
+                    let docs = workspace().project(project).docs
+                    WriterChoices.renamed(docs.appendingPathComponent(file), to: docs.appendingPathComponent(new))
                     let now = LibraryItemID.doc(project: project, fileName: new)
                     if selection == id { selection = now }
                     undo("Rename") { $0.rename(now, to: file) }
