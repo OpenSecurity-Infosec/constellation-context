@@ -930,14 +930,17 @@ struct CanvasReader: View {
                     }
                 }
             }
-            let title = CanvasTypography.titleRange(in: doc.body) != nil
-            ForEach(Array(MarkdownBlocks.parse(doc.body).enumerated()), id: \.offset) { blockIndex, block in
+            // Below properties the title can come after an empty line.
+            let body = doc.keys.isEmpty ? doc.body : String(doc.body.drop(while: \.isNewline))
+            let title = CanvasTypography.titleRange(in: body) != nil
+            ForEach(Array(MarkdownBlocks.parse(body).enumerated()), id: \.offset) { blockIndex, block in
                 switch block {
                 case .text(let s):
                     VStack(alignment: .leading, spacing: ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing) {
-                        ForEach(Array(s.components(separatedBy: "\n").enumerated()), id: \.offset) { lineIndex, line in
-                            if title, blockIndex == 0, lineIndex == 0, !line.hasPrefix("#") {
-                                Self.title(line)
+                        let lines = s.components(separatedBy: "\n")
+                        ForEach(Array(lines.enumerated()), id: \.offset) { lineIndex, line in
+                            if title, blockIndex == 0, lineIndex == 0 {
+                                Self.title(line, overEmptyLine: lines.count > 2 && lines[1].isEmpty)
                             } else {
                                 Self.line(line)
                                     .environment(\.openURL, OpenURLAction { url in
@@ -974,12 +977,25 @@ struct CanvasReader: View {
         }
     }
 
-    /// A prose note's first line, set like the overlay's title.
-    static func title(_ line: String) -> some View {
-        Text(line)
-            .font(.system(size: (ContextSettings.shared.fontSize * CanvasTypography.titleScale).rounded(), design: .serif))
+    /// A prose note's first line, set like the editor's title.
+    static func title(_ line: String, overEmptyLine: Bool) -> some View {
+        Text(styled(heading(line)?.words ?? line))
+            .font(Font(ContextTheme.titleFont))
             .foregroundStyle(Color.ctx(.text))
-            .padding(.bottom, ContextSettings.shared.fontSize * CanvasTypography.titleSpacing - ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing)
+            .padding(.bottom, overEmptyLine ? 0 : ContextSettings.shared.fontSize * (CanvasTypography.titleSpacing - CanvasTypography.paragraphSpacing))
+    }
+
+    /// The level and the words of a line like `## Findings`.
+    static func heading(_ line: String) -> (level: Int, words: String)? {
+        let level = line.prefix(while: { $0 == "#" }).count, rest = line.dropFirst(level)
+        guard (1...6).contains(level), let space = rest.first, space == " " || space == "\t" else { return nil }
+        return (level, rest.trimmingCharacters(in: .whitespaces))
+    }
+
+    private static func styled(_ text: String) -> AttributedString {
+        (try? AttributedString(
+            markdown: linkedMarkdown(text), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        )) ?? AttributedString(text)
     }
 
     static func wikiTargets(_ line: String) -> [String] {
@@ -1002,30 +1018,18 @@ struct CanvasReader: View {
         return result as String
     }
 
+    /// Headings below the title are set as in the editor.
     static func line(_ line: String) -> some View {
-        var level = 0
-        var rest = Substring(line)
-        while rest.hasPrefix("#"), level < 6 { level += 1; rest = rest.dropFirst() }
-        let isHeading = level > 0 && rest.hasPrefix(" ")
-        let content = isHeading ? String(rest.dropFirst()) : line
-        let attributed = (try? AttributedString(
-            markdown: linkedMarkdown(content),
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(content)
-        let font: Font = switch isHeading ? level : 0 {
-        case 1: .title.weight(.semibold)
-        case 2: .title2.weight(.semibold)
-        case 3: .title3.weight(.semibold)
-        case 4, 5, 6: .headline
-        default: .body
-        }
-        let size = ContextSettings.shared.fontSize
-        let lineHeight = size * CanvasTypography.bodyLineHeight
-        return Text(attributed)
-            .font(isHeading ? font : .system(size: size))
+        let heading = heading(line), size = ContextSettings.shared.fontSize
+        let font = heading.map { ContextTheme.headingFont($0.level) } ?? ContextTheme.bodyFont
+        let lineHeight = size * (heading.map { CanvasTypography.headingLineHeight($0.level) } ?? CanvasTypography.bodyLineHeight)
+        return Text(styled(heading?.words ?? line))
+            .font(Font(font))
             .foregroundStyle(Color.ctx(.text))
             // A line is `lineHeight` tall; the font's own height is part of it.
-            .lineSpacing(max(0, lineHeight - ContextTheme.naturalLine(ContextTheme.bodyFont)))
+            .lineSpacing(max(0, lineHeight - ContextTheme.naturalLine(font)))
+            .padding(.top, heading == nil ? 0 : size * CanvasTypography.headingAbove)
+            .padding(.bottom, heading == nil ? 0 : size * (CanvasTypography.headingBelow - CanvasTypography.paragraphSpacing))
     }
 }
 

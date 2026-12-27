@@ -171,12 +171,14 @@ enum ContextTheme {
         )
     }
 
-    /// The title's line is 46 high at 18 and the body starts 30 below it.
-    static var titleParagraph: NSParagraphStyle {
+    /// The title's line is 46 high at 18 and the body starts 30 below it. An
+    /// empty line under the title, as every note the app makes has, is most of
+    /// that space already; then it is only as far below as a line is.
+    static func titleParagraph(overEmptyLine: Bool = false) -> NSParagraphStyle {
         let size = ContextSettings.shared.fontSize
         return rhythm(
             font: titleFont, lineHeight: size * CanvasTypography.titleLineHeight,
-            after: size * CanvasTypography.titleSpacing
+            after: size * (overEmptyLine ? CanvasTypography.paragraphSpacing : CanvasTypography.titleSpacing)
         )
     }
 

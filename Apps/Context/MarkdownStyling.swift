@@ -29,13 +29,18 @@ enum MarkdownStyling {
     private static let heading = regex(#"^ {0,3}(#{1,6})[ \t]+"#)
     private static let listMarker = regex("^[ \\t]*(?:[-+*]|[0-9]+[.)])[ \\t]+(?:\\[[ xX]\\])?")
     private static let quote = regex("^ {0,3}>[^\\n]*")
-    // Before a | is the note's name, and after it what is read.
-    private static let wikiLink = regex(#"(?<!\\)\[\[(?:[^\[\]\n|]++\|(?=[^\[\]\n]))?([^\[\]\n]++)\]\]"#)
-    private static let webLink = regex(#"(?<![\\\]])\[((?=[^\]\n]*[^\s\]])[^\[\]\n]++(?:\[[^\[\]\n]*+\][^\[\]\n]*+)*+)\]\(([^()\n]++(?:\([^()\n]*+\)[^()\n]*+)*+)\)"#)
-    private static let address = regex(#"[A-Za-z][A-Za-z0-9+.\-]*://[^\s<>"'*)\]]+"#)
+    // Before a | is the note's name, and after it what is read. No space
+    // inside the brackets: `[[ -f key.pem ]]` is a test in a shell script.
+    private static let wikiLink = regex(#"(?<!\\)\[\[(?!\s)(?:[^\[\]\n|]++\|(?=[^\[\]\n]))?([^\[\]\n]++)(?<!\s)\]\]"#)
+    // An address has no spaces, unless it is in <>. Behind it can be a title.
+    // Anything else in round brackets is the person's own words.
+    private static let webLink = regex(#"(?<![\\\]])\[((?=[^\S\n]*+[^\s\]])[^\[\]\n]++(?:\[[^\[\]\n]*+\][^\[\]\n]*+)*+)\]\((<[^<>\n]++>|(?!<)(?=[^\s)])[^\s()]*+(?:\([^\s()]*+\)[^\s()]*+)*+)(?:[ \t]++(?:"[^"\n]*+"|'[^'\n]*+'|\([^()\n]*+\)))?[ \t]*+\)"#)
+    private static let address = regex(#"[A-Za-z][A-Za-z0-9+.\-]{0,20}+://[^\s<>"'*)\]]+"#)
 
     // Emphasis as CommonMark has it, near enough: a mark touches the words it
     // is for, `2 * 3 * 4` and `a_snake_name` are no emphasis, `\*` is no mark.
+    // Each stops at the next mark that could begin another one. A pattern that
+    // runs on over them took 14 seconds for one long line of JSON.
     private static func starred(_ count: Int) -> NSRegularExpression? {
         let mark = String(repeating: "\\*", count: count)
         let inside = count == 2 ? #"[^*\n]*+(?:\*(?!\*)[^*\n]*+)*+"# : #"[^*\n]++"#
@@ -45,7 +50,7 @@ enum MarkdownStyling {
 
     private static let strongEmphasis = starred(3), strong = starred(2), emphasis = starred(1)
     private static let strongLines = regex(#"(?<![\\\w])__(?![\s_])[^_\n]*+(?:_(?!_)[^_\n]*+)*+(?<![\s\\_])__(?!\w)"#)
-    private static let emphasisLines = regex(#"(?<![\\\w])_(?![\s_])[^_\n]*+(?:_(?=\w)[^_\n]*+)*+(?<![\s\\_])_(?!\w)"#)
+    private static let emphasisLines = regex(#"(?<![\\\w])_(?![\s_])[^_\n]*+(?:(?:(?<=\w)_(?=\w)|(?<=\\)_)[^_\n]*+)*+(?<![\s\\_])_(?!\w)"#)
 
     private static func regex(_ pattern: String) -> NSRegularExpression? {
         try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
@@ -136,10 +141,18 @@ enum MarkdownStyling {
         func shift(_ range: NSRange, by offset: Int) -> NSRange { NSRange(location: range.location + offset, length: range.length) }
         func matches(_ pattern: NSRegularExpression?) -> [NSTextCheckingResult] { pattern?.matches(in: string, range: lines) ?? [] }
         func set(_ attributes: [NSAttributedString.Key: Any], _ range: NSRange) { storage.addAttributes(attributes, range: shift(range, by: part.location)) }
-        func quiet(_ marks: NSRange...) {
-            guard let first = marks.first?.location else { return }
-            let mark = QuietMark(start: first - text.lineRange(for: NSRange(location: first, length: 0)).location)
-            for range in marks { set([.quietMark: mark], range) }
+        // Asked for every mark, and the text can be one very long line.
+        var known = NSRange(location: 0, length: 0)
+        func line(at place: Int) -> NSRange {
+            if !NSLocationInRange(place, known) { known = text.lineRange(for: NSRange(location: place, length: 0)) }
+            return known
+        }
+        var marks: [NSRange] = []
+        func quiet(_ parts: NSRange...) {
+            guard let first = parts.first?.location else { return }
+            let mark = QuietMark(start: first - line(at: first).location)
+            for range in parts { set([.quietMark: mark], range) }
+            marks += parts
         }
         func edge(_ range: NSRange, _ length: Int, atEnd: Bool = false) -> NSRange {
             NSRange(location: atEnd ? NSMaxRange(range) - length : range.location, length: length)
@@ -157,14 +170,14 @@ enum MarkdownStyling {
         if hasMarks("#", in: text, lines) {
             var types: [Int: [NSAttributedString.Key: Any]] = [:]
             for match in matches(heading) where !isCode.meets(match.range) {
-                let line = text.lineRange(for: match.range), end = NSMaxRange(match.range)
+                let line = line(at: match.range.location), end = NSMaxRange(match.range)
                 if line.location + part.location != title?.location {
                     let level = match.range(at: 1).length
                     let type = types[level] ?? [.font: Self.font(.heading(level, size)), .paragraphStyle: ContextTheme.headingParagraph(level)]
                     types[level] = type
                     set(type, line)
                 }
-                // While it shows, it recedes.
+                // Also when nothing stands behind it, and it always shows.
                 set([.foregroundColor: ContextTheme.color(.tertiary)], match.range)
                 if !isBlank(NSRange(location: end, length: NSMaxRange(line) - end)) { quiet(match.range) }
             }
@@ -232,14 +245,18 @@ enum MarkdownStyling {
             let ticks = match.range(at: 1).length
             if !isBlank(match.range(at: 2)) { quiet(edge(match.range, ticks), edge(match.range, ticks, atEnd: true)) }
         }
+        // While they show, they recede behind the words.
+        for range in marks {
+            storage.removeAttribute(.underlineStyle, range: shift(range, by: part.location))
+            set([.foregroundColor: ContextTheme.color(.tertiary)], range)
+        }
     }
 
     /// The address of the `[words](address)` around a place, as it is written.
     static func address(at index: Int, in text: NSString) -> String? {
         let line = text.lineRange(for: NSRange(location: min(index, text.length), length: 0))
         let match = webLink?.matches(in: text as String, range: line).first { $0.range.location <= index && index <= NSMaxRange($0.range) }
-        // A title may stand behind the address: [words](address "title").
-        return match.flatMap { text.substring(with: $0.range(at: 2)).split(separator: " ").first.map(String.init) }
+        return match.map { text.substring(with: $0.range(at: 2)).trimmingCharacters(in: CharacterSet(charactersIn: "<>")) }
     }
 
     static func hasMarks(_ marks: String..., in text: NSString, _ range: NSRange) -> Bool {

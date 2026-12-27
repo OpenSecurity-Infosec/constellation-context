@@ -19,11 +19,11 @@ public enum CanvasTypography {
     /// A heading below the title is about as large as the text and semibold
     /// (18 beside 17 on the canvas); a second top heading in one note is a
     /// little larger.
-    public static func headingScale(_ level: Int) -> CGFloat { level == 1 ? 22 / 18 : level == 2 ? 19 / 18 : 1 }
+    public static func headingScale(_ level: Int) -> CGFloat { level == 1 ? 23 / 18 : level == 2 ? 20 / 18 : 1 }
     /// Line height of a heading below the title.
     public static func headingLineHeight(_ level: Int) -> CGFloat { level == 1 ? 32 / 18 : 28 / 18 }
     /// More room above a heading than above a line, and less below it.
-    public static let headingAbove: CGFloat = 8 / 18
+    public static let headingAbove: CGFloat = 4 / 18
     public static let headingBelow: CGFloat = 6 / 18
     /// Width of the column of text (640 at 18).
     public static let columnWidthRatio: CGFloat = 640 / 18
@@ -60,9 +60,9 @@ public enum CanvasTypography {
     /// The range of a prose note's first line, including its line break, so
     /// it can be set as the title. Nil for a blank first line. In a note with
     /// properties at the top it is the first line below them.
-    public static func titleRange(in text: String) -> NSRange? {
-        guard isProse(text) else { return nil }
-        let ns = text as NSString
+    public static func titleRange(in text: String) -> NSRange? { titleRange(in: text as NSString) }
+
+    public static func titleRange(in ns: NSString) -> NSRange? {
         guard ns.length > 0 else { return nil }
         var line = ns.lineRange(for: NSRange(location: 0, length: 0))
         if let properties = propertiesRange(in: ns) {

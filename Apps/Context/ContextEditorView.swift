@@ -641,7 +641,7 @@ final class ContextTextView: NSTextView {
 
     /// The caret if it shows, or else the first letter that does, and how far
     /// down the visible part it is.
-    private func placeOnScreen() -> (index: Int, top: CGFloat)? {
+    func placeOnScreen() -> (index: Int, top: CGFloat)? {
         guard window != nil, let visible = enclosingScrollView?.contentView.bounds else { return nil }
         let caret = selectedRange().location
         if let top = top(of: caret), top >= visible.minY, top < visible.maxY { return (caret, top - visible.minY) }
@@ -692,7 +692,7 @@ final class ContextTextView: NSTextView {
         if max(heightForChips, heightForPlace) > frame.height { setFrameSize(NSSize(width: frame.width, height: super.minSize.height)) }
     }
 
-    private func scroll(_ index: Int, to top: CGFloat) {
+    func scroll(_ index: Int, to top: CGFloat) {
         // Places are guesses until everything above is laid out, and lines
         // laid out before the edit still say where they were then.
         if let layout = textLayoutManager, let end = layout.location(layout.documentRange.location, offsetBy: index),
@@ -763,6 +763,7 @@ final class ContextTextView: NSTextView {
     private func mouseChanged() {
         guard !isMouseBusy else { return }
         quiet.follow()
+        quiet.cameNear()
         handOnWaitingEdit()
         onMouseUp?()
     }
@@ -1061,8 +1062,9 @@ final class ContextTextView: NSTextView {
             guard !zip(old, old.dropFirst()).contains(where: { $0 == $1 && ($0 == 0x60 || $0 == 0x7E) }) else { return nil }
         }
         // Where the properties at the top end says where the title is.
-        let titleNow = CanvasTypography.propertiesRange(in: text).map { _ in CanvasTypography.titleRange(in: text as String)?.location ?? .max }
-        if let low = [titleNow, titleBelowProperties].compactMap({ $0 }).max(), whole.range.location <= low { return nil }
+        let titleNow = CanvasTypography.propertiesRange(in: text).map { _ in CanvasTypography.titleRange(in: text)?.location ?? .max }
+        let growth = edit.changes.reduce(0) { $0 + ($1.at < titleBelowProperties ?? 0 ? $1.growth : 0) }
+        guard titleNow == titleBelowProperties.map({ $0 == .max ? .max : $0 + growth }) else { return nil }
         // The next line too: a line that comes in above changes what it is.
         let end = min(whole.range.location + (whole.replacement as NSString).length + 1, text.length)
         let lines = text.lineRange(for: NSRange(location: whole.range.location, length: end - whole.range.location))
@@ -1082,15 +1084,24 @@ final class ContextTextView: NSTextView {
         ]
         let title: [NSAttributedString.Key: Any] = body.merging([
             .font: ContextTheme.titleFont,
-            .paragraphStyle: ContextTheme.titleParagraph,
+            .paragraphStyle: ContextTheme.titleParagraph(),
         ]) { _, new in new }
-        titleBelowProperties = CanvasTypography.propertiesRange(in: storage.mutableString).map { _ in CanvasTypography.titleRange(in: string)?.location ?? .max }
-        let titleRange = titlesFirstLine && (lines.location == 0 || titleBelowProperties != nil) ? CanvasTypography.titleRange(in: string).flatMap { NSIntersectionRange($0, lines).length > 0 ? $0 : nil } : nil
+        let text = storage.mutableString
+        titleBelowProperties = CanvasTypography.propertiesRange(in: text).map { _ in CanvasTypography.titleRange(in: text)?.location ?? .max }
+        let titleRange = titlesFirstLine && (lines.location == 0 || titleBelowProperties != nil) ? CanvasTypography.titleRange(in: text).flatMap { NSIntersectionRange($0, lines).length > 0 ? $0 : nil } : nil
         storage.beginEditing()
         if storage.length > 0 {
             storage.setAttributes(body, range: lines)
         }
-        if let titleRange { storage.addAttributes(title, range: titleRange) }
+        if let titleRange {
+            storage.addAttributes(title, range: titleRange)
+            // Only looked at when the title itself is styled: a word typed on
+            // the empty line must not push that line down.
+            let below = NSMaxRange(titleRange)
+            if below < text.length, text.character(at: below) == 0x0A {
+                storage.addAttribute(.paragraphStyle, value: ContextTheme.titleParagraph(overEmptyLine: true), range: titleRange)
+            }
+        }
         storage.endEditing()
         defaultParagraphStyle = body[.paragraphStyle] as? NSParagraphStyle
         // An empty note starts typing as a title, so the first word doesn't
@@ -1168,7 +1179,7 @@ final class ContextTextView: NSTextView {
         // Comes back when the button is up, or a drag has begun.
         isMouseSelecting = true
         super.mouseDown(with: event)
-        if event.clickCount == 1, !event.modifierFlags.contains(.shift) { quiet.didClick(at: convert(event.locationInWindow, from: nil)) }
+        if event.clickCount == 1 { quiet.didClick(at: convert(event.locationInWindow, from: nil)) }
         isMouseSelecting = false
     }
 
@@ -1334,11 +1345,22 @@ final class ContextTextView: NSTextView {
         // asked.
         placePage()
         super.layout()
+        quiet.cameNear()
         held?.placeChips()
         if heightForPlace > 0 { heightForPlace = 0 }
         vim?.placeCursor()
         for part in extensions { part.laidOut() }
     }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        quiet.follow(superview as? NSClipView)
+    }
+
+    override func moveUp(_ sender: Any?) { quiet.moveVertically(down: false, extending: false) { super.moveUp(sender) } }
+    override func moveDown(_ sender: Any?) { quiet.moveVertically(down: true, extending: false) { super.moveDown(sender) } }
+    override func moveUpAndModifySelection(_ sender: Any?) { quiet.moveVertically(down: false, extending: true) { super.moveUpAndModifySelection(sender) } }
+    override func moveDownAndModifySelection(_ sender: Any?) { quiet.moveVertically(down: true, extending: true) { super.moveDownAndModifySelection(sender) } }
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
