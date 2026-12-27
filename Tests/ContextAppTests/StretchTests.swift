@@ -18,6 +18,20 @@ func stretchAnswer(_ line: String = stretchLine, _ points: String = stretchPoint
     return String(decoding: (try? JSONSerialization.data(withJSONObject: json)) ?? Data(), as: UTF8.self)
 }
 
+/// Text of this size for as long as `body` runs. The size is one setting for
+/// the whole process, and other suites set it too while this one waits: `until`
+/// gives them theirs meanwhile and takes this one back.
+@MainActor
+func withStretchSize(_ size: CGFloat, _ body: @MainActor () async throws -> Void) async throws {
+    (StretchDesk.othersSize, StretchDesk.ownSize) = (ContextSettings.shared.fontSize, size)
+    ContextSettings.shared.fontSize = size
+    defer {
+        ContextSettings.shared.fontSize = StretchDesk.othersSize
+        StretchDesk.ownSize = nil
+    }
+    try await body()
+}
+
 /// A real page with the stretch on it, and a fake model.
 @MainActor
 final class StretchDesk {
@@ -25,8 +39,10 @@ final class StretchDesk {
     let tv: ContextTextView
     let ext: StretchExtension
     let transport = WriterTransport()
+    static var ownSize: CGFloat?
+    static var othersSize = ContextSettings.shared.fontSize
 
-    init(_ text: String, hasKey: Bool = true, library: Bool = false, size: NSSize = boardWindowSize, configure: (WriterTransport) -> Void = { _ in }) throws {
+    init(_ text: String, hasKey: Bool = true, library: Bool = false, loaded: Bool = true, size: NSSize = boardWindowSize, configure: (WriterTransport) -> Void = { _ in }) throws {
         desk = try Desk(text)
         transport.reply = { _, _ in stretchAnswer() }
         configure(transport)
@@ -34,15 +50,16 @@ final class StretchDesk {
         window.setFrame(NSRect(origin: NSPoint(x: 80, y: 80), size: size), display: true)
         tv = library ? try desk.libraryView() : try desk.overlayView()
         ext = Self.make(transport, hasKey: hasKey)
+        if loaded { StretchLedger.shared(for: desk.vault).loadNow() }
         tv.install([ext], scroll: try #require(tv.enclosingScrollView))
         desk.pump(0.1)
     }
 
-    static func make(_ transport: WriterTransport, hasKey: Bool = true) -> StretchExtension {
+    static func make(_ transport: WriterTransport, hasKey: Bool = true, ledger: StretchLedger? = nil) -> StretchExtension {
         StretchExtension(StretchEnvironment(
             hasKey: { hasKey },
             client: { ModelClient(config: ModelConfig(baseURL: URL(string: "https://example.invalid/v1")!, model: "m"), apiKey: "k", transport: transport) },
-            maxTokens: { nil }, privacy: { WriterExtension.privacy(for: $0) }, ledger: { .shared(for: $0) }))
+            maxTokens: { nil }, privacy: { WriterExtension.privacy(for: $0) }, ledger: { ledger ?? .shared(for: $0) }))
     }
 
     func close() { desk.close() }
@@ -51,9 +68,20 @@ final class StretchDesk {
         let end = ContinuousClock.now + .seconds(120)
         while !condition(), ContinuousClock.now < end {
             desk.pump(0.005)
+            if Self.ownSize != nil { ContextSettings.shared.fontSize = Self.othersSize }
             try? await Task.sleep(for: .milliseconds(2))
+            takeSizeBack()
         }
         #expect(condition(), "\(what)")
+    }
+
+    private func takeSizeBack() {
+        guard let size = Self.ownSize else { return }
+        Self.othersSize = ContextSettings.shared.fontSize
+        ContextSettings.shared.fontSize = size
+        // The page may have been drawn while the others had theirs.
+        let at = range("\n").location + 1
+        if at < (tv.string as NSString).length, (tv.textStorage?.attribute(.font, at: at, effectiveRange: nil) as? NSFont)?.pointSize != size { tv.restyleInPlace() }
     }
 
     func range(_ words: String = stretchParagraph) -> NSRange { (tv.string as NSString).range(of: words) }
@@ -69,7 +97,7 @@ final class StretchDesk {
         let start = ext.grip.frame.midY
         ext.grab(at: start)
         let layout = try #require(ext.layout())
-        let place = stop == .everything ? layout.full : layout.edge(of: stop)
+        let place = stop == .everything ? layout.full : layout.place(of: stop)
         ext.pull(to: start + place - layout.box)
         ext.letGo()
     }
@@ -81,12 +109,15 @@ final class StretchDesk {
 
     var waiting: Bool { ext.canvas.picture?.isWaiting == true || ext.isAsking }
 
-    func key(_ code: UInt16, _ characters: String = "", flags: NSEvent.ModifierFlags = []) {
-        guard let event = NSEvent.keyEvent(
+    func event(_ code: UInt16, _ characters: String = "", flags: NSEvent.ModifierFlags = []) -> NSEvent? {
+        NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: tv.window?.windowNumber ?? 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
-            isARepeat: false, keyCode: code) else { return }
-        tv.keyDown(with: event)
+            isARepeat: false, keyCode: code)
+    }
+
+    func key(_ code: UInt16, _ characters: String = "", flags: NSEvent.ModifierFlags = []) {
+        if let event = event(code, characters, flags: flags) { tv.keyDown(with: event) }
     }
 
     func mouse(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
@@ -102,6 +133,8 @@ final class StretchDesk {
     }
 }
 
+/// 31 words: long enough to be a paragraph on its own.
+private let longPoints = "Priya wants a first look at findings by January 15 and the full report later. Testing stays after 8 PM because the call center is live until then. Payroll is off the table."
 /// As the app makes them: "# " and a title, then the text.
 private let page = "# Call with Priya\n\n\(stretchParagraph)\n\nwho owns the jump box? ask Tom\n"
 
@@ -198,7 +231,7 @@ private let page = "# Call with Priya\n\n\(stretchParagraph)\n\nwho owns the jum
         #expect(d.ext.session?.grab != nil)
         await d.until("the answer") { !d.waiting }
         let layout = try #require(d.ext.layout())
-        d.ext.grip.mouseDragged(with: try d.mouse(.leftMouseDragged, at: NSPoint(x: middle.x, y: middle.y - layout.full + layout.keyPointsEdge)))
+        d.ext.grip.mouseDragged(with: try d.mouse(.leftMouseDragged, at: NSPoint(x: middle.x, y: middle.y - layout.full + layout.place(of: .keyPoints))))
         #expect(d.ext.session?.stop == .keyPoints && d.ext.shown == stretchPoints)
         d.ext.grip.mouseUp(with: try d.mouse(.leftMouseUp, at: middle))
         #expect(d.ext.session?.grab == nil && d.ext.session?.stop == .keyPoints)
@@ -299,9 +332,10 @@ private let page = "# Call with Priya\n\n\(stretchParagraph)\n\nwho owns the jum
         await d.until("read") { loaded }
         let path = d.desk.vault.relativePath(of: d.desk.url)
         #expect(fresh.record(of: stretchPoints, in: nil)?.original == stretchParagraph)
-        #expect(fresh.record(of: stretchPoints.replacingOccurrences(of: "Payroll", with: "And payroll"), in: path)?.original == stretchParagraph)
-        #expect(fresh.record(of: stretchPoints.replacingOccurrences(of: "Payroll", with: "And payroll"), in: "Scratch/Other.md") == nil)
-        #expect(fresh.record(of: "Something else that was never pulled at all.", in: path) == nil)
+        let edited = stretchPoints.replacingOccurrences(of: "Payroll", with: "And payroll")
+        #expect(fresh.record(of: edited, in: path) == nil && fresh.edited(edited, in: path)?.original == stretchParagraph)
+        #expect(fresh.edited(edited, in: "Scratch/Other.md") == nil)
+        #expect(fresh.edited("Something else that was never pulled at all.", in: path) == nil)
         // And a line after the broken one is read too.
         #expect(fresh.keep(StretchRecord(at: Date(), path: path, text: "a", original: "b c", stop: .oneLine, level: 5)))
         #expect(StretchLedger.read(file).map(\.text) == [stretchPoints, "a"])
@@ -412,10 +446,7 @@ private let page = "# Call with Priya\n\n\(stretchParagraph)\n\nwho owns the jum
     }
 
     @Test func itWorksInTheLibraryAtBothTextSizesAndInANarrowWindow() async throws {
-        let size = ContextSettings.shared.fontSize
-        defer { ContextSettings.shared.fontSize = size }
-        for text in [18.0, 22.0] {
-            ContextSettings.shared.fontSize = text
+        for text in [18.0, 22.0] { try await withStretchSize(text) {
             let d = try StretchDesk(page, library: true)
             defer { d.close() }
             try await d.open()
@@ -425,7 +456,7 @@ private let page = "# Call with Priya\n\n\(stretchParagraph)\n\nwho owns the jum
             #expect(picture.column.maxX <= d.tv.bounds.width && picture.layout.row != nil)
             d.ext.finish()
             #expect(d.tv.string == page.replacingOccurrences(of: stretchParagraph, with: stretchPoints))
-        }
+        } }
     }
 
     @Test func whatLiesOverThePageCoversItsWordsAndPushesTheNextLinesDown() async throws {
@@ -486,6 +517,198 @@ private let page = "# Call with Priya\n\n\(stretchParagraph)\n\nwho owns the jum
         #expect(style?.paragraphSpacing == ContextTheme.bodyParagraph(prose: true).paragraphSpacing)
     }
 
+    /// Key points of a paragraph of this length keep most of its words, so an
+    /// edited full text also looks like them.
+    @Test func aFullParagraphThatWasEditedIsNeverTakenForItsShortText() async throws {
+        let full = "Tom owns the jump box and will rotate its keys on Friday. The client wants a daily call at 9. Nobody touches the billing servers until legal has signed the letter, and that may take until the end of the month because the person who signs it is away this week."
+        let points = "Tom owns the jump box and will rotate its keys on Friday. The client wants a daily call at 9. Nobody touches the billing servers until legal has signed the letter this month."
+        let d = try StretchDesk("# Plan\n\n\(full)\n\nTom rotates the keys on Monday.\n") { $0.reply = { _, _ in stretchAnswer("Tom rotates the keys on Friday.", points) } }
+        defer { d.close() }
+        try await d.open(full)
+        try d.pull(to: .keyPoints)
+        d.ext.finish()
+        #expect(d.tv.string.contains(points))
+        d.tv.undo(nil)
+        d.tv.insertText(" Ada pays.", replacementRange: NSRange(location: NSMaxRange(d.range(full)), length: 0))
+        let edited = full + " Ada pays."
+        #expect(d.ext.open(d.range(edited)))
+        #expect(d.ext.session?.stop == .everything && d.ext.session?.original == edited && d.ext.session?.isEdited == false)
+        await d.until("the answer") { !d.waiting }
+        // The model shortens what is there now.
+        #expect(d.transport.bodies.last?.contains("Ada pays.") == true)
+        try d.pull(to: .oneLine)
+        try d.pull(to: .everything)
+        d.ext.finish()
+        #expect(d.tv.string.contains(edited))
+        // A line that only sounds like the short one is not that paragraph.
+        try await d.open(edited)
+        try d.pull(to: .oneLine)
+        d.ext.finish()
+        #expect(d.tv.string == "# Plan\n\nTom rotates the keys on Friday.\n\nTom rotates the keys on Monday.\n")
+        for place in ["Monday", "Friday"] {
+            d.tv.setSelectedRange(d.range(place))
+            #expect((d.ext.openAtCaret() == nil) == (place == "Friday"))
+        }
+        d.ext.close()
+        d.tv.undo(nil)
+        d.tv.setSelectedRange(d.range("Monday"))
+        #expect(d.ext.openAtCaret() != nil, "the full text stands there, and was edited")
+    }
+
+    @Test func aShortTextThatWasEditedStillHasItsFullOneAndSaysWhatThatLeavesOut() async throws {
+        let d = try StretchDesk(page)
+        defer { d.close() }
+        try await d.open()
+        try d.pull(to: .oneLine)
+        d.ext.finish()
+        d.tv.insertText(" Ada pays.", replacementRange: NSRange(location: NSMaxRange(d.range(stretchLine)), length: 0))
+        let edited = stretchLine + " Ada pays."
+        d.tv.setSelectedRange(d.range("Ada"))
+        #expect(d.ext.openAtCaret() == nil)
+        #expect(d.ext.session?.range == d.range(edited) && d.ext.session?.stop == .oneLine && d.ext.shown == edited)
+        #expect(d.ext.canvas.picture?.hint == StretchExtension.hintEdited && d.ext.canvas.picture?.isMessage == true)
+        try d.pull(to: .everything)
+        #expect(d.ext.shown == stretchParagraph && d.ext.canvas.picture?.hint == StretchExtension.hintEdited)
+        d.ext.finish()
+        #expect(d.tv.string == page)
+        d.tv.undo(nil)
+        #expect(d.tv.string.contains(edited))
+    }
+
+    /// A launch: the file of kept words is there and nobody has read it.
+    @Test func theFirstThingAfterALaunchKnowsTheFullText() async throws {
+        for (short, stop) in [(stretchLine, StretchStop.oneLine), (longPoints, .keyPoints)] {
+            let d = try StretchDesk("# Call\n\n\(short)\n", loaded: false)
+            defer { d.close() }
+            let path = d.desk.vault.relativePath(of: d.desk.url)
+            #expect(StretchLedger(vault: d.desk.vault).keep(StretchRecord(at: Date(), path: path, text: short, original: stretchParagraph, stop: stop, level: 5)))
+            let ledger = StretchLedger.shared(for: d.desk.vault)
+            #expect(!ledger.isLoaded)
+            // The pointer waits for them.
+            d.ext.hover(at: try d.edge(of: short))
+            #expect(d.ext.grip.isHidden && !ledger.isLoaded)
+            await d.until("the grip") { !d.ext.grip.isHidden }
+            #expect(ledger.isLoaded)
+
+            // The menu doesn't have to.
+            let other = StretchLedger(vault: d.desk.vault), ext = StretchDesk.make(d.transport, ledger: other)
+            d.tv.install([ext], scroll: try #require(d.tv.enclosingScrollView))
+            d.tv.setSelectedRange(NSRange(location: d.range(short).location + 3, length: 0))
+            #expect(!other.isLoaded && ext.openAtCaret() == nil)
+            #expect(ext.session?.stop == stop && ext.session?.original == stretchParagraph)
+            ext.close()
+        }
+    }
+
+    /// Every record used to be compared with every line after each letter.
+    @Test func aLongNoteIsReadOnceAndNoLineIsComparedThatNobodyPointsAt() async throws {
+        let filler = (1...3000).map { "Line \($0) of the log says nothing much" }.joined(separator: "\n\n")
+        let d = try StretchDesk("# Long\n\n\(stretchParagraph)\n\n\(filler)\n")
+        defer { d.close() }
+        let ledger = StretchLedger.shared(for: d.desk.vault), path = d.desk.vault.relativePath(of: d.desk.url)
+        for i in 0..<45 {
+            #expect(ledger.keep(StretchRecord(at: Date(), path: path, text: "Line \(i) of the plan said so", original: "\(stretchParagraph) \(i)", stop: .oneLine, level: 5)))
+        }
+        d.tv.setSelectedRange(NSRange(location: 6, length: 0))
+        d.desk.type("x", into: d.tv)
+        d.tv.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        d.desk.pump(0.1)
+        let before = ledger.compared
+        d.ext.hover(at: try d.edge())
+        #expect(!d.ext.grip.isHidden)
+        #expect(ledger.compared - before <= 1)
+        // The same words again cost nothing.
+        for _ in 0..<20 { d.ext.hover(at: nil); d.ext.hover(at: try d.edge()) }
+        #expect(ledger.compared - before <= 1)
+    }
+
+    @Test func anAIsChangeThatComesInMeanwhileEndsItAndTheNoteStaysAsItWas() async throws {
+        let d = try StretchDesk(page)
+        defer { d.close() }
+        try await d.open()
+        try d.pull(to: .keyPoints)
+        _ = try d.desk.suggest(find: "a week later", replace: "two weeks later")
+        d.desk.controller.openNotes.held.hear([])
+        await d.desk.settleHeld()
+        await d.until("ended") { d.ext.session == nil }
+        #expect(d.tv.held != nil && d.ext.canvas.isHidden && d.ext.grip.isHidden)
+        #expect(d.tv.insertionPointColor == ContextTheme.accent)
+        #expect(!d.ext.open(d.range()))
+        #expect(!d.tv.string.contains(stretchPoints))
+    }
+
+    @Test func otherKeysDoNothingUnseenAndCommandsAreForThePage() async throws {
+        let d = try StretchDesk(page)
+        defer { d.close() }
+        d.tv.setSelectedRange(NSRange(location: (page as NSString).length, length: 0))
+        try await d.open()
+        try d.pull(to: .keyPoints)
+        d.key(51, "\u{7F}")
+        d.key(0, "a")
+        d.key(2, "d", flags: .control)
+        d.key(36, "\r", flags: .shift)
+        #expect(d.tv.string == page && d.ext.shown == stretchPoints && d.ext.session != nil)
+        #expect(!d.ext.keyDown(try #require(d.event(8, "c", flags: .command))))
+        #expect(d.ext.session == nil && d.tv.string == page && d.tv.insertionPointColor == ContextTheme.accent)
+    }
+
+    @Test func vimsNormalModeKeepsItsBlockAlone() async throws {
+        let d = try StretchDesk(page)
+        defer { d.tv.setVim(on: false); d.close() }
+        d.tv.setVim(on: true)
+        d.key(53, "\u{1B}")
+        #expect(d.tv.insertionPointColor == .clear)
+        try await d.open()
+        #expect(d.ext.escape())
+        #expect(d.tv.insertionPointColor == .clear)
+    }
+
+    /// The board's own paragraph at the text size of someone who likes it
+    /// large: its bottom edge is reached by scrolling its top away.
+    @Test func theSliderIsInSightAfterALongParagraphWasScrolledToItsEdge() async throws {
+        let long = Array(repeating: stretchParagraph, count: 9).joined(separator: " ")
+        for size in [18.0, 22.0] { try await withStretchSize(size) {
+            let d = try StretchDesk("# Call with Priya\n\n\(long)\n\nwho owns the jump box? ask Tom\n")
+            defer { d.close() }
+            let clip = try #require(d.tv.enclosingScrollView?.contentView)
+            @MainActor func isInSight(_ what: String) {
+                d.desk.pump(0.05)
+                // The view itself also covers the words of the page further down.
+                let top = d.ext.canvas.frame.minY, bottom = top + (d.ext.canvas.picture?.layout.total ?? .infinity), seen = clip.bounds
+                #expect(top >= seen.minY && bottom <= seen.maxY + 1, "\(size), \(what): \(top) to \(bottom) in \(seen)")
+            }
+            clip.scroll(to: NSPoint(x: 0, y: try d.edge(of: long).y - clip.bounds.height + 40))
+            try await d.open(long)
+            d.ext.step(-1)
+            isInSight("key points")
+            d.ext.step(-1)
+            isInSight("one line")
+            d.ext.step(1)
+            d.ext.step(1)
+            d.ext.step(-1)
+            isInSight("key points again")
+            // With the mouse, from the edge.
+            d.ext.close()
+            clip.scroll(to: NSPoint(x: 0, y: try d.edge(of: long).y - clip.bounds.height + 40))
+            try await d.open(long)
+            try d.pull(to: .keyPoints)
+            isInSight("pulled")
+        } }
+    }
+
+    /// Three lines, as most paragraphs have: no empty room in the box.
+    @Test func anEverydayParagraphsBoxEndsWithItsWords() async throws {
+        let d = try StretchDesk(page)
+        defer { d.close() }
+        try await d.open()
+        let layout = try #require(d.ext.layout())
+        #expect(layout.box == 2 * StretchLayout.pad + layout.everything)
+        for stop in [StretchStop.keyPoints, .oneLine, .keyPoints, .everything] {
+            try d.pull(to: stop)
+            #expect(d.ext.session?.stop == stop)
+        }
+    }
+
     @Test func snippetsAndWaitingChangesHaveNoGrip() async throws {
         let d = try StretchDesk(page)
         defer { d.close() }
@@ -539,9 +762,11 @@ private let page = "# Call with Priya\n\n\(stretchParagraph)\n\nwho owns the jum
                 for stop in StretchStop.allCases {
                     l.stop = stop
                     l.pulled = nil
-                    #expect(l.stop(at: stop == .everything ? l.full : l.edge(of: stop), among: StretchStop.allCases) == stop)
-                    #expect(l.region <= l.full && l.box <= l.region)
-                    for edge in stride(from: l.oneLineEdge, through: l.full, by: 7) {
+                    #expect(l.stop(at: stop == .everything ? l.full : l.place(of: stop), among: StretchStop.allCases) == stop)
+                    #expect(l.box <= l.region)
+                    if let ruler = l.ruler { #expect(ruler.top >= l.count + StretchLayout.countHeight || ruler.top + ruler.height <= l.count) }
+                    #expect(l.everythingLabel - l.keyPointsLabel >= StretchLayout.labelStep && l.keyPointsLabel - l.oneLineLabel >= StretchLayout.labelStep)
+                    for edge in stride(from: l.place(of: .oneLine), through: l.full, by: 7) {
                         l.pulled = edge
                         for label in [l.oneLineLabel, l.keyPointsLabel, l.everythingLabel] {
                             #expect(l.count >= label + 19 || l.count + 44 <= label, "\(lines) lines, \(points), edge \(edge)")

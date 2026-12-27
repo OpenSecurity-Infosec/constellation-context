@@ -21,7 +21,7 @@ private final class StretchTransport: ModelTransport, @unchecked Sendable {
 @Suite struct StretchParagraphTests {
     private func found(_ text: String, title: Bool = true, stretched: Set<String> = []) -> [String] {
         let ns = text as NSString
-        return StretchParagraphs.find(in: ns, skipsFirstLine: title) { stretched.contains($0) }.map { ns.substring(with: $0) }
+        return StretchParagraphs.find(in: ns, skipsFirstLine: title) { stretched.contains(ns.substring(with: $0)) }.paragraphs.map { ns.substring(with: $0) }
     }
 
     @Test func aLongLineIsAParagraphAndTheTitleIsNot() {
@@ -66,8 +66,29 @@ private final class StretchTransport: ModelTransport, @unchecked Sendable {
     @Test func rangesAreInUTF16AndLeaveTheLineBreakOut() {
         let body = "🙂 " + longLine(30, "né")
         let text = "T 👩‍👩‍👧\r\n\r\n\(body)\r\nend" as NSString
-        #expect(StretchParagraphs.find(in: text, skipsFirstLine: true).map { text.substring(with: $0) } == [body])
-        #expect(StretchParagraphs.find(in: "", skipsFirstLine: true).isEmpty)
+        #expect(StretchParagraphs.find(in: text, skipsFirstLine: true).paragraphs.map { text.substring(with: $0) } == [body])
+        #expect(StretchParagraphs.find(in: "", skipsFirstLine: true).paragraphs.isEmpty)
+    }
+
+    @Test func aPlaceInTheTextFindsItsParagraphAndItsLine() {
+        let long = longLine(30), text = "# T\n\nshort one\n- item\n\(long)\n\nend" as NSString
+        let page = StretchParagraphs.find(in: text, skipsFirstLine: true)
+        func line(_ words: String) -> NSRange { text.range(of: words) }
+        #expect(page.paragraphs == [line(long)])
+        #expect(page.paragraph(at: line(long).location) == line(long) && page.paragraph(at: NSMaxRange(line(long))) == line(long))
+        #expect(page.paragraph(at: line(long).location - 1) == nil && page.paragraph(at: text.length) == nil)
+        #expect(page.line(at: line("short one").location + 3) == line("short one") && page.line(at: text.length) == line("end"))
+        #expect(page.line(at: 1) == nil && page.line(at: line("item").location) == nil)
+    }
+
+    /// The quick look at a line's first letter against what each line is.
+    @Test func everyKindOfLineSpaceAndBreakIsReadAsMarkdownHasIt() {
+        let l = longLine(30)
+        for (text, wanted) in [("\u{2028}\(l)", [l]), ("x\r\(l)\ry", [l]), ("T\n1234567890. \(l)", ["1234567890. \(l)"]), ("T\n9) \(l)", []), ("T\n-\(l)", ["-\(l)"]),
+                           ("T\n-\n  \(l)\n\(l)", [l]), ("T\n   \(l)", ["   \(l)"]), ("T\n\(l)\n|-|", []), ("T\n\(l) | b\n-|-\nc | d\n\(l)", [l]),
+                           ("T\n~~~\n```\n\(l)\n~~~\n\(l)", [l]), ("T\nÉtat \(l)\n« \(l) »", ["État \(l)", "« \(l) »"])] as [(String, [String])] {
+            #expect(found(text) == wanted, "\(text.prefix(20).debugDescription)")
+        }
     }
 }
 

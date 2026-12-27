@@ -310,7 +310,7 @@ final class StretchCanvas: NSView {
             write("Technical", x: column.maxX, top: top, size: 14, line: 21, color: level > StretchRequest.ownWords ? .text : .secondary, right: true)
         }
         Self.hint(picture.hint, isMessage: picture.isMessage)
-            .draw(with: NSRect(x: column.minX, y: layout.hintTop + 2, width: Self.hintWidth(column: column.width, wide: layout.isWide), height: 400), options: .usesLineFragmentOrigin)
+            .draw(with: NSRect(x: column.minX, y: layout.hintTop + 2, width: Self.hintWidth(column: column.width, wide: layout.isHintWide), height: 400), options: .usesLineFragmentOrigin)
     }
 
     static func hint(_ text: String, isMessage: Bool) -> NSAttributedString {

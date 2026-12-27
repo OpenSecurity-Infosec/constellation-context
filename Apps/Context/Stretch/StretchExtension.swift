@@ -48,13 +48,18 @@ final class StretchExtension: EditorExtension {
         /// Who "Everything" is for. Pulling there always gives the person's
         /// own words; only the slider asks for others.
         var fullLevel = StretchRequest.ownWords
+        /// The person changed `page` since it was made shorter. The other
+        /// lengths don't have those changes, and that is said.
+        var isEdited = false
         /// `original` was kept for another note, which may be private: it
         /// comes back here, but no AI gets it.
         var isFromElsewhere = false
         /// The edge while it is pulled, and where the pull began.
         var pulled: CGFloat?
         var grab: (pointer: CGFloat, edge: CGFloat)?
+        /// How tall all of it may be, and the window's height it was made for.
         var fit: CGFloat = 0
+        var fitHeight: CGFloat = 0
         var message: String?
         /// What showed last, to dim while something else is written.
         var last: String
@@ -62,6 +67,8 @@ final class StretchExtension: EditorExtension {
 
     static let hint = "Pull the bottom edge to make it say more or less. Slide for who it’s for. Every word you pulled away comes back."
     static let hintWithoutAI = "Pull the bottom edge down, and every word you pulled away comes back."
+
+    static let hintEdited = "You changed this after it was shortened. The other lengths are made from the full text, without your changes."
 
     private struct Key: Hashable { var original: String; var level: Int }
 
@@ -82,7 +89,12 @@ final class StretchExtension: EditorExtension {
     /// The paragraph the grip is under while nothing is pulled.
     private(set) var hovered: NSRange?
     /// The paragraphs, worked out once for each text and only when needed.
-    private var found: (version: Int, ranges: [NSRange])?
+    private var page: (version: Int, revision: Int, page: StretchPage)?
+    /// What is kept for the ranges that were asked about, for the same text.
+    private var known: (version: Int, revision: Int, records: [NSRange: Kept?])?
+    private struct Kept { var record: StretchRecord; var isEdited: Bool }
+    /// Where the pointer is while the kept words are still being read.
+    private var pointed: NSPoint?
     private var textVersion = 0
     /// The room made below the paragraph: the style its last line had, the one
     /// it was given, and a place in that line.
@@ -148,28 +160,48 @@ final class StretchExtension: EditorExtension {
         guard let session, let view = textView else { return }
         // After an edit the text is ahead of `range` until `textChanged`.
         guard noteID == session.note, lines != nil || says(session.page, at: session.range, in: view) else { return close() }
+        // The text may have another size now.
+        if lines == nil { self.session?.fitHeight = 0 }
         canvas.needsDisplay = true
         placeSoon()
     }
 
     /// The page was laid out: what lies over it goes where its lines are.
     func laidOut() {
-        if session != nil { place() }
+        guard session != nil, let view = textView else { return }
+        guard view.held != nil else { return place() }
+        // An AI's change came in while it was open. It is drawn into these very
+        // lines, so what lies over them goes: at once, and its room, which is
+        // in the text's attributes, as soon as the page is laid out.
+        canvas.isHidden = true
+        grip.isHidden = true
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                if self?.textView?.held != nil { self?.close() }
+            }
+        }
     }
 
+    /// While a paragraph is open every key is for it. The caret doesn't show
+    /// then, so a letter would land somewhere nobody sees.
     func keyDown(_ event: NSEvent) -> Bool {
         guard session != nil else { return false }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        // ⌘Z takes back what shows, which is not in the text yet.
-        if flags == .command, event.charactersIgnoringModifiers == "z" { close(); return true }
-        guard flags.isEmpty else { return false }
+        if flags.contains(.command) {
+            // ⌘Z takes back what shows, which is not in the text yet. Any
+            // other command, such as Paste, is for the page as it was.
+            close()
+            return flags == .command && event.charactersIgnoringModifiers == "z"
+        }
         switch event.keyCode {
-        case 36, 76: finish()
-        case 126: step(-1)
-        case 125: step(1)
-        case 123: slideBy(-1)
-        case 124: slideBy(1)
-        default: return false
+        // Home, End and the page keys only scroll.
+        case 115, 116, 119, 121: return false
+        case 36, 76: if flags.isEmpty { finish() }
+        case 126: if flags.isEmpty { step(-1) }
+        case 125: if flags.isEmpty { step(1) }
+        case 123: if flags.isEmpty { slideBy(-1) }
+        case 124: if flags.isEmpty { slideBy(1) }
+        default: break
         }
         return true
     }
@@ -242,25 +274,61 @@ final class StretchExtension: EditorExtension {
 
     private var canAsk: Bool { session?.isFromElsewhere != true && hasKey && mayAsk() }
 
-    private func paragraphs() -> [NSRange] {
-        guard let view = textView, let text = view.textStorage?.mutableString else { return [] }
-        if let found, found.version == textVersion { return found.ranges }
-        let ledger = ledger, path = path
-        if let ledger, !ledger.isLoaded { ledger.load { [weak self] in self?.found = nil } }
-        let ranges = StretchParagraphs.find(in: text, skipsFirstLine: view.titlesFirstLine) { ledger?.record(of: $0, in: path) != nil }
-        found = (textVersion, ranges)
-        return ranges
+    /// The page's paragraphs, worked out once for each text.
+    private func stretchPage() -> StretchPage? {
+        guard let view = textView, let text = view.textStorage?.mutableString else { return nil }
+        let ledger = ledger, revision = ledger?.revision ?? 0
+        if let page, page.version == textVersion, page.revision == revision { return page.page }
+        let found = StretchParagraphs.find(in: text, skipsFirstLine: view.titlesFirstLine) { ledger?.knows($0, of: text) == true }
+        page = (textVersion, revision, found)
+        return found
     }
 
-    private func record(of range: NSRange) -> StretchRecord? {
-        guard let text = textView?.textStorage?.mutableString, NSMaxRange(range) <= text.length else { return nil }
-        let words = text.substring(with: range)
-        return ledger?.record(of: words, in: path).flatMap { $0.original == words ? nil : $0 }
+    /// The paragraph at a place: a line that was made shorter however short it
+    /// is, also when it was changed since, or else a long one.
+    private func paragraph(at index: Int) -> NSRange? {
+        guard let page = stretchPage() else { return nil }
+        let paragraph = page.paragraph(at: index)
+        if let line = page.line(at: index), line != paragraph, fullText(for: line) != nil { return line }
+        return paragraph
+    }
+
+    /// The full text of what stands there, when it was made shorter.
+    private func fullText(for range: NSRange) -> Kept? {
+        guard let ledger, let text = textView?.textStorage?.mutableString, NSMaxRange(range) <= text.length else { return nil }
+        if let known, known.version == textVersion, known.revision == ledger.revision {
+            if let kept = known.records[range] { return kept }
+        } else {
+            known = (textVersion, ledger.revision, [:])
+        }
+        let words = text.substring(with: range), path = path
+        var found: Kept?
+        if let record = ledger.record(of: words, in: path) {
+            if !record.original.utf8.elementsEqual(words.utf8) { found = Kept(record: record, isEdited: false) }
+        } else if let record = ledger.edited(words, in: path), !isInNote(record, besides: range, text) {
+            found = Kept(record: record, isEdited: true)
+        }
+        known?.records[range] = .some(found)
+        return found
+    }
+
+    /// The short or the full text of a record has its own place in the note,
+    /// so what stands in `range` only sounds like it.
+    private func isInNote(_ record: StretchRecord, besides range: NSRange, _ text: NSString) -> Bool {
+        let after = NSMaxRange(range), others = [NSRange(location: 0, length: range.location), NSRange(location: after, length: text.length - after)]
+        for words in [record.text, record.original] where others.contains(where: { text.range(of: words, options: .literal, range: $0).location != NSNotFound }) {
+            return true
+        }
+        let length = record.original.utf16.count
+        return stretchPage()?.paragraphs.contains { other in
+            NSIntersectionRange(other, range).length == 0 && other.length > length / 2 && other.length < length * 2
+                && StretchLedger.isAlike(text.substring(with: other), record.original)
+        } == true
     }
 
     /// Something would come of pulling it: it can be asked about, or its words
     /// are kept here.
-    private func canPull(_ range: NSRange) -> Bool { canAsk || record(of: range) != nil }
+    private func canPull(_ range: NSRange) -> Bool { canAsk || fullText(for: range) != nil }
 
     private func says(_ words: String, at range: NSRange, in view: NSTextView) -> Bool {
         guard let text = view.textStorage?.mutableString, NSMaxRange(range) <= text.length else { return false }
@@ -278,17 +346,36 @@ final class StretchExtension: EditorExtension {
 
     /// The pointer near a paragraph's bottom edge brings the grip.
     func hover(at point: NSPoint?) {
+        pointed = point
         guard session == nil else { return }
-        guard let point, NSEvent.pressedMouseButtons == 0, isPage, let view = textView, let column else { return hideGrip() }
+        guard let point, NSEvent.pressedMouseButtons == 0, isPage, let column else { return hideGrip() }
         if !grip.isHidden, grip.frame.contains(point) { return NSCursor.resizeUpDown.set() }
         guard point.x >= column.minX, point.x <= column.maxX else { return hideGrip() }
-        let index = view.characterIndexForInsertion(at: point)
-        let near = paragraphs().filter { $0.location - 2 <= index && index <= NSMaxRange($0) + 2 }
-        guard let range = near.first(where: { range in
-            guard let lines = lines(of: range) else { return false }
-            return point.y >= lines.bottom - 10 && point.y <= lines.bottom + 14
-        }), canPull(range) else { return hideGrip() }
+        // A paragraph that was made shorter must be known as one.
+        if let ledger, !ledger.isLoaded {
+            hideGrip()
+            return ledger.load { [weak self] in self?.hover(at: self?.pointed) }
+        }
+        // Where the line is costs nothing; only then is the page looked through.
+        guard let line = line(endingAt: point), let range = paragraph(at: line.location), NSMaxRange(range) == NSMaxRange(line), canPull(range) else { return hideGrip() }
         show(gripUnder: range)
+    }
+
+    /// The line of the text whose bottom edge the pointer is at.
+    private func line(endingAt point: NSPoint) -> NSRange? {
+        guard let view = textView, let text = view.textStorage?.mutableString else { return nil }
+        // Below its last line the pointer is already in the next one, or in the
+        // empty one between.
+        var place = view.characterIndexForInsertion(at: point)
+        for _ in 0..<3 {
+            var start = 0, end = 0
+            text.getLineStart(&start, end: nil, contentsEnd: &end, for: NSRange(location: min(place, text.length), length: 0))
+            let range = NSRange(location: start, length: end - start)
+            if let lines = lines(of: range), point.y >= lines.bottom - 10, point.y <= lines.bottom + 14 { return range }
+            guard start > 0 else { return nil }
+            place = start - 1
+        }
+        return nil
     }
 
     private func show(gripUnder range: NSRange) {
@@ -311,24 +398,25 @@ final class StretchExtension: EditorExtension {
     @discardableResult
     func openAtCaret() -> String? {
         guard session == nil else { return nil }
-        guard isPage, let caret = textView?.selectedRange().location,
-              let range = paragraphs().first(where: { $0.location <= caret && caret <= NSMaxRange($0) })
-        else { return "Put the caret in a longer paragraph to stretch it." }
+        ledger?.loadNow()
+        guard isPage, let caret = textView?.selectedRange().location, let range = paragraph(at: caret) else { return "Put the caret in a longer paragraph to stretch it." }
         if open(range) { return nil }
         return hasKey ? AIActionError.privateNote.message : ModelError.missingKey.message
     }
 
     @discardableResult
     func open(_ range: NSRange) -> Bool {
-        guard session == nil, isPage, canPull(range), let view = textView, let text = view.textStorage?.mutableString, NSMaxRange(range) <= text.length else { return false }
+        guard session == nil, isPage else { return false }
+        ledger?.loadNow()
+        guard canPull(range), let view = textView, let text = view.textStorage?.mutableString, NSMaxRange(range) <= text.length else { return false }
         // Faded words of the writer make room in the same lines.
         for part in view.extensions where part !== self { _ = part.escape() }
-        let words = text.substring(with: range), record = record(of: range)
+        let words = text.substring(with: range), kept = fullText(for: range), record = kept?.record
         let stop = record?.stop ?? .everything, level = record?.level ?? StretchRequest.ownWords, path = path
         session = Session(
             note: noteID, range: range, page: words, original: record?.original ?? words, startStop: stop, startLevel: level,
             stop: stop, level: level, fullLevel: stop == .everything ? level : StretchRequest.ownWords,
-            isFromElsewhere: record.map { path == nil || $0.path != path } ?? false, last: words)
+            isEdited: kept?.isEdited == true, isFromElsewhere: record.map { path == nil || $0.path != path } ?? false, last: words)
         hovered = nil
         scrolled = view.enclosingScrollView.map { ($0.contentView.bounds.minY, $0.contentView.bounds.minY) }
         view.window?.makeFirstResponder(view)
@@ -370,7 +458,7 @@ final class StretchExtension: EditorExtension {
 
     func pull(to y: CGFloat) {
         guard let grab = session?.grab, let layout = layout() else { return }
-        let edge = min(max(grab.edge + y - grab.pointer, layout.oneLineEdge), layout.full)
+        let edge = min(max(grab.edge + y - grab.pointer, layout.place(of: .oneLine)), layout.full)
         session?.pulled = edge
         choose(layout.stop(at: edge, among: stops))
         place()
@@ -388,6 +476,8 @@ final class StretchExtension: EditorExtension {
 
     private func choose(_ stop: StretchStop) {
         guard let now = session, now.stop != stop else { return }
+        // Its top may have been scrolled out of sight to get at its edge.
+        if now.stop == .everything, now.grab == nil { measureFit() }
         session?.stop = stop
         // Pulled all the way it is always the person's own words again.
         if stop == .everything { session?.fullLevel = StretchRequest.ownWords }
@@ -582,7 +672,7 @@ final class StretchExtension: EditorExtension {
     /// held; and what isn't written yet can't be put anywhere.
     func finish() {
         guard let now = session, now.grab == nil, let view = textView else { return }
-        guard let words = shown, !words.utf8.elementsEqual(now.page.utf8), noteID == now.note, says(now.page, at: now.range, in: view) else { return close() }
+        guard let words = shown, !words.utf8.elementsEqual(now.page.utf8), view.held == nil, noteID == now.note, says(now.page, at: now.range, in: view) else { return close() }
         if !words.utf8.elementsEqual(now.original.utf8) {
             let record = StretchRecord(at: Date(), path: path, text: words, original: now.original, stop: now.stop, level: level(of: now.stop, in: now))
             guard ledger?.keep(record) == true else {
@@ -620,9 +710,10 @@ final class StretchExtension: EditorExtension {
         canvas.picture = nil
         hideGrip()
         guard let view = textView else { return }
-        view.insertionPointColor = ContextTheme.accent
+        // Vim's block has no caret beside it.
+        if let vim = view.vim { vim.refresh() } else { view.insertionPointColor = ContextTheme.accent }
         takeRoomBack()
-        if view.heightForChips != 0 { view.heightForChips = 0 }
+        if view.held != nil { view.needsLayout = true } else if view.heightForChips != 0 { view.heightForChips = 0 }
     }
 
     // MARK: - Where it goes
@@ -649,14 +740,26 @@ final class StretchExtension: EditorExtension {
             end.layoutFragmentFrame.minY + bottom.typographicBounds.minY + origin + natural + lead)
     }
 
-    /// How tall the whole may be so that the slider stays in sight.
-    private func measureFit() {
-        guard let view = textView, let session, let lines = lines(of: session.range), let visible = view.enclosingScrollView?.contentView.bounds else { return }
-        let below = layout()?.below ?? 138
-        self.session?.fit = visible.maxY - (lines.top - StretchLayout.pad) - below - 48
+    /// Where the page goes back to: where it was when the paragraph was
+    /// opened, or where the person has scrolled to since.
+    private func home(_ clip: NSClipView) -> CGFloat {
+        let now = clip.bounds.minY
+        return scrolled.flatMap { abs($0.to - now) < 1 ? $0.from : nil } ?? now
     }
 
-    private func hintText(_ session: Session) -> String { session.message ?? (hasSlider ? Self.hint : Self.hintWithoutAI) }
+    /// How tall the whole may be so that the slider stays in sight. When the
+    /// top is out of sight now, `reveal` brings it to the top of the page.
+    private func measureFit() {
+        guard let view = textView, let session, let lines = lines(of: session.range), let clip = view.enclosingScrollView?.contentView else { return }
+        let below = layout()?.below ?? 138
+        let top = max(view.topFade, lines.top - StretchLayout.pad - home(clip))
+        self.session?.fit = clip.bounds.height - top - below - 48
+        self.session?.fitHeight = clip.bounds.height
+    }
+
+    private func hintText(_ session: Session) -> String {
+        session.message ?? (session.isEdited ? Self.hintEdited : hasSlider ? Self.hint : Self.hintWithoutAI)
+    }
 
     private var hasSlider: Bool { canAsk }
 
@@ -671,7 +774,7 @@ final class StretchExtension: EditorExtension {
         let everything = height(words(.everything, in: session) ?? session.original, or: line)
         let isWide = view.bounds.width - column.maxX >= StretchLayout.side + 16 + 14 + 76
         let hint = StretchCanvas.hint(hintText(session), isMessage: false).boundingRect(
-            with: NSSize(width: StretchCanvas.hintWidth(column: column.width, wide: isWide), height: 400), options: .usesLineFragmentOrigin).height
+            with: NSSize(width: StretchCanvas.hintWidth(column: column.width, wide: isWide && hasSlider), height: 400), options: .usesLineFragmentOrigin).height
         return StretchLayout(
             oneLine: height(words(.oneLine, in: session), or: line),
             keyPoints: height(words(.keyPoints, in: session), or: line * max(2, min(4, (everything / line / 6).rounded()))),
@@ -685,19 +788,24 @@ final class StretchExtension: EditorExtension {
         RunLoop.main.perform(inModes: [.common]) { [weak self] in
             MainActor.assumeIsolated {
                 self?.willPlace = false
-                self?.place()
-                self?.makeRoom()
+                guard let self, self.session != nil else { return }
+                // A new look gives the page its caret back.
+                self.textView?.insertionPointColor = .clear
+                self.place()
+                self.makeRoom()
             }
         }
     }
 
     private func place() {
+        guard textView?.held == nil else { return }
+        if let height = textView?.enclosingScrollView?.contentView.bounds.height, let session, session.fitHeight != height { measureFit() }
         guard let session, let view = textView, let column, let lines = lines(of: session.range), let layout = layout() else { return }
         let words = shown, text = words ?? session.last
         let picture = StretchCanvas.Picture(
             layout: layout, column: column, words: text.utf8.elementsEqual(session.page.utf8) ? .page : .over(StretchText.attributed(text)),
             isWaiting: words == nil, stops: stops, count: StretchParagraphs.words(in: text), of: StretchParagraphs.words(in: session.original),
-            hint: hintText(session), isMessage: session.message != nil)
+            hint: hintText(session), isMessage: session.message != nil || session.isEdited)
         // Never less than what it lies over.
         let natural = lines.bottom - lines.top + 2 * StretchLayout.pad
         let frame = NSRect(x: 0, y: (lines.top - StretchLayout.pad).rounded(), width: view.bounds.width, height: ceil(max(layout.total, natural)))
@@ -760,8 +868,7 @@ final class StretchExtension: EditorExtension {
     private func reveal() {
         guard let session, let view = textView, let clip = view.enclosingScrollView?.contentView, let layout = canvas.picture?.layout, !canvas.isHidden else { return }
         let now = clip.bounds.minY
-        // Scrolled by hand since: from there.
-        let from = scrolled.flatMap { abs($0.to - now) < 1 ? $0.from : nil } ?? now
+        let from = home(clip)
         let height = clip.bounds.height, top = canvas.frame.minY - view.topFade, bottom = canvas.frame.minY + layout.total
         var to = max(from, bottom - height)
         // All of a long one is taller than the window: then its edge counts.
