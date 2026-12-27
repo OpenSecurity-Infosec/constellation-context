@@ -55,7 +55,24 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
     static let run = "@RUN@"
     static var urls: [String] = []
     static var done = 0
-    static var answer: ((Int?) -> Void)?
+    static var buttons: [Int: CGRect] = [:]
+    static var clicked = 0
+    static var handled = 0
+
+    // Drive the actual control in this panel only. The panel's hosting
+    // view is flipped; AppKit expects mouse locations in window space.
+    static func click(_ index: Int, on panel: NSPanel?) {
+        guard let panel, panel.isVisible, let view = panel.contentView,
+              let rect = buttons[index], !rect.isEmpty else { return }
+        let point = view.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        for kind in [NSEvent.EventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else { return }
+            panel.sendEvent(event)
+        }
+        clicked = done
+    }
 
     /// Before anything else: the person's own files, the clipboard and the
     /// network are out of reach, or the app ends here.
@@ -93,8 +110,11 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
         done = number
         switch order["do"] as? String {
         case "hide": main.window.orderOut(nil)
-        case "open": main.pageRequests.openOfferedPage()
-        case "answer": answer?(order["choice"] as? Int)
+        case "prompt": main.prompt.open()
+        case "closePrompt": main.prompt.close()
+        case "undoSaved": main.editor.view?.heldPage?.undoSaved()
+        case "open": click(0, on: main.pageRequests.panel)
+        case "answer": click(order["choice"] as? Int ?? -1, on: main.pageRequests.panel)
         case "select":
             if let page = main.editor.view, let words = order["text"] as? String {
                 let range = (page.string as NSString).range(of: words, options: .backwards)
@@ -128,7 +148,7 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
 
     private static func write(_ app: ContextAppDelegate) {
         var state: [String: Any] = [
-            "pid": Int(ProcessInfo.processInfo.processIdentifier), "urls": urls, "done": done,
+            "pid": Int(ProcessInfo.processInfo.processIdentifier), "urls": urls, "done": done, "clicked": clicked, "handled": handled,
             "active": NSApp.isActive, "ready": app.main != nil, "dialog": NSApp.modalWindow != nil,
         ]
         if let main = app.main {
@@ -143,6 +163,7 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
             state["handoff"] = main.handoffNotice
             state["offered"] = main.pageRequests.panel?.isVisible == true
             state["panelKey"] = main.pageRequests.panel?.isKeyWindow == true
+            state["promptFocus"] = main.window.firstResponder === main.prompt.field
             if let root = main.hosting?.rootView {
                 state["maker"] = root.maker
                 state["opener"] = root.opener
@@ -153,6 +174,8 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
                 state["loaded"] = model.isReady && model.contents.allSatisfy { if case .words? = $0 { true } else { false } }
             }
             if let page = main.editor.view {
+                state["pending"] = page.heldPage?.waiting?.changes ?? 0
+                state["savedBy"] = page.heldPage?.savedBy
                 state["hidden"] = page.collapsedHeader
                 state["links"] = page.sourcesRow?.buttons.filter { $0.isEnabled && $0.window === main.window }.compactMap { $0.link.path } ?? []
                 state["scroll"] = page.enclosingScrollView?.contentView.bounds.origin.y
@@ -195,11 +218,13 @@ def set_apart():
          "        if service != \"\" { throw VaultError.unavailable(\"test\") }\n        let base")
     main = "Apps/Context/ContextAppMain.swift"
     swap(main, "    private var main: ContextWindowController?", "    var main: ContextWindowController?")
-    # Drive the exact callback the choices use, only in this disposable app.
-    swap("Apps/Context/PageRequests.swift", "        self.panel = panel\n",
-         "        self.panel = panel\n        ShowNoteProbe.answer = finish\n")
+    # Measure SwiftUI's laid-out button frames. Leave the actions untouched.
+    for identifier, index in [("page.dismiss", "-1"), (r"page.choice.\(i)", "i")]:
+        marker = f'.accessibilityIdentifier("{identifier}")'
+        measure = '.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { ShowNoteProbe.buttons[' + index + '] = $0 }'
+        swap("Apps/Context/PageRequests.swift", marker, marker + measure)
     swap("Apps/Context/PageRequests.swift", "            self.panel = nil\n",
-         "            self.panel = nil\n            ShowNoteProbe.answer = nil\n")
+         "            self.panel = nil\n            ShowNoteProbe.handled = ShowNoteProbe.done\n            ShowNoteProbe.buttons.removeAll()\n")
     swap("Apps/Context/ContextWindowController.swift", "private var hosting: NSHostingView<ContextEditorRoot>?", "var hosting: NSHostingView<ContextEditorRoot>?")
     swap(main, "    static func main() {\n", "    static func main() {\n        ShowNoteProbe.lockDown()\n")
     swap(main, "        app.delegate = delegate\n", "        app.delegate = delegate\n        ShowNoteProbe.start(delegate)\n")
@@ -332,7 +357,14 @@ def order(what, **more):
     part = RUN / "order.part"
     part.write_text(json.dumps({"number": orders, "do": what, **more}))
     part.rename(ORDER)
-    return wait(lambda s: s["done"] >= orders, 20)
+    now = wait(lambda s: s["done"] >= orders, 20)
+    if what in ("open", "answer"):
+        # A subsequent request may already have its own panel.
+        handled = now.get("clicked") == orders and now.get("handled") == orders
+        check(f"{what}: the panel handled the mouse click", handled, now)
+        if not handled:
+            sys.exit("The panel did not handle the click.")
+    return now
 
 
 failed = []
@@ -448,6 +480,9 @@ def verify():
     check("keys go in at the end of the note", now.get("text") == page_text + "xyz", now)
     reply = tool("show_note", path=second["path"])
     now = wait(lambda s: len(s["urls"]) == 5)
+    if now.get("offered"):
+        check("recent input: waiting for a click with focus intact", now.get("focus") and not now.get("panelKey"), now)
+        now = order("open")
     on_note("after typing, again", now, second["path"], page_text + "xyz", 5)
     saved = notes()
     check("what was typed is saved in that note only",
@@ -473,10 +508,37 @@ def verify():
     now = order("escape")
     check("Escape restored note, scroll, selection and editor focus", "step" not in now and now.get("focus") and
           all(now.get(k) == previous.get(k) for k in ("note", "text", "scroll", "caret")) and notes() == saved, now)
+    verify_delayed_access()
     if "--servitor" in sys.argv:
         verify_servitor(sys.argv[3])
     else:
         verify_page_exchange(second["path"], "xyz")
+
+
+def verify_delayed_access():
+    """Revoke permission in a separate saved note while Open is on screen."""
+    print("\n-- Delayed note delivery")
+    for confirm in (False, True):
+        label = "confirmed delivery" if confirm else "named link"
+        path = f"Scratch/Offer-{int(confirm)}.md"
+        target = VAULT / path
+        pack = "---\ntype: pack\nclient_data: true\nallowed_ais: [show-note-check]\n---\nExample\n"
+        target.write_text(pack)
+        before = order("prompt")
+        reply = tool("show_note", path=path, confirm=confirm)
+        now = wait(lambda s: s.get("offered"), 8)
+        requested = reply.get("structuredContent", {}).get("waiting") if confirm else shown(reply)
+        check(f"{label}: offered while the prompt keeps focus", requested and now.get("offered") and
+              now.get("promptFocus") and not now.get("panelKey"), reply)
+        if not now.get("offered"):
+            order("closePrompt")
+            return
+        target.write_text(pack.replace("[show-note-check]", "[other]"))
+        now = order("open")
+        check(f"{label}: Open respects revoked access and leaves the prompt alone",
+              not now.get("offered") and now.get("promptFocus") and not now.get("dialog") and
+              all(now.get(k) == before.get(k) for k in ("note", "text", "scroll", "caret")), now)
+        order("closePrompt")
 
 
 def verify_servitor(checkout):
@@ -549,6 +611,17 @@ def verify_servitor(checkout):
         config = json.loads(settings.read_text())
         config["ais"] = {"known": {"servitor": {"may": level}}, "trustedEditsSaveRightAway": True}
         settings.write_text(json.dumps(config))
+        if result == "saved":
+            # Start watching before the final answer replaces the suggestion.
+            STATE.unlink(missing_ok=True)
+            ORDER.unlink(missing_ok=True)
+            tool("show_note", path=task)
+            now = wait(lambda s: s.get("note") == task and s.get("pending") == 1, 15)
+            check("handoff: one suggestion on the unchanged page", now.get("pending") == 1 and
+                  now.get("text") == original and now.get("focus"), now)
+            if now.get("note") != task:
+                return
+            cursor = order("caret", at=now["text"].index("venue"))
         done = sh("swift", "test", "--skip-build", "--filter", "isolatedContextDisplay", cwd=project,
                   env=dict(env, TEST_HANDOFF_RESULT=result), timeout=100)
         check(f"handoff: {result}", done.returncode == 0 and "isolatedContextDisplay() passed" in done.stdout + done.stderr,
@@ -557,38 +630,95 @@ def verify_servitor(checkout):
             check(f"{result}: no saved edit", page(task) == original)
         else:
             check(f"{result}: one answer under the unchecked line", page(task).rstrip() == original.rstrip() + "\n  - Servitor: The old mill")
+        if result == "saved":
+            now = wait(lambda s: s.get("savedBy") and s.get("pending") == 0 and s.get("text") == page(task), 12)
+            check("handoff: the saved answer replaces the suggestion without moving the cursor",
+                  now.get("savedBy") == "servitor" and now.get("pending") == 0 and now.get("text") == page(task) and
+                  now.get("focus") and all(now.get(k) == cursor.get(k) for k in ("note", "caret", "scroll")), now)
+    quit_app()
 
     print("\n-- Review the handed plan across fresh clients")
+    STATE.unlink(missing_ok=True)
+    ORDER.unlink(missing_ok=True)
+    tool("show_note", path=plan)
+    now = wait(lambda s: s.get("note") == plan and s.get("focus"), 20)
+    check("plan: back in the editor", now.get("note") == plan and now.get("focus"), now)
+    if now.get("note") != plan:
+        return
     env["TEST_DISPLAY_TIME"] = str(time.time())
-    for step in ("Capacity", "Access", "end", "finished"):
+    first = "Servitor (working): Reviewed Capacity"
+    with ThreadPoolExecutor(max_workers=1) as reviews:
+        result = reviews.submit(sh, "swift", "test", "--skip-build", "--filter", "isolatedContextDisplay",
+                                cwd=project, env=dict(env, TEST_PLAN_STEP="Capacity", TEST_EDIT_DURING_REVIEW="1"), timeout=100)
+        taken = RUN / "capacity-taken"
+        wait(lambda _: taken.exists() or result.done(), 30)
+        in_progress = taken.exists() and not result.done() and first not in page(plan)
+        check("plan: Capacity taken and awaiting its report", in_progress)
+        if in_progress:
+            order("select", text="Price")
+            order("type", text="~~Price~~")
+            edited = wait(lambda s: "[ ] ~~Price~~" in s.get("text", "") and s["text"] == page(plan), 10)
+            saved = "[ ] ~~Price~~" in page(plan) and first not in page(plan) and not result.done()
+            check("plan: crossed out and saved before Capacity finished", saved, edited)
+            if saved:
+                (RUN / "price-edited").touch(exist_ok=False)
+        done = result.result(timeout=105)
+        check("plan: same caller receives Access next", in_progress and done.returncode == 0 and
+              "isolatedContextDisplay() passed" in done.stdout + done.stderr, (done.stdout + done.stderr)[-1400:])
+    if not in_progress or done.returncode:
+        return
+    now = wait(lambda s: first in s.get("text", ""), 12)
+    check("plan: incoming review preserves typing position", now.get("text", "").count(first) == 1 and
+          now.get("focus") and all(now.get(k) == edited.get(k) for k in ("note", "caret", "scroll")), now)
+    before = order("caret", at=now["text"].index("Venue"))
+    now = order("plan")
+    check("plan: menu resumed the review without moving the cursor",
+          "Ready to continue" in now.get("handoff", "") and now.get("focus") and
+          now.get("caret") == before.get("caret") and now.get("scroll") == before.get("scroll"), now)
+    quit_app()
+    env["TEST_DISPLAY_TIME"] = str(time.time())
+    for step in ("Access", "end", "finished"):
         done = sh("swift", "test", "--skip-build", "--filter", "isolatedContextDisplay", cwd=project,
                   env=dict(env, TEST_PLAN_STEP=step), timeout=100)
         check(f"plan: {step}", done.returncode == 0 and "isolatedContextDisplay() passed" in done.stdout + done.stderr,
               (done.stdout + done.stderr)[-1400:])
-        if step == "Capacity":
-            # Reopen the disposable plan and edit with the review in progress.
-            STATE.unlink(missing_ok=True)
-            ORDER.unlink(missing_ok=True)
-            tool("show_note", path=plan)
-            now = wait(lambda s: s.get("note") == plan and s.get("focus"), 20)
-            check("plan: first review in the editor", now.get("note") == plan and
-                  now.get("text", "").count("Servitor (working): Reviewed Capacity") == 1, now)
-            if now.get("note") != plan:
-                return
-            order("select", text="Price")
-            now = order("type", text="~~Price~~")
-            check("plan: crossed out in the editor", "[ ] ~~Price~~" in now.get("text", ""), now)
-            before = order("caret", at=now["text"].index("Venue"))
-            now = order("plan")
-            check("plan: menu resumed the review without moving the cursor",
-                  "Ready to continue" in now.get("handoff", "") and now.get("focus") and
-                  now.get("caret") == before.get("caret") and now.get("scroll") == before.get("scroll"), now)
-            quit_app()
-            env["TEST_DISPLAY_TIME"] = str(time.time())
     reviewed = page(plan)
     check("plan: crossed-out step skipped, exactly two reviews and one summary",
           "[ ] ~~Price~~" in reviewed and reviewed.count("Servitor (working):") == 2 and
           reviewed.count("Servitor: Review complete") == 1 and "[ ] Plan: Venue" in reviewed)
+    verify_turn_undo(project, env)
+
+
+def verify_turn_undo(project, env):
+    print("\n-- Undo a saved Servitor turn in the running editor")
+    task = make("# Shared\n\n- [ ] Find a venue\nMy notes", "shared-task")["path"]
+    original = page(task)
+    STATE.unlink(missing_ok=True)
+    ORDER.unlink(missing_ok=True)
+    tool("show_note", path=task)
+    now = wait(lambda s: s.get("note") == task and s.get("focus"), 20)
+    check("undo: shared page open", now.get("note") == task and now.get("text") == original, now)
+    if now.get("note") != task:
+        return
+    order("caret", at=original.index("venue"))
+    order("hand")
+    order("caret", at=len(original))
+    done = sh("swift", "test", "--skip-build", "--filter", "isolatedContextDisplay", cwd=project,
+              env=dict(env, TEST_DISPLAY_TIME=str(time.time()), TEST_HANDOFF_RESULT="saved"), timeout=100)
+    check("undo: fresh saved turn", done.returncode == 0 and "isolatedContextDisplay() passed" in done.stdout + done.stderr,
+          (done.stdout + done.stderr)[-1400:])
+    answer = original.replace("\nMy notes", "\n  - Servitor: The old mill\nMy notes")
+    now = wait(lambda s: s.get("savedBy") and s.get("text") == answer, 12)
+    check("undo: answer arrived above the insertion point", now.get("savedBy") == "servitor" and
+          now.get("text") == answer and now.get("focus") and now.get("caret") == [len(answer), 0], now)
+    if not now.get("savedBy"):
+        return
+    later = " today"
+    typed = order("type", text=later)
+    check("undo: later typing kept Undo available", typed.get("text") == answer + later and typed.get("savedBy"), typed)
+    now = order("undoSaved")
+    check("undo: just the answer went away, including on disk", now.get("text") == page(task) == original + later and
+          now.get("focus") and now.get("caret") == [len(original + later), 0] and not now.get("savedBy"), now)
 
 
 def verify_servitor_exchange(project, env, path):
