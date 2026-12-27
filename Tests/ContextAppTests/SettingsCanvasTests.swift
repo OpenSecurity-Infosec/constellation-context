@@ -338,7 +338,7 @@ import Testing
 
     @Test func theModelsTabListsOnlyJobsTheAppCalls() {
         let raws = ModelsTabView.jobs.map(\.raw)
-        #expect(raws == ["suggest", "fillIn", "read", "ask"], "circle and ask sends its picture as `ask`, so nothing calls a job for pictures")
+        #expect(raws == ["suggest", "fillIn", "read", "ask", "stretch"], "circle and ask sends its picture as `ask`, so nothing calls a job for pictures")
         #expect(ModelsTabView.displayName("claude-opus-5-6") == "Opus 5.6")
         #expect(ModelsTabView.displayName("some-other-model") == "some-other-model")
         #expect(ModelsTabView.tokensText(30_000) == "30k tokens")
