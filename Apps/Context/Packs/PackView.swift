@@ -27,8 +27,8 @@ struct PackView: View {
                                 PackHead(model: model, scale: scale)
                                 PackList(model: model, scale: scale)
                             }
-                                .padding(.top, 32).padding(.bottom, 40)
-                                .padding(.leading, layout.leading).padding(.trailing, PackLayout.gap)
+                            .padding(.top, 32).padding(.bottom, 40)
+                            .padding(.leading, layout.leading).padding(.trailing, PackLayout.gap)
                         }
                         Rectangle().fill(Color.ctx(.line)).frame(width: 1).padding(.top, 12).padding(.bottom, 64)
                         VStack(alignment: .leading, spacing: 0) {

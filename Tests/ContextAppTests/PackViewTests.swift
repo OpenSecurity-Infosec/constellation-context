@@ -491,7 +491,8 @@ import Testing
         if way == "Esc" || way == "nothing left" {
             try await desk.files.until("the old name") { desk.pack.name == "New pack" }
             desk.library.saveNow()
-            #expect(desk.library.basePath(of: id) == "Scratch/New pack.md" && (try desk.file()).hasSuffix("---\n# New pack\n"))
+            let written = try desk.file()
+            #expect(desk.library.basePath(of: id) == "Scratch/New pack.md" && written.hasSuffix("---\n# New pack\n"))
             return
         }
         try await desk.files.until("the new name") { desk.library.basePath(of: id) == "Scratch/Larkspur.md" }
