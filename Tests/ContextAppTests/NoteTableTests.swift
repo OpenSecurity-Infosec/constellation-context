@@ -124,6 +124,7 @@ final class TableDesk {
             let page = front + body, found = parts(page)
             #expect(text(found.title, page) == title, "\(body.debugDescription)")
             #expect(text(found.header, page) == front + hidden, "\(body.debugDescription)")
+            #expect((found.untitled != nil) == body.contains("A paragraph"))
         }
         // An empty line made since the note was opened is shown.
         #expect(text(PageParts((front + "\n# T\n") as NSString, hidesBlank: false).header, front) == front)

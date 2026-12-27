@@ -14,6 +14,8 @@ struct PageParts: Equatable {
     var title: NSRange?
     /// The title was taken away and the caret is still there, for another one.
     var isTitleBlank = false
+    /// The first words after the front matter, when they are no title.
+    var untitled: NSRange?
     /// The empty line right after that title.
     var blankAfterTitle: NSRange?
     var tables: [Table] = []
@@ -70,11 +72,13 @@ struct PageParts: Equatable {
                 header = NSRange(location: 0, length: body)
                 self.hidesBlank = body > end
                 properties = ShownProperty.all(document, in: text.substring(to: end) as NSString)
-                fixed = first < length ? NSMaxRange(text.lineRange(for: NSRange(location: first, length: 0))) : length
+                if first < length { untitled = text.lineRange(for: NSRange(location: first, length: 0)) }
+                fixed = untitled.map(NSMaxRange) ?? length
             }
         }
         tables = Self.tables(text, from: header.map(NSMaxRange) ?? 0)
         if let line = title, tables.contains(where: { $0.lines.location == line.location }) { title = nil }
+        if let line = untitled, title?.location == line.location || tables.contains(where: { $0.lines.location == line.location }) { untitled = nil }
         if let line = title, NSMaxRange(line) < length {
             let next = text.lineRange(for: NSRange(location: NSMaxRange(line), length: 0))
             if Self.isBlank(text, next), NSMaxRange(next) < length { blankAfterTitle = next }

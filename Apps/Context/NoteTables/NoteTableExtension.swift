@@ -63,7 +63,7 @@ final class NoteTableExtension: EditorExtension {
         var isBelowTail = false
     }
 
-    private enum Piece: Hashable { case header, title, blank, table(Int), tail }
+    private enum Piece: Hashable { case header, title, untitled, blank, table(Int), tail }
     private var dressed: [Piece: Dress] = [:]
     private var length = 0
     private var needsWhole = false
@@ -277,6 +277,7 @@ final class NoteTableExtension: EditorExtension {
         var all: [(Piece, NSRange)] = []
         if let header = parts.header { all.append((.header, header)) }
         if let title = parts.title { all.append((.title, title)) }
+        if let words = parts.untitled { all.append((.untitled, words)) }
         if let blank = parts.blankAfterTitle { all.append((.blank, blank)) }
         if isShowingTables { all += parts.tables.enumerated().map { (.table($0.offset), $0.element.lines) } }
         // After the others: it only adds to how they look.
@@ -288,6 +289,7 @@ final class NoteTableExtension: EditorExtension {
         switch piece {
         case .header: Dress(isOpen: now.header, height: parts.title == nil && !isTitleDue ? shownHeight : 0)
         case .title: Dress(isOpen: now.title, height: shownHeight)
+        case .untitled: Dress()
         case .blank: Dress(height: shownHeight)
         case .table(let index): Dress(isOpen: now.tables.contains(index), height: height(ofTable: index), isBelowTail: now.hasTail && index == parts.tables.count - 1)
         case .tail: Dress(height: height(ofTable: parts.tables.count - 1))
@@ -320,6 +322,11 @@ final class NoteTableExtension: EditorExtension {
             switch piece {
             case .header: style(header: range, look, storage)
             case .title: style(title: range, look, storage)
+            case .untitled:
+                // The page may have taken it for the title.
+                if storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont == ContextTheme.titleFont {
+                    storage.addAttributes([.font: ContextTheme.bodyFont, .paragraphStyle: ContextTheme.bodyParagraph(prose: true)], range: range)
+                }
             case .blank: style(blank: range, look, storage)
             case .table: style(table: range, look, storage)
             case .tail: style(tail: range, room: gapAbove + look.height + gapBelow, storage)
