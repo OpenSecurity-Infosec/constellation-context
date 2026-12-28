@@ -554,6 +554,16 @@ extension Desk {
         #expect(tv.string == text)
     }
 
+    /// A name in the line goes on to the next change, but for the line the
+    /// person is writing in, behind it.
+    @Test func aNameLeavesTheLineItIsIn() {
+        let line = NSRange(location: 10, length: 50), old = NSRange(location: 30, length: 5)
+        #expect(!EditorHeld.isBeingWritten(old, caret: nil, line: nil))
+        #expect(!EditorHeld.isBeingWritten(old, caret: 10, line: line))
+        #expect(EditorHeld.isBeingWritten(old, caret: 30, line: line) && EditorHeld.isBeingWritten(old, caret: 45, line: line))
+        #expect(!EditorHeld.isBeingWritten(old, caret: 80, line: NSRange(location: 60, length: 30)))
+    }
+
     // MARK: - Two AIs, private notes
 
     @Test func twoAIsHaveTheirOwnNamesAndColors() async throws {

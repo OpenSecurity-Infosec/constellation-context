@@ -136,13 +136,11 @@ final class EditorHeld: NSObject {
         var kept: [HeldKey: HeldChip] = [:], nameless: [NSRange] = []
         for mark in next {
             let chip = chips[mark.key].flatMap { $0.mark.new == mark.new && $0.mark.agent == mark.agent ? $0 : nil } ?? makeChip(mark)
-            if chip.superview == nil, let line, let caret, NSIntersectionRange(mark.old, line).length > 0 || NSLocationInRange(mark.old.location, line), caret >= mark.old.location {
-                chip.staysBelow = true
-            }
+            let isBeingWritten = Self.isBeingWritten(mark.old, caret: caret, line: line)
+            if chip.superview == nil, isBeingWritten { chip.staysBelow = true }
             chip.mark = mark
             // The name goes on to the newer change, or back. Not out of a line
             // being written or into it, which would move.
-            let isBeingWritten = line.map { NSIntersectionRange(mark.old, $0).length > 0 || NSLocationInRange(mark.old.location, $0) } == true
             if chip.isNewest != newest.contains(mark.key) {
                 chip.isNewest.toggle()
                 if chip.isNewest, !isBeingWritten { chip.isPlaced = false }
@@ -160,6 +158,14 @@ final class EditorHeld: NSObject {
         let changed = (old.filter { !next.contains($0) } + next.filter { !old.contains($0) }).map(\.old)
             + oldSaved.filter { !nextSaved.contains($0) } + nextSaved.filter { !oldSaved.contains($0) }
         redraw(changed + nameless)
+    }
+
+    /// Whether the person is writing in the line of a change, behind it: what
+    /// comes or goes at the change would move their words. In front of it
+    /// nothing moves for them.
+    static func isBeingWritten(_ old: NSRange, caret: Int?, line: NSRange?) -> Bool {
+        guard let caret, let line, caret >= old.location else { return false }
+        return NSIntersectionRange(old, line).length > 0 || NSLocationInRange(old.location, line)
     }
 
     func choose(_ key: HeldKey?) {
