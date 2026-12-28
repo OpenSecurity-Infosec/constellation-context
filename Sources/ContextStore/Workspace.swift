@@ -52,6 +52,9 @@ public enum ContextCommand: Equatable, Sendable {
     case property(PropertyCommand)
     /// What dropping one thing on another makes (Drop/).
     case drop(DropCommand)
+    /// Copies of notes that an AI may change as it likes, and taking pieces of
+    /// one over (Copies/).
+    case copy(CopyCommand)
 }
 
 public enum CommandResult: Equatable, Sendable {
@@ -72,6 +75,8 @@ public enum CommandResult: Equatable, Sendable {
     case changed(path: String, key: String, before: PropertyValue)
     /// New rows made from one photo (`DropCommand.addRows`).
     case rows(DroppedRows)
+    /// Pieces of a copy went into their note, or out again (`CopyCommand`).
+    case taken(CopyTaken)
     case none
 }
 
@@ -174,7 +179,9 @@ public final class Workspace: @unchecked Sendable {
             let s = try existing(pad, id)
             // As the store makes it. What isn't a name it refuses.
             let plain = name.trimmingCharacters(in: .whitespacesAndNewlines), stem = plain.hasSuffix(".md") ? String(plain.dropLast(3)) : plain
-            if let old = s.fileURL(id: id), !stem.isEmpty, !stem.contains("/") {
+            let before = s.fileURL(id: id)
+            defer { copiesFollow(before, to: s.fileURL(id: id)) }
+            if let old = before, !stem.isEmpty, !stem.contains("/") {
                 try taking(companionOf: old, to: s.folder.appendingPathComponent(stem + ".md")) { try s.rename(id: id, name: name) }
             } else { try s.rename(id: id, name: name) }
             return .note(id)
@@ -260,6 +267,7 @@ public final class Workspace: @unchecked Sendable {
             guard FileManager.default.fileExists(atPath: old.path),
                   !FileManager.default.fileExists(atPath: destination.path) else { throw WorkspaceError.noSuchDocument }
             try taking(companionOf: old, to: destination) { try VaultFile.move(old, to: destination) }
+            copiesFollow(old, to: destination)
             return .document(project: project, fileName: destination.lastPathComponent)
         case .removeDocument(let name, let fileName):
             let p = try existingProject(name)
@@ -315,6 +323,8 @@ public final class Workspace: @unchecked Sendable {
             return try applyProperty(command)
         case .drop(let command):
             return try applyDrop(command)
+        case .copy(let command):
+            return try applyCopy(command)
         }
     }
 

@@ -228,7 +228,7 @@ extension Workspace {
 
     /// A Markdown file of the vault in a place a person sees. Never the
     /// clipboard history, never a folder that starts with a dot.
-    private static func isNotePath(_ path: String) -> Bool {
+    static func isNotePath(_ path: String) -> Bool {
         guard path.hasSuffix(".md"), !path.contains("\0") else { return false }
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         return parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasPrefix(".") } && parts.first != "Clipboard"
