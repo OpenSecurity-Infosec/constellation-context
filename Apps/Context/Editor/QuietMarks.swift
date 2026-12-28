@@ -133,8 +133,23 @@ final class QuietMarks: NSObject {
         waiting = Self.subtract(tables, from: waiting) + tables
         guard view.enclosingScrollView != nil, let seen = view.shownRange else { return }
         let around = near(seen, in: storage)
-        for part in tables.map({ NSIntersectionRange($0, around) }) where part.length > 0 { storage.edited(.editedAttributes, range: part, changeInLength: 0) }
+        for part in tables.map({ NSIntersectionRange($0, around) }) where part.length > 0 { drawAnew(part) }
         waiting = Self.subtract([around], from: waiting)
+    }
+
+    /// TextKit forgets how these paragraphs were laid out.
+    ///
+    /// It has to be told between the begin and the end of an edit, and of one
+    /// for each part. Without them TextKit only writes the change down, and
+    /// goes through what it wrote when it looks at the page next. When letters
+    /// came or went by then, it kept a laid out paragraph that has no place in
+    /// the text any more. Looking for a place further down it then began again
+    /// at the top of the page each time it met that one, and never ended.
+    private func drawAnew(_ part: NSRange) {
+        guard let storage else { return }
+        storage.beginEditing()
+        storage.edited(.editedAttributes, range: part, changeInLength: 0)
+        storage.endEditing()
     }
 
     /// As much above and below as there is in the window.
@@ -208,7 +223,7 @@ final class QuietMarks: NSObject {
         if let place, paragraphs.count > 40 || before.contains(nil) {
             // A guess says nothing of how much a paragraph grew, and it changes
             // too, so what counts is the place.
-            for paragraph in paragraphs { storage.edited(.editedAttributes, range: paragraph, changeInLength: 0) }
+            paragraphs.forEach(drawAnew)
             for _ in 0..<2 {
                 if paragraphs[0].location < place.index { _ = height(of: NSRange(location: paragraphs[0].location, length: place.index - paragraphs[0].location), laidOut: true) }
                 guard let top = view.top(of: place.index), let clip = view.enclosingScrollView?.contentView else { break }
@@ -217,7 +232,7 @@ final class QuietMarks: NSObject {
             }
             return view.needsLayout = true
         }
-        for paragraph in paragraphs { storage.edited(.editedAttributes, range: paragraph, changeInLength: 0) }
+        paragraphs.forEach(drawAnew)
         var grown: CGFloat = 0
         for (paragraph, before) in zip(above, before) {
             if let before, let after = height(of: paragraph, laidOut: true) { grown += after - before }
