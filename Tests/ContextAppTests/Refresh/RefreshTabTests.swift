@@ -121,7 +121,7 @@ enum RefreshBoard {
         var job = RefreshBoard.jobs[3], rule = model().refreshRule("voice")
         job.runs = []
         #expect(words.cost(job, rule) == "up to 30k")
-        #expect(words.old(job, rule) == nil && words.standing(job) == nil)
+        #expect(words.old(job, rule) == nil && words.standing(job, rule) == nil)
         job.past.checkedAt = RefreshBoard.at(1, 21)
         #expect(words.old(job, rule) == "old, it last looked on Dec 1")
         rule.paused = true
@@ -131,8 +131,17 @@ enum RefreshBoard {
         for reason in RefreshReason.allCases where ![.noNote, .stillWaiting].contains(reason) {
             var job = RefreshBoard.jobs[3]
             job.past.reason = reason
-            #expect(words.standing(job)?.hasSuffix(".") == true, "\(reason)")
+            rule.paused = false
+            #expect(words.standing(job, rule)?.hasSuffix(".") == true, "\(reason)")
+            // Off, it waits for nothing.
+            rule.paused = true
+            let waits = [RefreshReason.dailyLimit, .edited, .power, .countsUnknown, .notReady].contains(reason)
+            #expect((words.standing(job, rule) == nil) == waits, "\(reason)")
         }
+        // The key may be there by now: it is only looked at in a run.
+        job.note = nil
+        job.past.reason = .noKey
+        #expect(words.standing(job, rule)?.hasPrefix("Last time") == true)
     }
 
     @Test("Every choice is saved, read back and undone")

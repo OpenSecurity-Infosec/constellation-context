@@ -15,18 +15,32 @@ import Foundation
 struct VoiceJob: RefreshJob {
     let id = "voice"
     let title = "How I write"
-    let about = "Reads what you wrote this week and suggests changes to your note on how you write"
+    let about = "Reads what you wrote and suggests changes to your note"
     let detail: String? = "from what you wrote that week"
     let usesModel = true
     let changesNote = true
     let times: [RefreshWhen] = [.weekly(weekday: 1, hour: 21), .weekly(weekday: 6, hour: 17), .weekly(weekday: 2, hour: 8), .daily(hour: 21, weekdaysOnly: false)]
 
     static let turnPrefix = "voice-"
-    static let days = 7.0
+    /// It reads what is newer than a week before it last looked. A missed week
+    /// is made up for, but not a whole season.
+    static let days = 7.0, mostDays = 28.0
     /// The most pages that are read to find the few that go.
     static let mostRead = 60
     /// What a new note starts with.
     static let newNote = "---\ntype: voice\n---\n# How I write\n"
+
+    /// The place of the note, made when there is none yet. The index hears of a
+    /// new one only after a while, so Scratch itself is asked first.
+    @MainActor static func makeNote(in workspace: Workspace) -> String? {
+        let store = workspace.store(for: .scratch)
+        if let known = store.liveNotes.first(where: { MarkdownDocument(parsing: $0.text).value(for: "type")?.lowercased() == "voice" }) {
+            return store.fileURL(id: known.id).flatMap(workspace.turnPath)
+        }
+        guard case .note(let id)? = try? workspace.apply(.createNote(.scratch, text: newNote)) else { return nil }
+        for n in 1...9 where (try? workspace.apply(.renameNote(.scratch, id: id, name: n == 1 ? "How I write" : "How I write \(n)"))) != nil { break }
+        return store.fileURL(id: id).flatMap(workspace.turnPath)
+    }
 
     /// What the app gives it. `save` puts what is being typed on the disk.
     struct Desk: Sendable {
@@ -93,7 +107,8 @@ struct VoiceJob: RefreshJob {
         let editedAt = (try? vault.url(forRelativePath: path).resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
 
         // The pages, the newest first.
-        let since = question.now.addingTimeInterval(-Self.days * 86_400)
+        // What was read already is known by its hash and left out.
+        let since = max(min(question.now, question.lastLooked ?? question.now).addingTimeInterval(-Self.days * 86_400), question.now.addingTimeInterval(-Self.mostDays * 86_400))
         let learn = writing.learnFrom.map(PartsPlanner.tag).filter { !$0.isEmpty }
         guard !learn.isEmpty else { return RefreshReading([], editedAt: editedAt) }
         let tests: [NoteRowFilter] = learn.flatMap { [.test(key: "", op: .hasTag, value: $0), .test(key: "type", op: .equals, value: $0)] }
@@ -148,7 +163,7 @@ struct VoiceJob: RefreshJob {
         // and may it still go?
         client.gate = { [gate = client.gate] job, model, tokens, call in
             let release = try await gate?(job, model, tokens, call)
-            guard Self.mayStillGo(kept) else {
+            guard Self.isSame(kept), Self.mayStillGo(kept, unchanged: true) else {
                 release?()
                 throw RefreshStop.failed(.failed)
             }
@@ -163,22 +178,30 @@ struct VoiceJob: RefreshJob {
 
         await desk.save()
         // A page made private meanwhile leaves no trace of itself in the note.
-        guard Self.mayStillGo(kept) else { throw RefreshStop.failed(.failed) }
+        // One that was only written on does: the answer is paid for, and the
+        // page is new again next time by its new hash.
+        guard Self.mayStillGo(kept, unchanged: false) else { throw RefreshStop.failed(.failed) }
+        // Last, so that a note that is private now is not taken for an edited one.
+        guard Self.isSame(kept) else { throw RefreshStop.edited }
         try await desk.hold(AgentEditRequest(
-            path: kept.path, base: NoteVersion.of(kept.data), changes: changes.map { AgentReplacement(find: $0.find, replace: $0.replace, why: "From what you wrote this week") },
-            turn: Self.turnPrefix + UUID().uuidString, agent: AgentName.clean(reply.model) ?? "AI", asked: title, did: "Looked at \(kept.pages.count == 1 ? "a page" : "\(kept.pages.count) pages") you wrote this week"))
+            path: kept.path, base: NoteVersion.of(kept.data), changes: changes.map { AgentReplacement(find: $0.find, replace: $0.replace, why: "From what you wrote lately") },
+            turn: Self.turnPrefix + UUID().uuidString, agent: AgentName.clean(reply.model) ?? "AI", asked: title, did: "Looked at \(kept.pages.count == 1 ? "a page" : "\(kept.pages.count) pages") you wrote lately"))
         return RefreshDone(changes: changes.count)
     }
 
-    private static func mayStillGo(_ kept: Kept) -> Bool {
-        guard let gate = WriterSources.Gate(kept.vault) else { return false }
-        func isOpen(_ path: String, _ data: Data) -> Bool { gate.refusal(kept.vault.url(forRelativePath: path), data) == nil }
-        guard gate.data(kept.path) == kept.data, isOpen(kept.path, kept.data) else { return false }
+    /// The note's file is the one that was read.
+    private static func isSame(_ kept: Kept) -> Bool { WriterSources.Gate(kept.vault)?.data(kept.path) == kept.data }
+
+    /// No page, nor the note, is kept from AIs or about a client by now.
+    /// `unchanged` asks for the very same pages too.
+    private static func mayStillGo(_ kept: Kept, unchanged: Bool) -> Bool {
+        guard let gate = WriterSources.Gate(kept.vault), let note = gate.data(kept.path),
+              gate.refusal(kept.vault.url(forRelativePath: kept.path), note) == nil else { return false }
         return kept.pages.allSatisfy { path, hash in
             // By the same hash it is the same page, but its project can be for
             // a client now, and that is said in another file.
             guard let (source, mark) = gate.source(path, .page) else { return false }
-            return source.blocked == nil && mark?.hash == hash && source.clients.isEmpty
+            return source.blocked == nil && source.clients.isEmpty && (!unchanged || mark?.hash == hash)
         }
     }
 

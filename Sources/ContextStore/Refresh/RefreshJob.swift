@@ -60,8 +60,13 @@ public struct RefreshQuestion: Sendable {
     public var seen: RefreshSeen
     /// The most one run may use. 0 for a job that asks no model.
     public var maxTokens: Int
+    /// When it last did its work, or first tried to when it never has. What is
+    /// newer has not been read. Nil the first time.
+    public var lastLooked: Date?
 
-    public init(now: Date, seen: RefreshSeen = RefreshSeen(), maxTokens: Int = 0) { (self.now, self.seen, self.maxTokens) = (now, seen, maxTokens) }
+    public init(now: Date, seen: RefreshSeen = RefreshSeen(), maxTokens: Int = 0, lastLooked: Date? = nil) {
+        (self.now, self.seen, self.maxTokens, self.lastLooked) = (now, seen, maxTokens, lastLooked)
+    }
 }
 
 public struct RefreshReading: Sendable {
@@ -70,11 +75,13 @@ public struct RefreshReading: Sendable {
     public var tokens = 0
     /// When the person last changed the note it writes in.
     public var editedAt: Date?
+    /// What is left undone as things are now, for a run that finds nothing new.
+    public var reason: RefreshReason?
     /// What the job keeps for `run`, so that nothing is read twice.
     public var kept: (any Sendable)?
 
-    public init(_ inputs: [RefreshInput], tokens: Int = 0, editedAt: Date? = nil, kept: (any Sendable)? = nil) {
-        (self.inputs, self.tokens, self.editedAt, self.kept) = (inputs, tokens, editedAt, kept)
+    public init(_ inputs: [RefreshInput], tokens: Int = 0, editedAt: Date? = nil, reason: RefreshReason? = nil, kept: (any Sendable)? = nil) {
+        (self.inputs, self.tokens, self.editedAt, self.reason, self.kept) = (inputs, tokens, editedAt, reason, kept)
     }
 }
 
@@ -99,4 +106,7 @@ public enum RefreshStop: Error, Equatable, Sendable {
     case waits(until: Date, RefreshReason)
     case needsPerson(RefreshReason)
     case failed(RefreshReason)
+    /// The person changed the note while it ran. Nothing went wrong: it starts
+    /// again once they have left the note alone.
+    case edited
 }

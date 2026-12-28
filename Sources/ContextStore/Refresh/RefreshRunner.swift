@@ -132,10 +132,12 @@ public actor RefreshRunner {
 
         do {
             let seen = rule.onlyIfChanged ? (try? ledger.seen(job: job.id)) ?? RefreshSeen() : RefreshSeen()
-            let reading = try await job.read(RefreshQuestion(now: start, seen: seen, maxTokens: job.usesModel ? rule.maxTokens : 0))
+            let reading = try await job.read(RefreshQuestion(
+                now: start, seen: seen, maxTokens: job.usesModel ? rule.maxTokens : 0,
+                lastLooked: past.checkedAt ?? (try? ledger.runs(job: job.id))?.last?.at))
             switch RefreshPlanner.step(rule, reading.inputs, past, editedAt: reading.editedAt, byHand: byHand, now: start) {
             case .skip:
-                run = RefreshRun(at: start, outcome: .unchanged)
+                run = RefreshRun(at: start, outcome: .unchanged, reason: reading.reason)
                 // That a file it doesn't read was saved is no news.
                 isWritten = !isForChange
             case .wait(let until, let reason):
@@ -157,6 +159,11 @@ public actor RefreshRunner {
         } catch RefreshStop.waits(let until, let reason) {
             run = RefreshRun(at: start, outcome: .waits, tokens: spent.tokens, reason: reason)
             (retryAt, isWritten) = (until, reason == .dailyLimit || spent.tokens > 0)
+        } catch RefreshStop.edited {
+            run = RefreshRun(at: start, outcome: .waits, tokens: spent.tokens, reason: .edited)
+            // Also with the choice off: each try can cost tokens.
+            let quiet = max(Double(rule.skipIfEditedWithinMinutes) * 60, RefreshPlanner.backOff.last ?? 0)
+            (retryAt, isWritten) = (now().addingTimeInterval(quiet), spent.tokens > 0)
         } catch RefreshStop.needsPerson(let reason) {
             run = RefreshRun(at: start, outcome: .needsPerson, tokens: spent.tokens, reason: reason)
         } catch {

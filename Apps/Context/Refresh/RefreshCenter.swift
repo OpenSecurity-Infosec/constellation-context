@@ -161,7 +161,7 @@ final class RefreshCenter {
                 },
                 write: { [weak controller] project, connectors in
                     guard let controller else { return false }
-                    return await controller.projects.refreshNow(project, workspace: workspace, connectors: connectors)
+                    return try await controller.projects.refreshNow(project, workspace: workspace, connectors: connectors)
                 }),
             SkillCopyJob(shelf: shelf),
         ]

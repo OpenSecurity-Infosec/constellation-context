@@ -10,6 +10,9 @@ public final class SkillCopyLedger: Sendable {
         public var target: String
         public var sentHash: String
         public var sentAt: Date
+        /// The vault the skill is in, as whoever writes the copies names it.
+        /// Nil for a copy from before this was written down.
+        public var vault: String?
     }
 
     private let db: SQLiteDatabase
@@ -17,50 +20,53 @@ public final class SkillCopyLedger: Sendable {
     public init(url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         db = try SQLiteDatabase(path: url.path, busyTimeoutMs: 2_000)
-        try db.migrate(to: 1) { _, db in
-            try db.executeScript("""
-            CREATE TABLE skill_copy (
-                skill TEXT NOT NULL, target TEXT NOT NULL, sent_hash TEXT NOT NULL, sent_at REAL NOT NULL,
-                PRIMARY KEY (skill, target));
-            CREATE TABLE skill_target (target TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
-            """)
-        }
+        try Self.prepare(db)
     }
 
     /// In memory, for tests that need no file.
     public init() throws {
         db = try SQLiteDatabase(path: nil)
-        try db.executeScript("""
-        CREATE TABLE skill_copy (
-            skill TEXT NOT NULL, target TEXT NOT NULL, sent_hash TEXT NOT NULL, sent_at REAL NOT NULL,
-            PRIMARY KEY (skill, target));
-        CREATE TABLE skill_target (target TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
-        """)
+        try Self.prepare(db)
+    }
+
+    private static func prepare(_ db: SQLiteDatabase) throws {
+        try db.migrate(to: 2) { version, db in
+            if version == 0 {
+                try db.executeScript("""
+                CREATE TABLE skill_copy (
+                    skill TEXT NOT NULL, target TEXT NOT NULL, sent_hash TEXT NOT NULL, sent_at REAL NOT NULL,
+                    PRIMARY KEY (skill, target));
+                CREATE TABLE skill_target (target TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
+                """)
+            } else {
+                try db.executeScript("ALTER TABLE skill_copy ADD COLUMN vault TEXT;")
+            }
+        }
     }
 
     private static func record(_ row: SQLiteRow) -> Record? {
         guard let skill = row.text(at: 0), let target = row.text(at: 1), let hash = row.text(at: 2), let at = row.double(at: 3) else { return nil }
-        return Record(skill: skill, target: target, sentHash: hash, sentAt: Date(timeIntervalSince1970: at))
+        return Record(skill: skill, target: target, sentHash: hash, sentAt: Date(timeIntervalSince1970: at), vault: row.text(at: 4))
     }
 
     public func record(skill: String, target: String) throws -> Record? {
-        try db.query("SELECT skill, target, sent_hash, sent_at FROM skill_copy WHERE skill = ? AND target = ?",
+        try db.query("SELECT skill, target, sent_hash, sent_at, vault FROM skill_copy WHERE skill = ? AND target = ?",
                      bindings: [.text(skill), .text(target)]).first.flatMap(Self.record)
     }
 
     public func records(target: String) throws -> [Record] {
-        try db.query("SELECT skill, target, sent_hash, sent_at FROM skill_copy WHERE target = ? ORDER BY skill",
+        try db.query("SELECT skill, target, sent_hash, sent_at, vault FROM skill_copy WHERE target = ? ORDER BY skill",
                      bindings: [.text(target)]).compactMap(Self.record)
     }
 
     public func records(skill: String) throws -> [Record] {
-        try db.query("SELECT skill, target, sent_hash, sent_at FROM skill_copy WHERE skill = ? ORDER BY target",
+        try db.query("SELECT skill, target, sent_hash, sent_at, vault FROM skill_copy WHERE skill = ? ORDER BY target",
                      bindings: [.text(skill)]).compactMap(Self.record)
     }
 
-    public func remember(skill: String, target: String, sentHash: String, at date: Date = Date()) throws {
-        try db.execute("INSERT OR REPLACE INTO skill_copy (skill, target, sent_hash, sent_at) VALUES (?, ?, ?, ?)",
-                       bindings: [.text(skill), .text(target), .text(sentHash), .double(date.timeIntervalSince1970)])
+    public func remember(skill: String, target: String, sentHash: String, vault: String? = nil, at date: Date = Date()) throws {
+        try db.execute("INSERT OR REPLACE INTO skill_copy (skill, target, sent_hash, sent_at, vault) VALUES (?, ?, ?, ?, ?)",
+                       bindings: [.text(skill), .text(target), .text(sentHash), .double(date.timeIntervalSince1970), vault.map { .text($0) } ?? .null])
     }
 
     public func forget(skill: String, target: String) throws {

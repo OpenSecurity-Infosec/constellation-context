@@ -20,8 +20,9 @@ struct RefreshHooks {
             states: { await RefreshCenter.current?.states() ?? [] },
             runNow: { await RefreshCenter.current?.runNow($0) },
             makeNote: {
-                guard let controller = WritingHooks.controller, case .note(let id)? = controller.apply(.createNote(.scratch, text: VoiceJob.newNote)),
-                      let url = controller.workspace.store(for: .scratch).file(id: id)?.url, let path = controller.workspace.turnPath(of: url) else { return }
+                guard let controller = WritingHooks.controller else { return }
+                controller.openNotes.beforeChange()
+                guard let path = VoiceJob.makeNote(in: controller.workspace) else { return }
                 _ = controller.showNote(path: path)
             },
             openNote: { _ = WritingHooks.controller?.showNote(path: $0) },
@@ -145,7 +146,7 @@ struct RefreshTabView: View {
             SettingsAsideTitle(title: job.title)
             Text(job.about).ctxLine(15, .secondary).lineSpacing(5).fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: 23, alignment: .leading).padding(.top, 4)
-            standing(job)
+            standing(job, rule)
             Spacer().frame(height: 25)
             SettingsBlockLabel(text: "When")
             Spacer().frame(height: 7)
@@ -169,8 +170,8 @@ struct RefreshTabView: View {
     }
 
     /// Why it waits or what it needs, and what to do about it.
-    @ViewBuilder private func standing(_ job: RefreshJobState) -> some View {
-        if let sentence = words.standing(job) {
+    @ViewBuilder private func standing(_ job: RefreshJobState, _ rule: ResolvedRefresh) -> some View {
+        if let sentence = words.standing(job, rule) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(sentence).ctxLine(15, .live).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("settings.refresh.standing")
@@ -248,7 +249,7 @@ struct RefreshTabView: View {
     }
 
     private func check(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
-        CtxMarkRow(kind: .checkbox, title: title, detail: nil, chosen: on, action: action).frame(height: 24)
+        CtxMarkRow(kind: .checkbox, title: title, detail: nil, chosen: on, markTop: 2, action: action).frame(height: 24)
     }
 
     private func choice(_ title: String, _ current: String, id: String, options: [Int], title name: @escaping (Int) -> String, _ pick: @escaping (Int) -> Void) -> some View {

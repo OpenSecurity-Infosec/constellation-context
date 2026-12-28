@@ -221,6 +221,19 @@ struct RefreshRunnerTests {
         #expect(try bench.runs().isEmpty)
     }
 
+    @Test("The note changes while it runs: it starts again later, also with that choice off, and it is no failure")
+    func editedMeanwhile() async throws {
+        let bench = try Bench(), runner = bench.runner()
+        bench.job.set { $0.fails = RefreshStop.edited }
+        #expect(await runner.run("job") == RefreshRun(at: Self.at(21, 6), outcome: .waits, tokens: 4_200, reason: .edited))
+        #expect(await runner.states().first?.past.failures == 0)
+        #expect(await runner.states().first?.next == Self.at(21, 7))
+        bench.choose { $0.skipIfEditedWithinMinutes = 0 }
+        _ = await runner.run("job")
+        #expect(await runner.states().first?.next == Self.at(21, 6, 30))
+        #expect(try bench.runs().count == 2)
+    }
+
     @Test("Paused it does nothing, and turned on again it does not catch up")
     func pause() async throws {
         let bench = try Bench(), runner = bench.runner()

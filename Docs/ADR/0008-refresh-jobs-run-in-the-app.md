@@ -1,4 +1,4 @@
-# ADR-0007 • Refresh jobs run in the app
+# ADR-0008 • Refresh jobs run in the app
 
 Status accepted for the sprint, 2026-12-27
 

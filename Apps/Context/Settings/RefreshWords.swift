@@ -125,12 +125,16 @@ struct RefreshWords {
         return "old, it last looked " + (days(to: last) < -6 ? "on " : "") + day(last).replacingOccurrences(of: "Today", with: "today").replacingOccurrences(of: "Yesterday", with: "yesterday")
     }
 
-    /// A sentence for the person when it can't do its work, or waits.
-    func standing(_ job: RefreshJobState) -> String? {
+    /// A sentence for the person when it can't do its work, or waits. What they
+    /// can put right is told of the last time: it is only looked at again when
+    /// the job runs.
+    func standing(_ job: RefreshJobState, _ rule: ResolvedRefresh) -> String? {
         if let held = job.note?.held, held > 0 {
             return held == 1 ? "1 change waits in the note for you to keep or undo." : "\(held) changes wait in the note for you to keep or undo."
         }
         if job.changesNote, let note = job.note, note.path == nil { return "There\u{2019}s no note on how you write yet." }
+        // It waits for nothing while it is off.
+        if rule.paused, let reason = job.past.reason, [.dailyLimit, .edited, .power, .countsUnknown, .notReady].contains(reason) { return nil }
         return switch job.past.reason {
         case nil, .noNote, .stillWaiting: nil
         case .dailyLimit: "Today\u{2019}s token limit is reached. It waits until tomorrow."
@@ -138,17 +142,17 @@ struct RefreshWords {
         case .power: "It waits until the Mac is plugged in."
         case .countsUnknown: "Context can\u{2019}t read yet what was used today, so it waits."
         case .notReady: "It waits until Context has looked through your notes."
-        case .allPaused: "All AI work is paused, under Usage."
-        case .tooLarge: "This takes more than one run may use, so nothing was sent."
-        case .noKey: "There is no key that works. Add one on the Models tab, under Change."
-        case .hiddenNote: "Your note on how you write is kept from AIs, so nothing was sent."
-        case .namesClient: "Your note on how you write names a client, so nothing was sent."
-        case .holdsSecret: "Your note on how you write holds a password or a key, so nothing was sent."
-        case .unsure: "Context can\u{2019}t tell for certain which pages may go, so nothing was sent."
+        case .allPaused: "Last time all AI work was paused, under Usage."
+        case .tooLarge: "Last time it would have taken more than one run may use, so nothing was sent."
+        case .noKey: "Last time there was no key that worked. You can add one on the Models tab, under Change."
+        case .hiddenNote: "Last time your note was kept from AIs, so nothing was sent."
+        case .namesClient: "Last time your note named a client, so nothing was sent."
+        case .holdsSecret: "Last time your note held a password or a key, so nothing was sent."
+        case .unsure: "Last time Context couldn\u{2019}t tell for certain which pages may go, so nothing was sent."
         case .scripts: "A skill with scripts waits for your yes. Open the skill to give it."
         case .unreachable: job.usesModel ? "The model couldn\u{2019}t be reached. Nothing was changed." : "A linked vault didn\u{2019}t answer. Its projects stay as they were."
         case .badAnswer: "The answer was no good, so nothing was changed."
-        case .failed: "It didn\u{2019}t work. Nothing was changed."
+        case .failed: job.usesModel ? "It didn\u{2019}t work. Nothing was changed." : "Not all of it worked. The rest stays as it was."
         }
     }
 

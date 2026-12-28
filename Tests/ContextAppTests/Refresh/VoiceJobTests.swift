@@ -146,7 +146,7 @@ final class VoiceBench {
         let state = try #require(await runner.states().first)
         let tomorrow = try #require(Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now)))
         #expect(state.next == tomorrow)
-        #expect(RefreshWords(now: now).standing(state) == "Today\u{2019}s token limit is reached. It waits until tomorrow.")
+        #expect(RefreshWords(now: now).standing(state, b.rules.resolved("voice")) == "Today\u{2019}s token limit is reached. It waits until tomorrow.")
     }
 
     @Test("Private pages, clients' pages, an AI's pages and passwords never leave")
@@ -195,6 +195,68 @@ final class VoiceBench {
         #expect(c.transport.bodies.count == 1 && c.turns.isEmpty && c.file == VoiceBench.note)
     }
 
+    @Test("A page that is written on while the model thinks doesn't throw the answer away")
+    func writtenOn() async throws {
+        let b = try await VoiceBench(["How I write.md": VoiceBench.note, "Doors.md": Self.blog("doors")])
+        defer { b.end() }
+        let root = b.vault.root
+        b.transport.reply = { _, _ in
+            try? Data((Self.blog("doors") + " And one more.\n").utf8).write(to: root.appendingPathComponent("Doors.md"))
+            return VoiceBench.better
+        }
+        let runner = b.runner(), run = try #require(await runner.run("voice"))
+        #expect(run.outcome == .done && run.changes == 1)
+        #expect(b.transport.bodies.count == 1 && b.turns.first?.waiting.count == 1)
+        // What was added is new the next time.
+        _ = try b.workspace.apply(.turn(.keep(turn: try #require(b.turns.first?.id))))
+        b.transport.reply = { _, _ in VoiceBench.better }
+        #expect(await runner.run("voice")?.outcome == .done)
+        #expect(b.transport.bodies.count == 2)
+    }
+
+    @Test("The note is changed while the model thinks: it waits for the person, and that is no failure")
+    func noteChanged() async throws {
+        let b = try await VoiceBench(["How I write.md": VoiceBench.note, "Doors.md": Self.blog("doors")])
+        defer { b.end() }
+        let root = b.vault.root, mine = VoiceBench.note + "- mine\n"
+        b.transport.reply = { _, _ in
+            try? Data(mine.utf8).write(to: root.appendingPathComponent("How I write.md"))
+            return VoiceBench.better
+        }
+        let runner = b.runner(), run = try #require(await runner.run("voice")), now = b.clock.withLock { $0 }
+        #expect(run.outcome == .waits && run.reason == .edited && run.tokens > 0)
+        #expect(b.turns.isEmpty && b.file == mine)
+        let state = try #require(await runner.states().first)
+        #expect(state.past.failures == 0 && state.next == now.addingTimeInterval(3_600))
+    }
+
+    @Test("What was written before a run that couldn't go on is read by the next, for up to four weeks", arguments: [(8.0, true), (30, false)])
+    func missed(_ days: Double, _ isRead: Bool) async throws {
+        let b = try await VoiceBench(["Doors.md": Self.blog("doors")])
+        defer { b.end() }
+        let runner = b.runner()
+        #expect(await runner.run("voice")?.reason == .noNote)
+        try SampleFiles.write(Data(VoiceBench.note.utf8), "How I write.md", in: b.vault.root)
+        try await b.until("the note") { await runner.states().first?.note?.path != nil }
+        b.clock.withLock { $0 += days * 86_400 }
+        #expect(await runner.run("voice")?.outcome == (isRead ? .done : .unchanged))
+        #expect(b.transport.bodies.count == (isRead ? 1 : 0))
+    }
+
+    @Test("Make the note makes one, by its name, however often it is pressed")
+    func makeNote() async throws {
+        let b = try await VoiceBench(["Work/On doors.md": Self.blog("doors")])
+        defer { b.end() }
+        #expect(VoiceJob.makeNote(in: b.workspace) == "Scratch/How I write.md")
+        #expect(VoiceJob.makeNote(in: b.workspace) == "Scratch/How I write.md")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: b.vault.scratch.path).filter { $0.hasSuffix(".md") } == ["How I write.md"])
+        #expect(try String(contentsOf: b.vault.scratch.appendingPathComponent("How I write.md"), encoding: .utf8) == VoiceJob.newNote)
+        // Another page with that name stays, and the note gets a number.
+        let other = try await VoiceBench(["Scratch/How I write.md": "# Something else\n"])
+        defer { other.end() }
+        #expect(VoiceJob.makeNote(in: other.workspace) == "Scratch/How I write 2.md")
+    }
+
     @Test("What stops it before anything is sent", arguments: [
         ("no note", RefreshReason.noNote), ("private note", .hiddenNote), ("a client in the note", .namesClient), ("a password in the note", .holdsSecret), ("no key", .noKey),
         ("no index", .notReady),
@@ -214,7 +276,7 @@ final class VoiceBench {
         let runner = b.runner()
         #expect(await runner.run("voice")?.reason == reason)
         #expect(b.transport.bodies.isEmpty && b.turns.isEmpty)
-        #expect(RefreshWords(now: Date()).standing(try #require(await runner.states().first)) != nil)
+        #expect(RefreshWords(now: Date()).standing(try #require(await runner.states().first), b.rules.resolved("voice")) != nil)
     }
 
     @Test("While its last changes wait for the person it makes no others")

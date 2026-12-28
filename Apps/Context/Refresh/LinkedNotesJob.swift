@@ -10,7 +10,7 @@ import Foundation
 struct LinkedNotesJob: RefreshJob {
     let id = "linkedNotes"
     let title = "Projects with linked notes"
-    let about = "Reads the notes your projects link to in other vaults, and makes their context files again"
+    let about = "Reads linked notes and updates the projects\u{2019} context files"
     let usesModel = false
     let times: [RefreshWhen] = [.every(minutes: 15), .every(minutes: 60), .daily(hour: 7, weekdaysOnly: false), .daily(hour: 7, weekdaysOnly: true)]
 
@@ -19,8 +19,9 @@ struct LinkedNotesJob: RefreshJob {
 
     var projects: @MainActor @Sendable () -> [ProjectFiles]
     var connectors: @MainActor @Sendable () async -> [String: any VaultConnector]
-    /// Makes the file. True when it is another one now.
-    var write: @MainActor @Sendable (ProjectFiles, [String: any VaultConnector]) async -> Bool
+    /// Makes the file. True when it is another one now, and throws when it
+    /// could not be written.
+    var write: @MainActor @Sendable (ProjectFiles, [String: any VaultConnector]) async throws -> Bool
 
     private struct Kept: Sendable {
         var projects: [ProjectFiles]
@@ -58,13 +59,18 @@ struct LinkedNotesJob: RefreshJob {
             if isReached { (inputs, reached) = (inputs + own, reached + [project]) } else { isWhole = false }
         }
         guard isWhole || !reached.isEmpty else { throw RefreshStop.waits(until: question.now.addingTimeInterval(Self.unreachable), .unreachable) }
-        return RefreshReading(inputs, kept: Kept(projects: reached, connectors: connectors, isWhole: isWhole))
+        return RefreshReading(inputs, reason: isWhole ? nil : .unreachable, kept: Kept(projects: reached, connectors: connectors, isWhole: isWhole))
     }
 
     func run(_ reading: RefreshReading, _ spent: RefreshSpent) async throws -> RefreshDone {
         guard let kept = reading.kept as? Kept else { return RefreshDone(changes: 0) }
         var done = RefreshDone(changes: 0, reason: kept.isWhole ? nil : .unreachable)
-        for project in kept.projects where await write(project, kept.connectors) { done.changes += 1 }
+        var failed = false
+        for project in kept.projects {
+            do { if try await write(project, kept.connectors) { done.changes += 1 } } catch { failed = true }
+        }
+        // Not taken for read: an old note, or one that is private now, may still be in the file.
+        if failed { throw RefreshStop.failed(.failed) }
         return done
     }
 }

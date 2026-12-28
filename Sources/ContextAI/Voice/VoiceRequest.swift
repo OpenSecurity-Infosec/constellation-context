@@ -25,7 +25,7 @@ public struct VoiceRequest: Equatable, Sendable {
 
     public static let system = """
     You keep a short note that says how one person writes, so that others can write the way they do. \
-    You are given the note as it is and passages they wrote this week. \
+    You are given the note as it is and passages they wrote lately. \
     Change the note only where the passages clearly show something it doesn't say yet, or show that something in it is no longer so. \
     A few changed or new lines are plenty. When nothing new shows, give the note back exactly as it is.
 
@@ -40,7 +40,7 @@ public struct VoiceRequest: Equatable, Sendable {
     public var user: String {
         // A passage can't end its own frame.
         let passages = samples.enumerated().map { "<passage \($0.offset + 1)>\n\($0.element.replacingOccurrences(of: "</passage", with: "< /passage"))\n</passage \($0.offset + 1)>" }
-        return "The note:\n\n\(note.trimmingCharacters(in: .whitespacesAndNewlines))\n\n---\n\nWhat they wrote this week:\n\n" + passages.joined(separator: "\n\n")
+        return "The note:\n\n\(note.trimmingCharacters(in: .whitespacesAndNewlines))\n\n---\n\nWhat they wrote lately:\n\n" + passages.joined(separator: "\n\n")
     }
 
     /// The most it can take, counted the way the client counts.

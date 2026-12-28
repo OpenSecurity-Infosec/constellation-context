@@ -10,7 +10,9 @@ import Testing
 
 /// A vault made up for the tests: notes by id, or none that answers.
 final class MadeUpVault: VaultConnector {
-    let id = "made-up", kind = VaultKind.anytype, displayName = "Made up"
+    let id: String
+    init(_ id: String = "made-up") { self.id = id }
+    let kind = VaultKind.anytype, displayName = "Made up"
     let notes = Mutex<[String: String]>([:])
     let isClosed = Mutex(false)
 
@@ -97,7 +99,56 @@ final class MadeUpVault: VaultConnector {
         let runner = try runner(SkillCopyJob(shelf: { b.shelf })), run = await runner.run("skills")
         #expect(run?.changes == 0 && run?.reason == .scripts)
         #expect(b.text("client-report/scripts/run.sh", in: b.claude) == nil)
-        #expect(RefreshWords(now: Date()).standing(try #require(await runner.states().first))?.contains("waits for your yes") == true)
+        func sentence() async throws -> String? { RefreshWords(now: Date()).standing(try #require(await runner.states().first), RefreshSettings().resolved("skills")) }
+        #expect(try await sentence()?.contains("waits for your yes") == true)
+        // Still so after a run that finds nothing new, and gone after the yes.
+        #expect(await runner.run("skills")?.outcome == .unchanged)
+        #expect(try await sentence()?.contains("waits for your yes") == true)
+        try await b.shelf.put("client-report", in: "claude-code", scripts: try await b.shelf.scripts("client-report").fingerprint)
+        _ = await runner.run("skills")
+        #expect(try await sentence() == nil)
+    }
+
+    @Test("A skill of the same name in another vault does not go over the copy by itself")
+    func twoVaults() async throws {
+        let b = try await skills()
+        defer { b.end() }
+        try await b.shelf.put("client-report", in: "claude-code")
+        let second = b.folder.appendingPathComponent("second", isDirectory: true), others = SkillBench.report + "\nSecond vault only.\n"
+        try b.write("Skills/client-report/SKILL.md", others, in: second)
+        let places = SkillPlaces(index: b.folder.appendingPathComponent("support/index.sqlite"), claude: b.claude, registry: .standard)
+        let shelf = SkillShelf(root: second, places: places)
+        defer { shelf.close() }
+        let first = try runner(SkillCopyJob(shelf: { b.shelf })), other = try runner(SkillCopyJob(shelf: { shelf }))
+        func copy() -> String? { b.text("client-report/SKILL.md", in: b.claude) }
+        #expect(await other.states().isEmpty)
+        _ = await other.run("skills")
+        #expect(try await !shelf.bringUp(.init(skill: "client-report", app: "claude-code", state: .behind, mark: "", waitsForYes: false)))
+        #expect(copy() == SkillBench.report)
+        // Looking at its page over there changes nothing about whose it is.
+        _ = await shelf.card("client-report")
+        let edited = SkillBench.report + "\nFirst.\n"
+        try b.write("Skills/client-report/SKILL.md", edited)
+        #expect(await first.run("skills")?.changes == 1)
+        #expect(copy() == edited)
+
+        // The person's own press makes it the other vault's, until they press here.
+        try await shelf.put("client-report", in: "claude-code")
+        #expect(copy() == others)
+        try b.write("Skills/client-report/SKILL.md", SkillBench.report)
+        _ = await first.run("skills")
+        #expect(await first.states().isEmpty && copy() == others)
+
+        // One from before the vault was written down.
+        let list = try SkillCopyLedger(url: places.copies), sent = try #require(try list.record(skill: "client-report", target: "claude-code")?.sentHash)
+        try list.remember(skill: "client-report", target: "claude-code", sentHash: sent)
+        #expect(await first.states().isEmpty)
+        #expect(await other.states().isEmpty)
+        try await b.shelf.put("client-report", in: "claude-code")
+        #expect(copy() == SkillBench.report)
+        try b.write("Skills/client-report/SKILL.md", edited + "Again.\n")
+        #expect(await first.run("skills")?.changes == 1)
+        #expect(copy() == edited + "Again.\n")
     }
 
     // MARK: Projects with linked notes
@@ -110,7 +161,7 @@ final class MadeUpVault: VaultConnector {
         _ = try workspace.apply(.createProject(name: "Larkspur"))
         let job = LinkedNotesJob(
             projects: { workspace.projects.map(workspace.project) }, connectors: { [other.id: other] },
-            write: { await service.refreshNow($0, workspace: workspace, connectors: $1) })
+            write: { try await service.refreshNow($0, workspace: workspace, connectors: $1) })
         let runner = try runner(job), project = workspace.project("Larkspur")
         func file() -> String { (try? String(contentsOf: project.output, encoding: .utf8)) ?? "" }
         #expect(await runner.states().isEmpty, "nothing is linked, so there is no row")
@@ -136,6 +187,38 @@ final class MadeUpVault: VaultConnector {
         other.notes.withLock { $0["1"] = "# Kickoff\n\n#private Tuesday.\n" }
         #expect(await runner.run("linkedNotes")?.changes == 1)
         #expect(!file().contains("Tuesday"))
+
+        // The folder can't be written in: the note is not taken for read.
+        other.notes.withLock { $0["1"] = "# Kickoff\n\nWe start on Friday.\n" }
+        let folder = project.output.deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+        let failed = await runner.run("linkedNotes")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+        #expect(failed?.outcome == .failed && !file().contains("Friday"))
+        #expect(await runner.run("linkedNotes")?.changes == 1)
+        #expect(file().contains("Friday"))
+    }
+
+    @Test("While one of two vaults doesn't answer it says so, also when nothing else changed")
+    func oneClosed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-linked-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = Workspace(vault: BaseVault(root: root)), open = MadeUpVault(), closed = MadeUpVault("closed")
+        for (project, vault) in [("Larkspur", open), ("Halden", closed)] {
+            vault.notes.withLock { $0["1"] = "# Kickoff\n" }
+            _ = try workspace.apply(.createProject(name: project))
+            _ = try workspace.apply(.attachReference(project: project, ProjectReference(ref: VaultNoteRef(vaultID: vault.id, noteID: "1"), title: "Kickoff")))
+        }
+        closed.isClosed.withLock { $0 = true }
+        let runner = try runner(LinkedNotesJob(projects: { workspace.projects.map(workspace.project) }, connectors: { [open.id: open, closed.id: closed] }, write: { _, _ in true }))
+        #expect(await runner.run("linkedNotes")?.changes == 1)
+        for _ in 0..<2 {
+            #expect(await runner.states().first?.past.reason == .unreachable)
+            #expect(await runner.run("linkedNotes")?.outcome == .unchanged)
+        }
+        closed.isClosed.withLock { $0 = false }
+        _ = await runner.run("linkedNotes")
+        #expect(await runner.states().first?.past.reason == nil)
     }
 
     // MARK: What wakes them

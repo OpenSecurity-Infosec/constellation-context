@@ -78,21 +78,22 @@ final class ProjectContextService {
     }
 
     /// The same at once, for a caller that waits for it. True when the file is
-    /// another one now. `connectors` were asked for these notes already.
-    func refreshNow(_ project: ProjectFiles, workspace: Workspace, connectors: [String: any VaultConnector]) async -> Bool {
+    /// another one now, and throws when it could not be written. `connectors` were
+    /// asked for these notes already.
+    func refreshNow(_ project: ProjectFiles, workspace: Workspace, connectors: [String: any VaultConnector]) async throws -> Bool {
         let file = project.output
         while refreshing.contains(file) { try? await Task.sleep(for: .milliseconds(100)) }
         refreshing.insert(file)
         let delivery = delivery(for: workspace)
-        let isNew = await Task(executorPreference: queue, priority: .utility) {
+        let isNew = await Task(executorPreference: queue, priority: .utility) { () throws -> Bool in
             guard FileManager.default.fileExists(atPath: project.folder.path) else { return false }
             let context = await ContextAssembler().assemble(project, connectors: connectors)
-            return (try? delivery.writeFile(context, for: project)) ?? false
-        }.value
+            return try delivery.writeFile(context, for: project)
+        }.result
         refreshing.remove(file)
         // A note changed meanwhile.
         if stale.contains(file) { refreshSoon(project, workspace: workspace) }
-        return isNew
+        return try isNew.get()
     }
 }
 

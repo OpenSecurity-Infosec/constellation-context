@@ -5,24 +5,25 @@ import Foundation
 
 /// "Skills in other apps": brings the copies Context made up to date when the
 /// skill here changes. It makes no new copy, leaves one that was edited over
-/// there or taken away, and never sends a script the person has not said yes to.
+/// there, taken away or made from another vault, and never sends a script the
+/// person has not said yes to.
 struct SkillCopyJob: RefreshJob {
     let id = "skills"
     let title = "Skills in other apps"
-    let about = "Reads your skills and brings the copies Context made up to date. One that was edited over there stays as it is."
+    let about = "Reads your skills and updates the copies Context made"
     let detail: String? = nil
     let usesModel = false
     let times: [RefreshWhen] = [.whenChanged, .every(minutes: 60), .daily(hour: 7, weekdaysOnly: false)]
 
     var shelf: @MainActor @Sendable () -> SkillShelf?
 
-    func isThere() async -> Bool { await shelf()?.hasCopies == true }
+    func isThere() async -> Bool { await shelf()?.hasOwnCopies() == true }
     func hears(_ path: String) -> Bool { path.isEmpty || path == "Skills" || path.hasPrefix("Skills/") }
 
     func read(_ question: RefreshQuestion) async throws -> RefreshReading {
         guard let shelf = await shelf() else { return RefreshReading([]) }
         let copies = try await shelf.ownCopies()
-        return RefreshReading(copies.map { RefreshInput(id: "\($0.app)/\($0.skill)", hash: $0.mark) }, kept: copies)
+        return RefreshReading(copies.map { RefreshInput(id: "\($0.app)/\($0.skill)", hash: $0.mark) }, reason: copies.contains(where: \.waitsForYes) ? .scripts : nil, kept: copies)
     }
 
     func run(_ reading: RefreshReading, _ spent: RefreshSpent) async throws -> RefreshDone {
