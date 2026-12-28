@@ -553,16 +553,14 @@ final class NoteTableExtension: EditorExtension {
 
     private func syncTables() {
         let wanted = isShowingTables ? parts.tables : []
-        while tables.count > wanted.count { tables.removeLast().host.removeFromSuperview() }
+        // Each keeps its rows, and what is being done in it, when another one
+        // comes or goes above it. One whose line is changed stays the same too.
+        var left = tables
+        var kept = wanted.map { table in left.firstIndex { $0.model.source == table.source }.map { left.remove(at: $0) } }
+        for index in kept.indices where kept[index] == nil && !left.isEmpty { kept[index] = left.removeFirst() }
+        left.forEach { $0.host.removeFromSuperview() }
+        tables = zip(kept, wanted).map { $0 ?? newTable($1.source) }
         for (index, table) in wanted.enumerated() {
-            if index == tables.count {
-                let made = (host: PageHost(), model: NoteTableModel(table.source))
-                // Not in anybody's way until it has a place.
-                made.host.isHidden = true
-                layer?.addSubview(made.host)
-                connect(made.model, made.host)
-                tables.append(made)
-            }
             tables[index].model.follow(table.source, in: path ?? "", data: source)
             let model = tables[index].model, host = tables[index].host, metrics = metrics
             if host.key as? NoteTableMetrics != metrics {
@@ -573,6 +571,15 @@ final class NoteTableExtension: EditorExtension {
                 })
             }
         }
+    }
+
+    private func newTable(_ source: PageParts.Source) -> (host: PageHost, model: NoteTableModel) {
+        let made = (host: PageHost(), model: NoteTableModel(source))
+        // Not in anybody's way until it has a place.
+        made.host.isHidden = true
+        layer?.addSubview(made.host)
+        connect(made.model, made.host)
+        return made
     }
 
     private func connect(_ model: NoteTableModel, _ host: PageHost) {
@@ -588,11 +595,15 @@ final class NoteTableExtension: EditorExtension {
             guard let view = self?.textView else { return }
             view.window?.makeFirstResponder(view)
         }
-        model.onStep = { [weak self, weak model] name, takeBack in
+        model.onStep = { [weak self, weak model] name, again, takeBack in
+            let source = model?.source
             self?.remember(name) {
                 do { try takeBack() } catch {
                     model?.notice = "That was changed again since, so it was left as it is."
+                    return
                 }
+                guard let again else { return }
+                self?.textView?.again = StepAgain { self?.tables.first { $0.model.source == source }.map { again($0.model) } }
             }
         }
     }
@@ -860,6 +871,8 @@ extension NoteTableExtension: HeldFollower {
         if isNew { syncSoon() }
         return shown
     }
+
+    var paths: Set<String> { Set(tables.flatMap { $0.model.shown.map(\.path) }) }
 
     func kept(_ keys: Set<HeldKey>, takeBack: @escaping @MainActor (Set<HeldKey>) throws -> Void) {
         var was: [(model: NoteTableModel, cells: [NoteTableModel.Cell: [String]])] = [], mine = Set<HeldKey>()

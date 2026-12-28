@@ -107,8 +107,14 @@ struct LensRequest {
             if passage.selfCells.contains(index) { out.append([lens.isForOthers ? LensReading.leftOut : LensPiece(cell.words)]); continue }
             // Numbers, names and severities that stand alone are the page's own.
             guard passage.openCells.contains(index) else { out.append([LensPiece(cell.words)]); continue }
-            guard let words = Self.clean(answer[index]), LensText.wordCount(words) <= LensText.wordCount(cell.words) * 2 + 8,
+            guard var words = Self.clean(answer[index]), LensText.wordCount(words) <= LensText.wordCount(cell.words) * 2 + 8,
                   LensGuard.holds(words, original: cell.words, known: known) else { return .differs }
+            // In a table it says that the cell is only a guess, and that must
+            // not get lost.
+            if case .row = passage.kind, cell.words.hasSuffix("?"), !words.hasSuffix("?") {
+                while let last = words.last, ".! ".contains(last) { words.removeLast() }
+                words += "?"
+            }
             out.append([LensPiece(words)])
         }
         return .reading(LensReading(cells: out, isWhole: true))
@@ -121,7 +127,7 @@ struct LensRequest {
         guard let index = passage.openWords.firstIndex(where: { $0.contains(quote) }) else { return .differs }
         // What it says about them has no number, name or severity of its own.
         let said = LensGuard.facts(why, known: known), page = LensGuard.facts(passage.words, known: known.union(said.names))
-        guard Set(said.amounts).isSubset(of: page.amounts), Set(said.names).isSubset(of: page.names), Set(said.marks).isSubset(of: page.marks),
+        guard Set(said.amounts).isSubset(of: page.amounts), Set(said.dates).isSubset(of: page.dates), Set(said.names).isSubset(of: page.names), Set(said.marks).isSubset(of: page.marks),
               Set(LensGuard.technical(why).paths).isSubset(of: LensGuard.technical(passage.words).paths) else { return .differs }
         return .reading(Self.reading(passage, marking: quote, in: index, why: why))
     }

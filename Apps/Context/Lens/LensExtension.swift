@@ -40,6 +40,8 @@ struct LensEnvironment {
 /// lens lies still, only for those lines, and is kept.
 @MainActor
 final class LensExtension: EditorExtension {
+    /// A lens was taken up or put away, on any page.
+    nonisolated static let changed = Notification.Name("ContextLensChanged")
     static let hint = "Drag it anywhere. The page underneath never changes."
 
     /// One passage under the lens, or something the page draws over its text.
@@ -88,7 +90,6 @@ final class LensExtension: EditorExtension {
     private var rowIsOpen: [String: Bool] = [:]
     private var checking: Task<Void, Never>?
     private var rows: [String: LensRow] = [:]
-    private var rowWidths: [Int: [CGFloat]] = [:]
     private var drawings: [String: LensDrawing?] = [:]
     private var drawnFor = ""
     static let mostAtOnce = 10_000
@@ -171,6 +172,7 @@ final class LensExtension: EditorExtension {
         settleOnALine(glass)
         view.window?.makeFirstResponder(glass)
         moved()
+        NotificationCenter.default.post(name: Self.changed, object: nil)
         return nil
     }
 
@@ -184,7 +186,7 @@ final class LensExtension: EditorExtension {
         watching = nil
         reading?.cancel()
         checking?.cancel()
-        (checking, rowIsOpen, rows, rowWidths, unanswered) = (nil, [:], [:], [:], [])
+        (checking, rowIsOpen, rows, unanswered) = (nil, [:], [:], [])
         resting?.invalidate()
         rereading?.invalidate()
         for task in asking.values { task.cancel() }
@@ -192,6 +194,7 @@ final class LensExtension: EditorExtension {
         (drawings, columns) = ([:], [:])
         overlay.removeFromSuperview()
         if hadKeys, let textView { window?.makeFirstResponder(textView) }
+        NotificationCenter.default.post(name: Self.changed, object: nil)
     }
 
     /// The width of the page's column and 32 points on each side, with room
@@ -346,7 +349,7 @@ final class LensExtension: EditorExtension {
         guard noteID == note else { return close() }
         drawings = [:]
         columns = [:]
-        (rows, rowWidths) = ([:], [:])
+        rows = [:]
         overlay?.glass.redraw()
         if lines == nil { read() }
     }
@@ -354,7 +357,9 @@ final class LensExtension: EditorExtension {
     func laidOut() {
         guard isOpen else { return }
         // A drawn table lays the page out when its rows are others.
-        (rows, rowWidths) = ([:], [:])
+        rows = [:]
+        // So does the page when what lies at its foot needs more room, or less.
+        if let scroll { overlay?.foot = scroll.contentInsets.bottom }
         overlay?.glass.redraw()
     }
 
@@ -452,19 +457,33 @@ final class LensExtension: EditorExtension {
         if !part.linked.isHidden { add(part.linked.frame, notForOthers("Left out: the notes that link here")) }
         for (index, table) in part.tables.enumerated() where !table.host.isHidden && table.host.frame.intersects(seen) {
             let frame = table.host.frame, model = table.model
+            // The page's own line in this place, which says whether it is for
+            // oneself. Until that is known somebody else sees nothing of it.
+            let line = part.parts.tables.indices.contains(index) ? now?.page.index(at: part.parts.tables[index].lines.location).flatMap { now?.page.passages[$0] } : nil
+            if lens.isForOthers, line?.isForSelf != false {
+                // What is seen of it: it may be taller than the lens.
+                let top = max(frame.minY, seen.minY)
+                add(NSRect(x: frame.minX, y: top, width: frame.width, height: min(frame.maxY, seen.maxY) - top), line == nil ? .bars : .leftOut("Left out: a note to yourself"))
+                continue
+            }
+            let place = line?.hash ?? ""
             guard model.problem == nil, model.total != nil, let metrics = table.host.key as? NoteTableMetrics else { add(frame, .through); continue }
             guard model.look == .table else { add(frame, notForOthers("Left out: a board of notes"), isBoard: true); continue }
-            let shown = model.shown, top = frame.minY + metrics.top, foot = top + CGFloat(shown.count) * metrics.row
+            // A row may have an AI's reasons below it, and then the next is lower.
+            let shown = model.shown, places = model.places(metrics), tops = places.tops.map { frame.minY + $0 }
+            let foot = frame.minY + metrics.top + CGFloat(shown.count) * metrics.row + places.reasonsHeight
             add(NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: metrics.top), .through)
             add(NSRect(x: frame.minX, y: foot, width: frame.width, height: max(0, frame.maxY - foot)), .through)
-            let first = max(0, Int(((seen.minY - top) / metrics.row).rounded(.down))), last = min(shown.count, Int(((seen.maxY - top) / metrics.row).rounded(.up)))
-            guard first < last else { continue }
-            let widths = rowWidths[index] ?? metrics.widths(model)
-            rowWidths[index] = widths
-            for at in first..<last {
-                let key = "\(index)|\(shown[at].path)", row = rows[key] ?? LensRow(shown[at], in: model, metrics, widths: widths)
+            for (at, top) in tops.enumerated() {
+                let end = at + 1 < tops.count ? tops[at + 1] : foot
+                guard end > seen.minY, top < seen.maxY else { continue }
+                let key = "\(index)|\(shown[at].path)"
+                var row = rows[key] ?? LensRow(shown[at], in: model, metrics, widths: places.widths)
                 rows[key] = row
-                add(NSRect(x: frame.minX, y: top + CGFloat(at) * metrics.row, width: frame.width, height: metrics.row), sight(row), row: row)
+                row.line = place
+                if line?.isForSelf == true { row.passage.isForSelf = true }
+                add(NSRect(x: frame.minX, y: top, width: frame.width, height: metrics.row), sight(row), row: row)
+                add(NSRect(x: frame.minX, y: top + metrics.row, width: frame.width, height: end - top - metrics.row), notForOthers("Left out: what an AI says of its change"))
             }
         }
         return out
@@ -559,11 +578,17 @@ final class LensExtension: EditorExtension {
 
     private func mayAsk(about note: LibraryItemID?) -> Bool { isOpen && noteID == note && environment.hasKey() && mayAsk(now: true) }
 
+    /// The text as it is now, or nil when it is still that version.
+    private func text(since old: Int) -> (words: String, isTitled: Bool, version: Int)? {
+        guard version != old, let view = textView, let text = view.textStorage?.string else { return nil }
+        return (String(decoding: Array(text.utf8), as: UTF8.self), view.titlesFirstLine, version)
+    }
+
     /// Asks for the passages that lie under the lens now and are neither known
     /// nor on their way.
     private func ask() {
         guard lens.needsModel, isResting, let ground = now, ground.isFull, let workspace else { return }
-        var wanted: [(key: String, passage: LensPassage)] = [], paths: Set<String> = []
+        var wanted: [(key: String, passage: LensPassage)] = [], paths: Set<String> = [], lines: Set<String> = [], tables: Set<String> = []
         for spot in spots() {
             guard let passage = spot.passage, spot.index.map({ !ground.secrets.contains($0) }) ?? true else { continue }
             if let row = spot.row { guard rowIsOpen[row.path] == true, !row.isHidden, !row.isSecret else { continue } }
@@ -573,15 +598,23 @@ final class LensExtension: EditorExtension {
             if let row = spot.row, wanted.contains(where: { $0.key == key }) || (passage.isAskable && environment.cache[key] == nil) { paths.insert(row.path) }
             guard passage.isAskable, environment.cache[key] == nil, !unanswered.contains(key), !pending.contains(key), !wanted.contains(where: { $0.key == key }) else { continue }
             wanted.append((key, passage))
+            if let row = spot.row { tables.insert(row.line) } else { lines.insert(passage.hash) }
         }
         guard !wanted.isEmpty else { return }
         guard environment.hasKey() else { return failure = ModelError.missingKey.message }
         guard mayAsk() else { return failure = AIActionError.privateNote.message }
         let note = note, file = file, vault = workspace.vault
-        let notes = Array(paths)
+        let notes = Array(paths), asked = version, sent = lines, places = tables
         let refusal: @Sendable () async -> AIActionError? = { [weak self] in
             guard await self?.mayAsk(about: note) == true else { return .privateNote }
             guard await !StretchExtension.isPrivate(file, in: vault) else { return .privateNote }
+            // The page may have changed while the person was asked about a
+            // large job: a line may be a note to oneself by now.
+            var seen = asked
+            while let now = await self?.text(since: seen) {
+                guard LensGround.hasOpen(sent, tables: places, in: now.words, titlesFirstLine: now.isTitled) else { return .privateNote }
+                seen = now.version
+            }
             // Each row is from a note of its own.
             let found = await LensRow.open(notes, in: vault)
             return notes.allSatisfy { found[$0] == true } ? nil : .privateNote
@@ -592,7 +625,7 @@ final class LensExtension: EditorExtension {
         pending.formUnion(keys)
         asking[job] = Task { @MainActor [weak self] in
             await LargeJobWindow.$current.withValue(window) {
-                var said: String?
+                var said: String?, asksAgain = false
                 do {
                     let answers = try await asker.read(wanted.map(\.passage), through: lens, known: ground.known, noteID: id, refusal: refusal)
                     guard !Task.isCancelled, let self else { return }
@@ -604,15 +637,21 @@ final class LensExtension: EditorExtension {
                     return
                 } catch {
                     said = Self.message(error)
-                    if !notes.isEmpty, error as? AIActionError == .privateNote, let self, !Task.isCancelled, self.mayAsk(about: note) {
-                        said = "One of these notes is private now, so nothing was sent. Press Return to ask about the others."
-                        self.checkRows(thenAsks: false)
+                    if error as? AIActionError == .privateNote, let self, !Task.isCancelled, self.mayAsk(about: note) {
+                        if self.version != asked {
+                            // Only the lines are others now.
+                            (said, asksAgain) = (nil, true)
+                        } else if !notes.isEmpty {
+                            said = "One of these notes is private now, so nothing was sent. Press Return to ask about the others."
+                            self.checkRows(thenAsks: false)
+                        }
                     }
                 }
                 guard !Task.isCancelled, let self else { return }
                 self.asking[job] = nil
                 self.pending.subtract(keys)
                 if let said, self.lens == lens { self.failure = said }
+                if asksAgain { self.ask() }
                 self.overlay?.glass.redraw()
                 self.say()
             }
@@ -792,7 +831,7 @@ final class LensExtension: EditorExtension {
                 say(why)
             case .through: continue
             case .bars:
-                guard spot.row != nil || spot.fragment?.textLineFragments.first.map({ $0.characterRange.length > 1 }) == true else { continue }
+                guard spot.fragment == nil || spot.fragment?.textLineFragments.first.map({ $0.characterRange.length > 1 }) == true else { continue }
                 ContextTheme.color(.line).setFill()
                 for line in 0..<spot.lines {
                     let bar = NSRect(x: left, y: baseline - 8 + CGFloat(line) * spot.step, width: column.width * StretchLayout.barWidth(line, of: spot.lines), height: 7)
@@ -817,6 +856,13 @@ final class LensExtension: EditorExtension {
     /// them. For the tests.
     func showsOwnWords(of words: String) -> Bool {
         spots().contains { spot in spot.passage.map { $0.words == words && isHeld($0) && drawing(.own($0), of: $0, spot, column?.width ?? 0, isOwn: true) != nil } ?? false }
+    }
+
+    /// Where the cells of a drawn table's row are drawn, from its left edge.
+    /// For the tests.
+    func drawnLefts(ofRow path: String) -> [CGFloat]? {
+        guard let spot = spots().first(where: { $0.row?.path == path }), let passage = spot.passage, case .reading(let reading) = spot.sight else { return nil }
+        return drawing(reading, of: passage, spot, column?.width ?? 0, isOwn: false)?.lefts
     }
 
     /// The lens covers the page, but for what the page draws itself and the
@@ -862,7 +908,8 @@ final class LensExtension: EditorExtension {
     }
 
     private func drawing(_ reading: LensReading, of passage: LensPassage, _ spot: Spot, _ width: CGFloat, isOwn: Bool) -> LensDrawing? {
-        let key = spot.row.map { "\($0.path)|\(passage.hash)|\(isOwn)" } ?? "\(passage.range.location)|\(spot.lines)|\(isOwn)|\(passage.table.flatMap { _ in textView?.quiet.tables.look(ofRowAt: passage.range)?.columns } ?? [])"
+        // The columns of a drawn table move when words in it change.
+        let key = spot.row.map { "\($0.path)|\(passage.hash)|\(isOwn)|\($0.columns)|\($0.height)" } ?? "\(passage.range.location)|\(spot.lines)|\(isOwn)|\(passage.table.flatMap { _ in textView?.quiet.tables.look(ofRowAt: passage.range)?.columns } ?? [])"
         if let made = drawings[key] { return made }
         // A row draws its cells in the table's columns, a head like a row.
         var passage = passage, place = LensDrawing.Place(width: width, lines: spot.lines)

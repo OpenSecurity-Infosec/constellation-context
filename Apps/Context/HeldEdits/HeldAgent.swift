@@ -83,6 +83,8 @@ struct HeldShown: Equatable, Sendable {
 @MainActor
 protocol HeldFollower: AnyObject {
     func follow(_ cells: [HeldCell], on page: HeldPage) -> HeldShown
+    /// The notes it has on the page.
+    var paths: Set<String> { get }
     /// These were just kept, and are in their notes now. `takeBack` has them
     /// wait again, for ⌘Z.
     func kept(_ keys: Set<HeldKey>, takeBack: @escaping @MainActor (Set<HeldKey>) throws -> Void)

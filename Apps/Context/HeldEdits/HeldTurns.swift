@@ -120,10 +120,10 @@ final class HeldTurns {
         !stopped.contains(id) && read.unfinished.first { $0.id == id }?.isWriting(at: notes.timing.now()) == true
     }
 
-    /// The turns being written that have to do with a note, or are one of
-    /// `turns`, newest first.
-    func writing(at path: String, or turns: Set<String> = []) -> [AgentTurn] {
-        read.unfinished.filter { ($0.paths.contains(path) || turns.contains($0.id)) && isWriting($0.id) }
+    /// The turns being written that have to do with one of these notes, or are
+    /// one of `turns`, newest first.
+    func writing(at paths: Set<String>, or turns: Set<String> = []) -> [AgentTurn] {
+        read.unfinished.filter { (!paths.isDisjoint(with: $0.paths) || turns.contains($0.id)) && isWriting($0.id) }
     }
 
     private nonisolated static func read(_ workspace: Workspace, known: [HeldKey: AgentChange.State]?, now: Date) -> Read {
@@ -201,6 +201,25 @@ final class HeldTurns {
         guard case .turn(let report) = try workspace().apply(.turn(.unkeep(turn: turn, changes: changes)), patience: .milliseconds(200)) else { return }
         guard report.notes.allSatisfy({ $0.outcome != .notSaved }) else { throw AgentEditError.couldNotSave }
         for change in changes { decided[HeldKey(turn: turn, change: change)] = nil }
+    }
+
+    /// Keeps them once more after that, for ⇧⌘Z. False when the person threw
+    /// one away since, so they are not to come back.
+    func keepAgain(_ changes: Set<Int>, of turn: String) -> Bool {
+        notes.beforeChange()
+        defer {
+            isStale = isReading
+            notes.afterChange(asStep: true)
+            refresh()
+        }
+        let workspace = workspace()
+        guard case .turn(let report)? = try? workspace.apply(.turn(.keep(turn: turn, changes: changes)), patience: .milliseconds(200)),
+              report.notes.allSatisfy({ if case .saved = $0.outcome { true } else { false } }) else {
+            let now = (try? workspace.agentTurn(turn))?.changes ?? []
+            return !now.contains { changes.contains($0.id) && ($0.state == .dropped || $0.state == .undone) }
+        }
+        for change in changes { decided[HeldKey(turn: turn, change: change)] = .kept }
+        return true
     }
 
     struct Outcome {

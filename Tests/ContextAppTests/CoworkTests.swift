@@ -401,11 +401,206 @@ extension Desk {
         #expect(old.turn != now.turn && row(tv) == "1 change, still writing" && page.writers.isEmpty)
         page.keepTurn()
         await desk.settleHeld()
-        #expect(row(tv) == "1 change" && page.writers.map(\.id) == [now.turn])
-        page.stop(now.turn)
+        // One row for one AI.
+        #expect(row(tv) == "1 change, still writing" && page.writers.isEmpty)
+        page.stop()
         await desk.settleHeld()
         #expect(page.writers.isEmpty && row(tv) == "1 change")
         #expect(try await ai.edit(desk.path, "Say so first.", "Say so last.", turn: now.turn).failed)
+    }
+
+    /// Each edit may be a turn of its own. The AI is one all the same.
+    @Test func anAIHasOnePillAndOneStop() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), page = try #require(tv.heldPage)
+        let ai = try await ToolAI(desk.vault.root, may: "writes"), other = try await ToolAI(desk.vault.root, name: "codex", may: "writes")
+        var turns: [String?] = []
+        for (find, replace) in [("chain", "go"), ("never", "seldom"), ("second", "third"), ("words", "lines")] {
+            turns.append(try await ai.edit(desk.path, find, replace, more: true).turn)
+        }
+        let others = try await other.edit(desk.path, "Retest", "A retest", more: true)
+        desk.controller.openNotes.checkFiles()
+        await desk.hear(turns.last ?? nil)
+        #expect(Set(turns).count == 4 && page.rows == 2)
+        desk.time.pass(HeldPage.savedTime + 1)
+        await desk.settleHeld()
+        #expect(page.writers.count == 1 && page.rows == 2 && row(tv) == "Still writing")
+        page.stop("Claude Code")
+        await desk.settleHeld()
+        #expect(page.rows == 1)
+        for turn in turns { #expect(try await ai.edit(desk.path, "Say so first.", "Say so last.", turn: turn).failed) }
+        #expect(try await !other.edit(desk.path, "Say so first.", "Say so last.", turn: others.turn).failed)
+    }
+
+    /// The suggestion ⌘Z brings back stays when the person writes on, and
+    /// ⇧⌘Z keeps it again.
+    @Test func aKeepTakenBackHoldsWhileTyping() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), ai = try await ToolAI(desk.vault.root), page = try #require(tv.heldPage)
+        let kept = Self.page.replacingOccurrences(of: "never expires", with: "works for days")
+        let first = try await ai.edit(desk.path, "never expires", "works for days"), id = try #require(first.turn)
+        func state() throws -> AgentChange.State? { try desk.workspace.agentTurn(id)?.changes.first?.state }
+        await desk.hear(id)
+        page.keepTurn()
+        await desk.settleHeld()
+        desk.type("mine", into: tv)
+        #expect(tv.string == kept + "mine")
+        tv.undo(nil)
+        tv.undo(nil)
+        await desk.settleHeld()
+        #expect(tv.string == Self.page && tv.held?.marks.count == 1)
+        // Both again, one by one.
+        tv.redo(nil)
+        #expect(try tv.string == kept && desk.file() == kept && state() == .kept)
+        tv.redo(nil)
+        #expect(tv.string == kept + "mine")
+        tv.undo(nil)
+        tv.undo(nil)
+        await desk.settleHeld()
+        #expect(try tv.string == Self.page && state() == .waiting)
+
+        desk.type("x", into: tv)
+        desk.controller.openNotes.save()
+        await desk.hear(id)
+        #expect(try tv.held?.marks.count == 1 && state() == .waiting)
+        page.keepTurn()
+        await desk.settleHeld()
+        #expect(tv.string == kept + "x")
+        #expect(try desk.file() == tv.string)
+    }
+
+    /// Another program saved the note, and nobody has told of it when ⇧⌘Z is
+    /// pressed. What was typed goes back to its own place.
+    @Test(arguments: [false, true]) func aKeepDoneAgainAfterAnUnseenSave(vim: Bool) async throws {
+        VimSwitch.isOn = vim
+        defer { VimSwitch.isOn = false }
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), ai = try await ToolAI(desk.vault.root), page = try #require(tv.heldPage)
+        func longer(_ text: String) -> String { text.replacingOccurrences(of: "# Plan\n", with: "# Plan\n\nA line from another program.\n") }
+        let kept = Self.page.replacingOccurrences(of: "never expires", with: "works for days")
+        let first = try await ai.edit(desk.path, "never expires", "works for days"), id = try #require(first.turn)
+        await desk.hear(id)
+        page.keepTurn()
+        await desk.settleHeld()
+        tv.insertText("mine", replacementRange: NSRange(location: (tv.string as NSString).range(of: "words: ").upperBound, length: 0))
+        let typed = tv.string
+        tv.undo(nil)
+        tv.undo(nil)
+        await desk.settleHeld()
+        #expect(tv.string == Self.page)
+        try desk.saveOutside(longer(Self.page))
+        tv.redo(nil)
+        #expect(try tv.string == longer(kept) && desk.file() == longer(kept))
+        #expect(try desk.workspace.agentTurn(id)?.changes.first?.state == .kept)
+        tv.redo(nil)
+        #expect(tv.string == longer(typed) && tv.undoManager?.canRedo == false)
+        tv.undo(nil)
+        tv.undo(nil)
+        #expect(tv.string == longer(Self.page))
+    }
+
+    /// The same when the words are gone from the note.
+    @Test func aKeepIsNotDoneAgainInANoteThatGotShort() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), ai = try await ToolAI(desk.vault.root), page = try #require(tv.heldPage)
+        let first = try await ai.edit(desk.path, "never expires", "works for days")
+        await desk.hear(first.turn)
+        page.keepTurn()
+        await desk.settleHeld()
+        tv.insertText("mine", replacementRange: NSRange(location: (tv.string as NSString).length, length: 0))
+        tv.undo(nil)
+        tv.undo(nil)
+        await desk.settleHeld()
+        let short = "# Plan\n\nShort.\n"
+        try desk.saveOutside(short)
+        tv.redo(nil)
+        #expect(try tv.string == short && desk.file() == short)
+        // What was typed was no part of it.
+        while tv.undoManager?.canRedo == true { tv.redo(nil) }
+        #expect(tv.string.replacingOccurrences(of: "mine", with: "") == short)
+    }
+
+    /// Kept in one window and taken back in the other: the change waits again,
+    /// also when the person writes on there.
+    @Test func aKeepTakenBackInTheOtherWindow() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let a = try desk.overlayView(), b = try desk.libraryView(), page = try #require(a.heldPage), ai = try await ToolAI(desk.vault.root)
+        let kept = Self.page.replacingOccurrences(of: "never expires", with: "works for days")
+        let first = try await ai.edit(desk.path, "never expires", "works for days"), id = try #require(first.turn)
+        func state() throws -> AgentChange.State? { try desk.workspace.agentTurn(id)?.changes.first?.state }
+        await desk.hear(id)
+        page.keepTurn()
+        await desk.settleHeld()
+        #expect(b.string == kept)
+        b.undo(nil)
+        #expect(b.string == Self.page)
+        b.insertText("x", replacementRange: NSRange(location: (b.string as NSString).length, length: 0))
+        desk.controller.openNotes.save()
+        await desk.hear(id)
+        #expect(try state() == .waiting && a.string == Self.page + "x")
+        #expect(a.held?.marks.count == 1 && b.held?.marks.count == 1)
+        // The same when it was ⇧⌘Z that kept it.
+        page.keepTurn()
+        await desk.settleHeld()
+        a.undo(nil)
+        a.redo(nil)
+        await desk.settleHeld()
+        #expect(try state() == .kept && a.string == kept + "x" && b.string == kept + "x")
+        b.undo(nil)
+        await desk.settleHeld()
+        #expect(try state() == .waiting && a.string == Self.page + "x" && desk.file() == Self.page + "x")
+    }
+
+    /// Thrown away after ⌘Z, it stays away. What was typed after it doesn't.
+    @Test func aKeepThatWasThrownAwayIsNotDoneAgain() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), page = try #require(tv.heldPage), ai = try await ToolAI(desk.vault.root)
+        let first = try await ai.edit(desk.path, "never expires", "is good for days"), id = try #require(first.turn)
+        await desk.hear(id)
+        page.keepTurn()
+        await desk.settleHeld()
+        desk.type("mine", into: tv)
+        tv.undo(nil)
+        tv.undo(nil)
+        await desk.settleHeld()
+        page.undoTurn()
+        await desk.settleHeld()
+        tv.redo(nil)
+        #expect(tv.string == Self.page)
+        #expect(try desk.workspace.agentTurn(id)?.changes.first?.state == .dropped)
+        tv.redo(nil)
+        #expect(tv.string == Self.page + "mine" && tv.undoManager?.canRedo == false)
+        tv.undo(nil)
+        #expect(tv.string == Self.page)
+    }
+
+    /// Two kept one by one, ⌘Z, and then Stop.
+    @Test func stopAfterTheNewestKeepIsTakenBack() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), ai = try await ToolAI(desk.vault.root), page = try #require(tv.heldPage)
+        let first = try await ai.edit(desk.path, "never expires", "works for days", more: true), id = try #require(first.turn)
+        _ = try await ai.edit(desk.path, "second", "third", turn: id, more: true)
+        await desk.hear(id)
+        for change in [0, 1] {
+            page.keep(HeldKey(turn: id, change: change))
+            await desk.settleHeld()
+        }
+        tv.undo(nil)
+        await desk.settleHeld()
+        #expect(row(tv) == "1 change, still writing")
+        page.stop()
+        await desk.settleHeld()
+        #expect(row(tv) == "1 change" && desk.workspace.agentTurns().damaged.isEmpty)
+        tv.undo(nil)
+        await desk.settleHeld()
+        #expect(row(tv) == "2 changes" && tv.string == Self.page)
     }
 
     /// Nothing of it is on this page any more: then it isn't counted as a note
@@ -747,6 +942,85 @@ final class CoworkTableDesk {
         await desk.settleHeld()
         #expect(tv.heldPage?.rows == 0)
         #expect(try await ai.edit(CoworkTableDesk.vpn, "status: Open", "status: Fixed", turn: first.turn).failed)
+    }
+
+    /// Also on a page that was opened after the cell was kept.
+    @Test func stopIsThereOnAPageOpenedAgain() async throws {
+        let cowork = try CoworkTableDesk(), desk = cowork.desk
+        defer { cowork.table.close() }
+        await cowork.table.search.start()
+        let tv = try cowork.table.open(), model = try await cowork.table.table(tv), ai = try await ToolAI(desk.vault.root), page = try #require(tv.heldPage)
+        let first = try await ai.edit(CoworkTableDesk.vpn, "severity: Medium", "severity: High", more: true)
+        await desk.hear(first.turn)
+        model.decide?(try #require(model.held.values.first?.key), true)
+        await desk.settleHeld()
+        #expect(page.waiting.map(HeldRow.count) == "Still writing")
+        page.noteChanged()
+        #expect(page.rows == 0)
+        await desk.settleHeld()
+        #expect(page.waiting.map(HeldRow.count) == "Still writing")
+        page.stop()
+        await desk.settleHeld()
+        #expect(page.rows == 0)
+        #expect(try await ai.edit(CoworkTableDesk.vpn, "status: Open", "status: Fixed", turn: first.turn).failed)
+    }
+
+    /// Saved at once in a row: the page says who did it, with Undo and Stop.
+    @Test func aSaveInARowIsSaid() async throws {
+        let cowork = try CoworkTableDesk(), desk = cowork.desk
+        defer { cowork.table.close() }
+        await cowork.table.search.start()
+        let tv = try cowork.table.open(), ai = try await ToolAI(desk.vault.root, may: "writes"), page = try #require(tv.heldPage), before = try cowork.table.read(CoworkTableDesk.vpn)
+        _ = try await cowork.table.table(tv)
+        // What was there before the first look is no news.
+        await desk.hear(nil)
+        let first = try await ai.edit(CoworkTableDesk.vpn, "severity: Medium", "severity: High", more: true)
+        await desk.hear(first.turn)
+        #expect(page.savedBy == "Claude Code")
+        #expect(page.savedInRow && page.savedIsWriting && page.rows == 1)
+        desk.time.pass(HeldPage.savedTime + 1)
+        await desk.settleHeld()
+        #expect(page.waiting.map(HeldRow.count) == "Still writing" && page.rows == 1)
+        _ = try await ai.edit(CoworkTableDesk.vpn, "status: Open", "status: Fixed", turn: first.turn, more: true)
+        await desk.hear(first.turn)
+        page.stopSaved()
+        await desk.settleHeld()
+        #expect(page.savedBy != nil && !page.savedIsWriting)
+        page.undoSaved()
+        await desk.settleHeld()
+        #expect(page.rows == 0)
+        #expect(try cowork.table.read(CoworkTableDesk.vpn) == before)
+        // In a note this page has nothing of, it is no news here.
+        try cowork.table.search.write("Scratch/Else.md", "Else one\n")
+        let elsewhere = try await ai.edit("Scratch/Else.md", "one", "two", more: true)
+        await desk.hear(elsewhere.turn)
+        #expect(!elsewhere.failed && page.rows == 0)
+    }
+
+    /// Two cells of one row, kept one by one, and one ⌘Z.
+    @Test func undoTakesOneOfTwoKeptCellsBack() async throws {
+        let cowork = try CoworkTableDesk(), desk = cowork.desk
+        defer { cowork.table.close() }
+        await cowork.table.search.start()
+        let tv = try cowork.table.open(), model = try await cowork.table.table(tv), ai = try await ToolAI(desk.vault.root)
+        let severity = NoteTableModel.Cell(path: CoworkTableDesk.vpn, column: "severity"), status = NoteTableModel.Cell(path: CoworkTableDesk.vpn, column: "status")
+        let first = try await ai.edit(CoworkTableDesk.vpn, "severity: Medium", "severity: High", more: true)
+        _ = try await ai.edit(CoworkTableDesk.vpn, "status: Open", "status: Fixed", turn: first.turn, more: true)
+        _ = try await ai.edit(TableDesk.note, "a second account.", "a third account.", turn: first.turn, more: true)
+        await desk.hear(first.turn)
+        for cell in [severity, status] {
+            model.decide?(try #require(model.held[cell]?.key), true)
+            await desk.settleHeld()
+        }
+        #expect(tv.heldPage?.waiting.map(HeldRow.count) == "1 change, still writing")
+        tv.undo(nil)
+        await desk.settleHeld()
+        #expect(desk.workspace.agentTurns().damaged.isEmpty)
+        #expect(tv.heldPage?.waiting.map(HeldRow.count) == "2 changes, still writing")
+        #expect(model.held[status]?.new == ["Fixed"] && model.held[severity] == nil && tv.held?.marks.count == 1)
+        let file = try cowork.table.read(CoworkTableDesk.vpn)
+        #expect(file.contains("severity: High") && file.contains("status: Open"))
+        #expect(try await !ai.edit(CoworkTableDesk.vpn, "Steps", "More steps", turn: first.turn).failed)
     }
 
     /// ⌘Z after Keep in a cell: the old word is back, and the change waits again.

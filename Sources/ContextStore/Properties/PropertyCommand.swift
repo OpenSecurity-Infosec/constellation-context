@@ -12,8 +12,9 @@ public enum PropertyValue: Equatable, Sendable {
     case remove
     /// The key's own lines, as a file had them. Only an undo has these
     /// (`CommandResult.changed`), where `text` or `list` would not put back the
-    /// same bytes: a checkbox, `null`, other quotes, a list on one line.
-    case asWritten([String])
+    /// same bytes: a checkbox, `null`, other quotes, a list on one line. With
+    /// the line it was on, for a key that went from above others.
+    case asWritten([String], at: Int? = nil)
 }
 
 /// Changing one property in one note's front matter: the edit behind a cell of
@@ -68,7 +69,7 @@ extension Workspace {
         case .text(let text): guard Self.isPropertyValue(text) else { throw PropertyError.badValue }
         case .list(let items): guard items.allSatisfy(Self.isPropertyValue) else { throw PropertyError.badValue }
         case .remove: break
-        case .asWritten(let lines):
+        case .asWritten(let lines, _):
             // Lines of one key and no other, or they could add a key.
             var trial = MarkdownDocument(body: "")
             guard trial.setLines(lines, for: fresh), trial.existingKey(matching: names) != nil else { throw PropertyError.badValue }
@@ -81,7 +82,7 @@ extension Workspace {
             let existing = document.existingKey(matching: names)
             let key = existing ?? fresh
             let name = Self.unquoted(key)
-            let written = existing.flatMap { document.lines(for: $0) }
+            let written = existing.flatMap { document.lines(for: $0) }, place = existing.flatMap { document.place(of: $0) }
             var before: PropertyValue
             if existing == nil { before = .remove }
             else if document.holdsList(for: key) { before = .list(document.list(for: key)) }
@@ -94,7 +95,7 @@ extension Workspace {
                     if document.isFlag(for: key), let isOn = Bool(text.lowercased()) { document.setFlag(isOn, for: key) } else { document.setValue(text, for: key) }
                 case .list(let items): document.setList(items, for: key)
                 case .remove: document.setValue(nil, for: key)
-                case .asWritten(let lines): _ = document.setLines(lines, for: key)
+                case .asWritten(let lines, let place): _ = document.setLines(lines, for: key, at: place)
                 }
             }
             set(value, in: &document)
@@ -102,7 +103,7 @@ extension Workspace {
             if let written {
                 var undone = document
                 set(before, in: &undone)
-                if undone.lines(for: key) != written { before = .asWritten(written) }
+                if undone.text != text { before = .asWritten(written, at: place) }
             }
             return (document.text, name, before)
         }

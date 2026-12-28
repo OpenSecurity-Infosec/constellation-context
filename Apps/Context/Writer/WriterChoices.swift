@@ -38,6 +38,11 @@ final class WriterChoices {
     private var followers: [Weak<WriterFrom>] = []
     private static var everyone: [Weak<WriterChoices>] = []
 
+    /// Counts the times a note was said or found to have another name.
+    private var renames = 0
+    /// For tests: called when the files were looked at, before that counts.
+    var whileFollowing: (() throws -> Void)?
+
     private struct Weak<Object: AnyObject> { weak var it: Object? }
 
     init(file: URL?) {
@@ -154,6 +159,7 @@ final class WriterChoices {
     /// The app says that a note goes by another name. It may say so late: the
     /// files were followed by then, and another note has the old name.
     private func told(_ old: String, to new: String) {
+        renames += 1
         let there = Self.number(old)
         var move = Move(old: old, new: new)
         if let there, there != Self.number(new) {
@@ -171,6 +177,7 @@ final class WriterChoices {
     private func moved(_ all: [Move]) {
         let known = remembered, moves = all.filter { $0.old != $0.new && known.contains($0.old) }
         guard !moves.isEmpty else { return }
+        renames += 1
         let by = Dictionary(moves.map { ($0.old, $0) }, uniquingKeysWith: { first, _ in first }), arrived = Set(moves.map(\.new))
         func staysToo(_ move: Move) -> Bool { move.isTaken && !arrived.contains(move.old) }
         func follow(_ list: [String], _ root: String) -> [String] {
@@ -209,7 +216,7 @@ final class WriterChoices {
     /// makes a new file. `opened` is a page that is being opened: it may be
     /// one that nobody found.
     func followFiles(in vault: BaseVault, opened: String? = nil) async {
-        let prefix = Self.key(vault, ""), marks = stored.marks ?? [:]
+        let prefix = Self.key(vault, ""), marks = stored.marks ?? [:], before = renames
         let known = remembered.filter { $0.hasPrefix(prefix) }.map { (key: $0, path: String($0.dropFirst(prefix.count)), mark: marks[$0]) }
         guard !known.isEmpty else { return }
         let (fates, page) = await Task.detached(priority: .utility) {
@@ -221,6 +228,10 @@ final class WriterChoices {
             }
             return (fates, fates.contains(.gone) ? opened.flatMap { WriterMark(of: vault.url(forRelativePath: $0)) } : nil)
         }.value
+        try? whileFollowing?()
+        // What was seen under a name may be another note's by now: a new one
+        // would get the mark of the renamed one, and lose its choices to it.
+        guard renames == before else { return await followFiles(in: vault, opened: opened) }
         var isNew = false, moves: [Move] = []
         // Not what was changed meanwhile.
         for ((key, _, mark), fate) in zip(known, fates) where stored.marks?[key] == mark {
