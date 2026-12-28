@@ -9,7 +9,9 @@ import ContextVault
 ///
 /// What comes from here is for the person's own page and is only ever drawn.
 /// It has private notes in it, so it must not reach a model: nothing of it is
-/// put in the note's text, which is all that the AI features read.
+/// put in the note's text, which is all that the AI features read. Only the
+/// lens sends words of a row, and it asks about the row's own note first
+/// (`LensRow.open`).
 @MainActor
 final class NoteTableSource {
     private static let connected = NSMapTable<OpenNotes, NoteTableSource>.weakToStrongObjects()

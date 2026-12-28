@@ -605,8 +605,8 @@ final class StretchExtension: EditorExtension {
     private func mayAsk(about note: LibraryItemID?) -> Bool { session != nil && noteID == note && hasKey && mayAsk(now: true) }
 
     /// The file as it is on the disk: another program may have made it private,
-    /// or a companion may leave out parts of it.
-    nonisolated private static func isPrivate(_ file: URL?, in vault: BaseVault) async -> Bool {
+    /// or a companion may leave out parts of it. The lens asks this too.
+    nonisolated static func isPrivate(_ file: URL?, in vault: BaseVault) async -> Bool {
         await Task.detached(priority: .userInitiated) {
             guard let hidden = try? vault.hiddenFromAIs() else { return true }
             guard let file, FileManager.default.fileExists(atPath: file.path) else { return false }
