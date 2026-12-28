@@ -62,7 +62,7 @@ cortex02 is the default computer-use and testing machine. It is a dedicated MacB
 | `Sources/ContextDomain` | Value types and pure logic: `Note`, `Pad`, `ClipboardPolicy`, paste normalizing, modes, checklist, search, slash commands, URL scheme, settings. No AppKit/SwiftUI. |
 | `Sources/ContextVault` | `MarkdownDocument` (lossless frontmatter), `MarkdownBlocks`, `BaseVault` layout, `VaultConnector` + `ObsidianConnector` + `AnytypeConnector`/`AnytypeClient`, the linked-vault registry, `NotePrivacy` (**the one check** for what an AI may never see), and `SecretStore` (Keychain) |
 | `Sources/ContextSQLite` | A small wrapper over the system SQLite: one connection, transactions, time limits, schema versions. Used only for data that can be rebuilt, or app data outside the vault |
-| `Sources/ContextIndex` | The search index, one SQLite file outside the vault: `IndexStore` writes it, `IndexReader` searches it and checks each file again before an AI gets it, `IndexWatcher` keeps it up to date |
+| `Sources/ContextIndex` | The search index, one SQLite file outside the vault: `IndexStore` writes it, `IndexReader` searches it and checks each file again before an AI gets it, `IndexWatcher` keeps it up to date. `Knowledge/` asks linked vaults, which have no index: `KnowledgeSource`, `SourceAsker` |
 | `Sources/ContextStore` | `NoteStore` (one pad's files, trash, and index), `Workspace` + `ContextCommand` (**the single mutation path**), the project model (`ProjectFiles`, `project.json`), and the `notes.json` migration |
 | `Sources/ContextHarness` | `ContextAssembler`, `ContextDelivery` (kept-current file and delivery log), and the `HarnessConnector`/`RouterSync` interfaces with stubs |
 | `Sources/ContextAI` | OpenAI-compatible `ModelClient`, `AIActions` → `Proposal`, `LineDiff`, and `OpencodeConfig` |
@@ -70,7 +70,7 @@ cortex02 is the default computer-use and testing machine. It is a dedicated MacB
 | `Sources/ContextMath` | `math`/`sum`/`avg` evaluation, units, currency rates |
 | `Sources/ContextExport` | Export (txt/md/pdf) and handoff to Notes/Obsidian/Bear |
 | `Sources/InkCore`, `Sources/RoughSwift` | Whiteboards in Excalidraw's format. Always open and save through `BoardFile` (ADR-0004) |
-| `Apps/Context` | App composition root: `ContextWindowController` (overlay, pads, menu bar), `ContextEditorView`, `ProjectActions`, `AIFlow`, `AppIndex` and `Finder/` (⌘K), `AIHistory/`, `Packs/` (a pack in place of its plain note), `FinderWiring` (connects both to the overlay and starts the index), `Library`, `ClipboardWatcher`, Settings (`LinkedVaultsSettings`, `AISettings`), and the other windows |
+| `Apps/Context` | App composition root: `ContextWindowController` (overlay, pads, menu bar), `ContextEditorView`, `ProjectActions`, `AIFlow`, `AppIndex` and `Finder/` (⌘K), `Knowledge/` (the linked vaults as ⌘K and Settings ask them), `AIHistory/`, `Packs/` (a pack in place of its plain note), `FinderWiring` (connects both to the overlay and starts the index), `Library`, `ClipboardWatcher`, Settings (`LinkedVaultsSettings`, `AISettings`), and the other windows |
 | `Tests/*` | Swift Testing suites, including the connector conformance suite (`Tests/ContextVaultTests/ConnectorConformance.swift`) |
 | `Scripts/` | `package-app.sh` and `run-app.sh` |
 | `Docs/` | Vision, design guide, ADRs, and this file |
