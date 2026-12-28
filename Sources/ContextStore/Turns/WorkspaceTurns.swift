@@ -496,8 +496,15 @@ extension Workspace {
     /// Every turn on record. For the person's own screens: it
     /// shows all AIs' work, so never answer an AI with it.
     public func agentTurns() -> AgentTurnList {
-        var list = TurnFiles(vault: vault).all()
-        list.turns = list.turns.map(recovered)
+        let files = TurnFiles(vault: vault)
+        var list = files.all()
+        list.turns = list.turns.map { turn in
+            let seen = recovered(turn)
+            guard seen.saves.count < turn.saves.count else { return seen }
+            // Cut short, or another program is saving right now and the note
+            // comes right after the record. Once nobody saves, it is certain.
+            return (try? files.locked { try files.load(turn.id).map(recovered) }) ?? seen
+        }
         return list
     }
 

@@ -109,6 +109,9 @@ final class HeldPage {
     /// next note, or the row gone from its table.
     @ObservationIgnored private var tableTurns: Set<String> = []
     @ObservationIgnored private var saved: [HeldTurns.Fresh] = []
+    /// Saves in notes that no table here had when the page looked. One may get
+    /// such a row a moment later, and then the save is said after all.
+    @ObservationIgnored private(set) var missed: [(save: HeldTurns.Fresh, until: Date)] = []
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var cancelLook: (() -> Void)?
     @ObservationIgnored private var cancelSaved: (() -> Void)?
@@ -166,6 +169,7 @@ final class HeldPage {
         cancelSaid?()
         cancelSaid = nil
         saved = []
+        missed = []
         said = nil
         path = nil
         tableTurns = []
@@ -220,8 +224,13 @@ final class HeldPage {
             isLooking = false
             path = found.path
             let here = found.rows.union([found.path].compactMap(\.self))
+            let others = self.saved.filter { here.isDisjoint(with: $0.turn.paths) }, until = timing.now().addingTimeInterval(Self.savedTime)
             self.saved.removeAll { here.isDisjoint(with: $0.turn.paths) }
+            // Not one in a row that was here: that note is private by now.
+            if path != nil { missed += others.filter { rows.isDisjoint(with: $0.turn.paths) }.map { ($0, until) } }
             show(found.marks.filter { self.turns.isWaiting($0.key) }, saved: found.saved)
+            // The rows may have come during the look.
+            sayMissed()
         }
     }
 
@@ -252,11 +261,24 @@ final class HeldPage {
 
     /// A table came, or has other rows now.
     func tablesChanged() {
+        sayMissed()
         guard !turns.isEmpty || !inTables.isEmpty else { return }
         let known = tableTurns, now = shownInTables()
         guard now != inTables || tableTurns != known else { return }
         inTables = now
         updateRow(marks)
+    }
+
+    /// A table here has a row now for something that was saved a moment ago.
+    private func sayMissed() {
+        guard !missed.isEmpty else { return }
+        let rows = inRows, now = timing.now()
+        // A later save of the same turn stands for this one too.
+        missed.removeAll { old in old.until <= now || saved.contains { $0.turn.id == old.save.turn.id } }
+        let late = missed.filter { !rows.isDisjoint(with: $0.save.turn.paths) }
+        guard !late.isEmpty else { return }
+        missed.removeAll { !rows.isDisjoint(with: $0.save.turn.paths) }
+        turnsChanged(fresh: late.map(\.save))
     }
 
     private func shownInTables() -> HeldShown {

@@ -759,6 +759,29 @@ extension Desk {
         #expect(!EditorHeld.isBeingWritten(old, caret: 80, line: NSRange(location: 60, length: 30)))
     }
 
+    /// An AI's save is the record first and the note a moment later. A look at
+    /// the turns between the two must not cost the page its "changed this note".
+    @Test func aSaveSeenHalfwayIsStillSaid() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), ai = try await ToolAI(desk.vault.root, may: "writes"), before = try Data(contentsOf: desk.url)
+        await desk.hear(nil)
+        let first = try await ai.edit(desk.path, "never expires", "works for days", more: true), after = try Data(contentsOf: desk.url)
+        #expect(!first.failed, "\(first.text)")
+        // As it is on disk in the middle: the AI has the lock, and the note is still the old one.
+        let lock = open(desk.vault.state.appendingPathComponent("turns/.lock").path, O_RDWR)
+        defer { close(lock) }
+        #expect(flock(lock, LOCK_EX | LOCK_NB) == 0)
+        try before.write(to: desk.url, options: .atomic)
+        desk.controller.openNotes.held.hear([".context/turns"])
+        // Time enough for a look that doesn't wait.
+        for _ in 0..<100 where desk.controller.openNotes.held.isReading { try await Task.sleep(for: .milliseconds(5)) }
+        try after.write(to: desk.url, options: .atomic)
+        #expect(flock(lock, LOCK_UN) == 0)
+        await desk.hear(first.turn)
+        #expect(tv.heldPage?.savedBy == "Claude Code" && tv.heldPage?.savedIsWriting == true)
+    }
+
     // MARK: - Two AIs, private notes
 
     @Test func twoAIsHaveTheirOwnNamesAndColors() async throws {
@@ -995,6 +1018,41 @@ final class CoworkTableDesk {
         let elsewhere = try await ai.edit("Scratch/Else.md", "one", "two", more: true)
         await desk.hear(elsewhere.turn)
         #expect(!elsewhere.failed && page.rows == 0)
+    }
+
+    /// What the AI saved brings the note into a table that didn't have it. The
+    /// table hears of that after the page does.
+    @Test func aSaveThatBringsARowIsSaid() async throws {
+        let cowork = try CoworkTableDesk(), desk = cowork.desk, search = cowork.table.search
+        defer { cowork.table.close() }
+        try search.write("Findings/Findings.base", search.read("Findings/Findings.base").replacingOccurrences(of: "/docs\")\n", with: "/docs\")\n    - status == \"Open\"\n"))
+        await search.start()
+        let tv = try cowork.table.open(), ai = try await ToolAI(desk.vault.root, may: "writes"), page = try #require(tv.heldPage), model = try await cowork.table.table(tv)
+        let path = CoworkTableDesk.findings + "/Admin page reachable from guest Wi-Fi.md"
+        #expect(model.rows.count == 3 && !model.rows.contains { $0.path == path })
+        await desk.hear(nil)
+        // Notes no table here has: not said, and not kept for longer than a save is said.
+        for i in 0..<3 {
+            try search.write("Scratch/Else \(i).md", "Else one\n")
+            let elsewhere = try await ai.edit("Scratch/Else \(i).md", "one", "two")
+            await desk.hear(elsewhere.turn)
+            #expect(!elsewhere.failed && page.rows == 0)
+        }
+        #expect(page.missed.count == 3)
+        desk.time.pass(HeldPage.savedTime + 1)
+
+        let first = try await ai.edit(path, "status: Retest", "status: Open", more: true)
+        #expect(!first.failed, "\(first.text)")
+        await desk.hear(first.turn)
+        #expect(page.missed.count <= 1)
+        #expect(await search.eventually { desk.pump(0.01); return model.rows.contains { $0.path == path } })
+        await cowork.table.settle()
+        await desk.settleHeld()
+        #expect(page.savedBy == "Claude Code" && page.savedInRow && page.rows == 1)
+        #expect(page.missed.isEmpty)
+        desk.time.pass(HeldPage.savedTime + 1)
+        await desk.settleHeld()
+        #expect(page.savedBy == nil)
     }
 
     /// Two cells of one row, kept one by one, and one ⌘Z.

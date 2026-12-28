@@ -3,6 +3,7 @@ import Darwin
 @testable import ContextStore
 import ContextVault
 import Foundation
+import Synchronization
 import Testing
 
 /// A temp vault with notes written straight to disk, as bytes.
@@ -779,6 +780,30 @@ The last paragraph has no newline
         #expect(try b.bytes() == both)
         try b.run(.undo(turn: "t-1"))
         #expect(try b.text() == page)
+    }
+
+    /// The same on disk, but another program is saving right now: the record is
+    /// there, the note a moment later. The list waits for that.
+    @Test func aSaveUnderWayIsNotListedAsWaiting() throws {
+        let b = TurnBench()
+        try b.put(page)
+        let before = try b.bytes()
+        try b.edit([("cookies", "tokens")], saving: .rightAway)
+        let after = try b.bytes(), ws = b.ws, isRead = DispatchSemaphore(value: 0)
+        let states = Mutex<[AgentChange.State]>([])
+        try TurnFiles(vault: b.vault).locked {
+            try before.write(to: b.vault.url(forRelativePath: "Scratch/Note.md"))
+            Thread.detachNewThread {
+                let now = ws.agentTurns().turns.first?.changes.map(\.state) ?? []
+                states.withLock { $0 = now }
+                isRead.signal()
+            }
+            // Time enough for one that doesn't wait.
+            _ = isRead.wait(timeout: .now() + 0.5)
+            try after.write(to: b.vault.url(forRelativePath: "Scratch/Note.md"))
+        }
+        if states.withLock({ $0.isEmpty }) { isRead.wait() }
+        #expect(states.withLock { $0 } == [.kept])
     }
 
     @Test func damagedRecordsAreListedByID() throws {
