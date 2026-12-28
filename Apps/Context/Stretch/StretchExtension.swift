@@ -734,7 +734,7 @@ final class StretchExtension: EditorExtension {
         layout.ensureLayout(for: text)
         guard let first = layout.textLayoutFragment(for: start), let top = first.textLineFragments.first,
               let end = layout.textLayoutFragment(for: last), let bottom = end.textLineFragments.last(where: { $0.characterRange.length > 0 }) else { return nil }
-        let natural = ContextTheme.naturalLine(ContextTheme.bodyFont), lead = StretchText.lead, origin = view.textContainerOrigin.y
+        let natural = ContextTheme.naturalLine(view.look.bodyFont), lead = view.look.lead, origin = view.textContainerOrigin.y
         return (
             first.layoutFragmentFrame.minY + top.typographicBounds.minY + origin - lead,
             end.layoutFragmentFrame.minY + bottom.typographicBounds.minY + origin + natural + lead)
@@ -765,11 +765,11 @@ final class StretchExtension: EditorExtension {
 
     func layout() -> StretchLayout? {
         guard let session, let view = textView, let column, let lines = lines(of: session.range) else { return nil }
-        let line = StretchText.line
+        let line = view.look.line
         func height(_ words: String?, or guess: CGFloat) -> CGFloat {
             guard let words else { return guess }
             if words.utf8.elementsEqual(session.page.utf8) { return lines.bottom - lines.top }
-            return StretchText.height(StretchText.attributed(words), width: column.width)
+            return StretchText.height(StretchText.attributed(words, view.look), width: column.width, view.look)
         }
         let everything = height(words(.everything, in: session) ?? session.original, or: line)
         let isWide = view.bounds.width - column.maxX >= StretchLayout.side + 16 + 14 + 76
@@ -803,9 +803,9 @@ final class StretchExtension: EditorExtension {
         guard let session, let view = textView, let column, let lines = lines(of: session.range), let layout = layout() else { return }
         let words = shown, text = words ?? session.last
         let picture = StretchCanvas.Picture(
-            layout: layout, column: column, words: text.utf8.elementsEqual(session.page.utf8) ? .page : .over(StretchText.attributed(text)),
+            layout: layout, column: column, words: text.utf8.elementsEqual(session.page.utf8) ? .page : .over(StretchText.attributed(text, view.look)),
             isWaiting: words == nil, stops: stops, count: StretchParagraphs.words(in: text), of: StretchParagraphs.words(in: session.original),
-            hint: hintText(session), isMessage: session.message != nil || session.isEdited)
+            hint: hintText(session), isMessage: session.message != nil || session.isEdited, lead: view.look.lead)
         // Never less than what it lies over.
         let natural = lines.bottom - lines.top + 2 * StretchLayout.pad
         let frame = NSRect(x: 0, y: (lines.top - StretchLayout.pad).rounded(), width: view.bounds.width, height: ceil(max(layout.total, natural)))

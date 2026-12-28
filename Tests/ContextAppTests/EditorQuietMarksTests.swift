@@ -242,7 +242,7 @@ import Testing
     /// Whatever is done to a page, what is on it is what a page opened afresh
     /// with the same text and the same selection has. Asked of the paragraphs
     /// TextKit laid out, not made again for the question.
-    @Test(arguments: [1, 2, 3, 4]) func aPageThatIsWorkedOnLooksLikeAFreshOne(seed: UInt64) throws {
+    @Test(arguments: [1, 2, 3, 4], [false, true]) func aPageThatIsWorkedOnLooksLikeAFreshOne(seed: UInt64, hasTables: Bool) throws {
         var state = seed &* 0x9E37_79B9_7F4A_7C15
         func random(_ limit: Int) -> Int {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
@@ -263,10 +263,11 @@ import Testing
             }
             return out
         }
-        let desk = try Desk(Self.obsidian)
+        let desk = try Desk(hasTables ? PageTableTests.findings : Self.obsidian)
         defer { desk.close() }
         let tv = try desk.overlayView()
         let pieces = ["**", "*", "_", "`", "# ", "\n", "\n\n", "a", " word ", "[[", "]]", "[x](y)", "```\n", "---\n", "**b**", "é", "👩‍👩‍👧"]
+            + (hasTables ? ["|", " | ", "|", "|---|---|\n", "| a | b |\n", "\n| Host | Port |\n| --- | ---: |\n| `gw` | 443 |\n", "|\n", "- a | b"] : [])
         var leftOut = 0
         for step in 0..<150 {
             let length = (tv.string as NSString).length
@@ -297,6 +298,7 @@ import Testing
             let now = laidOut(tv), wanted = laidOut(fresh)
             #expect(now == wanted, "seed \(seed), step \(step): \(done), \(tv.selectedRange())")
             guard now == wanted else { return }
+            #expect(tv.quiet.tables.all.map(\.range) == fresh.quiet.tables.all.map(\.range), "seed \(seed), step \(step): \(done)")
             leftOut += wanted.count { $0.contains("<") }
         }
         #expect(leftOut > 150, "\(leftOut) lines without their marks")
@@ -591,6 +593,8 @@ import Testing
         #expect(took < 30, "\(piece) \(took)")
     }
 
+    enum Kind: CaseIterable, Sendable { case plain, tables, report }
+
     /// The page stands still when everything is selected and let go again: also
     /// in a window of 640 points, where most of the long lines above the caret
     /// need one more row for their marks. Every note has the same lines around
@@ -598,17 +602,23 @@ import Testing
     @Test(arguments: [
         (36, NSSize(width: 640, height: 760)), (1_500, NSSize(width: 1180, height: 760)), (1_500, NSSize(width: 640, height: 760)),
         (12_000, NSSize(width: 720, height: 480)), (12_000, NSSize(width: 1180, height: 760)), (12_000, NSSize(width: 640, height: 760)),
-    ]) func selectingAllMovesNothing(count: Int, window: NSSize) throws {
+    ], Kind.allCases) func selectingAllMovesNothing(note: (count: Int, window: NSSize), kind: Kind) throws {
+        let (count, window) = note
         let middle = 6_000
         let lines = (middle - count / 2..<middle + count / 2).map { $0 % 3 == 0 ? "\($0) a line with **bold** words " + String(repeating: "and more of them ", count: 6) : "\($0) a line with **bold** words" }
-        let desk = try Desk("# Title\n" + lines.joined(separator: "\n"))
+            .flatMap { kind == .tables && $0.hasSuffix("words") && $0.contains("8 a line") ? [$0, "", "| Finding | Severity |", "| --- | --- |", "| **Reset** link never expires, and that is only the first of all the things that are wrong with it | High |", "| VPN | Low |", ""] : [$0] }
+        let desk = try Desk((kind == .report ? "# Title #report\n" : "# Title\n") + lines.joined(separator: "\n"))
         defer { desk.close() }
         desk.controller.window.setContentSize(window)
         let tv = try desk.overlayView(), clip = try #require(tv.enclosingScrollView?.contentView), text = tv.string as NSString
         let caret = text.range(of: "\n\(middle + 1) ").location + 5
         tv.setSelectedRange(NSRange(location: caret, length: 0))
-        tv.scrollRangeToVisible(tv.selectedRange())
-        desk.pump(0.3)
+        // With some lines below it. AppKit only guesses how high those above
+        // are until they are laid out.
+        for _ in 0..<3 {
+            tv.scrollRangeToVisible(NSRange(location: caret, length: 200))
+            desk.pump(0.1)
+        }
         func top() throws -> CGFloat { try #require(tv.top(of: caret)) - clip.bounds.minY }
         func shows() -> Bool { tv.shownRange.map { NSLocationInRange(caret, $0) } ?? false }
         let before = try top()
@@ -621,7 +631,7 @@ import Testing
             desk.pump(0.2)
             let after = try top()
             // With the marks of its line in front of it the caret can be one row down.
-            #expect(abs(after - before) < 30 && shows(), "\(selection): \(before) \(after)")
+            #expect(abs(after - before) < (kind == .report ? 38 : 30) && shows(), "\(selection): \(before) \(after)")
         }
         // Lines far away have what they should have when they come into sight.
         for (selection, isShown) in [(NSRange(location: 0, length: text.length), true), (NSRange(location: caret, length: 0), false)] {
@@ -641,7 +651,8 @@ import Testing
                     }
                     return true
                 }
-                #expect(seen > 5, "\(seen)")
+                // The low window has room for few of a report's lines.
+                #expect(seen > (kind == .report ? 2 : 5), "\(seen)")
             }
         }
         tv.scrollRangeToVisible(tv.selectedRange())
@@ -650,17 +661,18 @@ import Testing
 
     // MARK: - The page stands still
 
-    enum Parts: String, CaseIterable, Sendable { case headings, links, prose, fewMarks }
+    enum Parts: String, CaseIterable, Sendable { case headings, links, prose, fewMarks, tables, report }
 
     /// A note of so many parts, each a line whose marks need more room and a
     /// plain one.
     func note(_ parts: Parts, _ count: Int) -> String {
-        (["# Larkspur report"] + (0..<count).flatMap { n -> [String] in
+        ([parts == .report ? "# Larkspur #report" : "# Larkspur report"] + (0..<count).flatMap { n -> [String] in
             switch parts {
             case .headings: ["## \(n) part with *some* words", "Priya, Tom and Ada were on the call and it went on for quite some time, as these do."]
             case .links: ["\(n) see [the words](https://example.com/" + String(repeating: "a-long-path/", count: 12) + ") here", "Plain words that go on for a while after it."]
             case .fewMarks: [(n % 150 == 7 ? "## \(n) a **bold** line " : "\(n) a plain line ") + String(repeating: "and more of them ", count: 6)]
-            case .prose: ["Halden \(n) **wants** a `first` look at *all* of it by January, and the full report comes **one** week later, says _Ada_.", ""]
+            case .tables: ["", "| Finding | Severity | Evidence |", "| --- | --- | --- |", "| Row \(n) of the table | High | No **TTL** on the token |", "| Sign-in page | Low | Banner on the page, and it says a good deal more than anyone wants to know \(n) |", ""]
+            case .prose, .report: ["Halden \(n) **wants** a `first` look at *all* of it by January, and the full report comes **one** week later, says _Ada_.", ""]
             }
         }).joined(separator: "\n")
     }
@@ -684,7 +696,7 @@ import Testing
 
     /// A note opens at its top with the caret at its end, and a letter brings
     /// the page there: the lines above the caret were never laid out.
-    @Test(arguments: [(Parts.headings, 25), (.headings, 60), (.links, 12), (.links, 60), (.prose, 60), (.fewMarks, 1_500)], [NSSize(width: 640, height: 760), NSSize(width: 720, height: 480)])
+    @Test(arguments: [(Parts.headings, 25), (.headings, 60), (.links, 12), (.links, 60), (.prose, 60), (.fewMarks, 1_500), (.tables, 30), (.report, 60)], [NSSize(width: 640, height: 760), NSSize(width: 720, height: 480)])
     func selectingAllAtTheEndMovesNothing(note: (parts: Parts, count: Int), window: NSSize) throws {
         let desk = try Desk(self.note(note.parts, note.count))
         defer { desk.close() }

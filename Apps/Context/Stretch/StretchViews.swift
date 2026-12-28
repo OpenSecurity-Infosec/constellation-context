@@ -7,16 +7,14 @@ import ContextDomain
 @MainActor
 enum StretchText {
     /// One line of the page, the room around it included.
-    static var line: CGFloat { ContextSettings.shared.fontSize * CanvasTypography.bodyLineHeight }
-    /// The part of that room above the letters, and as much is below them.
-    static var lead: CGFloat { max(0, line - ContextTheme.naturalLine(ContextTheme.bodyFont)) / 2 }
+    static var line: CGFloat { PageLook.plain.line }
 
-    static func attributed(_ text: String) -> NSAttributedString {
-        let style = ContextTheme.bodyParagraph(prose: true)
+    static func attributed(_ text: String, _ look: PageLook) -> NSAttributedString {
+        let style = look.bodyParagraph
         let storage = NSTextStorage(string: text, attributes: [
-            .font: ContextTheme.bodyFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: style,
+            .font: look.bodyFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: style,
         ])
-        MarkdownStyling.apply(to: storage)
+        MarkdownStyling.apply(to: storage, look: look)
         // The first line starts at the very top.
         let first = (text as NSString).lineRange(for: NSRange(location: 0, length: 0))
         if first.length > 0, let top = style.mutableCopy() as? NSMutableParagraphStyle {
@@ -27,8 +25,8 @@ enum StretchText {
     }
 
     /// How tall `text` is, `width` wide, in the page's lines.
-    static func height(_ text: NSAttributedString, width: CGFloat) -> CGFloat {
-        let between = ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing
+    static func height(_ text: NSAttributedString, width: CGFloat, _ look: PageLook) -> CGFloat {
+        let between = look.spacing, line = look.line, lead = look.lead
         let whole = text.string as NSString
         var height: CGFloat = 0, at = 0, count = 0
         while at < whole.length {
@@ -193,6 +191,8 @@ final class StretchCanvas: NSView {
         var hint: String
         /// The hint is about something that went wrong.
         var isMessage: Bool
+        /// Room above the letters of a line, as on the page.
+        var lead: CGFloat
     }
 
     var picture: Picture? { didSet { if picture != oldValue { needsDisplay = true; needsLayout = true } } }
@@ -277,7 +277,7 @@ final class StretchCanvas: NSView {
             NSRect(x: cover.minX, y: 1, width: cover.width, height: layout.box).fill()
             NSGraphicsContext.saveGraphicsState()
             shape.addClip()
-            words.draw(with: NSRect(x: column.minX, y: StretchLayout.pad + StretchText.lead, width: column.width, height: 100_000), options: .usesLineFragmentOrigin)
+            words.draw(with: NSRect(x: column.minX, y: StretchLayout.pad + picture.lead, width: column.width, height: 100_000), options: .usesLineFragmentOrigin)
             NSGraphicsContext.restoreGraphicsState()
         }
         if picture.isWaiting {

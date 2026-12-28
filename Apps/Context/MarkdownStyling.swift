@@ -56,7 +56,7 @@ enum MarkdownStyling {
         try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
     }
 
-    private enum Made: Hashable { case heading(Int, CGFloat), strong(NSFont), slanted(NSFont), code(CGFloat) }
+    private enum Made: Hashable { case heading(Int, CGFloat, PageLook), strong(NSFont, PageLook), slanted(NSFont), code(CGFloat) }
     private static var made: [Made: NSFont] = [:]
 
     /// Each font is made once. This runs on every key, and AppKit has been
@@ -64,8 +64,8 @@ enum MarkdownStyling {
     private static func font(_ which: Made) -> NSFont {
         if let known = made[which] { return known }
         let font = switch which {
-        case .heading(let level, _): ContextTheme.headingFont(level)
-        case .strong(let font): ContextTheme.strongFont(on: font)
+        case .heading(let level, _, let look): look.headingFont(level)
+        case .strong(let font, let look): look.strongFont(on: font)
         case .slanted(let font): ContextTheme.slantedFont(on: font)
         case .code(let size): NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
         }
@@ -74,7 +74,7 @@ enum MarkdownStyling {
     }
 
     /// Ranges in order, for asking quickly whether something meets one.
-    private struct Ranges {
+    struct Ranges {
         private var all: [NSRange]
 
         init(_ ranges: [NSRange]) {
@@ -104,12 +104,17 @@ enum MarkdownStyling {
         }
     }
 
-    /// - Parameter lines: whole lines to style; nil for all of them. Only
-    ///   code fences reach over a line, and those are always looked up in all.
-    /// - Parameter title: the line set as the title, whose type stays.
-    static func apply(to storage: NSTextStorage, lines: NSRange? = nil, title: NSRange? = nil) {
-        let text = storage.mutableString
-        let full = NSRange(location: 0, length: storage.length), lines = lines ?? full
+    /// What is no Markdown: code between fences, and the lines at the top that
+    /// Obsidian calls properties.
+    struct Plain {
+        var fences: Ranges
+        var properties: NSRange?
+
+        func meets(_ line: NSRange) -> Bool { fences.meets(line) || properties.map { NSIntersectionRange($0, line).length > 0 } == true }
+    }
+
+    static func plain(in storage: NSTextStorage) -> Plain {
+        let text = storage.mutableString, full = NSRange(location: 0, length: storage.length)
         // Match each fence character separately so a longer closing fence is valid.
         // Backtick info strings cannot contain backticks (CommonMark).
         var fences: [NSRange] = []
@@ -117,9 +122,17 @@ enum MarkdownStyling {
             let string = storage.string
             fences = [fenceTicks, fenceTildes].flatMap { $0?.matches(in: string, range: full) ?? [] }.map(\.range)
         }
-        let isFence = Ranges(fences)
-        // The lines at the top that Obsidian calls properties are no Markdown.
-        let properties = CanvasTypography.propertiesRange(in: text)
+        return Plain(fences: Ranges(fences), properties: CanvasTypography.propertiesRange(in: text))
+    }
+
+    /// - Parameter lines: whole lines to style; nil for all of them. Only
+    ///   code fences reach over a line, and those are always looked up in all.
+    /// - Parameter title: the line set as the title, whose type stays.
+    /// - Parameter tables: the page's tables, for a page that draws them.
+    /// - Parameter look: the page's type, which its lines are set in already.
+    static func apply(to storage: NSTextStorage, lines: NSRange? = nil, title: NSRange? = nil, plain: Plain? = nil, tables: PageTables? = nil, look: PageLook = .plain) {
+        let text = storage.mutableString
+        let lines = lines ?? NSRange(location: 0, length: storage.length), plain = plain ?? self.plain(in: storage)
         storage.beginEditing()
         defer { storage.endEditing() }
         // A part at a time, from the top. An attributed string keeps its runs
@@ -129,13 +142,15 @@ enum MarkdownStyling {
         while start < NSMaxRange(lines) {
             let end = min(start + 8_000, NSMaxRange(lines))
             let part = text.lineRange(for: NSRange(location: start, length: end - start))
-            apply(to: storage, part: part, fences: isFence.parts(in: part), properties: properties.map { NSIntersectionRange($0, part) }.flatMap { $0.length > 0 ? $0 : nil }, title: title)
+            apply(
+                to: storage, part: part, fences: plain.fences.parts(in: part), properties: plain.properties.map { NSIntersectionRange($0, part) }.flatMap { $0.length > 0 ? $0 : nil }, title: title,
+                table: tables?.lines(in: part) ?? [], look: look)
             start = NSMaxRange(part)
         }
     }
 
     /// Places in here count from the start of `part`, except in `storage`.
-    private static func apply(to storage: NSTextStorage, part: NSRange, fences: [NSRange], properties: NSRange?, title: NSRange?) {
+    private static func apply(to storage: NSTextStorage, part: NSRange, fences: [NSRange], properties: NSRange?, title: NSRange?, table: [(range: NSRange, part: MarkdownTable.Part)], look: PageLook) {
         let string = storage.mutableString.substring(with: part), text = string as NSString
         let lines = NSRange(location: 0, length: part.length), size = ContextSettings.shared.fontSize
         func shift(_ range: NSRange, by offset: Int) -> NSRange { NSRange(location: range.location + offset, length: range.length) }
@@ -163,17 +178,42 @@ enum MarkdownStyling {
         let fences = fences.map { shift($0, by: -part.location) }, properties = properties.map { [shift($0, by: -part.location)] } ?? []
         for range in properties { set([.foregroundColor: ContextTheme.color(.tertiary)], range) }
         let isPlain = Ranges(fences + properties)
-        let spans = hasMarks("`", in: text, lines) ? matches(codeSpan).filter { !isPlain.meets($0.range) } : []
+        // The lines of a table have their own type, and are no heading or list.
+        // Nothing in them goes over the border of a cell.
+        let table = table.map { (range: shift($0.range, by: -part.location), part: $0.part) }, isTable = Ranges(table.map { $0.range })
+        var borders: [NSRange] = []
+        for (range, part) in table {
+            set([.font: ContextTheme.tableFont(isHead: part == .head), .paragraphStyle: ContextTheme.tableParagraph(isHead: part == .head)], range)
+            if part != .row { set([.foregroundColor: ContextTheme.color(.secondary)], range) }
+            var end = NSMaxRange(range)
+            while end > range.location, isBlank(NSRange(location: end - 1, length: 1)) { end -= 1 }
+            guard part != .rule else {
+                quiet(NSRange(location: range.location, length: end - range.location))
+                borders.append(range)
+                continue
+            }
+            let line = MarkdownTable.read(text, range)
+            // Where the words before a bar end.
+            var last = range.location
+            for cell in line.cells {
+                if cell.bar != nil { quiet(NSRange(location: last, length: cell.words.location - last)) }
+                last = NSMaxRange(cell.words)
+            }
+            if let bar = line.bars.last, bar >= last { quiet(NSRange(location: last, length: max(end, bar + 1) - last)) }
+            borders += line.bars.map { NSRange(location: $0, length: 1) }
+        }
+        let isBorder = Ranges(borders)
+        let spans = hasMarks("`", in: text, lines) ? matches(codeSpan).filter { !isPlain.meets($0.range) && !isBorder.meets($0.range) } : []
         var names = fences + properties + spans.map(\.range)
         let isCode = Ranges(names)
 
         if hasMarks("#", in: text, lines) {
             var types: [Int: [NSAttributedString.Key: Any]] = [:]
-            for match in matches(heading) where !isCode.meets(match.range) {
+            for match in matches(heading) where !isCode.meets(match.range) && !isTable.meets(match.range) {
                 let line = line(at: match.range.location), end = NSMaxRange(match.range)
                 if line.location + part.location != title?.location {
                     let level = match.range(at: 1).length
-                    let type = types[level] ?? [.font: Self.font(.heading(level, size)), .paragraphStyle: ContextTheme.headingParagraph(level)]
+                    let type = types[level] ?? [.font: Self.font(.heading(level, size, look)), .paragraphStyle: look.headingParagraph(level)]
                     types[level] = type
                     set(type, line)
                 }
@@ -187,7 +227,7 @@ enum MarkdownStyling {
         var links: [NSRange] = []
         func isEmbed(_ range: NSRange) -> Bool { range.location > 0 && text.character(at: range.location - 1) == 0x21 }
         if hasMarks("[[", in: text, lines) {
-            for match in matches(wikiLink) where !isCode.meets(match.range) {
+            for match in matches(wikiLink) where !isCode.meets(match.range) && !isBorder.meets(match.range) {
                 links.append(match.range)
                 names.append(match.range)
                 let words = match.range(at: 1)
@@ -195,7 +235,7 @@ enum MarkdownStyling {
             }
         }
         if hasMarks("](", in: text, lines) {
-            for match in matches(webLink) where !isCode.meets(match.range) {
+            for match in matches(webLink) where !isCode.meets(match.range) && !isBorder.meets(match.range) {
                 links.append(match.range)
                 let end = NSMaxRange(match.range(at: 1)), rest = NSRange(location: end, length: NSMaxRange(match.range) - end)
                 names.append(rest)
@@ -208,11 +248,11 @@ enum MarkdownStyling {
         func emphasize(_ pattern: NSRegularExpression?, _ length: Int, strong: Bool, slanted: Bool) {
             for match in matches(pattern) {
                 let start = edge(match.range, length), end = edge(match.range, length, atEnd: true)
-                guard !isName.meets(start), !isName.meets(end) else { continue }
+                guard !isName.meets(start), !isName.meets(end), !isBorder.meets(match.range) else { continue }
                 var fonts: [(NSFont, NSRange)] = []
                 storage.enumerateAttribute(.font, in: shift(match.range, by: part.location)) { font, run, _ in
-                    var font = font as? NSFont ?? ContextTheme.bodyFont
-                    if strong { font = Self.font(.strong(font)) }
+                    var font = font as? NSFont ?? look.bodyFont
+                    if strong { font = Self.font(.strong(font, look)) }
                     if slanted { font = Self.font(.slanted(font)) }
                     fonts.append((font, run))
                 }
@@ -232,7 +272,13 @@ enum MarkdownStyling {
         }
         if hasStars { emphasize(emphasis, 1, strong: false, slanted: true) }
 
-        for match in matches(listMarker) + matches(quote) where !isCode.meets(match.range) {
+        if look.isWriting {
+            // Lists, code and the lines at the top stand as close as elsewhere.
+            for match in matches(listMarker) where !isCode.meets(match.range) && !isTable.meets(match.range) { set([.paragraphStyle: look.listParagraph], line(at: match.range.location)) }
+            for range in fences + properties { set([.paragraphStyle: PageLook.plain.bodyParagraph], range) }
+            for range in properties { set([.font: PageLook.plain.bodyFont], range) }
+        }
+        for match in matches(listMarker) + matches(quote) where !isCode.meets(match.range) && !isTable.meets(match.range) {
             set([.foregroundColor: ContextTheme.color(.secondary)], match.range)
         }
         for range in links { set([.foregroundColor: ContextTheme.color(.accent), .underlineStyle: NSUnderlineStyle.single.rawValue], range) }
@@ -242,6 +288,7 @@ enum MarkdownStyling {
         for range in fences { set(mono, range) }
         for match in spans {
             set(mono, match.range)
+            if isTable.meets(match.range) { set([.font: font(.code(size * CanvasTypography.tableScale))], match.range) }
             let ticks = match.range(at: 1).length
             if !isBlank(match.range(at: 2)) { quiet(edge(match.range, ticks), edge(match.range, ticks, atEnd: true)) }
         }

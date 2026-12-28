@@ -372,6 +372,8 @@ final class VimStatus {
     private(set) var pending = ""
     private(set) var recording: Character?
     var message: String?
+    /// How wide the page's column is; see `PageLook`.
+    var columnRatio = CanvasTypography.columnWidthRatio
 
     func show(_ engine: VimEngine?) {
         let pending = engine.map { engine in engine.prompt.map { "\($0.mark)\($0.text)" } ?? engine.pendingKeys } ?? ""
@@ -404,7 +406,7 @@ struct VimLine: View {
     var body: some View {
         if status.mode != nil {
             GeometryReader { proxy in
-                line(sideInset: CanvasTypography.page(width: proxy.size.width, height: 0, textSize: ContextSettings.shared.fontSize).sideInset)
+                line(sideInset: CanvasTypography.page(width: proxy.size.width, height: 0, textSize: ContextSettings.shared.fontSize, columnRatio: status.columnRatio).sideInset)
             }
             .frame(height: Self.height)
         }

@@ -49,7 +49,7 @@ struct LensDrawing {
     static let columnGap: CGFloat = 20
 
     /// Nil when the words don't fit and must not be cut.
-    init?(_ reading: LensReading, of passage: LensPassage, in place: Place, remark: ThemeToken, lastColumn: ThemeToken? = nil) {
+    init?(_ reading: LensReading, of passage: LensPassage, in place: Place, look: PageLook = .plain, remark: ThemeToken, lastColumn: ThemeToken? = nil) {
         let isRow = if case .row = passage.kind { true } else { false }
         if isRow {
             guard reading.cells.count * 2 <= place.columns.count else { return nil }
@@ -76,16 +76,16 @@ struct LensDrawing {
         } else {
             let font: NSFont = switch passage.kind {
             case .title: ContextTheme.titleFont
-            case .heading(let level): ContextTheme.headingFont(level)
-            default: ContextTheme.bodyFont
+            case .heading(let level): look.headingFont(level)
+            default: look.bodyFont
             }
             // The heading's own mark isn't drawn on the page either.
             let isHeading = switch passage.kind { case .title, .heading: true; default: false }
             let mark: [LensPiece] = if isHeading { [] } else { passage.mark.isEmpty ? [] : [LensPiece(passage.mark, .quiet)] }
-            let line = max(StretchText.line, ContextTheme.naturalLine(font))
+            let line = max(look.line, ContextTheme.naturalLine(font))
             guard let part = Self.fit(
                 [reading.cells.first, reading.short?.first].compactMap { $0 }.map { mark + $0 }, font: font, x: 0, width: place.width,
-                height: CGFloat(place.lines) * line + ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing * 0.6,
+                height: CGFloat(place.lines) * line + ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing * 0.6, spacing: isHeading ? nil : look.line / look.bodyFont.pointSize,
                 isWhole: reading.isWhole, remark: remark, plain: .text) else { return nil }
             parts = [part]
         }
@@ -93,11 +93,11 @@ struct LensDrawing {
 
     /// The first of `choices` that fits at some size; else the last, cut off.
     private static func fit(
-        _ choices: [[LensPiece]], font: NSFont, x: CGFloat, width: CGFloat, height: CGFloat, isWhole: Bool, remark: ThemeToken, plain: ThemeToken
+        _ choices: [[LensPiece]], font: NSFont, x: CGFloat, width: CGFloat, height: CGFloat, spacing: CGFloat? = nil, isWhole: Bool, remark: ThemeToken, plain: ThemeToken
     ) -> Part? {
         func set(_ pieces: [LensPiece], _ scale: CGFloat) -> Part {
             let font = NSFont(descriptor: font.fontDescriptor, size: font.pointSize * scale) ?? font
-            let text = attributed(pieces, font: font, remark: remark, plain: plain)
+            let text = attributed(pieces, font: font, spacing: spacing, remark: remark, plain: plain)
             let box = text.boundingRect(with: NSSize(width: max(1, width), height: 10_000), options: [.usesLineFragmentOrigin])
             return Part(text: text, x: x, width: width, height: box.height, baseline: NSLayoutManager().defaultBaselineOffset(for: font))
         }
@@ -113,9 +113,10 @@ struct LensDrawing {
         return part
     }
 
-    static func attributed(_ pieces: [LensPiece], font: NSFont, remark: ThemeToken, plain: ThemeToken) -> NSAttributedString {
+    /// - Parameter spacing: the height of a line, by the size of its letters.
+    static func attributed(_ pieces: [LensPiece], font: NSFont, spacing: CGFloat? = nil, remark: ThemeToken, plain: ThemeToken) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = max(0, font.pointSize * CanvasTypography.bodyLineHeight - ContextTheme.naturalLine(font))
+        style.lineSpacing = max(0, font.pointSize * (spacing ?? CanvasTypography.bodyLineHeight) - ContextTheme.naturalLine(font))
         let out = NSMutableAttributedString()
         for piece in pieces {
             var look: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: style, .foregroundColor: ContextTheme.color(plain)]
@@ -146,6 +147,7 @@ struct LensDrawing {
     /// `left` is the page's column and `baseline` the first line's.
     func draw(left: CGFloat, baseline: CGFloat) {
         for part in parts {
+            if let dot = part.dot { Self.draw(dot, before: left + part.x, middle: baseline - NSFont.systemFont(ofSize: ContextSettings.shared.fontSize * CanvasTypography.tableScale).xHeight / 2) }
             part.text.draw(
                 with: NSRect(x: left + part.x, y: baseline - part.baseline, width: part.width, height: ceil(part.height)),
                 options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
@@ -154,15 +156,17 @@ struct LensDrawing {
 
     /// The same for a row that the page draws: each cell in the middle of it.
     func draw(left: CGFloat, middle: CGFloat) {
-        let scale = ContextSettings.shared.fontSize / 18
         for part in parts {
-            if let dot = part.dot {
-                ContextTheme.color(dot).setFill()
-                NSBezierPath(ovalIn: NSRect(x: left + part.x - 16 * scale, y: middle - 4.5 * scale, width: 9 * scale, height: 9 * scale)).fill()
-            }
+            if let dot = part.dot { Self.draw(dot, before: left + part.x, middle: middle) }
             part.text.draw(
                 with: NSRect(x: left + part.x, y: middle - part.height / 2, width: part.width, height: ceil(part.height)), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         }
+    }
+
+    private static func draw(_ dot: ThemeToken, before x: CGFloat, middle: CGFloat) {
+        let scale = ContextSettings.shared.fontSize / 18
+        ContextTheme.color(dot).setFill()
+        NSBezierPath(ovalIn: NSRect(x: x - 16 * scale, y: middle - 4.5 * scale, width: 9 * scale, height: 9 * scale)).fill()
     }
 
     // MARK: - Columns

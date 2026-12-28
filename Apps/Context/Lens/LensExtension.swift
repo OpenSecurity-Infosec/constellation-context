@@ -56,6 +56,8 @@ final class LensExtension: EditorExtension {
         /// Of its first line, in the text view.
         var baseline: CGFloat
         var lines: Int
+        /// From one of its lines to the next.
+        var step: CGFloat = 0
         var sight: LensSight
     }
 
@@ -195,7 +197,7 @@ final class LensExtension: EditorExtension {
     /// The width of the page's column and 32 points on each side, with room
     /// for four lines, a little above the middle.
     private func startingPlace(in scroll: NSScrollView) -> NSRect {
-        let size = scroll.bounds.size, line = StretchText.line + ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing
+        let size = scroll.bounds.size, line = look.line + look.spacing
         let wide = min((column?.width ?? 640) + 64, size.width - 16), tall = min((line * 4 + 8).rounded(), max(80, size.height * 0.5))
         return NSRect(x: ((size.width - wide) / 2).rounded(), y: (size.height * 0.408).rounded(), width: wide, height: tall)
     }
@@ -209,6 +211,9 @@ final class LensExtension: EditorExtension {
     }
 
     // MARK: - Moving
+
+    /// The type of the page's words.
+    private var look: PageLook { textView?.look ?? .plain }
 
     /// The page's column, in the text view's numbers.
     private var column: NSRect? {
@@ -241,7 +246,7 @@ final class LensExtension: EditorExtension {
         let glass = overlay.glass.frame
         if x != 0 { move(by: CGSize(width: CGFloat(x) * (isFar ? 120 : 24), height: 0)) }
         guard y != 0 else { return }
-        let step = CGFloat(y) * (isFar ? glass.height - 20 : StretchText.line + ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing)
+        let step = CGFloat(y) * (isFar ? glass.height - 20 : look.line + look.spacing)
         let foot = overlay.bar.frame.minY + LensBar.bleed, target = glass.minY + step
         let place = min(max(target, 8), max(8, foot - glass.height - 8)), rest = target - place
         hasMoved = true
@@ -416,9 +421,14 @@ final class LensExtension: EditorExtension {
             let place = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
             guard !isDrawnOver(place) else { return true }
             let index = now?.page.index(at: place)
-            out.append(Spot(
+            var spot = Spot(
                 index: index, passage: index.flatMap { now?.page.passages[$0] }, fragment: fragment, frame: frame, baseline: frame.minY + first.typographicBounds.minY + first.glyphOrigin.y,
-                lines: max(1, fragment.textLineFragments.count { $0.characterRange.length > 0 }), sight: sight(index)))
+                lines: max(1, fragment.textLineFragments.count { $0.characterRange.length > 0 }), step: look.line, sight: sight(index))
+            if let row = (fragment as? TableFragment)?.line, !row.showsMarkdown {
+                spot.step = ContextSettings.shared.fontSize * CanvasTypography.tableLineHeight
+                if !row.cells.isEmpty { (spot.baseline, spot.lines) = (frame.minY + row.baseline, row.rows) }
+            }
+            out.append(spot)
             return out.count < 200
         }
         guard let part else { return out }
@@ -435,7 +445,7 @@ final class LensExtension: EditorExtension {
         var out: [Spot] = []
         func add(_ frame: NSRect, _ sight: LensSight, row: LensRow? = nil, isBoard: Bool = false) {
             guard frame.height > 0, frame.intersects(seen) else { return }
-            out.append(Spot(passage: row?.passage, row: row, isBoard: isBoard, frame: frame, baseline: frame.midY + ContextSettings.shared.fontSize * 0.3, lines: 1, sight: sight))
+            out.append(Spot(passage: row?.passage, row: row, isBoard: isBoard, frame: frame, baseline: frame.midY + ContextSettings.shared.fontSize * 0.3, lines: 1, step: look.line, sight: sight))
         }
         func notForOthers(_ why: String) -> LensSight { lens.isForOthers ? .leftOut(why) : .through }
         if !part.properties.isHidden { add(part.properties.frame, notForOthers("Left out: the note’s properties")) }
@@ -679,8 +689,8 @@ final class LensExtension: EditorExtension {
         let seen = view.convert(glass.bounds, from: glass)
         return spots().filter { spot in
             spot.fragment == nil || (0..<spot.lines).contains { line in
-                let base = spot.baseline + CGFloat(line) * StretchText.line
-                return base - ContextTheme.bodyFont.capHeight >= seen.minY && base <= seen.maxY
+                let base = spot.baseline + CGFloat(line) * spot.step
+                return base - look.bodyFont.capHeight >= seen.minY && base <= seen.maxY
             }
         }
     }
@@ -719,8 +729,8 @@ final class LensExtension: EditorExtension {
             ContextTheme.color(.selected).setFill()
             return glass.bounds.fill()
         }
-        let look = "\(ContextTheme.typographyKey)|\(column.width)"
-        if look != drawnFor { (drawnFor, drawings, columns) = (look, [:], [:]) }
+        let dress = "\(ContextTheme.typographyKey)|\(column.width)|\(look.isWriting)"
+        if dress != drawnFor { (drawnFor, drawings, columns) = (dress, [:], [:]) }
         let shift = glass.convert(NSPoint.zero, from: view)
         let spots = spots()
         fill(glass.bounds, around: spots.filter { $0.sight == .through }.map { $0.frame.offsetBy(dx: shift.x, dy: shift.y) })
@@ -757,10 +767,10 @@ final class LensExtension: EditorExtension {
                 }
                 if isQuiet { context.endTransparencyLayer() }
             }
-            // A thin line between the rows, as the board has it.
-            if let passage, spot.row != nil || passage.table != nil, passage.kind != .rule {
+            // A thin line between the rows, as the board has it, and the page.
+            if spot.row != nil || passage?.table != nil && passage?.kind == .row {
                 ContextTheme.color(.line).setFill()
-                NSRect(x: left, y: frame.maxY.rounded(), width: column.width, height: 1).fill()
+                NSRect(x: left, y: spot.row != nil ? frame.maxY.rounded() : frame.minY.rounded(.down), width: column.width, height: 1).fill()
             }
             switch spot.sight {
             case .page(let isQuiet, let isRefused):
@@ -785,7 +795,7 @@ final class LensExtension: EditorExtension {
                 guard spot.row != nil || spot.fragment?.textLineFragments.first.map({ $0.characterRange.length > 1 }) == true else { continue }
                 ContextTheme.color(.line).setFill()
                 for line in 0..<spot.lines {
-                    let bar = NSRect(x: left, y: baseline - 8 + CGFloat(line) * StretchText.line, width: column.width * StretchLayout.barWidth(line, of: spot.lines), height: 7)
+                    let bar = NSRect(x: left, y: baseline - 8 + CGFloat(line) * spot.step, width: column.width * StretchLayout.barWidth(line, of: spot.lines), height: 7)
                     NSBezierPath(roundedRect: bar, xRadius: 3.5, yRadius: 3.5).fill()
                 }
             }
@@ -838,11 +848,11 @@ final class LensExtension: EditorExtension {
         for spot in spots where spot.sight != .through {
             let font: NSFont = switch spot.passage?.kind {
             case .title?: ContextTheme.titleFont
-            case .heading(let level)?: ContextTheme.headingFont(level)
-            default: ContextTheme.bodyFont
+            case .heading(let level)?: look.headingFont(level)
+            default: look.bodyFont
             }
             for line in 0..<spot.lines {
-                let base = spot.baseline + shift + CGFloat(line) * max(StretchText.line, ContextTheme.naturalLine(font))
+                let base = spot.baseline + shift + CGFloat(line) * max(spot.step, ContextTheme.naturalLine(font))
                 let high = base - font.capHeight - 2, low = base - font.descender
                 if high < bounds.minY, low > bounds.minY { top = max(top, low) }
                 if high < bounds.maxY, low > bounds.maxY { bottom = min(bottom, high) }
@@ -852,7 +862,7 @@ final class LensExtension: EditorExtension {
     }
 
     private func drawing(_ reading: LensReading, of passage: LensPassage, _ spot: Spot, _ width: CGFloat, isOwn: Bool) -> LensDrawing? {
-        let key = spot.row.map { "\($0.path)|\(passage.hash)|\(isOwn)" } ?? "\(passage.range.location)|\(spot.lines)|\(isOwn)"
+        let key = spot.row.map { "\($0.path)|\(passage.hash)|\(isOwn)" } ?? "\(passage.range.location)|\(spot.lines)|\(isOwn)|\(passage.table.flatMap { _ in textView?.quiet.tables.look(ofRowAt: passage.range)?.columns } ?? [])"
         if let made = drawings[key] { return made }
         // A row draws its cells in the table's columns, a head like a row.
         var passage = passage, place = LensDrawing.Place(width: width, lines: spot.lines)
@@ -860,10 +870,13 @@ final class LensExtension: EditorExtension {
             (place.columns, place.dots, place.height) = (row.columns, row.dots, row.height)
         } else if let table = passage.table {
             if passage.kind == .head { passage.kind = .row }
-            if columns[table] == nil { columns[table] = LensDrawing.columns(of: now?.page.passages.filter { $0.table == table && $0.kind != .rule } ?? [], width: width) }
-            place.columns = columns[table] ?? []
+            // In the page's own columns, unless it has no room for them.
+            let own = textView?.quiet.tables.look(ofRowAt: passage.range)
+            if own == nil, columns[table] == nil { columns[table] = LensDrawing.columns(of: now?.page.passages.filter { $0.table == table && $0.kind != .rule } ?? [], width: width) }
+            place.columns = own?.columns ?? columns[table] ?? []
+            place.dots = own?.dots ?? [:]
         }
-        let made = LensDrawing(reading, of: passage, in: place, remark: lens == .source ? .accent : .warn, lastColumn: lens.isForOthers && !isOwn && passage.openCells.last == passage.cells.count - 1 ? .good : nil)
+        let made = LensDrawing(reading, of: passage, in: place, look: look, remark: lens == .source ? .accent : .warn, lastColumn: lens.isForOthers && !isOwn && passage.openCells.last == passage.cells.count - 1 ? .good : nil)
         drawings[key] = .some(made)
         return made
     }
