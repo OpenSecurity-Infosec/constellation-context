@@ -759,6 +759,29 @@ extension Desk {
         #expect(!EditorHeld.isBeingWritten(old, caret: 80, line: NSRange(location: 60, length: 30)))
     }
 
+    /// An AI's save is the record first and the note a moment later. A look at
+    /// the turns between the two must not cost the page its "changed this note".
+    @Test func aSaveSeenHalfwayIsStillSaid() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), ai = try await ToolAI(desk.vault.root, may: "writes"), before = try Data(contentsOf: desk.url)
+        await desk.hear(nil)
+        let first = try await ai.edit(desk.path, "never expires", "works for days", more: true), after = try Data(contentsOf: desk.url)
+        #expect(!first.failed, "\(first.text)")
+        // As it is on disk in the middle: the AI has the lock, and the note is still the old one.
+        let lock = open(desk.vault.state.appendingPathComponent("turns/.lock").path, O_RDWR)
+        defer { close(lock) }
+        #expect(flock(lock, LOCK_EX | LOCK_NB) == 0)
+        try before.write(to: desk.url, options: .atomic)
+        desk.controller.openNotes.held.hear([".context/turns"])
+        // Time enough for a look that doesn't wait.
+        for _ in 0..<100 where desk.controller.openNotes.held.isReading { try await Task.sleep(for: .milliseconds(5)) }
+        try after.write(to: desk.url, options: .atomic)
+        #expect(flock(lock, LOCK_UN) == 0)
+        await desk.hear(first.turn)
+        #expect(tv.heldPage?.savedBy == "Claude Code" && tv.heldPage?.savedIsWriting == true)
+    }
+
     // MARK: - Two AIs, private notes
 
     @Test func twoAIsHaveTheirOwnNamesAndColors() async throws {
