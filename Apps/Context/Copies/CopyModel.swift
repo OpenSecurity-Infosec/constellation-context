@@ -77,9 +77,9 @@ private struct CopySheet: Sendable {
             var card = Self.card(piece, id: index)
             card.mine = match.mine[index]
             let was = card.mine.map { now.pieces[$0] }
-            if let was, !taking.changes(index) {
+            if !taking.changes(index) {
                 card.kind = before.contains(piece.words) ? .same : .taken
-                let isWhole = was.words == piece.words
+                let isWhole = was?.words == piece.words
                 if card.kind == .taken { card.detail = isWhole ? "In your note now" : "In your note, changed since" } else if !isWhole { card.detail = "You changed it since" }
             } else if let was {
                 card.kind = .changed
@@ -106,7 +106,19 @@ private struct CopySheet: Sendable {
 
     /// A line as it is read, without the marks in front.
     private static func plain(_ line: Substring) -> String {
-        LensText.plain(String(line).replacing(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[.\]\s+)?)/, with: ""))
+        LensText.plain(String(unmarked(line)))
+    }
+
+    /// By hand: a pattern takes a tenth of a second for the lines of a long note.
+    private static func unmarked(_ line: Substring) -> Substring {
+        let words = line.drop(while: \.isWhitespace), hashes = words.prefix { $0 == "#" }.count
+        let rest = words.dropFirst(max(hashes, 1)), isSpaced = rest.first?.isWhitespace == true
+        if hashes > 0 { return hashes <= 6 && isSpaced ? rest.drop(while: \.isWhitespace) : line }
+        if words.first == ">" { return rest.drop(while: \.isWhitespace) }
+        guard isSpaced, let mark = words.first, "-*+".contains(mark) else { return line }
+        let item = rest.drop(while: \.isWhitespace), after = item.dropFirst(3)
+        guard item.first == "[", item.dropFirst(2).first == "]", after.first?.isWhitespace == true else { return item }
+        return after.drop(while: \.isWhitespace)
     }
 }
 

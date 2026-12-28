@@ -324,7 +324,7 @@ private func file(_ original: String = copyNote, _ reply: String = attackReply, 
         // The person's own heading above it: the opening is part of that now.
         let under = note.replacingOccurrences(of: intro, with: "## One evening\nFour steps\n\n" + intro), again = CopyTaking(note: under, file: copied)
         #expect(!again.changes(1))
-        #expect(try #require(again.takingAll()).text.components(separatedBy: "## One evening").count == 2)
+        #expect(again.takingAll() == nil, "it has all of it, and none of it goes in twice")
         // One that moves goes no further down than the first heading.
         let moved = CopyTaking(note: note, file: try file(note, "\(intro) Tom did it.\n\n## Summary\nWhat we tested\n"))
         #expect(try #require(moved.taking(0, at: .end)).text == note.replacingOccurrences(of: intro, with: intro + " Tom did it."))

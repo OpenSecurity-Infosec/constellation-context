@@ -62,7 +62,8 @@ public struct NotePieces: Sendable {
         let lines = Self.lines(document.body), headings = Self.headings(lines)
         let first = lines.firstIndex { !Self.isBlank($0) } ?? lines.count
         var isTitled = false
-        if first < lines.count {
+        // The top of a list, a table or a code block is no title, nor is a rule.
+        if first < lines.count, !["```", "~~~", "|", ">", "---", "- ", "* ", "+ "].contains(where: { lines[first].hasPrefix($0) }) {
             if let titled {
                 isTitled = titled
             } else if let level = headings[first] {
@@ -116,8 +117,11 @@ public struct NotePieces: Sendable {
     /// person's own front matter and title, whatever it made of them. Nil when
     /// nothing is left.
     public func rewritten(_ reply: String) -> String? {
-        var lines = Self.lines(MarkdownDocument(parsing: LineEndings.plain(reply)).body)[...]
-        while let line = lines.first, Self.isBlank(line) { lines.removeFirst() }
+        // Front matter starts with a key. What only starts with a rule is all
+        // text, and must not become front matter in a note that has none.
+        let text = LineEndings.plain(reply), document = MarkdownDocument(parsing: text)
+        var lines = Self.lines(document.yaml?.prefix { $0 != "\n" }.contains(":") == false ? text : document.body)[...]
+        while let line = lines.first, Self.isBlank(line) || head.isEmpty && line.hasPrefix("---") { lines.removeFirst() }
         if let title, let line = lines.first {
             let headings = Self.headings(Array(lines))
             let isAbove = headings[0].map { level in level == 1 && headings.count > 1 && headings.filter { $0.key != 0 }.values.allSatisfy { $0 > 1 } } ?? false
@@ -204,6 +208,10 @@ public struct PieceMatch: Equatable, Sendable {
         }
         let same = Dictionary(grouping: note.indices) { note[$0].words }
         for (index, piece) in copy.enumerated() { pair(index, same[piece.words]?.first { free.contains($0) && note[$0].says(piece) }) }
+        // What it was made from is still there, word for word.
+        for index in copy.indices where mine[index] == nil {
+            if let old = was(index) { pair(index, same[old.words]?.first { free.contains($0) && note[$0].says(old) }) }
+        }
         let mineBy = Self.byHeading(note), theirsBy = Self.byHeading(copy)
         for (key, new) in theirsBy {
             guard let old = mineBy[key] else { continue }

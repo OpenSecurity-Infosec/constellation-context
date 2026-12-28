@@ -145,7 +145,11 @@ public struct CopyFacts: Sendable {
     /// Whether a piece has one that the note hasn't.
     public func isExceeded(by piece: String) -> Bool {
         // The numbers of a list count nothing.
-        let words = piece.split(separator: "\n", omittingEmptySubsequences: false).map { $0.replacing(/^\s*[0-9]+[.)]\s/, with: "") }.joined(separator: "\n")
+        let words = piece.split(separator: "\n", omittingEmptySubsequences: false).map { line -> Substring in
+            let item = line.drop(while: \.isWhitespace), rest = item.drop { $0.isASCII && $0.isNumber }
+            let isNumbered = rest.startIndex > item.startIndex && (rest.first == "." || rest.first == ")") && rest.dropFirst().first?.isWhitespace == true
+            return isNumbered ? rest.dropFirst(2) : line
+        }.joined(separator: "\n")
         guard StretchReply.numbers(in: words).isSubset(of: numbers) else { return true }
         return !StretchReply.pointers(in: words).allSatisfy { pointers.contains($0) || note.contains($0) }
     }
