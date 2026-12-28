@@ -21,6 +21,9 @@ public struct HandoverMaker: Sendable {
         registry: DocumentRegistry = .context, limits: HandoverLimits = HandoverLimits(), abandoned: AbandonedWork = .shared,
         helper: ReaderHelper = ReaderHelper()
     ) {
+        var helper = helper
+        // `limits.seconds` already bounds the whole answer.
+        helper.limits.pageSeconds = max(helper.limits.pageSeconds, limits.seconds)
         self.helper = helper
         self.abandoned = abandoned
         self.registry = registry
