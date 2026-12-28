@@ -81,7 +81,7 @@ func listedNote(_ vault: String, _ id: String, _ title: String? = nil, daysAgo: 
         #expect(KnowledgeWords.state(Self.main, nil, main).text == "ready")
         #expect(KnowledgeWords.detail(Self.team, nil, bench.model.health["team"]) == "Anytype · Anytype isn't running.")
         #expect(KnowledgeWords.state(Self.team, nil, bench.model.health["team"]) == .init(text: "no answer", tint: .warn))
-        #expect(bench.model.health["odd"] == .failed("Context can’t read this kind of vault yet."))
+        #expect(bench.model.health["odd"] == .failed("Context can't read this kind of vault yet."))
         #expect(bench.model.standing == .ready)
         bench.standing = .trouble("Context can't read its search index.")
         bench.model.reload()
@@ -92,10 +92,10 @@ func listedNote(_ vault: String, _ id: String, _ title: String? = nil, daysAgo: 
 
     @Test func aSlowVaultIsSaidToBeSlowAndAnOldCheckIsDropped() async throws {
         let bench = try Bench([Self.main], patience: {})
-        let (gate, open) = AsyncStream<Void>.makeStream()
-        bench.answer("main") { for await _ in gate { break }; return [listedNote("main", "old")] }
+        let (gate, open) = AsyncStream<Void>.makeStream(), isAsked = OSAllocatedUnfairLock(initialState: false)
+        bench.answer("main") { isAsked.withLock { $0 = true }; for await _ in gate { break }; return [listedNote("main", "old")] }
         bench.model.reload()
-        #expect(await finderWait { bench.model.health["main"] == .slow })
+        #expect(await finderWait { bench.model.health["main"] == .slow && isAsked.withLock { $0 } })
         bench.answer("main") { (0..<3).map { listedNote("main", "\($0)") } }
         bench.model.reload()
         func count() -> Int? { if case .ready(let count, _, _, _)? = bench.model.health["main"] { count } else { nil } }
@@ -165,6 +165,33 @@ func listedNote(_ vault: String, _ id: String, _ title: String? = nil, daysAgo: 
         #expect(!bench.undo.canUndo)
     }
 
+    /// The tab and the answers agree: a folder that ⌘K finds notes in answers,
+    /// whatever one of its notes is made of.
+    @Test func aFolderWithAnOddNoteAnswers() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-odd-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let main = folder.appendingPathComponent("Main"), base = folder.appendingPathComponent("Context")
+        for url in [main, base] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        try Data("a heron".utf8).write(to: main.appendingPathComponent("good.md"))
+        try Data([0x63, 0x61, 0x66, 0xE9]).write(to: main.appendingPathComponent("old.md"))
+        // It is in the Context vault, but only the disk knows that.
+        try FileManager.default.createDirectory(at: base.appendingPathComponent("Clients"), withIntermediateDirectories: true)
+        let link = folder.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: base.appendingPathComponent("Clients"))
+        let registry = LinkedVaultRegistry(fileURL: folder.appendingPathComponent("vaults.json"))
+        try registry.save([LinkedVault(id: "main", kind: .obsidian, name: "Main", path: main.path), LinkedVault(id: "link", kind: .obsidian, name: "Link", path: link.path)])
+        let model = LinkedVaultsModel(registry: registry, secrets: MemorySecretStore(), base: { BaseVault(root: base, hiddenList: .onlyPrivate) })
+        model.reload()
+        #expect(await finderWait { if case .ready? = model.health["main"] { true } else { false } })
+        guard case .ready(2, _, _, 0)? = model.health["main"] else { Issue.record("\(String(describing: model.health["main"]))"); return }
+        #expect(await finderWait { model.cards.last?.isInContext == true })
+        model.question = "heron"
+        #expect(model.wouldSkip.map(\.name) == ["Link"])
+        model.tryIt()
+        #expect(await finderWait { if case .found(1, _, "good", 0, _)? = model.tried.first(where: { $0.id == "main" })?.outcome { true } else { false } })
+        #expect(!model.tried.contains { $0.id == "link" })
+    }
+
     /// What two windows and another program do to the same list, in any order,
     /// and all of it undone: every rule of a vault is as it was, and its name is
     /// what the other program made of it.
@@ -223,9 +250,9 @@ func listedNote(_ vault: String, _ id: String, _ title: String? = nil, daysAgo: 
         #expect(model.tried.map(\.id) == ["context", "main", "team"] && model.tried.allSatisfy { $0.outcome == .waiting })
         #expect(await finderWait { model.tried.count == 3 && model.tried.allSatisfy { $0.outcome != .waiting } })
         let lines = model.tried.map { KnowledgeWords.result($0.outcome) }
-        #expect(lines[0].result.hasPrefix("1 note in ") && lines[0].more == "First: Mine")
-        #expect(lines[1].result.hasPrefix("2 notes in ") && lines[1].result.hasSuffix(" s") && lines[1].more == "First: Larkspur Health")
-        #expect(lines[2] == ("no answer", "Anytype isn't running.", true))
+        #expect(lines[0].result.hasPrefix("1 note in ") && lines[0].first == "Mine")
+        #expect(lines[1].result.hasPrefix("2 notes in ") && lines[1].result.hasSuffix(" s") && lines[1].first == "Larkspur Health")
+        #expect(lines[2] == ("no answer", nil, "Anytype isn't running.", true))
         #expect(KnowledgeWords.skipped(model.wouldSkip) == "Not asked: Old.")
         // Another question: the answers to the old one are gone.
         model.question = "larkspur h"
@@ -240,8 +267,8 @@ func listedNote(_ vault: String, _ id: String, _ title: String? = nil, daysAgo: 
     @Test func theWordsAreShortAndTrue() {
         #expect(KnowledgeWords.seconds(.milliseconds(3)) == "under 0.01 s")
         #expect(KnowledgeWords.seconds(.milliseconds(1_250)) == "1.25 s" || KnowledgeWords.seconds(.milliseconds(1_250)) == "1.24 s")
-        #expect(KnowledgeWords.result(.found(count: 50, isMore: true, first: "A", unread: 2, took: .milliseconds(500))) == ("50 notes or more in 0.50 s", "First: A. 2 notes or folders couldn’t be read.", true))
-        #expect(KnowledgeWords.result(.found(count: 0, isMore: false, first: nil, unread: 0, took: .milliseconds(500))) == ("nothing in 0.50 s", nil, false))
+        #expect(KnowledgeWords.result(.found(count: 50, isMore: true, first: "A", unread: 2, took: .milliseconds(500))) == ("50 notes or more in 0.50 s", "A", "2 notes or folders couldn’t be read.", true))
+        #expect(KnowledgeWords.result(.found(count: 0, isMore: false, first: nil, unread: 0, took: .milliseconds(500))) == ("nothing in 0.50 s", nil, nil, false))
         #expect(KnowledgeWords.result(.late).result == "no answer yet")
         var vault = Self.main
         (vault.tags, vault.onlyForTags) = (["#client", "#deal"], true)

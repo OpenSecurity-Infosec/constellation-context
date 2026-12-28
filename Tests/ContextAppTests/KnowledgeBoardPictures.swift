@@ -31,7 +31,7 @@ import Testing
 
     // MARK: - Settings
 
-    private func settings(_ theme: ColorTheme, _ size: NSSize, question: String?, asking: Bool = false, _ take: (NSWindow) throws -> Void) async throws {
+    private func settings(_ theme: ColorTheme, _ size: NSSize, question: String?, asking: Bool = false, _ take: (NSWindow) async throws -> Void) async throws {
         try await themed(theme) {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-board-\(UUID().uuidString)", isDirectory: true)
             defer { try? FileManager.default.removeItem(at: folder) }
@@ -76,7 +76,21 @@ import Testing
             // The count of the files comes from another thread, and is drawn after.
             for _ in 0..<20 { try await Task.sleep(for: .milliseconds(50)) }
             window.makeFirstResponder(nil)
-            try take(window)
+            try await take(window)
+        }
+    }
+
+    /// The last line of "Try it" can be the one that says who gave no answer.
+    @Test func theAnswersComeIntoSight() async throws {
+        try await settings(.navy, NSSize(width: 860, height: 520), question: "larkspur #client #team", asking: true) { window in
+            func scrolls(in view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
+            let content = try #require(window.contentView)
+            let right = try #require(scrolls(in: content).max { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX })
+            #expect(right.convert(right.bounds, to: nil).minX > 200)
+            #expect(await finderWait {
+                let shown = right.documentVisibleRect, all = right.documentView?.bounds.height ?? 0
+                return all > shown.height + 100 && shown.maxY > all - 120
+            })
         }
     }
 
@@ -131,10 +145,10 @@ import Testing
                 try Data(text.utf8).write(to: url)
                 try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-days * 86_400)], ofItemAtPath: url.path)
             }
-            try put("Larkspur Health, deal", "Contract signed, kickoff done. Dana Cho owns it.\n\n- Stage: contract signed\n- Came from: the October webinar\n- Next step: report review, Jan 25\n", 3)
+            try put("Larkspur Health, deal", "---\nstage: Contract signed\nowner: Dana Cho\ncame_from: October webinar\nnext_step: Report review, Jan 25\n---\nContract signed, kickoff done\n", 3)
             try put("Larkspur invoice 1042", "Sent Dec 18, not paid yet\n", 10)
             let registry = LinkedVaultRegistry(fileURL: vault.folder.appendingPathComponent("vaults.json"))
-            try registry.save([LinkedVault(id: "main", kind: .obsidian, name: "Main", path: main.path), LinkedVault(id: "team", kind: .anytype, name: "Team notes", spaceID: "s")])
+            try registry.save([LinkedVault(id: "main", kind: .obsidian, name: "Main", path: main.path), LinkedVault(id: "team", kind: .anytype, name: "Team notes", spaceID: "s"), LinkedVault(id: "old", kind: .obsidian, name: "Archive", path: "/nowhere/Archive", isPaused: true)])
             await vault.start()
             let base = BaseVault(root: vault.root, hiddenList: .onlyPrivate)
             let sources = LinkedSources(

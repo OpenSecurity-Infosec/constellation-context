@@ -5,6 +5,7 @@ import ContextIndex
 import ContextStore
 import ContextVault
 import Foundation
+import os
 import Testing
 
 /// Linked vaults that answer when a test says so.
@@ -31,7 +32,7 @@ final class ToldVaults {
             let (stream, events) = AsyncStream<SourceAsker.Event>.makeStream()
             questions.append(Question(text: text, asked: asked, events: events))
             return (asked, stream)
-        }, rest: {})
+        }, rest: {}, skipped: { [self] text in cards.filter { [.paused, .noTag].contains($0.skip(text)) } })
     }
 
     /// To the last question, or an earlier one.
@@ -245,6 +246,105 @@ private func finder(_ vaults: ToldVaults, _ base: @escaping (String) async throw
         window.contentView = nil
     }
 
+    /// Its heading comes with the question, or not at all: on a refresh it would
+    /// push down the marked row.
+    @Test func noHeadingComesInWithARefresh() async throws {
+        let vaults = ToldVaults([])
+        vaults.unknown = [ToldVaults.card("New")]
+        let model = finder(vaults) { _ in [finderHit("a.md"), finderHit("b.md")] }
+        model.begin(text: "x", project: nil)
+        #expect(await finderWait { rows(model).contains("new?") })
+        vaults.say(ToldVaults.answer("new", [finderHit("n.md")]))
+        #expect(await finderWait { rows(model).last == "new/n.md" })
+        let before = rows(model), asked = vaults.questions.count
+        #expect(before.first == "a.md" && model.marked == 0)
+        (vaults.cards, vaults.unknown) = (vaults.unknown, [])
+        var isAnswered = false
+        model.onChange = { if $0 == .list { isAnswered = true } }
+        model.refresh()
+        #expect(await finderWait { isAnswered })
+        #expect(rows(model) == before && model.marked == 0)
+        // The next question is another list.
+        model.type("xy")
+        #expect(await finderWait { vaults.questions.count == asked + 1 && model.isCurrent })
+        #expect(rows(model) == ["[In your notes]", "a.md", "b.md", "[Still answering]", "new?"])
+        model.end()
+    }
+
+    /// ↵ before the only vault that has the note: it opens when it comes, as an
+    /// own note does, and only if nothing else was done meanwhile.
+    @Test func returnWaitsForALinkedVault() async throws {
+        let vaults = ToldVaults([ToldVaults.card("Main"), ToldVaults.card("Team", .anytype)])
+        let model = finder(vaults) { $0 == "own" ? [finderHit("own.md")] : [] }
+        let view = FinderView(model: model, actions: FinderActions(open: { _, _ in })), window = finderHost(view)
+        var opened: [FinderItem.ID] = []
+        view.onOpen = { item, _ in opened.append(item.id) }
+        func ask(_ text: String) async {
+            let count = vaults.questions.count
+            model.type(text)
+            #expect(await finderWait { vaults.questions.count == count + 1 && model.isCurrent })
+        }
+        func press(_ selector: Selector) { _ = view.handle(selector) }
+        let enter = #selector(NSResponder.insertNewline(_:))
+        model.begin(project: nil)
+        await ask("a")
+        press(enter)
+        #expect(opened.isEmpty)
+        vaults.say(ToldVaults.answer("main", []))
+        vaults.say(ToldVaults.answer("team", [finderHit("t"), finderHit("u")]))
+        #expect(await finderWait { opened == [.init(source: "team", path: "t")] })
+        // Another key, and it is only shown.
+        await ask("ab")
+        press(enter)
+        press(#selector(NSResponder.moveDown(_:)))
+        vaults.say(ToldVaults.answer("main", [finderHit("m.md")]))
+        #expect(await finderWait { rows(model).contains("main/m.md") })
+        #expect(opened.count == 1)
+        // Late is late: nobody still waits for a page to open by itself.
+        await ask("abc")
+        press(enter)
+        vaults.say(ToldVaults.answer("main", []))
+        vaults.say(.late("team"))
+        #expect(await finderWait { model.message != nil })
+        vaults.say(ToldVaults.answer("team", [finderHit("t")]))
+        #expect(await finderWait { rows(model).contains("team/t") })
+        #expect(opened.count == 1)
+        // An own note doesn't wait for anybody.
+        await ask("own")
+        press(enter)
+        #expect(opened.last == .init(source: nil, path: "own.md"))
+        model.end()
+        window.contentView = nil
+    }
+
+    @Test func whomItDidNotAskIsSaidInTheFoot() async throws {
+        var paused = ToldVaults.card("Old")
+        paused.isPaused = true
+        let vaults = ToldVaults([ToldVaults.card("Main"), paused])
+        let model = finder(vaults) { _ in [finderHit("a.md")] }
+        let view = FinderView(model: model, actions: FinderActions(open: { _, _ in })), window = finderHost(view)
+        model.begin(project: nil)
+        view.reset()
+        #expect(await finderWait { model.isCurrent })
+        #expect(model.skipped == nil, "nothing was asked")
+        model.type("x")
+        #expect(await finderWait { vaults.questions.count == 1 && model.isCurrent })
+        view.layoutSubtreeIfNeeded()
+        #expect(view.keys.stringValue.hasPrefix("Didn’t ask Old.") && view.keys.stringValue.hasSuffix("↵ open"))
+        vaults.say(.late("main"))
+        #expect(await finderWait { model.isMissingSome })
+        #expect(view.notice.textColor == ContextTheme.color(.warn))
+        // The keys go first where there is little room.
+        window.setContentSize(NSSize(width: 330, height: 400))
+        view.layoutSubtreeIfNeeded()
+        #expect(view.keys.stringValue.hasPrefix("↵ open"))
+        model.setForMyAIs(true)
+        #expect(await finderWait { model.isCurrent })
+        #expect(model.skipped == nil && !model.isMissingSome)
+        model.end()
+        window.contentView = nil
+    }
+
     /// Drawn: where the list was scrolled to, it stays, and so does the mark.
     @Test func theListDoesNotJump() async throws {
         let vaults = ToldVaults([ToldVaults.card("Main"), ToldVaults.card("Team", .anytype)])
@@ -412,7 +512,8 @@ private func finder(_ vaults: ToldVaults, _ base: @escaping (String) async throw
         #expect(item.id == .init(source: bench.id, path: "Clients/Larkspur Health.md") && item.name == "Larkspur Health")
         #expect(await finderWait { finder.model.preview?.id == item.id })
         let preview = try #require(finder.model.preview)
-        #expect(preview.detail.hasPrefix("\(bench.main.lastPathComponent), asked at "))
+        #expect(preview.detail.hasPrefix("\(bench.main.lastPathComponent), asked at ") && preview.detail.hasSuffix("·  changed today"))
+        #expect(preview.properties == [.init(name: "Stage", value: "signed")])
         if case .note(let pieces) = preview.body { #expect(pieces.map(\.text).joined().contains("contract is signed")) } else { Issue.record("no text") }
         bench.search.press(finder)
         #expect(!finder.isOpen)
@@ -447,6 +548,78 @@ private func finder(_ vaults: ToldVaults, _ base: @escaping (String) async throw
         try bench.write("Clients/Tagged.md", "a kingfisher #client\n")
         finder.model.type("kingfisher #client")
         #expect(await finderWait { finder.model.markedItem?.path == "Clients/Tagged.md" })
+        // The tag says whom to ask. A note there need not have it.
+        #expect(finder.model.rows.contains { $0.item?.path == "Clients/Larkspur Health.md" })
+        #expect(finder.model.skipped == nil)
+        finder.model.type("kingfisher")
+        #expect(finder.model.skipped == "Didn’t ask \(bench.main.lastPathComponent).")
+    }
+
+    /// A server that is gone holds up a thread, not an answer: the disk doesn't
+    /// come back from the first question about the folder.
+    @Test func aDriveThatHangsHoldsUpNobodyElse() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-hang-\(UUID().uuidString)", isDirectory: true)
+        let drive = DispatchSemaphore(value: 0), isLate = OSAllocatedUnfairLock(initialState: false)
+        defer {
+            for _ in 0..<20 { drive.signal() }
+            try? FileManager.default.removeItem(at: folder)
+        }
+        for name in ["Gone", "Here"] {
+            try FileManager.default.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: true)
+            try Data("a heron".utf8).write(to: folder.appendingPathComponent("\(name)/bird.md"))
+        }
+        let registry = LinkedVaultRegistry(fileURL: folder.appendingPathComponent("vaults.json"))
+        try registry.save(["Gone", "Here"].map { LinkedVault(id: $0, kind: .obsidian, name: $0, path: folder.appendingPathComponent($0).path) })
+        let base = BaseVault(root: folder.appendingPathComponent("Context"), hiddenList: .onlyPrivate)
+        let sources = LinkedSources(
+            registry: { registry }, base: { base },
+            asker: SourceAsker(wait: { _ in while !isLate.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(2)) } }),
+            resolve: { url in
+                if url.lastPathComponent == "Gone" { drive.wait() }
+                return url.path
+            }, connect: { Connectors.make($0, secrets: MemorySecretStore()) })
+        var heard: [String] = []
+        // Again and again, as when somebody types.
+        for _ in 0..<3 { _ = await sources.ask("her") }
+        let asking = Task {
+            for await event in await sources.ask("heron").events {
+                switch event {
+                case .answered(let id, let answer, _): heard.append("\(id) \(answer.hits.count)")
+                case .late(let id): heard.append("\(id) late")
+                case .failed(let id, _): heard.append("\(id) failed")
+                }
+            }
+        }
+        #expect(await finderWait { heard == ["Here 1"] })
+        isLate.withLock { $0 = true }
+        #expect(await finderWait { heard == ["Here 1", "Gone late"] })
+        // The server is back, and so is its answer.
+        for _ in 0..<20 { drive.signal() }
+        #expect(await finderWait { heard == ["Here 1", "Gone late", "Gone 1"] })
+        await asking.value
+    }
+
+    /// What a note says of itself, and not what is there for a program.
+    @Test func theTableOfANoteIsForAPerson() {
+        let note = MarkdownDocument(parsing: """
+            ---
+            title: Larkspur Health
+            stage: Contract signed
+            came_from: "October webinar"
+            owner:
+              - Dana Cho
+              - Sam
+            tags: [client]
+            linked: bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi
+            cssclasses: wide
+            empty:
+            ---
+            Text
+            """)
+        #expect(FinderPreview.properties(of: note).map { "\($0.name): \($0.value)" } == ["Stage: Contract signed", "Came from: October webinar", "Owner: Dana Cho, Sam"])
+        #expect(FinderPreview.properties(of: note, most: 1).count == 1 && FinderPreview.properties(of: MarkdownDocument(parsing: "stage: x")).isEmpty)
+        #expect(FinderType.table(of: []).length == 0)
+        #expect(FinderType.table(of: [.init(name: "Stage", value: "Signed")]).string == "Stage\nSigned\n\n")
     }
 
     @Test func aDriveThatIsGoneIsSaidToBeGone() async throws {

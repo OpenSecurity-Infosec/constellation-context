@@ -21,7 +21,8 @@ final class LinkedVaultsModel {
         case checking
         /// Still checking, for longer than a search would wait.
         case slow
-        case ready(count: Int, newest: Date?, at: Date, took: Duration)
+        /// `unread`: folders in it that couldn't be looked into.
+        case ready(count: Int, newest: Date?, at: Date, unread: Int)
         case failed(String)
     }
 
@@ -48,7 +49,7 @@ final class LinkedVaultsModel {
     private(set) var vaults: [LinkedVault] = []
     private(set) var health: [String: Health] = [:]
     /// As ⌘K sees them, in the same order.
-    private(set) var cards: [SourceCard] = []
+    var cards: [SourceCard] { sources.cards }
     /// Why the list can't be shown.
     private(set) var listTrouble: String?
     private(set) var standing = AppIndex.Standing.reading
@@ -66,7 +67,6 @@ final class LinkedVaultsModel {
     private let secrets: SecretStore
     private let context: Context
     private let sources: LinkedSources
-    private let connect: LinkedSources.Connect
     private let patience: @Sendable () async throws -> Void
     @ObservationIgnored private weak var undo: UndoManager?
     /// An answer to an earlier check, or an earlier question, is dropped.
@@ -81,9 +81,8 @@ final class LinkedVaultsModel {
         sources: LinkedSources? = nil, connect: LinkedSources.Connect? = nil, base: @escaping () -> BaseVault,
         patience: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: SourceAsker.standardLimit) }
     ) {
-        let connect = connect ?? { Connectors.make($0, secrets: secrets) }
-        (self.registry, self.secrets, self.context, self.undo, self.connect, self.patience) = (registry, secrets, context, undo, connect, patience)
-        self.sources = sources ?? LinkedSources(registry: { registry }, base: base, connect: connect)
+        (self.registry, self.secrets, self.context, self.undo, self.patience) = (registry, secrets, context, undo, patience)
+        self.sources = sources ?? LinkedSources(registry: { registry }, base: base, connect: connect ?? { Connectors.make($0, secrets: secrets) })
     }
 
     static func live(undo: UndoManager, base: @escaping () -> BaseVault) -> LinkedVaultsModel {
@@ -117,16 +116,9 @@ final class LinkedVaultsModel {
             (vaults, listTrouble) = ([], "Context can’t read its list of linked vaults. It is left as it is, and nothing can be linked until it can be read again.")
         }
         health = health.filter { id, _ in vaults.contains { $0.id == id } }
+        sources.look()
         for vault in vaults { check(vault) }
         standing = context.standing()
-        lookAgain()
-    }
-
-    private func lookAgain() {
-        Task {
-            await sources.look().value
-            cards = sources.cards
-        }
     }
 
     func card(_ id: String) -> SourceCard? { id == SourceCard.contextID ? .context : cards.first { $0.id == id } }
@@ -142,14 +134,11 @@ final class LinkedVaultsModel {
         }
         Task {
             let found: Health
-            let began = ContinuousClock.now
             do {
-                // The key may be in the Keychain, which can wait for the person.
-                guard let connector = await Task.detached(operation: { [connect] in connect(vault) }).value else { throw VaultError.unavailable("Context can’t read this kind of vault yet.") }
-                let notes = try await connector.list()
-                found = .ready(count: notes.count, newest: notes.compactMap(\.modified).max(), at: Date(), took: .now - began)
+                let now = try await sources.standing(vault)
+                found = .ready(count: now.count, newest: now.newest, at: Date(), unread: now.unread)
             } catch {
-                found = .failed((error as? VaultError)?.message ?? "Couldn’t reach this vault.")
+                found = .failed(SourceTrouble.words(for: error))
             }
             slow.cancel()
             guard checks[vault.id] == number else { return }
@@ -224,7 +213,7 @@ final class LinkedVaultsModel {
         }
         vaults = registry.load()
         stopTrying()
-        lookAgain()
+        sources.look()
     }
 
     func unlink(_ vault: LinkedVault) {
@@ -265,11 +254,12 @@ final class LinkedVaultsModel {
         trying = Task {
             let (asked, events) = await sources.ask(text, with: [context.source].compactMap { $0 })
             guard !Task.isCancelled else { return }
-            cards = sources.cards
             tried = asked.map { Tried(card: $0) }
             for await event in events {
                 guard !Task.isCancelled else { return }
                 guard let row = tried.firstIndex(where: { $0.id == event.source }) else { continue }
+                // Not asked after all: it stands with those that are skipped.
+                if case .answered(_, let answer, _) = event, answer.isInContext { tried.remove(at: row); continue }
                 tried[row].outcome = switch event {
                 case .answered(_, let answer, let took):
                     .found(count: answer.hits.count, isMore: Self.mostHits.contains(answer.hits.count), first: answer.hits.first?.title, unread: answer.unread, took: took)

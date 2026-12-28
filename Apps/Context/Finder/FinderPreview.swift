@@ -33,6 +33,12 @@ struct FinderPreview: Equatable, Sendable {
         case facts(String)
     }
 
+    /// "Stage", "Contract signed"
+    struct Property: Equatable, Sendable {
+        let name: String
+        let value: String
+    }
+
     var path: String
     var title: String
     /// "Page 3 · Yesterday"
@@ -41,6 +47,8 @@ struct FinderPreview: Equatable, Sendable {
     var place: Place?
     /// The linked vault it is in.
     var source: String?
+    /// What a note of a linked vault says of itself, in a table above its text.
+    var properties: [Property] = []
 
     var id: FinderItem.ID { .init(source: source, path: path) }
 
@@ -111,17 +119,38 @@ struct FinderPreview: Equatable, Sendable {
                 preview.body = .facts("This note was moved, renamed or deleted.")
                 return preview
             }
-            (preview.body, preview.detail) = (read.body, place + "  ·  " + read.detail)
+            (preview.body, preview.detail) = (read.body, place + "  ·  " + changed(read.detail))
+            if let text = try? start(of: file) { preview.properties = properties(of: MarkdownDocument(parsing: text)) }
             return preview
         }
         do {
             let found = try await vault.read(VaultNoteRef(vaultID: source.id, noteID: item.path))
             preview.body = try note(MarkdownDocument(parsing: String(found.document.text.prefix(mostText))), named: item.name, FoundWords(terms))
-            if !item.spokenDay.isEmpty { preview.detail += "  ·  " + DayNames(calendar: .current, now: Date()).word(of: item.modified) }
+            preview.properties = properties(of: found.document)
+            if !item.spokenDay.isEmpty { preview.detail += "  ·  " + changed(DayNames(calendar: .current, now: Date()).word(of: item.modified)) }
         } catch {
             preview.body = .facts((error as? VaultError)?.message ?? "This note couldn’t be read.")
         }
         return preview
+    }
+
+    /// The day is the note's, not that of the asking beside it.
+    private static func changed(_ day: String) -> String {
+        "changed " + (day.hasPrefix("Today") || day.hasPrefix("Yesterday") ? day.prefix(1).lowercased() + day.dropFirst() : day)
+    }
+
+    /// The first few of its front matter that say something to a person: not
+    /// its name again, not what is for a program, and no numbers of objects.
+    static func properties(of document: MarkdownDocument, most: Int = 8) -> [Property] {
+        let left: Set = ["title", "name", "alias", "aliases", "id", "type", "tag", "tags", "person", "people", "private", "publish",
+                         "cssclass", "cssclasses", "position", "links", "backlinks", "creator", "created_by", "icon", "cover", "banner"]
+        func isNumber(_ value: String) -> Bool { value.utf8.count >= 32 && value.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 122) || $0 == 45 } }
+        return Array(document.keys.lazy.filter { !left.contains($0.lowercased()) }.compactMap { key -> Property? in
+            let values = document.list(for: key).filter { !$0.isEmpty && !isNumber($0) }
+            guard !values.isEmpty else { return nil }
+            let name = key.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+            return Property(name: name.prefix(1).uppercased() + name.dropFirst(), value: String(values.joined(separator: ", ").split(whereSeparator: \.isNewline).joined(separator: " ").prefix(300)))
+        }.prefix(most))
     }
 
     /// Without its name, which is above the detail already.

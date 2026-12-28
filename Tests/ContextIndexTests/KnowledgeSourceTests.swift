@@ -29,20 +29,44 @@ private func card(_ id: String = "main", tags: [String] = [], only: Bool = false
         #expect(card(tags: ["#client"], only: true, paused: true).skip("#client") == .paused)
     }
 
-    @Test func aLinkedFolderInTheContextVaultIsNotAskedTwice() throws {
+    @Test func itsOwnTagsAreNotWordsToLookFor() {
+        let deals = card(tags: ["#client", "deal", "#client/acme"], only: true)
+        for (text, words, tags) in [
+            ("#client", "", ["client"]), ("#client larkspur", "larkspur", ["client"]), ("larkspur #Client contract", "larkspur contract", ["client"]),
+            ("tag:client VPN", "VPN", ["client"]), ("is this a #deal?", "is this a", ["deal"]), ("#client/larkspur/Report", "larkspur report", ["client/larkspur/report"]),
+            ("#client/acme x", "x", ["client/acme"]), ("#other tag:team x", "#other tag:team x", []), ("client deal", "client deal", []),
+            (#"#deal "two words" tag:"a b" x"y z""#, #""two words" t"ag:a b" x"y z""#, ["deal"]),
+        ] {
+            let question = deals.question(text)
+            #expect(question.words == words && question.tags == tags, "\(text)")
+            // What is left is read as it was typed.
+            #expect(IndexQuery.tokenize(question.words).allSatisfy { left in left.text.isEmpty || tags.contains { $0.contains(left.text) } || IndexQuery.tokenize(text).contains { $0 == left } }, "\(text)")
+        }
+    }
+
+    /// Where a folder really is, is asked of the disk, by the vault itself.
+    @Test func aLinkedFolderInTheContextVaultIsNotAskedTwice() async throws {
         let vault = try TempVault()
         try vault.write("Main/a.md", "x")
         let beside = vault.folder.appendingPathComponent("vault two")
         try FileManager.default.createDirectory(at: beside, withIntermediateDirectories: true)
-        func skip(_ url: URL) -> SourceCard.Skip? { SourceCard(LinkedVault(kind: .obsidian, name: "x", path: url.path), base: vault.root).skip("a") }
-        #expect(skip(vault.root) == .inContext)
-        #expect(skip(vault.url("Main")) == .inContext)
-        #expect(skip(beside) == nil, "only its name begins the same")
-        #expect(skip(vault.folder) == nil, "the Context vault is in it, not it in the Context vault")
+        func looks(_ url: URL) -> Bool { SourceCard.looksInside(LinkedVault(kind: .obsidian, name: "x", path: url.path), vault.root) }
+        func isIn(_ url: URL) async throws -> Bool {
+            let source = LinkedVaultSource(card(), base: BaseVault(root: vault.root, hiddenList: .onlyPrivate)) { ObsidianConnector(id: "main", displayName: "x", root: url) }
+            let isIn = await source.isInContext()
+            #expect(try await source.find("x").isInContext == isIn, "and it isn't searched")
+            return isIn
+        }
+        #expect(try await isIn(vault.root) && looks(vault.root))
+        #expect(try await isIn(vault.url("Main")) && looks(vault.url("Main")) && looks(vault.url("Main/../Other")))
+        #expect(try await !isIn(beside) && !looks(beside), "only its name begins the same")
+        #expect(try await !isIn(vault.folder) && !looks(vault.folder), "the Context vault is in it, not it in the Context vault")
         let link = vault.folder.appendingPathComponent("link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: vault.url("Main"))
-        #expect(skip(link) == .inContext)
-        #expect(SourceCard(LinkedVault(kind: .anytype, name: "x", spaceID: "s"), base: vault.root).skip("a") == nil)
+        #expect(try await isIn(link) && !looks(link))
+        let space = LinkedVault(kind: .anytype, name: "x", spaceID: "s")
+        #expect(!SourceCard.looksInside(space, vault.root))
+        #expect(SourceCard(space, isInContext: false).skip("a") == nil && SourceCard(space, isInContext: true).skip("a") == .inContext)
     }
 }
 
@@ -199,6 +223,84 @@ private func everything(in root: URL) throws -> [String: String] {
         #expect(try everything(in: linked.base.root) == base, "nothing is copied")
     }
 
+    /// "Ask it when a search uses one of those tags": the notes need not have
+    /// the tag. Those that do come first.
+    @Test func aTagChoosesTheFolderAndIsNotLookedForInIt() async throws {
+        var linked = Linked()
+        linked.card.tags = ["#client"]
+        linked.card.onlyForTags = true
+        try linked.main.write("Larkspur Health.md", "The contract is signed.\n")
+        try linked.main.write("Halden.md", "Nothing yet.\n")
+        let source = linked.source()
+        for text in ["#client larkspur", "tag:client larkspur", "larkspur #client contract", "#client/larkspur"] {
+            #expect(try await source.find(text).hits.map(\.path) == ["Larkspur Health.md"], "\(text)")
+        }
+        #expect(try await Set(source.find("#client").hits.map(\.path)) == ["Larkspur Health.md", "Halden.md"], "all there is")
+        #expect(try await source.find("#client nowhere").hits.isEmpty)
+        try linked.main.write("Old/Larkspur call.md", "---\ntags: [client/health]\n---\nA call\n")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: linked.main.url("Old/Larkspur call.md").path)
+        #expect(try await source.find("#client larkspur").hits.map(\.path) == ["Old/Larkspur call.md", "Larkspur Health.md"])
+        #expect(try await source.find("#client").hits.map(\.path).first == "Old/Larkspur call.md")
+        // A tag of another vault is looked for, as before.
+        #expect(try await source.find("tag:client/health tag:other").hits.isEmpty)
+    }
+
+    /// Notes with and without the tag, and the tag typed in any of its ways at
+    /// any place: found is what has the other words, those with the tag first.
+    @Test(arguments: 0..<12) func anyQuestionWithItsTag(_ seed: UInt64) async throws {
+        var state = seed &* 0x9E37_79B9_7F4A_7C15 &+ 99
+        func below(_ count: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((state >> 33) % UInt64(count))
+        }
+        let all = ["heron", "ledger", "quartz", "piano"]
+        var linked = Linked()
+        linked.card.tags = ["#client", "#deal"]
+        linked.card.onlyForTags = below(2) == 0
+        var notes: [String: (words: Set<String>, isClient: Bool)] = [:]
+        for number in 0..<25 {
+            let words = all.filter { _ in below(2) == 0 }, isClient = below(4) == 0
+            let front = isClient && below(2) == 0
+            try linked.main.write("n\(number).md", (front ? "---\ntags: [client]\n---\n" : "") + "Mmm " + words.joined(separator: " ") + (isClient && !front ? " #Client" : "") + "\n")
+            notes["n\(number).md"] = (Set(words), isClient)
+        }
+        let source = linked.source()
+        for step in 0..<12 {
+            let words = all.filter { _ in below(3) == 0 }
+            var typed = words
+            typed.insert(["#client", "#Client", "tag:client", "#client,"][below(4)], at: below(typed.count + 1))
+            let text = typed.joined(separator: " ")
+            #expect(source.card.skip(text) == nil)
+            let found = try await source.find(text).hits.map(\.path)
+            let full = notes.filter { Set(words).isSubset(of: $0.value.words) }
+            let first = Set(full.filter(\.value.isClient).keys)
+            #expect(Set(found.prefix(first.count)) == first, "seed \(seed), step \(step), \(text)")
+            #expect(Set(found.prefix(full.count)) == Set(full.keys), "seed \(seed), step \(step), \(text)")
+        }
+    }
+
+    /// No note is opened for it, so an odd one doesn't silence the vault.
+    @Test func whatIsInAFolderIsCountedWithoutReadingIt() async throws {
+        let linked = Linked()
+        try linked.main.write("good.md", "heron")
+        try Data([0x63, 0x61, 0x66, 0xE9]).write(to: linked.main.url("old.md"))
+        try linked.main.write("closed.md", "x")
+        try linked.main.write("Room/inside.md", "x")
+        try linked.main.write("picture.png", "x")
+        try linked.main.write(".obsidian/hidden.md", "x")
+        let day = Date(timeIntervalSince1970: 4_000_000_000)
+        try FileManager.default.setAttributes([.modificationDate: day], ofItemAtPath: linked.main.url("old.md").path)
+        chmod(linked.main.url("closed.md").path, 0)
+        chmod(linked.main.url("Room").path, 0)
+        defer { chmod(linked.main.url("Room").path, 0o700) }
+        let source = linked.source()
+        #expect(try await source.standing() == SourceStanding(count: 3, newest: day, unread: 1))
+        #expect(await !source.isHolding, "no text is kept")
+        await #expect(throws: SourceTrouble("Its folder isn't there. Check that its drive is connected, or link it again.")) {
+            try await linked.source(root: linked.main.folder.appendingPathComponent("away")).standing()
+        }
+    }
+
     @Test func theTextIsLetGoOf() async throws {
         let linked = Linked()
         try linked.main.write("a.md", "heron")
@@ -336,13 +438,15 @@ private func everything(in root: URL) throws -> [String: String] {
         let id = "space", displayName = "Space", kind = VaultKind.anytype
         let notes: [VaultNoteSummary]
         let asked = OSAllocatedUnfairLock(initialState: [String]())
-        let error: VaultError?
-        init(_ notes: [VaultNoteSummary], error: VaultError? = nil) { (self.notes, self.error) = (notes, error) }
+        let error: VaultError?, isPicky: Bool
+        init(_ notes: [VaultNoteSummary], error: VaultError? = nil, isPicky: Bool = false) { (self.notes, self.error, self.isPicky) = (notes, error, isPicky) }
         func list() async throws -> [VaultNoteSummary] { notes }
         func search(_ query: String) async throws -> [VaultNoteSummary] {
             asked.withLock { $0.append(query) }
             if let error { throw error }
-            return notes
+            // The whole of it, in the name or the text, as the real one's stand-in does.
+            guard isPicky else { return notes }
+            return notes.filter { query.isEmpty || ($0.title + "\n" + $0.snippet).lowercased().contains(query.lowercased()) }
         }
         func read(_ ref: VaultNoteRef) async throws -> VaultNote { throw VaultError.notFound }
         func write(_ note: VaultNote) async throws -> VaultNote { throw VaultError.notFound }
@@ -370,6 +474,23 @@ private func everything(in root: URL) throws -> [String: String] {
         // It would look for the words "tag" and "client", which is not the question.
         await #expect(throws: SourceTrouble("It can't look for tag:client.")) { try await source.find("tag:client") }
         #expect(space.asked.withLock { $0.count } == 1)
+    }
+
+    @Test func aTagChoosesTheSpaceAndIsNotSentToIt() async throws {
+        let base = try TempVault()
+        let space = Space([
+            note("1", "VPN process", "How to get in"), note("2", "Lunch", "Noon"), note("3", "Old VPN", "x", header: "---\ntag:\n  - Team\n---\n"),
+        ], isPicky: true)
+        let card = SourceCard(id: "space", name: "Space", kind: .anytype, tags: ["#team"], onlyForTags: true)
+        let source = LinkedVaultSource(card, base: BaseVault(root: base.root, hiddenList: .onlyPrivate)) { space }
+        #expect(card.skip("VPN") == .noTag)
+        for text in ["#team VPN", "tag:team VPN", "vpn #team"] {
+            #expect(try await source.find(text).hits.map(\.path) == ["3", "1"], "\(text): those with the tag first")
+        }
+        #expect(try await source.find("#team").hits.map(\.path) == ["3", "1", "2"])
+        #expect(space.asked.withLock { Set($0.map { $0.lowercased() }) } == ["vpn", ""])
+        await #expect(throws: SourceTrouble("It can't look for tag:other.")) { try await source.find("#team tag:other") }
+        #expect(try await source.standing() == SourceStanding(count: 3, newest: nil))
     }
 
     @Test func whatItSaysIsPassedOn() async throws {

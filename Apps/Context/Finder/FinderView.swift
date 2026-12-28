@@ -152,7 +152,8 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         field.placeholderAttributedString = NSAttributedString(string: actions.ask == nil ? "Find" : "Find or ask", attributes: [
             .font: NSFont.systemFont(ofSize: 20), .foregroundColor: ContextTheme.color(.tertiary),
         ])
-        for label in [message, keys, notice] { label.textColor = ContextTheme.color(.secondary) }
+        for label in [message, keys] { label.textColor = ContextTheme.color(.secondary) }
+        notice.textColor = ContextTheme.color(model.isMissingSome ? .warn : .secondary)
         for chip in [chip, aiChip] { chip.contentTintColor = ContextTheme.ink }
     }
 
@@ -277,6 +278,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         message.stringValue = model.message ?? ""
         message.isHidden = model.message == nil
         notice.stringValue = model.warning ?? model.notice ?? ""
+        notice.textColor = ContextTheme.color(model.isMissingSome ? .warn : .secondary)
         // The whole of it, where it has to be cut.
         notice.toolTip = notice.stringValue.isEmpty ? nil : notice.stringValue
     }
@@ -333,7 +335,14 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         // The newest hint is the first to go: at the narrowest window, and
         // with a notice taking its share, it would otherwise be cut in half.
         shownHintWidth = hintSpace
-        keys.attributedStringValue = line(hints)
+        let line = line(hints)
+        // Whom it didn't ask stands before the keys, where there is room for both.
+        if let skipped = model.skipped {
+            let whole = NSMutableAttributedString(string: skipped + (hints.isEmpty ? "" : "      "), attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: ContextTheme.color(.secondary)])
+            whole.append(line)
+            if hints.isEmpty || whole.size().width + 4 <= hintSpace { return keys.attributedStringValue = whole }
+        }
+        keys.attributedStringValue = line
     }
 
     /// Of the marked item, if its preview has found it yet.
@@ -370,6 +379,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         case .kind: ([], .facts)
         }
         storage.append(FinderType.heading(preview.title, preview.detail, isNote: style == .note, isElsewhere: preview.source != nil))
+        storage.append(FinderType.table(of: preview.properties))
         var hasShownWord = false
         func add(_ piece: FinderPreview.Piece) {
             let start = storage.length
@@ -427,7 +437,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
 
     private func openMarked(beside: Bool) {
         // Never what an earlier text found.
-        guard model.isCurrent else { return model.openWhenReady(beside: beside) }
+        guard model.isCurrent, !model.isStillComing else { return model.openWhenReady(beside: beside) }
         if let item = model.markedItem { open(item, beside: beside) } else if model.message != nil { clearFilter() }
     }
 
@@ -790,6 +800,33 @@ enum FinderType {
         out.append(NSAttributedString(string: detail + "\n", attributes: [
             .font: small, .foregroundColor: ContextTheme.color(isElsewhere ? .live : .secondary), .paragraphStyle: line(small, 20, after: isNote ? 22 : 16),
         ]))
+        return out
+    }
+
+    /// What a note says of itself, a line above each: "Stage   Contract signed".
+    static func table(of properties: [FinderPreview.Property]) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        guard !properties.isEmpty else { return out }
+        let table = NSTextTable(), font = NSFont.systemFont(ofSize: 15)
+        table.numberOfColumns = 2
+        table.setContentWidth(100, type: .percentageValueType)
+        for (row, property) in properties.enumerated() {
+            for (column, text) in [property.name, property.value].enumerated() {
+                let cell = NSTextTableBlock(table: table, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
+                cell.setContentWidth(column == 0 ? 28 : 72, type: .percentageValueType)
+                cell.setWidth(1, type: .absoluteValueType, for: .border, edge: .minY)
+                cell.setBorderColor(ContextTheme.color(.line), for: .minY)
+                for edge in [NSRectEdge.minY, .maxY] { cell.setWidth(10, type: .absoluteValueType, for: .padding, edge: edge) }
+                let style = NSMutableParagraphStyle()
+                style.setParagraphStyle(line(font, 21, after: 0))
+                style.textBlocks = [cell]
+                out.append(NSAttributedString(string: text + "\n", attributes: [
+                    .font: font, .foregroundColor: column == 0 ? ContextTheme.color(.secondary) : ContextTheme.ink, .paragraphStyle: style,
+                ]))
+            }
+        }
+        let small = NSFont.systemFont(ofSize: 6)
+        out.append(NSAttributedString(string: "\n", attributes: [.font: small, .paragraphStyle: line(small, 14, after: 0)]))
         return out
     }
 

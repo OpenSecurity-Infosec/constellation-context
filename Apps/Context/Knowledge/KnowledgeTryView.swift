@@ -6,6 +6,12 @@ import SwiftUI
 struct KnowledgeTryView: View {
     @Bindable var vaults: LinkedVaultsModel
     var isTyping: FocusState<Bool>.Binding
+    @Environment(\.settingsScroll) private var scroll
+
+    private static let answersID = "knowledge.try.answers"
+    /// The rows are there, and then each has answered or is late. What comes
+    /// after that doesn't move the page under the person's hand.
+    private var progress: Int { vaults.tried.isEmpty ? 0 : vaults.tried.contains { $0.outcome == .waiting } ? 1 : 2 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -34,26 +40,30 @@ struct KnowledgeTryView: View {
                     .padding(.top, 12)
                     .accessibilityIdentifier("settings.knowledge.try.plan")
             } else {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(vaults.tried) { line($0) }
                     if !vaults.wouldSkip.isEmpty {
                         Text(KnowledgeWords.skipped(vaults.wouldSkip)).ctxLine(14, .secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(.top, 12)
+                .id(Self.answersID)
             }
         }
+        // The last line may be the one that says who didn't answer.
+        .onChange(of: progress) { _, now in if now > 0 { scroll?(Self.answersID) } }
     }
 
     private func line(_ tried: LinkedVaultsModel.Tried) -> some View {
         let words = KnowledgeWords.result(tried.outcome)
         return VStack(alignment: .leading, spacing: 1) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(tried.card.name).ctxLine(14).lineLimit(1)
+                Text(tried.card.name).ctxLine(14).lineLimit(1).layoutPriority(1)
+                if let first = words.first { Text(first).ctxLine(13, .secondary).lineLimit(1).help("The first it found") }
                 Spacer(minLength: 0)
                 Text(words.result).ctxLine(14, words.isTrouble ? .warn : .secondary).lineLimit(1).fixedSize()
             }
-            if let more = words.more { Text(more).ctxLine(13, .secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
+            if let trouble = words.trouble { Text(trouble).ctxLine(13, .secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("settings.knowledge.try.\(tried.id)")

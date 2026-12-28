@@ -5,18 +5,63 @@ import Foundation
 /// rules of the Context vault, so the same words find the same things in both;
 /// any other is asked through its own search. Nothing is written anywhere: the
 /// text of a folder's notes is only in memory, until `forget()`.
+///
+/// Everything that asks the disk is done on a queue of its own. A drive that is
+/// gone can hold a thread for minutes, and then it holds only this one.
 public actor LinkedVaultSource: KnowledgeSource {
     public nonisolated let card: SourceCard
     private let base: BaseVault
     private let connect: @Sendable () -> (any VaultConnector)?
+    private let resolve: @Sendable (URL) -> String?
     private var notes: NoteFiles?
+
+    private let queue = DispatchSerialQueue(label: "context.knowledge.linked", qos: .userInitiated)
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
     static let mostHits = 50
 
     /// - Parameter connect: asked again each time, because the key to a vault
     ///   can change. It may read the Keychain, so never on the main thread.
-    public init(_ card: SourceCard, base: BaseVault, connect: @escaping @Sendable () -> (any VaultConnector)?) {
+    ///   `resolve` gives the real path of a folder; tests have their own.
+    public init(_ card: SourceCard, base: BaseVault, resolve: (@Sendable (URL) -> String?)? = nil, connect: @escaping @Sendable () -> (any VaultConnector)?) {
         (self.card, self.base, self.connect) = (card, base, connect)
+        self.resolve = resolve ?? { VaultFolder.realPath($0) }
+    }
+
+    /// For reading one of its notes.
+    public func vault() -> (any VaultConnector)? { connect() }
+
+    /// Links followed: is its folder in the Context vault?
+    public func isInContext() -> Bool {
+        guard card.kind != .anytype, let folder = connect()?.folder else { return false }
+        return isInContext(folder)
+    }
+
+    private func isInContext(_ folder: URL) -> Bool {
+        guard let path = resolve(folder), let base = resolve(base.root) else { return false }
+        return path == base || path.hasPrefix(base + "/")
+    }
+
+    /// How many notes it has. No note of a folder is opened for it, so one that
+    /// can't be read doesn't make the whole vault look silent.
+    public func standing() async throws -> SourceStanding {
+        guard let vault = connect() else { throw Self.unknown }
+        guard let folder = vault.folder else {
+            let notes = try await vault.list()
+            return SourceStanding(count: notes.count, newest: notes.compactMap(\.modified).max())
+        }
+        let files = notes ?? NoteFiles(linked: folder, base: base)
+        let (paths, unread) = try await Self.found { try await files.list() }
+        let own = paths.filter { vault.file(of: VaultNoteRef(vaultID: card.id, noteID: $0.path)) != nil }
+        return SourceStanding(count: own.count, newest: own.map(\.modified).max(), unread: unread)
+    }
+
+    private static let unknown = SourceTrouble("Context can't read this kind of vault yet.")
+
+    private static func found<Answer>(_ look: () async throws -> Answer) async throws -> Answer {
+        do { return try await look() } catch IndexError.vaultUnavailable {
+            throw SourceTrouble("Its folder isn't there. Check that its drive is connected, or link it again.")
+        }
     }
 
     /// Lets go of the notes that were read.
@@ -26,14 +71,21 @@ public actor LinkedVaultSource: KnowledgeSource {
     var isHolding: Bool { notes != nil }
 
     public func find(_ text: String) async throws -> SourceAnswer {
-        guard let vault = connect() else { throw SourceTrouble("Context can't read this kind of vault yet.") }
-        if let folder = vault.folder { return try await find(text, in: folder, of: vault) }
+        guard let vault = connect() else { throw Self.unknown }
+        let (text, tags) = card.question(text)
+        if let folder = vault.folder {
+            return isInContext(folder) ? SourceAnswer(isInContext: true) : try await find(text, tags, in: folder, of: vault)
+        }
         // Its own search knows words only, and would answer something else.
         let query = IndexQuery.parse(text)
         if let filter = query.filters.first { throw SourceTrouble("It can't look for \(filter.key):\(filter.value).") }
-        guard !query.terms.isEmpty else { return SourceAnswer() }
+        // Only its tag: then it is what is newest there.
+        guard !query.terms.isEmpty || !tags.isEmpty else { return SourceAnswer() }
         let words = FoundWords(query.terms), hidden = try? base.hiddenFromAIs()
-        let found = try await vault.search(query.terms.joined(separator: " ")).prefix(Self.mostHits)
+        let all = try await vault.search(query.terms.joined(separator: " "))
+        let isTagged = all.map { Self.has(tags, $0) }
+        // Those that carry the tag first, and otherwise in its own order.
+        let found = (zip(all, isTagged).filter(\.1) + zip(all, isTagged).filter { !$0.1 }).map(\.0).prefix(Self.mostHits)
         return SourceAnswer(hits: found.map { note in
             let snippet = Self.line(note.snippet, without: note.title)
             return SearchHit(
@@ -44,14 +96,12 @@ public actor LinkedVaultSource: KnowledgeSource {
         }, terms: query.terms)
     }
 
-    private func find(_ text: String, in folder: URL, of vault: any VaultConnector) async throws -> SourceAnswer {
+    private func find(_ text: String, _ tags: [String], in folder: URL, of vault: any VaultConnector) async throws -> SourceAnswer {
         let files = notes ?? NoteFiles(linked: folder, base: base)
         notes = files
-        let (answer, unread): (PersonAnswer, Int)
-        do { (answer, unread) = try await files.look(text) } catch IndexError.vaultUnavailable {
-            throw SourceTrouble("Its folder isn't there. Check that its drive is connected, or link it again.")
-        }
-        let hits = answer.hits.filter { vault.file(of: VaultNoteRef(vaultID: card.id, noteID: $0.path)) != nil }.map { hit in
+        let (answer, unread) = try await Self.found { try await files.look(text, tagged: tags) }
+        // Without words it is a list of the newest, which can be longer.
+        let hits = answer.hits.filter { vault.file(of: VaultNoteRef(vaultID: card.id, noteID: $0.path)) != nil }.prefix(tags.isEmpty ? answer.hits.count : Self.mostHits).map { hit in
             var hit = hit
             // What is for the person's AIs is only that in the Context vault.
             hit.item.aiKind = nil
@@ -59,6 +109,13 @@ public actor LinkedVaultSource: KnowledgeSource {
             return hit
         }
         return SourceAnswer(hits: hits, terms: answer.terms, unread: unread)
+    }
+
+    private static func has(_ tags: [String], _ note: VaultNoteSummary) -> Bool {
+        guard !tags.isEmpty else { return false }
+        let document = MarkdownDocument(parsing: note.header)
+        let own = (document.list(for: "tag") + document.list(for: "tags")).map { IndexQuery.fold($0.hasPrefix("#") ? String($0.dropFirst()) : $0) }
+        return tags.contains { tag in own.contains { $0 == tag || $0.hasPrefix(tag + "/") } }
     }
 
     /// Its text in one line. The name is on the row already.

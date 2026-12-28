@@ -55,14 +55,15 @@ enum KnowledgeWords {
 
     static func now(_ vault: LinkedVault, _ card: SourceCard?, _ health: LinkedVaultsModel.Health?, now: Date = Date()) -> [String] {
         let lines = switch health {
-        case .ready(let count, let newest, let at, let took):
-            [notes(count) + (newest.map { ", newest from \(day($0, now))" } ?? ""), "It answered at \(time(at)), in \(seconds(took))"]
+        case .ready(let count, let newest, let at, let unread):
+            [notes(count) + (newest.map { ", newest from \(day($0, now))" } ?? "") + ", asked at \(time(at))"]
+                + (unread == 0 ? [] : [unread == 1 ? "One folder in it couldn’t be read." : "\(unread) folders in it couldn’t be read."])
         case .failed(let why): [why]
         case .slow: ["It hasn’t answered yet."]
         case .checking, nil: ["Asking it…"]
         }
-        if vault.isPaused == true { return [lines[0], "Paused: ⌘K doesn’t ask it. Projects keep what is attached."] }
-        if card?.isInContext == true { return [lines[0], "It is in the Context vault, so ⌘K finds its notes there already."] }
+        if vault.isPaused == true { return lines + ["Paused: ⌘K doesn’t ask it. Projects keep what is attached."] }
+        if card?.isInContext == true { return lines + ["It is in the Context vault, so ⌘K finds its notes there already."] }
         return lines
     }
 
@@ -74,16 +75,16 @@ enum KnowledgeWords {
 
     static func skipped(_ cards: [SourceCard]) -> String { "Not asked: \(list(cards.map(\.name)))." }
 
-    static func result(_ outcome: LinkedVaultsModel.Tried.Outcome) -> (result: String, more: String?, isTrouble: Bool) {
+    /// `first` stands beside the name of the source, `trouble` under it.
+    static func result(_ outcome: LinkedVaultsModel.Tried.Outcome) -> (result: String, first: String?, trouble: String?, isTrouble: Bool) {
         switch outcome {
-        case .waiting: ("asking…", nil, false)
-        case .late: ("no answer yet", nil, true)
-        case .failed(let why): ("no answer", why, true)
+        case .waiting: ("asking…", nil, nil, false)
+        case .late: ("no answer yet", nil, nil, true)
+        case .failed(let why): ("no answer", nil, why, true)
         case .found(let count, let isMore, let first, let unread, let took):
             (
-                (count == 0 ? "nothing" : notes(count) + (isMore ? " or more" : "")) + " in \(seconds(took))",
-                [first.map { "First: \($0)" }, unread == 0 ? nil : unread == 1 ? "One note or folder couldn’t be read." : "\(unread) notes or folders couldn’t be read."]
-                    .compactMap { $0 }.reduce(nil) { all, next in all.map { $0 + ". " + next } ?? next },
+                (count == 0 ? "nothing" : notes(count) + (isMore ? " or more" : "")) + " in \(seconds(took))", first,
+                unread == 0 ? nil : unread == 1 ? "One note or folder couldn’t be read." : "\(unread) notes or folders couldn’t be read.",
                 unread > 0
             )
         }

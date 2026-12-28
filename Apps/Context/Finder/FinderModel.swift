@@ -98,6 +98,9 @@ final class FinderModel {
         var ask: @MainActor (_ text: String) async -> (asked: [SourceCard], events: AsyncStream<SourceAsker.Event>)
         /// They are asked when no letter was typed for this long.
         var rest: @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(180)) }
+        /// Those that are left out of this question: paused, or not one of
+        /// their tags in it.
+        var skipped: @MainActor (_ text: String) -> [SourceCard] = { _ in [] }
     }
 
     static let ownNotes = "In your notes", justAsked = "Asked just now", stillAnswering = "Still answering"
@@ -119,6 +122,13 @@ final class FinderModel {
         // In place of a list all of this is said already.
         let all = [message == nil ? ownTrouble : nil, message == nil ? silence : nil, baseNotice].compactMap { $0 }
         return all.isEmpty ? nil : all.joined(separator: " ")
+    }
+    /// What is found may not be all: a linked vault is silent.
+    var isMissingSome: Bool { warning == nil && message == nil && silence != nil }
+    /// "Didn't ask Team notes." Few words, because it is so for many searches.
+    var skipped: String? {
+        guard isForEverything, let all = linked?.skipped(text), !all.isEmpty else { return nil }
+        return all.count > 2 ? "Didn’t ask \(all.count) vaults." : "Didn’t ask \(all.map(\.name).joined(separator: " and "))."
     }
     /// Why the last key did nothing. Gone at the next one.
     private(set) var warning: String?
@@ -224,6 +234,9 @@ final class FinderModel {
     /// Another vault: nothing of the old one is shown again.
     func forget() { home = nil }
 
+    /// Nothing is marked yet, but a linked vault may still bring something.
+    var isStillComing: Bool { isCurrent && marked == nil && !answers.waiting.isEmpty }
+
     /// Opens the first result once the answer to what is in the field is here.
     func openWhenReady(beside: Bool) { pressed = beside }
 
@@ -300,6 +313,8 @@ final class FinderModel {
 
     private func show(_ all: [FinderRow], unknown: String?, for text: String, _ project: String?, _ forMyAIs: Bool) {
         let isSame = shown.map { $0.text == text && $0.project == project && $0.forMyAIs == forMyAIs } ?? false
+        // A heading that came with a refresh would push down the marked row.
+        let keepsHeading = isSame && own.contains { $0.item != nil }
         let (old, oldRow) = (markedItem?.id, marked)
         shown = (text, project, forMyAIs)
         own = trashed.isEmpty ? all : Self.without(trashed, all)
@@ -311,7 +326,7 @@ final class FinderModel {
                 ?? project.map { "Nothing in \($0)." }
                 ?? (text.isEmpty ? "Nothing here yet." : "Nothing found.")
         }
-        hasSections = !answers.isEmpty || !asked(text).isEmpty
+        if !keepsHeading { hasSections = !answers.isEmpty || !asked(text).isEmpty }
         let (rows, message) = joined()
         var row = rows.firstIndex { $0.item != nil }
         if pressed == nil, isSame || isChosen, let old {
@@ -322,19 +337,25 @@ final class FinderModel {
             }
         }
         set(rows, message: message, marked: row)
-        if let beside = pressed {
+        openIfPressed()
+    }
+
+    /// ↵ waits for as long as something may still come, and no longer: not for
+    /// a vault that is late.
+    private func openIfPressed() {
+        guard let beside = pressed else { return }
+        if let first = markedItem {
             pressed = nil
-            if let first = markedItem { onReady(first, beside) }
-        }
+            onReady(first, beside)
+        } else if !isStillComing { pressed = nil }
     }
 
     // MARK: - Linked vaults
 
     /// Only words are looked for elsewhere, and a project and the files for
     /// the AIs are the base vault's own.
-    private func asked(_ text: String) -> [SourceCard] {
-        text.allSatisfy(\.isWhitespace) || project != nil || forMyAIs ? [] : linked?.known(text) ?? []
-    }
+    private var isForEverything: Bool { !text.allSatisfy(\.isWhitespace) && project == nil && !forMyAIs }
+    private func asked(_ text: String) -> [SourceCard] { isForEverything ? linked?.known(text) ?? [] : [] }
 
     private func dropLinked() {
         question += 1
@@ -345,7 +366,7 @@ final class FinderModel {
     /// A new question: what is still on its way to the last one is dropped.
     private func askLinked() {
         dropLinked()
-        guard let linked, !text.allSatisfy(\.isWhitespace), project == nil, !forMyAIs else { return }
+        guard let linked, isForEverything else { return }
         answers.waiting = linked.known(text)
         let (current, text) = (question, text)
         asking = Task { [weak self] in
@@ -392,6 +413,7 @@ final class FinderModel {
         (rows, message, marked) = (all.rows, all.message, row)
         onChange(.more)
         updatePreview()
+        openIfPressed()
     }
 
     /// The whole list, and what is said in place of an empty one.

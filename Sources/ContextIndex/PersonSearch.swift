@@ -414,12 +414,24 @@ public actor NoteFiles {
         }
     }
 
+    /// The notes by name and date only; none is opened. `unread` counts the
+    /// folders that couldn't be looked into.
+    func list() throws -> (notes: [(path: String, modified: Date)], unread: Int) {
+        let listing = try VaultFolder.list("", in: folder.root())
+        return (Self.notes(in: listing).map { ($0.path, Date(timeIntervalSince1970: $0.stamp.modified)) }, listing.unlisted.count)
+    }
+
+    private static func notes(in listing: VaultFolder.Listing) -> [VaultFolder.File] {
+        listing.files.filter { ["md", "markdown"].contains(($0.path as NSString).pathExtension.lowercased()) }
+    }
+
     /// `unread` counts the notes and folders that couldn't be read. What was
     /// looked for may be in one of them.
-    func look(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil) async throws -> (answer: PersonAnswer, unread: Int) {
+    /// - Parameter tagged: notes with one of these tags come before the others.
+    func look(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil, tagged: [String] = []) async throws -> (answer: PersonAnswer, unread: Int) {
         let root = try folder.root(), hidden = HiddenForPerson(vault, root)
         let listing = try VaultFolder.list("", in: root)
-        let files = listing.files.filter { ["md", "markdown"].contains(($0.path as NSString).pathExtension.lowercased()) }
+        let files = Self.notes(in: listing)
         // Nothing of a note that is gone stays in memory.
         let listed = Set(files.map(\.path))
         notes = notes.filter { listed.contains($0.key) }
@@ -451,6 +463,13 @@ public actor NoteFiles {
         let filters = query.filters + (project.map { [IndexQuery.Filter(key: "project", value: $0)] } ?? [])
         let telling = matcher.telling
         let words = FinderWords(matcher), someWords = FinderWords(telling ?? matcher)
+        func isTagged(_ note: IndexRecord) -> Bool {
+            !tagged.isEmpty && note.props.contains { prop in
+                guard prop.key == "tag" else { return false }
+                let own = IndexQuery.fold(prop.text)
+                return tagged.contains { own == $0 || own.hasPrefix($0 + "/") }
+            }
+        }
         var ranked: [(place: Int, kind: Int, number: Int, note: IndexRecord)] = []
         var some: [(count: Int, note: IndexRecord)] = []
         func kindFits(_ note: IndexRecord) -> Bool {
@@ -467,6 +486,7 @@ public actor NoteFiles {
             if count > 0 { some.append((count, note)) }
         }
         ranked.sort { ($0.place, $0.kind, $0.number) < ($1.place, $1.kind, $1.number) }
+        if !tagged.isEmpty { ranked = ranked.filter { isTagged($0.note) } + ranked.filter { !isTagged($0.note) } }
         var shown = ranked.prefix(matcher.isEmpty ? 200 : 50).map { (note: $0.note, words: words) }
         if !matcher.isEmpty, !shown.isEmpty, shown.count < IndexReader.fewFinds {
             // More of the words first; `some` is by date already.

@@ -33,11 +33,20 @@ public struct SourceCard: Identifiable, Equatable, Sendable {
         (self.onlyForTags, self.isPaused, self.isInContext) = (onlyForTags, isPaused, isInContext)
     }
 
-    /// - Parameter base: the Context vault's folder.
-    public init(_ vault: LinkedVault, base: URL) {
+    public init(_ vault: LinkedVault, isInContext: Bool) {
         self.init(
             id: vault.id, name: vault.name, kind: vault.kind, tags: vault.tags ?? [], onlyForTags: vault.onlyForTags ?? false,
-            isPaused: vault.isPaused ?? false, isInContext: vault.path.map { Self.isInside($0, base.path) } ?? false)
+            isPaused: vault.isPaused ?? false, isInContext: isInContext)
+    }
+
+    /// By its written path only, so no disk is asked: one that is gone can take
+    /// minutes to say so. `LinkedVaultSource` knows it for sure.
+    public static func looksInside(_ vault: LinkedVault, _ base: URL) -> Bool {
+        guard let path = vault.path else { return false }
+        func parts(_ path: String) -> [Substring] {
+            path.split(separator: "/").reduce(into: []) { if $1 == ".." { _ = $0.popLast() } else if $1 != "." { $0.append($1) } }
+        }
+        return parts(path).starts(with: parts(base.path))
     }
 
     /// Where it is, in a few words.
@@ -53,29 +62,33 @@ public struct SourceCard: Identifiable, Equatable, Sendable {
     public func skip(_ text: String) -> Skip? {
         if isPaused { return .paused }
         if isInContext { return .inContext }
-        return onlyForTags && !hasTag(in: text) ? .noTag : nil
+        return onlyForTags && question(text).tags.isEmpty ? .noTag : nil
     }
 
-    /// `#client` is typed as `#client`, `#client/acme` or `tag:client`.
-    private func hasTag(in text: String) -> Bool {
+    /// What this source is asked. Its own tags say whom to ask, and are not
+    /// words to look for: a vault about clients need not write `#client` in
+    /// every note. `#client` is typed as `#client`, `#client/acme` or
+    /// `tag:client`, and of `#client/acme` the word `acme` is looked for.
+    func question(_ text: String) -> (words: String, tags: [String]) {
         let own = tags.map(Self.plain).filter { !$0.isEmpty }
-        return IndexQuery.tokenize(text).contains { token in
-            guard token.text.hasPrefix("#") || token.text.lowercased().hasPrefix("tag:") else { return false }
-            let typed = Self.plain(token.text.hasPrefix("#") ? token.text : String(token.text.dropFirst("tag:".count)))
-            return own.contains { typed == $0 || typed.hasPrefix($0 + "/") }
+        var words: [String] = [], typed: [String] = []
+        for token in IndexQuery.tokenize(text) where !token.text.isEmpty {
+            let isTag = token.text.hasPrefix("#"), isFilter = token.text.lowercased().hasPrefix("tag:")
+            let tag = Self.plain(isFilter ? String(token.text.dropFirst("tag:".count)) : token.text)
+            guard isTag || isFilter, let known = own.filter({ tag == $0 || tag.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }) else {
+                words.append(IndexQuery.typed(token))
+                continue
+            }
+            typed.append(tag)
+            words += tag.dropFirst(known.count).split(separator: "/").map(String.init)
         }
+        return (words.joined(separator: " "), typed)
     }
 
     private static func plain(_ tag: String) -> String {
         let name = IndexQuery.fold(tag).drop { $0 == "#" }
         // What a sentence puts behind a tag.
         return String(name.reversed().drop { ",.;:!?/".contains($0) }.reversed())
-    }
-
-    static func isInside(_ path: String, _ folder: String) -> Bool {
-        func real(_ path: String) -> String { VaultFolder.realPath(URL(fileURLWithPath: path)) ?? URL(fileURLWithPath: path).standardizedFileURL.path }
-        let (path, folder) = (real(path), real(folder))
-        return path == folder || path.hasPrefix(folder + "/")
     }
 }
 
@@ -87,8 +100,23 @@ public struct SourceAnswer: Equatable, Sendable {
     public var terms: [String]
     /// Notes and folders that couldn't be read, so something may be missing.
     public var unread: Int
+    /// It didn't look: its folder turned out to be in the Context vault, which
+    /// finds its notes already.
+    public var isInContext: Bool
 
-    public init(hits: [SearchHit] = [], terms: [String] = [], unread: Int = 0) { (self.hits, self.terms, self.unread) = (hits, terms, unread) }
+    public init(hits: [SearchHit] = [], terms: [String] = [], unread: Int = 0, isInContext: Bool = false) {
+        (self.hits, self.terms, self.unread, self.isInContext) = (hits, terms, unread, isInContext)
+    }
+}
+
+/// What is in a source, without a question.
+public struct SourceStanding: Equatable, Sendable {
+    public var count: Int
+    public var newest: Date?
+    /// Folders that couldn't be looked into, so there may be more.
+    public var unread: Int
+
+    public init(count: Int, newest: Date?, unread: Int = 0) { (self.count, self.newest, self.unread) = (count, newest, unread) }
 }
 
 /// Something ⌘K can ask. For the person's own screen only: an answer can hold
@@ -104,7 +132,7 @@ public struct SourceTrouble: Error, Equatable, Sendable {
     public let message: String
     public init(_ message: String) { self.message = message }
 
-    static func words(for error: any Error) -> String {
+    public static func words(for error: any Error) -> String {
         switch error {
         case let error as SourceTrouble: error.message
         case let error as VaultError: error.message
