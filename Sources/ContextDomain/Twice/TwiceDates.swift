@@ -1,0 +1,170 @@
+import Foundation
+
+/// A day as a note says it. The year is often left out.
+struct DateValue: Hashable, Sendable {
+    var year: Int?
+    var month: Int
+    var day: Int
+
+    /// Whether there is such a day. 29 February counts without a year.
+    var isReal: Bool {
+        guard (1...12).contains(month) else { return false }
+        let year = year ?? 2024, isLeap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        return (1...[31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]).contains(day)
+    }
+}
+
+/// The ways of writing a date that are known here.
+public enum DateStyle: Hashable, Sendable {
+    public enum Year: Hashable, Sendable { case none, short, full }
+    /// 3/14, 14/3, 03/14, with or without a year.
+    case numbers(monthFirst: Bool, year: Year, isPadded: Bool)
+    /// 2026-03-14
+    case iso
+    /// March 14, Mar 14, 14 March 2026
+    case name(monthFirst: Bool, isLong: Bool, hasYear: Bool)
+
+    static let all: [DateStyle] = {
+        var out: [DateStyle] = [.iso]
+        for monthFirst in [true, false] {
+            for year in [Year.none, .short, .full] { for isPadded in [false, true] { out.append(.numbers(monthFirst: monthFirst, year: year, isPadded: isPadded)) } }
+            for isLong in [true, false] { for hasYear in [true, false] { out.append(.name(monthFirst: monthFirst, isLong: isLong, hasYear: hasYear)) } }
+        }
+        return out
+    }()
+
+    var hasYear: Bool {
+        switch self {
+        case .iso: true
+        case .numbers(_, let year, _): year != .none
+        case .name(_, _, let hasYear): hasYear
+        }
+    }
+
+    static let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    private static let short = months.map { String($0.prefix(3)) }
+
+    private static func month(_ word: String, isLong: Bool) -> Int? {
+        (isLong ? months : short).firstIndex { $0.caseInsensitiveCompare(word) == .orderedSame }.map { $0 + 1 }
+    }
+
+    /// The numbers in it, whether or not there is such a day. A zero in front
+    /// is read in every style.
+    func read(_ text: String) -> DateValue? {
+        func number(_ part: Substring, _ digits: ClosedRange<Int>) -> Int? {
+            digits.contains(part.utf8.count) && part.utf8.allSatisfy { (48...57).contains($0) } ? Int(part) : nil
+        }
+        switch self {
+        case .iso:
+            let parts = text.split(separator: "-", omittingEmptySubsequences: false)
+            guard parts.count == 3, let year = number(parts[0], 4...4), let month = number(parts[1], 2...2), let day = number(parts[2], 2...2) else { return nil }
+            return DateValue(year: year, month: month, day: day)
+        case .numbers(let monthFirst, let year, _):
+            let parts = text.split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count == (year == .none ? 2 : 3), let one = number(parts[0], 1...2), let two = number(parts[1], 1...2) else { return nil }
+            var value = DateValue(year: nil, month: monthFirst ? one : two, day: monthFirst ? two : one)
+            if year != .none {
+                guard let read = number(parts[2], year == .full ? 4...4 : 2...2) else { return nil }
+                value.year = year == .full ? read : 2000 + read
+            }
+            return value
+        case .name(let monthFirst, let isLong, let hasYear):
+            var words = text.split(separator: " ", omittingEmptySubsequences: false)
+            guard words.count == (hasYear ? 3 : 2) else { return nil }
+            var value = DateValue(year: nil, month: 0, day: 0)
+            if hasYear {
+                guard let year = number(words[2], 4...4) else { return nil }
+                value.year = year
+                if monthFirst {
+                    guard words[1].last == "," else { return nil }
+                    words[1].removeLast()
+                }
+            }
+            guard let month = Self.month(String(words[monthFirst ? 0 : 1]), isLong: isLong), let day = number(words[monthFirst ? 1 : 0], 1...2) else { return nil }
+            (value.month, value.day) = (month, day)
+            return value
+        }
+    }
+
+    /// Nil when the style asks for a year that isn't known.
+    func write(_ date: DateValue) -> String? {
+        guard date.isReal, !hasYear || date.year != nil else { return nil }
+        let year = date.year ?? 0
+        func two(_ number: Int) -> String { number < 10 ? "0\(number)" : "\(number)" }
+        switch self {
+        case .iso: return String(repeating: "0", count: max(0, 4 - "\(year)".count)) + "\(year)-\(two(date.month))-\(two(date.day))"
+        case .numbers(let monthFirst, let style, let isPadded):
+            let month = isPadded ? two(date.month) : "\(date.month)", day = isPadded ? two(date.day) : "\(date.day)"
+            let both = monthFirst ? "\(month)/\(day)" : "\(day)/\(month)"
+            guard style != .short || (2000..<2100).contains(year) else { return nil }
+            return both + (style == .none ? "" : "/" + (style == .short ? two(year - 2000) : "\(year)"))
+        case .name(let monthFirst, let isLong, let hasYear):
+            let month = (isLong ? Self.months : Self.short)[date.month - 1]
+            return (monthFirst ? "\(month) \(date.day)" : "\(date.day) \(month)") + (hasYear ? (monthFirst ? ", \(year)" : " \(year)") : "")
+        }
+    }
+}
+
+/// Dates written one way are to be written another.
+public struct DateRule: Hashable, Sendable {
+    public var from: DateStyle
+    public var to: DateStyle
+    /// The new way doesn't say the year, and both of the person's were this
+    /// one. Another year would be lost.
+    public var onlyYear: Int?
+
+    enum Answer: Equatable { case text(String), otherYear, noSuchDate, isNoDate }
+
+    func answer(_ text: String) -> Answer {
+        guard let date = from.read(text) else { return .isNoDate }
+        guard date.isReal else { return .noSuchDate }
+        if let onlyYear, date.year != onlyYear { return .otherYear }
+        return to.write(date).map(Answer.text) ?? .isNoDate
+    }
+
+    /// Every rule that turns the first text into the second.
+    static func all(from old: String, to new: String) -> [DateRule] {
+        DateStyle.all.flatMap { from -> [DateRule] in
+            guard let date = from.read(old), date.isReal else { return [] }
+            // A zero in front is read in both, so one of them will do.
+            if case .numbers(_, _, true) = from { return [] }
+            return DateStyle.all.filter { $0.write(date).map { Array($0.utf8) == Array(new.utf8) } == true }.map {
+                DateRule(from: from, to: $0, onlyYear: from.hasYear && !$0.hasYear ? date.year : nil)
+            }
+        }
+    }
+
+    /// The rules both changes allow.
+    static func common(_ mine: [DateRule], _ theirs: [DateRule]) -> [DateRule] {
+        mine.compactMap { rule in
+            guard let other = theirs.first(where: { $0.from == rule.from && $0.to == rule.to }) else { return nil }
+            var rule = rule
+            if other.onlyYear != rule.onlyYear { rule.onlyYear = nil }
+            return rule
+        }
+    }
+
+    // MARK: - Finding dates
+
+    private static let pattern = {
+        let month = "(?:" + DateStyle.months.map { $0 == "May" ? "May" : "\($0.prefix(3))(?:\($0.dropFirst(3)))?" }.joined(separator: "|") + ")"
+        return try? NSRegularExpression(pattern: #"\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/(?:\d{4}|\d{2}))?|\#(month) \d{1,2}(?:, \d{4})?(?!\d)|\d{1,2} \#(month)(?: \d{4})?"#, options: [.caseInsensitive])
+    }()
+
+    /// What looks like a date in a line, and isn't part of a longer name.
+    static func dates(in units: [UInt16]) -> [Range<Int>] {
+        guard let pattern, units.contains(where: TwiceText.isDigit) else { return [] }
+        return pattern.matches(in: TwiceText.string(units), range: NSRange(location: 0, length: units.count)).map { $0.range.location..<NSMaxRange($0.range) }
+            .filter { TwiceText.name(around: $0, in: units) == $0 }
+    }
+
+    /// `1/2 cup` is no date. In front of a line or a cell, or after a word
+    /// such as "on", it is one all the same.
+    static func maybeFraction(_ range: Range<Int>, in units: [UInt16]) -> Bool {
+        guard ["1/2", "1/3", "2/3", "1/4", "3/4", "1/8", "3/8", "5/8", "7/8"].contains(TwiceText.string(units[range])) else { return false }
+        let before = units[..<range.lowerBound]
+        guard let last = before.last(where: { !TwiceText.isSpace($0) }), before.count > TwiceText.head(units), !"|:,;(".utf16.contains(last) else { return false }
+        let word = TwiceText.words(Array(before)).last ?? ""
+        return !["on", "by", "until", "till", "before", "after", "since", "from", "to", "and", "of"].contains(word)
+    }
+}

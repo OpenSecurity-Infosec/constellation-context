@@ -1,0 +1,404 @@
+import Foundation
+
+/// Lines of one shape become lines of another: `- name: x` becomes
+/// `- **name** x`, and `call priya dec 3 kickoff` becomes
+/// `Dec 3, Priya, kickoff`.
+///
+/// The shape is what the two lines have in common, word for word, with a slot
+/// where they differ. The new line is made of the slots and of letters both
+/// new lines have. A slot is never left out: its words are the person's.
+public struct LineRule: Hashable, Sendable {
+    enum Part: Hashable, Sendable {
+        case text([UInt16])
+        case slot(Slot)
+    }
+
+    /// What may stand in a slot.
+    enum Slot: Hashable, Sendable {
+        case number
+        case word
+        /// Anything without a space.
+        case run
+        /// Words, at most so many. Nil at the edge of the line, where all the
+        /// rest belongs to it.
+        case words(most: Int?)
+    }
+
+    enum Look: Hashable, Sendable { case same, capital, upper, lower }
+
+    enum Piece: Hashable, Sendable {
+        case text([UInt16])
+        case slot(Int, Look)
+    }
+
+    /// The old shape.
+    let shape: [Part]
+    /// The new line. More than one when the two changes don't say which it
+    /// is: then all of them have to agree.
+    let made: [[Piece]]
+
+    var key: String {
+        shape.map { part in
+            switch part {
+            case .text(let units): "t" + TwiceText.string(units)
+            case .slot: "s"
+            }
+        }.joined(separator: "\u{1}") + "\u{2}" + (made.first ?? []).map { piece in
+            switch piece {
+            case .text(let units): "t" + TwiceText.string(units)
+            case .slot(let index, let look): "s\(index)\(look)"
+            }
+        }.joined(separator: "\u{1}")
+    }
+
+    /// A longer line is a paragraph, and has no shape.
+    private static let most = 60
+    /// Words in a slot that may be more than one.
+    private static let mostWords = 4
+
+    // MARK: - Learning
+
+    static func learn(from one: LineChange, _ two: LineChange) -> LineRule? {
+        guard one.start != two.start, one.before != one.after, two.before != two.after, !one.before.elementsEqual(two.before) else { return nil }
+        let was = TwiceTokens(one.before), was2 = TwiceTokens(two.before), now = TwiceTokens(one.after), now2 = TwiceTokens(two.after)
+        guard [was, was2, now, now2].allSatisfy({ (1...most).contains($0.count) }), !isBlank(one.after), !isBlank(two.after),
+              ![one.before, two.before, one.after, two.after].contains(where: { $0.contains(0x7C) }) else { return nil }
+        // Ticking off, or moving a line in or out, is about that line.
+        guard TwiceText.box(one.before) == TwiceText.box(one.after), TwiceText.box(two.before) == TwiceText.box(two.after) || TwiceText.box(two.before) == nil,
+              indent(one.before) == indent(one.after), indent(two.before) == indent(two.after) else { return nil }
+        guard let (shape, values) = shape(was, was2) else { return nil }
+        guard var made = Maker(values.map(\.0), values.map(\.1), now.all, now2.all).all, !made.isEmpty else { return nil }
+        var parts = shape
+        (parts, made) = joined(parts, made)
+        parts = widened(parts, made)
+        let rule = LineRule(shape: parts, made: made)
+        guard rule.isTelling(one.before, two.before), rule.isNewShape, !rule.isOnlyMarks(one.before, two.before),
+              rule.answer(one.before) == .text(one.after), rule.answer(two.before) == .text(two.after),
+              // Made again of its own lines it would never end.
+              !rule.fits(one.after), !rule.fits(two.after) else { return nil }
+        return rule
+    }
+
+    private static func isBlank(_ line: [UInt16]) -> Bool { line.dropFirst(TwiceText.head(line)).allSatisfy(TwiceText.isSpace) }
+    private static func indent(_ line: [UInt16]) -> [UInt16] { Array(line.prefix(while: TwiceText.isSpace)) }
+
+    /// The longest row of words both lines have, and what is between them.
+    /// Nil when one of the lines has nothing where the other has something.
+    private static func shape(_ one: TwiceTokens, _ two: TwiceTokens) -> ([Part], [([[UInt16]], [[UInt16]])])? {
+        let a = one.all, b = two.all
+        var length = [[Int]](repeating: [Int](repeating: 0, count: b.count + 1), count: a.count + 1)
+        for i in a.indices.reversed() { for j in b.indices.reversed() { length[i][j] = a[i] == b[j] ? length[i + 1][j + 1] + 1 : max(length[i + 1][j], length[i][j + 1]) } }
+        var parts: [Part] = [], values: [([[UInt16]], [[UInt16]])] = [], i = 0, j = 0
+        while i < a.count || j < b.count {
+            if i < a.count, j < b.count, a[i] == b[j] {
+                if case .text(let last)? = parts.last { parts[parts.count - 1] = .text(last + a[i]) } else { parts.append(.text(a[i])) }
+                i += 1
+                j += 1
+                continue
+            }
+            let from = (i, j)
+            while i < a.count || j < b.count, !(i < a.count && j < b.count && a[i] == b[j]) {
+                if j >= b.count || i < a.count && length[i + 1][j] >= length[i][j + 1] { i += 1 } else { j += 1 }
+            }
+            let left = Array(a[from.0..<i]), right = Array(b[from.1..<j])
+            guard let slot = slot(left, right) else { return nil }
+            parts.append(.slot(slot))
+            values.append((left, right))
+        }
+        return values.isEmpty ? nil : (parts, values)
+    }
+
+    private static func slot(_ one: [[UInt16]], _ two: [[UInt16]]) -> Slot? {
+        func hasEdge(_ words: [[UInt16]]) -> Bool { words.first.map { $0.allSatisfy(TwiceText.isSpace) } ?? true || words.last.map { $0.allSatisfy(TwiceText.isSpace) } ?? true }
+        guard !hasEdge(one), !hasEdge(two) else { return nil }
+        if one.count == 1, two.count == 1, TwiceText.isWord(one[0][0]), TwiceText.isWord(two[0][0]) {
+            return one[0].allSatisfy(TwiceText.isDigit) && two[0].allSatisfy(TwiceText.isDigit) ? .number : .word
+        }
+        if !(one + two).contains(where: { TwiceText.isSpace($0[0]) }) { return .run }
+        return .words(most: mostWords)
+    }
+
+    /// Two slots that stand side by side in both shapes, and go over as they
+    /// are, are one: "Priya Nair" after a colon is a name and not two words.
+    private static func joined(_ shape: [Part], _ made: [[Piece]]) -> ([Part], [[Piece]]) {
+        var shape = shape, made = made
+        func number(_ index: Int) -> Int { shape[..<index].count { if case .slot = $0 { true } else { false } } }
+        var at = 0
+        while at + 2 < shape.count {
+            guard case .slot = shape[at], case .text([TwiceText.space]) = shape[at + 1], case .slot = shape[at + 2] else { at += 1; continue }
+            let first = number(at)
+            let all = made.map { pieces -> [Piece]? in
+                guard let place = pieces.firstIndex(of: .slot(first, .same)), place + 2 < pieces.count, pieces[place + 1] == .text([TwiceText.space]), pieces[place + 2] == .slot(first + 1, .same),
+                      pieces.count(where: { if case .slot(let index, _) = $0 { index == first || index == first + 1 } else { false } }) == 2 else { return nil }
+                return (pieces[...place] + pieces[(place + 3)...]).map { if case .slot(let index, let look) = $0, index > first { .slot(index - 1, look) } else { $0 } }
+            }
+            guard !all.contains(nil) else { at += 1; continue }
+            made = all.compactMap { $0 }
+            shape.replaceSubrange(at...at + 2, with: [.slot(.words(most: mostWords))])
+        }
+        return (shape, made)
+    }
+
+    /// A slot that goes over as it is may be longer elsewhere, when it is
+    /// clear where it ends: at a sign or at the edge of the line.
+    private static func widened(_ shape: [Part], _ made: [[Piece]]) -> [Part] {
+        var shape = shape, number = -1
+        for (at, part) in shape.enumerated() {
+            guard case .slot = part else { continue }
+            number += 1
+            let mine = number
+            guard made.allSatisfy({ pieces in pieces.contains(.slot(mine, .same)) && !pieces.contains { if case .slot(mine, let look) = $0 { look != .same } else { false } } }) else { continue }
+            func isSign(_ index: Int, last: Bool) -> Bool {
+                guard shape.indices.contains(index) else { return true }
+                guard case .text(let units) = shape[index] else { return false }
+                // The head of the line is where it begins.
+                if last, index == 0, TwiceText.head(units + [0x61]) == units.count { return true }
+                let words = units.filter { !TwiceText.isSpace($0) }
+                return (last ? words.last : words.first).map { !TwiceText.isWord($0) } ?? false
+            }
+            guard isSign(at - 1, last: true), isSign(at + 1, last: false) else { continue }
+            shape[at] = .slot(.words(most: at == shape.count - 1 && made.allSatisfy { $0.last == .slot(mine, .same) } ? nil : mostWords))
+        }
+        return shape
+    }
+
+    /// The letters both lines have must say more than "a line of a list".
+    private func isTelling(_ one: [UInt16], _ two: [UInt16]) -> Bool {
+        let words = anchors(one, two)
+        return words.contains { !TwiceText.isWord($0[0]) || TwiceText.isTelling($0) }
+    }
+
+    /// The words and signs of the old shape, without the head of the line.
+    private func anchors(_ one: [UInt16], _ two: [UInt16]) -> [[UInt16]] {
+        var at = 0
+        var words: [[UInt16]] = []
+        for part in shape {
+            guard case .text(var units) = part else { at = .max; continue }
+            if at == 0 { units.removeFirst(min(units.count, min(TwiceText.head(one), TwiceText.head(two)))) }
+            at = .max
+            words += TwiceTokens(units).all.filter { !TwiceText.isSpace($0[0]) }
+        }
+        return words
+    }
+
+    /// Marks round a word that may be any word: "ask **Tom**" and "ask
+    /// **Ada**" don't say who else should stand out. A sign in the old shape
+    /// does, as in "name: x".
+    private func isOnlyMarks(_ one: [UInt16], _ two: [UInt16]) -> Bool {
+        guard let pieces = made.first, !anchors(one, two).contains(where: { !TwiceText.isWord($0[0]) }) else { return false }
+        let signs = Set("*_`~=".utf16)
+        var old: [UInt16] = [], new: [UInt16] = [], slots: [Int] = []
+        for case .text(let units) in shape { old += units }
+        for piece in pieces {
+            switch piece {
+            case .text(let units): new += units
+            case .slot(let index, let look):
+                guard look == .same else { return false }
+                slots.append(index)
+            }
+        }
+        return slots == Array(slots.indices) && new.filter { !signs.contains($0) } == old.filter { !signs.contains($0) }
+    }
+
+    /// Slots changed places, or got another look, or signs came or went. The
+    /// same line with another word in it is news, and no shape.
+    private var isNewShape: Bool {
+        guard let pieces = made.first else { return false }
+        var slots: [Int] = [], old: [[UInt16]] = [], new: [[UInt16]] = [], hasLook = false
+        for case .text(let units) in shape { old += TwiceTokens(units).all }
+        for piece in pieces {
+            switch piece {
+            case .text(let units): new += TwiceTokens(units).all
+            case .slot(let index, let look):
+                slots.append(index)
+                if look != .same { hasLook = true }
+            }
+        }
+        let steps = new.difference(from: old)
+        var changed: [[UInt16]] = []
+        for step in steps {
+            switch step {
+            case .insert(_, let units, _), .remove(_, let units, _): changed.append(units)
+            }
+        }
+        // Struck out, or marked as done: about that line alone.
+        guard !changed.contains(where: { $0 == [0x7E] || TwiceText.isState($0) }) else { return false }
+        return hasLook || slots != Array(slots.indices) || changed.contains { !TwiceText.isWord($0[0]) && !TwiceText.isSpace($0[0]) }
+    }
+
+    // MARK: - Using it
+
+    enum Answer: Equatable { case text([UInt16]), twoWays, isOther }
+
+    private func fits(_ line: [UInt16]) -> Bool { answer(line) != .isOther }
+
+    /// What the line would become.
+    func answer(_ line: [UInt16]) -> Answer {
+        let tokens = TwiceTokens(line)
+        guard tokens.count <= Self.most * 2 else { return .isOther }
+        var results: [[UInt16]] = [], budget = 4_000
+        // Signs the new shape brings along: a line with them has it already.
+        let marks = marks
+        func walk(_ part: Int, _ at: Int, _ values: [Range<Int>]) {
+            budget -= 1
+            guard budget > 0, results.count < 2 else { return }
+            guard part < shape.count else {
+                guard at == line.count else { return }
+                for pieces in made {
+                    let new = Self.make(pieces, values.map { Array(line[$0]) })
+                    if !results.contains(new) { results.append(new) }
+                }
+                return
+            }
+            switch shape[part] {
+            case .text(let units):
+                if at + units.count <= line.count, line[at..<at + units.count].elementsEqual(units) { walk(part + 1, at + units.count, values) }
+            case .slot(let slot):
+                guard let first = tokens.ranges.firstIndex(where: { $0.lowerBound == at }), !TwiceText.isSpace(line[at]) else { return }
+                var words = 1
+                for token in tokens.ranges[first...] {
+                    let isSpace = TwiceText.isSpace(line[token.lowerBound])
+                    if isSpace { words += 1 }
+                    if !isSpace, !TwiceText.isWord(line[token.lowerBound]), marks.contains(line[token.lowerBound]) { return }
+                    switch slot {
+                    case .number: guard token.lowerBound == at, line[token].allSatisfy(TwiceText.isDigit) else { return }
+                    case .word: guard token.lowerBound == at, TwiceText.isWord(line[token.lowerBound]) else { return }
+                    case .run: guard !isSpace else { return }
+                    case .words(let most): if let most, words > most { return }
+                    }
+                    if !isSpace { walk(part + 1, token.upperBound, values + [at..<token.upperBound]) }
+                }
+            }
+        }
+        walk(0, 0, [])
+        guard budget > 0 else { return .twoWays }
+        guard let first = results.first else { return .isOther }
+        return results.count == 1 ? .text(first) : .twoWays
+    }
+
+    private var marks: Set<UInt16> {
+        var old = Set<UInt16>(), new = Set<UInt16>()
+        for case .text(let units) in shape { old.formUnion(units) }
+        for case .text(let units) in made.joined() { new.formUnion(units) }
+        return new.subtracting(old).intersection(Set("*_`=[]~|\"".utf16))
+    }
+
+    private static func make(_ pieces: [Piece], _ values: [[UInt16]]) -> [UInt16] {
+        pieces.flatMap { piece -> [UInt16] in
+            switch piece {
+            case .text(let units): units
+            case .slot(let index, let look): look.of(values[index])
+            }
+        }
+    }
+
+    /// Both shapes hold these words, in this order, so a line with them was
+    /// meant to be of the same kind.
+    private func isNear(_ line: [UInt16]) -> Bool {
+        let tokens = TwiceTokens(line).all
+        let head = TwiceText.head(line)
+        var words: [[UInt16]] = []
+        for case .text(let units) in shape { words += TwiceTokens(units).all.filter { !TwiceText.isSpace($0[0]) } }
+        if case .text(let units)? = shape.first { words.removeFirst(min(words.count, TwiceTokens(Array(units.prefix(TwiceText.head(units + [0x61]))) ).all.count { !TwiceText.isSpace($0[0]) })) }
+        guard !words.isEmpty, line.count > head else { return false }
+        var at = 0
+        for token in tokens where at < words.count && token == words[at] { at += 1 }
+        return at == words.count
+    }
+
+    /// The lines from one heading to the next around those the person changed.
+    /// The same shape under another heading can mean something else.
+    func offer(_ changes: [LineChange], in page: TwicePage) -> TwiceOffer? {
+        let mine = changes.filter { answer($0.before) == .text($0.after) && page.lines[page.line(at: $0.start)].isPlain }
+        guard mine.first == changes.first else { return nil }
+        let numbers = Set(mine.map { page.line(at: $0.start) })
+        var places: [TwiceOffer.Place] = [], unsure: [TwiceOffer.Unsure] = []
+        func isEdge(_ number: Int) -> Bool { page.lines[number].isHeading || !page.lines[number].isPlain }
+        var section = 0
+        var sections: [Range<Int>] = []
+        for number in page.lines.indices where isEdge(number) {
+            sections.append(section..<number)
+            section = number + 1
+        }
+        sections.append(section..<page.lines.count)
+        for lines in sections where numbers.contains(where: lines.contains) {
+            for number in lines where !numbers.contains(number) && !page.lines[number].isBlank {
+                let range = page.lines[number].range, line = Array(page.units[range])
+                guard !line.contains(0x7C) else { continue }
+                switch answer(line) {
+                case .text(let new):
+                    if new != line { places.append(.init(range: NSRange(range), old: TwiceText.string(line), new: TwiceText.string(new))) }
+                case .twoWays: unsure.append(.init(range: NSRange(range), why: .twoWays))
+                case .isOther:
+                    if isNear(line), !marks.contains(where: line.contains) { unsure.append(.init(range: NSRange(range), why: .otherShape)) }
+                }
+            }
+        }
+        return TwiceOffer(
+            rule: .lines(self), done: mine.sorted { $0.start < $1.start }.map { .init(range: $0.range, old: TwiceText.string($0.before)) }, places: places, unsure: unsure)
+    }
+}
+
+extension LineRule.Look {
+    func of(_ units: [UInt16]) -> [UInt16] {
+        let text = TwiceText.string(units)
+        return switch self {
+        case .same: units
+        case .capital: Array((text.prefix(1).uppercased() + text.dropFirst()).utf16)
+        case .upper: Array(text.uppercased().utf16)
+        case .lower: Array(text.lowercased().utf16)
+        }
+    }
+}
+
+/// Finds how both new lines are made of the slots and of letters they share.
+private struct Maker {
+    typealias Piece = LineRule.Piece
+
+    private let one: [[UInt16]], two: [[UInt16]]
+    /// For each slot, the ways it can go over and what each gives.
+    private var ways: [[(look: LineRule.Look, one: [[UInt16]], two: [[UInt16]])]] = []
+
+    init(_ values: [[[UInt16]]], _ others: [[[UInt16]]], _ one: [[UInt16]], _ two: [[UInt16]]) {
+        (self.one, self.two) = (one, two)
+        ways = zip(values, others).map { value, other in
+            let value = Array(value.joined()), other = Array(other.joined())
+            var known: [([UInt16], [UInt16])] = []
+            return [LineRule.Look.same, .capital, .upper, .lower].compactMap { look in
+                // One letter alone doesn't say which look was meant.
+                guard look == .same || value.count > 1 || other.count > 1 else { return nil }
+                let made = (look.of(value), look.of(other))
+                guard !known.contains(where: { $0 == made }) else { return nil }
+                known.append(made)
+                return (look, TwiceTokens(made.0).all, TwiceTokens(made.1).all)
+            }
+        }
+    }
+
+    /// Nil when there are too many ways to tell.
+    var all: [[Piece]]? {
+        var found: [[Piece]] = [], budget = 4_000
+        func isAt(_ words: [[UInt16]], _ line: [[UInt16]], _ at: Int) -> Bool { at + words.count <= line.count && line[at..<at + words.count].elementsEqual(words) }
+        func walk(_ i: Int, _ j: Int, _ made: [Piece], _ used: [Int]) {
+            budget -= 1
+            guard budget > 0, found.count < 8 else { return }
+            if i == one.count, j == two.count {
+                if used.allSatisfy({ $0 > 0 }) { found.append(made) }
+                return
+            }
+            for (slot, looks) in ways.enumerated() where used[slot] < 2 {
+                // Left as it is, if that will do: nobody meant a capital that was there.
+                guard let way = looks.first(where: { isAt($0.one, one, i) && isAt($0.two, two, j) }) else { continue }
+                var used = used
+                used[slot] += 1
+                walk(i + way.one.count, j + way.two.count, made + [.slot(slot, way.look)], used)
+            }
+            guard i < one.count, j < two.count, one[i] == two[j] else { return }
+            var made = made
+            if case .text(let last)? = made.last { made[made.count - 1] = .text(last + one[i]) } else { made.append(.text(one[i])) }
+            walk(i + 1, j + 1, made, used)
+        }
+        walk(0, 0, [], ways.map { _ in 0 })
+        return budget > 0 && found.count < 8 ? found : nil
+    }
+}
