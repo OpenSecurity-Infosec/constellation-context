@@ -1,5 +1,7 @@
 # Context sprint: status
 
+Dec 27 full repeat: [display surface](display-surface.md) partial. Cortex-02 passed 3,325 tests in 410 suites with zero issues on `843566b1`, including the Writer and PDF integration. The paired launch, physical speech, imported PNGs and installed builds have separate checks.
+
 Dec 27 drafts: [display surface](display-surface.md) partial. The disposable pair passed 141 checks, including the separate draft handoff, one saved welcome through a fresh caller retry and a pause before an unmarked Send step. Undo and both simulated pointer matches passed in the same run. The locked desktop left 25 keyboard checks undecided. After the PDF integration, 317 tests passed in 19 suites. Physical speech, imported PNGs and the latest task routing changes still need verification.
 
 Dec 27 follow-up: the next [paired launch](display-surface.md) passed all five saved-answer checks, including selective Undo with later typing retained and disk agreement. It passed 134 checks overall, with 25 keyboard checks undecided on the locked desktop. One simulated pointing check failed after the stream started. The expanded editor run passed all 176 tests in nine suites on Cortex-02, including overlapping saves, direct Library navigation, retained pack questions, Vim and the table restyle repair. Neither app has been installed from these branches.

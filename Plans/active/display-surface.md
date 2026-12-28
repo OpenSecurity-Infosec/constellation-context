@@ -56,6 +56,8 @@ Repeat each phrase with the targets reversed, then repeat the ten trials at anot
 
 ## Verification on Cortex-02
 
+The full repeat at `843566b1` passed 3,325 tests in 410 suites with zero issues. All 12 processes reported results. The earlier picture-cost, private-header and Stretch failures were clear in this run.
+
 The integrated editor passed 317 tests in 19 suites. These included preserving PDF questions without keyboard focus, preventing delivery during edits to a PDF companion note, starting a circle after an Open offer, conflicting on a struck-out step at Keep, and Undo after acceptance.
 
 The first paired draft run passed 141 checks. A separate handoff wrote one welcome below the plan, paused before an unmarked Send step, and kept the same note, cursor, scroll position and focus through a fresh caller retry. Undo arrived 673 ms after typing. Both simulated references appeared in order with a maximum sample gap of 28 ms. The screen was locked, leaving 25 keyboard checks undecided. This used scripted turns and tool calls. It preceded the PDF integration and additional checks for task routing.
