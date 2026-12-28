@@ -22,11 +22,11 @@ final class HeldBar: NSView {
 /// are on its flag.
 final class HeldChip: NSView {
     static let gap: CGFloat = 6
-    /// `tail` is behind the words, with the AI's caret in it, whether it is
-    /// there or not: the text must not move when it goes.
-    private static let pad: CGFloat = 5, inner: CGFloat = 1, tail: CGFloat = 3, nameGap: CGFloat = 5
+    /// The AI's caret is on the end of the words and `tail`, which is there
+    /// with and without it: the text must not move when it goes.
+    private static let pad: CGFloat = 5, inner: CGFloat = 1, tail: CGFloat = 1, nameGap: CGFloat = 5
 
-    var mark: HeldMark
+    var mark: HeldMark { didSet { if mark.why != oldValue.why { reasonHeights = [:] } } }
     /// Never beside the old words, however short.
     var staysBelow = false
     var isChosen = false { didSet { if isChosen != oldValue { needsDisplay = true } } }
@@ -35,15 +35,32 @@ final class HeldChip: NSView {
     /// The last change of its turn, so it has the AI's name.
     var isNewest = false { didSet { if isNewest != oldValue { needsDisplay = true } } }
     /// The AI's name is part of the line.
-    var hasNameInLine = false
+    var hasNameInLine = false { didSet { if hasNameInLine != oldValue { needsDisplay = true } } }
     var isPlaced = false
-    private(set) var isBelow = false
+    private(set) var isBelow = false { didSet { if isBelow != oldValue { needsDisplay = true } } }
     var flag: HeldFlag?
     var decide: ((_ keep: Bool) -> Void)?
-    var font = ContextTheme.bodyFont { didSet { if font != oldValue { heights = [:] } } }
+    var font = ContextTheme.bodyFont {
+        didSet {
+            guard font != oldValue else { return }
+            (heights, knownWordsWidth) = ([:], nil)
+            needsDisplay = true
+        }
+    }
+
+    /// Whether a name at a place covers one of these lines of the text.
+    struct Look {
+        var place: NSRect
+        var lines: NSRange
+        var isFree: Bool
+    }
+
+    /// The last few (`EditorHeld.canStand`).
+    var looked: [Look] = []
 
     private let words: String
-    private var heights: [CGFloat: CGFloat] = [:]
+    private var heights: [CGFloat: CGFloat] = [:], reasonHeights: [CGFloat: CGFloat] = [:]
+    private var knownWordsWidth: CGFloat?
     private var letter: NSAttributedString?
     private var baseline: CGFloat = 0
 
@@ -102,7 +119,23 @@ final class HeldChip: NSView {
     }
 
     private lazy var nameSize = HeldFlag.size(mark.agent, open: false, isSmall: true)
-    private var wordsWidth: CGFloat { words.isEmpty ? 0 : styledWords.size().width.rounded(.up) + 2 * Self.inner }
+    private lazy var flagSizes = [false, true].map { HeldFlag.size(mark.agent, open: $0) }
+    func flagSize(open isOpen: Bool) -> NSSize { flagSizes[isOpen ? 1 : 0] }
+
+    private var wordsWidth: CGFloat {
+        if let knownWordsWidth { return knownWordsWidth }
+        let width = words.isEmpty ? 0 : styledWords.size().width.rounded(.up) + 2 * Self.inner
+        knownWordsWidth = width
+        return width
+    }
+
+    /// Of the AI's reason, below the change.
+    func reasonHeight(_ width: CGFloat) -> CGFloat {
+        if let known = reasonHeights[width] { return known }
+        let height = HeldReason.height(mark.why, width: width)
+        reasonHeights[width] = height
+        return height
+    }
 
     /// Beside the old words, without the character that makes the room.
     var width: CGFloat { Self.pad + wordsWidth + Self.tail + (hasNameInLine ? Self.nameGap + nameSize.width + Self.pad : 0) }
@@ -131,6 +164,7 @@ final class HeldChip: NSView {
 
     func putBeside(_ gap: NSRect, baseline: CGFloat, letter: NSAttributedString?) {
         let ascent = font.ascender.rounded(.up), height = ascent - font.descender.rounded(.down)
+        if self.letter != letter || self.baseline != ascent + 1 { needsDisplay = true }
         self.letter = letter
         self.baseline = ascent + 1
         isBelow = false
@@ -147,7 +181,8 @@ final class HeldChip: NSView {
     }
 
     private func move(to next: NSRect) {
-        if frame != next { frame = next }
+        guard frame != next else { return }
+        frame = next
         needsDisplay = true
     }
 
@@ -173,7 +208,7 @@ final class HeldChip: NSView {
         // Words that go have nothing in their place, so they have its caret.
         if isAtCaret || words.isEmpty, !isBelow {
             ContextTheme.color(HeldAgent.token(mark.agent)).setFill()
-            NSRect(x: Self.pad + wordsWidth, y: 1, width: 2, height: bounds.height - 2).fill()
+            NSRect(x: Self.pad + wordsWidth - 1, y: 1, width: 2, height: bounds.height - 2).fill()
         }
         // Below there is always room for the name.
         if isBelow && isNewest || hasNameInLine {

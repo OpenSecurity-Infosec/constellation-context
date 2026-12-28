@@ -47,6 +47,8 @@ final class EditorHeld: NSObject {
     private let pointer = HeldPointer()
     private var pointerArea: NSTrackingArea?
     private var hadMargin = false
+    /// What everything was drawn in last.
+    private var theme = ContextTheme.current
     /// Where the lowest of what is below a paragraph ends, or 0.
     private(set) var bottom: CGFloat = 0
     /// Arrived while an input method was composing, which must not be
@@ -68,6 +70,7 @@ final class EditorHeld: NSObject {
         pointerArea = area
         view.textContentStorage?.delegate = self
         view.textLayoutManager?.delegate = self
+        NotificationCenter.default.addObserver(self, selector: #selector(edited), name: NSTextStorage.didProcessEditingNotification, object: view.textStorage)
         if let clip = view.enclosingScrollView?.contentView {
             clip.postsBoundsChangedNotifications = true
             NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: clip)
@@ -183,7 +186,8 @@ final class EditorHeld: NSObject {
     func point(at place: NSPoint?) {
         func isOver(_ key: HeldKey) -> Bool {
             guard let place, let chip = chips[key], !chip.isHidden else { return false }
-            let flag = chip.flag.flatMap { $0.isOpen && !$0.isHidden ? $0.frame.insetBy(dx: -2, dy: -3) : nil }
+            // With the way there from the new words, which end below it.
+            let flag = chip.flag.flatMap { $0.isOpen && !$0.isHidden ? $0.frame.insetBy(dx: -2, dy: -3).union(NSRect(x: chip.frame.minX + chip.end, y: chip.frame.minY, width: 1, height: 3)) : nil }
             return ([chip.touch, flag].compactMap { $0 } + (oldFrames[key] ?? [])).contains { $0.contains(place) }
         }
         let next = pointed.flatMap { isOver($0) ? $0 : nil } ?? marks.map(\.key).first(where: isOver)
@@ -319,7 +323,7 @@ final class EditorHeld: NSObject {
         var free: CGFloat?
         return marks(near: paragraph).compactMap { mark in
             guard let place = place(of: mark), isIn(place.end, paragraph), let chip = chips[mark.key] else { return nil }
-            let reason = hasMargin || mark.why.isEmpty ? 0 : HeldReason.height(mark.why, width: lineWidth)
+            let reason = hasMargin || mark.why.isEmpty ? 0 : chip.reasonHeight(lineWidth)
             if case .gap = place.spot { return reason > 0 ? .init(key: mark.key, isBeside: true, height: 0, reason: reason) : nil }
             var isBeside = false
             if place.spot == .lineEnd {
@@ -393,8 +397,13 @@ final class EditorHeld: NSObject {
         if abs(width - lineWidth) > 0.5 || hadMargin != hasMargin {
             // Another width: what was beside may have to go below, or back.
             (width, hadMargin) = (lineWidth, hasMargin)
+            for chip in chips.values { chip.looked = [] }
             let all = marks.map(\.old)
             RunLoop.main.perform(inModes: [.common]) { [weak self] in MainActor.assumeIsolated { self?.redraw(all) } }
+        }
+        if theme != ContextTheme.current {
+            theme = ContextTheme.current
+            for part in chips.values.flatMap({ [$0, $0.flag].compactMap { $0 } }) + Array(reasons.values) { part.needsDisplay = true }
         }
         let origin = view.textContainerOrigin, padding = view.textContainer?.lineFragmentPadding ?? 0
         let shown = layout.textViewportLayoutController.viewportRange.map { range in
@@ -470,7 +479,7 @@ final class EditorHeld: NSObject {
                 letter.removeAttribute(.paragraphStyle, range: NSRange(location: 0, length: 1))
                 chip.putBeside(gap.frame, baseline: gap.baseline, letter: letter)
                 if !mark.why.isEmpty, !hasMargin, let start = location(index), let fragment = layout.textLayoutFragment(for: start) as? HeldFragment, let top = fragment.reasonTop(mark.key) {
-                    putReason(mark, at: NSRect(x: origin.x + padding, y: top + origin.y, width: lineWidth, height: HeldReason.height(mark.why, width: lineWidth)), &lowest)
+                    putReason(mark, at: NSRect(x: origin.x + padding, y: top + origin.y, width: lineWidth, height: chip.reasonHeight(lineWidth)), &lowest)
                 }
             } else {
                 // The last character's paragraph; behind the last line break
@@ -491,14 +500,14 @@ final class EditorHeld: NSObject {
                     lowest = max(lowest, chip.frame.maxY)
                 }
                 if !hasMargin, let top = fragment.reasonTop(mark.key) {
-                    putReason(mark, at: NSRect(x: origin.x + padding, y: top + origin.y, width: lineWidth, height: HeldReason.height(mark.why, width: lineWidth)), &lowest)
+                    putReason(mark, at: NSRect(x: origin.x + padding, y: top + origin.y, width: lineWidth, height: chip.reasonHeight(lineWidth)), &lowest)
                 }
             }
             // The name goes in the line only when it can't stand above it, and
             // that is decided once: nothing may move later for a name.
             if !chip.isPlaced {
                 chip.isPlaced = true
-                if chip.isNewest, !chip.isBelow, !canStand(flagFrame(chip, open: false)) {
+                if chip.isNewest, !chip.isBelow, nameFrame(chip) == nil {
                     chip.hasNameInLine = true
                     chip.isHidden = true
                     staleRooms.append(mark.old)
@@ -508,7 +517,9 @@ final class EditorHeld: NSObject {
             chip.isHidden = false
             oldFrames[mark.key] = frames
             frames.append(chip.frame)
-            addBar(frames, HeldAgent.token(mark.agent))
+            // Where the AI is writing right now its caret and name say so. The
+            // bar is for what it has written.
+            if chip.isBelow || !atCaret.contains(mark.key) { addBar(frames, HeldAgent.token(mark.agent)) }
             if !mark.why.isEmpty { beside.append(.init(key: mark.key, agent: mark.agent, why: mark.why, y: chip.frame.midY)) }
         }
         let savedColor = view.heldPage?.savedAgent.map(HeldAgent.token) ?? .accent
@@ -544,8 +555,10 @@ final class EditorHeld: NSObject {
             view.addSubview(reason)
             reasons[mark.key] = reason
         }
-        if reason.frame != frame { reason.frame = frame }
-        reason.needsDisplay = true
+        if reason.frame != frame {
+            reason.frame = frame
+            reason.needsDisplay = true
+        }
         lowest = max(lowest, frame.maxY)
     }
 
@@ -555,7 +568,8 @@ final class EditorHeld: NSObject {
         for (key, chip) in chips {
             let isOpen = key == chosen || key == pointed
             // Words may have come above it since, and it covers none.
-            guard !chip.isHidden, isOpen || chip.isNewest && !chip.isBelow && !chip.hasNameInLine && canStand(flagFrame(chip, open: false)) else {
+            let name = !chip.isHidden && chip.isNewest && !chip.isBelow && !chip.hasNameInLine ? nameFrame(chip) : nil
+            guard !chip.isHidden, isOpen || name != nil else {
                 chip.flag?.isOpen = false
                 chip.flag?.isHidden = true
                 continue
@@ -569,30 +583,58 @@ final class EditorHeld: NSObject {
             if flag.superview == nil || isOpen && view.subviews.last !== flag && !flag.isOpen { view.addSubview(flag) }
             flag.isOpen = isOpen
             flag.isHidden = false
-            let frame = flagFrame(chip, open: isOpen)
-            if flag.frame != frame { flag.frame = frame }
-            flag.needsDisplay = true
+            var frame = name ?? flagFrame(chip, open: isOpen)
+            if isOpen, let name {
+                // It opens where it stands.
+                let size = chip.flagSize(open: true)
+                frame = NSRect(x: max(2, min(name.minX, view.bounds.width - size.width - 8)), y: name.minY, width: size.width, height: size.height)
+                if frame.minY < view.visibleRect.minY { frame = flagFrame(chip, open: true) }
+            }
+            if flag.frame != frame {
+                flag.frame = frame
+                flag.needsDisplay = true
+            }
         }
     }
 
-    /// On the end of the new words, where the AI's caret is.
-    private func flagFrame(_ chip: HeldChip, open isOpen: Bool) -> NSRect {
-        let size = HeldFlag.size(chip.mark.agent, open: isOpen)
-        let x = max(2, min(chip.frame.minX + chip.end, view.bounds.width - size.width - 8))
-        var y = chip.isBelow ? chip.frame.maxY - size.height : chip.frame.minY + 4 - size.height
+    /// Where a closed name stands: free, up and to the right of the AI's
+    /// caret, or closer to it where only that covers no words. Nil when both would.
+    private func nameFrame(_ chip: HeldChip) -> NSRect? {
+        [true, false].lazy.map { self.flagFrame(chip, open: false, isFree: $0) }.first { self.canStand($0, chip) }
+    }
+
+    /// On the end of the new words, where the AI's caret is, or free of it.
+    private func flagFrame(_ chip: HeldChip, open isOpen: Bool, isFree: Bool = false) -> NSRect {
+        let size = chip.flagSize(open: isOpen)
+        let x = max(2, min(chip.frame.minX + chip.end + (isFree ? 30 : 0), view.bounds.width - size.width - 8))
+        var y = chip.isBelow ? chip.frame.maxY - size.height : chip.frame.minY + (isFree ? -1 : 4) - size.height
         if isOpen, y < view.visibleRect.minY { y = chip.frame.maxY - 2 }
         return NSRect(x: x, y: y, width: size.width, height: size.height)
     }
 
     /// Whether a name there covers no words, but for the tails of letters.
-    private func canStand(_ flag: NSRect) -> Bool {
-        guard flag.minY >= 0, let layout = view.textLayoutManager else { return false }
+    private func canStand(_ flag: NSRect, _ chip: HeldChip) -> Bool {
+        guard flag.minY >= 0, isFree(flag, chip) else { return false }
+        let others = chips.values.filter { !$0.isHidden && $0.isPlaced && $0.frame.maxY - 5 > flag.minY && $0.frame.minY < flag.minY }.map(\.frame)
+            + view.subviews.compactMap { $0 as? PageLayer }.flatMap(\.subviews).filter { $0 is PageHost && !$0.isHidden && $0.alphaValue > 0 }.map(\.frame)
+        return !others.contains { $0.intersects(flag.insetBy(dx: 0, dy: 3)) }
+    }
+
+    /// Whether no line of the text is there. What was found holds until those
+    /// lines change (`edited`): looking takes a while in a long note, and
+    /// this is asked several times for each key.
+    private func isFree(_ flag: NSRect, _ chip: HeldChip) -> Bool {
+        if let known = chip.looked.first(where: { $0.place == flag }) { return known.isFree }
+        guard let layout = view.textLayoutManager else { return false }
+        looks += 1
         let origin = view.textContainerOrigin, box = flag.offsetBy(dx: -origin.x, dy: -origin.y)
-        var isFree = true
+        var isFree = true, isSure = true, end: (any NSTextLocation)?
         // From the paragraph above the name's own line, at most two.
         let first = layout.textLayoutFragment(for: NSPoint(x: 1, y: max(0, box.minY)))?.rangeInElement.location ?? layout.documentRange.location
         layout.enumerateTextLayoutFragments(from: first, options: []) { fragment in
             let frame = fragment.layoutFragmentFrame
+            end = fragment.rangeInElement.endLocation
+            isSure = isSure && fragment.state == .layoutAvailable
             guard frame.minY < box.maxY else { return false }
             for line in fragment.textLineFragments where line.characterRange.length > 0 {
                 let words = line.typographicBounds.offsetBy(dx: frame.minX, dy: frame.minY)
@@ -602,9 +644,29 @@ final class EditorHeld: NSObject {
             if let held = fragment as? HeldFragment, held.chips.contains(where: { $0.height + $0.reason > 0 }), frame.maxY > box.minY, frame.minY < box.minY { isFree = false }
             return isFree
         }
-        let others = chips.values.filter { !$0.isHidden && $0.isPlaced && $0.frame.maxY - 5 > flag.minY && $0.frame.minY < flag.minY }.map(\.frame)
-            + view.subviews.compactMap { $0 as? PageLayer }.flatMap(\.subviews).filter { $0 is PageHost && !$0.isHidden && $0.alphaValue > 0 }.map(\.frame)
-        return isFree && !others.contains { $0.intersects(flag.insetBy(dx: 0, dy: 3)) }
+        if isSure, let end {
+            let start = layout.offset(from: layout.documentRange.location, to: first)
+            chip.looked = chip.looked.suffix(3) + [.init(place: flag, lines: NSRange(location: start, length: layout.offset(from: first, to: end)), isFree: isFree)]
+        }
+        return isFree
+    }
+
+    /// How often the lines around a name were looked at (for tests).
+    private(set) var looks = 0
+
+    /// Letters or how they look changed. Called in the middle of it.
+    @objc private func edited(_ notification: Notification) {
+        guard let storage = notification.object as? NSTextStorage else { return }
+        let now = storage.editedRange, growth = storage.changeInLength
+        for chip in chips.values where !chip.looked.isEmpty {
+            chip.looked = chip.looked.compactMap { look in
+                var look = look
+                if now.location >= NSMaxRange(look.lines) { return look }
+                guard NSMaxRange(now) - growth <= look.lines.location else { return nil }
+                look.lines.location += growth
+                return look
+            }
+        }
     }
 
     /// Chips on the page, for VoiceOver.

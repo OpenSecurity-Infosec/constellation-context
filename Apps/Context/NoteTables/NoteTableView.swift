@@ -30,19 +30,21 @@ struct NoteTableMetrics: Equatable {
 
     @MainActor func height(_ model: NoteTableModel) -> CGFloat {
         if model.problem != nil { return heading + headerTop + 2 * header }
-        guard model.look == .board, model.total != nil else { return top + CGFloat(model.expectedRows) * row + model.shown.reduce(0) { $0 + reasons(below: $1.path, model).reduce(0) { $0 + $1.height } } + footTop + foot }
+        guard model.look == .board, model.total != nil else { return top + CGFloat(model.expectedRows) * row + model.places(self).reasonsHeight + footTop + foot }
         let most = CGFloat(max(1, model.stacks.map { model.cut($0.rows).count }.max() ?? 1))
         return top + most * card + (most - 1) * cardGap + footTop + foot
     }
 
-    @MainActor func reasons(below path: String, _ model: NoteTableModel) -> [(cell: HeldCell, height: CGFloat)] {
+    @MainActor func reasons(below path: String, _ model: NoteTableModel) -> [NoteTablePlaces.Reason] {
         guard hasReasons, !model.held.isEmpty else { return [] }
-        return model.held(in: path).filter { !$0.why.isEmpty }.map { ($0, HeldReason.height($0.why, width: width)) }
+        return model.places(self).reasons[path] ?? []
     }
 
     /// The name has what the others leave. Each of those is as wide as what is
     /// in it, within limits, so that the columns line up as on the board.
-    @MainActor func widths(_ model: NoteTableModel) -> [CGFloat] {
+    @MainActor func widths(_ model: NoteTableModel) -> [CGFloat] { model.places(self).widths }
+
+    @MainActor fileprivate func measuredWidths(_ model: NoteTableModel) -> [CGFloat] {
         guard !model.columns.isEmpty else { return [] }
         let font = NSFont.systemFont(ofSize: 16 * scale), small = NSFont.systemFont(ofSize: 13 * scale)
         func measure(_ text: String, _ font: NSFont) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
@@ -66,10 +68,41 @@ struct NoteTableMetrics: Equatable {
 
     /// Where a cell is, in the table's own place.
     @MainActor func frame(of cell: NoteTableModel.Cell, in model: NoteTableModel) -> CGRect? {
-        guard let row = model.shown.firstIndex(where: { $0.path == cell.path }), let column = model.columns.firstIndex(where: { $0.key == cell.column }) else { return nil }
-        let widths = widths(model)
-        let above = model.held.isEmpty ? 0 : model.shown[..<row].reduce(0) { $0 + reasons(below: $1.path, model).reduce(0) { $0 + $1.height } }
-        return CGRect(x: inset + widths[..<column].reduce(0, +), y: top + CGFloat(row) * self.row + above, width: widths[column], height: self.row)
+        let places = model.places(self)
+        guard let row = places.rows[cell.path], let column = model.columns.firstIndex(where: { $0.key == cell.column }) else { return nil }
+        return CGRect(x: inset + places.widths[..<column].reduce(0, +), y: places.tops[row], width: places.widths[column], height: self.row)
+    }
+}
+
+/// Where the rows and columns of a table are. All its words are measured for
+/// that, so the model keeps it until one of them changes: it is asked for
+/// with each key typed on the page.
+struct NoteTablePlaces {
+    typealias Reason = (cell: HeldCell, height: CGFloat)
+
+    var widths: [CGFloat]
+    /// By path, in the order of the rows shown.
+    var rows: [String: Int] = [:]
+    var tops: [CGFloat] = []
+    /// Below the row of that path.
+    var reasons: [String: [Reason]] = [:]
+    var reasonsHeight: CGFloat = 0
+
+    @MainActor init(_ model: NoteTableModel, _ metrics: NoteTableMetrics) {
+        widths = metrics.measuredWidths(model)
+        var y = metrics.top
+        for row in model.shown {
+            rows[row.path] = rows[row.path] ?? tops.count
+            tops.append(y)
+            y += metrics.row
+            guard metrics.hasReasons, !model.held.isEmpty else { continue }
+            let below = model.held(in: row.path).filter { !$0.why.isEmpty }.map { ($0, HeldReason.height($0.why, width: metrics.width)) }
+            guard !below.isEmpty else { continue }
+            reasons[row.path] = below
+            let height = below.reduce(0) { $0 + $1.1 }
+            y += height
+            reasonsHeight += height
+        }
     }
 }
 
@@ -194,7 +227,12 @@ struct NoteTableView: View {
             Button("Open Note") { model.open?(row.path) }
             ForEach(model.held(in: row.path), id: \.key) { cell in
                 Divider()
-                Button("Keep \(cell.agent)’s Change") { model.decide?(cell.key, true) }
+                if model.heldPartly.contains(cell.key) {
+                    // Keep would also write words this page doesn't show.
+                    Button("See All of \(cell.agent)’s Change") { model.open?(row.path) }
+                } else {
+                    Button("Keep \(cell.agent)’s Change") { model.decide?(cell.key, true) }
+                }
                 Button("Undo \(cell.agent)’s Change") { model.decide?(cell.key, false) }
             }
         }

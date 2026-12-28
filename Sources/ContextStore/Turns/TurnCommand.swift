@@ -48,6 +48,11 @@ public enum TurnCommand: Equatable, Sendable {
     /// Save waiting changes: the given ones, or with nil all of them. Each
     /// note is all or nothing.
     case keep(turn: String, changes: Set<Int>? = nil)
+    /// Take back a keep, for the person's ⌘Z: these changes wait again, and
+    /// what was kept before and since stays. All of it or nothing: refused with
+    /// `somethingNew` when their words were changed since, or when they were
+    /// kept together with others that aren't named.
+    case unkeep(turn: String, changes: Set<Int>)
     /// Discard waiting changes. No note is touched.
     case drop(turn: String, changes: Set<Int>? = nil)
     /// Take back what the turn saved. With `paths` nil, everything it

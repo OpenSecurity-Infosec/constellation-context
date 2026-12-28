@@ -354,6 +354,122 @@ extension Desk {
         #expect(try await trusted.edit(desk.path, "Say so first.", "Say so last.", turn: saved.turn).failed)
     }
 
+    /// A change of another AI that waits here, for days maybe, doesn't take
+    /// the Stop away from the one that is writing.
+    @Test func stopIsThereWhileAnotherAIsChangeWaits() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), page = try #require(tv.heldPage)
+        let helper = try await ToolAI(desk.vault.root, name: "helper"), trusted = try await ToolAI(desk.vault.root, may: "writes")
+        let old = try await helper.edit(desk.path, "second", "third")
+        await desk.hear(old.turn)
+        let saved = try await trusted.edit(desk.path, "never expires", "works for days", more: true)
+        desk.controller.openNotes.checkFiles()
+        await desk.hear(saved.turn)
+        #expect(page.waiting == .init(agent: "helper", changes: 1, notes: 1))
+        #expect(page.savedBy == "Claude Code" && page.savedIsWriting && page.writers.isEmpty)
+        // The pill about what it saved is there for a moment only.
+        desk.time.pass(HeldPage.savedTime + 1)
+        await desk.settleHeld()
+        #expect(page.savedBy == nil && page.waiting?.agent == "helper")
+        #expect(page.writers.map(\.agent) == ["Claude Code"] && page.rows == 2)
+        page.stop(page.writers.first?.id)
+        await desk.settleHeld()
+        #expect(page.writers.isEmpty && page.waiting == .init(agent: "helper", changes: 1, notes: 1))
+        let refused = try await trusted.edit(desk.path, "Say so first.", "Say so last.", turn: saved.turn)
+        #expect(refused.failed && refused.text.contains("pressed Stop"))
+
+        // The same on the pill that says it saved something.
+        let again = try await trusted.edit(desk.path, "Say so first.", "Say so last.", more: true)
+        desk.controller.openNotes.checkFiles()
+        await desk.hear(again.turn)
+        #expect(page.savedIsWriting && page.waiting?.agent == "helper")
+        page.stopSaved()
+        await desk.settleHeld()
+        #expect(!page.savedIsWriting && page.writers.isEmpty)
+        #expect(try await trusted.edit(desk.path, "My own", "Our own", turn: again.turn).failed)
+    }
+
+    /// The same with an older piece of work of the AI itself.
+    @Test func stopIsThereWhileItsOlderChangeWaits() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), ai = try await ToolAI(desk.vault.root), page = try #require(tv.heldPage)
+        let old = try await ai.edit(desk.path, "second", "third")
+        let now = try await ai.edit(desk.path, "never expires", "works for days", more: true)
+        await desk.hear(now.turn)
+        #expect(old.turn != now.turn && row(tv) == "1 change, still writing" && page.writers.isEmpty)
+        page.keepTurn()
+        await desk.settleHeld()
+        #expect(row(tv) == "1 change" && page.writers.map(\.id) == [now.turn])
+        page.stop(now.turn)
+        await desk.settleHeld()
+        #expect(page.writers.isEmpty && row(tv) == "1 change")
+        #expect(try await ai.edit(desk.path, "Say so first.", "Say so last.", turn: now.turn).failed)
+    }
+
+    /// Nothing of it is on this page any more: then it isn't counted as a note
+    /// with changes, and nothing is kept that isn't in sight.
+    @Test func whatWaitsElsewhereIsSaidToBeThere() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        guard case .note(let id) = try desk.workspace.apply(.createNote(.scratch, text: "Other\n\none and two\n")) else { return }
+        desk.workspace.store(for: .scratch).flush()
+        let url = try #require(desk.workspace.store(for: .scratch).file(id: id)?.url), other = try #require(desk.vault.relativePath(of: url))
+        let tv = try desk.overlayView(), ai = try await ToolAI(desk.vault.root), page = try #require(tv.heldPage)
+        let first = try await ai.edit(desk.path, "never expires", "works for days", more: true)
+        for (find, replace) in [("one", "four"), ("two", "five")] { _ = try await ai.edit(other, find, replace, turn: first.turn, more: true) }
+        await desk.hear(first.turn)
+        #expect(row(tv) == "3 changes in 2 notes, still writing")
+        page.undo(HeldKey(turn: try #require(first.turn), change: 0))
+        await desk.settleHeld()
+        #expect(row(tv) == "2 changes in another note, still writing" && page.waiting?.isElsewhere == true)
+        page.keepTurn()
+        await desk.settleHeld()
+        #expect(try String(contentsOf: url, encoding: .utf8) == "Other\n\none and two\n")
+        var shown: String?
+        desk.controller.openNotes.held.showHistory = { shown = $0 }
+        page.showElsewhere()
+        #expect(shown == first.turn)
+    }
+
+    /// Typing in a long note doesn't look for the name's place with each key.
+    @Test func aNameIsNotLookedForWithEachKey() async throws {
+        let text = "# Plan\n\n" + (0..<200).map { "Paragraph \($0) with a word\($0)x in it." }.joined(separator: "\n\n") + "\n"
+        let desk = try Desk(text)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), ai = try await ToolAI(desk.vault.root)
+        tv.window?.setContentSize(NSSize(width: 1000, height: 600))
+        tv.setSelectedRange(NSRange(location: (text as NSString).range(of: "Paragraph 1 with").location, length: 0))
+        let answer = try await ai.edit(desk.path, "word5x", "done", more: true)
+        await desk.hear(answer.turn)
+        for _ in 0..<5 { desk.pump(0.02) }
+        #expect(flags(tv).count == 1)
+        let held = try #require(tv.held), before = held.looks, place = try #require(flags(tv).first).frame
+        for _ in 0..<20 {
+            desk.type("a", into: tv)
+            desk.pump(0.005)
+        }
+        #expect(held.looks == before && flags(tv).first?.frame == place)
+        // Words that come to stand there send the name away.
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: "word5x").location - 17, length: 0))
+        for _ in 0..<2 { tv.moveUp(nil) }
+        #expect((tv.string as NSString).substring(with: (tv.string as NSString).lineRange(for: tv.selectedRange())).hasPrefix("Paragraph 4"))
+        tv.moveDown(nil)
+        desk.type(String(repeating: "words all the way ", count: 5), into: tv)
+        for _ in 0..<5 { desk.pump(0.02) }
+        #expect(held.looks > before)
+        #expect(!flags(tv).contains { $0.frame.intersects(tv.convert(tv.window?.convertFromScreen(tv.firstRect(forCharacterRange: tv.selectedRange(), actualRange: nil)) ?? .zero, from: nil).insetBy(dx: -20, dy: 6)) })
+    }
+
+    /// Which size a pill has is worked out from its words, so it has to be right.
+    @Test func thePillHasRoomForItsWords() {
+        let all = ["Stop", "Undo", "Keep"], words = "3 changes, still writing"
+        #expect(HeldRow.need(words, all, isSmall: false) <= 488)
+        #expect(HeldRow.need(words, all, isSmall: true) > 380 - 24 - 32 && HeldRow.need("3 changes", all, isSmall: true) <= 380 - 24 - 32)
+        #expect(HeldRow.need("12 changes in another note, still writing", ["Stop", "Show"], isSmall: false) <= 488)
+    }
+
     // MARK: - Why
 
     /// The line is there when the AI sent a reason, and never otherwise.
@@ -586,6 +702,132 @@ final class CoworkTableDesk {
         await desk.hear(first.turn)
         #expect(model.held.count == 1)
         #expect(tv.heldPage?.waiting.map(HeldRow.count) == "2 changes in 2 notes")
+        #expect(model.heldPartly == Set(model.held.values.map(\.key)))
+    }
+
+    /// Alone it is no less there: the bar leads to it, and nothing on this page
+    /// keeps the words that don't show here.
+    @Test func aChangeShownInPartIsNotKeptFromHere() async throws {
+        let cowork = try CoworkTableDesk(), desk = cowork.desk
+        defer { cowork.table.close() }
+        await cowork.table.search.start()
+        let tv = try cowork.table.open(), model = try await cowork.table.table(tv), ai = try await ToolAI(desk.vault.root), before = try cowork.table.read(CoworkTableDesk.vpn)
+        let first = try await ai.edit(CoworkTableDesk.vpn, "severity: Medium\nstatus: Open\n---\n# VPN portal shows its version\n\nSteps", "severity: High\nstatus: Open\n---\n# VPN portal shows its version\n\nMore steps", more: true)
+        await desk.hear(first.turn)
+        #expect(model.held.count == 1 && model.heldPartly.count == 1)
+        #expect(tv.heldPage?.waiting.map(HeldRow.count) == "1 change in another note, still writing")
+        tv.heldPage?.keepTurn()
+        await desk.settleHeld()
+        #expect(try cowork.table.read(CoworkTableDesk.vpn) == before && model.held.count == 1)
+    }
+
+    /// The AI goes on to the next row after the person kept this one.
+    @Test func stopIsThereAfterACellIsKept() async throws {
+        let cowork = try CoworkTableDesk(), desk = cowork.desk
+        defer { cowork.table.close() }
+        await cowork.table.search.start()
+        let tv = try cowork.table.open(), model = try await cowork.table.table(tv), ai = try await ToolAI(desk.vault.root)
+        let first = try await ai.edit(CoworkTableDesk.vpn, "severity: Medium", "severity: High", more: true)
+        await desk.hear(first.turn)
+        #expect(tv.heldPage?.waiting.map(HeldRow.count) == "1 change, still writing")
+        model.decide?(try #require(model.held.values.first?.key), true)
+        await desk.settleHeld()
+        #expect(tv.heldPage?.waiting.map(HeldRow.count) == "Still writing")
+        tv.heldPage?.stop()
+        await desk.settleHeld()
+        #expect(tv.heldPage?.rows == 0)
+        #expect(try await ai.edit(CoworkTableDesk.vpn, "status: Open", "status: Fixed", turn: first.turn).failed)
+    }
+
+    /// ⌘Z after Keep in a cell: the old word is back, and the change waits again.
+    @Test func undoTakesAKeptCellBack() async throws {
+        let cowork = try CoworkTableDesk(), desk = cowork.desk
+        defer { cowork.table.close() }
+        await cowork.table.search.start()
+        let tv = try cowork.table.open(), model = try await cowork.table.table(tv), ai = try await ToolAI(desk.vault.root), before = try cowork.table.read(CoworkTableDesk.vpn)
+        let cell = NoteTableModel.Cell(path: CoworkTableDesk.vpn, column: "severity")
+        func value() -> [String]? { model.rows.first { $0.path == cell.path }?.values["severity"] }
+        let first = try await ai.edit(CoworkTableDesk.vpn, "severity: Medium", "severity: High")
+        await desk.hear(first.turn)
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+        desk.type("mine", into: tv)
+        await desk.settleHeld()
+        let typed = tv.string
+        model.decide?(try #require(model.held[cell]?.key), true)
+        await desk.settleHeld()
+        #expect(try cowork.table.read(CoworkTableDesk.vpn).contains("severity: High") && value() == ["High"])
+        tv.undo(nil)
+        await desk.settleHeld()
+        #expect(tv.string == typed && value() == ["Medium"])
+        #expect(try cowork.table.read(CoworkTableDesk.vpn) == before)
+        #expect(await cowork.table.search.eventually { desk.pump(0.01); return model.held[cell]?.new == ["High"] })
+        // Kept again, and the note is changed in the same place since: then it stays.
+        model.decide?(try #require(model.held[cell]?.key), true)
+        await desk.settleHeld()
+        let since = try cowork.table.read(CoworkTableDesk.vpn).replacingOccurrences(of: "severity: High", with: "severity: Low")
+        try cowork.table.search.write(CoworkTableDesk.vpn, since)
+        tv.undo(nil)
+        await desk.settleHeld()
+        #expect(try cowork.table.read(CoworkTableDesk.vpn) == since && model.notice != nil && tv.string == typed)
+        tv.undo(nil)
+        #expect(!tv.string.hasSuffix("mine"))
+    }
+
+    /// The words of a table are not measured again for keys typed beside it.
+    @Test func typingDoesNotMeasureTheTable() async throws {
+        let cowork = try CoworkTableDesk(), desk = cowork.desk
+        defer { cowork.table.close() }
+        let count = 24
+        for i in 0..<count { try cowork.table.search.write("\(CoworkTableDesk.findings)/Finding \(i).md", "---\nnumber: \(i + 10)\nseverity: Medium\nstatus: Open\n---\n# Finding \(i)\n\nSteps\n") }
+        await cowork.table.search.start()
+        let tv = try cowork.table.open(), model = try await cowork.table.table(tv), ai = try await ToolAI(desk.vault.root)
+        #expect(await cowork.table.search.eventually { desk.pump(0.01); return model.rows.count >= count })
+        var turn: String?
+        for i in 0..<count { turn = try await ai.edit("\(CoworkTableDesk.findings)/Finding \(i).md", "severity: Medium", "severity: High", why: "Reason \(i)", turn: turn, more: true).turn ?? turn }
+        await desk.hear(turn)
+        #expect(model.held.count == count)
+        for width in [1180.0, 700] {
+            tv.window?.setContentSize(NSSize(width: width, height: 760))
+            await cowork.table.settle()
+            tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: "Two of").location, length: 0))
+            desk.type("a", into: tv)
+            await cowork.table.settle()
+            let before = model.measures
+            for _ in 0..<20 {
+                desk.type("a", into: tv)
+                tv.window?.layoutIfNeeded()
+                desk.pump(0.005)
+            }
+            #expect(model.measures == before, "\(width)")
+        }
+    }
+
+    /// What links here is not half under the pills, and is there when the page
+    /// is scrolled on or the pills are gone.
+    @Test func thePillsDoNotLieOnTheLinks() async throws {
+        let cowork = try CoworkTableDesk(), desk = cowork.desk
+        defer { cowork.table.close() }
+        await cowork.table.search.start()
+        let tv = try cowork.table.open(), part = try cowork.table.part(tv)
+        _ = try await cowork.table.table(tv)
+        #expect(await cowork.table.search.eventually { desk.pump(0.01); return !part.links.isEmpty && !part.linked.isHidden })
+        let window = try #require(tv.window), scroll = try #require(tv.enclosingScrollView)
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        await cowork.table.settle()
+        // As high as the page needs without the pills.
+        window.setContentSize(NSSize(width: 1180, height: 760 - scroll.contentView.bounds.height + part.linked.frame.maxY + 30))
+        await cowork.table.settle()
+        #expect(part.linked.alphaValue == 1)
+        let ai = try await ToolAI(desk.vault.root), first = try await ai.edit(TableDesk.note, "a second account.", "a third account.")
+        await desk.hear(first.turn)
+        #expect(await cowork.table.search.eventually { desk.pump(0.01); return part.linked.alphaValue == 0 })
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: tv.frame.height + HeldRow.room(1) - scroll.contentView.bounds.height))
+        #expect(part.linked.alphaValue == 1)
+        scroll.contentView.scroll(to: .zero)
+        #expect(part.linked.alphaValue == 0)
+        tv.heldPage?.undoTurn()
+        await desk.settleHeld()
+        #expect(await cowork.table.search.eventually { desk.pump(0.01); return part.linked.alphaValue == 1 })
     }
 
     /// Board 16. See `BoardPictures.swift`. Once more narrow, and in a light look.

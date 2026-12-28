@@ -429,7 +429,7 @@ final class AIHistoryModel {
         func notes(_ n: Int, _ one: String, _ many: String) -> String { n == 1 ? "1 note \(one)" : "\(n) notes \(many)" }
         var parts: [String] = []
         let isUndo = switch command {
-        case .undo, .redo: true
+        case .undo, .redo, .unkeep: true
         case .settle(let conflict, _): conflict.action == .undo
         case .keep, .drop, .stop: false
         }
@@ -438,7 +438,7 @@ final class AIHistoryModel {
             switch command {
             case .drop, .stop: break
             case .settle(_, .current): parts.append("Your version stays.")
-            case .keep, .undo, .redo, .settle: parts.append(notes(same, "already read that way.", "already read that way."))
+            case .keep, .unkeep, .undo, .redo, .settle: parts.append(notes(same, "already read that way.", "already read that way."))
             }
         }
         if asks > 0 { parts.append(notes(asks, "needs your choice.", "need your choice.") + " Nothing was changed there.") }

@@ -55,6 +55,8 @@ final class NoteTableModel {
     var pointed: String?
     /// What AIs would change in these cells.
     var held: [Cell: HeldCell] = [:]
+    /// Those of them that do more than the table shows, so they are not kept here.
+    var heldPartly: Set<HeldKey> = []
     private(set) var editing: Cell?
     /// What is typed in that cell so far, and what it said before.
     var draft = ""
@@ -120,6 +122,30 @@ final class NoteTableModel {
     var shown: [NoteRow] { cut(rows) }
     func cut(_ rows: [NoteRow]) -> [NoteRow] {
         rows.count <= shownRows ? rows : rows.prefix(shownRows) + rows.dropFirst(shownRows).filter { made.contains($0.path) }
+    }
+
+    private struct PlacesKey: Equatable {
+        var metrics: NoteTableMetrics
+        var columns: [Column]
+        var rows: [NoteRow]
+        var shownRows: Int
+        var made: Set<String>
+        var held: [Cell: HeldCell]
+    }
+
+    @ObservationIgnored private var knownPlaces: (key: PlacesKey, places: NoteTablePlaces)?
+    /// How often the words of the table were measured (for tests).
+    @ObservationIgnored private(set) var measures = 0
+
+    /// The key is made of the same arrays while nothing changed, and those are
+    /// equal without a look at what is in them.
+    func places(_ metrics: NoteTableMetrics) -> NoteTablePlaces {
+        let key = PlacesKey(metrics: metrics, columns: columns, rows: rows, shownRows: shownRows, made: made, held: held)
+        if let knownPlaces, knownPlaces.key == key { return knownPlaces.places }
+        measures += 1
+        let places = NoteTablePlaces(self, metrics)
+        knownPlaces = (key, places)
+        return places
     }
 
     // MARK: - Loading
@@ -310,9 +336,16 @@ final class NoteTableModel {
     }
 
     /// The changes of AIs to a row, each once.
-    func held(in row: String) -> [HeldCell] {
+    func held(in row: String) -> [HeldCell] { heldCells(in: row).map(\.change) }
+
+    /// The same with the first cell of each.
+    func heldCells(in row: String) -> [(cell: Cell, change: HeldCell)] {
+        guard !held.isEmpty else { return [] }
         var seen = Set<HeldKey>()
-        return columns.compactMap { held[Cell(path: row, column: $0.key)] }.filter { seen.insert($0.key).inserted }
+        return columns.compactMap { column in
+            let cell = Cell(path: row, column: column.key)
+            return held[cell].map { (cell, $0) }
+        }.filter { seen.insert($0.1.key).inserted }
     }
 
     /// Which cells of the rows on the page these are.
@@ -335,6 +368,16 @@ final class NoteTableModel {
         waiting[cell] = (values, Date().addingTimeInterval(-2))
         rows[index].values[cell.column] = values
         held[cell] = nil
+    }
+
+    /// ⌘Z after that: the cell says what it did before.
+    func tookBack(_ values: [Cell: [String]]) {
+        for (cell, old) in values {
+            waiting[cell] = (old, Date())
+            if let index = rows.firstIndex(where: { $0.path == cell.path }) { rows[index].values[cell.column] = old }
+        }
+        notice = nil
+        changed()
     }
 
     /// Every value of the column is a rank, so each gets its dot.

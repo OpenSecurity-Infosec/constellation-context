@@ -104,4 +104,38 @@ struct TurnProgressTests {
         try b.lock("Scratch/Note.md", false)
         #expect(try turn(b) == before)
     }
+
+    // MARK: - ⌘Z after Keep
+
+    /// Only that keep is taken back, and what it kept waits again.
+    @Test func aKeepIsTakenBack() throws {
+        let b = TurnBench()
+        try b.put("alpha beta gamma\n")
+        for word in ["alpha", "beta", "gamma"] { try ask(b, word) }
+        try b.run(.keep(turn: "t-1", changes: [0]))
+        try b.run(.keep(turn: "t-1", changes: [1]))
+        #expect(try b.text() == "ALPHA BETA gamma\n")
+        try b.hand("gamma\n", "gamma, mine\n")
+        try b.run(.unkeep(turn: "t-1", changes: [0]))
+        #expect(try b.text() == "alpha BETA gamma, mine\n")
+        #expect(try turn(b).changes.map(\.state) == [.waiting, .kept, .waiting])
+        try b.run(.keep(turn: "t-1"))
+        #expect(try b.text() == "ALPHA BETA GAMMA, mine\n")
+        try b.run(.undo(turn: "t-1"))
+        #expect(try b.text() == "alpha beta gamma, mine\n")
+    }
+
+    /// The person's words stay, and so does what was kept along with others.
+    @Test func aKeepIsNotTakenBackOverNewerWords() throws {
+        let b = TurnBench()
+        try b.put("alpha beta gamma\n")
+        for word in ["alpha", "beta"] { try ask(b, word) }
+        try b.run(.keep(turn: "t-1"))
+        #expect(b.refusal { try b.run(.unkeep(turn: "t-1", changes: [0])) } == .somethingNew)
+        #expect(b.refusal { try b.run(.unkeep(turn: "t-1", changes: [])) } == .nothingChosen)
+        try b.hand("ALPHA", "ALPHABET")
+        let before = try b.text()
+        #expect(b.refusal { try b.run(.unkeep(turn: "t-1", changes: [0, 1])) } == .somethingNew)
+        #expect(try b.text() == before && turn(b).changes.map(\.state) == [.kept, .kept])
+    }
 }

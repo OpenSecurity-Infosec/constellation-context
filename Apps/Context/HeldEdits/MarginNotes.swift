@@ -23,6 +23,7 @@ final class MarginNotes: EditorExtension {
     private weak var view: ContextTextView?
     private var notes: [Source: [Note]] = [:]
     private var cards: [HeldKey: HeldCard] = [:]
+    private var theme = ContextTheme.current
     var shown: [HeldCard] { cards.values.sorted { $0.frame.minY < $1.frame.minY } }
 
     static func of(_ view: ContextTextView) -> MarginNotes? { view.extensions.lazy.compactMap { $0 as? MarginNotes }.first }
@@ -55,6 +56,10 @@ final class MarginNotes: EditorExtension {
             card.removeFromSuperview()
             cards[key] = nil
         }
+        if theme != ContextTheme.current {
+            theme = ContextTheme.current
+            for card in cards.values { card.needsDisplay = true }
+        }
         guard let room else { return }
         var free: CGFloat = 0, isPlaced = Set<HeldKey>()
         // One reason for several cells of a row is said once.
@@ -65,10 +70,12 @@ final class MarginNotes: EditorExtension {
                 view.addSubview(card)
                 cards[note.key] = card
             }
-            let height = HeldCard.height(note.why, width: room.width)
+            let height = card.height(room.width)
             let frame = NSRect(x: room.x.rounded(), y: max(free, (note.y - height / 2).rounded()), width: room.width, height: height)
-            if card.frame != frame { card.frame = frame }
-            card.needsDisplay = true
+            if card.frame != frame {
+                card.frame = frame
+                card.needsDisplay = true
+            }
             free = frame.maxY + 8
         }
     }
@@ -97,7 +104,16 @@ final class HeldCard: NSView {
         return NSAttributedString(string: why, attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: ContextTheme.color(.text), .paragraphStyle: style])
     }
 
-    static func height(_ why: String, width: CGFloat) -> CGFloat {
+    private var known: (width: CGFloat, height: CGFloat)?
+
+    func height(_ width: CGFloat) -> CGFloat {
+        if let known, known.width == width { return known.height }
+        let height = Self.height(why, width: width)
+        known = (width, height)
+        return height
+    }
+
+    private static func height(_ why: String, width: CGFloat) -> CGFloat {
         text(why).boundingRect(with: NSSize(width: width - 2 * pad + 2, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height.rounded(.up) + 2 * pad + head
     }
 

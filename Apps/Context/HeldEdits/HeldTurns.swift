@@ -120,8 +120,11 @@ final class HeldTurns {
         !stopped.contains(id) && read.unfinished.first { $0.id == id }?.isWriting(at: notes.timing.now()) == true
     }
 
-    /// The turns being written that have to do with a note, newest first.
-    func writing(at path: String) -> [AgentTurn] { read.unfinished.filter { $0.paths.contains(path) && isWriting($0.id) } }
+    /// The turns being written that have to do with a note, or are one of
+    /// `turns`, newest first.
+    func writing(at path: String, or turns: Set<String> = []) -> [AgentTurn] {
+        read.unfinished.filter { ($0.paths.contains(path) || turns.contains($0.id)) && isWriting($0.id) }
+    }
 
     private nonisolated static func read(_ workspace: Workspace, known: [HeldKey: AgentChange.State]?, now: Date) -> Read {
         var out = Read(), sights: [String: Bool] = [:]
@@ -187,6 +190,19 @@ final class HeldTurns {
         return result
     }
 
+    /// Has kept changes wait again, for ⌘Z.
+    func unkeep(_ changes: Set<Int>, of turn: String) throws {
+        notes.beforeChange()
+        defer {
+            isStale = isReading
+            notes.afterChange(asStep: false)
+            refresh()
+        }
+        guard case .turn(let report) = try workspace().apply(.turn(.unkeep(turn: turn, changes: changes)), patience: .milliseconds(200)) else { return }
+        guard report.notes.allSatisfy({ $0.outcome != .notSaved }) else { throw AgentEditError.couldNotSave }
+        for change in changes { decided[HeldKey(turn: turn, change: change)] = nil }
+    }
+
     struct Outcome {
         var line = ""
         /// It went as pressed, and the page shows it.
@@ -204,7 +220,7 @@ final class HeldTurns {
         switch command {
         case .keep(_, let some): (isKeep, ids) = (true, some ?? [])
         case .drop(_, let some): ids = some ?? []
-        case .undo, .redo, .settle, .stop: break
+        case .undo, .redo, .unkeep, .settle, .stop: break
         }
         notes.beforeChange()
         do {

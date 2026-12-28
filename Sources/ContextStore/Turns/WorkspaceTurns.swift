@@ -55,6 +55,8 @@ extension Workspace {
             switch command {
             case .keep(let id, let changes):
                 return try keep(id, changes, files)
+            case .unkeep(let id, let changes):
+                return try unkeep(id, changes, files)
             case .drop(let id, let changes):
                 return try drop(id, changes, files)
             case .undo(let id, let paths):
@@ -93,6 +95,9 @@ extension Workspace {
         }
         switch command {
         case .keep(let id, let changes), .drop(let id, let changes):
+            turn = try existing(id, files)
+            paths = touched(by: changes)
+        case .unkeep(let id, let changes):
             turn = try existing(id, files)
             paths = touched(by: changes)
         case .undo(let id, let some), .redo(let id, let some):
@@ -193,6 +198,43 @@ extension Workspace {
         for path in turn.paths(of: chosen) {
             let outcome = keep(chosen.intersection(turn.waiting(at: path)), at: path, of: &turn, files)
             report.notes.append(.init(path: path, outcome: outcome, stillWaiting: turn.waiting(at: path)))
+        }
+        return report
+    }
+
+    private func unkeep(_ id: String, _ changes: Set<Int>, _ files: TurnFiles) throws -> TurnReport {
+        var turn = try existing(id, files)
+        guard !changes.isEmpty else { throw AgentEditError.nothingChosen }
+        var plans: [(note: TurnNote, save: TurnSave, bytes: [UInt8], places: [ByteEdit])] = []
+        for path in turn.paths(of: changes) {
+            let ids = Set(turn.changes.filter { $0.path == path && changes.contains($0.id) }.map(\.id))
+            guard let note = turnNote(path), !note.isReadOnly, let save = turn.saves.last(where: { $0.path == path && Set($0.changes) == ids }), let key = save.after else {
+                throw AgentEditError.somethingNew
+            }
+            let edits = save.inverse.map { ByteEdit(range: $0.spot.range, replacement: Array($0.original), changes: $0.changes) }
+            let plan = TextMerge.rebase(edits, from: turn.text(key), to: note.bytes)
+            let (bytes, places) = TextMerge.apply(plan, to: note.bytes)
+            // Each has to find its old words again, to wait on them.
+            guard !plan.contains(where: \.conflicts), Set(places.flatMap(\.changes)) == ids, places.allSatisfy({ place in
+                place.changes.count == 1 && turn.changes.contains { $0.id == place.changes[0] && bytes[place.range].elementsEqual($0.find.utf8) }
+            }) else { throw AgentEditError.somethingNew }
+            plans.append((note, save, bytes, places))
+        }
+        var report = TurnReport(turn: id)
+        for plan in plans {
+            // The note first, as `undo` does. Without the record the changes
+            // still count as kept, and can be undone.
+            let before = turn, path = plan.save.path
+            guard plan.bytes == plan.note.bytes || write(plan.bytes, to: plan.note) else {
+                report.notes.append(.init(path: path, outcome: .notSaved, stillWaiting: turn.waiting(at: path)))
+                continue
+            }
+            turn.saves.removeAll { $0 == plan.save }
+            turn.set(.waiting, Set(plan.save.changes))
+            let key = turn.remember(plan.bytes)
+            for place in plan.places { turn.move(place, to: key) }
+            if (try? files.save(turn)) == nil { turn = before }
+            report.notes.append(.init(path: path, outcome: .saved(version: NoteVersion.of(plan.bytes)), stillWaiting: turn.waiting(at: path)))
         }
         return report
     }

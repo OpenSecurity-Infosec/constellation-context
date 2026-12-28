@@ -29,7 +29,7 @@ enum HeldAgent {
 
 /// What an AI would change in the front matter of another note, for a table
 /// on this page that has a cell for it.
-struct HeldCell: Equatable, Sendable {
+struct HeldCell: Hashable, Sendable {
     var key: HeldKey
     var agent: String
     var why: String
@@ -69,11 +69,21 @@ struct HeldCell: Equatable, Sendable {
     }
 }
 
+/// Which changes to other notes a page shows.
+struct HeldShown: Equatable, Sendable {
+    /// All they would do is on the page, so they can be decided there.
+    var full: Set<HeldKey> = []
+    /// They do more than the page shows, such as words in the note itself.
+    var partly: Set<HeldKey> = []
+
+    var isEmpty: Bool { full.isEmpty && partly.isEmpty }
+}
+
 /// A part of the page that shows changes to other notes, such as a table.
 @MainActor
 protocol HeldFollower: AnyObject {
-    /// Gives back the changes the page shows here in full.
-    func follow(_ cells: [HeldCell], on page: HeldPage) -> Set<HeldKey>
-    /// These were just kept, and are in their notes now.
-    func kept(_ keys: Set<HeldKey>)
+    func follow(_ cells: [HeldCell], on page: HeldPage) -> HeldShown
+    /// These were just kept, and are in their notes now. `takeBack` has them
+    /// wait again, for ⌘Z.
+    func kept(_ keys: Set<HeldKey>, takeBack: @escaping @MainActor (Set<HeldKey>) throws -> Void)
 }
