@@ -30,7 +30,7 @@ final class WriterFromDesk {
 
     init(
         _ text: String, _ files: [String: String], models: [String] = ["muse-ember-1.1"], size: NSSize? = nil, hiddenList: HiddenList = .standard,
-        after: [EditorExtension] = [], before prepare: (WriterFromDesk.Early) throws -> Void = { _ in }
+        below: [EditorExtension] = [], after: [EditorExtension] = [], before prepare: (WriterFromDesk.Early) throws -> Void = { _ in }
     ) async throws {
         desk = try Desk(text, named: "Now", hiddenList: hiddenList)
         let root = desk.vault.root
@@ -60,7 +60,7 @@ final class WriterFromDesk {
         // The window comes with every feature. What those drew goes with them,
         // and the ones put here are told what is on the page.
         for layer in tv.subviews where layer is PageLayer { layer.removeFromSuperview() }
-        tv.install([writer] + after, scroll: try #require(tv.enclosingScrollView))
+        tv.install(below + [writer] + after, scroll: try #require(tv.enclosingScrollView))
         tv.refreshStyling()
         writer.from.indexChanged()
         try await until("the first choice") { self.isChosen }

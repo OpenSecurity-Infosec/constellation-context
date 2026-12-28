@@ -23,7 +23,8 @@ import ContextStore
 /// The AI's name stands above the last change of its turn (`HeldFlag`). Where
 /// it would cover words it is in the line instead, behind the new ones.
 ///
-/// A page with nothing held has no delegates, and AppKit asks nobody.
+/// The page's delegate is `QuietMarks`, which asks here first. A page with
+/// nothing held has no `EditorHeld`.
 ///
 /// Places are kept in `ContextTextView.page`, the text without what is being
 /// composed. A paragraph can be laid out in the middle of an edit, when the
@@ -358,6 +359,14 @@ final class EditorHeld: NSObject {
     /// Whether what ends at `end` belongs to the paragraph.
     private func isIn(_ end: Int, _ paragraph: NSRange) -> Bool {
         end >= paragraph.location && (end < NSMaxRange(paragraph) || (NSMaxRange(paragraph) == text.length && end == text.length))
+    }
+
+    /// Whether an AI would change something in this paragraph. Such a row of a
+    /// table shows its Markdown, with the change in it.
+    func isChanging(_ paragraph: NSRange) -> Bool {
+        marks(near: paragraph).contains { mark in
+            find(mark.old).map { isIn(NSMaxRange($0), paragraph) || NSIntersectionRange($0, paragraph).length > 0 } ?? false
+        }
     }
 
     // MARK: - Chips and bars
@@ -743,7 +752,7 @@ extension EditorHeld: @preconcurrency NSTextContentStorageDelegate, @preconcurre
 }
 
 /// A paragraph with chips behind it or below, and room for those below.
-private final class HeldFragment: NSTextLayoutFragment {
+private final class HeldFragment: TableFragment {
     struct Chip {
         var key: HeldKey
         var isBeside: Bool

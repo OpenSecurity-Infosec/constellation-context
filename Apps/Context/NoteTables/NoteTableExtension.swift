@@ -335,7 +335,7 @@ final class NoteTableExtension: EditorExtension {
             case .untitled:
                 // The page may have taken it for the title.
                 if storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont == ContextTheme.titleFont {
-                    storage.addAttributes([.font: ContextTheme.bodyFont, .paragraphStyle: ContextTheme.bodyParagraph(prose: true)], range: range)
+                    storage.addAttributes([.font: type.bodyFont, .paragraphStyle: type.bodyParagraph], range: range)
                 }
             case .blank: style(blank: range, look, storage)
             case .table: style(table: range, look, storage)
@@ -344,6 +344,9 @@ final class NoteTableExtension: EditorExtension {
             dressed[piece] = look
         }
     }
+
+    /// The type of the page's words.
+    private var type: PageLook { textView?.look ?? .plain }
 
     private func style(header: NSRange, _ look: Dress, _ storage: NSTextStorage) {
         storage.setAttributes(look.isOpen ? opened() : hidden(), range: header)
@@ -360,13 +363,14 @@ final class NoteTableExtension: EditorExtension {
     private static let blankLine: CGFloat = 14, spaceBelowProperties: CGFloat = 6
 
     private func style(title: NSRange, _ look: Dress, _ storage: NSTextStorage) {
-        let paragraph = ContextTheme.titleParagraph.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+        let paragraph = type.titleParagraph.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
         // The first line of a page has no space above it, and the title is
         // where it would be without the front matter.
         paragraph.paragraphSpacing += paragraph.paragraphSpacingBefore
         (paragraph.paragraphSpacingBefore, paragraph.lineSpacing) = (0, 0)
-        // The line of properties stands in the space below the title.
-        if look.height > 0 { paragraph.paragraphSpacing += look.height - 21 * scale + Self.spaceBelowProperties * scale }
+        // The line of properties stands in the space below the title. A page of
+        // finished writing has enough of it.
+        if look.height > 0 { paragraph.paragraphSpacing += look.height - 21 * scale + (type.isWriting ? 0 : Self.spaceBelowProperties * scale) }
         storage.setAttributes([.font: ContextTheme.titleFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: paragraph], range: title)
         let hashes = MarkdownMark.heading(storage.mutableString, title)
         guard hashes > 0 else { return }
@@ -380,7 +384,7 @@ final class NoteTableExtension: EditorExtension {
 
     private func style(blank: NSRange, _ look: Dress, _ storage: NSTextStorage) {
         guard look.height > 0 else {
-            return storage.addAttributes([.paragraphStyle: ContextTheme.bodyParagraph(prose: true), .font: ContextTheme.bodyFont], range: blank)
+            return storage.addAttributes([.paragraphStyle: type.bodyParagraph, .font: type.bodyFont], range: blank)
         }
         let style = NSMutableParagraphStyle()
         style.minimumLineHeight = Self.blankLine * scale
@@ -432,9 +436,9 @@ final class NoteTableExtension: EditorExtension {
     private func setTyping() {
         guard let view = textView, let length = view.textStorage?.length, length > 0, view.selectedRange() == NSRange(location: length, length: 0) else { return }
         if let header = parts.header, parts.title == nil, NSMaxRange(header) == length, !now.header {
-            view.typingAttributes = [.font: ContextTheme.titleFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: ContextTheme.titleParagraph]
+            view.typingAttributes = [.font: ContextTheme.titleFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: view.look.titleParagraph]
         } else if isShowingTables, let last = parts.tables.last, NSMaxRange(last.lines) == length, now.tables.isEmpty {
-            view.typingAttributes = [.font: ContextTheme.bodyFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: ContextTheme.bodyParagraph(prose: true)]
+            view.typingAttributes = [.font: view.look.bodyFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: view.look.bodyParagraph]
         }
     }
 

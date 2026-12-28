@@ -245,7 +245,7 @@ final class PromptBox: ObservableObject {
         let view = env?.editor.view
         var frame = overlay.bounds
         if let scroll = view?.enclosingScrollView, scroll.window != nil { frame = overlay.convert(scroll.bounds, from: scroll) }
-        let page = CanvasTypography.page(width: frame.width, height: overlay.bounds.height, textSize: ContextSettings.shared.fontSize)
+        let page = CanvasTypography.page(width: frame.width, height: overlay.bounds.height, textSize: ContextSettings.shared.fontSize, columnRatio: view?.look.columnRatio ?? CanvasTypography.columnWidthRatio)
         let column = max(240, page.column)
         var lift: CGFloat = Self.bottomMargin
         if view?.vimStatus.mode != nil { lift = VimLine.height + 8 }

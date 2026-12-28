@@ -200,10 +200,28 @@ enum ContextTheme {
         return style
     }
 
+    /// The words of a table in the text, and its head.
+    static func tableFont(isHead: Bool = false) -> NSFont {
+        .systemFont(ofSize: ContextSettings.shared.fontSize * (isHead ? CanvasTypography.tableHeadScale : CanvasTypography.tableScale))
+    }
+
+    /// A line of a table: as tall for the head as for a row, with the room
+    /// above and below it that the rows have on the boards.
+    static func tableParagraph(isHead: Bool = false) -> NSParagraphStyle {
+        let size = ContextSettings.shared.fontSize, room = size * CanvasTypography.tableRowSpacing
+        let plain = rhythm(font: tableFont(isHead: isHead), lineHeight: size * CanvasTypography.tableLineHeight, after: room)
+        guard let style = plain.mutableCopy() as? NSMutableParagraphStyle else { return plain }
+        // TextKit puts the line spacing above the first line and none below the
+        // last: half of it goes down there, or the words stand too low.
+        style.paragraphSpacingBefore = max(0, room - style.lineSpacing / 2)
+        style.paragraphSpacing = room + style.lineSpacing / 2
+        return style
+    }
+
     /// Changes when anything the typography depends on changes.
     static var typographyKey: String {
         let s = ContextSettings.shared
-        return "\(s.fontSize)|\(s.colorTheme.rawValue)"
+        return "\(s.fontSize)|\(s.colorTheme.rawValue)|\(s.writing.learnFrom.joined(separator: " "))"
     }
 
     static var monoFont: NSFont {

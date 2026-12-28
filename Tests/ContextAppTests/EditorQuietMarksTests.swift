@@ -242,7 +242,7 @@ import Testing
     /// Whatever is done to a page, what is on it is what a page opened afresh
     /// with the same text and the same selection has. Asked of the paragraphs
     /// TextKit laid out, not made again for the question.
-    @Test(arguments: [1, 2, 3, 4]) func aPageThatIsWorkedOnLooksLikeAFreshOne(seed: UInt64) throws {
+    @Test(arguments: [1, 2, 3, 4, 14, 26], [false, true]) func aPageThatIsWorkedOnLooksLikeAFreshOne(seed: UInt64, hasTables: Bool) throws {
         var state = seed &* 0x9E37_79B9_7F4A_7C15
         func random(_ limit: Int) -> Int {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
@@ -258,15 +258,19 @@ import Testing
                     let words = (paragraph.string as NSString).substring(with: part)
                     line += (font as? NSFont)?.pointSize ?? 18 < 1 ? "<\(words)>" : words
                 }
+                // Whether a row of a table wraps depends on the width of the
+                // page, which is not the same for both.
+                if line.contains("\t") || line.hasPrefix("<") && line.hasSuffix(">") { line = "<row> " + line.filter { !"<>|*_`\t ".contains($0) } }
                 out.append(line)
                 return true
             }
             return out
         }
-        let desk = try Desk(Self.obsidian)
+        let desk = try Desk(hasTables ? PageTableTests.findings : Self.obsidian)
         defer { desk.close() }
         let tv = try desk.overlayView()
         let pieces = ["**", "*", "_", "`", "# ", "\n", "\n\n", "a", " word ", "[[", "]]", "[x](y)", "```\n", "---\n", "**b**", "é", "👩‍👩‍👧"]
+            + (hasTables ? ["|", " | ", "|", "|---|---|\n", "| a | b |\n", "\n| Host | Port |\n| --- | ---: |\n| `gw` | 443 |\n", "|\n", "- a | b", "\n|\n| c | d |\n|---|---|\n"] : [])
         var leftOut = 0
         for step in 0..<150 {
             let length = (tv.string as NSString).length
@@ -292,8 +296,13 @@ import Testing
             }
             let fresh = ContextTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 500))
             fresh.string = tv.string
-            fresh.setSelectedRange(tv.selectedRange())
+            // The row the caret was on when words were selected still shows.
+            fresh.setSelectedRange(NSRange(location: tv.quiet.caret ?? tv.selectedRange().location, length: 0))
             fresh.refreshStyling()
+            fresh.setSelectedRange(tv.selectedRange())
+            #expect(tv.quiet.tables.all.map(\.range) == fresh.quiet.tables.all.map(\.range), "seed \(seed), step \(step): \(done)")
+            // The columns of a table wait until its line is written.
+            if tv.quiet.tables.all.contains(where: \.isStale) { continue }
             let now = laidOut(tv), wanted = laidOut(fresh)
             #expect(now == wanted, "seed \(seed), step \(step): \(done), \(tv.selectedRange())")
             guard now == wanted else { return }
@@ -366,26 +375,49 @@ import Testing
         #expect(drawn(tv, 1) == "the link always expires, or so")
     }
 
+    /// Letters that come before the page is laid out for the caret's new place
+    /// stay together, wherever in the line they are.
+    @Test(arguments: [false, true]) func lettersRightAfterAMoveStayTogether(isPlain: Bool) throws {
+        let desk = try Desk(isPlain ? "Title\none plain line\nend" : Self.obsidian)
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        for (words, offset) in isPlain ? [("plain", 2)] : [("**not** payroll", 7), ("**not** payroll", 3), ("**not** payroll", 15), ("Scope and", 5)] {
+            desk.pump(0.1)
+            let before = tv.string as NSString
+            put(tv, words, after: offset)
+            let place = tv.selectedRange().location
+            for letter in ["x", "y", "z"] { tv.insertText(letter, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+            #expect(tv.string == before.replacingCharacters(in: NSRange(location: place, length: 0), with: "xyz"), "\(words) \(offset)")
+            #expect(tv.selectedRange() == NSRange(location: place + 3, length: 0))
+            tv.stepThroughHistory(undo: true)
+            #expect(tv.string == before as String, "one step")
+            put(tv, "end")
+            tv.setSelectedRange(NSRange(location: before.length, length: 0))
+        }
+    }
+
     // MARK: - The mouse
 
     /// What `mouseDown` does, without AppKit's own loop that waits for the
     /// button: that can stop the main run loop, and then the whole test run
     /// ends early. With CONTEXT_REAL_CLICKS=1 real events go through it; do
     /// that with this suite alone.
-    func click(_ tv: ContextTextView, at point: NSPoint, count: Int = 1) throws {
-        guard ProcessInfo.processInfo.environment["CONTEXT_REAL_CLICKS"] == nil else { return try reallyClick(tv, at: point, count: count) }
+    func click(_ tv: ContextTextView, at point: NSPoint, count: Int = 1, flags: NSEvent.ModifierFlags = []) throws {
+        guard ProcessInfo.processInfo.environment["CONTEXT_REAL_CLICKS"] == nil else { return try reallyClick(tv, at: point, count: count, flags: flags) }
+        let before = tv.selectedRange()
         tv.quiet.willClick(count)
         tv.isMouseSelecting = true
         let caret = NSRange(location: tv.characterIndexForInsertion(at: point), length: 0)
-        tv.setSelectedRange(count == 1 ? caret : tv.selectionRange(forProposedRange: caret, granularity: .selectByWord))
-        if count == 1 { tv.quiet.didClick(at: point) }
+        let taken = count == 1 ? caret : tv.selectionRange(forProposedRange: caret, granularity: .selectByWord)
+        tv.setSelectedRange(flags.contains(.shift) ? NSUnionRange(before, taken) : taken)
+        if count == 1 { tv.quiet.didClick(at: point, flags: flags) }
         tv.isMouseSelecting = false
     }
 
-    func reallyClick(_ tv: ContextTextView, at point: NSPoint, count: Int) throws {
+    func reallyClick(_ tv: ContextTextView, at point: NSPoint, count: Int, flags: NSEvent.ModifierFlags = []) throws {
         let window = try #require(tv.window)
         func event(_ type: NSEvent.EventType) throws -> NSEvent {
-            try #require(NSEvent.mouseEvent(with: type, location: tv.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            try #require(NSEvent.mouseEvent(with: type, location: tv.convert(point, to: nil), modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: type == .leftMouseDown ? 1 : 0))
         }
         nonisolated(unsafe) let down = try event(.leftMouseDown), up = try event(.leftMouseUp)
@@ -591,6 +623,8 @@ import Testing
         #expect(took < 30, "\(piece) \(took)")
     }
 
+    enum Kind: CaseIterable, Sendable { case plain, tables, report }
+
     /// The page stands still when everything is selected and let go again: also
     /// in a window of 640 points, where most of the long lines above the caret
     /// need one more row for their marks. Every note has the same lines around
@@ -598,17 +632,23 @@ import Testing
     @Test(arguments: [
         (36, NSSize(width: 640, height: 760)), (1_500, NSSize(width: 1180, height: 760)), (1_500, NSSize(width: 640, height: 760)),
         (12_000, NSSize(width: 720, height: 480)), (12_000, NSSize(width: 1180, height: 760)), (12_000, NSSize(width: 640, height: 760)),
-    ]) func selectingAllMovesNothing(count: Int, window: NSSize) throws {
+    ], Kind.allCases) func selectingAllMovesNothing(note: (count: Int, window: NSSize), kind: Kind) throws {
+        let (count, window) = note
         let middle = 6_000
         let lines = (middle - count / 2..<middle + count / 2).map { $0 % 3 == 0 ? "\($0) a line with **bold** words " + String(repeating: "and more of them ", count: 6) : "\($0) a line with **bold** words" }
-        let desk = try Desk("# Title\n" + lines.joined(separator: "\n"))
+            .flatMap { kind == .tables && $0.hasSuffix("words") && $0.contains("8 a line") ? [$0, "", "| Finding | Severity |", "| --- | --- |", "| **Reset** link never expires, and that is only the first of all the things that are wrong with it | High |", "| VPN | Low |", ""] : [$0] }
+        let desk = try Desk((kind == .report ? "# Title #report\n" : "# Title\n") + lines.joined(separator: "\n"))
         defer { desk.close() }
         desk.controller.window.setContentSize(window)
         let tv = try desk.overlayView(), clip = try #require(tv.enclosingScrollView?.contentView), text = tv.string as NSString
         let caret = text.range(of: "\n\(middle + 1) ").location + 5
         tv.setSelectedRange(NSRange(location: caret, length: 0))
-        tv.scrollRangeToVisible(tv.selectedRange())
-        desk.pump(0.3)
+        // With some lines below it. AppKit only guesses how high those above
+        // are until they are laid out.
+        for _ in 0..<3 {
+            tv.scrollRangeToVisible(NSRange(location: caret, length: 200))
+            desk.pump(0.1)
+        }
         func top() throws -> CGFloat { try #require(tv.top(of: caret)) - clip.bounds.minY }
         func shows() -> Bool { tv.shownRange.map { NSLocationInRange(caret, $0) } ?? false }
         let before = try top()
@@ -621,7 +661,7 @@ import Testing
             desk.pump(0.2)
             let after = try top()
             // With the marks of its line in front of it the caret can be one row down.
-            #expect(abs(after - before) < 30 && shows(), "\(selection): \(before) \(after)")
+            #expect(abs(after - before) < (kind == .report ? 38 : 30) && shows(), "\(selection): \(before) \(after)")
         }
         // Lines far away have what they should have when they come into sight.
         for (selection, isShown) in [(NSRange(location: 0, length: text.length), true), (NSRange(location: caret, length: 0), false)] {
@@ -635,13 +675,15 @@ import Testing
                     let at = layout.offset(from: layout.documentRange.location, to: fragment.rangeInElement.location)
                     guard at < NSMaxRange(shown), let words = (fragment.textElement as? NSTextParagraph)?.attributedString else { return false }
                     let mark = (words.string as NSString).range(of: "**")
-                    if mark.length > 0, !NSLocationInRange(caret, NSRange(location: at, length: words.length)) {
+                    // Rows stay as they are when all is selected.
+                    if mark.length > 0, tv.quiet.tables.table(at: at) == nil, !NSLocationInRange(caret, NSRange(location: at, length: words.length)) {
                         seen += 1
                         #expect(((words.attribute(.font, at: mark.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 0 > 1) == isShown, "\(part) \(at)")
                     }
                     return true
                 }
-                #expect(seen > 5, "\(seen)")
+                // The low window has room for few of a report's lines.
+                #expect(seen > (kind == .report ? 2 : 5), "\(seen)")
             }
         }
         tv.scrollRangeToVisible(tv.selectedRange())
@@ -650,17 +692,18 @@ import Testing
 
     // MARK: - The page stands still
 
-    enum Parts: String, CaseIterable, Sendable { case headings, links, prose, fewMarks }
+    enum Parts: String, CaseIterable, Sendable { case headings, links, prose, fewMarks, tables, report }
 
     /// A note of so many parts, each a line whose marks need more room and a
     /// plain one.
     func note(_ parts: Parts, _ count: Int) -> String {
-        (["# Larkspur report"] + (0..<count).flatMap { n -> [String] in
+        ([parts == .report ? "# Larkspur #report" : "# Larkspur report"] + (0..<count).flatMap { n -> [String] in
             switch parts {
             case .headings: ["## \(n) part with *some* words", "Priya, Tom and Ada were on the call and it went on for quite some time, as these do."]
             case .links: ["\(n) see [the words](https://example.com/" + String(repeating: "a-long-path/", count: 12) + ") here", "Plain words that go on for a while after it."]
             case .fewMarks: [(n % 150 == 7 ? "## \(n) a **bold** line " : "\(n) a plain line ") + String(repeating: "and more of them ", count: 6)]
-            case .prose: ["Halden \(n) **wants** a `first` look at *all* of it by January, and the full report comes **one** week later, says _Ada_.", ""]
+            case .tables: ["", "| Finding | Severity | Evidence |", "| --- | --- | --- |", "| Row \(n) of the table | High | No **TTL** on the token |", "| Sign-in page | Low | Banner on the page, and it says a good deal more than anyone wants to know \(n) |", ""]
+            case .prose, .report: ["Halden \(n) **wants** a `first` look at *all* of it by January, and the full report comes **one** week later, says _Ada_.", ""]
             }
         }).joined(separator: "\n")
     }
@@ -684,7 +727,7 @@ import Testing
 
     /// A note opens at its top with the caret at its end, and a letter brings
     /// the page there: the lines above the caret were never laid out.
-    @Test(arguments: [(Parts.headings, 25), (.headings, 60), (.links, 12), (.links, 60), (.prose, 60), (.fewMarks, 1_500)], [NSSize(width: 640, height: 760), NSSize(width: 720, height: 480)])
+    @Test(arguments: [(Parts.headings, 25), (.headings, 60), (.links, 12), (.links, 60), (.prose, 60), (.fewMarks, 1_500), (.tables, 30), (.report, 60)], [NSSize(width: 640, height: 760), NSSize(width: 720, height: 480)])
     func selectingAllAtTheEndMovesNothing(note: (parts: Parts, count: Int), window: NSSize) throws {
         let desk = try Desk(self.note(note.parts, note.count))
         defer { desk.close() }

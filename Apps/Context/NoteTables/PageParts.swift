@@ -68,7 +68,7 @@ struct PageParts: Equatable {
                     body = min(body, titleAt)
                 } else if first < length {
                     let line = text.lineRange(for: NSRange(location: first, length: 0))
-                    if first == body || text.substring(with: line).hasPrefix("# ") { title = line }
+                    if (first == body || text.substring(with: line).hasPrefix("# ")), !MarkdownTable.isHead(text, line) { title = line }
                 }
                 header = NSRange(location: 0, length: body)
                 self.hidesBlank = body > end

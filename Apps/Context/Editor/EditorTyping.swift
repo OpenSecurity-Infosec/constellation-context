@@ -67,6 +67,17 @@ extension ContextTextView {
         scroll.reflectScrolledClipView(clip)
     }
 
+    // MARK: - Tab in a table
+
+    /// Tab goes to the next cell of the table the caret is in, and Shift-Tab to
+    /// the last one. False outside a table, where Tab is as before.
+    func moveToCell(forward: Bool) -> Bool {
+        guard stylesAsMarkdown, selectedRange().length == 0, let place = quiet.tables.cell(from: selectedRange().location, forward: forward) else { return false }
+        setSelectedRange(NSRange(location: place, length: 0))
+        scrollRangeToVisible(selectedRange())
+        return true
+    }
+
     // MARK: - Tab on a list line
 
     /// Tab nests the list line the caret is on by two spaces; Shift-Tab takes

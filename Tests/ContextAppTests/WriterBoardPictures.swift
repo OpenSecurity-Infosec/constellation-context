@@ -10,12 +10,12 @@ import Testing
     private static let text = """
     # What we found at Larkspur
     We spent two weeks inside Larkspur’s web app and VPN portal, and most of it held up. The team patches fast, and it shows.
-    Two things didn’t hold up. The VPN portal tells anyone who asks which build it runs, and the password reset link never stops working. On their own, neither one is a crisis. Together,\u{20}
-    """
+    Two things didn’t hold up. The VPN portal tells anyone who asks which build it runs, and the password reset link never stops working. On their own, neither one is a crisis. Together,
+    """ + String(repeating: "\n", count: 40) + "#report"
 
     /// The page as the board has it, with what each model says there.
     private func desk(models: [String]) throws -> WriterDesk {
-        let w = try WriterDesk(Self.text, models: models) { transport, _ in
+        let w = try WriterDesk(Self.text, models: models, below: [WritingFocus(needs: { .init(everythingClear: false, noMotion: true) })]) { transport, _ in
             transport.reply = { model, _ in
                 switch model {
                 case "claude-opus-5-6": "they chain: the version tells an attacker which reset flow to expect, and an old link does the rest."
@@ -30,7 +30,8 @@ import Testing
         window.setFrame(NSRect(origin: NSPoint(x: 80, y: 80), size: boardWindowSize), display: true)
         w.desk.controller.chrome.pointer(nil, height: boardWindowSize.height)
         w.desk.pump(0.2)
-        w.tv.setSelectedRange(NSRange(location: (w.tv.string as NSString).length, length: 0))
+        w.tv.setSelectedRange(NSRange(location: NSMaxRange((w.tv.string as NSString).range(of: "Together,")), length: 0))
+        w.desk.type(" ", into: w.tv)
         // One word into a sentence it speaks only when asked: ⌥\.
         w.tv.keyDown(with: w.key(42, "\\", flags: .option))
         return w
@@ -58,7 +59,7 @@ import Testing
         let rep = try #require(NSBitmapImageRep(data: Data(contentsOf: picture)))
         var light = 0
         for y in 100..<135 {
-            for x in 270..<710 where (rep.colorAt(x: x, y: y)?.redComponent ?? 0) > 0.6 { light += 1 }
+            for x in 250..<690 where (rep.colorAt(x: x, y: y)?.redComponent ?? 0) > 0.6 { light += 1 }
         }
         #expect(light > 500, "the title is not drawn")
     }
@@ -71,7 +72,7 @@ import Testing
             useBoardLook()
             try expectTitle(in: boardPicture(w.desk.controller.window, 37))
             #expect(!w.ext.ghost.isHidden && w.ext.strip.isHidden)
-            #expect(w.tv.string == Self.text)
+            #expect(w.tv.string == Self.text.replacingOccurrences(of: "Together,", with: "Together, "))
         }
     }
 
@@ -102,14 +103,14 @@ import Testing
 
     private func fromDesk() async throws -> WriterFromDesk {
         let text = Self.text.replacingOccurrences(of: "# What we", with: "---\nclient: Larkspur\ntags: [report]\n---\n# What we") + "\n\n![[Larkspur findings.base]]\n"
-        let d = try await WriterFromDesk(text, Self.fromVault(), size: boardWindowSize, after: [NoteTableExtension()]) { early in
+        let d = try await WriterFromDesk(text, Self.fromVault(), size: boardWindowSize, below: [WritingFocus(needs: { .init(everythingClear: false, noMotion: true) })], after: [NoteTableExtension()]) { early in
             early.ledger.wrote(writerProse("draft", 300), in: nil)
             early.transport.reply = { _, _ in "they’re a way in: look up the build, find one old reset email, and you’re signed in as somebody else." }
         }
         d.desk.controller.window.appearance = NSAppearance(named: .darkAqua)
         d.desk.controller.chrome.pointer(nil, height: boardWindowSize.height)
-        let caret = NSMaxRange((d.tv.string as NSString).range(of: "Together, "))
-        d.tv.setSelectedRange(NSRange(location: caret, length: 0))
+        d.tv.setSelectedRange(NSRange(location: NSMaxRange((d.tv.string as NSString).range(of: "Together,")), length: 0))
+        d.desk.type(" ", into: d.tv)
         try await d.ask()
         try await d.until("words") { d.shown != nil }
         return d
@@ -160,7 +161,7 @@ import Testing
             useBoardLook()
             try expectTitle(in: boardPicture(w.desk.controller.window, 38))
             #expect(w.shown?.hasPrefix("they chain") == true && !w.ext.strip.isHidden)
-            #expect(w.tv.string == Self.text)
+            #expect(w.tv.string == Self.text.replacingOccurrences(of: "Together,", with: "Together, "))
         }
     }
 }

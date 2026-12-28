@@ -478,7 +478,7 @@ final class ContextTextView: NSTextView {
         let width = enclosingScrollView?.contentSize.width ?? bounds.width
         let height = window?.contentView?.bounds.height ?? enclosingScrollView?.bounds.height ?? 0
         guard width > 0, height > 0 else { return }
-        let page = CanvasTypography.page(width: width, height: height, textSize: ContextSettings.shared.fontSize)
+        let page = CanvasTypography.page(width: width, height: height, textSize: ContextSettings.shared.fontSize, columnRatio: look.columnRatio)
         var side = page.sideInset, shift: CGFloat = 0
         if sideRoom > 0 {
             let left = min(page.sideInset, 70), column = min(page.column, max(240, width - sideRoom - left - 50))
@@ -558,6 +558,9 @@ final class ContextTextView: NSTextView {
     private var titleBelowProperties: Int?
     /// All of the text has its styling.
     private var isStyled = false
+    /// The type of the page's words: a page of finished writing has its own.
+    private(set) var look = PageLook.plain
+    let pageTag = PageTag()
     /// Which lines are drawn with their Markdown marks.
     private(set) lazy var quiet = QuietMarks(self)
     /// The overlay's text view, so accepted AI proposals can be applied
@@ -610,7 +613,7 @@ final class ContextTextView: NSTextView {
     var keeping: Set<HeldKey> = []
 
     /// Nobody has typed or clicked here since it was opened.
-    private var isUntouched = true
+    private(set) var isUntouched = true
 
     /// Another note: a fresh page with the caret at the end.
     func load(_ text: String) {
@@ -879,7 +882,18 @@ final class ContextTextView: NSTextView {
 
     override func insertText(_ text: Any, replacementRange: NSRange) {
         let range = upToDate(replacementRange)
-        edit { super.insertText(text, replacementRange: range) }
+        edit {
+            let at = range.location == NSNotFound && !hasMarkedText() ? selectedRange() : range, length = textStorage?.length ?? 0
+            let isAtCaret = !hasMarkedText() && at == selectedRange()
+            super.insertText(text, replacementRange: range)
+            guard isAtCaret, !hasMarkedText(), let storage = textStorage else { return }
+            // In a line that comes to show its marks and isn't laid out yet
+            // AppKit puts the caret on the next one.
+            let words = (text as? NSAttributedString)?.string ?? text as? String ?? "", end = at.location + (words as NSString).length
+            guard storage.length == length - at.length + (words as NSString).length, selectedRange() != NSRange(location: end, length: 0),
+                  storage.mutableString.substring(with: NSRange(location: at.location, length: end - at.location)) == words else { return }
+            setSelectedRange(NSRange(location: end, length: 0))
+        }
     }
 
     override func unmarkText() {
@@ -1067,6 +1081,7 @@ final class ContextTextView: NSTextView {
             let direction: ChecklistItem.IndentDirection = selector == #selector(insertTab(_:)) ? .in : .out
             if let onIndent { onIndent(direction); return }
             if indentListLine(direction) { return }
+            if moveToCell(forward: direction == .in) { return }
         }
         handDepth += 1
         super.doCommand(by: selector)
@@ -1128,9 +1143,19 @@ final class ContextTextView: NSTextView {
             return
         }
         quiet.attach()
-        let lines = edit.flatMap(linesToStyle)
+        let edited = edit.flatMap(linesToStyle)
+        if titlesFirstLine { pageTag.look(in: storage.mutableString, lines: edited, caret: edited == nil ? nil : selectedRange().location) }
+        if pageTag.isOn != look.isWriting, titlesFirstLine || look.isWriting {
+            // All of the page looks different, with the same words on screen.
+            guard edited == nil else { return restyleInPlace() }
+            look = PageLook(isWriting: titlesFirstLine && pageTag.isOn)
+            vimStatus.columnRatio = look.columnRatio
+            placePage()
+        }
+        let plain = MarkdownStyling.plain(in: storage)
+        let lines = quiet.tables.find(in: edited, plain: plain)
         let title = applyTypography(in: lines)
-        MarkdownStyling.apply(to: storage, lines: lines, title: title)
+        MarkdownStyling.apply(to: storage, lines: lines, title: title, plain: plain, tables: quiet.tables, look: look)
         refreshLinkAttributes(in: lines)
         isStyled = true
         quiet.follow()
@@ -1156,7 +1181,11 @@ final class ContextTextView: NSTextView {
         guard titleNow == titleBelowProperties.map({ $0 == .max ? .max : $0 + growth }) else { return nil }
         // The next line too: a line that comes in above changes what it is.
         let end = min(whole.range.location + (whole.replacement as NSString).length + 1, text.length)
-        var lines = text.lineRange(for: NSRange(location: whole.range.location, length: end - whole.range.location))
+        // Which of two line breaks came or went nobody can tell, and it can be
+        // the one of the line above, which then has another line's look.
+        let start = whole.range.location, isBreak = [edit.changes[0].old, edit.changes[0].new].contains { $0.last == 0x0A }
+        let from = isBreak && start > 0 && text.character(at: start - 1) == 0x0A ? start - 1 : start
+        var lines = text.lineRange(for: NSRange(location: from, length: end - from))
         // An empty line under the title is set by what is above it.
         if NSLocationInRange(titleNow ?? 0, lines) {
             lines = NSUnionRange(lines, text.lineRange(for: NSRange(location: NSMaxRange(lines), length: 0)))
@@ -1169,15 +1198,14 @@ final class ContextTextView: NSTextView {
     private func applyTypography(in lines: NSRange?) -> NSRange? {
         guard let storage = textStorage else { return nil }
         let lines = lines ?? NSRange(location: 0, length: storage.length)
-        let prose = CanvasTypography.isProse(string)
         let body: [NSAttributedString.Key: Any] = [
-            .font: ContextTheme.bodyFont,
+            .font: look.bodyFont,
             .foregroundColor: ContextTheme.ink,
-            .paragraphStyle: ContextTheme.bodyParagraph(prose: prose),
+            .paragraphStyle: look.bodyParagraph,
         ]
         let title: [NSAttributedString.Key: Any] = body.merging([
             .font: ContextTheme.titleFont,
-            .paragraphStyle: ContextTheme.titleParagraph,
+            .paragraphStyle: look.titleParagraph,
         ]) { _, new in new }
         let text = storage.mutableString
         titleBelowProperties = CanvasTypography.propertiesRange(in: text).map { _ in CanvasTypography.titleRange(in: text)?.location ?? .max }
@@ -1189,7 +1217,17 @@ final class ContextTextView: NSTextView {
         }
         if let titleRange { storage.addAttributes(title, range: titleRange) }
         if let below = whole.map(NSMaxRange), NSLocationInRange(below, lines), text.character(at: below) == 0x0A {
-            storage.addAttribute(.paragraphStyle, value: ContextTheme.emptyLineUnderTitle, range: NSRange(location: below, length: 1))
+            storage.addAttribute(.paragraphStyle, value: look.emptyLine, range: NSRange(location: below, length: 1))
+        }
+        if look.isWriting {
+            // Between paragraphs an empty line is one more gap, and no line.
+            let empty = look.emptyLine
+            var at = lines.location
+            while at < NSMaxRange(lines) {
+                let line = text.lineRange(for: NSRange(location: at, length: 0))
+                if line.length == 1, line != titleRange, text.character(at: at) == 0x0A { storage.addAttribute(.paragraphStyle, value: empty, range: line) }
+                at = NSMaxRange(line)
+            }
         }
         storage.endEditing()
         defaultParagraphStyle = body[.paragraphStyle] as? NSParagraphStyle
@@ -1268,8 +1306,14 @@ final class ContextTextView: NSTextView {
         // Comes back when the button is up, or a drag has begun.
         isMouseSelecting = true
         super.mouseDown(with: event)
-        if event.clickCount == 1 { quiet.didClick(at: convert(event.locationInWindow, from: nil)) }
+        quiet.didClick(at: convert(event.locationInWindow, from: nil), count: event.clickCount, to: buttonUp(), flags: event.modifierFlags)
         isMouseSelecting = false
+    }
+
+    /// Where the button that AppKit waited for came up.
+    private func buttonUp() -> NSPoint? {
+        guard let event = NSApp.currentEvent, event.type == .leftMouseUp, event.window === window else { return nil }
+        return convert(event.locationInWindow, from: nil)
     }
 
     /// An address that isn't drawn can't be meant.
@@ -1436,6 +1480,7 @@ final class ContextTextView: NSTextView {
         // inside this one: the page then stayed blank until something else
         // asked.
         placePage()
+        quiet.fitTables()
         super.layout()
         quiet.cameNear()
         held?.placeChips()
@@ -1458,6 +1503,7 @@ final class ContextTextView: NSTextView {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         if !stillSelecting {
             quiet.follow()
+            if pageTag.isWaiting, editDepth == 0, !hasMarkedText(), !isMouseBusy, let text = textStorage?.mutableString, pageTag.caretMoved(in: text, to: selectedRange().location) { restyleInPlace() }
             vim?.selectionChanged()
             let range = selectedRange()
             for part in extensions { part.selectionChanged(range) }

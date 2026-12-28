@@ -11,6 +11,10 @@ import AppKit
 /// a long note costs nothing extra: when the caret goes to another line, the
 /// line it left and the line it came to are laid out anew, and no others.
 ///
+/// The rows of a table are such copies too, with a tab in the place of each
+/// bar (`PageTables`). A selection over more than one of them leaves them as a
+/// table: the words are taken as they stand there, and nothing moves.
+///
 /// While the mouse is down nothing comes or goes, or the letters would move
 /// away from under it.
 @MainActor
@@ -28,12 +32,18 @@ final class QuietMarks: NSObject {
     /// The caret, or where it was before the words that are selected now were:
     /// its line stays in its place. It is the start of the words when the caret
     /// was somewhere else, or the mouse took them.
-    private var caret: Int?
+    private(set) var caret: Int?
+    /// The selection before the last single click.
+    private var beforeClick = NSRange(location: 0, length: 0)
     private var isLayingOut = false
     private weak var storage: NSTextStorage?
+    /// The Markdown tables of the page. Their bars and lines of dashes are
+    /// marks like others; what is left of a row stands in columns.
+    let tables: PageTables
 
     init(_ view: ContextTextView) {
         self.view = view
+        tables = PageTables(view)
         super.init()
     }
 
@@ -42,6 +52,7 @@ final class QuietMarks: NSObject {
     func attach() {
         guard view.stylesAsMarkdown, let content = view.textContentStorage else { return }
         if content.delegate !== self { content.delegate = self }
+        if let layout = view.textLayoutManager, layout.delegate !== self { layout.delegate = self }
         guard let now = view.textStorage, now !== storage else { return }
         if let storage { NotificationCenter.default.removeObserver(self, name: NSTextStorage.didProcessEditingNotification, object: storage) }
         storage = now
@@ -75,6 +86,8 @@ final class QuietMarks: NSObject {
         shown = shown.map(moved)
         waiting = waiting.map(moved)
         caret = caret.map { moved(NSRange(location: $0, length: 0)).location }
+        tables.moved(by: growth, at: start, to: oldEnd)
+        view.pageTag.moved(by: growth, at: start, to: oldEnd)
     }
 
     // MARK: - Following the caret
@@ -92,14 +105,42 @@ final class QuietMarks: NSObject {
             let range = text.paragraphRange(for: NSRange(location: start, length: min(value.rangeValue.length, text.length - start)))
             if let last = next.last, range.location <= NSMaxRange(last) { next[next.count - 1] = NSUnionRange(last, range) } else { next.append(range) }
         }
-        show(next)
+        let drawn = tables.staysDrawn(isGoingPast: isGoingPast)
+        if !drawn.isEmpty {
+            // The row the caret is on, or was before all of it was selected,
+            // shows its Markdown already, and stays as it is too.
+            let own = [caret, view.vim?.visualCursor].compactMap { $0 }.filter { !isGoingPast || !tables.isRule(at: $0) }
+                .map { text.paragraphRange(for: NSRange(location: min($0, text.length), length: 0)) }
+            next = Self.subtract(Self.subtract(own, from: drawn), from: next) + next.filter { $0.length == 0 }
+        }
+        show(next, with: tables.settle(around: next))
     }
 
-    private func show(_ next: [NSRange]) {
-        guard next != shown else { return }
+    /// `more` is drawn anew too: tables whose columns changed.
+    private func show(_ next: [NSRange], with more: [NSRange] = []) {
+        guard next != shown || !more.isEmpty else { return }
         let changed = Self.subtract(shown, from: next) + Self.subtract(next, from: shown)
         shown = next
-        redraw(changed)
+        redraw(more + Self.subtract(more, from: changed))
+    }
+
+    /// The page got wider or narrower: the columns of its tables too. Asked
+    /// right before the text is laid out, which it is now anyway.
+    func fitTables() {
+        guard let storage, storage.editedMask.isEmpty else { return }
+        let tables = tables.outOfDate()
+        guard !tables.isEmpty else { return }
+        waiting = Self.subtract(tables, from: waiting) + tables
+        guard view.enclosingScrollView != nil, let seen = view.shownRange else { return }
+        let around = near(seen, in: storage)
+        for part in tables.map({ NSIntersectionRange($0, around) }) where part.length > 0 { storage.edited(.editedAttributes, range: part, changeInLength: 0) }
+        waiting = Self.subtract([around], from: waiting)
+    }
+
+    /// As much above and below as there is in the window.
+    private func near(_ shown: NSRange, in storage: NSTextStorage) -> NSRange {
+        let more = max(shown.length, 2_000), start = max(0, shown.location - more), end = min(NSMaxRange(shown) + more, storage.length)
+        return storage.mutableString.paragraphRange(for: NSRange(location: start, length: max(0, end - start)))
     }
 
     private static func subtract(_ taken: [NSRange], from ranges: [NSRange]) -> [NSRange] {
@@ -140,9 +181,7 @@ final class QuietMarks: NSObject {
         var near = NSRange(location: 0, length: storage.length)
         if view.enclosingScrollView != nil {
             guard let shown = view.shownRange else { return }
-            // As much above and below as there is in the window.
-            let more = max(shown.length, 2_000), start = max(0, shown.location - more), end = min(NSMaxRange(shown) + more, storage.length)
-            near = storage.mutableString.paragraphRange(for: NSRange(location: start, length: end - start))
+            near = self.near(shown, in: storage)
         }
         let parts = waiting.map { NSIntersectionRange($0, near) }.filter { $0.length > 0 }
         guard !parts.isEmpty else { return }
@@ -161,7 +200,7 @@ final class QuietMarks: NSObject {
         defer { isLayingOut = false }
         // A page at its top stays there.
         let isScrolled = (view.enclosingScrollView?.contentView.bounds.minY ?? 0) > 0
-        let place = isScrolled ? view.placeOnScreen(caretWas: caret) : nil
+        let place = isScrolled ? view.placeOnScreen(caretWas: caret).map { steady($0, among: paragraphs) } : nil
         // All are measured before the first one changes: laying that one out
         // can lay out the next ones too, and they'd be measured as they will be.
         let above = paragraphs.filter { paragraph in place.map { NSMaxRange(paragraph) <= $0.index } == true }
@@ -189,6 +228,15 @@ final class QuietMarks: NSObject {
         if grown != 0 { view.textLayoutManager?.textViewportLayoutController.layoutViewport() }
         // What is drawn over the page finds its place again.
         view.needsLayout = true
+    }
+
+    /// A row of a table that is partly scrolled away and gets another height
+    /// says nothing of where the page is. The line below it does.
+    private func steady(_ place: (index: Int, top: CGFloat), among paragraphs: [NSRange]) -> (index: Int, top: CGFloat) {
+        guard place.index != caret, place.index != view.selectedRange().location, tables.table(at: place.index) != nil,
+              let row = paragraphs.first(where: { NSLocationInRange(place.index, $0) }), let clip = view.enclosingScrollView?.contentView.bounds,
+              let start = view.top(of: row.location), start < clip.minY, let top = view.top(of: NSMaxRange(row)), top >= clip.minY, top < clip.maxY else { return place }
+        return (NSMaxRange(row), top - clip.minY)
     }
 
     /// The paragraphs with marks in them.
@@ -245,10 +293,29 @@ final class QuietMarks: NSObject {
     /// Since the last such move began.
     private var marksCameOrWent = false
 
+    /// Up or down is on its way, which goes past a line of dashes.
+    private var isGoingPast = false
+
+    /// The line of dashes has no height, and up and down go past it.
+    func moveVertically(down: Bool, extending: Bool, _ move: () -> Void) {
+        guard !tables.all.isEmpty else { return moveOnce(down: down, extending: extending, move) }
+        func isOnRule() -> Bool {
+            let range = view.selectedRange()
+            guard let head = column.flatMap({ $0.made == range ? $0.head : nil }) ?? (range.length == 0 ? range.location : nil) else { return false }
+            return tables.isRule(at: head)
+        }
+        isGoingPast = true
+        moveOnce(down: down, extending: extending, move)
+        if isOnRule() { moveOnce(down: down, extending: extending, move) }
+        isGoingPast = false
+        // It is the last line of the page.
+        if isOnRule() { follow() }
+    }
+
     /// Up and down keep to their column. The marks of the line the caret comes
     /// to appear and move its letters, and AppKit would go on from there. As
     /// long as no marks come or go, the move is AppKit's own.
-    func moveVertically(down: Bool, extending: Bool, _ move: () -> Void) {
+    private func moveOnce(down: Bool, extending: Bool, _ move: () -> Void) {
         let before = view.selectedRange()
         guard storage != nil, view.selectedRanges.count == 1, !view.hasMarkedText(), extending || before.length == 0 else { return move() }
         let known = column.flatMap { $0.made == before ? $0 : nil }
@@ -358,7 +425,10 @@ final class QuietMarks: NSObject {
     /// its letters. The second one finds them where they were.
     func willClick(_ count: Int) {
         caret = nil
-        guard count > 1 else { return atClick = shown }
+        guard count > 1 else {
+            beforeClick = view.selectedRange()
+            return atClick = shown
+        }
         guard let atClick, atClick != shown else { return }
         show(atClick)
         view.textLayoutManager?.textViewportLayoutController.layoutViewport()
@@ -367,8 +437,54 @@ final class QuietMarks: NSObject {
     /// The click put the caret somewhere, or a drag took some words. Before
     /// and after marks that aren't drawn is one place on the screen. A caret
     /// goes to the side of the letter that was clicked.
-    func didClick(at point: NSPoint) {
+    ///
+    /// - Parameter end: where the button came up.
+    /// - Parameter flags: ⇧ makes the selection longer or shorter. What ⌘ does,
+    ///   or a drag with ⌥, is AppKit's.
+    func didClick(at point: NSPoint, count: Int = 1, to end: NSPoint? = nil, flags: NSEvent.ModifierFlags = []) {
         let range = view.selectedRange()
+        guard !tables.all.isEmpty, !flags.contains(.command) else { return count == 1 ? select(range, clickedAt: point) : () }
+        func look(at point: NSPoint) -> PageTables.Hit? { tables.hit(at: point, near: view.characterIndexForInsertion(at: point)) }
+        let hit = look(at: point), isDrag = end.map { hypot($0.x - point.x, $0.y - point.y) > 3 } == true
+        // Of cells that are drawn by themselves AppKit knows no letters.
+        if count == 1, isDrag, let end {
+            let other = look(at: end)
+            guard hit?.isDrawn == true || other?.isDrawn == true, !flags.contains(.option) else { return select(range, clickedAt: point) }
+            let to = other?.index ?? view.characterIndexForInsertion(at: end)
+            let from = flags.contains(.shift) ? stays(whenClickedAt: to) : hit?.index ?? view.characterIndexForInsertion(at: point)
+            return view.setSelectedRange(NSRange(location: min(from, to), length: abs(to - from)))
+        }
+        if let hit, hit.isDrawn, let index = hit.index {
+            guard count > 1 else {
+                if flags.contains(.shift) {
+                    let from = stays(whenClickedAt: index)
+                    return view.setSelectedRange(wordsAndMarks(NSRange(location: min(from, index), length: abs(index - from))))
+                }
+                view.setSelectedRange(NSRange(location: index, length: 0))
+                if flags.contains(.option) { return }
+                if let link = index < storage?.length ?? 0 ? storage?.attribute(.link, at: index, effectiveRange: nil) : nil { view.clicked(onLink: link, at: index) }
+                return
+            }
+            let taken = view.selectionRange(forProposedRange: NSRange(location: index, length: 0), granularity: count == 2 ? .selectByWord : .selectByParagraph)
+            let words = count == 2 ? NSIntersectionRange(taken, hit.words) : taken
+            return view.setSelectedRange(flags.contains(.shift) ? NSUnionRange(words, NSRange(location: stays(whenClickedAt: index), length: 0)) : words)
+        }
+        guard count == 1 else { return }
+        guard range.length == 0, let hit else { return select(range, clickedAt: point) }
+        let place = hit.index ?? min(max(place(ofClickAt: point, near: range.location), hit.words.location), NSMaxRange(hit.words))
+        if place != range.location { view.setSelectedRange(NSRange(location: place, length: 0)) }
+    }
+
+    /// The end of the selection that a click with ⇧ leaves where it is: the one
+    /// AppKit left, or else the one farther away.
+    private func stays(whenClickedAt index: Int) -> Int {
+        let old = beforeClick, now = view.selectedRange(), start = old.location, end = NSMaxRange(old)
+        let keepsStart = now.location == start, keepsEnd = NSMaxRange(now) == end
+        if keepsStart != keepsEnd { return keepsStart ? start : end }
+        return abs(index - start) < abs(index - end) ? end : start
+    }
+
+    private func select(_ range: NSRange, clickedAt point: NSPoint) {
         let wanted = range.length > 0 ? wordsAndMarks(range) : NSRange(location: place(ofClickAt: point, near: range.location), length: 0)
         if wanted != range { view.setSelectedRange(wanted) }
     }
@@ -399,7 +515,7 @@ final class QuietMarks: NSObject {
                 end = max(end, NSMaxRange(part))
             } else {
                 opened[mark] = part
-                if let line, NSLocationInRange(part.location, line), text.character(at: part.location) == 0x23 || text.character(at: part.location) == 0x20, to >= NSMaxRange(line) - 1 {
+                if let line, tables.table(at: line.location) == nil, NSLocationInRange(part.location, line), text.character(at: part.location) == 0x23 || text.character(at: part.location) == 0x20, to >= NSMaxRange(line) - 1 {
                     start = min(start, part.location)
                 }
             }
@@ -438,13 +554,19 @@ final class QuietMarks: NSObject {
     }
 
     /// Letters of no width. A size of 0 would mean the standard size.
-    private static let nothing: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 0.001), .foregroundColor: NSColor.clear]
+    static let nothing: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 0.001), .foregroundColor: NSColor.clear]
 }
 
 extension QuietMarks: @preconcurrency NSTextContentStorageDelegate {
     func textContentStorage(_ content: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
         let drawn = view.held?.textContentStorage(content, textParagraphWith: range)
-        guard let storage = content.textStorage, NSMaxRange(range) <= storage.length, !isShown(range) else { return drawn }
+        guard let storage = content.textStorage, NSMaxRange(range) <= storage.length else { return drawn }
+        // A row that an AI would change shows its Markdown, and the change.
+        let isTable = tables.table(at: range.location) != nil
+        guard !isShown(range), !isTable || view.held?.isChanging(range) != true && tables.hasPlace(range) else {
+            guard isTable else { return drawn }
+            return tables.paragraph(range, drawn: NSMutableAttributedString(attributedString: drawn?.attributedString ?? storage.attributedSubstring(from: range)), showsMarkdown: true) ?? drawn
+        }
         var marks: [(mark: QuietMark, range: NSRange)] = []
         storage.enumerateAttribute(.quietMark, in: range) { value, part, _ in
             if let mark = value as? QuietMark { marks.append((mark, NSRange(location: part.location - range.location, length: part.length))) }
@@ -469,6 +591,25 @@ extension QuietMarks: @preconcurrency NSTextContentStorageDelegate {
                 copy.mutableString.replaceCharacters(in: NSRange(location: index, length: 1), with: "\u{200B}")
             }
         }
+        if isTable, changing.isEmpty, let line = tables.paragraph(range, drawn: copy, showsMarkdown: false) { return line }
         return NSTextParagraph(attributedString: copy)
+    }
+}
+
+extension QuietMarks: @preconcurrency NSTextLayoutManagerDelegate {
+    func textLayoutManager(_ layout: NSTextLayoutManager, textLayoutFragmentFor location: any NSTextLocation, in element: NSTextElement) -> NSTextLayoutFragment {
+        let line = (element as? TableParagraph)?.line
+        if let held = view.held {
+            let fragment = held.textLayoutManager(layout, textLayoutFragmentFor: location, in: element)
+            guard let line else { return fragment }
+            if let held = fragment as? TableFragment {
+                held.line = line
+                return held
+            }
+        }
+        guard let line else { return NSTextLayoutFragment(textElement: element, range: element.elementRange) }
+        let fragment = TableFragment(textElement: element, range: element.elementRange)
+        fragment.line = line
+        return fragment
     }
 }
