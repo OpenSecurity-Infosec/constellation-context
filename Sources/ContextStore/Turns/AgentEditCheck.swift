@@ -12,10 +12,7 @@ extension AgentEditRequest {
         guard NoteVersion.isWellFormed(base) else { throw .badVersion }
         guard !changes.isEmpty else { throw .noChanges }
         guard changes.count <= Self.maxChanges else { throw .tooManyChanges(changes.count) }
-        // Scalars, because one Character can hold any number of accents.
-        let length = changes.reduce((asked?.unicodeScalars.count ?? 0) + (did?.unicodeScalars.count ?? 0)) {
-            $0 + $1.find.unicodeScalars.count + $1.replace.unicodeScalars.count + $1.why.unicodeScalars.count
-        }
+        let length = changes.reduce((asked?.unicodeScalars.count ?? 0) + (did?.unicodeScalars.count ?? 0)) { $0 + $1.length }
         guard length <= Self.maxCharacters else { throw .tooLong(length) }
         for (i, change) in changes.enumerated() {
             guard !change.find.isEmpty else { throw .emptyFind(change: i) }
@@ -36,9 +33,11 @@ extension AgentEditRequest {
         var placed: [Range<Int>] = []
         for (i, change) in changes.enumerated() {
             let find = Array(change.find.utf8)
-            let matches = TextSearch.matches(of: find, in: bytes).filter { start in
+            var matches = TextSearch.matches(of: find, in: bytes).filter { start in
                 !covered.spots.contains { $0.source.overlaps(start..<(start + find.count)) }
             }
+            // A place counts only in the text it was counted in.
+            if let at = change.at { matches = base == version ? matches.filter { $0 == at } : [] }
             guard let start = matches.first else {
                 let nearest = TextSearch.nearest(to: change.find, in: covered.text)
                 if base == version { throw .notFound(change: i, nearest: nearest) }

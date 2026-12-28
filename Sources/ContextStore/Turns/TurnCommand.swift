@@ -208,6 +208,8 @@ public struct AgentMark: Equatable, Sendable {
     public var agent: String
     public var change: Int
     public var why: String
+    /// Where its words are from, when it says.
+    public var from: [AgentSource] = []
     /// UTF-16 range the change would replace, as NSTextView counts.
     public var range: NSRange
     public var replacement: String
