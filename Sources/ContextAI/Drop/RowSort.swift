@@ -85,54 +85,60 @@ public struct SortedRow: Equatable, Sendable {
 }
 
 enum RowSortReply {
-    private struct Reply: Decodable {
-        struct Row: Decodable {
-            var lines: [Int]
-            var name: String?
-            var values: [String: String]?
-        }
-
-        var rows: [Row]
-    }
-
     /// Nil when it is no answer in the form that was asked for. `request` has
     /// the person's own lines, with nothing blacked out.
     static func parse(_ reply: String, for request: RowSortRequest) -> [SortedRow]? {
         guard let start = reply.firstIndex(of: "{"), let end = reply.lastIndex(of: "}"), start < end,
-              let answer = try? JSONDecoder().decode(Reply.self, from: Data(reply[start...end].utf8)) else { return nil }
+              let answer = (try? JSONSerialization.jsonObject(with: Data(reply[start...end].utf8))) as? [String: Any], let given = answer["rows"] as? [Any] else { return nil }
         var used = Set<Int>(), rows: [SortedRow] = []
-        for row in answer.rows where rows.count < RowSortRequest.maxRows {
+        // One row or value in another form is left out, and the rest stays.
+        for case let row as [String: Any] in given where rows.count < RowSortRequest.maxRows {
             var lines: [Int] = []
-            for number in row.lines where request.lines.indices.contains(number - 1) && used.insert(number - 1).inserted { lines.append(number - 1) }
+            for number in (row["lines"] as? [Any] ?? []).compactMap({ text($0).flatMap(Int.init) }) {
+                if number > 0, number <= request.lines.count, used.insert(number - 1).inserted { lines.append(number - 1) }
+            }
             guard !lines.isEmpty else { continue }
             lines.sort()
             let words = plain(lines.map { request.lines[$0] }.joined(separator: " "))
+            let all = words.startIndex..<words.endIndex, name = text(row["name"]).flatMap { piece(plain($0), of: words, in: all) } ?? all
             var values: [String: SortedValue] = [:]
             for column in request.columns {
-                guard let given = (row.values?[column.key] ?? row.values?[column.title]).map(plain), !given.isEmpty else { continue }
-                let there = piece(given, of: words)
+                let found = row["values"] as? [String: Any]
+                guard let given = (text(found?[column.key]) ?? text(found?[column.title])).map(plain), !given.isEmpty else { continue }
+                // In the name it may mean something else: "Open port on the
+                // printer" says nothing of a status.
+                let isRead = [all.lowerBound..<name.lowerBound, name.upperBound..<all.upperBound].contains { piece(given, of: words, in: $0) != nil }
                 if column.words.isEmpty {
-                    if let there { values[column.key] = SortedValue(there, isGuess: false) }
+                    if let there = piece(given, of: words, in: all) { values[column.key] = SortedValue(String(words[there]), isGuess: !isRead) }
                 } else if let word = column.words.first(where: { $0.compare(given, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }) {
-                    values[column.key] = SortedValue(word, isGuess: there == nil)
+                    values[column.key] = SortedValue(word, isGuess: !isRead)
                 }
             }
-            rows.append(SortedRow(lines: lines, name: row.name.flatMap { piece(plain($0), of: words) } ?? words, values: values))
+            rows.append(SortedRow(lines: lines, name: String(words[name]), values: values))
         }
         return rows
+    }
+
+    /// Models write a number or a switch without quotes, and null for a value
+    /// they leave out.
+    private static func text(_ value: Any?) -> String? {
+        if let text = value as? String { return text }
+        guard let number = value as? NSNumber else { return nil }
+        return CFGetTypeID(number) == CFBooleanGetTypeID() ? (number.boolValue ? "true" : "false") : number.stringValue
     }
 
     /// One space wherever there is white space.
     private static func plain(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 
-    /// `text` as `words` have it: whole words, in one piece. Nil when they don't.
-    private static func piece(_ text: String, of words: String) -> String? {
-        var from = words.startIndex
-        while !text.isEmpty, let found = words.range(of: text, options: .caseInsensitive, range: from..<words.endIndex) {
+    /// Where `words` have `text` in that part of them: whole words, in one
+    /// piece. Nil when they don't.
+    private static func piece(_ text: String, of words: String, in part: Range<String.Index>) -> Range<String.Index>? {
+        var from = part.lowerBound
+        while !text.isEmpty, from < part.upperBound, let found = words.range(of: text, options: .caseInsensitive, range: from..<part.upperBound) {
             let before = found.lowerBound > words.startIndex ? words[words.index(before: found.lowerBound)] : " "
             let after = found.upperBound < words.endIndex ? words[found.upperBound] : " "
             func joins(_ a: Character?, _ b: Character) -> Bool { a.map { ($0.isLetter || $0.isNumber) && (b.isLetter || b.isNumber) } ?? false }
-            if !joins(text.first, before), !joins(text.last, after) { return String(words[found]) }
+            if !joins(text.first, before), !joins(text.last, after) { return found }
             from = words.index(after: found.lowerBound)
         }
         return nil
@@ -158,12 +164,15 @@ public enum RowSortError: Error, Equatable, Sendable {
 public struct RowSorter: Sendable {
     public var client: ModelClient
     public var textGuard: TextGuard
+    /// The lines with their passwords blacked out, looked at together: a label
+    /// often stands on the line above its password. As many as came in.
+    public var coverLines: @Sendable ([String]) -> [String]
     /// The most tokens one request may use, question and answer together, as
     /// Settings has it for this job.
     public var maxTokens: Int?
 
-    public init(client: ModelClient, textGuard: TextGuard, maxTokens: Int? = nil) {
-        (self.client, self.textGuard, self.maxTokens) = (client, textGuard, maxTokens)
+    public init(client: ModelClient, textGuard: TextGuard, coverLines: @escaping @Sendable ([String]) -> [String], maxTokens: Int? = nil) {
+        (self.client, self.textGuard, self.coverLines, self.maxTokens) = (client, textGuard, coverLines, maxTokens)
     }
 
     /// `refusal` looks at the note, the table and the photo as they are now:
@@ -171,7 +180,12 @@ public struct RowSorter: Sendable {
     public func rows(of request: RowSortRequest, refusal: @escaping @Sendable () async -> AIActionError? = { nil }) async throws -> [SortedRow] {
         guard request.fits else { throw RowSortError.tooMuch }
         guard !textGuard.isPrivate(request.lines.joined(separator: "\n")) else { throw AIActionError.privateNote }
-        let answer = try await client.guarded(refusal).ask(job: .drop, system: request.system, user: request.user, most: request.maxOutputTokens, maxTokens: maxTokens, textGuard)
+        // Before the lines get their numbers: a number parts a password from
+        // the label above it. All of it is covered once more in `ask`.
+        var sent = request
+        sent.lines = coverLines(request.lines)
+        guard sent.lines.count == request.lines.count else { throw RowSortError.noRows }
+        let answer = try await client.guarded(refusal).ask(job: .drop, system: sent.system, user: sent.user, most: request.maxOutputTokens, maxTokens: maxTokens, textGuard)
         if let reason = await refusal() { throw reason }
         guard let rows = RowSortReply.parse(answer, for: request), !rows.isEmpty else { throw RowSortError.noRows }
         return rows

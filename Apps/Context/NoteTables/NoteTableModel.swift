@@ -347,9 +347,10 @@ final class NoteTableModel {
     }
 
     /// The value was guessed from a photo, and the person has neither kept nor
-    /// changed it.
+    /// changed it, here or in the note itself.
     func isGuess(_ row: NoteRow, _ column: Column) -> Bool {
-        row.values[PhotoSource.guessedKey]?.contains { Self.plain($0) == Self.plain(column.key) } == true
+        guard let guessed = row.values[PhotoSource.guessedKey], let now = row.values[column.key], now.count == 1 else { return false }
+        return guessed.compactMap(PhotoSource.guess).contains { Self.plain($0.key) == Self.plain(column.key) && $0.value == now[0] }
     }
 
     /// The text of a cell as it is drawn: a guess says that it is one.

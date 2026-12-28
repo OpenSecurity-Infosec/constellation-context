@@ -221,7 +221,7 @@ final class NoteTableSource {
         let workspace = notes.workspace(), url = workspace.vault.url(forRelativePath: path)
         let names = Self.names(key), isTags = names.contains("tags")
         let document = Self.document(url), was = document.map { Self.held($0, names) } ?? .none
-        let guessed = document?.list(for: PhotoSource.guessedKey) ?? [], still = guessed.filter { Self.names($0) != names }
+        let guessed = document?.list(for: PhotoSource.guessedKey) ?? [], still = guessed.filter { Self.names(PhotoSource.guess($0)?.key ?? $0) != names }
         let next: Held
         switch was {
         case .more: throw CellError.holdsMore

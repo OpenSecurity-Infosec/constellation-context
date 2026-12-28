@@ -69,8 +69,7 @@ enum DropSample {
     }
 
     /// The photo itself: lines of handwriting on paper.
-    @MainActor static func photo(_ lines: [(String, PhotoSpot)] = lines) throws -> Data {
-        let size = NSSize(width: 720, height: 340)
+    @MainActor static func photo(_ lines: [(String, PhotoSpot)] = lines, size: NSSize = NSSize(width: 720, height: 340), text: CGFloat = 32) throws -> Data {
         let bitmap = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
@@ -80,7 +79,7 @@ enum DropSample {
         NSColor(red: 0.95, green: 0.93, blue: 0.86, alpha: 1).setFill()
         NSRect(origin: .zero, size: size).fill()
         for (words, spot) in lines {
-            let font = NSFont(name: "Bradley Hand Bold", size: 32) ?? NSFont(name: "Noteworthy-Light", size: 28) ?? .systemFont(ofSize: 28)
+            let font = NSFont(name: "Bradley Hand Bold", size: text) ?? NSFont(name: "Noteworthy-Light", size: text * 0.9) ?? .systemFont(ofSize: text * 0.9)
             words.draw(at: NSPoint(x: CGFloat(spot.x), y: size.height - CGFloat(spot.y + spot.height)), withAttributes: [.font: font, .foregroundColor: NSColor(red: 0.16, green: 0.2, blue: 0.36, alpha: 1)])
         }
         return try #require(bitmap.representation(using: .png, properties: [:]))
@@ -150,6 +149,24 @@ final class DropDesk {
     }
 }
 
+/// Gives a picture when somebody asks for it, and counts how often.
+private final class PictureProvider: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
+    private let data: Data
+    private(set) var count = 0
+    init(_ data: Data) { self.data = data }
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        count += 1
+        item.setData(data, forType: type)
+    }
+}
+
+private final class SeenPaths: @unchecked Sendable {
+    private let lock = NSLock()
+    private var paths: [URL] = []
+    var all: [URL] { lock.withLock { paths } }
+    func add(_ url: URL) { lock.withLock { paths.append(url) } }
+}
+
 @MainActor
 @Suite(.serialized) struct DropTests {
     private func note(_ d: DropDesk, _ name: String) throws -> MarkdownDocument { MarkdownDocument(parsing: try d.table.read("Findings/\(name).md")) }
@@ -179,7 +196,7 @@ final class DropDesk {
         #expect(d.files().subtracting(before) == ["Shared password on the lab printer.md", "Door code on a sticky note.md", "Guest network named “guest-old”.md", "walkthrough.png"])
         let door = try note(d, "Door code on a sticky note")
         #expect(door.value(for: "severity") == "High" && door.value(for: "source") == "walkthrough.png#70,180,480,46")
-        #expect(door.list(for: "guessed") == ["severity", "status"])
+        #expect(door.list(for: "guessed") == ["severity: High", "status: Open"])
         #expect(try Data(contentsOf: d.table.search.desk.vault.root.appendingPathComponent("Findings/walkthrough.png")) == Data(contentsOf: d.photo))
         #expect(d.tv.string == page)
 
@@ -209,7 +226,7 @@ final class DropDesk {
         #expect(model.set("Low", .init(path: "Findings/\(door).md", column: "severity")))
         found = try row(door)
         #expect(model.shownText(found, severity) == "Low" && model.isGuess(found, status))
-        #expect(try note(d, door).list(for: "guessed") == ["status"])
+        #expect(try note(d, door).list(for: "guessed") == ["status: Open"])
         // The same word chosen again keeps it.
         #expect(model.set("Open", .init(path: "Findings/\(door).md", column: "status")))
         found = try row(door)
@@ -223,9 +240,20 @@ final class DropDesk {
         #expect(try note(d, shared).value(for: "guessed") == nil)
         d.tv.undo(nil)
         #expect(model.hasGuess(try row(shared)))
-        #expect(try note(d, shared).list(for: "guessed") == ["severity", "status"])
+        #expect(try note(d, shared).list(for: "guessed") == ["severity: Medium", "status: Open"])
         // It says the same when the index has read the notes.
         #expect(await d.until { (try? row(door)).map { model.shownText($0, severity) } == "Low" })
+        // Changed in the note itself, it is the person's too. The other stays.
+        #expect(model.hasGuess(try row(shared)))
+        let file = "Findings/\(shared).md", text = try d.table.read(file)
+        #expect(text.contains("\nseverity: Medium\n"))
+        try d.table.search.write(file, text.replacingOccurrences(of: "\nseverity: Medium\n", with: "\nseverity: Low\n"))
+        #expect(await d.until { (try? row(shared)).map { model.text($0, severity) } == "Low" })
+        found = try row(shared)
+        #expect(model.shownText(found, severity) == "Low" && model.shownText(found, status) == "Open?")
+        let page = try d.table.read(file) as NSString, header = try #require(CanvasTypography.propertiesRange(in: page))
+        let shownThere = ShownProperty.all(MarkdownDocument(parsing: page as String), in: page.substring(with: header) as NSString)
+        #expect(shownThere.first { $0.key == "status" }?.text == "Open?" && shownThere.first { $0.key == "severity" }?.text.contains("?") == false)
     }
 
     @Test func movingAwayLeavesNothing() async throws {
@@ -280,8 +308,34 @@ final class DropDesk {
         let enter = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: d.tv.window?.windowNumber ?? 0, context: nil,
             characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
-        #expect(d.ext.keyDown(enter))
+        #expect(d.ext.work?.addsWithReturn == true && d.ext.keyDown(enter))
         #expect(model.total == 8 && d.files().count == before.count + 4 && !d.ext.keyDown(enter))
+    }
+
+    /// Return is a yes only for whoever is still at the photo.
+    @Test func returnIsANewLineForWhoeverWritesOn() async throws {
+        let d = try await DropDesk()
+        defer { d.close() }
+        d.transport.delay = { _ in 100 }
+        let (model, target) = try await d.ready(), before = d.files()
+        let enter = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: d.tv.window?.windowNumber ?? 0, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        for step in ["types", "moves"] {
+            // Another photo each time, so that nobody has seen its rows yet.
+            try (DropSample.photo() + Data(step.utf8)).write(to: d.photo)
+            let drag = FakeDrag(file: d.photo), title = (d.tv.string as NSString).range(of: "Two of these")
+            defer { drag.end() }
+            d.tv.setSelectedRange(NSRange(location: title.location, length: 0))
+            _ = target.draggingEntered(drag)
+            #expect(target.performDragOperation(drag))
+            target.draggingEnded(drag)
+            if step == "types" { d.tv.insertText("More words. ", replacementRange: d.tv.selectedRange()) } else { d.tv.setSelectedRange(NSRange(location: title.location + 3, length: 0)) }
+            #expect(await d.until { d.ext.work?.stage == .ready })
+            #expect(d.ext.work?.addsWithReturn == false && !d.ext.keyDown(enter), "\(step)")
+            #expect(model.total == 5 && d.files() == before && !d.ext.ghost.isHidden)
+            #expect(d.ext.escape())
+        }
     }
 
     @Test func anotherNoteTakesTheRowsThatWaitAway() async throws {
@@ -361,6 +415,121 @@ final class DropDesk {
         #expect(await d.until { if case .failed = d.ext.work?.stage { true } else { false } })
         #expect(!d.ext.ghost.isHidden && d.ext.work?.sentence.contains("Nothing was added") == true)
         #expect(d.ext.escape() && d.ext.ghost.isHidden)
+        // Or it is put there after all, by its path, as other drops are, and
+        // the table stays one.
+        let last = FakeDrag(file: d.photo), page = d.tv.string
+        defer { last.end() }
+        #expect(d.ext.takes(last, at: target))
+        d.ext.letGo(target)
+        #expect(await d.until { if case .failed = d.ext.work?.stage { true } else { false } })
+        d.ext.placePath()
+        #expect(d.tv.string == page.replacingOccurrences(of: "![[Findings.base]]\n", with: "![[Findings.base]]\n\(d.photo.path)\n") && d.ext.ghost.isHidden)
+        d.tv.undo(nil)
+        #expect(d.tv.string == page)
+    }
+
+    /// A picture that is no file, as from a web page.
+    @Test func aPictureIsReadOnlyOnceItWasHeld() async throws {
+        let d = try await DropDesk()
+        defer { d.close() }
+        let bitmap = try #require(NSBitmapImageRep(data: DropSample.photo())), provider = PictureProvider(try #require(bitmap.tiffRepresentation))
+        func drag() -> FakeDrag {
+            let drag = FakeDrag(), item = NSPasteboardItem()
+            item.setDataProvider(provider, forTypes: [.tiff])
+            drag.board.writeObjects([item])
+            return drag
+        }
+        let (model, target) = try await d.ready(), first = drag()
+        #expect(DropThing.photo(on: first.board) == .picture)
+        // No key, or it only passes by: nobody looks at it.
+        d.hasKey = false
+        #expect(!d.ext.takes(first, at: target))
+        d.hasKey = true
+        #expect(d.ext.takes(first, at: target))
+        d.ext.left(target)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(provider.count == 0)
+        first.end()
+        // Let go at once: it is taken before the drag is over.
+        let second = drag(), seen = SeenPaths(), lines = DropSample.lines
+        d.ext.environment.read = { url in
+            seen.add(url)
+            return ReadPhoto(name: url.lastPathComponent, data: try Data(contentsOf: url), lines: lines.map { .init(text: $0.0, spot: $0.1) })
+        }
+        _ = target.draggingEntered(second)
+        #expect(target.performDragOperation(second))
+        second.board.clearContents()
+        second.end()
+        #expect(await d.until { d.ext.work?.stage == .ready }, "\(String(describing: d.ext.work?.stage))")
+        #expect(provider.count == 1)
+        let copy = try #require(seen.all.first)
+        #expect(await d.until { !FileManager.default.fileExists(atPath: copy.deletingLastPathComponent().path) })
+        let enter = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        #expect(d.ext.keyDown(enter) && model.total == 8)
+        let kept = try Data(contentsOf: d.table.search.desk.vault.root.appendingPathComponent("Findings/Photo.png"))
+        #expect(kept.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    /// People write a label above its password. The numbers of the lines must
+    /// not part them.
+    @Test func aPasswordBelowItsLabelIsNotSent() async throws {
+        let labels = ["Guest wifi password", "Password:", "pw", "admin password", "API key"]
+        for label in labels { #expect(PhotoRows.covered([label, "Tr0ub4dor&3x9", "Door code"]) == [label, BlackOut.mark, "Door code"], "\(label)") }
+        let d = try await DropDesk()
+        defer { d.close() }
+        d.ext.environment.read = { _ in
+            ReadPhoto(name: "a.png", data: Data([1]), lines: ["Guest wifi password", "Tr0ub4dor&3x9", "Door code on a sticky note"].map { .init(text: $0, spot: PhotoSpot(x: 0, y: 0, width: 9, height: 9)) })
+        }
+        let (_, target) = try await d.ready(), drag = FakeDrag(file: d.photo)
+        defer { drag.end() }
+        _ = target.draggingEntered(drag)
+        #expect(await d.until { d.transport.bodies.count == 1 && d.ext.work?.stage != .reading })
+        let sent = try #require(d.transport.bodies.first)
+        #expect(sent.contains("Guest wifi password") && sent.contains(BlackOut.mark) && !sent.contains("Tr0ub4dor"))
+        target.draggingExited(drag)
+    }
+
+    /// The list at the right must not have the text above the table laid out
+    /// anew: the table would go away from under the photo.
+    @Test func theTableStaysUnderThePointer() async throws {
+        let saved = ContextSettings.shared.fontSize
+        defer {
+            ContextSettings.shared.fontSize = saved
+            ContextTheme.themeChanged()
+        }
+        let words = (0..<30).map { "Paragraph \($0). " + TableDesk.words }.joined(separator: "\n\n")
+        for (width, size, isListed) in [(1180, 18, true), (1160, 18, false), (1180, 22, false), (1400, 18, true), (1000, 18, false)] {
+            ContextSettings.shared.fontSize = CGFloat(size)
+            ContextTheme.themeChanged()
+            let d = try await DropDesk("# Larkspur findings\n\n" + words + "\n\n![[Findings.base]]\n\n" + words + "\n", size: NSSize(width: width, height: 760))
+            defer { d.close() }
+            let (_, target) = try await d.ready(), host = d.ext.targets[0].host, drag = FakeDrag(file: d.photo)
+            defer { drag.end() }
+            func top() -> CGFloat { host.frame.minY - d.tv.visibleRect.minY }
+            // Until it stands still 150 below the top of what is seen: lines
+            // that come near are measured, and move it.
+            for _ in 0..<20 where abs(top() - 150) > 0.5 {
+                d.tv.scroll(NSPoint(x: 0, y: host.frame.minY - 150))
+                await d.table.settle()
+            }
+            #expect(abs(top() - 150) <= 0.5)
+            let before = top(), column = d.tv.textContainer?.size.width
+            _ = target.draggingEntered(drag)
+            #expect(await d.until { d.ext.work?.stage == .ready })
+            await d.table.settle()
+            #expect((d.ext.list != nil) == isListed, "\(width) at \(size)")
+            #expect(abs(top() - before) < 1 && d.tv.textContainer?.size.width == column, "\(width) at \(size): \(before), then \(top())")
+            #expect(target.frame.contains(NSPoint(x: d.ext.ghost.frame.midX, y: d.tv.visibleRect.minY + 200)))
+            target.draggingExited(drag)
+            await d.table.settle()
+            #expect(d.ext.list == nil && d.tv.sideRoom == 0 && abs(top() - before) < 1, "\(width) at \(size): \(before), at the end \(top())")
+        }
+    }
+
+    @Test func aRowIsCalledWhatThePhotoSays() {
+        #expect(PhotoRows.fileName("iPhone in the lobby is unlocked") == "iPhone in the lobby is unlocked")
+        #expect(PhotoRows.fileName("printer: shared pw") == "printer – shared pw")
     }
 
     @Test func aPrivateNoteIsNeverSent() async throws {
@@ -415,13 +584,20 @@ final class DropDesk {
         model.press(row)
         #expect(await d.until { d.ext.popover?.isShown == true })
         d.ext.popover?.close()
-        // The photo is gone: it says so.
-        try FileManager.default.removeItem(at: d.table.search.desk.vault.root.appendingPathComponent("Findings/walkthrough.png"))
-        model.press(row)
-        #expect(await d.until { model.notice != nil })
-        // A row without a photo opens its note.
+        // The photo can't be opened, or is gone: it says so, and the row is a
+        // note like any other.
         var opened: [String] = []
         model.open = { opened.append($0) }
+        let photo = d.table.search.desk.vault.root.appendingPathComponent("Findings/walkthrough.png")
+        try Data("no photo".utf8).write(to: photo)
+        model.press(row)
+        #expect(await d.until { model.notice?.contains("couldn’t be opened") == true && opened == [row.path] })
+        opened = []
+        try FileManager.default.removeItem(at: photo)
+        model.press(row)
+        #expect(await d.until { model.notice?.contains("isn’t in your notes") == true && opened == [row.path] })
+        opened = []
+        // A row without a photo opens its note.
         let other = try #require(model.rows.first { model.photo(of: $0) == nil })
         model.press(other)
         #expect(opened == [other.path])
@@ -568,7 +744,12 @@ final class DropDesk {
         #expect(fix.takes(drag, at: target))
         fix.letGo(target)
         try await codeUntil("the fix") { fix.work?.stage == .ready }
+        #expect(fix.work?.appliesWithReturn == true)
         tv.insertText("\n", replacementRange: NSRange(location: 0, length: 0))
+        // Return is a new line for whoever writes on.
+        let enter = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        #expect(!fix.keyDown(enter) && fix.work?.stage == .ready)
         fix.apply()
         #expect(fix.work?.stage == .outdated && tv.string == "\n" + Self.broken)
         #expect(fix.escape() && fix.work == nil && !fix.escape())
@@ -657,7 +838,7 @@ extension DropTests {
             (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = saved
             ContextTheme.themeChanged()
         }
-        for (number, size, theme, step) in [(27, 18.0, ColorTheme.navy, "held"), (2701, 22, .navy, "held"), (2702, 18, .paper, "held"), (2703, 18, .navy, "waiting"), (2704, 18, .navy, "added"), (2705, 18, .navy, "spot"), (2706, 18, .navy, "reading")] {
+        for (number, size, theme, step) in [(27, 18.0, ColorTheme.navy, "held"), (2701, 22, .navy, "held"), (2702, 18, .paper, "held"), (2703, 18, .navy, "waiting"), (2704, 18, .navy, "added"), (2705, 18, .navy, "spot"), (2706, 18, .navy, "reading"), (2708, 18, .forest, "failed"), (2709, 18, .mocha, "held")] {
             ContextSettings.shared.fontSize = CGFloat(size)
             ContextSettings.shared.colorTheme = theme
             ContextTheme.themeChanged()
@@ -669,22 +850,24 @@ extension DropTests {
             let window = d.controller.window
             window.appearance = NSAppearance(named: theme == .paper ? .aqua : .darkAqua)
             defer { window.appearance = nil }
+            if step == "failed" { d.transport.reply = { _, _ in "no list" } }
             if step != "held", step != "added", step != "spot" { d.transport.delay = { _ in step == "reading" ? 60_000 : 200 } }
             let (_, target) = try await d.ready(), drag = FakeDrag(file: d.photo)
             defer { drag.end() }
-            d.controller.chrome.pointer(CGPoint(x: 600, y: 20), height: boardWindowSize.height)
+            // The pointer is at the photo, far from the top edge.
+            d.controller.chrome.pointer(nil, height: boardWindowSize.height)
             _ = target.draggingEntered(drag)
-            if step == "waiting" { _ = target.performDragOperation(drag) }
-            #expect(await d.until { step == "reading" ? d.ext.work?.stage == .reading && d.transport.bodies.count == 1 : d.ext.work?.stage == .ready })
+            if step == "waiting" || step == "failed" { _ = target.performDragOperation(drag) }
+            #expect(await d.until { step == "reading" ? d.ext.work?.stage == .reading && d.transport.bodies.count == 1 : d.ext.work?.stage == (step == "failed" ? .failed(RowSortError.noRows.message) : .ready) })
             await d.table.settle()
-            let photo = NSImageView(frame: NSRect(x: 0, y: 0, width: 230, height: 109))
-            photo.image = NSImage(contentsOf: d.photo)
+            let photo = NSImageView(frame: NSRect(x: 0, y: 0, width: 230, height: 170))
+            photo.image = NSImage(data: try DropSample.photo(
+                DropSample.lines.enumerated().map { ($0.element.0, PhotoSpot(x: 50, y: 60 + 100 * $0.offset, width: 600, height: 60)) }, size: NSSize(width: 720, height: 532), text: 42))
             photo.imageScaling = .scaleProportionallyUpOrDown
             photo.wantsLayer = true
-            photo.alphaValue = 0.9
             photo.frameCenterRotation = 5
-            if step == "added" || step == "spot" { _ = target.performDragOperation(drag) } else if step != "waiting", let content = window.contentView {
-                photo.setFrameOrigin(NSPoint(x: 470, y: content.isFlipped ? 430 : content.bounds.height - 430 - 109))
+            if step == "added" || step == "spot" { _ = target.performDragOperation(drag) } else if step != "waiting", step != "failed", let content = window.contentView {
+                photo.setFrameOrigin(NSPoint(x: 470, y: content.isFlipped ? 440 : content.bounds.height - 440 - 170))
                 content.addSubview(photo)
             }
             await d.table.settle()

@@ -31,9 +31,13 @@ final class DropExtension: EditorExtension, DropTaker {
     private var last: (key: Key, work: PhotoRows)?
     private var note: LibraryItemID?
     private var showing: Task<Void, Never>?
+    /// Where the caret was when the photo was let go.
+    private var caret: NSRange?
 
     private struct Key: Equatable {
-        var photo: URL
+        /// Nil for a picture that is no file: that one goes by its drag.
+        var photo: URL?
+        var drag: Int?
         var changed: Date?
         var size: Int?
         var table: ObjectIdentifier
@@ -55,7 +59,13 @@ final class DropExtension: EditorExtension, DropTaker {
         privacy = environment.privacy(textView)
     }
 
-    func textChanged(edit: TextEdit) { privacy?.textChanged() }
+    func textChanged(edit: TextEdit) {
+        privacy?.textChanged()
+        work?.addsWithReturn = false
+    }
+
+    /// Whoever writes on means a new line with Return, and not the rows.
+    func selectionChanged(_ range: NSRange) { if work?.isLetGo == true, range != caret { work?.addsWithReturn = false } }
 
     func styling(storage: NSTextStorage, lines: NSRange?) {
         guard lines == nil else { return }
@@ -79,7 +89,7 @@ final class DropExtension: EditorExtension, DropTaker {
     }
 
     func keyDown(_ event: NSEvent) -> Bool {
-        guard let work, work.isLetGo, work.stage == .ready, [36, 76].contains(event.keyCode),
+        guard let work, work.isLetGo, work.stage == .ready, work.addsWithReturn, [36, 76].contains(event.keyCode),
               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
         add()
         return true
@@ -167,7 +177,7 @@ final class DropExtension: EditorExtension, DropTaker {
             forgetDrag()
             self.drag = (drag.draggingSequenceNumber, DropThing.photo(on: drag.draggingPasteboard), nil)
         }
-        guard case .photo(let photo, _)? = self.drag?.thing, DropRule.rule(from: .photo, onto: .table)?.makes == .rows else { return false }
+        guard let thing = self.drag?.thing, DropRule.rule(from: .photo, onto: .table)?.makes == .rows else { return false }
         if let work, workTarget === target {
             // Not again in this drag: it is an ordinary drop from here on.
             if hasFailed(work) { self.drag?.failed = target }
@@ -175,21 +185,24 @@ final class DropExtension: EditorExtension, DropTaker {
         }
         guard self.drag?.failed !== target else { return false }
         guard !host.isHidden, host.alphaValue == 1, model.isReady, environment.canRead(), environment.hasKey(), privacy?.mayRead() == true else { return false }
-        begin(photo, on: model, target)
+        begin(thing, drag, on: model, target)
         return true
     }
 
     private func hasFailed(_ work: PhotoRows) -> Bool { if case .failed = work.stage { true } else { false } }
 
-    private func begin(_ photo: URL, on model: NoteTableModel, _ target: DropTarget) {
+    private func begin(_ thing: DropThing, _ drag: any NSDraggingInfo, on model: NoteTableModel, _ target: DropTarget) {
         stop()
-        let facts = try? URL(fileURLWithPath: photo.path).resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-        let key = Key(photo: photo, changed: facts?.contentModificationDate, size: facts?.fileSize, table: ObjectIdentifier(model), rows: model.total ?? 0)
+        let photo: URL? = if case .photo(let file) = thing { file } else { nil }, board = drag.draggingPasteboard
+        let facts = photo.flatMap { try? URL(fileURLWithPath: $0.path).resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) }
+        let key = Key(
+            photo: photo, drag: photo == nil ? drag.draggingSequenceNumber : nil, changed: facts?.contentModificationDate, size: facts?.fileSize,
+            table: ObjectIdentifier(model), rows: model.total ?? 0)
         if let last, last.key == key {
             work = last.work
         } else {
             guard let vault = textView?.heldPage?.openEditor.notes.workspace().vault else { return }
-            let new = PhotoRows(photo, on: model)
+            let new = PhotoRows(photo, on: model) { DropThing.picture(on: board) }
             // No question about a large job in the middle of a drag: it is a no.
             new.start(environment, textGuard: ContextWindowController.textGuard(vault), window: LargeJobWindowBox(nil)) { [weak self] in
                 guard let self, work != nil else { return false }
@@ -219,7 +232,7 @@ final class DropExtension: EditorExtension, DropTaker {
 
     private func draw(_ work: PhotoRows, _ look: Look) {
         ghost.key = look
-        ghost.show(DropGhost(work: work, metrics: look.metrics, gap: look.gap, add: { [weak self] in self?.add() }, close: { [weak self] in self?.stop() }))
+        ghost.show(DropGhost(work: work, metrics: look.metrics, gap: look.gap, add: { [weak self] in self?.add() }, place: { [weak self] in self?.placePath() }, close: { [weak self] in self?.stop() }))
     }
 
     func left(_ target: DropTarget) {
@@ -231,7 +244,25 @@ final class DropExtension: EditorExtension, DropTaker {
 
     func letGo(_ target: DropTarget) {
         guard let work, workTarget === target else { return }
-        if work.stage == .ready { add() } else { work.isLetGo = true }
+        guard work.stage != .ready else { return add() }
+        work.take()
+        caret = textView?.selectedRange()
+        work.addsWithReturn = true
+        work.isLetGo = true
+    }
+
+    /// There are no rows, so the file goes in the note by its path, as any
+    /// other that is dropped there. Below the table, which stays one.
+    func placePath() {
+        guard let work, let photo = work.photo, let view = textView, view.isEditable, !view.hasMarkedText(),
+              let part = view.extensions.lazy.compactMap({ $0 as? NoteTableExtension }).first,
+              let index = part.tables.firstIndex(where: { $0.model === work.model }), part.parts.tables.indices.contains(index) else { return }
+        let text = view.string as NSString, end = min(NSMaxRange(part.parts.tables[index].lines), text.length)
+        let hasBreak = end > 0 && text.character(at: end - 1) == 0x0A
+        stop()
+        view.window?.makeFirstResponder(view)
+        view.insertText(hasBreak ? photo.path + "\n" : "\n" + photo.path, replacementRange: NSRange(location: end, length: 0))
+        view.nameLastStep("Add File Path")
     }
 
     private func add() {
@@ -260,18 +291,18 @@ final class DropExtension: EditorExtension, DropTaker {
         place()
     }
 
-    private func forgetDrag() {
-        drag?.thing?.clean()
-        drag = nil
-    }
+    private func forgetDrag() { drag = nil }
 
     // MARK: - The list beside the page
 
+    /// The page only moves aside for it. Its text must not be laid out anew:
+    /// the table would go somewhere else, away from the pointer. So the list is
+    /// there only where the column of text keeps its whole width.
     private func showList() {
-        // Only where the page keeps the width it is drawn with, and no other
-        // panel is there.
-        guard list == nil, let view = textView, let scroll = view.enclosingScrollView, let content = view.window?.contentView, view.sideRoom == 0,
-              let column = view.textContainer?.size.width, scroll.bounds.width - DropList.width - 120 >= min(column, 600) else { return }
+        guard list == nil, let view = textView, let scroll = view.enclosingScrollView, let content = view.window?.contentView, view.sideRoom == 0 else { return }
+        // What `placePage` leaves beside a column that is as wide as before.
+        let room = min(DropList.width, 2 * view.textContainerInset.width - 120)
+        guard room >= DropList.width - DropList.slack else { return }
         let container: NSView = content is ZenContainerView ? content : scroll
         let hosting = NSHostingView(rootView: DropList())
         hosting.sizingOptions = []
@@ -283,7 +314,7 @@ final class DropExtension: EditorExtension, DropTaker {
             hosting.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -64),
         ])
         list = hosting
-        view.sideRoom = DropList.width
+        view.sideRoom = room
     }
 
     private func hideList() {
@@ -300,14 +331,14 @@ final class DropExtension: EditorExtension, DropTaker {
         popover?.close()
         showing = Task { [weak self, environment, weak host] in
             let name = (source.photo as NSString).lastPathComponent
-            guard let url = await model.find(source, of: row) else {
-                model.notice = "“\(name)” isn’t in your notes anymore."
-                return
+            // Without its photo a row is a note like any other.
+            @MainActor func openNote(_ why: String) {
+                guard !Task.isCancelled, host?.window != nil else { return }
+                model.notice = why
+                model.open?(row.path)
             }
-            guard let cut = try? await environment.cut(url, source.spot) else {
-                model.notice = "“\(name)” couldn’t be opened."
-                return
-            }
+            guard let url = await model.find(source, of: row) else { return openNote("“\(name)” isn’t in your notes anymore.") }
+            guard let cut = try? await environment.cut(url, source.spot) else { return openNote("“\(name)” couldn’t be opened.") }
             guard let self, let host, !Task.isCancelled, host.window != nil else { return }
             let popover = NSPopover()
             popover.behavior = .transient

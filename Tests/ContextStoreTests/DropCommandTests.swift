@@ -16,7 +16,7 @@ import Testing
     }
 
     private func row(_ name: String, words: String = "") -> DroppedRow {
-        DroppedRow(name: name, properties: [.init(key: "severity", value: .text("Medium")), .init(key: "guessed", value: .list(["severity"]))], spot: spot, words: words)
+        DroppedRow(name: name, properties: [.init(key: "severity", value: .text("Medium")), .init(key: "guessed", value: .list(["severity: Medium"]))], spot: spot, words: words)
     }
 
     private func add(_ rows: [DroppedRow], to workspace: Workspace, folder: String = "Findings", photo: DroppedPhoto? = nil) throws -> DroppedRows {
@@ -37,7 +37,7 @@ import Testing
         #expect(made.rows.map(\.path) == ["Findings/Door code.md", "Findings/Shared password.md"] && made.photo == "Findings/notes.png")
         #expect(try Data(contentsOf: workspace.vault.url(forRelativePath: made.photo)) == photo)
         let note = MarkdownDocument(parsing: try text(workspace, made.rows[1].path))
-        #expect(note.value(for: "severity") == "Medium" && note.list(for: "guessed") == ["severity"])
+        #expect(note.value(for: "severity") == "Medium" && note.list(for: "guessed") == ["severity: Medium"])
         #expect(note.value(for: "source") == "notes.png#1,2,30,4")
         #expect(note.body.contains("2. shared password"))
     }

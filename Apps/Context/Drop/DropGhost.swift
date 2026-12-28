@@ -11,6 +11,7 @@ struct DropGhost: View {
     /// Between the rows and the sentence.
     var gap: CGFloat
     var add: () -> Void = {}
+    var place: () -> Void = {}
     var close: () -> Void = {}
 
     private var s: CGFloat { metrics.scale }
@@ -53,7 +54,8 @@ struct DropGhost: View {
                 .accessibilityIdentifier("drop.sentence")
             if work.isLetGo {
                 HStack(spacing: 10) {
-                    if work.stage == .ready { Button("Add \(work.count) ↩") { add() }.buttonStyle(.ctxPrimary).accessibilityLabel("Add \(work.count)").accessibilityIdentifier("drop.add") }
+                    if work.stage == .ready { Button("Add \(work.count)" + (work.addsWithReturn ? " ↩" : "")) { add() }.buttonStyle(.ctxPrimary).accessibilityLabel("Add \(work.count)").accessibilityIdentifier("drop.add") }
+                    if isFailed, work.photo != nil { Button("Add the File’s Path") { place() }.buttonStyle(.ctxOutline).accessibilityIdentifier("drop.place") }
                     Button(isFailed ? "Close" : "Leave it") { close() }.buttonStyle(.ctxOutline).accessibilityIdentifier("drop.close")
                 }
                 .padding(.top, 14 * s)
@@ -105,6 +107,8 @@ struct DropGhost: View {
 /// table: every rule there is, and no other (`DropRule.all`).
 struct DropList: View {
     static let width: CGFloat = 432
+    /// So much nearer than on the board the text may come to it.
+    static let slack: CGFloat = 24
 
     var body: some View {
         let _ = ContextTheme.current

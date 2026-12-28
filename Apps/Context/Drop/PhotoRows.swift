@@ -33,20 +33,45 @@ final class PhotoRows {
     /// The photo was let go before the rows were there. They wait for a yes:
     /// nobody has seen them yet.
     var isLetGo = false { didSet { if isLetGo != oldValue { onChange() } } }
+    /// Return is a yes. Not anymore once the person writes on.
+    var addsWithReturn = true
 
     let model: NoteTableModel
-    let photo: URL
+    /// Nil for a picture that is no file.
+    let photo: URL?
+    @ObservationIgnored private let picture: () -> Data?
+    @ObservationIgnored private var taken: Data?
+    @ObservationIgnored private var isTaken = false
     @ObservationIgnored var onChange: () -> Void = {}
     @ObservationIgnored private var read: ReadPhoto?
     @ObservationIgnored private var task: Task<Void, Never>?
 
-    init(_ photo: URL, on model: NoteTableModel) { (self.photo, self.model) = (photo, model) }
+    /// `picture` gives one that is no file, while it is being dragged.
+    init(_ photo: URL?, on model: NoteTableModel, picture: @escaping () -> Data? = { nil }) { (self.photo, self.model, self.picture) = (photo, model, picture) }
+
+    /// A picture that is no file is there only as long as the drag.
+    func take() { if photo == nil, !isTaken { (taken, isTaken) = (picture(), true) } }
+
+    /// The file to read, and whether it is a copy made for that.
+    private func file() async throws -> (url: URL, isCopy: Bool) {
+        if let photo { return (photo, false) }
+        take()
+        guard let data = taken else { throw ReadPhoto.Failure.noPhoto }
+        taken = nil
+        return (try await DropThing.file(of: data), true)
+    }
+
+    /// The lines with their passwords blacked out, by the same rule as the
+    /// passages of any file.
+    nonisolated static func covered(_ lines: [String]) -> [String] {
+        CoveredPassages(lines.enumerated().map { Passage(id: String($0.offset), text: $0.element, place: "") }).texts.map(\.text)
+    }
 
     /// `mayAsk` is the page's own check, asked again right before sending.
     func start(_ environment: DropEnvironment, textGuard: TextGuard, window: LargeJobWindowBox, mayAsk: @escaping @MainActor () -> Bool) {
         guard task == nil else { return }
         let model = model, photo = photo
-        let sorter = RowSorter(client: environment.client(), textGuard: textGuard, maxTokens: environment.maxTokens())
+        let sorter = RowSorter(client: environment.client(), textGuard: textGuard, coverLines: Self.covered, maxTokens: environment.maxTokens())
         let refusal: @Sendable () async -> AIActionError? = {
             guard await mayAsk() else { return .privateNote }
             return await model.keepsFromAI(photo: photo) ? .privateNote : nil
@@ -57,7 +82,9 @@ final class PhotoRows {
                     try await Task.sleep(for: environment.delay)
                     self?.stage = .reading
                     if let reason = await refusal() { throw reason }
-                    let read = try await environment.read(photo)
+                    guard let file = try await self?.file() else { return }
+                    defer { if file.isCopy { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) } }
+                    let read = try await environment.read(file.url)
                     try Task.checkCancellation()
                     guard !read.lines.isEmpty else { throw RowSortError.noRows }
                     let columns = await model.columnsForAI().filter { $0.words != ["true", "false"] }
@@ -109,14 +136,13 @@ final class PhotoRows {
                 guard let value = row.values[column.key] else { continue }
                 let key = column.key.lowercased().hasPrefix("note.") ? String(column.key.dropFirst(5)) : column.key
                 properties.append(PropertyEntry(key: key, value: .text(value.text)))
-                if value.isGuess { guessed.append(key) }
+                if value.isGuess { guessed.append(PhotoSource.guess(key, value.text)) }
             }
             if !guessed.isEmpty { properties.append(PropertyEntry(key: PhotoSource.guessedKey, value: .list(guessed))) }
             // What a file's name can't say, or leaves out, is kept in the note.
-            let isWhole = row.words.compare(row.name, options: .caseInsensitive) == .orderedSame
-            return DroppedRow(name: row.name, properties: properties, spot: row.spot, words: isWhole ? "" : row.words)
+            return DroppedRow(name: row.name, properties: properties, spot: row.spot, words: row.words == row.name ? "" : row.words)
         }
-        return model.add(new, photo: model.inVault(photo).map { .inVault(path: $0) } ?? .new(name: read.name, data: read.data))
+        return model.add(new, photo: photo.flatMap(model.inVault).map { .inVault(path: $0) } ?? .new(name: read.name, data: read.data))
     }
 
     var count: String { rows.count == 1 ? "1 row" : "\(rows.count) rows" }
@@ -128,7 +154,7 @@ final class PhotoRows {
         case .reading: "Reading the photo…"
         case .ready:
             (isLetGo ? "\(count) read in the photo. " : "Let go to add \(count). ") + (rows.count == 1 ? "It keeps a link to its spot in the photo." : "Each keeps a link to its spot in the photo.")
-        case .failed(let why): why + " Nothing was added. Hold ⌥ while you drop to put the file here as it is."
+        case .failed(let why): why + " Nothing was added."
         }
     }
 
@@ -140,7 +166,7 @@ final class PhotoRows {
         name = name.split(separator: " ").joined(separator: " ")
         while name.count > 100 || name.utf8.count > 180 { name.removeLast() }
         name = name.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-        return name.isEmpty ? "Row" : name.prefix(1).uppercased() + name.dropFirst()
+        return name.isEmpty ? "Row" : name
     }
 
     static func sentence(_ error: Error) -> String {

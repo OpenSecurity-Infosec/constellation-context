@@ -32,6 +32,8 @@ final class ErrorFix {
     private(set) var lines: [Line] = []
     /// The file as it was when the message was dropped.
     private(set) var file = ""
+    /// Return is a yes. Not anymore once the person writes on.
+    var appliesWithReturn = true
     let error: String
     let name: String
     @ObservationIgnored var onChange: () -> Void = {}
@@ -169,7 +171,7 @@ struct FixCard: View {
 
     private func buttons(_ no: String, yes: Bool = false) -> some View {
         HStack(spacing: 10) {
-            if yes { Button("Apply ↩") { apply() }.buttonStyle(.ctxPrimary).accessibilityLabel("Apply").accessibilityIdentifier("drop.fix.apply") }
+            if yes { Button(work.appliesWithReturn ? "Apply ↩" : "Apply") { apply() }.buttonStyle(.ctxPrimary).accessibilityLabel("Apply").accessibilityIdentifier("drop.fix.apply") }
             Button(no) { close() }.buttonStyle(.ctxOutline).accessibilityIdentifier("drop.fix.close")
         }
     }
@@ -189,6 +191,8 @@ final class FixDrop: EditorExtension, DropTaker {
     private var card: PageHost?
     private var drag: (number: Int, error: String?)?
     private(set) var work: ErrorFix?
+    /// Where the caret was when the message was let go.
+    private var caret: NSRange?
 
     init(_ model: CodeFileModel, _ environment: DropEnvironment = .live) { (self.model, self.environment) = (model, environment) }
 
@@ -204,7 +208,12 @@ final class FixDrop: EditorExtension, DropTaker {
             hasNote: { [weak model] in model?.place != nil }))
     }
 
-    func textChanged(edit: TextEdit) { privacy?.textChanged() }
+    func textChanged(edit: TextEdit) {
+        privacy?.textChanged()
+        work?.appliesWithReturn = false
+    }
+
+    func selectionChanged(_ range: NSRange) { if isBusy, range != caret { work?.appliesWithReturn = false } }
     func styling(storage: NSTextStorage, lines: NSRange?) { if lines == nil { privacy?.textChanged() } }
 
     func escape() -> Bool {
@@ -214,7 +223,7 @@ final class FixDrop: EditorExtension, DropTaker {
     }
 
     func keyDown(_ event: NSEvent) -> Bool {
-        guard work?.stage == .ready, [36, 76].contains(event.keyCode), event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
+        guard work?.stage == .ready, work?.appliesWithReturn == true, [36, 76].contains(event.keyCode), event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
         apply()
         return true
     }
@@ -252,6 +261,8 @@ final class FixDrop: EditorExtension, DropTaker {
         guard let work, let view = textView, let vault = model.place?.vault, let refusal = refusal() else { return }
         let fixer = Fixer(client: environment.client(), textGuard: ContextWindowController.textGuard(vault), maxTokens: environment.maxTokens())
         view.window?.makeFirstResponder(view)
+        caret = view.selectedRange()
+        work.appliesWithReturn = true
         work.ask(fixer, file: view.page, window: LargeJobWindowBox(view.window), refusal: refusal)
     }
 

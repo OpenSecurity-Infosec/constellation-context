@@ -217,7 +217,7 @@ struct ShownProperty: Equatable, Identifiable {
 
     /// In the order of the file, which is the person's own.
     static func all(_ document: MarkdownDocument, in header: NSString) -> [ShownProperty] {
-        let guessed = Set(document.list(for: PhotoSource.guessedKey).map { $0.lowercased() })
+        let guessed = document.list(for: PhotoSource.guessedKey).compactMap(PhotoSource.guess)
         return document.keys.compactMap { raw in
             let key = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
             guard !plumbing.contains(key.lowercased()) else { return nil }
@@ -230,7 +230,7 @@ struct ShownProperty: Equatable, Identifiable {
             if key.lowercased() == PhotoSource.key, values.count == 1, let source = PhotoSource(values[0]) {
                 return ShownProperty(key: key, text: (source.photo as NSString).lastPathComponent, place: place)
             }
-            if guessed.contains(key.lowercased()) { return ShownProperty(key: key, text: text + "?", place: place) }
+            if guessed.contains(where: { $0.key.lowercased() == key.lowercased() && [$0.value] == values }) { return ShownProperty(key: key, text: text + "?", place: place) }
             // A word or a name says what it is. A date, a number or a switch
             // needs its name with it: "due Jan 22", "cost 12", "private".
             if values.count == 1, let value = values.first {

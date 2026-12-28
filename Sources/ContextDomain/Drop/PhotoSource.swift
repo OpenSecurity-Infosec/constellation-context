@@ -38,9 +38,17 @@ public struct PhotoSpot: Equatable, Sendable {
 public struct PhotoSource: Equatable, Sendable {
     /// The key in the front matter.
     public static let key = "source"
-    /// Keys of cells whose value was guessed and that the person has neither
-    /// kept nor changed yet. The page shows a "?" behind those.
+    /// The values that were guessed and that the person has neither kept nor
+    /// changed yet, each as `severity: High`. The page shows a "?" behind
+    /// those, as long as the note still says that value.
     public static let guessedKey = "guessed"
+
+    public static func guess(_ key: String, _ value: String) -> String { key + ": " + value }
+
+    public static func guess(_ text: String) -> (key: String, value: String)? {
+        text.range(of: ": ").map { (String(text[..<$0.lowerBound]), String(text[$0.upperBound...])) }
+    }
+
     /// Endings of files the text recognizer reads.
     public static let endings: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff"]
 

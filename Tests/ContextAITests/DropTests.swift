@@ -21,8 +21,35 @@ import Testing
         // As the photo has it, and with the column's own spelling.
         #expect(rows[0].name == "shared password on the lab printer")
         #expect(rows[0].values == ["severity": SortedValue("Medium", isGuess: true), "status": SortedValue("Open", isGuess: true)])
-        // "HIGH" stands in the line, so nobody guessed.
-        #expect(rows[1].values == ["severity": SortedValue("High", isGuess: false), "room": SortedValue("door", isGuess: false)])
+        // "HIGH" stands in the line, so nobody guessed. "door" is part of the
+        // name, and that it is a room is the model's idea.
+        #expect(rows[1].values == ["severity": SortedValue("High", isGuess: false), "room": SortedValue("door", isGuess: true)])
+    }
+
+    /// The same word means something else in the name.
+    @Test func aWordOfTheNameIsNoValueThatWasRead() throws {
+        let request = RowSortRequest(noun: "finding", lines: ["Open port 8080 on the printer", "Low battery in the badge reader - low"], columns: Self.request.columns)
+        let rows = try #require(RowSortReply.parse(answer([
+            ["lines": [1], "name": "Open port 8080 on the printer", "values": ["status": "Open"]],
+            ["lines": [2], "name": "Low battery in the badge reader", "values": ["severity": "Low"]],
+        ]), for: request))
+        #expect(rows[0].values == ["status": SortedValue("Open", isGuess: true)])
+        #expect(rows[1].values == ["severity": SortedValue("Low", isGuess: false)])
+    }
+
+    /// Models write null for what they leave out, and numbers without quotes.
+    @Test func oneOddValueDoesNotLoseTheList() throws {
+        let request = RowSortRequest(noun: "finding", lines: ["Door code - 3", "Guest network", "Badge reader"], columns: [
+            .init(key: "number", title: "Number"), .init(key: "severity", title: "Severity", words: ["High", "Low"]), .init(key: "seen", title: "Seen", words: ["true", "false"]),
+        ])
+        let reply = """
+        {"rows": [{"lines": [1], "name": "Door code", "values": {"number": 3, "severity": null, "seen": true}}, {"lines": ["2"], "name": null, "values": {"severity": ["High"]}},
+        "Badge reader", {"name": "Badge reader"}, {"lines": [-9223372036854775808, 1e30, null, 3], "name": 7, "values": null}]}
+        """
+        let rows = try #require(RowSortReply.parse(reply, for: request))
+        #expect(rows.map(\.name) == ["Door code", "Guest network", "Badge reader"] && rows.map(\.lines) == [[0], [1], [2]])
+        #expect(rows[0].values == ["number": SortedValue("3", isGuess: false), "seen": SortedValue("true", isGuess: true)])
+        #expect(rows[1].values.isEmpty && rows[2].values.isEmpty)
     }
 
     @Test func nothingMadeUpGetsThrough() throws {
@@ -45,15 +72,29 @@ import Testing
     @Test func passwordsAreBlackedOutInWhatIsSent() async throws {
         let fake = FakeModel()
         fake.reply = answer([["lines": [6], "name": "password: hunter2"], ["lines": [5], "name": "guest network"]])
-        let rows = try await RowSorter(client: client(fake), textGuard: Self.open).rows(of: Self.request)
+        let rows = try await RowSorter(client: client(fake), textGuard: Self.open, coverLines: { $0 }).rows(of: Self.request)
         let sent = fake.messages.map { $0["content"] ?? "" }.joined()
         #expect(sent.contains("password: [blacked out]") && !sent.contains("hunter2"))
         #expect(rows.map(\.name) == ["password: hunter2", "guest network"])
     }
 
+    /// The lines are covered together and before they get their numbers.
+    @Test func linesAreCoveredBeforeTheyAreNumbered() async throws {
+        let fake = FakeModel(), request = RowSortRequest(noun: "x", lines: ["Guest wifi password", "Tr0ub4dor", "Door code"], columns: [])
+        fake.reply = answer([["lines": [3], "name": "Door code"]])
+        func sorter(_ cover: @escaping @Sendable ([String]) -> [String]) -> RowSorter { RowSorter(client: client(fake), textGuard: Self.open, coverLines: cover) }
+        let rows = try await sorter { lines in lines.indices.map { $0 > 0 && lines[$0 - 1].hasSuffix("password") ? "[blacked out]" : lines[$0] } }.rows(of: request)
+        #expect(rows.map(\.name) == ["Door code"] && fake.postCalls == 1)
+        let sent = fake.messages.map { $0["content"] ?? "" }.joined()
+        #expect(sent.contains("1. Guest wifi password\n2. [blacked out]\n3. Door code") && !sent.contains("Tr0ub4dor"))
+        // Numbers for other lines would sort the wrong ones.
+        await #expect(throws: RowSortError.noRows) { try await sorter { Array($0.dropLast()) }.rows(of: request) }
+        #expect(fake.postCalls == 1)
+    }
+
     @Test func nothingIsSentWhenItMayNotBe() async throws {
         let fake = FakeModel()
-        let sorter = RowSorter(client: client(fake), textGuard: Self.open)
+        let sorter = RowSorter(client: client(fake), textGuard: Self.open, coverLines: { $0 })
         await #expect(throws: AIActionError.privateNote) { try await sorter.rows(of: .init(noun: "x", lines: ["SECRET"], columns: [])) }
         await #expect(throws: AIActionError.clientData) { try await sorter.rows(of: Self.request, refusal: { .clientData }) }
         await #expect(throws: RowSortError.tooMuch) { try await sorter.rows(of: .init(noun: "x", lines: Array(repeating: "a", count: 201), columns: [])) }
@@ -66,7 +107,7 @@ import Testing
         let fake = FakeModel(), asked = DropCounter()
         fake.reply = answer([["lines": [2], "name": "shared"]])
         await #expect(throws: AIActionError.privateNote) {
-            try await RowSorter(client: client(fake), textGuard: Self.open).rows(of: Self.request, refusal: { asked.next() > 1 ? .privateNote : nil })
+            try await RowSorter(client: client(fake), textGuard: Self.open, coverLines: { $0 }).rows(of: Self.request, refusal: { asked.next() > 1 ? .privateNote : nil })
         }
         #expect(fake.postCalls == 1)
     }
@@ -75,7 +116,7 @@ import Testing
         for reply in ["{\"rows\": []}", "sorry", ""] {
             let fake = FakeModel()
             fake.reply = reply
-            await #expect(throws: (any Error).self) { try await RowSorter(client: client(fake), textGuard: Self.open).rows(of: Self.request) }
+            await #expect(throws: (any Error).self) { try await RowSorter(client: client(fake), textGuard: Self.open, coverLines: { $0 }).rows(of: Self.request) }
         }
     }
 

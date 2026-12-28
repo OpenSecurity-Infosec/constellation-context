@@ -3,46 +3,44 @@ import ContextDomain
 
 /// What is being dragged, as far as a rule knows it.
 enum DropThing: Equatable {
-    /// `isCopy`: it came as a picture and not as a file, and was written to a
-    /// place of its own, which goes when the drop is over.
-    case photo(URL, isCopy: Bool)
+    case photo(URL)
+    /// A picture that is no file, such as one from a web page.
+    case picture
     case error(String)
 
-    var kind: DropRule.Thing {
-        switch self {
-        case .photo: .photo
-        case .error: .error
-        }
-    }
-
     /// One photo and nothing else. Several things at once, and anything that
-    /// is no photo, are dropped as always.
+    /// is no photo, are dropped as always. Only looks at what there is: a large
+    /// picture takes a while to read, and this is on the way of the pointer.
     @MainActor
     static func photo(on board: NSPasteboard) -> DropThing? {
         let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         if let file = files.first {
             guard files.count == 1, PhotoSource.endings.contains(file.pathExtension.lowercased()) else { return nil }
-            return .photo(file, isCopy: false)
+            return .photo(file)
         }
-        guard board.pasteboardItems?.count == 1, let data = png(on: board) else { return nil }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("context-drop-\(UUID().uuidString)", isDirectory: true)
-        let file = folder.appendingPathComponent("Photo.png")
-        do {
+        guard let items = board.pasteboardItems, items.count == 1, items[0].availableType(from: [.png, .tiff]) != nil else { return nil }
+        return .picture
+    }
+
+    /// The picture as it is on the pasteboard.
+    @MainActor
+    static func picture(on board: NSPasteboard) -> Data? {
+        guard let item = board.pasteboardItems?.first, let type = item.availableType(from: [.png, .tiff]) else { return nil }
+        return item.data(forType: type)
+    }
+
+    /// Writes a picture where the text reader can open it, as a PNG. In a
+    /// folder of its own, which the caller takes away again.
+    static func file(of picture: Data) async throws -> URL {
+        try await Task.detached(priority: .userInitiated) {
+            let isPNG = picture.starts(with: [0x89, 0x50, 0x4E, 0x47])
+            guard let data = isPNG ? picture : NSBitmapImageRep(data: picture)?.representation(using: .png, properties: [:]) else { throw ReadPhoto.Failure.noPhoto }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("context-drop-\(UUID().uuidString)", isDirectory: true)
+            let file = folder.appendingPathComponent("Photo.png")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try data.write(to: file)
-        } catch { return nil }
-        return .photo(file, isCopy: true)
-    }
-
-    private static func png(on board: NSPasteboard) -> Data? {
-        if let data = board.data(forType: .png) { return data }
-        return board.data(forType: .tiff).flatMap(NSBitmapImageRep.init(data:))?.representation(using: .png, properties: [:])
-    }
-
-    /// Takes the copy away again.
-    func clean() {
-        guard case .photo(let url, isCopy: true) = self else { return }
-        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            return file
+        }.value
     }
 
     /// Words that some program printed when it went wrong. Strict: other text
