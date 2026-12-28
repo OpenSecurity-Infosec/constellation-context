@@ -433,7 +433,7 @@ import Testing
             notes.held.hear([try #require(desk.vault.relativePath(of: desk.url))])
             await desk.settleHeld()
         }
-        #expect(held.savedBy == "servitor")
+        #expect(held.savedBy == "Servitor")
         held.undoSaved()
         #expect(held.said == nil && held.savedBy == nil)
         #expect(view.window?.firstResponder === view)

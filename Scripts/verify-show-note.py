@@ -716,7 +716,7 @@ def verify_servitor(checkout):
         if result == "saved":
             now = wait(lambda s: s.get("savedBy") and s.get("pending") == 0 and s.get("text") == page(task), 12)
             check("handoff: the saved answer replaces the suggestion without moving the cursor",
-                  now.get("savedBy") == "servitor" and now.get("pending") == 0 and now.get("text") == page(task) and
+                  now.get("savedBy") == "Servitor" and now.get("pending") == 0 and now.get("text") == page(task) and
                   now.get("focus") and all(now.get(k) == cursor.get(k) for k in ("note", "caret", "scroll")), now)
     quit_app()
 
@@ -822,7 +822,7 @@ def verify_turn_undo(project, env):
           (done.stdout + done.stderr)[-1400:])
     answer = original.replace("\nMy notes", "\n  - Servitor: The old mill\nMy notes")
     now = wait(lambda s: s.get("savedBy") and s.get("text") == answer, 12)
-    check("undo: answer arrived above the insertion point", now.get("savedBy") == "servitor" and
+    check("undo: answer arrived above the insertion point", now.get("savedBy") == "Servitor" and
           now.get("text") == answer and now.get("focus") and now.get("caret") == [len(answer), 0], now)
     if not now.get("savedBy"):
         return
@@ -830,7 +830,7 @@ def verify_turn_undo(project, env):
     later = " today"
     typed = order("type", text=later)
     check("undo: later typing kept Undo available", typed.get("text") == answer + later and
-          typed.get("savedBy") == "servitor" and typed.get("focus") and typed.get("caret") == [len(answer + later), 0],
+          typed.get("savedBy") == "Servitor" and typed.get("focus") and typed.get("caret") == [len(answer + later), 0],
           {k: typed.get(k) for k in ("done", "length", "savedBy", "focus", "caret")})
     now = order("undoSaved")
     print("undo timing:", {"seconds": round(time.monotonic() - started, 2),
