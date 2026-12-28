@@ -1020,6 +1020,41 @@ final class CoworkTableDesk {
         #expect(!elsewhere.failed && page.rows == 0)
     }
 
+    /// What the AI saved brings the note into a table that didn't have it. The
+    /// table hears of that after the page does.
+    @Test func aSaveThatBringsARowIsSaid() async throws {
+        let cowork = try CoworkTableDesk(), desk = cowork.desk, search = cowork.table.search
+        defer { cowork.table.close() }
+        try search.write("Findings/Findings.base", search.read("Findings/Findings.base").replacingOccurrences(of: "/docs\")\n", with: "/docs\")\n    - status == \"Open\"\n"))
+        await search.start()
+        let tv = try cowork.table.open(), ai = try await ToolAI(desk.vault.root, may: "writes"), page = try #require(tv.heldPage), model = try await cowork.table.table(tv)
+        let path = CoworkTableDesk.findings + "/Admin page reachable from guest Wi-Fi.md"
+        #expect(model.rows.count == 3 && !model.rows.contains { $0.path == path })
+        await desk.hear(nil)
+        // Notes no table here has: not said, and not kept for longer than a save is said.
+        for i in 0..<3 {
+            try search.write("Scratch/Else \(i).md", "Else one\n")
+            let elsewhere = try await ai.edit("Scratch/Else \(i).md", "one", "two")
+            await desk.hear(elsewhere.turn)
+            #expect(!elsewhere.failed && page.rows == 0)
+        }
+        #expect(page.missed.count == 3)
+        desk.time.pass(HeldPage.savedTime + 1)
+
+        let first = try await ai.edit(path, "status: Retest", "status: Open", more: true)
+        #expect(!first.failed, "\(first.text)")
+        await desk.hear(first.turn)
+        #expect(page.missed.count <= 1)
+        #expect(await search.eventually { desk.pump(0.01); return model.rows.contains { $0.path == path } })
+        await cowork.table.settle()
+        await desk.settleHeld()
+        #expect(page.savedBy == "Claude Code" && page.savedInRow && page.rows == 1)
+        #expect(page.missed.isEmpty)
+        desk.time.pass(HeldPage.savedTime + 1)
+        await desk.settleHeld()
+        #expect(page.savedBy == nil)
+    }
+
     /// Two cells of one row, kept one by one, and one ⌘Z.
     @Test func undoTakesOneOfTwoKeptCellsBack() async throws {
         let cowork = try CoworkTableDesk(), desk = cowork.desk
