@@ -229,9 +229,10 @@ import Testing
         }
     }
 
-    /// Twice the text takes about twice the time. Only this thread's own time
-    /// counts, so a busy Mac makes no difference. Reading everything over
-    /// again would make it four times.
+    /// Twice the text takes about twice the time. Reading everything over
+    /// again would make it four times. Only this thread's own time counts, and
+    /// the least of a few tries: a busy or hot Mac slows down in the middle of
+    /// one, and never makes it faster.
     @Test(arguments: ["the quick brown fox ", "password: ", "password:\n", "password is ", "the password is the thing and ", "password\t", "password\t\t", "host\tuser\tpassword\tmail\tbob\thunter22\t", "\t"]) func timeGrowsWithLength(piece: String) {
         func time(_ megabytes: Int) -> Double {
             let text = String(repeating: piece, count: megabytes * 1_000_000 / piece.utf8.count)
@@ -239,8 +240,13 @@ import Testing
             _ = BlackOut.cover(text)
             return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
         }
-        let one = time(1), two = time(2), four = time(4)
-        #expect(two / one < 3 && four / two < 3 && four / one < 7, "1, 2 and 4 MB took \(one), \(two), \(four) ns")
+        var one = Double.infinity, two = one, four = one
+        func steady() -> Bool { two / one < 3 && four / two < 3 && four / one < 7 }
+        for _ in 0..<5 {
+            (one, two, four) = (min(one, time(1)), min(two, time(2)), min(four, time(4)))
+            if steady() { break }
+        }
+        #expect(steady(), "1, 2 and 4 MB took \(one), \(two), \(four) ns")
     }
 
     /// Each of these made a careless scanner read the same bytes again and
