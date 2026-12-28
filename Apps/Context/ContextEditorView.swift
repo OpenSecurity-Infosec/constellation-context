@@ -613,7 +613,7 @@ final class ContextTextView: NSTextView {
     var keeping: Set<HeldKey> = []
 
     /// Nobody has typed or clicked here since it was opened.
-    private var isUntouched = true
+    private(set) var isUntouched = true
 
     /// Another note: a fresh page with the caret at the end.
     func load(_ text: String) {
@@ -882,7 +882,18 @@ final class ContextTextView: NSTextView {
 
     override func insertText(_ text: Any, replacementRange: NSRange) {
         let range = upToDate(replacementRange)
-        edit { super.insertText(text, replacementRange: range) }
+        edit {
+            let at = range.location == NSNotFound && !hasMarkedText() ? selectedRange() : range, length = textStorage?.length ?? 0
+            let isAtCaret = !hasMarkedText() && at == selectedRange()
+            super.insertText(text, replacementRange: range)
+            guard isAtCaret, !hasMarkedText(), let storage = textStorage else { return }
+            // In a line that comes to show its marks and isn't laid out yet
+            // AppKit puts the caret on the next one.
+            let words = (text as? NSAttributedString)?.string ?? text as? String ?? "", end = at.location + (words as NSString).length
+            guard storage.length == length - at.length + (words as NSString).length, selectedRange() != NSRange(location: end, length: 0),
+                  storage.mutableString.substring(with: NSRange(location: at.location, length: end - at.location)) == words else { return }
+            setSelectedRange(NSRange(location: end, length: 0))
+        }
     }
 
     override func unmarkText() {
@@ -1295,7 +1306,7 @@ final class ContextTextView: NSTextView {
         // Comes back when the button is up, or a drag has begun.
         isMouseSelecting = true
         super.mouseDown(with: event)
-        quiet.didClick(at: convert(event.locationInWindow, from: nil), count: event.clickCount, to: buttonUp())
+        quiet.didClick(at: convert(event.locationInWindow, from: nil), count: event.clickCount, to: buttonUp(), flags: event.modifierFlags)
         isMouseSelecting = false
     }
 

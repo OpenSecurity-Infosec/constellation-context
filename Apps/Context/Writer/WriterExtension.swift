@@ -380,9 +380,11 @@ final class WriterExtension: EditorExtension {
         let height = max(box.height, ghost.height(forWidth: width))
         ghost.frame = NSRect(x: column, y: box.minY, width: width, height: height)
         guard !strip.isHidden else { return height - box.height }
-        strip.frame = NSRect(x: column, y: box.minY + height + WriterStrip.gap, width: width, height: WriterStrip.height)
+        // The board counts from the foot of the line, not of its letters.
+        let gap = WriterStrip.gap + (view.look.isWriting ? view.look.lead : 0)
+        strip.frame = NSRect(x: column, y: box.minY + height + gap, width: width, height: WriterStrip.height)
         strip.needsLayout = true
-        return height - box.height + 2 * WriterStrip.gap + WriterStrip.height
+        return height - box.height + gap + WriterStrip.gap + WriterStrip.height
     }
 
     /// Restyling and resizing move the caret's line without moving the caret,

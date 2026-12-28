@@ -242,7 +242,7 @@ import Testing
     /// Whatever is done to a page, what is on it is what a page opened afresh
     /// with the same text and the same selection has. Asked of the paragraphs
     /// TextKit laid out, not made again for the question.
-    @Test(arguments: [1, 2, 3, 4], [false, true]) func aPageThatIsWorkedOnLooksLikeAFreshOne(seed: UInt64, hasTables: Bool) throws {
+    @Test(arguments: [1, 2, 3, 4, 14, 26], [false, true]) func aPageThatIsWorkedOnLooksLikeAFreshOne(seed: UInt64, hasTables: Bool) throws {
         var state = seed &* 0x9E37_79B9_7F4A_7C15
         func random(_ limit: Int) -> Int {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
@@ -258,6 +258,9 @@ import Testing
                     let words = (paragraph.string as NSString).substring(with: part)
                     line += (font as? NSFont)?.pointSize ?? 18 < 1 ? "<\(words)>" : words
                 }
+                // Whether a row of a table wraps depends on the width of the
+                // page, which is not the same for both.
+                if line.contains("\t") || line.hasPrefix("<") && line.hasSuffix(">") { line = "<row> " + line.filter { !"<>|*_`\t ".contains($0) } }
                 out.append(line)
                 return true
             }
@@ -267,7 +270,7 @@ import Testing
         defer { desk.close() }
         let tv = try desk.overlayView()
         let pieces = ["**", "*", "_", "`", "# ", "\n", "\n\n", "a", " word ", "[[", "]]", "[x](y)", "```\n", "---\n", "**b**", "é", "👩‍👩‍👧"]
-            + (hasTables ? ["|", " | ", "|", "|---|---|\n", "| a | b |\n", "\n| Host | Port |\n| --- | ---: |\n| `gw` | 443 |\n", "|\n", "- a | b"] : [])
+            + (hasTables ? ["|", " | ", "|", "|---|---|\n", "| a | b |\n", "\n| Host | Port |\n| --- | ---: |\n| `gw` | 443 |\n", "|\n", "- a | b", "\n|\n| c | d |\n|---|---|\n"] : [])
         var leftOut = 0
         for step in 0..<150 {
             let length = (tv.string as NSString).length
@@ -293,12 +296,16 @@ import Testing
             }
             let fresh = ContextTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 500))
             fresh.string = tv.string
-            fresh.setSelectedRange(tv.selectedRange())
+            // The row the caret was on when words were selected still shows.
+            fresh.setSelectedRange(NSRange(location: tv.quiet.caret ?? tv.selectedRange().location, length: 0))
             fresh.refreshStyling()
+            fresh.setSelectedRange(tv.selectedRange())
+            #expect(tv.quiet.tables.all.map(\.range) == fresh.quiet.tables.all.map(\.range), "seed \(seed), step \(step): \(done)")
+            // The columns of a table wait until its line is written.
+            if tv.quiet.tables.all.contains(where: \.isStale) { continue }
             let now = laidOut(tv), wanted = laidOut(fresh)
             #expect(now == wanted, "seed \(seed), step \(step): \(done), \(tv.selectedRange())")
             guard now == wanted else { return }
-            #expect(tv.quiet.tables.all.map(\.range) == fresh.quiet.tables.all.map(\.range), "seed \(seed), step \(step): \(done)")
             leftOut += wanted.count { $0.contains("<") }
         }
         #expect(leftOut > 150, "\(leftOut) lines without their marks")
@@ -368,26 +375,49 @@ import Testing
         #expect(drawn(tv, 1) == "the link always expires, or so")
     }
 
+    /// Letters that come before the page is laid out for the caret's new place
+    /// stay together, wherever in the line they are.
+    @Test(arguments: [false, true]) func lettersRightAfterAMoveStayTogether(isPlain: Bool) throws {
+        let desk = try Desk(isPlain ? "Title\none plain line\nend" : Self.obsidian)
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        for (words, offset) in isPlain ? [("plain", 2)] : [("**not** payroll", 7), ("**not** payroll", 3), ("**not** payroll", 15), ("Scope and", 5)] {
+            desk.pump(0.1)
+            let before = tv.string as NSString
+            put(tv, words, after: offset)
+            let place = tv.selectedRange().location
+            for letter in ["x", "y", "z"] { tv.insertText(letter, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+            #expect(tv.string == before.replacingCharacters(in: NSRange(location: place, length: 0), with: "xyz"), "\(words) \(offset)")
+            #expect(tv.selectedRange() == NSRange(location: place + 3, length: 0))
+            tv.stepThroughHistory(undo: true)
+            #expect(tv.string == before as String, "one step")
+            put(tv, "end")
+            tv.setSelectedRange(NSRange(location: before.length, length: 0))
+        }
+    }
+
     // MARK: - The mouse
 
     /// What `mouseDown` does, without AppKit's own loop that waits for the
     /// button: that can stop the main run loop, and then the whole test run
     /// ends early. With CONTEXT_REAL_CLICKS=1 real events go through it; do
     /// that with this suite alone.
-    func click(_ tv: ContextTextView, at point: NSPoint, count: Int = 1) throws {
-        guard ProcessInfo.processInfo.environment["CONTEXT_REAL_CLICKS"] == nil else { return try reallyClick(tv, at: point, count: count) }
+    func click(_ tv: ContextTextView, at point: NSPoint, count: Int = 1, flags: NSEvent.ModifierFlags = []) throws {
+        guard ProcessInfo.processInfo.environment["CONTEXT_REAL_CLICKS"] == nil else { return try reallyClick(tv, at: point, count: count, flags: flags) }
+        let before = tv.selectedRange()
         tv.quiet.willClick(count)
         tv.isMouseSelecting = true
         let caret = NSRange(location: tv.characterIndexForInsertion(at: point), length: 0)
-        tv.setSelectedRange(count == 1 ? caret : tv.selectionRange(forProposedRange: caret, granularity: .selectByWord))
-        if count == 1 { tv.quiet.didClick(at: point) }
+        let taken = count == 1 ? caret : tv.selectionRange(forProposedRange: caret, granularity: .selectByWord)
+        tv.setSelectedRange(flags.contains(.shift) ? NSUnionRange(before, taken) : taken)
+        if count == 1 { tv.quiet.didClick(at: point, flags: flags) }
         tv.isMouseSelecting = false
     }
 
-    func reallyClick(_ tv: ContextTextView, at point: NSPoint, count: Int) throws {
+    func reallyClick(_ tv: ContextTextView, at point: NSPoint, count: Int, flags: NSEvent.ModifierFlags = []) throws {
         let window = try #require(tv.window)
         func event(_ type: NSEvent.EventType) throws -> NSEvent {
-            try #require(NSEvent.mouseEvent(with: type, location: tv.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            try #require(NSEvent.mouseEvent(with: type, location: tv.convert(point, to: nil), modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: type == .leftMouseDown ? 1 : 0))
         }
         nonisolated(unsafe) let down = try event(.leftMouseDown), up = try event(.leftMouseUp)
@@ -645,7 +675,8 @@ import Testing
                     let at = layout.offset(from: layout.documentRange.location, to: fragment.rangeInElement.location)
                     guard at < NSMaxRange(shown), let words = (fragment.textElement as? NSTextParagraph)?.attributedString else { return false }
                     let mark = (words.string as NSString).range(of: "**")
-                    if mark.length > 0, !NSLocationInRange(caret, NSRange(location: at, length: words.length)) {
+                    // Rows stay as they are when all is selected.
+                    if mark.length > 0, tv.quiet.tables.table(at: at) == nil, !NSLocationInRange(caret, NSRange(location: at, length: words.length)) {
                         seen += 1
                         #expect(((words.attribute(.font, at: mark.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 0 > 1) == isShown, "\(part) \(at)")
                     }

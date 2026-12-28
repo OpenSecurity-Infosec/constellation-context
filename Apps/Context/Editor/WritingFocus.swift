@@ -92,8 +92,11 @@ final class WritingFocus: NSObject, EditorExtension {
     }
 
     func styling(storage: NSTextStorage, lines: NSRange?) {
-        // Another note, or no page of writing any more.
-        if view?.look.isWriting != true { end(animated: false) }
+        guard let view else { return }
+        // Another note, in which nobody has written yet, or no page of writing
+        // any more.
+        if view.isUntouched { lastKey = 0 }
+        if view.isUntouched || !view.look.isWriting { end(animated: false) }
     }
 
     func laidOut() { place() }

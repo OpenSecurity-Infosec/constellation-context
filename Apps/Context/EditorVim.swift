@@ -267,6 +267,9 @@ final class EditorVim: NSObject {
 
     private var isShowingVisual = false
 
+    /// The character its commands start from while words are selected.
+    var visualCursor: Int? { engine.mode.isVisual ? engine.cursor : nil }
+
     /// Puts the block on the character the next command starts from.
     func placeCursor() {
         let isShown = !engine.mode.isTyping && hasKeyboard && view.window?.firstResponder === view && !view.hasMarkedText()

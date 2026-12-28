@@ -368,8 +368,9 @@ final class NoteTableExtension: EditorExtension {
         // where it would be without the front matter.
         paragraph.paragraphSpacing += paragraph.paragraphSpacingBefore
         (paragraph.paragraphSpacingBefore, paragraph.lineSpacing) = (0, 0)
-        // The line of properties stands in the space below the title.
-        if look.height > 0 { paragraph.paragraphSpacing += look.height - 21 * scale + Self.spaceBelowProperties * scale }
+        // The line of properties stands in the space below the title. A page of
+        // finished writing has enough of it.
+        if look.height > 0 { paragraph.paragraphSpacing += look.height - 21 * scale + (type.isWriting ? 0 : Self.spaceBelowProperties * scale) }
         storage.setAttributes([.font: ContextTheme.titleFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: paragraph], range: title)
         let hashes = MarkdownMark.heading(storage.mutableString, title)
         guard hashes > 0 else { return }

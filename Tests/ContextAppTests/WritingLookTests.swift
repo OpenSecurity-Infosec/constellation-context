@@ -225,6 +225,20 @@ import Testing
         #expect(!focus.isOn)
     }
 
+    /// In another note nobody has written yet.
+    @Test func anotherNoteOpensClear() throws {
+        let focus = WritingFocus(needs: { .init(everythingClear: false, noMotion: false) })
+        let (desk, tv) = try open(focus: focus)
+        defer { desk.close() }
+        desk.type("x", into: tv)
+        #expect(focus.isOn)
+        tv.load("# Another\n#report\nwords of it\nand more")
+        #expect(tv.look.isWriting && !focus.isOn && focus.sheets.isEmpty)
+        #expect(!tv.subviews.contains { $0 is WritingVeil && !$0.isHidden }, "at once")
+        desk.type("x", into: tv)
+        #expect(focus.isOn)
+    }
+
     @Test func theSheetsTakeNoClickAndSayNothing() throws {
         let focus = WritingFocus(needs: { Self.calm })
         let (desk, tv) = try open(focus: focus)
@@ -311,6 +325,26 @@ import Testing
         defer { tv.setVim(on: false) }
         #expect(tv.vimStatus.columnRatio == CanvasTypography.writingColumnRatio)
         #expect(tv.string == Self.report)
+    }
+
+    /// The line of properties has its place between the title and the words,
+    /// which start where they do on a page without it.
+    @Test func thePropertiesFitUnderTheTitle() async throws {
+        let was = ContextSettings.shared.fontSize
+        defer { ContextSettings.shared.fontSize = was }
+        ContextSettings.shared.fontSize = 18
+        let desk = try TableDesk("---\nclient: Larkspur\nowner: Priya\ntags: [report]\n---\n# What we found\nWe spent two weeks inside.\n\nLast words.\n")
+        defer { desk.close() }
+        await desk.search.start()
+        let tv = try desk.open(), part = try desk.part(tv)
+        #expect(tv.look.isWriting)
+        #expect(await desk.search.eventually { !part.properties.isHidden })
+        await desk.settle()
+        tv.layoutSubtreeIfNeeded()
+        let title = try box(tv, "What we found"), words = try box(tv, "We spent")
+        #expect(part.properties.frame.minY >= title.maxY && part.properties.frame.maxY <= words.minY, "\(title) \(part.properties.frame) \(words)")
+        #expect(abs((words.midY - title.midY) - (23 + 34 + 18)) < 5, "\(title) \(words)")
+        if boardPicturesEnabled, let window = tv.window { try boardPicture(window, 638) }
     }
 
     @Test func whatAnAIWouldChangeIsInThePagesType() async throws {

@@ -10,7 +10,7 @@ final class PageTable {
     fileprivate var rule: Int, rows: Int
     fileprivate(set) var columns: Columns?
     /// Its words changed since the columns were measured.
-    fileprivate var isStale = false
+    fileprivate(set) var isStale = false
     /// The line the caret came to, or was on when the columns were measured
     /// last. While that one is written, the others stay as they are.
     fileprivate var writing: Int?
@@ -150,6 +150,37 @@ final class PageTables {
         return low < all.count && all[low].range.location <= place ? all[low] : nil
     }
 
+    func isRule(at place: Int) -> Bool {
+        guard let table = table(at: place) else { return false }
+        return table.part(at: place) == .rule
+    }
+
+    /// What stays drawn as a table though the selection is on it: the rows
+    /// that are taken as a whole together with other lines, and with them any
+    /// line of dashes.
+    ///
+    /// - Parameter isGoingPast: up or down is on its way, for which a line of
+    ///   dashes is no line.
+    func staysDrawn(isGoingPast: Bool) -> [NSRange] {
+        guard !all.isEmpty, let text = view.textStorage?.mutableString else { return [] }
+        var out: [NSRange] = []
+        for value in view.selectedRanges.map(\.rangeValue) where value.length > 0 || isGoingPast {
+            let first = text.paragraphRange(for: NSRange(location: min(value.location, text.length), length: 0))
+            let last = text.paragraphRange(for: NSRange(location: min(max(value.location, NSMaxRange(value) - 1), text.length), length: 0))
+            let isOne = first == last
+            guard !isOne || isGoingPast else { continue }
+            let from = first.location < value.location ? NSMaxRange(first) : first.location
+            var end = NSMaxRange(last)
+            if end > last.location, text.character(at: end - 1) == 0x0A { end -= 1 }
+            let to = NSMaxRange(value) >= end ? NSMaxRange(last) : last.location
+            for table in all where NSIntersectionRange(table.range, NSUnionRange(first, last)).length > 0 {
+                out.append(NSRange(location: table.range.location + table.rule, length: table.rows - table.rule))
+                if !isOne { out.append(NSIntersectionRange(table.range, NSRange(location: from, length: max(0, to - from)))) }
+            }
+        }
+        return out.filter { $0.length > 0 }
+    }
+
     /// The lines of tables in a part of the text.
     func lines(in part: NSRange) -> [(range: NSRange, part: MarkdownTable.Part)] {
         guard !all.isEmpty, let text = view.textStorage?.mutableString else { return [] }
@@ -203,7 +234,7 @@ final class PageTables {
         // One can only come where there is a bar.
         guard !touched.isEmpty || MarkdownTable.hasBar(text, lines) else { return lines }
 
-        let oldEnd = max(end, touched.map { NSMaxRange($0.range) }.max() ?? 0)
+        var oldEnd = max(end, touched.map { NSMaxRange($0.range) }.max() ?? 0)
         // From where on tables are looked for.
         var from: Int, kept: PageTable?
         if let table = touched.first, lines.location >= table.range.location + table.rows {
@@ -216,17 +247,22 @@ final class PageTables {
                 table.range.length = from - table.range.location
                 table.isStale = true
                 // More than a word came: all of it is to stand in columns now.
-                if isLong(lines, in: text) { table.writing = nil }
+                if isLong(lines, in: text) || from > max(old, end) { table.writing = nil }
             }
             if from == old, touched.count == 1, from >= end || !MarkdownTable.hasBar(text, NSRange(location: from, length: end - from)) { return lines }
         } else {
             // The line above becomes a head when dashes come in under it.
             from = min(touched.first?.range.location ?? .max, lines.location > 0 ? text.lineRange(for: NSRange(location: lines.location - 1, length: 0)).location : 0)
         }
+        // A row that joins two tables makes the lower one's lines rows of the
+        // upper one.
+        let joined = kept.map { kept in all.filter { $0 !== kept && NSLocationInRange($0.range.location, kept.range) } } ?? []
+        if !joined.isEmpty { kept?.writing = nil }
+        oldEnd = max(oldEnd, joined.map { NSMaxRange($0.range) }.max() ?? 0)
         let found = MarkdownTable.tables(in: text, NSRange(location: from, length: max(0, oldEnd - from)), skipping: plain.meets).map { PageTable($0, in: text) }
         let last = max(oldEnd, from, found.map { NSMaxRange($0.range) }.max() ?? 0)
         // Also those further down whose lines are rows of another one now.
-        let gone = all.filter { table in table !== kept && (touched.contains { $0 === table } || (from..<max(from, last)).contains(table.range.location)) }
+        let gone = all.filter { table in table !== kept && ((touched + joined).contains { $0 === table } || (from..<max(from, last)).contains(table.range.location)) }
         if kept == nil, gone.map(\.range) == found.map(\.range) {
             for (old, new) in zip(gone, found) { (old.rule, old.rows, old.isStale) = (new.rule, new.rows, true) }
             return lines
@@ -489,7 +525,8 @@ final class PageTables {
             let names = columns.names, wide = min(ceil(names.map { $0.length > 0 ? $0.size().width : 0 }.max() ?? 0) + 1, columns.width * 0.4), left = wide + 14 * scale
             var y: CGFloat = 0
             for (index, cell) in read.cells.enumerated() where cell.words.length > 0 {
-                let name = names[index].length > 0 ? set(names[index], x: 0, y: y, width: wide, words: nil) : 0
+                // Smaller letters sit lower in a line of the same height.
+                let name = names[index].length > 0 ? set(names[index], x: 0, y: y + font.descender - ContextTheme.tableFont(isHead: true).descender, width: wide, words: nil) : 0
                 let value = set(texts[index], x: left + indent(index), y: y, width: columns.width - left - indent(index), words: cell.words)
                 if let color = color(index) { line.dots.append((NSPoint(x: left, y: room + y + tall / 2), color)) }
                 y += max(name, value)

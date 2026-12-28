@@ -326,11 +326,186 @@ import Testing
         tv.setSelectedRange(NSRange(location: (Self.findings as NSString).range(of: "\n\n|").location + 1, length: 0))
         var lines: [Int] = []
         func number() -> Int { text.substring(to: tv.selectedRange().location).components(separatedBy: "\n").count - 1 }
-        for _ in 0..<7 { tv.moveDown(nil); lines.append(number()) }
-        #expect(lines == lines.sorted() && lines.last == 9, "\(lines)")
-        #expect(Set(lines).isSuperset(of: [3, 5, 6, 7, 8]))
-        for _ in 0..<7 { tv.moveUp(nil) }
-        #expect(number() <= 2)
+        let foot = text.range(of: "Tom has").location, before = try #require(tv.top(of: foot))
+        for _ in 0..<6 {
+            tv.moveDown(nil)
+            lines.append(number())
+            marks.lay(tv)
+            #expect(tv.top(of: foot) == before, "the words below don't move: \(lines)")
+        }
+        // Not to the line of dashes, which isn't there to be seen.
+        #expect(lines == [3, 5, 6, 7, 8, 9], "\(lines)")
+        lines = []
+        for _ in 0..<7 { tv.moveUp(nil); lines.append(number()) }
+        #expect(lines == [8, 7, 6, 5, 3, 2, 1], "\(lines)")
+        // The same with Shift.
+        tv.setSelectedRange(NSRange(location: text.range(of: "| Finding").location + 4, length: 0))
+        let start = tv.selectedRange().location
+        lines = []
+        for _ in 0..<3 {
+            tv.moveDownAndModifySelection(nil)
+            #expect(tv.selectedRange().location == start)
+            lines.append(text.substring(to: NSMaxRange(tv.selectedRange())).components(separatedBy: "\n").count - 1)
+            marks.lay(tv)
+            #expect(tv.top(of: foot) == before)
+        }
+        #expect(lines == [5, 6, 7], "\(lines)")
+        // Sideways it can be reached, to be changed.
+        tv.setSelectedRange(NSRange(location: text.range(of: "| Password").location, length: 0))
+        tv.moveLeft(nil)
+        #expect(marks.drawn(tv, 4) == "| --- | --- | ---: |")
+        tv.moveDown(nil)
+        #expect(number() == 5 && marks.drawn(tv, 4) == "")
+    }
+
+    /// With the dashes as the last line there is nowhere else to go.
+    @Test func downInATableWithoutRows() throws {
+        let (desk, tv) = try open("Title\n\n| a | b |\n|---|---|")
+        defer { desk.close() }
+        marks.put(tv, "a |")
+        for _ in 0..<2 { tv.moveDown(nil) }
+        #expect(tv.selectedRange().location > (tv.string as NSString).range(of: "|---").location)
+        #expect(marks.drawn(tv, 3) == "|---|---|")
+        tv.moveUp(nil)
+        #expect(marks.drawn(tv, 3) == "")
+    }
+
+    // MARK: - The page stands still
+
+    static let twoTables = "# Larkspur\n#blog\nWhat we found.\n\n| Finding | Severity | Evidence |\n| --- | --- | --- |\n| Password reset link never expires, and that is only the first of all the things that are wrong with it | High | No TTL on the token, and nobody was told |\n| VPN | Low | Banner |\n\nThe words between the two.\n\n| Host | Port |\n|---|---|\n| the gateway of the whole company, which stands in the cellar behind two doors | 443 |\n| jump box | 22 |\n\nTom has the rest.\n"
+
+    /// Selecting everything on a page at its top, and letting go again. Every
+    /// line stays where it is, whichever one the caret is on.
+    @Test(arguments: [CGFloat(420), 640, 1180], [false, true]) func selectingAllLeavesTheTablesAsTheyAre(width: CGFloat, isWriting: Bool) throws {
+        let (desk, tv) = try open(isWriting ? Self.twoTables : Self.twoTables.replacingOccurrences(of: "#blog", with: "a blog"), width: width)
+        defer { desk.close() }
+        #expect(tv.look.isWriting == isWriting && tv.quiet.tables.all.count == 2)
+        let text = tv.string as NSString
+        for words in ["Tom has", "What we", "words between", "VPN", "reset link", "gateway", "Finding |", "| --- |"] {
+            marks.put(tv, words, after: 2)
+            desk.pump(0.05)
+            let caret = tv.selectedRange(), before = marks.frames(tv), place = tv.enclosingScrollView?.contentView.bounds.minY
+            for selection in [NSRange(location: 0, length: text.length), caret, NSRange(location: 2, length: text.length - 4), caret] {
+                tv.setSelectedRange(selection)
+                desk.pump(0.02)
+                #expect(marks.frames(tv) == before, "\(words) \(selection)")
+                #expect(tv.enclosingScrollView?.contentView.bounds.minY == place)
+            }
+        }
+        // The rows are still a table, and all of the text is taken.
+        marks.put(tv, "Tom has")
+        tv.setSelectedRange(NSRange(location: 0, length: text.length))
+        #expect(marks.drawn(tv, 5) == "" && marks.drawn(tv, 12) == "")
+        #expect(tv.attributedSubstring(forProposedRange: tv.selectedRange(), actualRange: nil)?.string == tv.string)
+        // One row by itself shows its Markdown.
+        tv.setSelectedRange(text.lineRange(for: text.range(of: "| VPN")))
+        #expect(marks.drawn(tv, 7) == "| VPN | Low | Banner |")
+    }
+
+    /// The caret is out of sight, and the first line that shows is a row that
+    /// is partly scrolled away.
+    @Test(arguments: [false, true], [CGFloat(20), 45, 70]) func selectingAllInTheMiddleOfATable(isWriting: Bool, off: CGFloat) throws {
+        let rows = (0..<40).map { "| Row \($0) says a good deal more than anyone wants to know about it | High | No TTL on the token, and nobody was told of it |" }
+        let (desk, tv) = try open("# Title\n\(isWriting ? "#blog" : "blog")\n\n| Finding | Severity | Evidence |\n|---|---|---|\n" + rows.joined(separator: "\n") + "\n\n" + String(repeating: "words\n", count: 40) + "end", width: 420)
+        defer { desk.close() }
+        let clip = try #require(tv.enclosingScrollView?.contentView), text = tv.string as NSString
+        for caret in [NSRange(location: 3, length: 0), text.range(of: "Row 3 "), text.range(of: "Row 35 "), NSRange(location: text.length, length: 0)] {
+            tv.setSelectedRange(NSRange(location: caret.location, length: 0))
+            desk.pump(0.05)
+            marks.lay(tv)
+            tv.scroll(by: try #require(tv.top(of: text.range(of: "| Row 15 ").location)) + off - clip.bounds.minY)
+            desk.pump(0.1)
+            let middle = text.range(of: "| Row 18 ").location
+            func top() throws -> CGFloat { try #require(tv.top(of: middle)) - clip.bounds.minY }
+            let before = try top()
+            try #require(before > 0 && before < clip.bounds.height)
+            for selection in [NSRange(location: 0, length: text.length), NSRange(location: caret.location, length: 0), NSRange(location: 1, length: text.length - 2), NSRange(location: 3, length: 0)] {
+                tv.setSelectedRange(selection)
+                desk.pump(0.1)
+                let after = try top()
+                #expect(abs(after - before) < 2, "\(caret) \(selection): \(before) \(after)")
+            }
+        }
+    }
+
+    /// The caret leaves a row that is partly scrolled away, and comes to one.
+    /// Its height changes, and the lines below it stay.
+    @Test(arguments: [CGFloat(20), 45, 60]) func aRowThatIsHalfInSight(off: CGFloat) throws {
+        let rows = (0..<40).map { "| Row \($0) says a good deal more than anyone wants to know about it, and then some more | High | No |" }
+        let (desk, tv) = try open("# Title\n\n| Finding | Severity | Evidence |\n|---|---|---|\n" + rows.joined(separator: "\n") + "\n\nend", width: 420)
+        defer { desk.close() }
+        let clip = try #require(tv.enclosingScrollView?.contentView), text = tv.string as NSString
+        let row = text.range(of: "| Row 15 "), middle = text.range(of: "| Row 18 ").location, far = NSRange(location: 3, length: 0)
+        for (from, to) in [(NSRange(location: row.location + 3, length: 0), far), (far, NSRange(location: row.location + 3, length: 0))] {
+            tv.setSelectedRange(from)
+            desk.pump(0.05)
+            marks.lay(tv)
+            tv.scroll(by: try #require(tv.top(of: row.location)) + off - clip.bounds.minY)
+            desk.pump(0.1)
+            func top() throws -> CGFloat { try #require(tv.top(of: middle)) - clip.bounds.minY }
+            let before = try top(), tall = try line(tv, "| Row 15 ").layoutFragmentFrame.height
+            tv.setSelectedRange(to)
+            desk.pump(0.1)
+            let after = try top()
+            #expect(try line(tv, "| Row 15 ").layoutFragmentFrame.height != tall)
+            #expect(abs(after - before) < 2, "\(from): \(before) \(after)")
+        }
+    }
+
+    /// A row that joins two tables: the lower one's lines are rows of the
+    /// upper one now, and no table of their own.
+    @Test func aTableThatIsSwallowedIsGone() throws {
+        let (desk, tv) = try open("Title\n\n| a | b |\n|---|---|\n| one | two |\n\n|\n| x | y |\n| c | d |\n|---|---|\n| three | four |\n\nend")
+        defer { desk.close() }
+        #expect(tv.quiet.tables.all.count == 2)
+        let written = tv.string
+        tv.setSelectedRange(NSRange(location: (written as NSString).range(of: "\n\n|\n").location + 1, length: 0))
+        tv.deleteForward(nil)
+        let text = tv.string as NSString
+        #expect(text.contains("| one | two |\n|\n| x | y |\n| c | d |"))
+        #expect(tv.quiet.tables.all.map(\.range) == MarkdownTable.tables(in: text, NSRange(location: 0, length: text.length)))
+        #expect(tv.quiet.tables.all.count == 1)
+        // What was its head is set as a row.
+        #expect(tv.textStorage?.attribute(.font, at: text.range(of: "c | d").location, effectiveRange: nil) as? NSFont == ContextTheme.tableFont())
+        tv.stepThroughHistory(undo: true)
+        #expect(tv.string == written && tv.quiet.tables.all.count == 2)
+    }
+
+    /// With ⇧ a click makes the selection longer, also into a cell that is
+    /// drawn by itself.
+    @Test(arguments: [CGFloat(480), 1180]) func aClickWithShiftGoesOnWithTheSelection(width: CGFloat) throws {
+        let long = String(repeating: "many words that go on ", count: 14) + "to the end"
+        let (desk, tv) = try open("Title\nabove the table\n\n| Words | More |\n|---|---|\n| \(long) | see https://example.com/a |\n| short | cell |\n\nbelow it", width: width)
+        defer { desk.close() }
+        let text = tv.string as NSString, above = text.range(of: "the table").location, below = text.range(of: "low it").location, letter = text.range(of: "go on").location
+        var opened = 0
+        tv.onOpenURL = { _ in opened += 1 }
+        func point() throws -> NSPoint {
+            let fragment = try line(tv, "many words"), cell = try #require(fragment.line?.cells.first { $0.words != nil }), words = text.range(of: long).location
+            #expect((fragment.line?.rows ?? 0) > 1)
+            let storage = NSTextStorage(attributedString: cell.text), layout = NSLayoutManager(), container = NSTextContainer(size: NSSize(width: cell.frame.width, height: 0))
+            container.lineFragmentPadding = 0
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+            let box = layout.boundingRect(forGlyphRange: NSRange(location: letter - words, length: 1), in: container)
+            return NSPoint(x: tv.textContainerOrigin.x + cell.frame.minX + box.minX + box.width * 0.2, y: tv.textContainerOrigin.y + fragment.layoutFragmentFrame.minY + cell.frame.minY + box.midY)
+        }
+        for (start, wanted) in [
+            (NSRange(location: above, length: 0), NSRange(location: above, length: letter - above)), (NSRange(location: below, length: 0), NSRange(location: letter, length: below - letter)),
+            (NSRange(location: above, length: 5), NSRange(location: above, length: letter - above)), (NSRange(location: below - 2, length: 4), NSRange(location: letter, length: below + 2 - letter)),
+        ] {
+            tv.setSelectedRange(NSRange(location: text.length, length: 0))
+            marks.lay(tv)
+            tv.setSelectedRange(start)
+            marks.lay(tv)
+            try marks.click(tv, at: point(), flags: .shift)
+            #expect(tv.selectedRange() == wanted, "\(start)")
+        }
+        // Without it, it is a click.
+        tv.setSelectedRange(NSRange(location: above, length: 5))
+        marks.lay(tv)
+        try marks.click(tv, at: point())
+        #expect(tv.selectedRange() == NSRange(location: letter, length: 0) && opened == 0)
     }
 
     @Test func vimIsOnTheTextItself() throws {
@@ -359,9 +534,13 @@ import Testing
         }
         let many = "# Hosts\n\n| Host | Port | Service | Version | Owner | Severity | State | Since |\n|" + String(repeating: "---|", count: 8)
             + "\n| gateway | 443 | https | 9.1.4 build 2207 | Priya | High | open | March |\n| jump box | 22 | ssh | 9.6 | Tom | Low | closed | |\n\nend"
-        for (name, text, width) in [("table-narrow", Self.findings, CGFloat(480)), ("table-stack", many, 420)] {
-            let (desk, _) = try open(text, width: width)
+        for (name, text, width) in [("table-narrow", Self.findings, CGFloat(480)), ("table-stack", many, 420), ("table-all", Self.findings, 480)] {
+            let (desk, tv) = try open(text, width: width)
             defer { desk.close() }
+            if name == "table-all" {
+                tv.selectAll(nil)
+                desk.pump(0.2)
+            }
             guard let folder = ProcessInfo.processInfo.environment["CONTEXT_BOARD_DIR"] else { return }
             try windowPicture(desk.controller.window).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
         }
