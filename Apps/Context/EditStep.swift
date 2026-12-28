@@ -14,6 +14,8 @@ struct EditStep: Equatable {
     /// An AI's changes to this page that this step kept: they wait again
     /// after ⌘Z.
     var kept: Set<HeldKey> = []
+    /// Does such a change again, once it was taken back. Nil when it can't be.
+    var again: StepAgain?
     /// Vim's cursor and marks from before one of its steps.
     var vim: VimMoment?
     /// Vim's step isn't over: one stay in insert mode is one step.
@@ -78,6 +80,12 @@ struct EditStep: Equatable {
             undone[i].edit = fitted.weak
             change = fitted.strong
         }
-        return (steps.filter { !$0.edit.isEmpty || $0.isElsewhere }, undone.filter { !$0.edit.isEmpty })
+        return (steps.filter { !$0.edit.isEmpty || $0.isElsewhere }, undone.filter { !$0.edit.isEmpty || $0.isElsewhere })
     }
+}
+
+final class StepAgain: Equatable {
+    let run: @MainActor () -> Void
+    init(_ run: @escaping @MainActor () -> Void) { self.run = run }
+    static func == (a: StepAgain, b: StepAgain) -> Bool { a === b }
 }

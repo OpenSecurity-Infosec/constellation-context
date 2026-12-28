@@ -602,6 +602,9 @@ final class ContextTextView: NSTextView {
     /// Undoes changes accepted here to other notes. ⌘Z goes there in its turn,
     /// and when this page has no steps left.
     weak var undoElsewhere: UndoManager?
+    /// Set while one of them is taken back, by those that ⇧⌘Z can do again.
+    var again: StepAgain?
+    private var isDoingAgain = false
 
     /// What is being kept on this page right now, for the step that makes.
     var keeping: Set<HeldKey> = []
@@ -899,7 +902,8 @@ final class ContextTextView: NSTextView {
         steps.append(step)
         // Each outside change moves every step, so there is an end to them.
         if steps.count > 500 { steps.removeFirst() }
-        undone = []
+        // Doing one again leaves those that were taken back before it.
+        if !isDoingAgain { undone = [] }
     }
 
     /// An AI's change to another note, accepted while this page was open.
@@ -956,8 +960,22 @@ final class ContextTextView: NSTextView {
         willEdit?()
         isTypingRun = false
         if isUndo, steps.last?.isElsewhere ?? true {
-            _ = steps.popLast()
+            let step = steps.popLast()
+            again = nil
             if undoElsewhere?.canUndo == true { undoElsewhere?.undo() }
+            if var step, let again {
+                step.again = again
+                undone.append(step)
+            }
+            again = nil
+            return
+        }
+        if !isUndo, let step = undone.last, step.isElsewhere {
+            undone.removeLast()
+            isDoingAgain = true
+            // It records a step of its own when it could be done.
+            step.again?.run()
+            isDoingAgain = false
             return
         }
         guard var step = isUndo ? steps.popLast() : undone.popLast() else { return }

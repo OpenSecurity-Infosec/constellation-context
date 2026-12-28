@@ -69,10 +69,22 @@ public struct Fixer: Sendable {
         if let reason = await refusal() { throw reason }
         guard !textGuard.holdsMark(answer) else { throw AIActionError.blackedOutReply }
         let json = answer.firstIndex(of: "{").flatMap { start in answer.lastIndex(of: "}").flatMap { start < $0 ? String(answer[start...$0]) : nil } } ?? ""
-        switch AskReplyParser.parse("CHANGE\n" + json, subject: request.file, canChange: true, holdsMark: textGuard.holdsMark) {
-        case .change(let summary, let changes): return ProposedFix(summary: summary, changes: changes, fixed: Self.apply(changes, to: request.file))
+        func parse(_ file: String) -> AskReply { AskReplyParser.parse("CHANGE\n" + json, subject: file, canChange: true, holdsMark: textGuard.holdsMark) }
+        // A model mostly writes ordinary line ends, whatever the file has.
+        let plain = request.file.replacingOccurrences(of: "\r\n", with: "\n"), isWindows = plain != request.file && Self.windows(plain) == request.file
+        var reply = parse(request.file)
+        if isWindows, case .answer = reply { reply = parse(plain) }
+        switch reply {
+        case .change(let summary, var changes):
+            if isWindows { changes = changes.map { AskChange(find: Self.windows($0.find), replace: Self.windows($0.replace), why: $0.why) } }
+            return ProposedFix(summary: summary, changes: changes, fixed: Self.apply(changes, to: request.file))
         case .answer: throw FixError.noFix(Self.summary(answer))
         }
+    }
+
+    /// Every line ends as Windows has it.
+    private static func windows(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
     }
 
     /// Each `find` is in the text once, and none overlaps another.

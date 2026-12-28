@@ -98,6 +98,29 @@ import Testing
         #expect(throws: (any Error).self) { try add([row("E")], to: workspace, photo: .inVault(path: "Photos/none.jpg")) }
     }
 
+    /// The first drop put the photo there, and the rows of the second need it.
+    @Test func undoLeavesThePhotoOfALaterDrop() throws {
+        let (workspace, root) = try bench()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try add([row("A")], to: workspace), second = try add([row("B")], to: workspace)
+        try workspace.apply(.drop(.takeBack(first)))
+        #expect(files(workspace) == ["B.md", "notes.png"])
+        try workspace.apply(.drop(.takeBack(second)))
+        #expect(files(workspace) == ["notes.png"])
+    }
+
+    /// Keeping the guesses takes their key out, and an undo puts it back.
+    @Test func aRowIsTheSameOnceItsGuessesWereKeptAndThatWasUndone() throws {
+        let (workspace, root) = try bench()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let made = try add([row("A")], to: workspace), path = made.rows[0].path, before = try text(workspace, path)
+        guard case .changed(_, let key, let was) = try workspace.apply(.property(.set(path: path, key: "guessed", value: .remove))) else { throw WorkspaceError.notWritable }
+        try workspace.apply(.property(.set(path: path, key: key, value: was)))
+        #expect(try text(workspace, path) == before)
+        try workspace.apply(.drop(.takeBack(made)))
+        #expect(files(workspace).isEmpty)
+    }
+
     @Test func nothingGoesIntoALinkedVault() throws {
         let (workspace, root) = try bench()
         defer { try? FileManager.default.removeItem(at: root) }
