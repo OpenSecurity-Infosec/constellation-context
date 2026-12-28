@@ -73,6 +73,36 @@ struct RefreshPlannerTests {
         #expect(RefreshPlanner.next(rule(.every(minutes: 30)), past, now: at(21, 8), calendar: calendar) == at(21, 8, 30))
     }
 
+    @Test("Nothing remembered lies ahead once the clock was put back")
+    func caughtUp() {
+        var past = RefreshPast(anchor: at(31, 8))
+        (past.changedAt, past.checkedAt) = (at(30, 8), at(31, 8))
+        let now = RefreshPlanner.caughtUp(past, now: at(21, 8))
+        #expect(now.anchor == at(21, 8) && now.changedAt == at(21, 8) && now.checkedAt == at(21, 8))
+        #expect(RefreshPlanner.caughtUp(past, now: at(31, 9)) == past)
+    }
+
+    @Test("On the nights the clocks change a job runs once, at any hour")
+    func clocksChange() throws {
+        for (month, day) in [(3, 6), (10, 30)] {
+            let start = try #require(calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: 12)))
+            for hour in 0..<4 {
+                var past = RefreshPast(anchor: start), days: [Int] = []
+                for _ in 0..<4 {
+                    let next = try #require(RefreshPlanner.next(rule(.daily(hour: hour, weekdaysOnly: false)), past, now: past.anchor, calendar: calendar))
+                    days.append(calendar.component(.day, from: next))
+                    past = RefreshPlanner.after(.done, past, now: next.addingTimeInterval(1))
+                }
+                #expect(days == (month == 3 ? [7, 8, 9, 10] : [31, 1, 2, 3]), "at \(hour)")
+            }
+        }
+        // 1 November 2026, the Sunday it is.
+        let saturday = try #require(calendar.date(from: DateComponents(year: 2026, month: 10, day: 31, hour: 12))), weekly = rule(.weekly(weekday: 1, hour: 1))
+        let first = try #require(RefreshPlanner.next(weekly, RefreshPast(anchor: saturday), now: saturday, calendar: calendar))
+        let second = try #require(RefreshPlanner.next(weekly, RefreshPast(anchor: first), now: first, calendar: calendar))
+        #expect(calendar.component(.day, from: first) == 1 && calendar.component(.day, from: second) == 8)
+    }
+
     @Test("A change is looked at once it is quiet, and without one there is nothing to do")
     func change() {
         var past = RefreshPast(anchor: at(21, 8))

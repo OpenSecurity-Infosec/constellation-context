@@ -806,6 +806,24 @@ The last paragraph has no newline
         #expect(states.withLock { $0 } == [.kept])
     }
 
+    /// Three saves put back by hand look cut short for good. A program that
+    /// never lets go of the lock is waited for once, not once for each.
+    @Test func theListWaitsOnceForAnotherProgram() throws {
+        let b = TurnBench()
+        for n in 1...3 {
+            let path = "Scratch/Note \(n).md"
+            try b.put(page, at: path)
+            try b.edit([("cookies", "tokens")], at: path, turn: "t-\(n)", saving: .rightAway)
+            try b.put(page, at: path)
+        }
+        #expect(b.ws.agentTurns().turns.map { $0.changes.map(\.state) } == [[.waiting], [.waiting], [.waiting]])
+        try TurnFiles(vault: b.vault).locked {
+            let start = ContinuousClock.now
+            #expect(b.ws.agentTurns(patience: .seconds(1)).turns.count == 3)
+            #expect(ContinuousClock.now - start < .milliseconds(2_500))
+        }
+    }
+
     @Test func damagedRecordsAreListedByID() throws {
         let b = TurnBench()
         try b.put(page)

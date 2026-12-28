@@ -151,6 +151,44 @@ final class MadeUpVault: VaultConnector {
         #expect(copy() == edited + "Again.\n")
     }
 
+    @Test("A look from another vault that has the same words doesn't cost an edit made over there")
+    func lookedAtFromAnotherVault() async throws {
+        let b = try await skills()
+        defer { b.end() }
+        try await b.shelf.put("client-report", in: "claude-code")
+        try await b.shelf.put("severity-words", in: "claude-code")
+        let runner = try runner(SkillCopyJob(shelf: { b.shelf })), edited = SkillBench.report + "\nEdited over there.\n"
+        _ = await runner.run("skills")
+        try b.write("client-report/SKILL.md", edited, in: b.claude)
+        let second = b.folder.appendingPathComponent("second", isDirectory: true)
+        try b.write("Skills/client-report/SKILL.md", edited, in: second)
+        let shelf = SkillShelf(root: second, places: SkillPlaces(index: b.folder.appendingPathComponent("support/index.sqlite"), claude: b.claude, registry: .standard))
+        defer { shelf.close() }
+        #expect(await shelf.standing("client-report").copies.map(\.state) == [.same])
+        _ = await shelf.card("client-report")
+        try b.write("Skills/severity-words/SKILL.md", SkillBench.words + "\nMore.\n")
+        #expect(await runner.run("skills")?.changes == 1)
+        try b.write("Skills/client-report/SKILL.md", SkillBench.report + "\nMine.\n")
+        #expect(await runner.run("skills")?.changes == 0)
+        #expect(b.text("client-report/SKILL.md", in: b.claude) == edited)
+    }
+
+    @Test("When an edit over there is taken back, the copy is brought up although nothing changed here")
+    func editTakenBack() async throws {
+        let b = try await skills()
+        defer { b.end() }
+        try await b.shelf.put("client-report", in: "claude-code")
+        let runner = try runner(SkillCopyJob(shelf: { b.shelf })), mine = SkillBench.report + "\nMine.\n"
+        try b.write("client-report/SKILL.md", SkillBench.report + "\nTheirs.\n", in: b.claude)
+        try b.write("Skills/client-report/SKILL.md", mine)
+        #expect(await runner.run("skills")?.changes == 0)
+        #expect(await runner.run("skills")?.outcome == .unchanged)
+        try b.write("client-report/SKILL.md", SkillBench.report, in: b.claude)
+        #expect(await runner.run("skills")?.changes == 1)
+        #expect(b.text("client-report/SKILL.md", in: b.claude) == mine)
+        #expect(await runner.run("skills")?.outcome == .unchanged)
+    }
+
     // MARK: Projects with linked notes
 
     @Test("A linked note that changed makes the project's file again, and one that didn't doesn't")
@@ -197,6 +235,36 @@ final class MadeUpVault: VaultConnector {
         #expect(failed?.outcome == .failed && !file().contains("Friday"))
         #expect(await runner.run("linkedNotes")?.changes == 1)
         #expect(file().contains("Friday"))
+    }
+
+    @Test("The disk with a linked vault is not there: the file keeps its notes, and a note that is really gone goes")
+    func diskAway() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-linked-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = root.appendingPathComponent("disk", isDirectory: true), away = root.appendingPathComponent("away", isDirectory: true), folder = disk.appendingPathComponent("Notes", isDirectory: true)
+        try SampleFiles.write(Data("# Kickoff\n\nWe start on Monday.\n".utf8), "Kickoff.md", in: folder)
+        let workspace = Workspace(vault: BaseVault(root: root.appendingPathComponent("base", isDirectory: true))), service = ProjectContextService()
+        _ = try workspace.apply(.createProject(name: "Larkspur"))
+        _ = try workspace.apply(.attachReference(project: "Larkspur", ProjectReference(ref: VaultNoteRef(vaultID: "o", noteID: "Kickoff.md"), title: "Kickoff")))
+        let project = workspace.project("Larkspur")
+        // Made anew for each run, as the app does.
+        let runner = try runner(LinkedNotesJob(
+            projects: { workspace.projects.map(workspace.project) }, connectors: { ["o": ObsidianConnector(id: "o", displayName: "O", root: folder)] },
+            write: { try await service.refreshNow($0, workspace: workspace, connectors: $1) }))
+        func hasNote() -> Bool { (try? String(contentsOf: project.output, encoding: .utf8))?.contains("We start on Monday.") == true }
+        #expect(await runner.run("linkedNotes")?.changes == 1)
+        #expect(hasNote())
+
+        try FileManager.default.moveItem(at: disk, to: away)
+        let run = await runner.run("linkedNotes")
+        #expect(run?.outcome == .waits && run?.reason == .unreachable)
+        #expect(hasNote())
+
+        try FileManager.default.moveItem(at: away, to: disk)
+        #expect(await runner.run("linkedNotes")?.outcome == .unchanged)
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("Kickoff.md"))
+        #expect(await runner.run("linkedNotes")?.changes == 1)
+        #expect(!hasNote())
     }
 
     @Test("While one of two vaults doesn't answer it says so, also when nothing else changed")

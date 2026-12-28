@@ -101,8 +101,17 @@ public struct ObsidianConnector: VaultConnector {
     public func file(of ref: VaultNoteRef) -> URL? { try? fileURL(for: ref.noteID) }
 
     public func read(_ ref: VaultNoteRef) async throws -> VaultNote {
-        let url = try fileURL(for: ref.noteID)
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { throw VaultError.notFound }
+        let url: URL, text: String
+        do {
+            url = try fileURL(for: ref.noteID)
+            text = try String(contentsOf: url, encoding: .utf8)
+        } catch VaultError.notFound, CocoaError.fileReadNoSuchFile {
+            // On a disk that is not there now, no note is known to be gone.
+            try ensureRoot()
+            throw VaultError.notFound
+        } catch {
+            throw VaultError.unavailable("Could not read that note. Check the vault folder's permissions.")
+        }
         return VaultNote(
             ref: VaultNoteRef(vaultID: id, noteID: ref.noteID),
             document: MarkdownDocument(parsing: text),

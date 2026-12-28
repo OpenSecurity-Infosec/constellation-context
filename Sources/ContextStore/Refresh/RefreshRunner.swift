@@ -43,11 +43,20 @@ public actor RefreshRunner {
     private var pasts: [String: RefreshPast] = [:]
     private var lastRules: [String: ResolvedRefresh] = [:]
     private var busy: Set<String> = []
+    /// Of `busy`: those that took longer than `limit`. They count as failed, are
+    /// not started again, and tell how it went if they do end.
+    private var late: Set<String> = []
+    private let limit: Duration
+
+    /// The most time the others wait for one job.
+    public static let limit = Duration.seconds(10 * 60)
 
     public init(
         jobs: [any RefreshJob], ledger: RefreshLedger, rules: @escaping @Sendable () async -> RefreshSettings,
-        isOnPower: @escaping @Sendable () -> Bool = { true }, now: @escaping @Sendable () -> Date = { Date() }, calendar: @escaping @Sendable () -> Calendar = { .current }
+        isOnPower: @escaping @Sendable () -> Bool = { true }, now: @escaping @Sendable () -> Date = { Date() }, calendar: @escaping @Sendable () -> Calendar = { .current },
+        limit: Duration = RefreshRunner.limit
     ) {
+        self.limit = limit
         (self.jobs, self.ledger, self.rules, self.isOnPower, self.now, self.calendar) = (jobs, ledger, rules, isOnPower, now, calendar)
     }
 
@@ -107,6 +116,11 @@ public actor RefreshRunner {
             if last.paused { past.changedAt = now() }
             keep(past, id)
         }
+        let caughtUp = RefreshPlanner.caughtUp(past, now: now())
+        if caughtUp != past {
+            past = caughtUp
+            keep(past, id)
+        }
         lastRules[id] = rule
         return past
     }
@@ -116,7 +130,35 @@ public actor RefreshRunner {
     @discardableResult
     private func work(_ job: any RefreshJob, _ rule: ResolvedRefresh, byHand: Bool) async -> RefreshRun? {
         guard busy.insert(job.id).inserted else { return nil }
-        defer { busy.remove(job.id) }
+        let start = now(), before = past(job.id)
+        let (ends, end) = AsyncStream.makeStream(of: RefreshRun?.self)
+        Task {
+            end.yield(await attempt(job, rule, byHand: byHand))
+            end.finish()
+        }
+        // One that waits for a dead disk can't be stopped, only left alone. The
+        // time the Mac sleeps doesn't count.
+        let timer = Task { [limit] in
+            if (try? await Task.sleep(for: limit, clock: .suspending)) != nil { end.finish() }
+        }
+        defer { timer.cancel() }
+        for await run in ends { return run }
+        // Whoever asked has gone, or it ended this very moment.
+        guard !Task.isCancelled, busy.contains(job.id) else { return nil }
+        late.insert(job.id)
+        var past = before
+        past.changedAt = self.past(job.id).changedAt
+        keep(RefreshPlanner.after(.failed, past, reason: .failed, now: now()), job.id)
+        let run = RefreshRun(at: start, outcome: .failed, reason: .failed)
+        try? ledger.record(run, job: job.id)
+        return run
+    }
+
+    private func attempt(_ job: any RefreshJob, _ rule: ResolvedRefresh, byHand: Bool) async -> RefreshRun? {
+        defer {
+            busy.remove(job.id)
+            late.remove(job.id)
+        }
         let start = now()
         var past = past(job.id)
         if rule.onlyOnPower, !byHand, !isOnPower() {
@@ -135,7 +177,9 @@ public actor RefreshRunner {
             let reading = try await job.read(RefreshQuestion(
                 now: start, seen: seen, maxTokens: job.usesModel ? rule.maxTokens : 0,
                 lastLooked: past.checkedAt ?? (try? ledger.runs(job: job.id))?.last?.at))
-            switch RefreshPlanner.step(rule, reading.inputs, past, editedAt: reading.editedAt, byHand: byHand, now: start) {
+            var known = past
+            if reading.hasWork { known.fingerprint = nil }
+            switch RefreshPlanner.step(rule, reading.inputs, known, editedAt: reading.editedAt, byHand: byHand, now: start) {
             case .skip:
                 run = RefreshRun(at: start, outcome: .unchanged, reason: reading.reason)
                 // That a file it doesn't read was saved is no news.
@@ -206,7 +250,7 @@ public actor RefreshRunner {
             out.append(RefreshJobState(
                 id: job.id, title: job.title, about: job.about, detail: job.detail, usesModel: job.usesModel, changesNote: job.changesNote, times: job.times, past: past,
                 next: RefreshPlanner.next(rule, past, now: now(), calendar: calendar()), runs: (try? ledger.runs(job: job.id)) ?? [],
-                isRunning: busy.contains(job.id), note: note))
+                isRunning: busy.contains(job.id) && !late.contains(job.id), note: note))
         }
         return out
     }

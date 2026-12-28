@@ -494,17 +494,20 @@ extension Workspace {
     }
 
     /// Every turn on record. For the person's own screens: it
-    /// shows all AIs' work, so never answer an AI with it.
-    public func agentTurns() -> AgentTurnList {
-        let files = TurnFiles(vault: vault)
-        var list = files.all()
-        list.turns = list.turns.map { turn in
-            let seen = recovered(turn)
-            guard seen.saves.count < turn.saves.count else { return seen }
-            // Cut short, or another program is saving right now and the note
-            // comes right after the record. Once nobody saves, it is certain.
-            return (try? files.locked { try files.load(turn.id).map(recovered) }) ?? seen
+    /// shows all AIs' work, so never answer an AI with it. `patience` is how
+    /// long it waits at most for another program that is saving.
+    public func agentTurns(patience: Duration = .seconds(5)) -> AgentTurnList {
+        let files = TurnFiles(vault: vault, patience: patience)
+        var list = files.all(), unsure: [Int] = []
+        for (i, turn) in list.turns.enumerated() {
+            list.turns[i] = recovered(turn)
+            if list.turns[i].saves.count < turn.saves.count { unsure.append(i) }
         }
+        guard !unsure.isEmpty else { return list }
+        // Cut short, or another program is saving right now and the note
+        // comes right after the record. Once nobody saves, it is certain.
+        let sure = try? files.locked { unsure.map { i in (try? files.load(list.turns[i].id)).map(recovered) } }
+        for (i, turn) in zip(unsure, sure ?? []) { if let turn { list.turns[i] = turn } }
         return list
     }
 

@@ -77,11 +77,13 @@ public struct RefreshReading: Sendable {
     public var editedAt: Date?
     /// What is left undone as things are now, for a run that finds nothing new.
     public var reason: RefreshReason?
+    /// There is work left although nothing it reads has changed.
+    public var hasWork: Bool
     /// What the job keeps for `run`, so that nothing is read twice.
     public var kept: (any Sendable)?
 
-    public init(_ inputs: [RefreshInput], tokens: Int = 0, editedAt: Date? = nil, reason: RefreshReason? = nil, kept: (any Sendable)? = nil) {
-        (self.inputs, self.tokens, self.editedAt, self.reason, self.kept) = (inputs, tokens, editedAt, reason, kept)
+    public init(_ inputs: [RefreshInput], tokens: Int = 0, editedAt: Date? = nil, reason: RefreshReason? = nil, hasWork: Bool = false, kept: (any Sendable)? = nil) {
+        (self.inputs, self.tokens, self.editedAt, self.reason, self.hasWork, self.kept) = (inputs, tokens, editedAt, reason, hasWork, kept)
     }
 }
 

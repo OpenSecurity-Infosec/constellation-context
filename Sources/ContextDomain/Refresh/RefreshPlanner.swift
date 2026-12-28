@@ -127,7 +127,22 @@ public enum RefreshPlanner {
     }
 
     private static func time(after date: Date, _ hour: Int, weekday: Int? = nil, calendar: Calendar) -> Date? {
-        calendar.nextDate(after: date, matching: DateComponents(hour: hour, minute: 0, second: 0, weekday: weekday), matchingPolicy: .nextTime)
+        func next(_ date: Date) -> Date? {
+            calendar.nextDate(after: date, matching: DateComponents(hour: hour, minute: 0, second: 0, weekday: weekday), matchingPolicy: .nextTime)
+        }
+        guard let time = next(date) else { return nil }
+        // The night the clocks go back has this hour twice. Only the first counts.
+        return calendar.component(.hour, from: time.addingTimeInterval(-3_600)) == hour ? next(time) : time
+    }
+
+    /// After the clock was put back: nothing remembered lies ahead. Else the
+    /// next time moves on with every look and is never reached.
+    public static func caughtUp(_ past: RefreshPast, now: Date) -> RefreshPast {
+        var past = past
+        past.anchor = min(past.anchor, now)
+        past.changedAt = past.changedAt.map { min($0, now) }
+        past.checkedAt = past.checkedAt.map { min($0, now) }
+        return past
     }
 
     // MARK: - Whether

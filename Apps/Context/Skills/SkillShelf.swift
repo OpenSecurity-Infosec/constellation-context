@@ -331,6 +331,8 @@ final class SkillShelf: Sendable {
         var mark: String
         /// It is behind, and has scripts the person has not said yes to.
         var waitsForYes: Bool
+        /// It is behind, and nothing seems to be in the way of bringing it up.
+        var canBringUp = false
     }
 
     /// Looking never makes the list of copies.
@@ -356,9 +358,10 @@ final class SkillShelf: Sendable {
             return try ownRecords(copies).map { record in
                 let source = source(record.skill), state = copies.rows(for: source).first { $0.target == record.target }?.state
                 let here = try? SkillSnapshot.read(source.folder), isHidden = isHidden(record.skill)
+                let isFree = state == .behind && !isHidden && isUsable(record.skill), hasScripts = here?.scripts.isEmpty == false
                 return OwnCopy(
                     skill: record.skill, app: record.target, state: state, mark: (here?.fingerprint ?? "unreadable") + (isHidden ? " hidden" : ""),
-                    waitsForYes: state == .behind && here?.scripts.isEmpty == false && !isHidden && isUsable(record.skill))
+                    waitsForYes: isFree && hasScripts, canBringUp: isFree && !hasScripts)
             }
         }
     }
