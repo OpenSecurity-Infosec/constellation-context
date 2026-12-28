@@ -1,6 +1,7 @@
 import AppKit
 import ContextDocuments
 import ContextDomain
+import ContextIndex
 import ContextStore
 import ContextVault
 import Observation
@@ -52,7 +53,7 @@ struct LibraryItem: Identifiable, Hashable {
 @MainActor
 @Observable
 final class LibraryModel {
-    private let workspace: () -> Workspace
+    let workspace: () -> Workspace
     var linked: [LinkedVault] = []
     private var connectors: [String: any VaultConnector] = [:]
     var projects: [String] = []
@@ -61,11 +62,15 @@ final class LibraryModel {
     var source: LibrarySource? = .pad(.scratch) { didSet { if oldValue != source { query = ""; loadItems() } } }
     var items: [LibraryItem] = []
     var query = "" { didSet { if oldValue != query { scheduleSearch() } } }
+    /// A slow request to open an original yields even to a trip away and back.
+    @ObservationIgnored private(set) var selectionGeneration = UUID()
     var selection: LibraryItemID? {
         didSet {
             guard oldValue != selection else { return }
+            selectionGeneration = UUID()
             // The open board itself has another path, or stays after all.
             if isStaying { return }
+            showsKindAsText = false
             // The open note itself got another id.
             if selection == editor.note, oldValue?.filePath == nil { return loadItems() }
             editor.commitComposition()
@@ -90,6 +95,14 @@ final class LibraryModel {
     @ObservationIgnored private var isStaying = false
     @ObservationIgnored private var leaving: Task<Void, Never>?
     @ObservationIgnored private var settling: Task<Bool, Never>?
+    /// An outside request must never become a selection that opens later,
+    /// when the board finishes saving and its access check is stale.
+    var delaysDelivery: Bool {
+        if leaving != nil || settling != nil || file.mustSettle { return true }
+        // A non-key Open click can arrive after focus has left the question.
+        guard let pack = kindStates[AIFileKind.pack.rawValue] as? PackModel else { return false }
+        return pack.isAsking && !pack.question.isEmpty
+    }
     /// The file on the canvas, by the id it was selected with.
     @ObservationIgnored private var shownFile: LibraryItemID?
 
@@ -171,6 +184,22 @@ final class LibraryModel {
     /// The open note's text, for reading. `editor` keeps it current.
     private(set) var text = ""
     var editing = false { didSet { if !editing { editor.commitComposition() } } }
+    /// A pack or another note with a screen of its own is shown as its text.
+    private(set) var showsKindAsText = false
+    /// The open note shows its own screen, and not the page.
+    var showsKind: Bool { !showsKindAsText && LibraryKindViews.replacesPage(selection, text: text) }
+    /// Called when such a screen comes or goes, for what lies over the page.
+    @ObservationIgnored var onKindShown: () -> Void = {}
+    /// What the screens of such notes keep for this window, by kind.
+    @ObservationIgnored var kindStates: [String: AnyObject] = [:]
+
+    /// ⌘E: reading and editing, or a note's own screen and its text.
+    func toggleEditing() {
+        guard LibraryKindViews.replacesPage(selection, text: text) else { return editing.toggle() }
+        showsKindAsText.toggle()
+        editing = showsKindAsText
+    }
+
     /// Which side panels show. Starts as the note alone.
     var reveal = LibraryReveal()
 
@@ -253,6 +282,7 @@ final class LibraryModel {
     /// means anything may have changed.
     func filesChanged(_ paths: [String]) {
         guard isShown else { return } // Everything is looked at when it is.
+        heard = Heard(number: heard.number + 1, paths: paths)
         if ai.isOpen { ai.look() }
         let seen = paths.filter { !$0.split(separator: "/").contains { $0.hasPrefix(".") } }
         guard paths.isEmpty || !seen.isEmpty else { return }
@@ -261,6 +291,14 @@ final class LibraryModel {
         file.check()
         listSoon()
     }
+
+    /// The last changes on disk, for a screen that shows more than its own note.
+    struct Heard: Equatable {
+        var number = 0
+        /// Relative to the base vault. None at all: anything may have changed.
+        var paths: [String] = []
+    }
+    private(set) var heard = Heard()
 
     /// The window has the keyboard again.
     func cameForward() { filesChanged([]) }
@@ -360,7 +398,8 @@ final class LibraryModel {
         }
     }
 
-    private func basePath(of id: LibraryItemID) -> String? {
+    /// Where it is in the base vault. Nil for a note of a linked vault.
+    func basePath(of id: LibraryItemID) -> String? {
         switch id {
         case .note(let pad, let note):
             workspace().store(for: pad).fileURL(id: note).map { Self.folder(of: pad) + "/" + $0.lastPathComponent }
@@ -418,6 +457,7 @@ final class LibraryModel {
     /// The open note belongs to the vault Context just left.
     func vaultSwitched() {
         // What isn't saved goes on being saved in the vault it is from.
+        (kindStates.removeValue(forKey: AIFileKind.pack.rawValue) as? PackModel)?.stopAsking()
         file.close()
         file.forget()
         selection = nil
@@ -516,6 +556,38 @@ final class LibraryModel {
             await ai.settle()
             work()
         }
+    }
+
+    /// Changes the open note from a screen that is not the page: saved at once,
+    /// with one undo. False when nothing changed.
+    @discardableResult
+    func change(_ name: String, _ edit: (String) -> String) -> Bool {
+        saveNow()
+        guard let id = selection, editor.note == id else { return false }
+        let before = editor.text, after = edit(before)
+        guard after != before else { return false }
+        editor.typed(after)
+        saveNow()
+        canTakeBack(name, in: id, from: after, to: before)
+        return true
+    }
+
+    /// One undo for a change that was typed bit by bit, once it is done.
+    func canTakeBack(_ name: String, in id: LibraryItemID, from after: String, to before: String) {
+        undo(name) { $0.takeBack(name, in: id, from: after, to: before) }
+    }
+
+    /// Takes one change back and leaves what was written since. On the same
+    /// words nothing happens.
+    private func takeBack(_ name: String, in id: LibraryItemID, from after: String, to before: String) {
+        if selection != id { selection = id }
+        saveNow()
+        guard selection == id, editor.note == id, notes.text(of: id) != nil else { return status = "That note is gone, so there was nothing to take back." }
+        let now = editor.text, merged = OpenNotes.merge(base: after, mine: now, theirs: before)
+        guard !merged.clash else { return status = "The note was changed in the same place since, so nothing was taken back." }
+        editor.typed(merged.text)
+        saveNow()
+        undo(name) { $0.takeBack(name, in: id, from: merged.text, to: now) }
     }
 
     private func undo(_ name: String, _ work: @escaping @MainActor (LibraryModel) -> Void) {
@@ -656,6 +728,14 @@ final class LibraryModel {
     private func itemID(_ ref: VaultNoteRef) -> LibraryItemID {
         guard ref.vaultID == Workspace.baseSourceID else { return .linked(ref) }
         return baseIDs()[ref.noteID] ?? .linked(ref)
+    }
+
+    /// What opens for a path of the base vault. Nil when there is nothing.
+    func itemID(at path: String) -> LibraryItemID? {
+        if listing.file(path) != nil, let id = fileID(for: .file(path)) { return id }
+        guard FileManager.default.fileExists(atPath: workspace().vault.url(forRelativePath: path).path) else { return nil }
+        guard Self.isNoteName(path) else { return .file(path) }
+        return itemID(VaultNoteRef(vaultID: Workspace.baseSourceID, noteID: path))
     }
 
     /// Every note of the pads and projects by its path, made once for a whole
@@ -930,14 +1010,23 @@ struct CanvasReader: View {
                     }
                 }
             }
-            let title = CanvasTypography.titleRange(in: doc.body) != nil
-            ForEach(Array(MarkdownBlocks.parse(doc.body).enumerated()), id: \.offset) { blockIndex, block in
+            // Below properties the title can come after an empty line.
+            let body = doc.keys.isEmpty ? doc.body : String(doc.body.drop(while: \.isNewline))
+            let title = CanvasTypography.titleRange(in: body) != nil
+            ForEach(Array(MarkdownBlocks.parse(body).enumerated()), id: \.offset) { blockIndex, block in
                 switch block {
                 case .text(let s):
                     VStack(alignment: .leading, spacing: ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing) {
-                        ForEach(Array(s.components(separatedBy: "\n").enumerated()), id: \.offset) { lineIndex, line in
-                            if title, blockIndex == 0, lineIndex == 0, !line.hasPrefix("#") {
+                        let lines = s.components(separatedBy: "\n"), code = Self.fenced(lines)
+                        ForEach(Array(lines.enumerated()), id: \.offset) { lineIndex, line in
+                            if title, blockIndex == 0, lineIndex == 0 {
                                 Self.title(line)
+                            } else if title, blockIndex == 0, lineIndex == 1, line.isEmpty {
+                                // As in `ContextTheme.emptyLineUnderTitle`.
+                                Self.row("", font: ContextTheme.bodyFont, height: 0)
+                                    .padding(.bottom, -ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing)
+                            } else if code.contains(lineIndex) {
+                                Self.row(AttributedString(line), font: ContextTheme.monoFont, height: CanvasTypography.bodyLineHeight, color: .secondary)
                             } else {
                                 Self.line(line)
                                     .environment(\.openURL, OpenURLAction { url in
@@ -959,7 +1048,10 @@ struct CanvasReader: View {
 
     @ViewBuilder
     private func image(target: String, alt: String) -> some View {
-        if let url = imageURL(target) {
+        if PageParts.embed("![[\(target)]]") != nil {
+            // The table itself is on the page that is written on.
+            Text("The table “\(NoteTableSource.name(target))” is shown while you edit (⌘E).").font(.caption).foregroundStyle(Color.ctx(.secondary))
+        } else if let url = imageURL(target) {
             if url.isFileURL, let image = NSImage(contentsOf: url) {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 420)
                     .accessibilityLabel(alt)
@@ -974,12 +1066,64 @@ struct CanvasReader: View {
         }
     }
 
-    /// A prose note's first line, set like the overlay's title.
+    /// A prose note's first line, set like the editor's title.
     static func title(_ line: String) -> some View {
-        Text(line)
-            .font(.system(size: (ContextSettings.shared.fontSize * CanvasTypography.titleScale).rounded(), design: .serif))
-            .foregroundStyle(Color.ctx(.text))
-            .padding(.bottom, ContextSettings.shared.fontSize * CanvasTypography.titleSpacing - ContextSettings.shared.fontSize * CanvasTypography.paragraphSpacing)
+        row(styled(heading(line)?.words ?? line), font: ContextTheme.titleFont, height: CanvasTypography.titleLineHeight)
+            .padding(.bottom, ContextSettings.shared.fontSize * (CanvasTypography.titleSpacing - CanvasTypography.paragraphSpacing))
+    }
+
+    /// One line of the note, whose rows are each `height` tall, as a share of
+    /// the text size. The font's own height is part of that, and the rest is
+    /// above and below the letters.
+    static func row(_ words: AttributedString, font: NSFont, height: CGFloat, color: ThemeToken = .text) -> some View {
+        let room = max(0, ContextSettings.shared.fontSize * height - ContextTheme.naturalLine(font))
+        return Text(words)
+            .font(Font(font))
+            .foregroundStyle(Color.ctx(color))
+            .lineSpacing(room)
+            // An empty line is as tall as one with words.
+            .frame(minHeight: ContextTheme.naturalLine(font))
+            .padding(.vertical, room / 2)
+    }
+
+    /// The lines of code blocks, with the fences around them.
+    static func fenced(_ lines: [String]) -> Set<Int> {
+        var found: Set<Int> = [], open: String?
+        for (index, line) in lines.enumerated() {
+            let words = line.trimmingCharacters(in: .whitespaces)
+            if let fence = open {
+                found.insert(index)
+                if words.hasPrefix(fence), words.allSatisfy({ $0 == fence.first }) { open = nil }
+            } else if let mark = words.first, mark == "`" || mark == "~" {
+                let fence = String(words.prefix { $0 == mark })
+                guard fence.count > 2, mark == "~" || !words.dropFirst(fence.count).contains("`") else { continue }
+                found.insert(index)
+                open = fence
+            }
+        }
+        return found
+    }
+
+    /// The level and the words of a line like `## Findings`.
+    static func heading(_ line: String) -> (level: Int, words: String)? {
+        let level = line.prefix(while: { $0 == "#" }).count, rest = line.dropFirst(level)
+        guard (1...6).contains(level), let space = rest.first, space == " " || space == "\t" else { return nil }
+        return (level, rest.trimmingCharacters(in: .whitespaces))
+    }
+
+    private static func styled(_ text: String) -> AttributedString {
+        guard var words = try? AttributedString(
+            markdown: linkedMarkdown(text), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) else { return AttributedString(text) }
+        for run in words.runs {
+            if run.link != nil {
+                words[run.range].foregroundColor = Color.ctx(.accent)
+                words[run.range].underlineStyle = .single
+            } else if run.inlinePresentationIntent?.contains(.code) == true {
+                words[run.range].foregroundColor = Color.ctx(.secondary)
+            }
+        }
+        return words
     }
 
     static func wikiTargets(_ line: String) -> [String] {
@@ -1002,30 +1146,20 @@ struct CanvasReader: View {
         return result as String
     }
 
+    /// Headings below the title, list marks and quotes, as in the editor.
     static func line(_ line: String) -> some View {
-        var level = 0
-        var rest = Substring(line)
-        while rest.hasPrefix("#"), level < 6 { level += 1; rest = rest.dropFirst() }
-        let isHeading = level > 0 && rest.hasPrefix(" ")
-        let content = isHeading ? String(rest.dropFirst()) : line
-        let attributed = (try? AttributedString(
-            markdown: linkedMarkdown(content),
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(content)
-        let font: Font = switch isHeading ? level : 0 {
-        case 1: .title.weight(.semibold)
-        case 2: .title2.weight(.semibold)
-        case 3: .title3.weight(.semibold)
-        case 4, 5, 6: .headline
-        default: .body
-        }
-        let size = ContextSettings.shared.fontSize
-        let lineHeight = size * CanvasTypography.bodyLineHeight
-        return Text(attributed)
-            .font(isHeading ? font : .system(size: size))
-            .foregroundStyle(Color.ctx(.text))
-            // A line is `lineHeight` tall; the font's own height is part of it.
-            .lineSpacing(max(0, lineHeight - ContextTheme.naturalLine(ContextTheme.bodyFont)))
+        let heading = heading(line), size = ContextSettings.shared.fontSize
+        let mark = heading == nil ? line.prefixMatch(of: /[ \t]*(?:[-+*]|[0-9]+[.)])[ \t]+(?:\[[ xX]\])?/)?.output ?? "" : ""
+        var first = AttributedString(mark)
+        first.foregroundColor = Color.ctx(.secondary)
+        return row(
+            first + styled(heading?.words ?? String(line.dropFirst(mark.count))),
+            font: heading.map { ContextTheme.headingFont($0.level) } ?? ContextTheme.bodyFont,
+            height: heading.map { CanvasTypography.headingLineHeight($0.level) } ?? CanvasTypography.bodyLineHeight,
+            color: line.prefixMatch(of: /[ ]{0,3}>/) == nil ? .text : .secondary
+        )
+        .padding(.top, heading == nil ? 0 : size * CanvasTypography.headingAbove)
+        .padding(.bottom, heading == nil ? 0 : size * (CanvasTypography.headingBelow - CanvasTypography.paragraphSpacing))
     }
 }
 
@@ -1099,6 +1233,7 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         container.onPointer = { [weak model] point, _ in model?.pointer(point) }
         window.contentView = container
         prompt.install(in: container, environment: .library(model, workspace))
+        model.onKindShown = { [weak self] in self?.prompt.pageChanged() }
         model.editor.window = window
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(cameForward), name: NSWindow.didBecomeKeyNotification, object: window)

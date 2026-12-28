@@ -47,6 +47,10 @@ final class FinderController: NSObject, NSWindowDelegate {
                     return FinderPreview(path: item.path, title: item.name, detail: item.spokenDay, body: .facts(""))
                 }
                 return await FinderPreview.load(item, vaultRoot: root, registry: index.registry, terms: terms)
+            },
+            apps: { [weak index] skills in
+                guard let root = index?.vaultRoot, let shelf = SkillShelves.shelf(for: root) else { return [:] }
+                return await shelf.apps(with: skills)
             })
         view = FinderView(model: model, actions: actions)
         scrim = FinderScrim(card: view)

@@ -20,7 +20,9 @@ enum AIConfig {
     /// pins every job to it (and drops the fallback); a custom endpoint
     /// without a typed model keeps the old single default, because the
     /// per-job names belong to the router, unless that job was set by
-    /// hand; otherwise the job's own choice, then its default.
+    /// hand; otherwise the job's own choice, then its default. The writer's
+    /// models are kept under Writing and it puts them in itself, so for its
+    /// job the thinking level chosen on the Models tab is what is set by hand.
     static func jobConfig(for job: ModelJob, settings s: ContextSettings) -> (config: ModelConfig, fallback: String?) {
         let customModel = s.aiModel.flatMap { $0.isEmpty ? nil : $0 }
         let customBase = s.aiBaseURL.flatMap(URL.init(string:))
@@ -29,7 +31,10 @@ enum AIConfig {
         // A typed model or a custom endpoint's single default sends no
         // thinking field: a plain OpenAI-compatible server may reject it.
         if customModel != nil { return (config, nil) }
-        if customBase != nil, s.models.jobs[job.rawValue]?.model == nil { return (config, nil) }
+        if customBase != nil, s.models.jobs[job.rawValue]?.model == nil {
+            if job == .suggest, resolved.thinking != .instant { config.reasoningEffort = resolved.thinking.rawValue }
+            return (config, nil)
+        }
         if resolved.thinking != .instant { config.reasoningEffort = resolved.thinking.rawValue }
         config.model = resolved.model
         return (config, resolved.fallback)

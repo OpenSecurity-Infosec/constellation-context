@@ -3,6 +3,7 @@ import ContextDomain
 import ContextStore
 import ContextVault
 import CryptoKit
+import Darwin
 import Foundation
 
 /// `read_note`: one page of a note's text. Pages hold at most 10,000
@@ -15,11 +16,13 @@ import Foundation
 /// `version` is still made from the real bytes: it is the first 16 hex characters of the
 /// SHA-256 of the file's bytes.
 ///
-/// A note that is hidden from AIs, the Clipboard, the trash and a missing note all get
-/// the identical not-found answer (`NoteNotFound`), and no closest-name
+/// A note that is hidden from AIs, one too large to give out, the Clipboard, the
+/// trash and a missing note all get the identical not-found answer (`NoteNotFound`), and no closest-name
 /// suggestions are offered, so nothing about a private note leaks.
 public struct ReadNoteTool: ContextTool {
     let maker: HandoverMaker
+    /// How long the note's skills may take. Tests on a busy Mac give more.
+    var skillTime = SkillCatalog.budget
 
     public init(maker: HandoverMaker = HandoverMaker()) { self.maker = maker }
 
@@ -77,6 +80,16 @@ public struct ReadNoteTool: ContextTool {
         }
     }
 
+    /// All of the file, or nil when it is larger than the text any tool gives
+    /// out (`FileGate.largestText`). The size is looked at before it is read, so
+    /// that a huge file answers as fast as a missing one.
+    static func bytes(of file: URL) -> Data? {
+        var info = stat()
+        guard stat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= FileGate.largestText,
+              let data = try? Data(contentsOf: file), data.count <= FileGate.largestText else { return nil }
+        return data
+    }
+
     public func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply {
         try arguments.rejectedUnknownArguments(["path", "page", "pictures"])
         let path = try arguments.requiredString("path")
@@ -101,19 +114,19 @@ public struct ReadNoteTool: ContextTool {
                   let text = NoteFileText.decode(data),
                   // It lists what was left out of a file, and so where to look.
                   !Companion.isCompanion(text),
-                  FileGate.mayOpenPack(text, agent: context.agent),
+                  PackManifest.mayOpen(text, ai: context.agent),
                   // A companion file beside the note can mark it private or leave
                   // parts out, as `FileGate` judges for every other tool.
                   CompanionRule(vault: workspace.vault, companionNames: names).verdict(for: file, bytes: data) == .whole else { return nil }
             return text
         }
         // Read once, check those bytes, answer from those bytes.
-        guard let data = try? Data(contentsOf: file), let text = shared(data, companionNames) else { throw notFound() }
+        guard let data = Self.bytes(of: file), let text = shared(data, companionNames) else { throw notFound() }
 
         // Pictures and skills take a while, and the note may have become private.
         func stillAllowed(_ reply: ToolReply) async throws -> ToolReply {
             let namesNow = await context.companionNames(beside: file)
-            guard let now = try? Data(contentsOf: file), shared(now, namesNow) != nil else { throw notFound() }
+            guard let now = Self.bytes(of: file), shared(now, namesNow) != nil else { throw notFound() }
             return reply
         }
 
@@ -143,7 +156,7 @@ public struct ReadNoteTool: ContextTool {
         // The skills that come with the note: names and descriptions only, and
         // from the note's first page, so a long note does not repeat them.
         var withSkills = false
-        if page == 1, let block = await SkillCatalog(context: context, gate: FileGate(vault: workspace.vault, largestFile: maker.limits.fileBytes, agent: context.agent))
+        if page == 1, let block = await SkillCatalog(context: context, gate: FileGate(vault: workspace.vault, largestFile: maker.limits.fileBytes, agent: context.agent), budget: skillTime)
             .block(forNote: canonical, text: text) {
             withSkills = true
             BlackOutTally.current?.add(block.secrets)

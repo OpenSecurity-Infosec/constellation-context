@@ -58,13 +58,25 @@ struct TextMatcher: Sendable {
         }.joined(separator: " AND ")
     }
 
-    /// Any of the words, for what has only some of them. Nil when there is one
-    /// word, or none that says much.
-    var ftsAnyExpression: String? {
-        let long = zip(phrases, isShort).filter { !$1 }.map(\.0)
-        guard phrases.count > 1, !long.isEmpty else { return nil }
-        return long.map { "\"\($0.joined(separator: " "))\"*" }.joined(separator: " OR ")
+    /// The words that say something on their own, for what has only some of
+    /// them: not one or two letters, and not "the" or "who", which half of all
+    /// notes have. Nil when one word was typed, or none like that.
+    var telling: TextMatcher? {
+        guard phrases.count > 1 else { return nil }
+        let terms = phrases.indices.filter { number in
+            !isShort[number] && !needles[number].allSatisfy { Self.common.contains(String(decoding: $0, as: UTF8.self)) }
+        }
+        return terms.isEmpty ? nil : TextMatcher(terms: terms.map { phrases[$0].joined(separator: " ") })
     }
+
+    private static let common: Set<String> = Set("""
+        about after all also and any are because been before being but can could did does each either for from had has have her here him his how \
+        into its just more most not off only other our out over own she should some such than that the their them then there these they this \
+        those through too under until very via was were what when where which while who whom whose why will with would yet you your
+        """.split(separator: " ").map(String.init))
+
+    /// Any of the words.
+    var ftsAnyExpression: String { phrases.map { "\"\($0.joined(separator: " "))\"*" }.joined(separator: " OR ") }
 
     /// All the words, in the order they were typed and next to each other.
     var asPhrase: TextMatcher { phrases.count < 2 ? self : TextMatcher(terms: [phrases.joined().joined(separator: " ")]) }
@@ -76,6 +88,9 @@ struct TextMatcher: Sendable {
 
     /// The typed words as `folded` writes a title.
     var foldedText: String { needles.joined().map { String(decoding: $0, as: UTF8.self) }.joined(separator: " ") }
+
+    /// All the words next to each other, as they stand in `IndexRecord.lead`.
+    var leadText: String { " " + foldedText + (isShort == [true] ? " " : "") }
 
     /// The one way a text is written before it is indexed: "が" as one
     /// character, not two, and Hebrew and Arabic without their vowel marks,
@@ -123,15 +138,13 @@ struct TextMatcher: Sendable {
         return missing.isEmpty
     }
 
-    /// How many of the longer terms are in one of the names or in the text.
-    func countOfLong(names: [String], text: String) -> Int {
-        guard signs.isEmpty else { return 0 }
+    /// How many of the terms are in one of the names or in the text.
+    func countOfTerms(names: [String], text: String) -> Int {
         var found = Set<Int>()
-        let all = isShort.filter { !$0 }.count
-        for (part, isText) in names.map({ ($0, false) }) + [(text, true)] where found.count < all {
+        for (part, isText) in names.map({ ($0, false) }) + [(text, true)] where found.count < needles.count {
             scan(part, isText: isText) { phrase, _ in
-                if !isShort[phrase] { found.insert(phrase) }
-                return found.count < all
+                found.insert(phrase)
+                return found.count < needles.count
             }
         }
         return found.count
@@ -220,6 +233,16 @@ struct TextMatcher: Sendable {
               let fence = text.range(of: #"\r?\n(---|\.\.\.)[ \t]*(\r?\n|$)"#, options: .regularExpression)
         else { return text.startIndex }
         return fence.upperBound
+    }
+
+    /// Past the front matter and the line that is the title already.
+    static func afterTitle(in body: String, _ title: String) -> String.Index {
+        let start = bodyStart(of: body)
+        guard let first = body[start...].firstIndex(where: { !$0.isWhitespace }) else { return start }
+        let line = body[first...].prefix { !$0.isNewline }
+        // As a note's title is made of its first line.
+        let name = line.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces).prefix(300)
+        return composed(String(name)) == composed(title) ? line.endIndex : start
     }
 
     // MARK: - Scanning

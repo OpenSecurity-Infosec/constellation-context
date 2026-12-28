@@ -64,6 +64,7 @@ import Testing
         #expect(doc.list(for: "tag") == ["work", "home"])
         #expect(doc.value(for: "due_date") == "2026-11-20T00:00:00Z")
         #expect(doc.value(for: "done") == "false")
+        #expect(doc.header?.contains("\ndone: false\n") == true, "a checkbox, not a word in quotes")
         #expect(doc.value(for: "estimate") == "3")
         #expect(doc.value(for: "source") == "https://example.com")
         #expect(!doc.keys.contains("description"), "empty values stay out of frontmatter")

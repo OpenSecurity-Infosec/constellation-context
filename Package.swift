@@ -22,15 +22,16 @@ let package = Package(
         .executable(name: "context-bench", targets: ["ContextBench"]),
         .executable(name: "Context", targets: ["ContextApp"]),
     ],
+    dependencies: [.package(url: "https://github.com/jpsim/Yams.git", exact: "6.2.2")],
     targets: [
         .target(name: "ContextAutomation", dependencies: ["ContextStore", "ContextVault", "ContextHarness", "ContextDomain", "ContextDocuments", "ContextIndex"]),
-        .executableTarget(name: "contextctl", dependencies: ["ContextAutomation", "ContextVault"]),
+        .executableTarget(name: "contextctl", dependencies: ["ContextAutomation", "ContextVault", "ContextStore"]),
         .testTarget(name: "ContextAutomationTests", dependencies: ["ContextAutomation", "ContextStore", "ContextVault", "ContextDocuments", "ContextDomain", "ContextIndex", "ContextSQLite", "context-reader"]),
         .executableTarget(name: "ContextBench", dependencies: ["ContextVault"]),
         .target(name: "ContextDomain"),
         .target(name: "ContextMath", dependencies: ["ContextDomain"]),
         .target(name: "ContextVault"),
-        .target(name: "ContextStore", dependencies: ["ContextDomain", "ContextVault", "ContextSQLite"]),
+        .target(name: "ContextStore", dependencies: ["ContextDomain", "ContextVault", "ContextSQLite", "Yams"]),
         .target(name: "ContextHarness", dependencies: ["ContextStore", "ContextVault", "ContextDomain", "ContextSQLite"]),
         .target(name: "ContextAI"),
         .target(name: "ContextExport", dependencies: ["ContextDomain"]),
@@ -42,7 +43,7 @@ let package = Package(
         .target(name: "ContextMeter", dependencies: ["ContextAI", "ContextDomain", "ContextSQLite"]),
         .executableTarget(
             name: "ContextApp",
-            dependencies: ["ContextDomain", "ContextMath", "ContextVault", "ContextStore", "ContextHarness", "ContextAI", "ContextExport", "ContextMeter", "ContextIndex", "ContextDocuments", "InkCore"],
+            dependencies: ["ContextDomain", "ContextMath", "ContextVault", "ContextStore", "ContextHarness", "ContextAI", "ContextExport", "ContextMeter", "ContextIndex", "ContextDocuments", "ContextAutomation", "InkCore"],
             path: "Apps/Context"
         ),
         .testTarget(name: "ContextDomainTests", dependencies: ["ContextDomain", "ContextExport"], path: "Tests/ContextDomainTests"),

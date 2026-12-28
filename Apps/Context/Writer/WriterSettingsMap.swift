@@ -13,7 +13,10 @@ enum WriterSettingsMap {
         }
     }
 
-    static func suggest(from writing: WritingSettings) -> SuggestSettings {
+    /// `effort` is the thinking level that is really sent, nil for none. What a
+    /// model thinks counts as output and takes time, so with the usual limits
+    /// its suggestion would come back empty or too late.
+    static func suggest(from writing: WritingSettings, effort: String? = nil) -> SuggestSettings {
         var s = SuggestSettings()
         s.isEnabled = writing.on
         // "Only when I press the suggest key" turns every moment off: the
@@ -27,6 +30,12 @@ enum WriterSettingsMap {
         // The page share of the budget, one UTF-16 unit for each token asked for.
         s.pageLimit = max(500, writing.roomTokens)
         s.asksEveryModel = writing.askOthers == .everyTime
+        switch effort.flatMap(Thinking.init(rawValue:)) {
+        case .low: (s.thinkingTokens, s.answerWithinMilliseconds) = (1_000, 5_000)
+        case .medium: (s.thinkingTokens, s.answerWithinMilliseconds) = (3_000, 10_000)
+        case .high: (s.thinkingTokens, s.answerWithinMilliseconds) = (8_000, 20_000)
+        case .instant, nil: break
+        }
         return s
     }
 

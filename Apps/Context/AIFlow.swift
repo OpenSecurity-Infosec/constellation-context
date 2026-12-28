@@ -33,9 +33,10 @@ extension ContextWindowController {
             holdsMark: { BlackOut.holdsMark($0) })
     }
 
-    /// Whether a model may get this text of a note, right now: by its words, by
-    /// the folder its file is in, and by what the person listed under "No AI
-    /// ever sees". Quick enough for the main thread. What a companion says
+    /// Whether Context's own model may get this text of a note, right now: by its
+    /// words, by the folder its file is in, and by what the person listed under
+    /// "No AI ever sees". A pack marked Client data is only for the AIs on its
+    /// list, and this model has no name to be there under. Quick enough for the main thread. What a companion says
     /// needs the file read, and `isPrivateNow` asks that as well.
     nonisolated static func mayRead(_ text: String, of file: URL?, in vault: BaseVault) -> Bool {
         guard let hidden = try? vault.hiddenFromAIs() else { return false }
@@ -45,7 +46,7 @@ extension ContextWindowController {
     /// The same question with the list already read, for a caller that asks
     /// on every key and keeps the list for a moment.
     nonisolated static func mayRead(_ text: String, of file: URL?, hidden: HiddenFromAIs) -> Bool {
-        guard !hidden.hides(text: text) else { return false }
+        guard !hidden.hides(text: text), PackManifest.mayOpen(text, ai: nil) else { return false }
         return file.map { !hidden.hides(at: $0) } ?? true
     }
 
@@ -57,6 +58,11 @@ extension ContextWindowController {
         let text = note.text
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             aiState = .failed("This note is empty.")
+            render(preservingFocus: true)
+            return
+        }
+        guard PackManifest.mayOpen(text, ai: nil) else {
+            aiState = .failed(AIActionError.clientData.message)
             render(preservingFocus: true)
             return
         }
@@ -79,7 +85,7 @@ extension ContextWindowController {
         let actions = AIActions(client: aiClient(), textGuard: Self.textGuard(workspace.vault))
         let sent = (pad: pad, id: noteID), other = target, workspace = workspace
         let refusal: @Sendable () async -> AIActionError? = {
-            if await Self.isPrivateNow(sent.pad, sent.id, in: workspace) { return .privateNote }
+            if let why = await Self.whyKept(sent.pad, sent.id, in: workspace) { return why }
             guard other.noteID != sent.id || other.pad != sent.pad else { return nil }
             return await Self.isPrivateNow(other.pad, other.noteID, in: workspace) ? .privateProject : nil
         }
@@ -122,7 +128,8 @@ extension ContextWindowController {
                     // It may go by another name now. One that is gone says nothing.
                     let there = FileManager.default.fileExists(atPath: file.url.path) ? file.url : file.identity?.location(in: vault)
                     done.resume(returning: there.map { file in
-                        guard let data = try? Data(contentsOf: file), let hidden = try? vault.hiddenFromAIs(), !hidden.hides(file, data) else { return true }
+                        guard let data = try? Data(contentsOf: file), let hidden = try? vault.hiddenFromAIs(), !hidden.hides(file, data),
+                              PackManifest.mayOpen(String(decoding: data, as: UTF8.self), ai: nil) else { return true }
                         return CompanionRule(vault: vault).verdict(for: file, bytes: data) != .whole
                     } ?? false)
                 }
@@ -131,6 +138,13 @@ extension ContextWindowController {
         }
         // One that isn't saved yet will be in the pad's folder.
         return store.note(id: id).map { !mayRead($0.text, of: store.folder, in: vault) } ?? false
+    }
+
+    /// `isPrivateNow` with the reason to tell. Nil when the note may go.
+    static func whyKept(_ pad: Pad, _ id: UUID, in workspace: Workspace) async -> AIActionError? {
+        guard await isPrivateNow(pad, id, in: workspace) else { return nil }
+        let text = workspace.store(for: pad).note(id: id)?.text ?? ""
+        return PackManifest.mayOpen(text, ai: nil) ? .privateNote : .clientData
     }
 
     func cancelAI() {

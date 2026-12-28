@@ -406,7 +406,7 @@ struct PlainTextEditor: NSViewRepresentable {
             tv.titlesFirstLine = titlesFirstLine
             tv.insertionPointColor = ContextTheme.accent
         tv.selectedTextAttributes = [.backgroundColor: ContextTheme.accent.withAlphaComponent(0.3)]
-            tv.refreshStyling()
+            tv.restyleInPlace()
             tv.vim?.refresh()
         }
     }
@@ -499,6 +499,7 @@ final class ContextTextView: NSTextView {
         let inset = NSSize(width: page.sideInset, height: max(ZenMetrics.textInset.height, page.titleTop - ZenMetrics.headerHeight) + (bottomExtra + typewriterRoom) / 2)
         guard abs(inset.width - textContainerInset.width) > 0.01 || abs(inset.height - textContainerInset.height) > 0.01 else { return }
         textContainerInset = inset
+        needsLayout = true
     }
 
     /// The caret is two points wide.
@@ -532,7 +533,12 @@ final class ContextTextView: NSTextView {
     /// Styles the page again when the front matter has to come or go.
     func checkHeader() {
         guard !hasMarkedText(), headerToHide() != collapsedHeader else { return }
-        refreshStyling()
+        if vim != nil && selectedRange().location < collapsedHeader { refreshStyling() }
+        else { restyleInPlace() }
+        // A proposal may have let the person select the now-hidden YAML.
+        if vim == nil, collapsedHeader > 0, selectedRanges.contains(where: { $0.rangeValue.location < collapsedHeader }) {
+            setSelectedRanges(selectedRanges, affinity: selectionAffinity, stillSelecting: false)
+        }
     }
 
     /// The page has new text from the person, never provisional.
@@ -580,8 +586,12 @@ final class ContextTextView: NSTextView {
     /// `styling(lines: nil)` for the whole page, or an empty range after an
     /// edit, since it follows edits itself (`textChanged`).
     var stylesAsMarkdown = true
+    /// Where the title was last put, in a note with properties above it.
+    private var titleBelowProperties: Int?
     /// All of the text has its styling.
     private var isStyled = false
+    /// Which lines are drawn with their Markdown marks.
+    private(set) lazy var quiet = QuietMarks(self)
     /// The overlay's text view, so accepted AI proposals can be applied
     /// as a native, undoable edit.
     static weak var active: ContextTextView?
@@ -686,12 +696,24 @@ final class ContextTextView: NSTextView {
 
     /// The caret if it shows, or else the first letter that does, and how far
     /// down the visible part it is.
-    private func placeOnScreen() -> (index: Int, top: CGFloat)? {
+    func placeOnScreen() -> (index: Int, top: CGFloat)? {
         guard window != nil, let visible = enclosingScrollView?.contentView.bounds else { return nil }
         let caret = selectedRange().location
         if let top = top(of: caret), top >= visible.minY, top < visible.maxY { return (caret, top - visible.minY) }
         let first = characterIndexForInsertion(at: NSPoint(x: textContainerOrigin.x, y: visible.minY + 1))
         return top(of: first).map { (first, $0 - visible.minY) }
+    }
+
+    /// All of the page in another theme or text size, with the same words on
+    /// screen. Restyled lines have only guessed heights until they are laid
+    /// out, and in a long note the page would land somewhere else.
+    func restyleInPlace() {
+        // At its top a page stays at its top.
+        let isScrolled = (enclosingScrollView?.contentView.bounds.minY ?? 0) > 0
+        let place = isScrolled ? placeOnScreen() : nil
+        refreshStyling()
+        placePage()
+        if let place { scroll(place.index, to: place.top) }
     }
 
     func top(of index: Int) -> CGFloat? {
@@ -725,7 +747,7 @@ final class ContextTextView: NSTextView {
         if max(heightForChips, heightForPlace, heightForSources) > frame.height { setFrameSize(NSSize(width: frame.width, height: super.minSize.height)) }
     }
 
-    private func scroll(_ index: Int, to top: CGFloat) {
+    func scroll(_ index: Int, to top: CGFloat) {
         // Places are guesses until everything above is laid out, and lines
         // laid out before the edit still say where they were then.
         if let layout = textLayoutManager, let end = layout.location(layout.documentRange.location, offsetBy: index),
@@ -734,9 +756,13 @@ final class ContextTextView: NSTextView {
             layout.ensureLayout(for: above)
         }
         guard let scroll = enclosingScrollView, let now = self.top(of: index) else { return }
+        self.scroll(by: now - scroll.contentView.bounds.minY - top)
+    }
+
+    /// Moves the page under the window by so much.
+    func scroll(by off: CGFloat) {
+        guard abs(off) > 0.5, let scroll = enclosingScrollView else { return }
         let clip = scroll.contentView
-        let off = now - clip.bounds.minY - top
-        guard abs(off) > 0.5 else { return }
         var bounds = clip.bounds
         bounds.origin.y = (bounds.origin.y + off).rounded()
         // The view gets its new height at its next layout; until then the
@@ -791,6 +817,8 @@ final class ContextTextView: NSTextView {
 
     private func mouseChanged() {
         guard !isMouseBusy else { return }
+        quiet.follow()
+        quiet.cameNear()
         handOnWaitingEdit()
         onMouseUp?()
     }
@@ -1070,15 +1098,17 @@ final class ContextTextView: NSTextView {
             for part in extensions { part.styling(storage: storage, lines: afterEdit ? NSRange(location: 0, length: 0) : nil) }
             return
         }
+        quiet.attach()
         let header = headerToHide()
         let lines = header == collapsedHeader ? edit.flatMap(linesToStyle) : nil
         collapsedHeader = header
-        applyTypography(in: lines)
-        MarkdownStyling.apply(to: storage, lines: lines)
+        let title = applyTypography(in: lines)
+        MarkdownStyling.apply(to: storage, lines: lines, title: title)
         refreshLinkAttributes(in: lines)
         if header == 0 { headerRoom = 0 } else if (lines?.location ?? 0) < header { collapse(header, in: storage) }
         refreshSources(always: edit == nil)
         isStyled = true
+        quiet.follow()
         for part in extensions { part.styling(storage: storage, lines: lines) }
     }
 
@@ -1095,16 +1125,24 @@ final class ContextTextView: NSTextView {
             let old = before + change.old + after
             guard !zip(old, old.dropFirst()).contains(where: { $0 == $1 && ($0 == 0x60 || $0 == 0x7E) }) else { return nil }
         }
+        // Where the properties at the top end says where the title is.
+        let titleNow = titlePlacement(in: text).belowProperties
+        let growth = edit.changes.reduce(0) { $0 + ($1.at < titleBelowProperties ?? 0 ? $1.growth : 0) }
+        guard titleNow == titleBelowProperties.map({ $0 == .max ? .max : $0 + growth }) else { return nil }
         // The next line too: a line that comes in above changes what it is.
         let end = min(whole.range.location + (whole.replacement as NSString).length + 1, text.length)
-        let lines = text.lineRange(for: NSRange(location: whole.range.location, length: end - whole.range.location))
+        var lines = text.lineRange(for: NSRange(location: whole.range.location, length: end - whole.range.location))
+        // An empty line under the title is set by what is above it.
+        if NSLocationInRange(titleNow ?? 0, lines) {
+            lines = NSUnionRange(lines, text.lineRange(for: NSRange(location: NSMaxRange(lines), length: 0)))
+        }
         return MarkdownStyling.hasMarks("``", "~~", in: text, lines) ? nil : lines
     }
 
-    /// Sets the title and body type. Display attributes only; the string,
-    /// and so the file, never changes.
-    private func applyTypography(in lines: NSRange?) {
-        guard let storage = textStorage else { return }
+    /// Sets the title and body type and says where the title is. Display
+    /// attributes only; the string, and so the file, never changes.
+    private func applyTypography(in lines: NSRange?) -> NSRange? {
+        guard let storage = textStorage else { return nil }
         let lines = lines ?? NSRange(location: 0, length: storage.length)
         let prose = CanvasTypography.isProse(string)
         let body: [NSAttributedString.Key: Any] = [
@@ -1116,7 +1154,11 @@ final class ContextTextView: NSTextView {
             .font: ContextTheme.titleFont,
             .paragraphStyle: ContextTheme.titleParagraph,
         ]) { _, new in new }
-        let titleRange = titlesFirstLine && lines.location <= collapsedHeader ? titleRange() : nil
+        let text = storage.mutableString
+        let placement = titlePlacement(in: text)
+        titleBelowProperties = placement.belowProperties
+        let whole = titlesFirstLine ? placement.line : nil
+        let titleRange = whole.flatMap { NSIntersectionRange($0, lines).length > 0 ? $0 : nil }
         storage.beginEditing()
         if storage.length > 0 {
             storage.setAttributes(body, range: lines)
@@ -1129,13 +1171,9 @@ final class ContextTextView: NSTextView {
                 style.paragraphSpacingBefore = 0
                 storage.addAttribute(.paragraphStyle, value: style, range: titleRange)
             }
-            // A Markdown heading marker on the title recedes; the text
-            // keeps it, so the file is unchanged.
-            let line = (string as NSString).substring(with: titleRange)
-            let hashes = line.prefix(while: { $0 == "#" }).count
-            if (1...6).contains(hashes), line.dropFirst(hashes).first == " " {
-                storage.addAttribute(.foregroundColor, value: ContextTheme.color(.tertiary), range: NSRange(location: titleRange.location, length: hashes + 1))
-            }
+        }
+        if let below = whole.map(NSMaxRange), NSLocationInRange(below, lines), text.character(at: below) == 0x0A {
+            storage.addAttribute(.paragraphStyle, value: ContextTheme.emptyLineUnderTitle, range: NSRange(location: below, length: 1))
         }
         storage.endEditing()
         defaultParagraphStyle = body[.paragraphStyle] as? NSParagraphStyle
@@ -1144,14 +1182,15 @@ final class ContextTextView: NSTextView {
         if storage.length == collapsedHeader {
             typingAttributes = titlesFirstLine ? title : body
         }
+        return titleRange
     }
 
-    /// The first line below the front matter that isn't shown.
-    private func titleRange() -> NSRange? {
-        guard collapsedHeader > 0, let text = textStorage?.mutableString else { return CanvasTypography.titleRange(in: string) }
-        guard collapsedHeader < text.length else { return nil }
-        let line = text.lineRange(for: NSRange(location: collapsedHeader, length: 0))
-        return CanvasTypography.titleRange(in: text.substring(with: line)).map { NSRange(location: $0.location + line.location, length: $0.length) }
+    /// Keep incremental edits and full styling in agreement about blank lines.
+    private func titlePlacement(in text: NSString) -> (line: NSRange?, belowProperties: Int?) {
+        let end = collapsedHeader > 0 ? collapsedHeader : PageParts.propertiesEnd(text)
+        guard let end else { return (CanvasTypography.titleRange(in: text), nil) }
+        let line = CanvasTypography.titleRange(in: text, afterProperties: end)
+        return (line, line?.location ?? .max)
     }
 
     /// Shortens display of long URLs while keeping full text intact.
@@ -1187,7 +1226,10 @@ final class ContextTextView: NSTextView {
 
     /// ⌘↩ opens the URL under the caret in the default browser.
     func openURLAtCaret() -> Bool {
-        guard let url = LinkShrink.link(atUTF16Offset: selectedRange().location, in: string)?.url
+        let caret = selectedRange().location
+        guard let url = LinkShrink.link(atUTF16Offset: caret, in: string)?.url
+            // On the words of a link, whose address may not be in sight.
+            ?? (stylesAsMarkdown ? textStorage.flatMap { MarkdownStyling.address(at: caret, in: $0.mutableString) } : nil).flatMap(LinkShrink.openableURL)
         else { return false }
         onOpenURL?(url)
         return true
@@ -1200,6 +1242,7 @@ final class ContextTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         isUntouched = false
+        quiet.willClick(event.clickCount)
         // Option-click (or double-click) a link reveals the full URL in place:
         // selection expands to the whole URL so it can be edited/copied.
         if stylesAsMarkdown, event.modifierFlags.contains(.option) || event.clickCount >= 2 {
@@ -1209,6 +1252,7 @@ final class ContextTextView: NSTextView {
                 let ns = NSRange(urlRange, in: string)
                 if NSLocationInRange(idx, ns) {
                     setSelectedRange(ns)
+                    quiet.follow()
                     return
                 }
             }
@@ -1216,7 +1260,14 @@ final class ContextTextView: NSTextView {
         // Comes back when the button is up, or a drag has begun.
         isMouseSelecting = true
         super.mouseDown(with: event)
+        if event.clickCount == 1 { quiet.didClick(at: convert(event.locationInWindow, from: nil)) }
         isMouseSelecting = false
+    }
+
+    /// An address that isn't drawn can't be meant.
+    override func clicked(onLink link: Any, at charIndex: Int) {
+        guard !quiet.hides(charIndex) else { return }
+        super.clicked(onLink: link, at: charIndex)
     }
 
     override func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
@@ -1249,7 +1300,11 @@ final class ContextTextView: NSTextView {
         {
             if openURLAtCaret() { return }
         }
-        if event.keyCode == 53, onEscape?() == true { return }
+        if event.keyCode == 53 {
+            // An extension's first: a panel over the page stays for the next press.
+            if !hasMarkedText(), extensions.contains(where: { $0.escape() }) { return }
+            if onEscape?() == true { return }
+        }
         if vim?.takes(event) == true { return }
         // While an input method has marked text the keys are its own: Tab and
         // Return choose a candidate, and nothing here may take them.
@@ -1267,7 +1322,8 @@ final class ContextTextView: NSTextView {
     // MARK: - What the AIs would change
 
     /// Nil while nothing is held here, and then nothing here differs.
-    private(set) var held: EditorHeld?
+    /// It becomes TextKit's delegate; the marks are left out of what it draws.
+    private(set) var held: EditorHeld? { didSet { quiet.attach() } }
     weak var heldPage: HeldPage?
 
     func showHeld(_ marks: [HeldMark], saved: [NSRange], chosen: HeldKey?) {
@@ -1373,13 +1429,29 @@ final class ContextTextView: NSTextView {
     }
 
     override func layout() {
-        super.layout()
+        // Before the text is laid out. A new inset after it empties what was
+        // laid out, and AppKit drops the request for another pass that is made
+        // inside this one: the page then stayed blank until something else
+        // asked.
         placePage()
+        super.layout()
+        quiet.cameNear()
         held?.placeChips()
-        placeSources()
         if heightForPlace > 0 { heightForPlace = 0 }
         vim?.placeCursor()
+        for part in extensions { part.laidOut() }
+        placeSources()
     }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        quiet.follow(superview as? NSClipView)
+    }
+
+    override func moveUp(_ sender: Any?) { quiet.moveVertically(down: false, extending: false) { super.moveUp(sender) } }
+    override func moveDown(_ sender: Any?) { quiet.moveVertically(down: true, extending: false) { super.moveDown(sender) } }
+    override func moveUpAndModifySelection(_ sender: Any?) { quiet.moveVertically(down: false, extending: true) { super.moveUpAndModifySelection(sender) } }
+    override func moveDownAndModifySelection(_ sender: Any?) { quiet.moveVertically(down: true, extending: true) { super.moveDownAndModifySelection(sender) } }
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(outsideHiddenHeader(ranges), affinity: affinity, stillSelecting: stillSelecting)
@@ -1395,6 +1467,7 @@ final class ContextTextView: NSTextView {
             }
         }
         if !stillSelecting {
+            quiet.follow()
             vim?.selectionChanged()
             let range = selectedRange()
             for part in extensions { part.selectionChanged(range) }

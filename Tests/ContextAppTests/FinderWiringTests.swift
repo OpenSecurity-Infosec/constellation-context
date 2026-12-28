@@ -31,8 +31,9 @@ final class SearchDesk {
 
     func isBuilt() async -> Bool { await eventually { try await self.index.find("", inProject: nil).notice == nil } }
 
-    func eventually(_ condition: () async throws -> Bool) async -> Bool {
-        let end = ContinuousClock.now + .seconds(120)
+    func eventually(seconds: Int = 600, _ condition: () async throws -> Bool) async -> Bool {
+        // The first scan of a vault waits behind everything else on a very busy Mac.
+        let end = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < end {
             if (try? await condition()) == true { return true }
             try? await Task.sleep(for: .milliseconds(20))

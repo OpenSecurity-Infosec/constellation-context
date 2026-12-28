@@ -46,6 +46,7 @@ final class CodeBench {
             io: io ?? relative.map { CodeIO.vault(workspace, path: $0, url: url) })
         model.saveDelay = .milliseconds(5)
         model.checkDelay = .milliseconds(5)
+        model.returnDelay = .milliseconds(5)
         return model
     }
 
@@ -155,7 +156,58 @@ func codeUntil(_ what: String, _ condition: () -> Bool) async throws {
         #expect(try bench.bytes("Work/a.json") == Data(Self.sample.utf8))
     }
 
+    /// After a save that failed the person undoes what they typed.
+    @Test func goingBackToTheSavedTextTakesTheComplaintAway() async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write("[1]", "Work/a.json")
+        struct Refused: Error {}
+        var io = CodeIO.vault(bench.workspace, path: "Work/a.json", url: bench.url("Work/a.json"))
+        io.save = { _, _ in throw Refused() }
+        let model = try bench.model("Work/a.json", io: io)
+        model.typed("[1, 2]")
+        await model.saveNow()
+        #expect(model.status?.contains("couldn’t save") == true)
+        model.typed("[1]")
+        await model.saveNow()
+        #expect(!model.isDirty && model.status == nil)
+        await model.close()
+    }
+
     // MARK: - Another program
+
+    /// The program that writes the file takes it away first, or has written
+    /// half of it, and a save falls in that moment.
+    @Test(arguments: [true, false]) func aFileThatIsBackInAMomentWasNotDeleted(isAway: Bool) async throws {
+        let bench = try CodeBench()
+        defer { bench.end() }
+        try bench.write(Self.sample, "Work/a.json")
+        let url = bench.url("Work/a.json"), hand = Hand()
+        var io = CodeIO.vault(bench.workspace, path: "Work/a.json", url: url), wentOn: [String] = []
+        let load = io.load
+        io.load = {
+            let found = await load()
+            if hand.isFirst {
+                hand.isFirst = false
+                #expect(found == nil)
+                try? bench.write("{\"theirs\": 2}", "Work/a.json")
+            }
+            return found
+        }
+        let model = try bench.model("Work/a.json", io: io)
+        model.saveDelay = .seconds(3600)
+        model.onGoesOn = { wentOn.append($0) }
+        model.typed("{\"mine\": 1}")
+        if isAway { try FileManager.default.removeItem(at: url) } else { try bench.write(Data([0x7B, 0xE2, 0x80]), "Work/a.json") }
+        await model.saveNow()
+        #expect(model.text == "{\"theirs\": 2}" && wentOn.isEmpty)
+        #expect(try bench.bytes("Work/a.json") == Data("{\"theirs\": 2}".utf8))
+        let copies = try bench.siblings(of: "Work/a.json")
+        #expect(copies.count == 1)
+        #expect(try bench.bytes("Work/" + (copies.first ?? "")) == Data("{\"mine\": 1}".utf8))
+        #expect(model.status == "This file changed outside Context. Your version is saved as “\(copies.first ?? "")”.")
+        await model.close()
+    }
 
     @Test func aFileChangedUnderTypingKeepsBothVersions() async throws {
         let bench = try CodeBench()
@@ -207,7 +259,7 @@ func codeUntil(_ what: String, _ condition: () -> Bool) async throws {
         for round in 0..<20 {
             model.typed(Self.sample + String(repeating: " ", count: round + 1))
             async let saved: Void = model.saveNow()
-            async let refreshed: Void = model.refresh()
+            async let refreshed: Bool = model.refresh()
             _ = await (saved, refreshed)
         }
         #expect(try bench.siblings(of: "Work/a.json").isEmpty)

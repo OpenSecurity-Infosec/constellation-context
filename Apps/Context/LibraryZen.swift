@@ -279,9 +279,10 @@ struct LibraryCanvas: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: model.reveal.header)
+        .onChange(of: model.showsKind) { model.onKindShown() }
         .background(Color.ctxEditorBackground)
         .background {
-            Button("Toggle Edit") { model.editing.toggle() }
+            Button("Toggle Edit") { model.toggleEditing() }
                 .disabled(isFile)
                 .keyboardShortcut("e", modifiers: .command)
                 .opacity(0)
@@ -295,8 +296,11 @@ struct LibraryCanvas: View {
             FileHostView(host: model.file, window: model.editor.window)
         } else if model.selection == nil {
             Color.clear
-        } else if let id = model.selection, let kind = LibraryKindViews.view(for: id, text: model.text, model: model) {
-            kind.belowHeader()
+        } else if !model.showsKindAsText, let id = model.selection, let kind = LibraryKindViews.view(for: id, text: model.text, model: model) {
+            kind
+                // A page with the editor in it says this itself.
+                .overlay(alignment: .bottom) { if model.showsKind { heldRow { model.toggleEditing() } } }
+                .belowHeader()
         } else if model.editing {
             VStack(spacing: 0) {
                 PlainTextEditor(editor: model.editor, vim: vim)

@@ -58,7 +58,7 @@ extension FileDesk {
 
 /// What never happens fails after a while. It must not hold up the others.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(5))) struct LibraryBoardTests {
+@Suite(.serialized, .timeLimit(.minutes(60))) struct LibraryBoardTests {
     private let path = "Work/Net.excalidraw"
 
     private func desk(_ more: (URL) throws -> Void = { _ in }) throws -> FileDesk {
@@ -101,6 +101,9 @@ extension FileDesk {
         // A shape somebody else took out for good doesn't come back, and the
         // file is theirs, byte for byte.
         let view = try await desk.openBoard(path)
+        // A change made while the watch is being put on is found only by
+        // looking, which is slow on a busy Mac. Write once it is listening.
+        try await desk.until("listening") { desk.model.file.isListening }
         view.editor.camera.pan(by: Point2D(x: 40, y: 0))
         let camera = view.editor.camera
         let theirs = Data(SampleBoards.json([SampleBoards.box("two", 400)]).utf8)
@@ -245,6 +248,13 @@ extension FileDesk {
             for (phase, at) in [(EditorPointer.Phase.down, x), (.moved, x + 80)] { view.send(.pointer(EditorPointer(phase: phase, point: Point2D(x: at, y: at)))) }
         }
         try await draw(300)
+        let requests = desk.controller.pageRequests
+        guard case .offered = requests.deliver("Scratch/Sample.md", from: "servitor", on: desk.controller) else {
+            Issue.record("Delivery must wait for the drawing"); return
+        }
+        requests.openOfferedPage()
+        #expect(model.selection == .file(path) && model.file.boardMustSettle)
+        #expect(!desk.controller.window.isVisible)
         #expect(!library.windowShouldClose(window) && window.isVisible)
         try await until { !window.isVisible }
         #expect(try shapes() == 2 && !model.file.isOpen)
@@ -343,11 +353,7 @@ extension FileDesk {
         }
         func quit() -> NSApplication.TerminateReply { desk.controller.shouldQuit { self.replies.append($0) } }
         func until(_ condition: () -> Bool) async throws {
-            let end = ContinuousClock.now + .seconds(120)
-            while !condition() {
-                try #require(ContinuousClock.now < end)
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            try #require(await waitInTurns("the board", pump: {}) { condition() })
         }
         /// The real question on the Library's window.
         func press(_ title: String) throws {

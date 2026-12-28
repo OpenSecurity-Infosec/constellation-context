@@ -46,15 +46,24 @@ final class WriterExtension: EditorExtension {
     let strip = WriterStrip()
     private var privacy: WriterPrivacy?
     private(set) var suggester: Suggester?
+    private var general: GeneralSettings?
     private var keys: WriterKeys?
     private var signature: Signature?
     private var keyCheck: (at: Date, has: Bool)?
     private var monitor = MonitorBox()
-    private var frameWatch: NSObjectProtocol?
+    private var settingsWatch = WatchBox()
     /// The call that was on the page and was neither taken nor passed yet.
     private var lastShown: SuggestShown?
     private var taken = Set<UUID>()
     private var reserved: (height: CGFloat, line: Int)?
+    /// How much taller than its line the suggestion was when last placed.
+    private var room: CGFloat = 0
+    /// Where the caret was, and how wide the page, when the suggestion was
+    /// last placed. Nil while none is drawn.
+    private var placed: (caret: NSRect, width: CGFloat)?
+    /// There is something to show, but the page could not say where yet.
+    private var waitsForLayout = false
+    private var willRender = false
     /// Styling set the paragraphs plain: room is made again on the next draw.
     private var roomLost = false
     /// Counts the text's changes, so what is worked out from the text is kept
@@ -66,12 +75,15 @@ final class WriterExtension: EditorExtension {
 
     private struct Signature: Equatable {
         var writing: WritingSettings
-        var general: GeneralSettings
         var models: ModelsSettings
         var aiModel: String?
         var aiBaseURL: String?
         var hasKey: Bool
     }
+
+    /// Posted after a change in Settings, so an open page follows it at once
+    /// and not at its next key.
+    nonisolated static let settingsChanged = Notification.Name("ContextWriterSettingsChanged")
 
     init(_ environment: WriterEnvironment = .live) { self.environment = environment }
 
@@ -88,25 +100,26 @@ final class WriterExtension: EditorExtension {
         strip.onNext = { [weak self] in self?.perform(.nextModel) }
         strip.onChoose = { [weak self] model in self?.suggester?.show(model: model); self?.render() }
         privacy = environment.privacy(textView)
-        // Esc goes to the page before Vim has it: clear the suggestion there,
-        // and in Vim let the same press go on to Normal.
-        let before = textView.onEscape
-        textView.onEscape = { [weak self] in
-            // The suggestion first: one press puts it away, and a panel
-            // stays for the next one.
-            if self?.escape() == true { return true }
-            return before?() ?? false
-        }
-        frameWatch = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: textView, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.render() }
-        }
-        textView.postsFrameChangedNotifications = true
         // Vim takes its keys before an extension is asked, and ⇥ must reach
         // a suggestion first, so in Vim a monitor sees the key first.
         monitor.token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated { self?.preempt(event) ?? false } ? nil : event
         }
+        settingsWatch.token = NotificationCenter.default.addObserver(forName: Self.settingsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.followSettings() }
+        }
         sync()
+    }
+
+    /// Stops what the old settings started: the wait, the request on its way
+    /// and the faded words. A click in Settings asks for nothing by itself, so
+    /// the page stays quiet until the next key. Changed keys drop nothing.
+    private func followSettings() {
+        let before = suggester
+        sync()
+        guard suggester !== before else { return }
+        suggester?.clear()
+        render()
     }
 
     // MARK: - What the page tells it
@@ -139,7 +152,7 @@ final class WriterExtension: EditorExtension {
         guard let view = textView, !view.hasMarkedText() else { return false }
         sync()
         guard let keys, let key = keys.key(for: event, showing: suggester?.shown != nil) else { return false }
-        // Esc is the page's own `onEscape`, which also sees it in Vim.
+        // The page asks `escape()` for Esc, before Vim has it.
         guard key != .clear else { return false }
         return perform(key)
     }
@@ -172,8 +185,8 @@ final class WriterExtension: EditorExtension {
         return true
     }
 
-    /// Esc: true when the press was used up here.
-    private func escape() -> Bool {
+    /// Esc puts the suggestion away: true when the press was used up here.
+    func escape() -> Bool {
         guard let suggester, suggester.shown != nil else { return false }
         suggester.clear()
         render()
@@ -212,8 +225,14 @@ final class WriterExtension: EditorExtension {
     private func sync() {
         guard let view = textView, let storage = view.textStorage else { return }
         let s = environment.settings()
+        if s.general != general {
+            general = s.general
+            let changed = WriterKeys(s.general)
+            keys = changed
+            strip.setKeys(take: changed.takeAll, next: changed.nextModel)
+        }
         let next = Signature(
-            writing: s.writing, general: s.general, models: s.models, aiModel: s.aiModel, aiBaseURL: s.aiBaseURL, hasKey: currentKeyState())
+            writing: s.writing, models: s.models, aiModel: s.aiModel, aiBaseURL: s.aiBaseURL, hasKey: currentKeyState())
         if next != signature { rebuild(next) }
         guard let suggester, isOn else {
             // Put back what was taken over, once; a writer that is off
@@ -239,16 +258,17 @@ final class WriterExtension: EditorExtension {
 
     private func rebuild(_ next: Signature) {
         signature = next
-        keys = WriterKeys(next.general)
         suggester?.close()
         suggester = nil
         guard WriterSettingsMap.isOn(next.writing, hasKey: next.hasKey), let privacy else { return }
         let models = WriterSettingsMap.models(next.writing, pinned: next.aiModel)
-        let clients = WriterClients.make(models: models, base: environment.baseClient())
+        let base = environment.baseClient()
+        let clients = WriterClients.make(models: models, base: base)
         let suggester = Suggester(
-            clients: clients, settings: WriterSettingsMap.suggest(from: next.writing), clock: environment.clock,
+            clients: clients, settings: WriterSettingsMap.suggest(from: next.writing, effort: base.config.reasoningEffort), clock: environment.clock,
             mayRead: { privacy.mayRead() },
-            mayReadAtSend: { privacy.mayReadNow() },
+            // The switch too: whatever turned it off, nothing leaves after.
+            mayReadAtSend: { [environment] in environment.settings().writing.on && privacy.mayReadNow() },
             isBlackedOut: { BlackOut.holdsMark($0) },
             parts: { [writing = next.writing] in WriterSettingsMap.parts(from: writing) })
         suggester.onChange = { [weak self] in self?.render() }
@@ -262,40 +282,83 @@ final class WriterExtension: EditorExtension {
               privacy?.mayRead() == true, view.window != nil, !view.hasMarkedText(),
               view.selectedRange().length == 0 else { return hide() }
         let caret = view.selectedRange().location
-        guard let window = view.window else { return hide() }
-        let onScreen = view.firstRect(forCharacterRange: NSRange(location: caret, length: 0), actualRange: nil)
-        let inWindow = window.convertFromScreen(onScreen)
-        let box = view.convert(inWindow, from: nil)
-        guard box.height > 0, box.minX.isFinite, box.minY.isFinite else { return hide() }
-        let column = view.textContainerOrigin.x
-        let width = max(80, (view.textContainer?.size.width ?? view.bounds.width - 2 * column))
+        guard let box = caretBox(in: view) else {
+            hide()
+            waitsForLayout = true
+            return
+        }
         let attributes = caret > 0 ? view.textStorage?.attributes(at: min(caret, max(0, (view.textStorage?.length ?? 1) - 1)), effectiveRange: nil) : nil
         ghost.font = (attributes?[.font] as? NSFont) ?? view.font ?? ContextTheme.bodyFont
         ghost.paragraph = (attributes?[.paragraphStyle] as? NSParagraphStyle) ?? .default
         ghost.color = Self.ghostColor()
-        ghost.firstIndent = max(0, box.minX - column)
         ghost.text = shown.text
-        let height = max(box.height, ghost.height(forWidth: width))
-        ghost.frame = NSRect(x: column, y: box.minY, width: width, height: height)
         ghost.isHidden = false
         ghost.setAccessibilityValue(shown.text)
 
         let choices = suggester.choices
-        var extra = height - box.height
-        if choices.count > 1 {
-            strip.show(choices.map { ($0.model, $0.seconds, $0.isShown) })
-            strip.frame = NSRect(x: column, y: box.minY + height + WriterStrip.gap, width: width, height: WriterStrip.height)
-            strip.needsLayout = true
-            extra += 2 * WriterStrip.gap + WriterStrip.height
-        } else {
-            strip.isHidden = true
-        }
-        makeRoom(extra, atCaret: caret, in: view, layer: layer)
+        if choices.count > 1 { strip.show(choices.map { ($0.model, $0.seconds, $0.isShown) }) } else { strip.isHidden = true }
+        makeRoom(place(at: box, in: view), atCaret: caret, in: view, layer: layer)
         view.overlaysMoved()
         lastShown = shown
     }
 
+    /// The caret's box on the page, or nil while its line is not laid out.
+    private func caretBox(in view: ContextTextView) -> NSRect? {
+        guard let window = view.window else { return nil }
+        let onScreen = view.firstRect(forCharacterRange: NSRange(location: view.selectedRange().location, length: 0), actualRange: nil)
+        let box = view.convert(window.convertFromScreen(onScreen), from: nil)
+        return box.height > 0 && box.minX.isFinite && box.minY.isFinite ? box : nil
+    }
+
+    private func pageWidth(of view: ContextTextView) -> CGFloat {
+        max(80, view.textContainer?.size.width ?? view.bounds.width - 2 * view.textContainerOrigin.x)
+    }
+
+    /// Puts the words and the strip at the caret. Gives back how much taller
+    /// than the caret's line they are.
+    private func place(at box: NSRect, in view: ContextTextView) -> CGFloat {
+        let column = view.textContainerOrigin.x, width = pageWidth(of: view)
+        placed = (box, width)
+        waitsForLayout = false
+        ghost.firstIndent = max(0, box.minX - column)
+        let height = max(box.height, ghost.height(forWidth: width))
+        ghost.frame = NSRect(x: column, y: box.minY, width: width, height: height)
+        guard !strip.isHidden else { return height - box.height }
+        strip.frame = NSRect(x: column, y: box.minY + height + WriterStrip.gap, width: width, height: WriterStrip.height)
+        strip.needsLayout = true
+        return height - box.height + 2 * WriterStrip.gap + WriterStrip.height
+    }
+
+    /// Restyling and resizing move the caret's line without moving the caret,
+    /// and until the page is laid out again its place is a guess.
+    func laidOut() {
+        guard let view = textView else { return }
+        if waitsForLayout {
+            waitsForLayout = false
+            return renderSoon()
+        }
+        guard let placed, let box = caretBox(in: view), box != placed.caret || pageWidth(of: view) != placed.width else { return }
+        let before = room
+        room = place(at: box, in: view)
+        // The words broke into other lines: the room for them is made after
+        // this layout, because it changes the text's attributes.
+        if room != before { renderSoon() }
+    }
+
+    private func renderSoon() {
+        guard !willRender else { return }
+        willRender = true
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.willRender = false
+                self?.render()
+            }
+        }
+    }
+
     private func hide() {
+        placed = nil
+        waitsForLayout = false
         ghost.isHidden = true
         strip.isHidden = true
         ghost.text = ""
@@ -308,6 +371,7 @@ final class WriterExtension: EditorExtension {
     /// Room under the caret's paragraph for what is taller than its line.
     /// The last paragraph has nothing under it to cover.
     private func makeRoom(_ height: CGFloat, atCaret caret: Int, in view: ContextTextView, layer: PageLayer) {
+        room = height
         guard let storage = view.textStorage, storage.length > 0 else { return }
         let text = storage.mutableString
         let line = text.lineRange(for: NSRange(location: min(caret, text.length - 1), length: 0))
@@ -327,14 +391,17 @@ final class WriterExtension: EditorExtension {
         lastShown = nil
     }
 
-    /// Faded, not dimmed: a violet-gray made of the theme's own colors, so a
-    /// paragraph that is only out of focus never looks like a suggestion.
-    static func ghostColor() -> NSColor {
-        // Halfway between the theme's two colors, then halfway to its quiet
-        // text: within three steps of the board's #939CD6 in navy.
-        let accent = ContextTheme.color(.accent)
-        return accent.blended(withFraction: 0.5, of: ContextTheme.color(.strategy))?
-            .blended(withFraction: 0.5, of: ContextTheme.color(.tertiary)) ?? accent
+    /// Faded, not dimmed: halfway between the violet every theme has for an
+    /// AI's words and the theme's quiet text, so a paragraph that is only out
+    /// of focus never looks like a suggestion. Navy comes out close to the
+    /// board's #939CD6. The accent is left out: in Paper and Forest it is the
+    /// opposite of violet, and the two together make gray.
+    static func ghostColor(in theme: ColorTheme = ContextTheme.current) -> NSColor {
+        NSColor(name: "Context.\(theme.rawValue).suggestion") { appearance in
+            let dark = !theme.followsSystem || appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let violet = ContextTheme.resolved(.strategy, in: theme, dark: dark)
+            return violet.blended(withFraction: 0.5, of: ContextTheme.resolved(.tertiary, in: theme, dark: dark)) ?? violet
+        }
     }
 
     // MARK: - Where it keeps quiet
@@ -397,6 +464,12 @@ final class WriterExtension: EditorExtension {
             vault: { editor()?.notes.workspace().vault },
             hasNote: { editor()?.note != nil }))
     }
+}
+
+/// Stops listening when the page goes.
+private final class WatchBox: @unchecked Sendable {
+    var token: NSObjectProtocol?
+    deinit { if let token { NotificationCenter.default.removeObserver(token) } }
 }
 
 /// Takes its monitor away when the page goes.

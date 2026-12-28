@@ -14,8 +14,14 @@ struct FinderKindFacts: Equatable, Sendable {
     /// "the original": every file Context holds is the original.
     var livesIn: [(name: String, state: String)] = [("Context", "the original")]
 
+    /// "14 times this month, last on Larkspur summary". Empty when no use of it
+    /// is known.
+    var used = ""
+    /// About how much of an AI's reading it takes, in tokens.
+    var tokens = 0
+
     static func == (a: Self, b: Self) -> Bool {
-        a.summary == b.summary && a.tags == b.tags && a.folders == b.folders
+        a.summary == b.summary && a.tags == b.tags && a.folders == b.folders && a.used == b.used && a.tokens == b.tokens
             && a.livesIn.map(\.name) == b.livesIn.map(\.name) && a.livesIn.map(\.state) == b.livesIn.map(\.state)
     }
 
@@ -39,6 +45,20 @@ struct FinderKindFacts: Equatable, Sendable {
 }
 
 extension FinderKindFacts {
+    /// What Context wrote down about a skill: the apps with a copy, and who
+    /// read it. Without anything written down no line is added.
+    mutating func add(_ standing: SkillStanding) {
+        livesIn += standing.copies.map { copy in (copy.name, copy.state == .same ? "same" : copy.words) }
+        guard let last = standing.last else { return }
+        let times = switch standing.usedThisMonth {
+        case 0: "Not this month"
+        case 1: "Once this month"
+        case 2: "Twice this month"
+        default: "\(standing.usedThisMonth.formatted()) times this month"
+        }
+        used = times + (last.note.map { ", last on " + SkillPlacesColumn.title($0) } ?? ", last on its own")
+    }
+
     /// A skill comes along by what its own front matter says, and by nothing
     /// else: a tag in its text brings nothing. One that is not right by the
     /// format comes with nothing at all.
@@ -74,10 +94,15 @@ final class FinderKindPane: NSView {
         (self.title, self.kind, self.facts) = (title, kind, facts)
         let spoken = [title, kind, facts.summary,
                       facts.comesWith.isEmpty ? "" : "Comes with " + facts.comesWith.joined(separator: ", "),
-                      facts.livesIn.isEmpty ? "" : "Lives in " + facts.livesIn.map { "\($0.name), \($0.state)" }.joined(separator: ", ")]
+                      facts.livesIn.isEmpty ? "" : "Lives in " + facts.livesIn.map { "\($0.name), \($0.state)" }.joined(separator: ", "),
+                      facts.used.isEmpty ? "" : "Used " + facts.used, cost ?? ""]
             .filter { !$0.isEmpty }.joined(separator: ". ")
         setAccessibilityValue(spoken)
         needsDisplay = true
+    }
+
+    private var cost: String? {
+        facts.tokens > 0 ? "Costs about \(facts.tokens.formatted()) tokens each time it\u{2019}s read" : nil
     }
 
     private static func text(_ string: String, _ size: CGFloat, _ color: NSColor, weight: NSFont.Weight = .regular,
@@ -138,11 +163,21 @@ final class FinderKindPane: NSView {
             y += 26
             for place in facts.livesIn {
                 line(place.name, 15, ink, height: 22)
-                let state = Self.text(place.state, 14, soft, line: 22).0
+                // The original is only said; a copy says whether it is the same.
+                let color = place.state == "the original" ? soft : ContextTheme.color(place.state == "same" ? .good : .live)
+                let state = Self.text(place.state, 14, color, line: 22).0
                 let size = ceil(state.size().width)
                 state.draw(with: NSRect(x: left + width - size - 1, y: y, width: size + 1, height: 22), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
                 y += 30
             }
+            y += 12
         }
+        if !facts.used.isEmpty {
+            line("Used", 13, soft, height: 20)
+            y += 24
+            line(facts.used, 15, ink, height: 22)
+            y += 30
+        }
+        if let cost { line(cost, 14, soft, height: 22) }
     }
 }

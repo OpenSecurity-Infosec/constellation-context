@@ -112,7 +112,7 @@ struct AIHistoryPanel: Identifiable, Equatable, Sendable {
 }
 
 struct AIHistoryReader: Sendable {
-    enum Read: Equatable, Sendable { case list, turn(String), note(String) }
+    enum Read: Equatable, Sendable { case list, turn(String), note(String), names }
 
     /// Called before each read from disk, on the thread that does it.
     var willRead: @Sendable (Read) -> Void = { _ in }
@@ -129,6 +129,14 @@ struct AIHistoryReader: Sendable {
             sights[path] = sight
             return sight
         }
+        // Only asked for when an entry may have added a link.
+        var names: Set<String>?
+        func isNote(_ name: String) -> Bool {
+            if names == nil { willRead(.names) }
+            let known = names ?? Self.linkNames(in: workspace.vault.root)
+            names = known
+            return known.contains(Self.linkKey(name))
+        }
         func turn(_ id: String) -> AgentTurn? {
             willRead(.turn(id))
             return try? workspace.agentTurn(id)
@@ -139,7 +147,7 @@ struct AIHistoryReader: Sendable {
         if list {
             willRead(.list)
             let all = workspace.agentTurns()
-            out.sections = Self.sections(all, sight: sight)
+            out.sections = Self.sections(all, sight: sight, isNote: isNote)
             if chosen == nil, picksFirst { chosen = all.turns.first?.id ?? all.damaged.first }
             // Gone since: then nothing is chosen.
             if let id = chosen, !all.turns.contains(where: { $0.id == id }), !all.damaged.contains(id) { chosen = nil }
@@ -148,7 +156,7 @@ struct AIHistoryReader: Sendable {
         if let chosen {
             if let found = turn(chosen) {
                 turns[chosen] = found
-                out.detail = Self.detail(found, sight: sight)
+                out.detail = Self.detail(found, sight: sight, isNote: isNote)
             } else {
                 out.detail = AIHistoryDetail(id: chosen, isDamaged: true)
             }
@@ -163,14 +171,15 @@ struct AIHistoryReader: Sendable {
 
     // MARK: - The list
 
-    static func sections(_ list: AgentTurnList, sight: (String) -> NoteSight) -> [AIHistorySection] {
+    static func sections(_ list: AgentTurnList, sight: (String) -> NoteSight, isNote: (String) -> Bool) -> [AIHistorySection] {
         var out: [AIHistorySection] = []
         for turn in list.turns {
             let day = Calendar.current.startOfDay(for: turn.started)
             let id = "day-\(day.timeIntervalSince1970)"
             if out.last?.id != id { out.append(AIHistorySection(id: id, title: dayTitle(day), rows: [])) }
             out[out.count - 1].rows.append(AIHistoryRow(
-                id: turn.id, agent: agentName(turn), started: turn.started, title: rowTitle(turn, sight: sight), subline: subline(turn, sight: sight),
+                id: turn.id, agent: agentName(turn), started: turn.started,
+                title: rowTitle(turn, sight: sight, isNote: isNote), subline: subline(turn, sight: sight, isNote: isNote),
                 keptNotes: Set(keptPaths(turn).map(\.hashValue)), waitingInKept: waitingInKept(turn), keptChanges: turn.changes.count { $0.state == .kept },
                 seen: Dictionary(turn.changes.map { ($0.id, $0.state) }) { first, _ in first }
             ))
@@ -183,10 +192,10 @@ struct AIHistoryReader: Sendable {
 
     /// What the AI says it did, when it said and every note is one to show;
     /// else our own words. Either could name what is in a note that is not.
-    static func rowTitle(_ turn: AgentTurn, sight: (String) -> NoteSight) -> String {
-        guard turn.paths.allSatisfy({ sight($0) == .open }) else { return title(turn) }
+    static func rowTitle(_ turn: AgentTurn, sight: (String) -> NoteSight, isNote: (String) -> Bool) -> String {
+        guard turn.paths.allSatisfy({ sight($0) == .open }) else { return title(turn, isNote: isNote) }
         let did = CleanText.line(turn.did ?? "", limit: 120)
-        return did.isEmpty ? title(turn) : did
+        return did.isEmpty ? title(turn, isNote: isNote) : did
     }
 
     static func keptPaths(_ turn: AgentTurn) -> Set<String> {
@@ -213,31 +222,32 @@ struct AIHistoryReader: Sendable {
 
     /// Our words, from the record alone. An AI that only asked has changed
     /// nothing yet.
-    static func title(_ turn: AgentTurn) -> String {
+    static func title(_ turn: AgentTurn, isNote: (String) -> Bool) -> String {
         func notes(_ states: Set<AgentChange.State>) -> Int {
             Set(turn.changes.filter { states.contains($0.state) }.map(\.path)).count
         }
         func count(_ n: Int) -> String { n == 1 ? "1 note" : "\(n) notes" }
         let changed = notes([.kept, .undone]), waiting = notes([.waiting])
-        let tags = tags(turn) != nil
+        let tags = tags(turn, isNote: isNote) != nil
         if changed > 0 { return (tags ? "Tagged " : "Changed ") + count(changed) }
         if waiting > 0 { return (tags ? "Wants to tag " : "Wants to change ") + count(waiting) }
         return (tags ? "Wanted to tag " : "Wanted to change ") + count(turn.paths.count)
     }
 
     /// The new tags every note of a tagging entry got, or nil when the entry
-    /// did something else. Tagging is: every note gets a tag, and all that
-    /// comes or goes is tags and links to other notes. Read from the changed
-    /// words, never from what the AI says it did. Empty when the notes have
-    /// no new tag in common.
-    static func tags(_ turn: AgentTurn) -> [String]? {
+    /// did something else. Tagging is: every note gets a tag, all that goes is
+    /// tags, and all that comes is tags and links to notes that exist
+    /// (`isNote`). One other word, and the entry is not called tagging: that
+    /// would hide the word from a person who only reads the headings. Read
+    /// from the changed words, never from what the AI says it did. Empty when
+    /// the notes have no new tag in common.
+    static func tags(_ turn: AgentTurn, isNote: (String) -> Bool) -> [String]? {
         var added: [String: Set<String>] = [:], order: [String] = []
         for change in turn.changes {
             // Nobody tags with a page of text, and the list reads every entry.
             guard change.find.utf8.count + change.replace.utf8.count <= 20_000 else { return nil }
             let words = changedWords(change.find, change.replace)
-            let old = tagsAndLinks(words.a), new = tagsAndLinks(words.b)
-            guard let old, let new else { return nil }
+            guard let old = onlyTags(words.a), let new = tagsBesideLinks(words.b, isNote: isNote) else { return nil }
             let fresh = new.filter { !old.contains($0) }
             added[change.path, default: []].formUnion(fresh)
             order += fresh.filter { !order.contains($0) }
@@ -246,13 +256,9 @@ struct AIHistoryReader: Sendable {
         return order.filter { tag in added.values.allSatisfy { $0.contains(tag) } }
     }
 
-    /// The tags in `text` when it holds only tags and links (`[[Name]]`, or an
-    /// arrow and a name up to the end of the line); else nil.
-    private static func tagsAndLinks(_ text: String) -> [String]? {
-        let rest = text
-            .replacingOccurrences(of: #"(→\s*)?!?\[\[[^\]\n]+\]\]"#, with: " ", options: .regularExpression)
-            .replacingOccurrences(of: #"→[^\n#]*"#, with: " ", options: .regularExpression)
-        let words = rest.split(whereSeparator: \.isWhitespace)
+    /// The tags in `text` when it holds nothing else; else nil.
+    private static func onlyTags(_ text: String) -> [String]? {
+        let words = text.split(whereSeparator: \.isWhitespace)
         let areTags = words.allSatisfy { word in
             word.first == "#" && word.dropFirst().contains(where: \.isLetter)
                 && word.dropFirst().allSatisfy { $0.isLetter || $0.isNumber || "-_/".contains($0) }
@@ -260,12 +266,54 @@ struct AIHistoryReader: Sendable {
         return areTags ? words.map(String.init) : nil
     }
 
-    static func subline(_ turn: AgentTurn, sight: (String) -> NoteSight) -> String {
+    /// `[[Name]]`, with or without an arrow before it, or an arrow and a name
+    /// up to the end of the line or the next tag.
+    private static let link = try? NSRegularExpression(pattern: #"(?:→\s*)?\[\[([^\]\n]+)\]\]|→([^\n#\[]*)"#)
+
+    /// The tags in `text` when it holds only tags and links to notes that
+    /// exist; else nil. Free words after an arrow or in the brackets, also
+    /// `[[Name|other words]]`, are words and not a link.
+    private static func tagsBesideLinks(_ text: String, isNote: (String) -> Bool) -> [String]? {
+        guard let link else { return nil }
+        let whole = NSRange(text.startIndex..., in: text)
+        let names = link.matches(in: text, range: whole).map { match in
+            (Range(match.range(at: 1), in: text) ?? Range(match.range(at: 2), in: text)).map { String(text[$0]) } ?? ""
+        }
+        guard let tags = onlyTags(link.stringByReplacingMatches(in: text, range: whole, withTemplate: " ")),
+              names.allSatisfy(isNote) else { return nil }
+        return tags
+    }
+
+    static func linkKey(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespaces).precomposedStringWithCanonicalMapping.lowercased()
+    }
+
+    /// Every name a link can use for a file in the vault: its name or its
+    /// path, a note's also without ".md". File names only, no contents. In a
+    /// vault too large to list, a link counts as words: "Changed", not "Tagged".
+    static func linkNames(in root: URL) -> Set<String> {
+        guard let walker = FileManager.default.enumerator(atPath: root.path) else { return [] }
+        var names = Set<String>(), seen = 0
+        while let path = walker.nextObject() as? String {
+            seen += 1
+            guard seen <= 100_000 else { return [] }
+            let name = (path as NSString).lastPathComponent
+            if name.hasPrefix(".") { walker.skipDescendants(); continue }
+            guard walker.fileAttributes?[.type] as? FileAttributeType != .typeDirectory else { continue }
+            for name in [name, path].map(linkKey) {
+                names.insert(name)
+                if name.hasSuffix(".md") { names.insert(String(name.dropLast(3))) }
+            }
+        }
+        return names
+    }
+
+    static func subline(_ turn: AgentTurn, sight: (String) -> NoteSight, isNote: (String) -> Bool) -> String {
         let paths = turn.paths, count = turn.changes.count
         // The round initial names the AI, and "Kept" is the usual case.
         let states = turn.changes.map(\.state)
         // "#vpn · 7 notes": a tag is words of the notes, so only when all may be shown.
-        if paths.count > 1, let tags = tags(turn), !tags.isEmpty, paths.allSatisfy({ sight($0) == .open }) {
+        if paths.count > 1, let tags = tags(turn, isNote: isNote), !tags.isEmpty, paths.allSatisfy({ sight($0) == .open }) {
             return [
                 CleanText.line(tags.prefix(3).joined(separator: " "), limit: 60), "\(paths.count) notes",
                 states.allSatisfy { $0 == .kept } ? "" : stateText(states),
@@ -302,9 +350,9 @@ struct AIHistoryReader: Sendable {
 
     // MARK: - One entry
 
-    static func detail(_ turn: AgentTurn, sight: (String) -> NoteSight) -> AIHistoryDetail {
+    static func detail(_ turn: AgentTurn, sight: (String) -> NoteSight, isNote: (String) -> Bool) -> AIHistoryDetail {
         let agent = agentName(turn)
-        var out = AIHistoryDetail(id: turn.id, title: title(turn))
+        var out = AIHistoryDetail(id: turn.id, title: title(turn, isNote: isNote))
         // Either line could name what is in a note that may not be shown.
         if turn.paths.allSatisfy({ sight($0) == .open }) {
             let asked = CleanText.line(turn.asked ?? "", limit: 240), did = CleanText.line(turn.did ?? "", limit: 120)

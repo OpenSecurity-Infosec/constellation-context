@@ -108,7 +108,9 @@ public enum SettingsRegistry {
                 ["hotkey", "shortcut", "modifier", "option", "command", "control"], ai: true,
                 why: "The held keys are the other half of the open key and are saved apart from it."),
         setting("general.keys", .general, "Keys",
-                ["shortcut", "keyboard", "hotkey", "rebind", "reset all keys"], ai: true,
+                ["shortcut", "keyboard", "hotkey", "rebind", "reset all keys", "find or do anything", "open these settings",
+                 "take the suggestion", "take one word of it", "see another model's version", "ask for one now",
+                 "circle something and ask", "ask about this note", "see what the ai gets"], ai: true,
                 why: "A key that clashes with a person's habits or another tool has to be movable."),
 
         // Writing

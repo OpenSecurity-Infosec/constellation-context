@@ -108,6 +108,102 @@ import Testing
         #expect(try desk.file() == Self.header + Self.body)
     }
 
+    @Test func onlyOneHeaderAndTheTitleKeepsItsMarkdown() async throws {
+        let text = Self.header + "\n# A **strong** title\n\nBody\n"
+        let desk = try desk(text)
+        defer { desk.close() }
+        let tv = try open(desk), storage = try #require(tv.textStorage)
+        let tables = try #require(tv.extensions.compactMap { $0 as? NoteTableExtension }.first)
+        let title = Self.length + 1, strong = (text as NSString).range(of: "strong").location
+        func checkType() throws {
+            let font = try #require(storage.attribute(.font, at: strong, effectiveRange: nil) as? NSFont)
+            #expect(font.pointSize == ContextTheme.titleFont.pointSize && font != ContextTheme.titleFont)
+            #expect(storage.attribute(.quietMark, at: title, effectiveRange: nil) != nil)
+            #expect(storage.attribute(.quietMark, at: strong - 1, effectiveRange: nil) != nil)
+        }
+        #expect(tables.properties.isHidden && tables.parts.properties.isEmpty)
+        #expect(tv.sourcesRow?.buttons.count == 3 && tv.quiet.hides(title))
+        try checkType()
+        tv.setSelectedRange(NSRange(location: strong, length: 0))
+        desk.pump(0.1)
+        #expect(!tv.quiet.hides(title))
+        try desk.ask("t-1", [(find: "tags: [vpn]", replace: "tags: [vpn, new]")])
+        await desk.settleHeld()
+        #expect(tv.collapsedHeader == 0)
+        try checkType()
+        tv.heldPage?.undoTurn()
+        await desk.settleHeld()
+        #expect(tv.collapsedHeader == Self.length && tables.properties.isHidden)
+        try checkType()
+        #expect(tv.string == text)
+        #expect(try desk.file() == text)
+        desk.type("very ", into: tv)
+        #expect(tv.string.contains("**very strong**"))
+        try checkType()
+    }
+
+    @Test func aHeldHeaderKeepsTheVisibleBodyInPlace() async throws {
+        let text = Self.header + (1...120).map { "Line \($0)\n" }.joined()
+        let desk = try desk(text)
+        defer { desk.close() }
+        let tv = try open(desk), clip = try #require(tv.enclosingScrollView?.contentView)
+        let index = (text as NSString).range(of: "Line 60").location
+        tv.setSelectedRange(NSRange(location: index, length: 0))
+        tv.scroll(index, to: 110)
+        desk.pump(0.15)
+        func y() throws -> CGFloat { try #require(tv.top(of: index)) - clip.bounds.minY }
+        let initial = try y()
+        try #require(clip.bounds.minY > 0 && (0..<clip.bounds.height).contains(initial))
+        try desk.ask("t-1", [(find: "tags: [vpn]", replace: "tags: [vpn, new]")])
+        await desk.settleHeld()
+        #expect(tv.collapsedHeader == 0)
+        #expect(abs(try y() - initial) <= 1)
+        tv.heldPage?.undoTurn()
+        await desk.settleHeld()
+        #expect(tv.collapsedHeader == Self.length)
+        #expect(abs(try y() - initial) <= 1)
+        #expect(tv.selectedRange().location == index)
+    }
+
+    @Test func vimCannotDeleteCollapsedOrdinaryPropertiesFromTheBody() throws {
+        let text = "---\nprivate: true\n---\nTitle\nBody"
+        let desk = try desk(text)
+        defer { desk.close() }
+        let tv = try open(desk, by: nil)
+        tv.setVim(on: true)
+        let board = NSPasteboard(name: NSPasteboard.Name("context-properties-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        tv.vim?.pasteboard = board
+        try #require(tv.textStorage?.attribute(.collapsedSource, at: 0, effectiveRange: nil) != nil)
+        for key in VimEditor.keys("<Esc>dgg") { VimPage.event(key, in: desk.controller.window).map(tv.keyDown) }
+        #expect(tv.string == text && tv.stepCount == 0)
+        for key in VimEditor.keys("gg") { VimPage.event(key, in: desk.controller.window).map(tv.keyDown) }
+        desk.pump(0.1)
+        #expect(tv.selectedRange().location == 0)
+        #expect(tv.textStorage?.attribute(.collapsedSource, at: 0, effectiveRange: nil) == nil)
+        #expect(try desk.file() == text)
+    }
+
+    @Test(arguments: ["\n\nA **strong** title", "\n\n**strong** title", "# A **strong** title\n---"])
+    func revealingAnAttributedHeaderKeepsTheTitle(title: String) throws {
+        let text = "---\nopened_by: A\n...\n" + title + "\nBody"
+        let desk = try desk(text)
+        defer { desk.close() }
+        let tv = try open(desk), storage = try #require(tv.textStorage)
+        let strong = (text as NSString).range(of: "strong").location
+        let body = (text as NSString).range(of: "Body").location
+        tv.setVim(on: true)
+        for position in [body, 0, body] {
+            tv.setSelectedRange(NSRange(location: position, length: 0))
+            desk.pump(0.1)
+            #expect((tv.collapsedHeader == 0) == (position == 0))
+            let font = try #require(storage.attribute(.font, at: strong, effectiveRange: nil) as? NSFont)
+            #expect(font.pointSize == ContextTheme.titleFont.pointSize && font != ContextTheme.titleFont)
+            #expect(storage.attribute(.quietMark, at: strong - 1, effectiveRange: nil) != nil)
+            #expect(storage.attribute(.font, at: body, effectiveRange: nil) as? NSFont == ContextTheme.bodyFont)
+        }
+    }
+
     @Test func ordinaryFrontMatterStaysOnThePage() throws {
         let text = "---\ntags: [a]\n---\nBody\n"
         let desk = try desk(text)
@@ -185,7 +281,8 @@ import Testing
         tv.vim?.pasteboard = board
         for key in VimEditor.keys("<Esc>dgg") { VimPage.event(key, in: desk.controller.window).map(tv.keyDown) }
         #expect(tv.string == Self.header + Self.body, "what isn't shown can't be deleted")
-        for key in VimEditor.keys("gg") { VimPage.event(key, in: desk.controller.window).map(tv.keyDown) }
+        for key in VimEditor.keys("ggdd") { VimPage.event(key, in: desk.controller.window).map(tv.keyDown) }
+        #expect(tv.string == Self.header + Self.body && tv.stepCount == 0)
         desk.pump(0.1)
         #expect(tv.selectedRange().location == 0 && tv.collapsedHeader == 0)
         for key in VimEditor.keys("G") { VimPage.event(key, in: desk.controller.window).map(tv.keyDown) }
@@ -203,6 +300,13 @@ import Testing
         await desk.settleHeld()
         #expect(tv.held?.marks.count == 1)
         #expect(tv.collapsedHeader == 0)
+        tv.selectAll(nil)
+        try #require(tv.selectedRange().location == 0)
+        tv.heldPage?.undoTurn()
+        await desk.settleHeld()
+        #expect(tv.collapsedHeader == Self.length)
+        #expect(tv.selectedRange() == NSRange(location: Self.length, length: (Self.body as NSString).length))
+        #expect(try desk.file() == Self.header + Self.body)
     }
 
     // MARK: - Made from

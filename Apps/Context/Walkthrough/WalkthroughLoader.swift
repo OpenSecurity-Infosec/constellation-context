@@ -42,17 +42,20 @@ actor WalkthroughLoader {
     private let gate: ShownFileGate
     private let finder: FileFinder
     private let helper: ReaderHelper
+    private let canShow: @MainActor @Sendable (URL) -> Bool
     /// Pictures and PDFs as they were opened. Finding their words is slow, so
     /// going back a step doesn't do it again while the file is the same.
     private var known: [String: OpenedDocument] = [:]
 
-    init(gate: ShownFileGate, own: OwnDatabases = .standard, helper: ReaderHelper = ReaderHelper()) {
+    init(gate: ShownFileGate, own: OwnDatabases = .standard, helper: ReaderHelper = ReaderHelper(),
+         canShow: @escaping @MainActor @Sendable (URL) -> Bool = { _ in true }) {
+        self.canShow = canShow
         (self.gate, self.helper) = (gate, helper)
         finder = FileFinder(own: own, helper: helper)
     }
 
     func load(_ pane: Walkthrough.Pane) async throws -> WalkthroughContent {
-        guard let allowed = gate.open(pane.path) else { return .sentence(WalkthroughContent.gone) }
+        guard let allowed = gate.open(pane.path), await canShow(allowed.url) else { return .sentence(WalkthroughContent.gone) }
         guard let file = allowed.file else { return .sentence("This file is too large to show here.") }
         let content: WalkthroughContent
         do { content = try await read(file, pane) } catch is CancellationError { throw CancellationError() } catch VisualDocumentError.visionNotReady {
@@ -64,7 +67,7 @@ actor WalkthroughLoader {
         }
         try Task.checkCancellation()
         // Hidden, or another file, since it was read.
-        guard gate.open(pane.path) != nil else { return .sentence(WalkthroughContent.gone) }
+        guard gate.open(pane.path)?.url == allowed.url, await canShow(allowed.url) else { return .sentence(WalkthroughContent.gone) }
         guard (try? file.checkUnchanged()) != nil else { return .sentence("This file changed while it was read. Go back and forward to see it.") }
         return content
     }

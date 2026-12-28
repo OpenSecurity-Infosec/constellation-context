@@ -76,7 +76,13 @@ struct FinderPreview: Equatable, Sendable {
             let people = ["person", "people"].flatMap { document.list(for: $0) }
             if !people.isEmpty { preview.detail += "  ·  " + people.joined(separator: ", ") }
             if item.aiKind != nil {
-                preview.body = .kind(FinderKindFacts(of: document, isSkill: item.aiKind == .skill, path: item.path, text: text))
+                var facts = FinderKindFacts(of: document, isSkill: item.aiKind == .skill, path: item.path, text: text)
+                if item.aiKind == .skill, let skill = SkillFeature.folder(of: item.path), let shelf = await SkillShelves.shelf(for: vaultRoot) {
+                    facts.add(await shelf.standing(skill))
+                    // The whole file is what an AI is given.
+                    if item.size <= mostText { facts.tokens = SkillFile.tokens(in: text) }
+                }
+                preview.body = .kind(facts)
                 return preview
             }
             // The first line is above the detail already.

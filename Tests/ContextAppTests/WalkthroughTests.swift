@@ -131,6 +131,25 @@ import Testing
         #expect(page.pageRequests.panel == nil && message == nil)
     }
 
+    @Test func anOriginalYieldsToALibraryRoundTrip() async throws {
+        let desk = try Desk("Mine")
+        defer { close(desk) }
+        let page = desk.controller
+        guard case .note(let other) = try desk.workspace.apply(.createNote(.scratch, text: "Other")) else { return }
+        page.library.show(selecting: .note(.scratch, desk.note))
+        let library = try #require(page.library.model)
+        var message: String?
+        page.missingNoteAlert = { message = $0 }
+        let before = library.selectionGeneration
+        try #require(page.presentWalkthrough(try envelope(.original(path: "Scratch/Missing.md"))))
+        library.selection = .note(.scratch, other)
+        library.selection = .note(.scratch, desk.note)
+        #expect(library.selectionGeneration != before)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(page.pageRequests.panel == nil && message == nil)
+        #expect(library.selection == .note(.scratch, desk.note))
+    }
+
     @Test func escapeGivesThePageBackAsItWas() async throws {
         let text = (0..<200).map { "Line \($0) of a long page." }.joined(separator: "\n\n")
         let desk = try Desk(text)
@@ -207,6 +226,18 @@ import Testing
     // MARK: Privacy
 
     /// The person hides a file after it was sent, and after the first step.
+    @Test func aPaneChecksForUncommittedPrivacyChangesAfterReading() async throws {
+        let desk = try Desk("Mine")
+        defer { close(desk) }
+        let path = "Scratch/Sample.md"
+        let gate = ShownFileGate(vault: desk.vault, agent: "servitor")
+        var checks = 0
+        let loader = WalkthroughLoader(gate: gate) { _ in checks += 1; return checks == 1 }
+        let content = try await loader.load(.init(path: path))
+        #expect(checks == 2)
+        guard case .sentence(WalkthroughContent.gone) = content else { Issue.record("Draft was ignored"); return }
+    }
+
     @Test func everyStepAsksAgain() async throws {
         let desk = try Desk("Mine")
         defer { close(desk) }

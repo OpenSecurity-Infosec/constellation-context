@@ -64,8 +64,8 @@ import Testing
 
     @Test func findIsFilteredToShownIDs() {
         let model = Recorder().model()
-        // `writing.waitMS` is in the registry but its feature is not built.
-        model.query = "wait"
+        // `writing.learnFrom` is in the registry but its feature is not built.
+        model.query = "learn how"
         #expect(model.results.isEmpty)
         #expect(!model.matchesLinkedVaultsFind)
         // The linked-vaults section is found as a custom result.
@@ -80,7 +80,8 @@ import Testing
     @Test func hiddenTabsDoNotAppear() {
         let model = Recorder().model()
         // Usage appears since card M3: the meter really uses its settings.
-        #expect(model.visibleTabs == [.general, .models, .knowledge, .usage, .ais])
+        // Writing appears with the writer. Refresh waits for its feature.
+        #expect(model.visibleTabs == [.general, .writing, .models, .knowledge, .usage, .ais])
     }
 
     @Test func revealGoesToTheTabAndMarksTheRow() {
@@ -93,7 +94,7 @@ import Testing
         #expect(model.reveal(SettingsShown.linkedVaultsID))
         #expect(model.selectedTab == .knowledge)
         // A registry id that is not shown cannot be revealed.
-        #expect(!model.reveal("writing.waitMS"))
+        #expect(!model.reveal("writing.learnFrom"))
         #expect(model.highlightedID == SettingsShown.linkedVaultsID)
     }
 

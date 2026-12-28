@@ -41,7 +41,9 @@ private enum TestFeature: Feature {
         let host = FeatureRegistry.makeHost()
         // Ask, which is built, puts its one item in the Window menu.
         #expect(host.windowMenuItems.map(\.id).filter { $0 != AskFeature.menuID }.isEmpty)
-        #expect(host.noteMenuItems.isEmpty && host.editMenuItems.isEmpty)
+        // Packs put New Pack in the Note menu, and Stretch its one item in Edit.
+        #expect(host.noteMenuItems.map(\.id).filter { $0 != PackFeature.menuID }.isEmpty)
+        #expect(host.editMenuItems.map(\.id).filter { $0 != StretchFeature.menuID }.isEmpty)
         #expect(host.headerTiles.isEmpty && host.editorExtensions.isEmpty)
     }
 

@@ -55,7 +55,7 @@ import Testing
         defer { desk.close() }
         let tv = try desk.overlayView()
         #expect(tv.held == nil)
-        #expect(tv.textContentStorage?.delegate == nil && tv.textLayoutManager?.delegate == nil)
+        #expect(!(tv.textContentStorage?.delegate is EditorHeld) && tv.textLayoutManager?.delegate == nil)
         try desk.ask("t-a", agent: "Sample Agent", [("link never expires", "link is good for an hour"), ("about scope", "about scope and dates")])
         await desk.settleHeld()
 
@@ -124,6 +124,9 @@ import Testing
         let desk = try Desk(Self.sample)
         defer { desk.close() }
         let tv = try desk.overlayView()
+        // Room for the chip in its line at any text size: other tests change
+        // the shared one while this one waits.
+        tv.window?.setContentSize(NSSize(width: 1180, height: 480))
         tv.setSelectedRange(NSRange(location: 0, length: 0))
         try desk.ask("t-a", [("never expires", "is good for an hour")])
         await desk.settleHeld()
@@ -152,6 +155,9 @@ import Testing
         let desk = try Desk(Self.sample)
         defer { desk.close() }
         let tv = try desk.overlayView()
+        // Room for the chip in its line at any text size: other tests change
+        // the shared one while this one waits.
+        tv.window?.setContentSize(NSSize(width: 1180, height: 480))
         tv.setSelectedRange(NSRange(location: 0, length: 0))
         try desk.ask("t-a", [("never expires", "is good for an hour")])
         await desk.settleHeld()
@@ -396,6 +402,120 @@ import Testing
         #expect(tv.string == Self.sample)
     }
 
+    @Test func aBusyTurnCanBeUndoneOnTheNextPress() async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), held = try #require(tv.heldPage)
+        desk.controller.openNotes.held.refresh()
+        await desk.settleHeld()
+        try desk.ask("t-a", [("scope", "dates")], saving: .rightAway)
+        desk.controller.openNotes.checkFiles()
+        await desk.settleHeld()
+        try #require(held.savedBy != nil)
+        try TurnFiles(vault: desk.vault).locked { held.undoSaved() }
+        #expect(held.said != nil && held.savedBy != nil && tv.string.contains("dates"))
+        await desk.settleHeld()
+        held.undoSaved()
+        #expect(tv.string == Self.sample && held.savedBy == nil)
+        #expect(try desk.file() == Self.sample)
+    }
+
+    @Test func aPrivateSaveLosesItsMarksEvenWhileUndoWasAvailable() async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        desk.controller.openNotes.held.refresh()
+        await desk.settleHeld()
+        try desk.ask("t-a", [("scope", "dates")], saving: .rightAway)
+        desk.controller.openNotes.checkFiles()
+        await desk.settleHeld()
+        try #require(tv.heldPage?.savedBy != nil)
+        try desk.saveOutside(tv.string + "#private\n")
+        // The turn reader can see the restriction before the editor does.
+        desk.controller.openNotes.held.refresh()
+        await desk.settleHeld()
+        #expect(tv.heldPage?.savedBy == nil && tv.held == nil)
+        tv.heldPage?.undoSaved()
+        #expect(try desk.file() == tv.string + "#private\n")
+    }
+
+    @Test(arguments: [false, true]) func anotherNoteNeverExtendsUndo(sameTurn: Bool) async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        guard case .note(let id) = try desk.workspace.apply(.createNote(.scratch, text: "Other note\nalpha\n")) else { throw WorkspaceError.noSuchNote }
+        desk.workspace.store(for: .scratch).flush()
+        let other = try #require(desk.workspace.store(for: .scratch).file(id: id)?.url)
+        let tv = try desk.overlayView(), held = try #require(tv.heldPage)
+        desk.controller.openNotes.held.refresh()
+        await desk.settleHeld()
+        try desk.ask("t-a", [("scope", "dates")], saving: .rightAway)
+        desk.controller.openNotes.checkFiles()
+        await desk.settleHeld()
+        try #require(held.savedBy != nil)
+        desk.time.pass(9)
+        try desk.ask(sameTurn ? "t-a" : "t-b", in: try #require(desk.vault.relativePath(of: other)), [("alpha", "bravo")], saving: .rightAway)
+        await desk.settleHeld()
+        #expect(held.savedBy != nil)
+        desk.time.pass(1)
+        #expect(held.savedBy == nil)
+        held.undoSaved()
+        #expect(try desk.file().contains("dates"))
+        #expect(try String(contentsOf: other, encoding: .utf8).contains("bravo"))
+    }
+
+    @Test(arguments: [false, true]) func batchedAnswersUndoNewestFirst(anotherSaveElsewhere: Bool) async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), held = try #require(tv.heldPage)
+        desk.controller.openNotes.held.refresh()
+        await desk.settleHeld()
+        // Turn IDs in reverse order: both writes often share a start second.
+        try desk.ask("t-z", [("scope", "dates")], saving: .rightAway, notify: false)
+        try desk.ask("t-a", [("never expires", "expires")], saving: .rightAway, notify: false)
+        desk.controller.openNotes.checkFiles()
+        desk.controller.openNotes.held.refresh()
+        await desk.settleHeld()
+        try #require(held.recentTurns == ["t-a", "t-z"])
+        if anotherSaveElsewhere {
+            guard case .note(let id) = try desk.workspace.apply(.createNote(.scratch, text: "Other note\nalpha\n")) else { throw WorkspaceError.noSuchNote }
+            desk.workspace.store(for: .scratch).flush()
+            let other = try #require(desk.workspace.store(for: .scratch).file(id: id)?.url)
+            try desk.ask("t-z", in: try #require(desk.vault.relativePath(of: other)), [("alpha", "bravo")], saving: .rightAway)
+            await desk.settleHeld()
+            #expect(held.recentTurns == ["t-a", "t-z"])
+        }
+        held.undoSaved()
+        await desk.settleHeld()
+        #expect(tv.string == Self.sample.replacingOccurrences(of: "scope", with: "dates"))
+        #expect(try desk.file() == tv.string)
+        held.undoSaved()
+        #expect(try desk.file() == Self.sample)
+    }
+
+    @Test(arguments: [false, true]) func undoAfterAnotherWindowUndoesPartOfTheTurn(refreshed: Bool) async throws {
+        let desk = try Desk(Self.sample)
+        defer { desk.close() }
+        guard case .note(let id) = try desk.workspace.apply(.createNote(.scratch, text: "Other note\nalpha\n")) else { throw WorkspaceError.noSuchNote }
+        desk.workspace.store(for: .scratch).flush()
+        let other = try #require(desk.workspace.store(for: .scratch).file(id: id)?.url)
+        let path = try #require(desk.vault.relativePath(of: other))
+        let tv = try desk.overlayView(), held = try #require(tv.heldPage)
+        desk.controller.openNotes.held.refresh()
+        await desk.settleHeld()
+        try desk.ask("t-a", [("scope", "dates")], saving: .rightAway, notify: false)
+        try desk.ask("t-a", in: path, [("alpha", "bravo")], saving: .rightAway)
+        desk.controller.openNotes.checkFiles()
+        await desk.settleHeld()
+        try #require(held.savedBy != nil)
+        try desk.workspace.apply(.turn(.undo(turn: "t-a", paths: [path])))
+        if refreshed { desk.controller.openNotes.held.refresh() } else { held.undoSaved() }
+        await desk.settleHeld()
+        #expect(tv.string.contains("dates") && held.savedBy != nil)
+        held.undoSaved()
+        #expect(try desk.file() == Self.sample)
+        #expect(try String(contentsOf: other, encoding: .utf8) == "Other note\nalpha\n")
+    }
+
     @Test func theMomentPasses() async throws {
         let desk = try Desk(Self.sample)
         defer { desk.close() }
@@ -406,7 +526,11 @@ import Testing
         desk.controller.openNotes.checkFiles()
         await desk.settleHeld()
         #expect(tv.heldPage?.savedBy != nil)
-        desk.time.pass(HeldPage.savedTime)
+        desk.time.pass(HeldPage.savedTime - 1)
+        desk.controller.openNotes.held.refresh()
+        await desk.settleHeld()
+        #expect(tv.heldPage?.savedBy != nil)
+        desk.time.pass(1)
         #expect(tv.heldPage?.savedBy == nil && tv.held == nil)
         #expect(tv.string.contains("dates"))
     }

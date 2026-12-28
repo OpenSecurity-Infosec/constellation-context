@@ -330,7 +330,7 @@ extension Workspace {
                     spot: TextSpot(text: key, start: $0.range.lowerBound, length: $0.range.count),
                     original: Data($0.replacement), changes: $0.changes
                 )
-            }
+            }, written: Date().timeIntervalSince1970
         ))
         turn.set(.kept, done)
         // What still waits here now waits in the new text.

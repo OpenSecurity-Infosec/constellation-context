@@ -135,9 +135,20 @@ actor AIReadingDesk {
 
     func forget() { last = nil }
 
+    /// For tests: runs after a reading is worked out and before it is handed
+    /// back, so a test can make one reading arrive late.
+    private var beforeAnswering: (@Sendable () async -> Void)?
+    func hold(_ pause: (@Sendable () async -> Void)?) { beforeAnswering = pause }
+
     /// `shown` is what the pane has read already. PDFs and pictures come from
     /// nowhere else, because each reading of them is a long job.
     func read(_ path: String, in workspace: Workspace, shown: OpenedDocument?) async -> AIReading {
+        let reading = await work(out: path, in: workspace, shown: shown)
+        await beforeAnswering?()
+        return reading
+    }
+
+    private func work(out path: String, in workspace: Workspace, shown: OpenedDocument?) async -> AIReading {
         let vault = workspace.vault, url = vault.url(forRelativePath: path)
         let kind = shown?.file.kind ?? (try? DocumentRecognizer.recognize(url).kind) ?? .other
         func nothing(_ standing: AIReading.Standing) -> AIReading { AIReading(path: path, kind: kind, standing: standing) }

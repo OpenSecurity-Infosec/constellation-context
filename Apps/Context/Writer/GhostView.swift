@@ -71,7 +71,16 @@ final class StripButton: NSButton {
         if case .key = look { layer?.cornerRadius = 8 } else { layer?.cornerRadius = 7 }
     }
 
-    func restyle() {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        restyle()
+    }
+
+    /// A layer keeps one fixed color, so it is asked for in the view's own
+    /// appearance, and again when that turns light or dark.
+    func restyle() { effectiveAppearance.performAsCurrentDrawingAppearance { setColors() } }
+
+    private func setColors() {
         let text = ContextTheme.color(.text), soft = ContextTheme.color(.secondary)
         switch look {
         case .chip(let selected):
@@ -101,12 +110,14 @@ final class WriterStrip: NSView {
     var onTake: (() -> Void)?
     var onNext: (() -> Void)?
 
-    private let well = NSView()
+    let well = NSView()
     private var chips: [(model: String, button: StripButton)] = []
     /// What the chips say, in order.
     var chipTitles: [String] { chips.map { $0.button.title } }
-    private let take = StripButton(title: "⇥  Take it", label: "Take the suggestion", target: nil, action: #selector(takeTapped))
-    private let next = StripButton(title: "⌃⇥  Next model", label: "Show the next model's suggestion", target: nil, action: #selector(nextTapped))
+    private let take = StripButton(title: WriterStrip.takeTitle(KeySlot.takeSuggestion.defaultChord), label: "Take the suggestion", target: nil, action: #selector(takeTapped))
+    private let next = StripButton(title: WriterStrip.nextTitle(KeySlot.nextModel.defaultChord), label: "Show the next model's suggestion", target: nil, action: #selector(nextTapped))
+    /// What the two key buttons say.
+    var keyTitles: [String] { [take.title, next.title] }
     private let hint = NSTextField(labelWithString: "or keep typing, and it goes away")
 
     override var isFlipped: Bool { true }
@@ -137,6 +148,17 @@ final class WriterStrip: NSView {
         "\(WriterSettingsMap.displayName(model)), \(String(format: "%.1f", seconds)) s"
     }
 
+    private static func takeTitle(_ key: KeyChord) -> String { "\(key.display)  Take it" }
+    private static func nextTitle(_ key: KeyChord) -> String { "\(key.display)  Next model" }
+
+    /// The keys as they are in Settings now.
+    func setKeys(take takeKey: KeyChord, next nextKey: KeyChord) {
+        take.title = Self.takeTitle(takeKey)
+        next.title = Self.nextTitle(nextKey)
+        for button in [take, next] { button.restyle() }
+        needsLayout = true
+    }
+
     func show(_ choices: [(model: String, seconds: Double, isShown: Bool)]) {
         chips.forEach { $0.button.removeFromSuperview() }
         chips = choices.map { choice in
@@ -148,9 +170,7 @@ final class WriterStrip: NSView {
             addSubview(button)
             return (choice.model, button)
         }
-        let window = ContextTheme.color(.window)
-        well.layer?.backgroundColor = (window.blended(withFraction: 0.5, of: ContextTheme.color(.panel)) ?? window).cgColor
-        well.layer?.borderColor = ContextTheme.color(.faint).cgColor
+        colorWell()
         well.layer?.borderWidth = 1
         well.layer?.cornerRadius = 10
         take.look = .key(filled: true)
@@ -158,6 +178,19 @@ final class WriterStrip: NSView {
         hint.textColor = ContextTheme.color(.secondary)
         needsLayout = true
         isHidden = choices.isEmpty
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        colorWell()
+    }
+
+    private func colorWell() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let window = ContextTheme.color(.window)
+            well.layer?.backgroundColor = (window.blended(withFraction: 0.5, of: ContextTheme.color(.panel)) ?? window).cgColor
+            well.layer?.borderColor = ContextTheme.color(.faint).cgColor
+        }
     }
 
     override func layout() {

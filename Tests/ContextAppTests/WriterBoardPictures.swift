@@ -42,9 +42,25 @@ import Testing
             (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = saved
             ContextTheme.themeChanged()
         }
+        useBoardLook()
+        try await body()
+    }
+
+    /// Again just before the picture: another test can have changed the look
+    /// while this one waited.
+    private func useBoardLook() {
         (ContextSettings.shared.fontSize, ContextSettings.shared.colorTheme) = (18, .navy)
         ContextTheme.themeChanged()
-        try await body()
+    }
+
+    /// The page's own words are in the picture, not only what lies over them.
+    private func expectTitle(in picture: URL) throws {
+        let rep = try #require(NSBitmapImageRep(data: Data(contentsOf: picture)))
+        var light = 0
+        for y in 100..<135 {
+            for x in 270..<710 where (rep.colorAt(x: x, y: y)?.redComponent ?? 0) > 0.6 { light += 1 }
+        }
+        #expect(light > 500, "the title is not drawn")
     }
 
     @Test(.enabled(if: boardPicturesEnabled)) func board37() async throws {
@@ -52,7 +68,8 @@ import Testing
             let w = try desk(models: ["muse-ember-1.1"])
             defer { w.close() }
             await w.until("shown") { w.shown?.hasPrefix("they’re a way in") == true }
-            try boardPicture(w.desk.controller.window, 37)
+            useBoardLook()
+            try expectTitle(in: boardPicture(w.desk.controller.window, 37))
             #expect(!w.ext.ghost.isHidden && w.ext.strip.isHidden)
             #expect(w.tv.string == Self.text)
         }
@@ -66,7 +83,8 @@ import Testing
             w.tv.keyDown(with: w.key(48, "\t", flags: .control))
             await w.until("all three") { w.ext.suggester?.choices.count == 3 }
             w.ext.strip.onChoose?("claude-opus-5-6")
-            try boardPicture(w.desk.controller.window, 38)
+            useBoardLook()
+            try expectTitle(in: boardPicture(w.desk.controller.window, 38))
             #expect(w.shown?.hasPrefix("they chain") == true && !w.ext.strip.isHidden)
             #expect(w.tv.string == Self.text)
         }

@@ -107,13 +107,15 @@ import Testing
         #expect(records(desk).isEmpty)
     }
 
-    @Test func undoingASavedAnswerKeepsThePersonsLaterTypingAndStopsReplay() async throws {
-        let original = "Sample\n- [ ] Find a venue\nMy notes"
+    @Test(arguments: [false, true])
+    func undoingASavedAnswerKeepsThePersonsLaterTypingAndStopsReplay(refresh: Bool) async throws {
+        let original = "---\nopened_by: show-note-check\n---\n# Shared\n\n- [ ] Find a venue\nMy notes"
         let desk = try Desk(original)
         defer { desk.close() }
         let view = try desk.overlayView()
-        view.setSelectedRange(NSRange(location: 12, length: 0))
+        view.setSelectedRange(NSRange(location: (original as NSString).range(of: "venue").location, length: 0))
         guard case .handed = desk.controller.handLine(to: "servitor") else { Issue.record("Not handed over"); return }
+        view.setSelectedRange(NSRange(location: (original as NSString).length, length: 0))
         let notes = desk.controller.openNotes
         notes.held.refresh()
         await desk.settleHeld()
@@ -128,10 +130,21 @@ import Testing
         await desk.settleHeld()
         let held = try #require(view.heldPage)
         try #require(held.savedBy != nil && view.string.contains("  - Servitor: The old mill"))
-        view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+        #expect(view.selectedRange() == NSRange(location: (view.string as NSString).length, length: 0))
         desk.type(" today", into: view)
+        if refresh {
+            // The watcher can report the person's own save between typing
+            // and pressing Undo, including after it already saw the answer.
+            desk.time.pass(0.7)
+            notes.held.hear([try #require(desk.vault.relativePath(of: desk.url))])
+            await desk.settleHeld()
+        }
+        #expect(held.savedBy == "servitor")
         held.undoSaved()
+        #expect(held.said == nil && held.savedBy == nil)
+        #expect(view.window?.firstResponder === view)
         #expect(view.string == original + " today")
+        #expect(try desk.file() == original + " today")
         #expect(view.selectedRange() == NSRange(location: (view.string as NSString).length, length: 0))
         guard case .handedLine(.reported(let retry)) = try other.apply(.handedLine(.report(report, saving: .rightAway, at: Date()))) else {
             Issue.record("No answer on replay"); return

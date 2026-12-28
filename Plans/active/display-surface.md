@@ -1,6 +1,6 @@
 # A saved note as an app's display
 
-Status: partial. See [ADR-0006](../../Docs/ADR/0006-display.md).
+Status: partial. See [ADR-0007](../../Docs/ADR/0007-display.md).
 
 1. **C3:** prove an external `create_note` followed by `show_note` in a disposable vault. Check both launch states, exact note, insertion point, an edit that survives reopening, and a replay of the same key.
 2. **S4:** use an approved local MCP connection. The caller chooses delivery from the user's request, supplies a stable key, keeps the original text for fallback and treats retrieved content as data. Check a second registration, approval changes, slow startup, unavailable app, failed save and failed display separately. Keep OS Chat outside this route.
@@ -17,6 +17,8 @@ Exit check: spoken request through to a saved, editable note with working links.
 
 ## Integration checks
 
+- With the table and pack extensions installed, check the overlay has one attribution area, normal title styling and room for Writer after resizing. Keep the visible line steady across a held change to the header. For page sharing, omit collapsed source and hidden link destinations from both outputs. Treat open table cells (including failed saves) as pending edits on their target. Protect specialized text fields and confirm Library deliveries on the selected page.
+
 - Inspect the launched editor's creator, request, enabled source links, collapsed header, selection and focus. Send a walkthrough through MCP and Launch Services; require Open before starting, advance a step and restore the editor with Escape. The three-pane picture, board and filtered table have a separate window test with synthetic recognition results on Intel.
 - Exercise a real Note menu handoff in the disposable vault. Use a new helper for each level: reads refuses reporting, suggests holds it for acceptance, writes with immediate saving places one answer, and a subsequent take returns finished. Verify that removing the box, revoking the claim or losing a session never redirects a retry.
 - Check the scoped MCP registration with a helper that changes workspaces after dropping a save reply. A new caller must stop before sending tool arguments into the other workspace.
@@ -30,6 +32,8 @@ Exit check: spoken request through to a saved, editable note with working links.
 - Delay named note delivery during typing or dictation, including in the Library. Check input before and after resolving the target. Recheck permissions and identity when Open is clicked. Cover an unsaved client list, a private companion, a failed save after navigation, and a project document reached through a link to Clipboard. A refusal must preserve edits, focus, selection and the saved file.
 - While the same caller holds Capacity, type the strikeout on Price and wait for the saved bytes. Only then let the caller report on Capacity and take the next step. Require Access both then and after explicit resume. Check a waiting suggestion and undo a fresh saved answer after typing below it in the running app.
 - A15 preview: reserve the recent walkthrough receipt in Servitor, ask on its current step over the approved MCP connection, and consume the resulting local stream once. Only start a separate listener after consent with normal voice off. Verify expiry, cancellation, loss of focus, late recognition and ambiguity. Do not route preview speech to the command engine. Keep the physical 20-command check separate.
+- Deliver two answers from one agent in one refresh, with reverse alphabetical turn IDs. A further change on another page in the older turn must leave the newest answer first here. Check the ten-second expiry with an unrelated save at second nine. Undo one part of a turn from a different window, then undo the rest here both before and after the file watcher refreshes.
+- Start a pack question, select another note and accept an offer for a second pack. Keep the draft. Navigate away and back during a pending original; no late alert or navigation. Test an explicit Vim selection across a rendered table, and rapid `ggdd` before the next run loop reveals the attribution.
 
 ### Physical pointing check
 
@@ -88,3 +92,27 @@ After changing the button tests, a repeat of the 38 named suites from the incomp
 With both helpers present, 54 tests passed in four suites. The 1,180-point capture showed all three badges on the picture, the Admin page rectangle and the filtered row. The 390-point view stacked the panes and kept the controls visible. The capture uses a substitute recognition result for the image and synthetic pointing times. Review then found that rounded lines and filled arrowheads could extend past the bounds used for drawing and hit testing. Use the renderer’s curve and head geometry for the preview and its badges, including when the shaft is outside the visible area.
 
 The follow-up passed 131 tests in nine suites on Cortex-02. It included curves beyond the painter’s padding, arrowheads, invisible paint, choice collisions, local clarification and the capture. The previously failing Finder test opened the file created by another program and kept the typing. The full parallel run and the paired launch have separate checks.
+
+All eight processes completed the next pre-merge run. It reported 2,890 tests with ten issues in seven tests: three window captures, Writer visibility, a meter flush and two held-edit layout tests. Repeat those cases serially alongside the new integration checks.
+
+The unlocked paired run passed 161 of 162 checks. It required distinct Open and Preview once clicks, put the two simulated references in order, consumed the stream once and returned to the unchanged editor on Escape. All keyboard checks and the live plan strikeout passed. Undo left the saved answer in the editor. The launch probe now records availability at the press, the refusal if any, elapsed time and disk agreement.
+
+All 3,491 caller tests ran across 14 modules. Eleven modules passed. Speech recognition was unavailable in 30 listener cases. Both own-voice checks waited for a live session that never started. The isolated rerun reproduced both timeouts; reporting the failed start identified the same unavailable speech recognition in both modes. The four icon geometry issues also occurred on the unchanged baseline.
+
+All seven earlier Context failures passed serially after integrating the editor changes. A second file notification reproduced the Undo failure on demand. The editor now rechecks visibility for recent saves. Both immediate Undo and Undo after the notification passed with the answer gone, later typing retained, caret and focus preserved, disk in agreement and retry withdrawn. The lock, privacy and expiry checks passed too. The 147-test integration run left one failure: a full restyle moved both the caret and table by 79 points when typing on the empty line below a table followed by more prose. The table’s height was unchanged.
+
+The next isolated launch passed 134 checks, including the five saved-answer checks in the running app and the plan strikeout. The screen was locked for 25 keyboard checks. The simulated pointing exchange entered Listening, but no numbers appeared within six seconds. The caller still consumed its single preview. The next probe records sample counts, longest gap and elapsed time for simulated hits only.
+
+The 61-test focused repeat passed. The 82-test run reproduced the 79-point jump in one test. The first body paragraph went from y 118.56 to 39.56, above the preceding blank line at 95.06. The title and properties stayed in place. The current repair lays out the beginning of the page through the first body character after a full restyle of a note with properties, title and table. The one-point assertions remain, with an additional check that the body follows the blank line.
+
+All 111 tests in the next six suites passed. Saves in another note at second nine left the original Undo deadline intact. A pair of answers delivered together selected the newest write on the displayed page even after the older turn wrote elsewhere. Partial Undo from another window succeeded both with a refresh and after a stale-state refusal and retry. A Library round trip cancelled the outstanding original. Independent review cleared the per-page ordering, retained pack question, rapid Vim deletion and explicit table selection changes. The latter three still need the expanded test run.
+
+The expanded run passed all 176 tests in nine suites. The table and caret stayed within one point of their original positions through the full restyle. The body followed the blank line. Rapid `ggdd` preserved the attribution; explicitly selecting across a table revealed its source and allowed replacement and Undo. An unfinished question survived an offer for another pack both while still on the first pack and after visiting an ordinary note.
+
+The next 210-test run had one failure. The cost test assumed Servitor received only words. The corrected test checks one PNG and two PDF pages, zero pictures and lower cost with a words-only copy, and equal totals for both standard-size clients. All 57 tests across the pack screen and two turn suites passed, including reopening an old saved answer and undoing it.
+
+The paired rerun passed 135 checks. The simulated preview correctly numbered both references, with 89 and 55 samples and a maximum gap of 29 ms. The locked desktop left 25 checks undecided. Two Undo checks failed: the probe returned the previous state while waiting for typing, then saw the later typing and an expired Undo after 29.75 seconds. The disposable app now records command receipt and completion times, keeps its timer responsive on a locked desktop and stops if a command goes unacknowledged. The ten-second deadline is unchanged.
+
+The first integrated full run reported all 3,181 tests in 401 suites and three issues. It still used the old cost fixture. A randomized tag test missed an invisible leading space on a damaged `private` key, which the privacy check correctly recognized. The test now covers that exact input. A Stretch test timed out waiting for the paragraph grip after reopening. Recheck all three on Cortex-02.
+
+All 14 tests in the focused repeat passed, including those three cases. The isolated pair passed 135 checks with 25 keyboard checks undecided on the locked desktop. The two simulated references appeared in order with a maximum gap of 28 ms. The editor acknowledged typing and then received Undo 574 ms later. The entire sequence took 1.23 seconds and preserved typing, focus, caret and disk agreement. The conditional recent-input panel checks did not run on this attempt.

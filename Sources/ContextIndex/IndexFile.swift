@@ -46,7 +46,9 @@ enum IndexFile {
     );
     CREATE TABLE item_text(
       id INTEGER PRIMARY KEY REFERENCES item(id) ON DELETE CASCADE,
-      title TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL
+      title TEXT NOT NULL, name TEXT NOT NULL,
+      lead TEXT NOT NULL, -- `IndexRecord.lead`, for the finder's order only
+      body TEXT NOT NULL
     );
     -- The pages of a PDF and the tables of a database: from which byte of the
     -- text (UTF-8) each one goes on.

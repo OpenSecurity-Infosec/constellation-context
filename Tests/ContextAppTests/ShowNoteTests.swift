@@ -147,6 +147,112 @@ import Testing
         #expect(controller.pageRequests.panel == nil)
     }
 
+    @Test func aPackUsesTheActualLibrarySelectionAndProtectsItsFieldEditor() throws {
+        let (ws, vault) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let id = try scratchNote(ws, named: "Target", text: pack)
+        _ = try scratchNote(ws, named: "Other", text: "A different page")
+        let controller = makeController(ws)
+        defer { putAway(controller) }
+        controller.libraryRegistry = LinkedVaultRegistry(fileURL: vault.state.appendingPathComponent("vaults.json"))
+        let previous = controller.pageRequests.generation
+        let destination = try #require(controller.openDestination(path: "Scratch/Target.md", openedBy: "Servitor"))
+        #expect(previous != controller.pageRequests.generation)
+        guard case .library(let item) = destination else { Issue.record("Expected the Library"); return }
+        pump()
+        let window = try #require(controller.library.window)
+        #expect(item == .note(.scratch, id) && controller.library.model?.selection == item)
+        #expect(PageRequests.presented(destination, on: controller) == (NSApp.isActive && window.isKeyWindow))
+        #expect(!PageRequests.presented(.library(.note(.scratch, UUID())), on: controller))
+        let library = try #require(controller.library.model)
+        library.editor.show(nil) // Selection can precede a board save.
+        #expect(!PageRequests.presented(destination, on: controller))
+        library.editor.show(item)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 28))
+        window.contentView?.addSubview(field)
+        try #require(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.setMarkedText("Draft", selectedRange: NSRange(location: 3, length: 0), replacementRange: editor.selectedRange())
+        #expect(controller.pageRequests.busy(controller))
+        #expect(controller.pageRequests.target("Scratch/Target.md", from: "servitor", on: controller) == nil)
+        #expect(try deliver("Scratch/Other.md", to: controller) == Data("waiting".utf8))
+        #expect(window.firstResponder === editor && editor.hasMarkedText())
+        #expect(controller.library.model?.selection == item && !controller.window.isVisible)
+        controller.pageRequests.openOfferedPage()
+        #expect(window.firstResponder === editor && editor.hasMarkedText())
+        #expect(controller.library.model?.selection == item && !controller.window.isVisible)
+    }
+
+    @Test(arguments: [false, true]) func openCannotReplaceAnUnfinishedPackQuestion(leaveFirst: Bool) throws {
+        let (ws, vault) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let first = try scratchNote(ws, named: "First", text: pack)
+        let ordinary = try scratchNote(ws, named: "Middle", text: "Another note")
+        _ = try scratchNote(ws, named: "Second", text: pack)
+        let page = makeController(ws)
+        defer { putAway(page) }
+        page.libraryRegistry = LinkedVaultRegistry(fileURL: vault.state.appendingPathComponent("vaults.json"))
+        page.library.show(selecting: .note(.scratch, first))
+        pump()
+        let model = try #require(page.library.model), window = try #require(page.library.window)
+        let question = PackModel.of(model)
+        question.show(.note(.scratch, first), text: pack)
+        if leaveFirst {
+            question.isAsking = true
+            question.question = "Where does the first example come from?"
+            model.selection = .note(.scratch, ordinary)
+            pump()
+        }
+        try #require(window.makeFirstResponder(nil))
+        guard case .offered = page.pageRequests.deliver("Scratch/Second.md", from: "servitor", on: page, needsClick: true) else {
+            Issue.record("Expected Open"); return
+        }
+        if !leaveFirst {
+            question.isAsking = true
+            question.question = "Where does the first example come from?"
+        }
+        #expect(!page.pageRequests.canNavigate(page))
+        page.pageRequests.openOfferedPage()
+        pump()
+        #expect(model.selection == .note(.scratch, leaveFirst ? ordinary : first))
+        #expect(question.question == "Where does the first example come from?")
+        question.closeQuestion()
+        try #require(window.makeFirstResponder(nil))
+        #expect(page.pageRequests.canNavigate(page))
+    }
+
+    @Test func aPackPopoverProtectsTheSamePageInBothWindows() throws {
+        let desk = try Desk(pack, named: "Pack")
+        defer { desk.close(); desk.controller.library.window?.orderOut(nil) }
+        let page = desk.controller, path = "Scratch/Pack.md"
+        page.show()
+        page.library.show(selecting: .note(.scratch, desk.note))
+        pump()
+        let library = try #require(page.library.window)
+        // AppKit can focus a pack field when the window first appears.
+        // Begin with no active field, then compose in the child window.
+        try #require(library.makeFirstResponder(nil))
+        try #require(PageRequests.readable(page, path, agent: "servitor") != nil)
+        guard case .offered = page.pageRequests.deliver(path, from: "servitor", on: page, needsClick: true) else {
+            Issue.record("Expected Open"); return
+        }
+        let child = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 260, height: 44), styleMask: [.titled], backing: .buffered, defer: false)
+        let field = NSTextField(frame: NSRect(x: 10, y: 6, width: 240, height: 28))
+        child.contentView?.addSubview(field)
+        library.addChildWindow(child, ordered: .above)
+        defer { library.removeChildWindow(child); child.orderOut(nil) }
+        child.makeKeyAndOrderFront(nil)
+        try #require(child.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.setMarkedText("#private", selectedRange: NSRange(location: 3, length: 0), replacementRange: editor.selectedRange())
+        #expect(page.pageRequests.busy(page))
+        #expect(PageRequests.readable(page, path, agent: "servitor") == nil)
+        #expect(page.pageRequests.target(path, from: "servitor", on: page) == nil)
+        page.pageRequests.openOfferedPage()
+        #expect(child.firstResponder === editor && editor.hasMarkedText())
+        #expect(try desk.file() == pack)
+    }
+
     @Test(arguments: [false, true])
     func openingTheCurrentNoteLeavesAnUncommittedRestrictionAlone(composing: Bool) throws {
         let (ws, vault) = makeWorkspace()
@@ -155,7 +261,9 @@ import Testing
         let id = try scratchNote(ws, named: "Target", text: pack)
         let controller = makeController(ws)
         defer { putAway(controller) }
-        #expect(controller.showNote(path: path))
+        // The hotkey opens the current Scratch note as editable Markdown.
+        // A link to this same pack would route to its own Library screen.
+        controller.show()
         pump()
         let view = try textView(controller)
         // Leave a fresh input timestamp but no pending change when the offer arrives.
@@ -184,6 +292,29 @@ import Testing
         #expect(try Data(contentsOf: url) == saved)
     }
 
+    @Test func aPendingPrivacyDecisionSurvivesLibraryNavigation() async throws {
+        let desk = try Desk("Shared text")
+        let page = desk.controller, path = "Scratch/Sample.md"
+        defer { putAway(page); desk.close() }
+        page.show()
+        page.library.show(selecting: .note(.scratch, desk.note))
+        let model = try #require(page.library.model)
+        model.toggleAIReading()
+        let end = ContinuousClock.now + .seconds(60)
+        while model.ai.reading == nil && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(model.ai.reading?.canKeep == true)
+        try #require(page.library.window?.makeFirstResponder(nil) == true)
+        try #require(page.pageRequests.target(path, from: "servitor", on: page) != nil)
+        model.ai.keepFromAIs(true)
+        model.selection = nil
+        #expect(model.ai.unsaved > 0)
+        #expect(page.pageRequests.hasPendingEdits(at: desk.url, on: page))
+        #expect(page.pageRequests.target(path, from: "servitor", on: page) == nil)
+        #expect(PageRequests.readable(page, path, agent: "servitor") == nil)
+        await model.ai.settle()
+        #expect(page.pageRequests.target(path, from: "servitor", on: page) == nil)
+    }
+
     @Test func aLibraryEditBlocksDeliveryBeforeItCanBeFlushed() throws {
         let (ws, vault) = makeWorkspace()
         defer { try? FileManager.default.removeItem(at: vault.root) }
@@ -197,6 +328,7 @@ import Testing
         #expect(controller.showNote(path: path))
         pump()
         let editor = try #require(controller.library.model?.editor)
+        try #require(controller.library.window?.makeFirstResponder(nil) == true)
         #expect(controller.pageRequests.target(path, from: "servitor", on: controller) != nil)
         let denied = pack.replacingOccurrences(of: "[servitor]", with: "[other]")
         editor.typed(denied)
@@ -235,11 +367,12 @@ import Testing
         let (ws, vault) = makeWorkspace()
         defer { try? FileManager.default.removeItem(at: vault.root) }
         let path = "Scratch/Target.md", url = vault.url(forRelativePath: path)
-        let target = try scratchNote(ws, named: "Target", text: pack)
         let other = try scratchNote(ws, named: "Other", text: "Elsewhere")
+        let target = try scratchNote(ws, named: "Target", text: pack)
         let controller = makeController(ws)
         defer { putAway(controller) }
-        #expect(controller.showNote(path: path))
+        controller.show()
+        try #require(controller.noteID == target)
         pump()
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
         let denied = pack.replacingOccurrences(of: "[servitor]", with: "[other]")

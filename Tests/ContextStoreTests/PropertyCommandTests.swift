@@ -218,6 +218,32 @@ import Testing
         #expect(try text(workspace, path) == Self.finding)
     }
 
+    @Test func aNewRowIsTakenBackOnlyWhileItIsNew() throws {
+        let (workspace, root) = try bench()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try workspace.apply(.createProject(name: "Apollo"))
+        for folder in ["Scratch", "Projects/Apollo/docs"] { try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        let entries = [PropertyEntry(key: "status", value: .text("Open")), PropertyEntry(key: "tags", value: .list(["web"]))]
+        for folder in ["Findings", "", "Scratch", "Projects/Apollo/docs"] {
+            guard case .row(let path) = try workspace.apply(.property(.create(folder: folder, name: "New one", properties: entries))) else { return #expect(Bool(false)) }
+            let url = workspace.vault.url(forRelativePath: path)
+            #expect(FileManager.default.fileExists(atPath: url.path))
+            try workspace.apply(.property(.takeBack(path: path, properties: entries)))
+            #expect(!FileManager.default.fileExists(atPath: url.path), "\(path)")
+        }
+        // It went to the trash, where it can be found again.
+        let trashed = FileManager.default.enumerator(at: workspace.vault.trash, includingPropertiesForKeys: nil)?.compactMap { ($0 as? URL)?.lastPathComponent } ?? []
+        #expect(trashed.filter { $0.hasPrefix("New one") }.count >= 3)
+
+        guard case .row(let path) = try workspace.apply(.property(.create(folder: "Findings", name: "Kept", properties: entries))) else { return #expect(Bool(false)) }
+        let url = workspace.vault.url(forRelativePath: path)
+        try Data((try text(workspace, path) + "words\n").utf8).write(to: url)
+        #expect(throws: WorkspaceError.changedSince) { try workspace.apply(.property(.takeBack(path: path, properties: entries))) }
+        #expect(try text(workspace, path).hasSuffix("words\n"))
+        #expect(throws: WorkspaceError.noSuchNote) { try workspace.apply(.property(.takeBack(path: "Findings/None.md", properties: entries))) }
+        #expect(throws: WorkspaceError.noSuchNote) { try workspace.apply(.property(.takeBack(path: "../out.md", properties: entries))) }
+    }
+
     @Test func aNewRowRefusesBadNamesFoldersAndProperties() throws {
         let (workspace, root) = try bench(["Clipboard/clip.md": "x\n"])
         defer { try? FileManager.default.removeItem(at: root) }
@@ -326,6 +352,46 @@ import Testing
         #expect(MarkdownDocument(parsing: try text(workspace, path)).value(for: "owner") == "Priya Nair")
         // Nothing changed, nothing to undo.
         #expect(try change("status", .text("Open")) == .none)
+    }
+
+    /// A checkbox stays one, and an undo gives back the very bytes.
+    @Test func aCheckboxStaysACheckboxAndUndoIsByteForByte() throws {
+        let file = "---\na: 1\ndone: true\n\"Due date\": null\nsingle: 'x: y'\nwide: [one, \"two\"]\nnested:\n  deep: 1\nz: 2\n---\nbody\n"
+        let odd = "Findings/Odd.md"
+        for crlf in [false, true] {
+            let original = crlf ? file.replacingOccurrences(of: "\n", with: "\r\n") : file
+            let (workspace, root) = try bench([odd: original])
+            defer { try? FileManager.default.removeItem(at: root) }
+            for (key, value) in [("done", PropertyValue.text("false")), ("Done", .text("later")), ("due date", .text("2026-01-02")), ("single", .text("z")),
+                                 ("wide", .list(["three"])), ("nested", .text("flat"))] {
+                guard case .changed(let path, let name, let before) = try workspace.apply(.property(.set(path: odd, key: key, value: value))) else {
+                    Issue.record("\(key) did not change")
+                    continue
+                }
+                let now = try text(workspace, odd)
+                #expect(now != original)
+                if value == .text("false") { #expect(now == original.replacingOccurrences(of: "done: true", with: "done: false")) }
+                try workspace.apply(.property(.set(path: path, key: name, value: before)))
+                #expect(try text(workspace, odd) == original, "\(key)")
+            }
+            // One that went comes back as it was written, at the end.
+            guard case .changed(let path, let name, let before) = try workspace.apply(.property(.set(path: odd, key: "due date", value: .remove))) else {
+                Issue.record("nothing went")
+                continue
+            }
+            try workspace.apply(.property(.set(path: path, key: name, value: before)))
+            #expect(try text(workspace, odd).replacingOccurrences(of: "\r\n", with: "\n").contains("\nz: 2\n\"Due date\": null\n---\nbody\n"))
+        }
+    }
+
+    /// Lines from a file go back under their own key and nowhere else.
+    @Test func linesAsWrittenCanNotAddAnything() throws {
+        let (workspace, root) = try bench()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for lines in [[], ["status: a", "private: false"], ["owner: a"], ["status: a", "---"], ["status: a\nowner: b"], ["# note", "status: a"], ["words"]] {
+            #expect(throws: PropertyError.badValue, "\(lines)") { try workspace.apply(.property(.set(path: path, key: "status", value: .asWritten(lines)))) }
+        }
+        #expect(try text(workspace, path) == Self.finding)
     }
 
     @Test func aTextThatYAMLReadsAsSomethingElseStaysText() throws {

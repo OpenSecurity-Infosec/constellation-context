@@ -46,6 +46,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         migrateObsidianSetting()
         let controller = ContextWindowController(index: AppIndex(databaseURL: IndexStore.defaultDatabaseURL()))
         main = controller
+        PackEnvironment.current.indexURL = IndexStore.defaultDatabaseURL()
         let status = ContextStatusItem()
         self.status = status
         status.install(
@@ -221,6 +222,7 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             item.identifier = NSUserInterfaceItemIdentifier("feature." + feature.id)
             menu.addItem(item)
         }
+        KeyBindings.apply(ContextSettings.shared, to: menu.items)
     }
 
     /// Internal (not private) so EditMenuTests can build the real menu.

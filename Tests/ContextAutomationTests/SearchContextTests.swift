@@ -26,10 +26,14 @@ struct SeededRandom: RandomNumberGenerator {
 let searchSeed: UInt64 = 0xC4_2026_1224
 
 extension ToolRegistry {
-    /// `search_context` with an hour instead of two seconds, for slow Macs.
+    /// `search_context` with an hour instead of two seconds, and `read_note`
+    /// with as much for a note's skills, for slow Macs.
     static func patient(bytes: Int = 10 * 1_024) -> ToolRegistry {
         ToolRegistry(ToolRegistry.standard.tools.map {
-            $0 is SearchContextTool ? SearchContextTool(limits: .init(seconds: 3_600, bytes: bytes)) : $0
+            if $0 is SearchContextTool { return SearchContextTool(limits: .init(seconds: 3_600, bytes: bytes)) }
+            guard var note = $0 as? ReadNoteTool else { return $0 }
+            note.skillTime = .seconds(3_600)
+            return note
         })
     }
 }

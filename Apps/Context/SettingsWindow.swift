@@ -47,6 +47,7 @@ final class SettingsWindowController {
         )
         self.window = window
         window.onFind = { [weak model] seed in model?.beginFind(seed: seed) }
+        window.findChord = { [weak model] in model?.chord(.findOrDo) }
         window.minSize = NSSize(width: 860, height: 520)
         // Closed windows are reopened by `show()`, so closing must not
         // release this one.
@@ -67,7 +68,7 @@ final class SettingsWindowController {
     }
 
     /// Opens the panel, going to `settingID`'s tab and marking its row when
-    /// it is shown. The ⌘K finder (a later card) opens settings through here.
+    /// it is shown.
     func show(settingID: String?) {
         // Values may have been saved elsewhere since the panel last showed.
         model.refreshFromStore()
@@ -80,14 +81,17 @@ final class SettingsWindowController {
     }
 }
 
-/// The settings window. ⌘F opens the find field here, before the menu's
-/// ⌘F (which finds notes), and typing with nothing focused starts it too.
+/// The settings window. The find key (⌘K, or what it was changed to) and ⌘F
+/// open the find field here, before the menu's (which find notes), and typing
+/// with nothing focused starts it too.
 final class SettingsNSWindow: NSWindow {
     var onFind: ((String) -> Void)?
+    var findChord: () -> KeyChord? = { nil }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "f", let onFind {
+        let isFind = flags == .command && event.charactersIgnoringModifiers?.lowercased() == "f"
+        if isFind || KeyChord(event: event).map({ $0 == findChord() }) == true, let onFind {
             onFind("")
             return true
         }
@@ -109,15 +113,20 @@ final class SettingsNSWindow: NSWindow {
 
 /// Gives the panel window the model's one undo manager, so the Edit menu's
 /// Undo/Redo (⌘Z/⇧⌘Z) apply to setting changes. A text field being edited
-/// keeps its own typing undo. Closing commits any typed AI fields.
+/// keeps its own typing undo. Closing the window and quitting the app, which
+/// closes no window, both save what is typed and not saved yet.
 @MainActor
 final class SettingsWindowDelegate: NSObject, NSWindowDelegate {
     private let model: SettingsPanelModel
     private var returningTextUndo = false
 
-    init(model: SettingsPanelModel) {
+    init(model: SettingsPanelModel, center: NotificationCenter = .default) {
         self.model = model
+        super.init()
+        center.addObserver(self, selector: #selector(quitting), name: NSApplication.willTerminateNotification, object: nil)
     }
+
+    @objc private func quitting(_ notification: Notification) { model.commitAIFields() }
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
         // While a field editor is first responder, typing undo is its own.

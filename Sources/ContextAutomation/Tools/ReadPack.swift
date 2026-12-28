@@ -75,6 +75,9 @@ public struct ReadPackTool: ContextTool {
             case .left(let reason): summary.append("\(item.index + 1). left out: \(reason)")
             }
         }
+        if pack.budget < PackAssembler.budgetRange.upperBound, pack.items.contains(where: { $0.state == .overBudget }) {
+            summary.append("To get what was over the limit, ask again with a larger `max_tokens`, at most \(PackAssembler.budgetRange.upperBound).")
+        }
         var content: [ToolReply.ContentBlock] = [.text(summary.joined(separator: "\n"))]
         for item in pack.items where item.isIncluded {
             content += ToolReply(handover: item.pieces).content

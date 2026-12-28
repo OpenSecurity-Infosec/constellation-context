@@ -158,13 +158,13 @@ final class Desk {
 
 extension Desk {
     /// An AI asks for changes to a note as it is on disk.
-    func ask(_ turn: String, agent: String = "sample-agent", in path: String? = nil, _ changes: [(find: String, replace: String)], saving: AgentEditSaving = .hold) throws {
+    func ask(_ turn: String, agent: String = "sample-agent", in path: String? = nil, _ changes: [(find: String, replace: String)], saving: AgentEditSaving = .hold, notify: Bool = true) throws {
         let path = try path ?? #require(vault.relativePath(of: url))
         let data = try Data(contentsOf: vault.url(forRelativePath: path))
         try workspace.apply(.agent(.edit(AgentEditRequest(
             path: path, base: NoteVersion.of(data), changes: changes.map { .init(find: $0.find, replace: $0.replace) }, turn: turn, agent: agent
         ), saving: saving)))
-        controller.openNotes.held.hear([".context/turns/\(turn).json"])
+        if notify { controller.openNotes.held.hear([".context/turns/\(turn).json"]) }
     }
 
     /// Until every page shows what the turns on disk say.
@@ -180,4 +180,27 @@ extension Desk {
         } while (held.isReading || pages().contains(where: \.isLooking)) && ContinuousClock.now < end
         pump(0.01)
     }
+}
+
+/// Waits until `condition` holds, a turn at a time. Hundreds of tests share
+/// the main thread, and on a busy Mac one turn can take many seconds, so time
+/// alone doesn't say that something hangs: it gives up after two minutes and
+/// 2,000 turns, whichever comes last.
+@MainActor
+func waitInTurns(_ what: String, pump: () -> Void, _ condition: () async -> Bool) async -> Bool {
+    let start = ContinuousClock.now
+    var turns = 0, isLate = false
+    while !(await condition()) {
+        let waited = ContinuousClock.now - start
+        if waited > .seconds(120) {
+            if !isLate { print("LATE WAIT \(what): \(turns) turns in \(waited)") }
+            isLate = true
+            if turns >= 2_000 || waited > .seconds(1_500) { return false }
+        }
+        pump()
+        try? await Task.sleep(for: .milliseconds(2))
+        turns += 1
+    }
+    if isLate { print("LATE WAIT \(what) ended well: \(turns) turns in \(ContinuousClock.now - start)") }
+    return true
 }

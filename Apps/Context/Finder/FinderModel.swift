@@ -65,6 +65,8 @@ enum FinderRow: Equatable, Sendable {
 final class FinderModel {
     typealias Search = @MainActor (_ text: String, _ project: String?, _ forMyAIs: Bool) async throws -> (answer: PersonAnswer, notice: String?)
     typealias Load = @MainActor (_ item: FinderItem, _ terms: [String]) async -> FinderPreview
+    /// In how many other apps each of these skills is, by name.
+    typealias Apps = @MainActor (_ skills: [String]) async -> [String: Int]
     enum Change { case list, selection, preview }
 
     private(set) var text = ""
@@ -90,6 +92,7 @@ final class FinderModel {
 
     private let search: Search
     private let load: Load
+    private let apps: Apps
     private var number = 0
     private var searching: Task<Void, Never>?
     private var previewing: Task<Void, Never>?
@@ -111,9 +114,10 @@ final class FinderModel {
         let terms: [String]
     }
 
-    init(search: @escaping Search, load: @escaping Load) {
+    init(search: @escaping Search, load: @escaping Load, apps: @escaping Apps = { _ in [:] }) {
         self.search = search
         self.load = load
+        self.apps = apps
     }
 
     /// `rows` answer what is in the field now.
@@ -195,10 +199,11 @@ final class FinderModel {
         searching?.cancel()
         number += 1
         let (current, text, project, forMyAIs) = (number, text, project, forMyAIs)
-        searching = Task { [search] in
+        searching = Task { [search, apps] in
             do {
                 let found = try await search(text, project, forMyAIs)
-                let rows = await Self.rows(for: found.answer, forMyAIs: forMyAIs)
+                let skills = forMyAIs ? found.answer.hits.compactMap { SkillFeature.folder(of: $0.path) } : []
+                let rows = await Self.rows(for: found.answer, forMyAIs: forMyAIs, apps: skills.isEmpty ? [:] : apps(skills))
                 guard current == number else { return }
                 terms = found.answer.terms
                 notice = found.notice
@@ -341,36 +346,28 @@ final class FinderModel {
     // MARK: - Rows
 
     /// Off the main thread: dates in words are slow to make.
-    nonisolated static func rows(for answer: PersonAnswer, forMyAIs: Bool = false, calendar: Calendar = .current, now: Date = Date()) async -> [FinderRow] {
+    nonisolated static func rows(for answer: PersonAnswer, forMyAIs: Bool = false, apps: [String: Int] = [:], calendar: Calendar = .current, now: Date = Date()) async -> [FinderRow] {
         let days = DayNames(calendar: calendar, now: now)
         // Without words it is a list by day; with them, the best comes first.
-        guard answer.terms.isEmpty else { return answer.hits.map { .item(item($0, days, isUnderDay: false, forMyAIs)) } }
+        guard answer.terms.isEmpty else { return answer.hits.map { .item(item($0, days, isUnderDay: false, forMyAIs, apps)) } }
         let hits = Dictionary(answer.hits.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         return RecentSection.byDay(answer.hits.map(\.item), date: \.lastTouched, calendar: calendar, now: now).flatMap { section in
-            [.day(section.name)] + section.items.map { .item(item(hits[$0.path] ?? SearchHit(item: $0), days, isUnderDay: true, forMyAIs)) }
+            [.day(section.name)] + section.items.map { .item(item(hits[$0.path] ?? SearchHit(item: $0), days, isUnderDay: true, forMyAIs, apps)) }
         }
     }
 
-    private nonisolated static func item(_ hit: SearchHit, _ days: DayNames, isUnderDay: Bool, _ forMyAIs: Bool) -> FinderItem {
+    private nonisolated static func item(_ hit: SearchHit, _ days: DayNames, isUnderDay: Bool, _ forMyAIs: Bool, _ apps: [String: Int]) -> FinderItem {
         let kind = DocumentKind(rawValue: hit.item.kind) ?? .other
         let (short, spoken) = days.name(of: hit.item.lastTouched, isUnderDay: isUnderDay)
         var snippet = hit.snippet, matches = hit.matches
-        // The title is on the line above already.
-        var cut = 0
-        let start = snippet.drop { $0 == "#" || $0 == " " }
-        if start.hasPrefix(hit.title), start.dropFirst(hit.title.count).first.map({ $0 == " " }) ?? true {
-            let rest = start.dropFirst(hit.title.count).drop { $0 == " " }
-            let length = snippet.count - rest.count
-            matches.removeAll { $0.location < length }
-            (snippet, cut) = (String(rest), length)
-        }
         // Among the things for the AIs, what brings a skill along says more
         // than its words do.
         if forMyAIs, !hit.comesWith.isEmpty {
             (snippet, matches) = ("comes with " + hit.comesWith.joined(separator: ", "), [])
+            if let count = SkillFeature.folder(of: hit.path).flatMap({ apps[$0] }), count > 0 { snippet += ", in \(count) app\(count == 1 ? "" : "s")" }
         }
         let found = matches.map { match in
-            let lower = snippet.index(snippet.startIndex, offsetBy: match.location - cut)
+            let lower = snippet.index(snippet.startIndex, offsetBy: match.location)
             return NSRange(lower..<snippet.index(lower, offsetBy: match.length), in: snippet)
         }
         let isNote = kind == .note

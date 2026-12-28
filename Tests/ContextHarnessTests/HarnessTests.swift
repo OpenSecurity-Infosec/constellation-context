@@ -226,6 +226,27 @@ func linkedVault() throws -> ObsidianConnector {
         #expect(out.warnings == ["3 private notes left out."])
     }
 
+    /// A Client data pack goes to an AI on its list. A file or a copy, which
+    /// any AI may read, names nobody, so it never has one.
+    @Test func aClientDataPackEntersOnlyForAnAIOnItsList() async throws {
+        let ws = makeWorkspace()
+        try ws.apply(.createProject(name: "Mill"))
+        let p = ws.project("Mill"), kit = "---\ntype: pack\nclient_data: true\nallowed_ais: [\"helper\"]\n---\nKIT_BODY\n"
+        let linked = try linkedVault()
+        var note = try await linked.read(VaultNoteRef(vaultID: "obs", noteID: "Auth.md"))
+        note.document = MarkdownDocument(parsing: kit)
+        _ = try await linked.write(note)
+        try ws.apply(.attachReference(project: "Mill", ProjectReference(ref: VaultNoteRef(vaultID: "obs", noteID: "Auth.md"), title: "Auth")))
+        for file in [p.contextFile, p.docs.appendingPathComponent("Kit.md"), p.docs.appendingPathComponent("kit.yaml")] { try Data(kit.utf8).write(to: file) }
+        for ai in [nil, "other"] as [String?] {
+            let out = await ContextAssembler().assemble(p, for: ai, connectors: ["obs": linked])
+            #expect(!out.text.contains("KIT_BODY") && !out.text.contains("kit") && !out.text.contains("Kit") && !out.text.contains("Auth"))
+            #expect(out.privateNotesLeftOut == 4 && out.warnings == ["4 private notes left out."])
+        }
+        let listed = await ContextAssembler().assemble(p, for: "helper", connectors: ["obs": linked])
+        #expect(listed.text.components(separatedBy: "KIT_BODY").count == 4 && listed.text.contains("kit.yaml") && listed.privateNotesLeftOut == 0)
+    }
+
     @Test func privateNotesAreLeftOutBeforeTheBudget() async throws {
         let ws = makeWorkspace()
         try ws.apply(.createProject(name: "Alpha"))
@@ -510,6 +531,26 @@ func linkedVault() throws -> ObsidianConnector {
             #expect(unknown.withheld == .unknown && unknown.text == HiddenListError.message)
             #expect(try String(contentsOf: b.mill.output, encoding: .utf8) == HiddenListError.message)
         }
+    }
+
+    /// The kept-current file is there for any AI, so a pack marked Client data
+    /// goes in only when the context is made for one AI that it lists.
+    @Test func aClientDataPackIsOnlyForTheAIsItLists() async throws {
+        let b = try Bench()
+        defer { b.done() }
+        let pack = "---\ntype: pack\nclient_data: true\nallowed_ais: [helper]\n---\nclient words\n"
+        try b.put(pack, "Projects/Mill/docs/Pack.md")
+        try b.put(pack, "Linked/Pack.md")
+        let linked = ObsidianConnector(id: "obs", displayName: "Notes", root: b.folder.appendingPathComponent("vault/Linked"))
+        try b.ws.apply(.attachReference(project: "Mill", ProjectReference(ref: VaultNoteRef(vaultID: "obs", noteID: "Pack.md"), title: "Pack")))
+        for (ai, opens) in [(nil, false), ("other", false), ("Helper", true)] as [(String?, Bool)] {
+            let made = await ContextAssembler().assemble(b.mill, for: ai, connectors: ["obs": linked])
+            #expect(made.text.contains("open words") && made.text.contains("client words") == opens)
+            #expect(made.text.contains("Pack") == opens && made.privateNotesLeftOut == (opens ? 0 : 2))
+        }
+        // The project's own page may be such a pack too.
+        try b.put(pack, "Projects/Mill/context.md")
+        #expect(await !ContextAssembler().assemble(b.mill).text.contains("client words"))
     }
 
     /// A linked note by its tag, and by its place when its vault lies in a

@@ -1,4 +1,4 @@
-# ADR-0006: Separate saving and presenting a note
+# ADR-0007: Separate saving and presenting a note
 
 Status: proposed
 Date: 2026-12-26
@@ -17,13 +17,19 @@ Named links and confirmed delivery share one decision in the editor. Check for i
 
 Confirmed delivery, `ask` and `look` use one-use UUID links. Only an opaque identifier travels through Launch Services. The two processes exchange size-limited messages in a private temporary directory scoped to the vault. They check ownership, age, message type and the page again. The app label is self-reported and confers no permissions. The local user account is the trust boundary.
 
+The confirmation follows the window that opened the item. For a pad editor it checks the caret’s owner. For the Library it checks both the selection and the page loaded in the editor. Both require the active, visible key window. A focused question or cell field holds delivery even during a pause. An open cell counts as a pending edit on the row’s file until submission succeeds or the person cancels it. Do not replace its table while a draft remains. Hold delivery while a board needs to settle and recheck access before changing the selection. A pending Keep From AIs or Leave Out write blocks page access even after Library navigation.
+
 The Vision calls for the page to stay ready for typing. A single non-activating panel lets the person accept a delayed note, answer one question or consent to sharing the current saved selection and a picture of the visible text. Dismissal, switching pages or expiry gives the caller no page content.
 
-`show` sends a single original or a temporary walkthrough over the same one-use link mechanism. The sender receives a dispatch receipt. The app waits for the person to choose Open because it cannot verify who initiated a presentation. Escape returns the original editor, its selection and its scroll position. `look` renders saved text using the editor’s visible character range, excluding collapsed front matter. It never captures the desktop.
+`show` sends a single original or a temporary walkthrough over the same one-use link mechanism. The sender receives a dispatch receipt. The app waits for the person to choose Open because it cannot verify who initiated a presentation. Escape returns the original editor, its selection and its scroll position. `look` renders saved text using the editor’s visible character range. Both the picture and selection omit collapsed front matter, hidden table definitions and link destinations hidden by Markdown styling. It never captures the desktop or includes the contents of a rendered table.
 
 The optional `experimental.workspaceScope.id` in MCP initialization identifies the resolved vault by a digest of its path. A registration with `display.scoped` requires the caller to bind this identifier to the request before sending any tool arguments. A restarted client must verify the binding again. A different path stops the request, including a retry after a lost save reply. Replacing a folder at the same location is outside this check.
 
 Handing a checkbox to an AI and taking it back are explicit Note menu actions. They give the person control over where progress can appear without putting another control on the canvas. The AI can `take` only its own handed lines. `report` applies through the existing undoable turn mechanism and rechecks the AI’s current permission. Taking back a line stops future reports and leaves earlier work untouched. The AI cannot recall a task or tick the checkbox through these tools.
+
+The editor keeps Undo for ten seconds per fresh change. On a repeat file notification, recheck the note’s visibility and refresh the whole turn, preserving the original deadlines. Order the answers by their most recent write on this page. A turn can have started much earlier, saved in several notes or shared its start second with another turn. Store optional fractional seconds on each save for ordering; older records use the turn’s start time. Bind a press to the turn the editor showed, even while another save is being located. If the lock is busy or another window changed the turn, refresh and let the person retry within that interval. A later edit to other words stays intact.
+
+Library selection changes invalidate an outstanding request for an original, even if the person returns to the same item. An unfinished pack question still lives in the window when an ordinary note is selected. Protect it on Open as well as on automatic delivery. The person can return to the pack to finish or close the question.
 
 The separate **Hand Plan to Servitor for Review** menu action makes the scope visible: a plan covers several child checkboxes, while a normal handoff covers one line. A review reads the saved children two spaces below an open `Plan:` checkbox. Only a named client with the same claim can report. Each working report names the current step by a digest of its normalized text. The store checks the order and step identity again against the version used for the edit. The same step in another position counts once. The review skips ticked and fully struck-out steps. A leading `!` requires the person to decide. This first version only allows feedback through undoable turns. It does not execute plan actions.
 

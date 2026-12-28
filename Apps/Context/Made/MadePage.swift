@@ -24,6 +24,18 @@ extension ContextTextView {
     /// Whether an edit would change front matter that isn't shown. A command
     /// or an AI's answer the person accepted may put in the whole text anew.
     func touchesHiddenHeader(_ range: NSRange, byHand: Bool) -> Bool {
+        // Selection has already moved during gg; the reveal is deferred.
+        if byHand, range.location < collapsedHeader { return true }
+        // A Vim operator can reach a different line without ever placing
+        // the caret there. Require the source to have been revealed first.
+        if byHand, vim != nil, let storage = textStorage, range.location < storage.length {
+            let touched = NSRange(location: range.location, length: min(max(1, range.length), storage.length - range.location))
+            var collapsed = false
+            storage.enumerateAttribute(.collapsedSource, in: touched) { value, _, stop in
+                if value != nil { collapsed = true; stop.pointee = true }
+            }
+            if collapsed { return true }
+        }
         let hidden = headerToHide()
         guard hidden > 0, range.location < hidden else { return false }
         return byHand || range.location > 0 || range.length < hidden

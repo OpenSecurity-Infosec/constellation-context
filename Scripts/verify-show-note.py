@@ -55,10 +55,18 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
     static let run = "@RUN@"
     static var urls: [String] = []
     static var done = 0
+    static var activity: NSObjectProtocol?
+    static var received = 0
+    static var finished = 0
+    static var uptime: Int { Int(ProcessInfo.processInfo.systemUptime * 1000) }
+    static var undoWasAvailable = false
     static var buttons: [Int: CGRect] = [:]
     static var clicked = 0
     static var handled = 0
     static var simulatedPane: Int?
+    static var samples = [0, 0]
+    static var lastSample: Int?
+    static var largestGap = 0
 
     // Drive the actual control in this panel only. The panel's hosting
     // view is flipped; AppKit expects mouse locations in window space.
@@ -97,6 +105,10 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
     }
 
     static func start(_ app: ContextAppDelegate) {
+        // A locked desktop may put the disposable app's polling timer to
+        // sleep. Keep the probe responsive without preventing system sleep.
+        activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                          reason: "Receive isolated editor test commands")
         let timer = Timer(timeInterval: 0.1, repeats: true) { _ in
             MainActor.assumeIsolated { obey(app); write(app) }
         }
@@ -109,12 +121,17 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
               let order = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let number = order["number"] as? Int, number > done else { return }
         done = number
+        received = uptime
+        defer { finished = uptime }
         switch order["do"] as? String {
         case "simulatePane": simulatedPane = order["pane"] as? Int
         case "hide": main.window.orderOut(nil)
         case "prompt": main.prompt.open()
         case "closePrompt": main.prompt.close()
-        case "undoSaved": main.editor.view?.heldPage?.undoSaved()
+        case "undoSaved":
+            let held = main.editor.view?.heldPage
+            undoWasAvailable = held?.savedBy != nil
+            held?.undoSaved()
         case "open": click(0, on: main.pageRequests.panel)
         case "answer": click(order["choice"] as? Int ?? -1, on: main.pageRequests.panel)
         case "select":
@@ -150,6 +167,7 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
 
     private static func write(_ app: ContextAppDelegate) {
         var state: [String: Any] = [
+            "received": received, "finished": finished, "uptime": uptime,
             "pid": Int(ProcessInfo.processInfo.processIdentifier), "urls": urls, "done": done, "clicked": clicked, "handled": handled,
             "active": NSApp.isActive, "ready": app.main != nil, "dialog": NSApp.modalWindow != nil,
         ]
@@ -173,6 +191,10 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
             }
             if let model = main.walkthrough?.model {
                 state["step"] = model.progress
+                state["samples"] = samples
+                state["largestGap"] = largestGap
+                state["lastSample"] = lastSample
+                state["matches"] = model.references.count
                 state["badges"] = model.contents.indices.map { model.badges(for: $0) }
                 state["speech"] = model.speechStatus
                 state["measured"] = model.layout.panes.count == model.contents.count && !model.layout.controls.isEmpty
@@ -181,6 +203,8 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
             if let page = main.editor.view {
                 state["pending"] = page.heldPage?.waiting?.changes ?? 0
                 state["savedBy"] = page.heldPage?.savedBy
+                state["undoWasAvailable"] = undoWasAvailable
+                state["said"] = page.heldPage?.said
                 state["hidden"] = page.collapsedHeader
                 state["links"] = page.sourcesRow?.buttons.filter { $0.isEnabled && $0.window === main.window }.compactMap { $0.link.path } ?? []
                 state["scroll"] = page.enclosingScrollView?.contentView.bounds.origin.y
@@ -225,11 +249,17 @@ def set_apart():
     # A locked desktop has no key app. Only for the simulated test, use
     # synthetic pane hits and never read the system pointer or microphone.
     tour = "Apps/Context/Walkthrough/WalkthroughPresenter.swift"
-    swap(tour, "        guard model.isPointing(during: id) else { return }",
+    presenter = (SRC / tour).read_text()
+    start = presenter.index("        guard model.isPointing(during: id) else { return }")
+    end = presenter.index("\n    }", start)
+    swap(tour, presenter[start:end],
          "        guard model.isPointing(during: id) else { return }\n"
-         "        if let pane = ShowNoteProbe.simulatedPane {\n"
-         "            model.observe(pane: pane, at: Int(ProcessInfo.processInfo.systemUptime * 1000), during: id)\n"
-         "            return\n        }")
+         "        guard let pane = ShowNoteProbe.simulatedPane, ShowNoteProbe.samples.indices.contains(pane) else { return }\n"
+         "        let now = Int(ProcessInfo.processInfo.systemUptime * 1000)\n"
+         "        ShowNoteProbe.samples[pane] += 1\n"
+         "        if let last = ShowNoteProbe.lastSample { ShowNoteProbe.largestGap = max(ShowNoteProbe.largestGap, now - last) }\n"
+         "        ShowNoteProbe.lastSample = now\n"
+         "        model.observe(pane: pane, at: now, during: id)")
     swap(tour, "window.isVisible && window.isKeyWindow &&\n            NSApp.isActive && window.attachedSheet",
          "window.isVisible && (ShowNoteProbe.simulatedPane != nil || (window.isKeyWindow && NSApp.isActive)) && window.attachedSheet")
     swap(main, "    private var main: ContextWindowController?", "    var main: ContextWindowController?")
@@ -364,15 +394,27 @@ def wait(test, seconds=60):
 
 
 orders = 0
+unacknowledged = False
 
 
 def order(what, **more):
-    global orders
+    global orders, unacknowledged
+    before = state().get("uptime")
+    started = time.monotonic()
     orders += 1
     part = RUN / "order.part"
     part.write_text(json.dumps({"number": orders, "do": what, **more}))
     part.rename(ORDER)
-    now = wait(lambda s: s["done"] >= orders, 20)
+    now = wait(lambda s: s.get("done", 0) >= orders and s.get("finished", 0) >= s.get("received", 0), 20)
+    elapsed = round(time.monotonic() - started, 2)
+    acknowledged = now.get("done") == orders and now.get("finished", 0) >= now.get("received", 0)
+    if what in ("type", "undoSaved") or not acknowledged or elapsed > 2:
+        print("order timing:", {"command": what, "expected": orders, "acknowledged": now.get("done"),
+                                "seconds": elapsed, "previousMs": before,
+                                **{k: now.get(k) for k in ("received", "finished", "uptime")}}, flush=True)
+    if not acknowledged and what != "quit":
+        unacknowledged = True
+        sys.exit(f"The editor did not acknowledge order {orders} ({what}).")
     if what in ("open", "answer"):
         # A subsequent request may already have its own panel.
         handled = now.get("clicked") == orders and now.get("handled") == orders
@@ -729,12 +771,22 @@ def verify_turn_undo(project, env):
           now.get("text") == answer and now.get("focus") and now.get("caret") == [len(answer), 0], now)
     if not now.get("savedBy"):
         return
+    started = time.monotonic()
     later = " today"
     typed = order("type", text=later)
-    check("undo: later typing kept Undo available", typed.get("text") == answer + later and typed.get("savedBy"), typed)
+    check("undo: later typing kept Undo available", typed.get("text") == answer + later and
+          typed.get("savedBy") == "servitor" and typed.get("focus") and typed.get("caret") == [len(answer + later), 0],
+          {k: typed.get(k) for k in ("done", "length", "savedBy", "focus", "caret")})
     now = order("undoSaved")
-    check("undo: just the answer went away, including on disk", now.get("text") == page(task) == original + later and
-          now.get("focus") and now.get("caret") == [len(original + later), 0] and not now.get("savedBy"), now)
+    print("undo timing:", {"seconds": round(time.monotonic() - started, 2),
+                           "afterTypingMs": now["received"] - typed["finished"]})
+    saved = page(task)
+    check("undo: just the answer went away, including on disk", now.get("text") == saved == original + later and
+          now.get("focus") and now.get("caret") == [len(original + later), 0] and now.get("undoWasAvailable") and
+          not now.get("savedBy") and not now.get("said"),
+          {**{k: now.get(k) for k in ("length", "focus", "caret", "undoWasAvailable", "savedBy", "said")},
+           "diskMatchesEditor": now.get("text") == saved, "diskCorrect": saved == original + later,
+           "seconds": round(time.monotonic() - started, 2)})
 
 
 def verify_pointing_exchange(project, env, path):
@@ -759,12 +811,18 @@ def verify_pointing_exchange(project, env, path):
                 now = wait(lambda s: s.get("speech") == "Listening…" or result.done(), 12)
                 check("pointing: the approved stream began", now.get("speech") == "Listening…", now)
                 if now.get("speech") == "Listening…":
+                    started = time.monotonic()
                     (RUN / "first-hit").touch(exist_ok=False)
                     wait(lambda _: (RUN / "first-word").exists() or result.done(), 8)
+                    first = time.monotonic()
                     order("simulatePane", pane=1)
                     (RUN / "second-hit").touch(exist_ok=False)
                     now = wait(lambda s: s.get("badges") == [["1"], ["2"]], 6)
-                    check("pointing: numbered references in order", now.get("badges") == [["1"], ["2"]], now)
+                    evidence = {k: now.get(k) for k in ("speech", "samples", "largestGap", "lastSample", "uptime", "matches", "badges")}
+                    evidence.update(firstWord=(RUN / "first-word").exists(), callerFinished=result.done(),
+                                    firstSeconds=round(first - started, 2), seconds=round(time.monotonic() - started, 2))
+                    print("pointing timing:", evidence)
+                    check("pointing: numbered references in order", now.get("badges") == [["1"], ["2"]], evidence)
             order("escape")
             order("simulatePane")
         done = result.result(timeout=105)
@@ -850,7 +908,7 @@ def page(path):
 
 
 def quit_app():
-    if pids() and state():
+    if not unacknowledged and pids() and state():
         order("quit")
     end = time.monotonic() + 15
     while pids() and time.monotonic() < end:

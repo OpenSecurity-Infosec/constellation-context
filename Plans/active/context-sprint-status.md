@@ -1,5 +1,11 @@
 # Context sprint: status
 
+Dec 27 follow-up: the next [paired launch](display-surface.md) passed all five saved-answer checks, including selective Undo with later typing retained and disk agreement. It passed 134 checks overall, with 25 keyboard checks undecided on the locked desktop. One simulated pointing check failed after the stream started. The expanded editor run passed all 176 tests in nine suites on Cortex-02, including overlapping saves, direct Library navigation, retained pack questions, Vim and the table restyle repair. Neither app has been installed from these branches.
+
+Dec 27 integration: [display surface](display-surface.md) partial. The first full run reported all 3,181 tests with three issues: the earlier picture-cost assumption, a damaged privacy key in a randomized test and a Stretch grip timeout. The revised pack and saved-answer checks passed all 57 tests. The paired preview showed both numbers in order. The test exceeded Undo’s ten-second lifetime and the locked desktop left 25 checks undecided. Rechecking on Cortex-02.
+
+Dec 27 update: the unlocked pair passed 161 of 162 checks, including the first paired pointing preview with simulated positions and speech times. The final Undo failed. An additional file notification reproduced it and both variants passed after the fix. All seven pre-merge Context failures passed serially. Of 14 caller modules, 11 passed; two need speech recognition on Cortex-02 and the icon test also fails on the baseline. A16 remains review-only. The physical 20-command pointing trial, imported PNG recognition and installed verification remain open.
+
 Dec 26 update: [display surface](display-surface.md) partial. All 125 combined launch checks passed on unlocked Cortex-02. They covered cold, running and hidden launches, keyboard ownership, one edited note across fresh clients, source controls, walkthrough consent and restoration, page questions, one-time sharing, dismissal, checkbox reporting at three permission levels and a crossed-out plan step. The caller passed 97 focused tests including Reporter fallback. Context passed 110 handoff and turn tests, including resuming from the menu while preserving prior reviews. Further checks cover delayed permission changes and typing in both editors. Intel picture recognition, live voice and installed behavior remain unverified. Earlier entries below describe the prior sprint.
 
 Updated Dec 24, 2026. This file says where each card stands, so a fresh thread can pick up. The plan it follows is `context-sprint.md`, a private document that is kept out of this public repository until Matt decides otherwise.
@@ -8,7 +14,7 @@ Follow-up on the display branch: 126 checks passed in the paired run; the locked
 
 A15 is partial. Servitor passed 67 focused tests including a simulated microphone, one-use speech boundaries, revocation during startup and detecting the reader leaving. Review cleared cancellation before synchronous saves and speech boundaries while the menu is blocked. Live accuracy remains unverified. Cortex-02 lacks speech recognition assets.
 
-Context passed 131 tests in nine suites on Cortex-02. The capture shows one number on the picture, one on a board shape and one on the filtered row. Review cleared separate A/B choices, transparent objects, clipping, filled loops, arrowheads and curves that extend past their control points. The earlier Finder failure passed in this run. The physical 20-command check and paired preview are still open.
+Context passed 131 tests in nine suites on Cortex-02. The capture shows one number on the picture, one on a board shape and one on the filtered row. Review cleared separate A/B choices, transparent objects, clipping, filled loops, arrowheads and curves that extend past their control points. The earlier Finder failure passed in this run.
 
 ## Base
 

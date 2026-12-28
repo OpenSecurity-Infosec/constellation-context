@@ -32,12 +32,13 @@ final class WalkthroughPresenter {
     var focusPage: () -> Void = {}
     var onEnd: () -> Void = {}
 
-    init(_ walkthrough: Walkthrough, agent: String, over window: NSWindow, vault: BaseVault, helper: ReaderHelper = ReaderHelper(), before: Before? = nil, receipt: UUID? = nil) {
+    init(_ walkthrough: Walkthrough, agent: String, over window: NSWindow, vault: BaseVault, helper: ReaderHelper = ReaderHelper(), before: Before? = nil, receipt: UUID? = nil,
+         canShow: @escaping @MainActor @Sendable (URL) -> Bool = { _ in true }) {
         self.receipt = receipt
         self.window = window
         self.before = before ?? Before(responder: window.firstResponder, wasVisible: window.isVisible)
         model = WalkthroughModel(
-            walkthrough, agent: agent, loader: WalkthroughLoader(gate: ShownFileGate(vault: vault, agent: agent), helper: helper))
+            walkthrough, agent: agent, loader: WalkthroughLoader(gate: ShownFileGate(vault: vault, agent: agent), helper: helper, canShow: canShow))
     }
 
     /// False when the window has nothing to lay it over.
@@ -286,8 +287,11 @@ extension ContextWindowController {
         if walkthrough == nil { commitMarkedText() }
         flushNow()
         let before = walkthrough?.replace()
-        let presenter = WalkthroughPresenter(steps, agent: agent, over: window, vault: workspace.vault, before: before, receipt: receipt)
         let vault = workspace.vault
+        let presenter = WalkthroughPresenter(steps, agent: agent, over: window, vault: vault, before: before, receipt: receipt) { [weak self] url in
+            guard let self, workspace.vault == vault else { return false }
+            return !pageRequests.hasPendingEdits(at: url, on: self)
+        }
         presenter.model.isCurrent = { [weak self] in self?.workspace.vault == vault }
         presenter.focusPage = { [weak self] in self?.focusTextView() }
         presenter.onEnd = { [weak self, weak presenter] in
@@ -306,20 +310,23 @@ extension ContextWindowController {
     private func openOriginal(_ path: String, agent: String) {
         let vault = workspace.vault
         let token = pageRequests.generation, started = Date()
+        let selection = library.model?.selectionGeneration
         Task {
             // Asking reads the file, which may be large.
             let allowed = await Task.detached(priority: .userInitiated) { ShownFileGate(vault: vault, agent: agent).open(path) }.value
             // The person went to another vault meanwhile.
-            guard workspace.vault == vault, pageRequests.generation == token, pageRequests.panel == nil else { return }
+            guard workspace.vault == vault, pageRequests.generation == token, pageRequests.panel == nil,
+                  library.model?.selectionGeneration == selection else { return }
             if pageRequests.busy(self) || Date().timeIntervalSince(started) > 10 {
                 pageRequests.offer(self, from: agent) { [weak self] in
-                    guard let self, pageRequests.generation == token else { return }
+                    guard let self, pageRequests.generation == token, library.model?.selectionGeneration == selection,
+                          pageRequests.canNavigate(self) else { return }
                     if prompt.phase == .solid { prompt.close() }
                     openOriginal(path, agent: agent)
                 }
                 return
             }
-            guard let allowed, !openNotes.hasPendingEdits(at: allowed.url) else {
+            guard let allowed, !pageRequests.hasPendingEdits(at: allowed.url, on: self) else {
                 let message = "That file isn’t in Context anymore."
                 if let missingNoteAlert { missingNoteAlert(message) } else { alert(message) }
                 return

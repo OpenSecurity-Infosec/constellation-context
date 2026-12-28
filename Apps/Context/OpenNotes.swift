@@ -351,10 +351,11 @@ final class OpenNotes: NSObject {
 
     /// Check before locating the note: a disk refresh can itself merge and
     /// save typing. Include a Library page even if its last save failed.
-    func hasPendingEdits(at file: URL) -> Bool {
+    func hasPendingEdits(at file: URL, including fields: Set<LibraryItemID> = []) -> Bool {
         let workspace = workspace()
         guard let companions = CompanionRule(vault: workspace.vault).places(for: file) else { return true }
-        var pending = Set(pages.compactMap { $0.value.isDirty ? $0.key : nil })
+        let drafts = (NoteTableSource.of(self)?.draftPaths ?? []).map { workspace.vault.url(forRelativePath: $0) }
+        var pending = fields.union(pages.compactMap { $0.value.isDirty ? $0.key : nil })
         for editor in editors {
             guard let id = editor.note else { continue }
             if editor.view?.hasMarkedText() == true || editor.view?.isMouseBusy == true {
@@ -364,6 +365,10 @@ final class OpenNotes: NSObject {
         return ([file] + companions).contains { candidate in
             if workspace.hasUnsavedPadEdits(at: candidate) { return true }
             let target = FileIdentity(of: candidate)
+            if drafts.contains(where: { draft in
+                draft.standardizedFileURL.path == candidate.standardizedFileURL.path ||
+                    (target != nil && target == FileIdentity(of: draft))
+            }) { return true }
             return pending.contains { id in
                 guard let url = url(of: id) else { return false }
                 return url.standardizedFileURL.path == candidate.standardizedFileURL.path ||

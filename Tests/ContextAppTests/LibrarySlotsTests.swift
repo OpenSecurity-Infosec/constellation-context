@@ -55,7 +55,9 @@ import Testing
 
     @Test func aKindViewReplacesThePageOnlyForItsKind() throws {
         let desk = try desk()
-        defer { desk.end(); LibraryKindViews.table = [:]; LibraryKindViews.kindOf = { _, _ in nil } }
+        // Features may have put their own here already: they stay.
+        let (table, kindOf) = (LibraryKindViews.table, LibraryKindViews.kindOf)
+        defer { desk.end(); LibraryKindViews.table = table; LibraryKindViews.kindOf = kindOf }
         let id = LibraryItemID.file("Work/a.csv")
         #expect(LibraryKindViews.view(for: id, text: "x", model: desk.model) == nil)
         LibraryKindViews.kindOf = { _, text in text.hasPrefix("pack:") ? .pack : nil }

@@ -84,6 +84,10 @@ public struct AnytypeConnector: VaultConnector {
         if let name = object.name, !name.isEmpty { doc.setValue(name, for: "title") }
         if let type = object.type?.key { doc.setValue(type, for: "type") }
         for property in object.properties ?? [] where !skippedKeys.contains(property.key) {
+            if case .checkbox(let isOn) = property.value {
+                doc.setFlag(isOn, for: property.key)
+                continue
+            }
             switch frontmatter(property.value) {
             case .some(.scalar(let s)): doc.setValue(s, for: property.key)
             case .some(.list(let items)): doc.setList(items, for: property.key)

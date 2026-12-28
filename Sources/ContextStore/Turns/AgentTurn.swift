@@ -114,6 +114,12 @@ public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
     public var waiting: [AgentChange] { changes.filter { $0.state == .waiting } }
     /// True while some saved change can still be taken back.
     public var canUndo: Bool { changes.contains { $0.state == .kept } }
+
+    /// A single turn may save in many notes. Only the writes to this page
+    /// order its Undo row. Older records have just the turn's start time.
+    public func lastSave(of changes: Set<Int>) -> TimeInterval {
+        saves.last { !changes.isDisjoint(with: $0.changes) }?.written ?? started.timeIntervalSince1970
+    }
 }
 
 public struct AgentChange: Codable, Equatable, Sendable, Identifiable {
@@ -183,6 +189,8 @@ struct TurnSave: Codable, Equatable, Sendable {
     var beforeSize: Int
     /// All in the same text, which is what was written.
     var inverse: [Inverse]
+    /// Fractional seconds, since the shared ISO date format loses them.
+    var written: TimeInterval?
 
     var after: String? { inverse.first?.spot.text }
 }

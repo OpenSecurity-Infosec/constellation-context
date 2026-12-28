@@ -96,8 +96,7 @@ struct ShownFileGate: Sendable {
     private func saysItIsPublic(_ data: Data) -> Bool {
         guard let hidden = try? vault.hiddenFromAIs(), !hidden.hides(data: data),
               let text = Self.decode(data), !Companion.isCompanion(text) else { return false }
-        guard let pack = PackManifest(parsing: text), pack.clientData else { return true }
-        return pack.lists(agent)
+        return PackManifest.mayOpen(text, ai: agent)
     }
 
     static func decode(_ data: Data) -> String? {

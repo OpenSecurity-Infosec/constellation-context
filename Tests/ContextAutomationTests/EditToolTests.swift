@@ -154,7 +154,10 @@ private let readsOnly = "This AI (helper) may read notes but not change them. No
             (try await ai.edit(changes, turn: "../x"), "`turn` must be 1 to 64 letters, digits or hyphens."),
             (try await ai.edit([("Password", "Animal")]), AgentEditError.wouldShowSecret.message),
         ] + (try await ["Scratch/None.md", "Scratch/Private.md", "Clipboard/Copy.md", ".trash/Gone.md", ".context/x.md", "Scratch/Link.md",
-             "Scratch/Note.png.md", "../x.md", "Files/Out.md"].asyncEdits(ai, changes)).map { ($0.1, missing($0.0)) }
+             "Scratch/Note.png.md", "../x.md", "Files/None.md"].asyncEdits(ai, changes)).map { ($0.1, missing($0.0)) }
+            // `read_note` gives this one, so it is not said to be missing.
+            + [(try await ai.edit(changes, "Files/Out.md"), "Files/Out.md can be read with read_note, but not edited here. Nothing was done. "
+                + "Only notes in Scratch, and the context.md and docs of a project, can be edited.")]
         let mayEdit = level == "suggests" || level.hasPrefix("writes")
         for (answer, words) in refused {
             #expect(answer.failed && answer.data.isEmpty)

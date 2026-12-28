@@ -191,7 +191,7 @@ private struct HiddenChip: View {
 }
 
 /// Chips in a line, and in as many lines as they need.
-private struct ChipLines: Layout {
+struct ChipLines: Layout {
     let spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

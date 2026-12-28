@@ -70,7 +70,7 @@ cortex02 is the default computer-use and testing machine. It is a dedicated MacB
 | `Sources/ContextMath` | `math`/`sum`/`avg` evaluation, units, currency rates |
 | `Sources/ContextExport` | Export (txt/md/pdf) and handoff to Notes/Obsidian/Bear |
 | `Sources/InkCore`, `Sources/RoughSwift` | Whiteboards in Excalidraw's format. Always open and save through `BoardFile` (ADR-0004) |
-| `Apps/Context` | App composition root: `ContextWindowController` (overlay, pads, menu bar), `ContextEditorView`, `ProjectActions`, `AIFlow`, `AppIndex` and `Finder/` (⌘K), `AIHistory/`, `FinderWiring` (connects both to the overlay and starts the index), `Library`, `ClipboardWatcher`, Settings (`LinkedVaultsSettings`, `AISettings`), and the other windows |
+| `Apps/Context` | App composition root: `ContextWindowController` (overlay, pads, menu bar), `ContextEditorView`, `ProjectActions`, `AIFlow`, `AppIndex` and `Finder/` (⌘K), `AIHistory/`, `Packs/` (a pack in place of its plain note), `FinderWiring` (connects both to the overlay and starts the index), `Library`, `ClipboardWatcher`, Settings (`LinkedVaultsSettings`, `AISettings`), and the other windows |
 | `Tests/*` | Swift Testing suites, including the connector conformance suite (`Tests/ContextVaultTests/ConnectorConformance.swift`) |
 | `Scripts/` | `package-app.sh` and `run-app.sh` |
 | `Docs/` | Vision, design guide, ADRs, and this file |
@@ -85,8 +85,8 @@ See [automation usage and limits](../Plans/active/context-automation.md).
   - `Scratch/` and `Clipboard/`;
   - `Projects/<name>/` with `context.md`, `docs/`, and `project.json`;
   - `.trash/`, Obsidian's own trash name, with per-pad subfolders;
-  - `.context/`, which is derived and safe to delete: the indexes, `projects/<name>.md` (the assembled context), and `deliveries.jsonl`.
-- **App data:** `~/Library/Application Support/ConstellationContext/` holds `settings.json`, `vaults.json` (linked vaults), `Extensions/`, the currency cache, `usage.sqlite` (tokens used), `index.sqlite` (the search index, safe to delete), and `notes.json.migrated-*` (the pre-vault backup).
+  - `.context/`, which is derived and safe to delete: the indexes, `projects/<name>.md` (the assembled context), and `deliveries.jsonl`. Two folders in it are not: `turns/` (what the AIs changed, for undo) and `stretched/` (the full text of paragraphs pulled shorter).
+- **App data:** `~/Library/Application Support/ConstellationContext/` holds `settings.json`, `vaults.json` (linked vaults), `Extensions/`, the currency cache, `usage.sqlite` (tokens used), `index.sqlite` (the search index, safe to delete), `skilluse.sqlite` (when a skill was read), `skillcopies.sqlite` (which copies of skills Context put in other apps), and `notes.json.migrated-*` (the pre-vault backup).
 - **Secrets:** the Keychain, service `app.constellation.Context`, with accounts `anytype.apiKey` and `ai.apiKey`.
 - **Bundle and scheme:** bundle id `app.constellation.Context`; URL scheme `context://` (`open`, `new`, `search`, `append`).
 - **Global hotkey:** ⌥A. Region OCR: ⌥⇧S. In the app: ⌘K finds (⌘F too), ⇧⌘L opens the Library, Window → What the AIs changed…
@@ -156,3 +156,5 @@ that text as editable Markdown tasks, and `::code` wraps it in a safe Markdown
 fence. Each command is one undoable edit. `::timer` inserts elapsed time, starting
 an in-memory stopwatch for the note on its first call; it has no running display
 or persisted state. Clipboard collects copies independently of the current note.
+
+For the dedicated skills CLI and MCP server see [Broker skills](Broker-Skills.md).

@@ -19,12 +19,56 @@ final class PageRequests {
     func target(_ path: String, from agent: String, on page: ContextWindowController) -> NoteLocation? {
         let vault = page.workspace.vault
         guard let file = ShownFileGate(vault: vault, agent: agent).note(path),
-              !page.openNotes.hasPendingEdits(at: file) else { return nil }
+              !hasPendingEdits(at: file, on: page) else { return nil }
         return page.workspace.locate(relativePath: path)
     }
 
+    /// Pack questions and cell editors have their own responder. A pause in
+    /// hardware keys says nothing about dictation or an input method there.
+    private func fieldIsEditing(_ window: NSWindow?) -> Bool {
+        guard let window, window.isVisible, let responder = window.firstResponder,
+              !(responder is ContextTextView) else { return false }
+        if let text = responder as? NSTextView { return text.isEditable || text.hasMarkedText() }
+        return responder is NSTextInputClient || (responder as? NSTextField)?.isEditable == true
+    }
+
+    /// Popovers can have a separate key window. Follow child windows too:
+    /// the application may lose key status while the person is composing.
+    private func editingFields(_ page: ContextWindowController) -> [NSWindow] {
+        var windows = [page.window, page.library.window, NSApp.keyWindow].compactMap { $0 }
+        var seen = Set<ObjectIdentifier>(), fields: [NSWindow] = []
+        while let window = windows.popLast() {
+            guard seen.insert(ObjectIdentifier(window)).inserted else { continue }
+            if fieldIsEditing(window) { fields.append(window) }
+            windows += window.childWindows ?? []
+        }
+        return fields
+    }
+
+    func hasPendingEdits(at file: URL, on page: ContextWindowController) -> Bool {
+        // The Library can still be saving Keep From AIs or Leave Out for a
+        // previous selection. Disk permissions can lag behind those clicks.
+        if let model = page.library.model, model.ai.unsaved > 0 { return true }
+        // A specialized field can hold provisional text outside OpenEditor.
+        // Count it against the actual open page as well as a pending selection.
+        let fields = editingFields(page)
+        var pending = Set<LibraryItemID>()
+        if !fields.isEmpty, let model = page.library.model {
+            if let item = model.selection { pending.insert(item) }
+            if let item = model.editor.note { pending.insert(item) }
+        }
+        return page.openNotes.hasPendingEdits(at: file, including: pending)
+    }
+
+    /// A click on Open cannot discard a failed cell submission or queue
+    /// a Library selection behind a board save. Leave these to the person.
+    func canNavigate(_ page: ContextWindowController) -> Bool {
+        page.library.model?.delaysDelivery != true && NoteTableSource.of(page.openNotes)?.hasDraft != true &&
+            editingFields(page).isEmpty
+    }
+
     func busy(_ page: ContextWindowController) -> Bool {
-        page.prompt.phase == .solid || page.library.prompt.phase == .solid ||
+        !canNavigate(page) || page.prompt.phase == .solid || page.library.prompt.phase == .solid ||
             page.window.attachedSheet != nil || page.library.window?.attachedSheet != nil || NSApp.modalWindow != nil ||
             page.openNotes.editors.contains { editor in
                 editor.view?.hasMarkedText() == true || editor.view?.isMouseBusy == true ||
@@ -33,7 +77,7 @@ final class PageRequests {
             CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 1.2
     }
 
-    enum Delivery { case refused, offered, opened(NoteLocation) }
+    enum Delivery { case refused, offered, opened(ContextWindowController.Destination) }
 
     func deliver(_ path: String, from agent: String, on page: ContextWindowController, needsClick: Bool = false) -> Delivery {
         // A slow disk check must never outlast the protection for recent input.
@@ -42,13 +86,14 @@ final class PageRequests {
         let name = agent == "servitor" ? "Servitor" : agent
         if wasBusy || busy(page) {
             let offered = offer(page, from: name) { [weak page] in
-                guard let page, page.pageRequests.target(path, from: agent, on: page) == destination else { return }
+                guard let page, page.pageRequests.canNavigate(page), page.pageRequests.target(path, from: agent, on: page) == destination else { return }
                 if page.prompt.phase == .solid { page.prompt.close() }
-                _ = page.openNote(path: path, openedBy: name)
+                _ = page.openDestination(path: path, openedBy: name, expecting: destination)
             }
             return offered ? .offered : .refused
         }
-        return page.openNote(path: path, openedBy: name) ? .opened(destination) : .refused
+        guard let opened = page.openDestination(path: path, openedBy: name, expecting: destination) else { return .refused }
+        return .opened(opened)
     }
 
     @discardableResult
@@ -69,7 +114,7 @@ final class PageRequests {
         if envelope.kind == ShowRequest.kind {
             guard panel == nil, ShowRequest(payload: envelope.payload) != nil else { return false }
             return offer(page, from: name) { [weak page] in
-                guard let page else { return }
+                guard let page, page.pageRequests.canNavigate(page) else { return }
                 if page.prompt.phase == .solid { page.prompt.close() }
                 page.presentWalkthrough(envelope)
             }
@@ -107,14 +152,11 @@ final class PageRequests {
             switch deliver(path, from: envelope.agent, on: page, needsClick: receivingInput) {
             case .refused: answer()
             case .offered: answer(Data("waiting".utf8))
-            case .opened(.document): answer(Data("presented".utf8))
-            case .opened(.note(let pad, let id)):
+            case .opened(let destination):
                 Task { @MainActor [weak page] in
                     for _ in 0..<40 {
-                        guard let page, page.pad == pad, page.noteID == id, page.window.isVisible,
-                              exchange.isWaiting(envelope.id) else { break }
-                        if let view = page.editor.view, view.window === page.window,
-                           page.window.firstResponder === view, page.window.isKeyWindow, NSApp.isActive {
+                        guard let page, exchange.isWaiting(envelope.id) else { break }
+                        if Self.presented(destination, on: page) {
                             answer(Data("presented".utf8)); return
                         }
                         try? await Task.sleep(for: .milliseconds(50))
@@ -156,33 +198,64 @@ final class PageRequests {
         return true
     }
 
+    static func presented(_ destination: ContextWindowController.Destination, on page: ContextWindowController) -> Bool {
+        guard NSApp.isActive else { return false }
+        switch destination {
+        case .library(let item):
+            guard let window = page.library.window, window.isVisible, window.isKeyWindow else { return false }
+            guard let model = page.library.model, model.selection == item, model.editor.note == item,
+                  model.status == nil, page.openNotes.text(of: item) != nil else { return false }
+            return true
+        case .editor(let pad, let id):
+            guard page.pad == pad, page.noteID == id, page.window.isVisible, page.window.isKeyWindow,
+                  let view = page.editor.view, view.window === page.window else { return false }
+            return page.window.firstResponder === view
+        }
+    }
+
     /// Only a saved public note with no omissions. A pending edit or IME
     /// composition can contain a new private tag or secret, so fail closed.
     static func readable(_ page: ContextWindowController, _ path: String, agent: String) -> String? {
         let vault = page.workspace.vault
         guard page.pad != .clipboard, let note = page.editor.note, let url = page.openNotes.url(of: note),
               vault.relativePath(of: url) == path, NotePath.isSafe(path),
-              page.editor.view != nil, !page.openNotes.hasPendingEdits(at: url),
+              page.editor.view != nil, !page.pageRequests.hasPendingEdits(at: url, on: page),
               let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 512 * 1024,
               ShownFileGate(vault: vault, agent: agent).note(path) != nil,
               let file = try? DocumentFile(reading: url), let data = try? file.data(limit: 512 * 1024),
               let text = String(data: data, encoding: .utf8), OpenNotes.shown(text) == page.openText,
               !Companion.isCompanion(text), BlackOut.cover(text).text == text,
               CompanionRule(vault: vault).verdict(for: url, hash: file.hash) == .whole else { return nil }
-        if let pack = PackManifest(parsing: text), pack.clientData, !pack.lists(agent) { return nil }
+        guard PackManifest.mayOpen(text, ai: agent) else { return nil }
         return file.hash
     }
 
     /// Layout can count collapsed front matter as visible glyphs. Exclude it
     /// from both representations while retaining the editor's file offsets.
     static func shareableText(_ view: ContextTextView, visible: NSRange) -> (shown: String, selection: String)? {
-        let string = view.string as NSString, selection = view.selectedRange()
+        guard let storage = view.textStorage, !view.hasMarkedText(), !view.isMouseBusy,
+              !view.extensions.contains(where: { ($0 as? StretchExtension)?.session != nil }) else { return nil }
+        let string = storage.mutableString, selection = view.selectedRange()
         guard view.collapsedHeader <= string.length, NSMaxRange(visible) <= string.length,
               NSMaxRange(selection) <= string.length, selection.length <= 10_000 else { return nil }
         let body = NSRange(location: view.collapsedHeader, length: string.length - view.collapsedHeader)
         let range = NSIntersectionRange(body, visible), selected = NSIntersectionRange(body, selection)
         guard range.length > 0, range.length <= 30_000 else { return nil }
-        return (string.substring(with: range), selected.length == 0 ? "" : string.substring(with: selected))
+        // Use exactly the same exclusions for the picture and the selection.
+        // Quiet links can hide an entire URL behind their visible label.
+        func visibleText(_ part: NSRange) -> String {
+            guard part.length > 0 else { return "" }
+            var result = ""
+            storage.enumerateAttributes(in: part) { attributes, run, _ in
+                guard attributes[.collapsedSource] == nil else { return }
+                if attributes[.quietMark] != nil && view.quiet.hides(run.location) { return }
+                result += string.substring(with: run)
+            }
+            return result
+        }
+        let shown = visibleText(range)
+        guard !shown.isEmpty else { return nil }
+        return (shown, visibleText(selected))
     }
 
     /// Render only the visible range as plain text, never a screen capture

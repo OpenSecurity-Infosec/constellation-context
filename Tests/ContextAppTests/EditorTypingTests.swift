@@ -159,7 +159,7 @@ struct MarkdownStylingTests {
         #expect(view.string == original)
         #expect(view.selectedRange() == NSRange(location: 12, length: 3))
         let storage = try #require(view.textStorage)
-        let link = (original as NSString).range(of: "[[note]]")
+        let link = (original as NSString).range(of: "note]]")
         #expect(storage.attribute(.underlineStyle, at: link.location, effectiveRange: nil) != nil)
         view.string = "plain"
         view.refreshStyling()
@@ -175,8 +175,8 @@ struct FencedCodeStylingTests {
             let source = "Title\n" + fence + "swift\n[[inside]] **literal**\n" + fence + marker + "\n[[outside]]"
             let storage = NSTextStorage(string: source)
             MarkdownStyling.apply(to: storage)
-            let inside = (source as NSString).range(of: "[[inside]]").location
-            let outside = (source as NSString).range(of: "[[outside]]").location
+            let inside = (source as NSString).range(of: "inside]]").location
+            let outside = (source as NSString).range(of: "outside]]").location
             #expect(storage.attribute(.underlineStyle, at: inside, effectiveRange: nil) == nil)
             #expect(storage.attribute(.underlineStyle, at: outside, effectiveRange: nil) != nil)
             #expect(storage.string == source)

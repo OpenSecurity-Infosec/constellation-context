@@ -54,3 +54,18 @@ import Testing
         #expect(zip(tops, tops.dropFirst()).allSatisfy { $0 >= $1 }, "never grows as the window shrinks")
     }
 }
+
+struct PropertiesTests {
+    @Test func theTitleIsBelowTheProperties() {
+        let text = "---\ntags: [a]\n---\n\n# Title\nbody" as NSString
+        #expect(CanvasTypography.propertiesRange(in: text) == NSRange(location: 0, length: 18))
+        #expect(CanvasTypography.titleRange(in: text as String) == text.range(of: "# Title\n"))
+        #expect(CanvasTypography.titleRange(in: "---\na: b\n---\n") == nil)
+        #expect(CanvasTypography.titleRange(in: "---\r\na: b\r\n---\r\nTitle") == NSRange(location: 16, length: 5))
+    }
+
+    @Test(arguments: ["---", "---\n", "---\n\nwords\n---\n", "---\nnever: closed", "----\na: b\n---\n", "# Title\n---\na: b\n---\n", ""])
+    func aRuleIsNoProperties(text: String) {
+        #expect(CanvasTypography.propertiesRange(in: text as NSString) == nil)
+    }
+}

@@ -58,4 +58,17 @@ import Testing
         #expect(config.model == "my-model")
         #expect(config.reasoningEffort == "high")
     }
+
+    /// The writer's model is saved under Writing, not with its job.
+    @Test func aCustomEndpointGetsTheWritersThinkingOnlyWhenItWasChosen() {
+        var settings = ContextSettings()
+        settings.aiBaseURL = "https://example.test/v1"
+        #expect(AIConfig.jobConfig(for: .suggest, settings: settings).config.reasoningEffort == nil)
+        settings.models.jobs["suggest"] = ModelChoice(thinking: .high)
+        let (config, fallback) = AIConfig.jobConfig(for: .suggest, settings: settings)
+        #expect(config.reasoningEffort == "high" && config.baseURL.host == "example.test")
+        #expect(fallback == nil)
+        settings.aiModel = "typed-model"
+        #expect(AIConfig.jobConfig(for: .suggest, settings: settings).config.reasoningEffort == nil)
+    }
 }

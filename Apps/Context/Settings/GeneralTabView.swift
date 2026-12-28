@@ -16,7 +16,7 @@ struct GeneralTabView: View {
         } right: {
             keys
         } leftFoot: {
-            Text("⌘F finds any setting by name, too.")
+            Text("\(model.chord(.findOrDo).display) finds any setting by name, too.")
                 .ctxLine(14, .tertiary)
                 .frame(height: 21)
                 .padding(.bottom, 13)
@@ -164,23 +164,29 @@ struct GeneralTabView: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsAsideTitle(title: "Keys", line: "Click one to change it.")
             Spacer().frame(height: 29)
-            ForEach(KeySlot.allCases, id: \.self) { slot in
-                HStack(spacing: 12) {
-                    Text(slot.title).ctxLine(16).lineLimit(1)
-                    Spacer(minLength: 12)
-                    keyChip(slot)
+            ForEach(KeySlot.groups, id: \.slots) { group in
+                if let title = group.title {
+                    CtxSectionLabel(text: title).frame(height: 20, alignment: .leading)
+                        .padding(.top, 14).padding(.bottom, 8)
                 }
-                .frame(height: 28)
-                .settingHighlight(model, slot.settingID, "general.keys")
-                .padding(.bottom, 12)
-            }
-            if let error = model.keyError {
-                Text(error)
-                    .ctxLine(14, .warn)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 440, alignment: .leading)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("settings.keys.error")
+                ForEach(group.slots, id: \.self) { slot in
+                    HStack(spacing: 12) {
+                        Text(slot.title).ctxLine(16).lineLimit(1)
+                        Spacer(minLength: 12)
+                        keyChip(slot)
+                    }
+                    .frame(height: 28)
+                    .settingHighlight(model, slot.rowID, slot.settingID, "general.keys")
+                    .padding(.bottom, 12)
+                    if model.keyErrorSlot == slot, let error = model.keyError {
+                        Text(error)
+                            .ctxLine(14, .warn)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 440, alignment: .leading)
+                            .padding(.top, -4).padding(.bottom, 12)
+                            .accessibilityIdentifier("settings.keys.error")
+                    }
+                }
             }
         }
         .frame(maxWidth: 440, alignment: .leading)

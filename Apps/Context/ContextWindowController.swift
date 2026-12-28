@@ -800,22 +800,39 @@ final class ContextWindowController {
 
     /// The same without a word when the note is missing.
     func openNote(path: String, openedBy: String? = nil) -> Bool {
+        openDestination(path: path, openedBy: openedBy) != nil
+    }
+
+    enum Destination {
+        case editor(Pad, UUID)
+        case library(LibraryItemID)
+    }
+
+    /// Remember which window actually received this request. The other one
+    /// can have the same note open already.
+    func openDestination(path: String, openedBy: String?, expecting: NoteLocation? = nil) -> Destination? {
+        if expecting != nil, !pageRequests.canNavigate(self) { return nil }
+        pageRequests.invalidateOriginal()
         endWalkthrough()
         flushNow()
-        switch workspace.locate(relativePath: path) {
+        guard let found = workspace.locate(relativePath: path), expecting == nil || found == expecting else { return nil }
+        switch found {
         case .note(let target, let id):
+            // One with a screen of its own, such as a pack, shows it.
+            if LibraryKindViews.has(.note(target, id), text: workspace.store(for: target).note(id: id)?.text ?? "") {
+                library.show(selecting: .note(target, id))
+                return .library(.note(target, id))
+            }
             pad = target
             noteID = id
             let name = openedBy.map { CleanText.line($0, limit: 60) } ?? ""
             opener = name.isEmpty ? nil : NoteOpener(pad: target, note: id, name: name)
             render() // target rendered before the window fronts (no flash)
             show()
-            return true
+            return .editor(target, id)
         case .document(let project, let fileName):
             library.show(selecting: .doc(project: project, fileName: fileName))
-            return true
-        case nil:
-            return false
+            return .library(.doc(project: project, fileName: fileName))
         }
     }
 

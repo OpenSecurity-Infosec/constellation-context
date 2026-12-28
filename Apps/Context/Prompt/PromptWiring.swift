@@ -37,6 +37,7 @@ extension PromptEnvironment {
                 guard case .note(let pad, let id)? = model?.selection else { return nil }
                 return (pad, id)
             },
+            hasPage: { [weak model] in model?.showsKind != true },
             client: { AIConfig.client },
             flush: { [weak model] in model?.notes.save() })
     }

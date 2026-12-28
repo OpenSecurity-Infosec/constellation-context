@@ -51,7 +51,7 @@ public struct GeneralSettings: SettingsGroup {
 public enum KeyAction: String, CaseIterable, Sendable {
     case findOrDo, openSettings
     case takeSuggestion, takeOneWord, nextModel, suggestNow
-    case circleAndAsk, handLineToAI, stopEveryAI, whatTheAIReads
+    case circleAndAsk, askHere, handLineToAI, stopEveryAI, whatTheAIReads
 
     public var defaultKey: String {
         switch self {
@@ -62,6 +62,7 @@ public enum KeyAction: String, CaseIterable, Sendable {
         case .nextModel: "control+tab"
         case .suggestNow: "option+\\"
         case .circleAndAsk: "command+shift+a"
+        case .askHere: "command+j"
         case .handLineToAI: "command+return"
         case .stopEveryAI: "command+."
         case .whatTheAIReads: "option+command+i"
@@ -118,7 +119,7 @@ public struct WritingSettings: SettingsGroup {
 
 /// A damaged privacy list must not shrink: keep every tag that can be read,
 /// and the default ones.
-private func keepingReadableTags(_ raw: JSONValue, and defaults: [String]) -> [String]? {
+func keepingReadableTags(_ raw: JSONValue, and defaults: [String]) -> [String]? {
     guard raw != .string(SettingsLeftovers.lostMark) else { return nil }
     let items: [JSONValue]
     switch raw {
@@ -505,6 +506,17 @@ public struct AIsSettings: SettingsGroup {
             leftovers.unread["noAIEverSees"] = newValue.unread
             if newValue.isLost { leftovers.lost.insert("noAIEverSees") }
         }
+    }
+
+    /// Nobody can say any more which lines are the person's, so no AI gets
+    /// anything until they choose. The lines that are known, and `more`, stay
+    /// in view and in the file: a null at the end of the list, unreadable on
+    /// purpose, keeps it from passing for a chosen one.
+    public mutating func holdNoAIListInDoubt(adding more: [String] = []) {
+        var lines: [String] = []
+        for line in more + noAIEverSees + Self().noAIEverSees where !lines.contains(line) { lines.append(line) }
+        noAIEverSees = lines
+        leftovers.unread["noAIEverSees"] = .init(original: .array(lines.map(JSONValue.string) + [.null]), standIn: .array(lines.map(JSONValue.string)))
     }
 
     /// For settings that were there and couldn't be read: the default list

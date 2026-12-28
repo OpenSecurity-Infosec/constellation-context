@@ -4,10 +4,16 @@ import Foundation
 
 /// What a property of a note becomes.
 public enum PropertyValue: Equatable, Sendable {
+    /// `true` or `false` stays a checkbox where the file has a checkbox, and is
+    /// a word in quotes anywhere else.
     case text(String)
     case list([String])
     /// The key goes, with its lines.
     case remove
+    /// The key's own lines, as a file had them. Only an undo has these
+    /// (`CommandResult.changed`), where `text` or `list` would not put back the
+    /// same bytes: a checkbox, `null`, other quotes, a list on one line.
+    case asWritten([String])
 }
 
 /// Changing one property in one note's front matter: the edit behind a cell of
@@ -18,6 +24,10 @@ public enum PropertyCommand: Equatable, Sendable {
     /// A new row: a note `name.md` (or `name 2.md`…) in `folder`, with these
     /// properties and an empty body. Gives back `CommandResult.row`.
     case create(folder: String, name: String, properties: [PropertyEntry])
+    /// Undoes `create`: the new row goes to the vault's trash. Only while the
+    /// note says what `create` wrote and nothing more; else nothing happens and
+    /// it throws `WorkspaceError.changedSince`.
+    case takeBack(path: String, properties: [PropertyEntry])
 }
 
 /// One property of a new row, in the order given.
@@ -50,6 +60,7 @@ extension Workspace {
     /// the same words were changed on both sides, and then nothing changes).
     func applyProperty(_ command: PropertyCommand) throws -> CommandResult {
         if case .create(let folder, let name, let properties) = command { return try createRow(folder: folder, name: name, properties: properties) }
+        if case .takeBack(let path, let properties) = command { return try takeBackRow(path: path, properties: properties) }
         guard case .set(let path, let rawKey, let value) = command else { return .none }
         let (names, fresh) = Self.columnNames(rawKey)
         guard Self.isPropertyKey(fresh) else { throw PropertyError.badKey }
@@ -57,6 +68,10 @@ extension Workspace {
         case .text(let text): guard Self.isPropertyValue(text) else { throw PropertyError.badValue }
         case .list(let items): guard items.allSatisfy(Self.isPropertyValue) else { throw PropertyError.badValue }
         case .remove: break
+        case .asWritten(let lines):
+            // Lines of one key and no other, or they could add a key.
+            var trial = MarkdownDocument(body: "")
+            guard trial.setLines(lines, for: fresh), trial.existingKey(matching: names) != nil else { throw PropertyError.badValue }
         }
         /// The key is the one the file already spells (any letter case, quoted
         /// or not, `tag` for `tags`); only when there is none is it the
@@ -65,16 +80,31 @@ extension Workspace {
             var document = MarkdownDocument(parsing: text)
             let existing = document.existingKey(matching: names)
             let key = existing ?? fresh
-            let before: PropertyValue
+            let name = Self.unquoted(key)
+            let written = existing.flatMap { document.lines(for: $0) }
+            var before: PropertyValue
             if existing == nil { before = .remove }
             else if document.holdsList(for: key) { before = .list(document.list(for: key)) }
             else { before = .text(document.value(for: key) ?? "") }
-            switch value {
-            case .text(let text): document.setValue(text, for: key)
-            case .list(let items): document.setList(items, for: key)
-            case .remove: document.setValue(nil, for: key)
+            func set(_ value: PropertyValue, in document: inout MarkdownDocument) {
+                // Where an undo, which is given `name`, will find it.
+                let key = document.existingKey(matching: names) ?? Self.columnNames(name).fresh
+                switch value {
+                case .text(let text):
+                    if document.isFlag(for: key), let isOn = Bool(text.lowercased()) { document.setFlag(isOn, for: key) } else { document.setValue(text, for: key) }
+                case .list(let items): document.setList(items, for: key)
+                case .remove: document.setValue(nil, for: key)
+                case .asWritten(let lines): _ = document.setLines(lines, for: key)
+                }
             }
-            return (document.text, Self.unquoted(key), before)
+            set(value, in: &document)
+            // An undo puts back what was there, byte for byte.
+            if let written {
+                var undone = document
+                set(before, in: &undone)
+                if undone.lines(for: key) != written { before = .asWritten(written) }
+            }
+            return (document.text, name, before)
         }
         guard Self.isNotePath(path) else { throw WorkspaceError.noSuchNote }
         if case .note(let pad, let id)? = locate(relativePath: path) {
@@ -123,27 +153,55 @@ extension Workspace {
               !name.contains(where: { $0.isNewline || "/\\:\0#^[]|".contains($0) }),
               Self.isNotePath(folder.isEmpty ? name + ".md" : folder + "/" + name + ".md")
         else { throw PropertyError.badPlace }
-        var document = MarkdownDocument(body: "")
-        for entry in properties {
-            let key = Self.columnNames(entry.key).fresh
-            guard Self.isPropertyKey(key) else { throw PropertyError.badKey }
-            switch entry.value {
-            case .text(let text):
-                guard Self.isPropertyValue(text) else { throw PropertyError.badValue }
-                document.setValue(text, for: key)
-            case .list(let items):
-                guard items.allSatisfy(Self.isPropertyValue) else { throw PropertyError.badValue }
-                document.setList(items, for: key)
-            case .remove: break
-            }
-        }
+        let document = try Self.newRow(properties)
         let place = folder.isEmpty ? vault.root : vault.url(forRelativePath: folder)
         var isFolder: ObjCBool = false
-        guard Self.isInsideVault(place, root: vault.root), FileManager.default.fileExists(atPath: place.path, isDirectory: &isFolder), isFolder.boolValue
+        guard folder.isEmpty || Self.isInsideVault(place, root: vault.root), FileManager.default.fileExists(atPath: place.path, isDirectory: &isFolder), isFolder.boolValue
         else { throw PropertyError.badPlace }
         let made: URL
         do { made = try VaultFile.create(Data(document.text.utf8), stem: name, in: place) } catch { throw WorkspaceError.notWritable }
         return .row(path: folder.isEmpty ? made.lastPathComponent : folder + "/" + made.lastPathComponent)
+    }
+
+    /// What a new row's file says.
+    private static func newRow(_ properties: [PropertyEntry]) throws -> MarkdownDocument {
+        var document = MarkdownDocument(body: "")
+        for entry in properties {
+            let key = columnNames(entry.key).fresh
+            guard isPropertyKey(key) else { throw PropertyError.badKey }
+            switch entry.value {
+            case .text(let text):
+                guard isPropertyValue(text) else { throw PropertyError.badValue }
+                document.setValue(text, for: key)
+            case .list(let items):
+                guard items.allSatisfy(isPropertyValue) else { throw PropertyError.badValue }
+                document.setList(items, for: key)
+            case .remove: break
+            case .asWritten: throw PropertyError.badValue
+            }
+        }
+        return document
+    }
+
+    private func takeBackRow(path: String, properties: [PropertyEntry]) throws -> CommandResult {
+        guard Self.isNotePath(path) else { throw WorkspaceError.noSuchNote }
+        let url = vault.url(forRelativePath: path)
+        guard Self.isInsideVault(url, root: vault.root), let data = try? Data(contentsOf: url) else { throw WorkspaceError.noSuchNote }
+        guard data == Data(try Self.newRow(properties).text.utf8) else { throw WorkspaceError.changedSince }
+        switch locate(relativePath: path) {
+        case .note(let pad, let id)?:
+            // Typing that isn't in the file yet counts too.
+            guard store(for: pad).note(id: id).map({ Data($0.text.utf8) == data }) == true else { throw WorkspaceError.changedSince }
+            return try apply(.trash(pad, id: id))
+        case .document(let project, let fileName)?: return try apply(.removeDocument(project: project, fileName: fileName))
+        case nil:
+            let trash = vault.trash.appendingPathComponent((path as NSString).deletingLastPathComponent, isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+                _ = try VaultFile.move(url, stem: url.deletingPathExtension().lastPathComponent, to: trash)
+            } catch { throw WorkspaceError.notWritable }
+            return .none
+        }
     }
 
     private static func isPropertyKey(_ key: String) -> Bool {

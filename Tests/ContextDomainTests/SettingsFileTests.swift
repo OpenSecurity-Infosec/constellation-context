@@ -160,6 +160,74 @@ import Testing
         }
     }
 
+    /// A key twice in another group says nothing about the list: it is known,
+    /// and still there after a save.
+    @Test(arguments: [
+        ##"{"fontSize":12,"ais":{"noAIEverSees":["#client","Clients/"]},"fontSize":19}"##,
+        ##"{"general":{"vimMode":true,"vimMode":false},"ais":{"noAIEverSees":["#client","Clients/"]}}"##,
+        ##"{"ais":{"noAIEverSees":["#client","Clients/"]},"later":[{"ais":1,"ais":2}],"a\"{\\":{"x":"}","x":1e3}}"##,
+    ])
+    func anUnrelatedKeyTwiceLeavesTheListAlone(text: String) throws {
+        #expect(!ContextSettings.hasEachKeyOnce(Data(text.utf8)))
+        #expect(try ContextSettings.noAIEverSees(in: Data(text.utf8)) == ["#client", "Clients/"])
+        try inTempFolder { url in
+            try write(text, to: url)
+            var settings = ContextSettings.load(from: url)
+            #expect(settings.ais.knowsWhatNoAISees && settings.ais.noAIEverSees == ["#client", "Clients/"])
+            settings.fontSize = 21
+            try settings.save(to: url)
+            try settings.save(to: url)
+            #expect(try ContextSettings.noAIEverSees(in: Data(contentsOf: url)) == ["#client", "Clients/"])
+            // The value that was dropped is in one copy beside it.
+            #expect(try String(contentsOf: url.appendingPathExtension("unreadable-1"), encoding: .utf8) == text)
+            #expect(!FileManager.default.fileExists(atPath: url.appendingPathExtension("unreadable-2").path))
+        }
+    }
+
+    /// A key twice among the AIs' own settings: no AI gets anything until the
+    /// person chooses, and no line of any copy is lost by the saves before that.
+    @Test(arguments: [
+        ##"{"ais":{"noAIEverSees":["#client","Clients/"],"noAIEverSees":["#diary"]}}"##,
+        ##"{"ais":{"noAIEverSees":["#client","Clients/"]},"ais":{"noAIEverSees":["#diary"]}}"##,
+        ##"{"ais":{"noAIEverSees":["#client","Clients/"]},"\u0061is":{"noAIEverSees":["#diary",5]}}"##,
+        ##"{"ais":{"noAIEverSees":["#client","Clients/","#diary"]},"ais":3}"##,
+        ##"{"ais":{"known":{"x":{"may":"reads","may":"writes"}},"noAIEverSees":["#client","Clients/","#diary"]}}"##,
+    ])
+    func aDoubtfulListKeepsEveryLineThroughSaves(text: String) throws {
+        #expect(throws: (any Error).self) { try ContextSettings.noAIEverSees(in: Data(text.utf8)) }
+        try inTempFolder { url in
+            try write(text, to: url)
+            for size in [17.0, 18, 19] {
+                var settings = ContextSettings.load(from: url)
+                #expect(!settings.ais.knowsWhatNoAISees)
+                #expect(settings.ais.noAIEverSees == ["#client", "Clients/", "#diary", "#private"])
+                settings.fontSize = size
+                try settings.save(to: url)
+                #expect(throws: (any Error).self) { try ContextSettings.noAIEverSees(in: Data(contentsOf: url)) }
+            }
+            // The person says the list on screen is right.
+            var settings = ContextSettings.load(from: url)
+            let lines = settings.ais.noAIEverSees
+            settings.ais.noAIEverSees = lines
+            try settings.save(to: url)
+            #expect(try ContextSettings.noAIEverSees(in: Data(contentsOf: url)) == lines)
+        }
+    }
+
+    /// Against Foundation: what the walk takes for one value is one.
+    @Test func theKeyWalkFollowsRealJSON() throws {
+        let text = #"{"a":[],"b":{},"c":[1,-2.5e-3,true,null,"\"]}{\\",{"d":[[]],"é":"\u00e9"}],"e":{"f":{"g":" "}}}"#
+        for options in [JSONSerialization.WritingOptions(), .prettyPrinted] {
+            let data = try JSONSerialization.data(withJSONObject: JSONSerialization.jsonObject(with: Data(text.utf8)), options: options)
+            let walk = JSONKeyWalk(data, wanted: ["c"])
+            #expect(walk.isComplete && walk.repeated.isEmpty)
+            let whole = try JSONDecoder().decode([String: JSONValue].self, from: data)
+            #expect(walk.found.count == 1 && walk.found.first == whole["c"])
+        }
+        #expect(JSONKeyWalk(Data(#"{"a":{"b":1,"b":2},"a":[{"c":1,"c":1}]}"#.utf8)).repeated == [["a", "b"], ["a"], ["a", "[]", "c"]])
+        for cut in [#"{"a":"#, #"{"a"#, "[1,", "", #"{"a":1}x"#] { #expect(!JSONKeyWalk(Data(cut.utf8)).isComplete, "\(cut)") }
+    }
+
     @Test func theListIsReadStrictlyForAIs() throws {
         func list(_ text: String) throws -> [String] { try ContextSettings.noAIEverSees(in: Data(text.utf8)) }
         #expect(try list("{}") == ["#private"])

@@ -34,6 +34,16 @@ struct IndexRecord: Sendable {
     /// What the file is for the person's AIs, if anything.
     var aiKind: AIFileKind?
 
+    /// The first three lines, without the front matter and the title: only
+    /// the words, folded, with a space on both sides of each. What a skill is
+    /// for is in its front matter, so of a skill it is the first eight.
+    var lead: String {
+        let isSkill = aiKind == .skill
+        let text = isSkill ? body[...] : body[TextMatcher.afterTitle(in: body, title)...]
+        let lines = text.prefix(2_000).split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }
+        return " " + TextMatcher.folded(lines.prefix(isSkill ? 8 : 3).joined(separator: "\n")) + " "
+    }
+
     /// The file's name without its extension.
     static func plainName(_ path: String) -> String {
         ((path as NSString).lastPathComponent as NSString).deletingPathExtension

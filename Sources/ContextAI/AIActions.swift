@@ -99,12 +99,16 @@ public struct TextGuard: Sendable {
 public enum AIActionError: Error, Equatable, Sendable {
     case privateNote
     case privateProject
+    /// A pack only the AIs on its own list may open. Context's own model is
+    /// not one of them.
+    case clientData
     case blackedOutReply
 
     public var message: String {
         switch self {
         case .privateNote: "This note is private, so nothing was sent to the AI."
         case .privateProject: "This project's note is private, so nothing was sent to the AI."
+        case .clientData: "This pack is marked Client data, so nothing was sent to Context's own model."
         case .blackedOutReply: "This note holds a password or key, which was hidden from the AI, so its answer can't replace the text. Nothing was changed. Move it to another note and try again."
         }
     }
