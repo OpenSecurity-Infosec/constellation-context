@@ -193,19 +193,22 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
         for head in ["Internal IP", "Internal_IP", "Private key", "Private-key", "Evidence", "Note", "Comments", "Notes (public)"] { #expect(row(head).selfCells.isEmpty, "\(head)") }
     }
 
+    /// Seconds this thread was at work. Other tests on the machine don't count.
+    private func worked() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
+
     @Test func aLongPageIsReadQuickly() {
         let text = "# T\n" + String(repeating: "| Admin page is **reachable** from guest Wi-Fi | High | 443 open from VLAN 40 |\nA line with [[a link]] and some words in it.\n", count: 6_000)
-        let start = ContinuousClock.now
+        let start = worked()
         #expect(LensPage.read(text).passages.count == 12_001)
-        #expect(ContinuousClock.now - start < .seconds(20))
+        #expect(worked() - start < 12)
     }
 
     /// Each took minutes, or half of one.
     @Test func anOddLineIsReadQuicklyToo() {
-        let start = ContinuousClock.now
+        let start = worked()
         #expect(LensPage.read("T\n\nOld" + String(repeating: " ", count: 20_000) + "~~gone~~ new").passages.last?.words == "Old new")
         #expect(LensPage.read("T\n\n" + String(repeating: "~~x ", count: 5_000)).passages.last?.words.hasPrefix("~~x ~~x") == true)
-        #expect(ContinuousClock.now - start < .seconds(20))
+        #expect(worked() - start < 12)
     }
 }
 
