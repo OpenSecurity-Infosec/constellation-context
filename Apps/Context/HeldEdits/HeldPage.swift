@@ -363,9 +363,8 @@ final class HeldPage {
         // nothing in a private note.
         let ids = key.map { [$0.change] } ?? Set(marks.filter { $0.key.turn == id }.map(\.key.change) + turns.waiting(in: id, outside: path).map(\.id))
         guard !ids.isEmpty else { return }
-        if keep { editor.view?.keeping = Set(turn.changes.filter { ids.contains($0.id) && $0.path == path }.map { HeldKey(turn: id, change: $0.id) }) }
-        let outcome = turns.run(keep ? .keep(turn: id, changes: ids) : .drop(turn: id, changes: ids), on: turn)
-        editor.view?.keeping = []
+        let here = keep ? Set(turn.changes.filter { ids.contains($0.id) && $0.path == path }.map { HeldKey(turn: id, change: $0.id) }) : []
+        let outcome = keeping(here) { turns.run(keep ? .keep(turn: id, changes: ids) : .drop(turn: id, changes: ids), on: turn) }
         if keep, outcome.isPlain {
             let keys = Set(ids.map { HeldKey(turn: id, change: $0) })
             for part in followers {
@@ -386,12 +385,19 @@ final class HeldPage {
         try? turns.unkeep(Set(kept.map(\.change)), of: turn)
     }
 
-    /// ⇧⌘Z after that. False when it can't be kept as it was.
+    /// ⇧⌘Z after that. False when the change was thrown away since.
     func keepAgain(_ kept: Set<HeldKey>) -> Bool {
-        guard let turn = kept.first?.turn else { return false }
-        editor.view?.keeping = kept
-        defer { editor.view?.keeping = [] }
-        return turns.keepAgain(Set(kept.map(\.change)), of: turn)
+        guard let turn = kept.first?.turn else { return true }
+        return keeping(kept) { turns.keepAgain(Set(kept.map(\.change)), of: turn) }
+    }
+
+    /// Every window this note is open in gets a step of its own for the keep,
+    /// and ⌘Z in any of them has to know what it was.
+    private func keeping<Result>(_ kept: Set<HeldKey>, _ body: () -> Result) -> Result {
+        let views = editor.notes.editors.filter { $0.note == editor.note }.compactMap(\.view)
+        for view in views { view.keeping = kept }
+        defer { for view in views { view.keeping = [] } }
+        return body()
     }
 
     /// Leads to what the row counts and this page doesn't show.

@@ -203,7 +203,8 @@ final class HeldTurns {
         for change in changes { decided[HeldKey(turn: turn, change: change)] = nil }
     }
 
-    /// Keeps them once more after that, for ⇧⌘Z. False when that can't be.
+    /// Keeps them once more after that, for ⇧⌘Z. False when the person threw
+    /// one away since, so they are not to come back.
     func keepAgain(_ changes: Set<Int>, of turn: String) -> Bool {
         notes.beforeChange()
         defer {
@@ -211,8 +212,12 @@ final class HeldTurns {
             notes.afterChange(asStep: true)
             refresh()
         }
-        guard case .turn(let report)? = try? workspace().apply(.turn(.keep(turn: turn, changes: changes)), patience: .milliseconds(200)) else { return false }
-        guard report.notes.allSatisfy({ if case .saved = $0.outcome { true } else { false } }) else { return false }
+        let workspace = workspace()
+        guard case .turn(let report)? = try? workspace.apply(.turn(.keep(turn: turn, changes: changes)), patience: .milliseconds(200)),
+              report.notes.allSatisfy({ if case .saved = $0.outcome { true } else { false } }) else {
+            let now = (try? workspace.agentTurn(turn))?.changes ?? []
+            return !now.contains { changes.contains($0.id) && ($0.state == .dropped || $0.state == .undone) }
+        }
         for change in changes { decided[HeldKey(turn: turn, change: change)] = .kept }
         return true
     }

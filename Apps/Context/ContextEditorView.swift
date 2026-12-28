@@ -630,6 +630,14 @@ final class ContextTextView: NSTextView {
         let moved = edit.place(of: selection, in: page)
         if asStep {
             closeVimStep()
+            if isDoingAgain {
+                // It takes the place of the step it makes again. What was taken
+                // back before that is still ahead, moved by what differs.
+                var was = page
+                if !keeping.isEmpty, undone.last?.kept == keeping, let step = undone.popLast() { was = step.edit.applied(to: page) }
+                let rest = TextEdit.between(was, text, wholeWords: true)
+                if !rest.isEmpty { (_, undone) = EditStep.moved([], undone, over: rest) }
+            }
             record(EditStep(edit: edit, before: selection, after: moved, name: "AI Edit", kept: keeping))
         } else {
             (steps, undone) = EditStep.moved(steps, undone, over: edit)
@@ -978,15 +986,20 @@ final class ContextTextView: NSTextView {
             isDoingAgain = false
             return
         }
-        guard var step = isUndo ? steps.popLast() : undone.popLast() else { return }
-        if !isUndo, !step.kept.isEmpty {
-            // Kept once more, which makes the same step again.
-            let others = undone
-            if heldPage?.keepAgain(step.kept) == true {
-                if steps.last?.kept == step.kept { undone = others }
-                return scrollRangeToVisible(selectedRange())
+        if !isUndo, let kept = undone.last?.kept, !kept.isEmpty {
+            // Kept once more, which makes the same step again (`show`). The
+            // files are read first, and what others changed there moves the
+            // steps, so this one stays with them until then.
+            isDoingAgain = true
+            let mayComeBack = heldPage?.keepAgain(kept) ?? true
+            isDoingAgain = false
+            guard undone.last?.kept == kept else { return scrollRangeToVisible(selectedRange()) }
+            if !mayComeBack, let step = undone.popLast() {
+                (_, undone) = EditStep.moved([], undone, over: step.edit.inverse)
+                return
             }
         }
+        guard var step = isUndo ? steps.popLast() : undone.popLast() else { return }
         step.isOpen = false
         let edit = isUndo ? step.edit.inverse : step.edit
         make(edit)
