@@ -139,8 +139,12 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
                 let range = (page.string as NSString).range(of: words, options: .backwards)
                 if range.location != NSNotFound { page.setSelectedRange(range) }
             }
-        case "hand", "plan":
-            let id = order["do"] as? String == "plan" ? "note.handPlan" : "note.handLine"
+        case "hand", "plan", "drafts":
+            let id = switch order["do"] as? String {
+            case "plan": "note.handPlan"
+            case "drafts": "note.handDrafts"
+            default: "note.handLine"
+            }
             if let item = main.noteMenuItems(for: .menuBar).first(where: { $0.accessibilityIdentifier() == id }),
                let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
         case "escape", "next":
@@ -745,6 +749,36 @@ def verify_servitor(checkout):
           "[ ] ~~Price~~" in reviewed and reviewed.count("Servitor (working):") == 2 and
           reviewed.count("Servitor: Review complete") == 1 and "[ ] Plan: Venue" in reviewed)
     verify_turn_undo(project, env)
+    quit_app()
+    verify_drafts(project, env)
+
+
+def verify_drafts(project, env):
+    print("\n-- Write a draft under a handed plan and pause before sending")
+    task = make("# Party\n\n- [ ] Plan: Hall\n  - [ ] Draft: Welcome\n  - [ ] Send invitation\n", "draft-list")["path"]
+    before = notes()
+    STATE.unlink(missing_ok=True)
+    ORDER.unlink(missing_ok=True)
+    tool("show_note", path=task)
+    now = wait(lambda s: s.get("note") == task and s.get("focus"), 20)
+    check("drafts: open the plan", now.get("note") == task and now.get("focus"))
+    if now.get("note") != task:
+        return
+    cursor = order("caret", at=now["text"].index("Hall"))
+    offered = order("drafts")
+    check("drafts: separate handoff", "Draft my handed plan" in offered.get("handoff", ""))
+    for step in ("Welcome", "pause"):
+        if step == "Welcome":
+            env = dict(env, TEST_DISPLAY_TIME=str(time.time()))
+        done = sh("swift", "test", "--skip-build", "--filter", "isolatedContextDisplay", cwd=project,
+                  env=dict(env, TEST_DRAFT_STEP=step), timeout=100)
+        check(f"drafts: {step}", done.returncode == 0 and "isolatedContextDisplay() passed" in done.stdout + done.stderr,
+              (done.stdout + done.stderr)[-1400:])
+    expected = before[task].decode().replace("Send invitation", "Send invitation\n  - Servitor (draft): Welcome to the hall.")
+    now = wait(lambda s: s.get("text") == expected, 12)
+    check("drafts: only one draft beneath the unchecked plan, including on disk",
+          now.get("text") == expected and notes() == {**before, task: expected.encode()})
+    check("drafts: editor preserved", now.get("focus") and all(now.get(k) == cursor.get(k) for k in ("note", "scroll", "caret")))
 
 
 def verify_turn_undo(project, env):

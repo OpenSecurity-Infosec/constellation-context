@@ -31,9 +31,9 @@ private final class Table {
         try Data("{\"ais\": {\"known\": {\"helper\": {\"may\": \"\(level)\"}}, \"trustedEditsSaveRightAway\": \(trusted)}}".utf8).write(to: settings)
     }
 
-    func hand(_ line: Int = 0, to agent: String = "helper", plan: Bool = false) throws {
+    func hand(_ line: Int = 0, to agent: String = "helper", plan: Bool = false, drafts: Bool = false) throws {
         let words = try text().components(separatedBy: "\n")[line]
-        try workspace.apply(.handedLine(.hand(.scratch, note: note, line: line, text: words, to: agent, at: Date(), plan: plan)))
+        try workspace.apply(.handedLine(.hand(.scratch, note: note, line: line, text: words, to: agent, at: Date(), plan: plan, drafts: drafts)))
     }
 
     /// Its own process, as far as one test can: a new workspace each time.
@@ -49,6 +49,10 @@ private final class Table {
 }
 
 private extension Automation {
+    func draft(_ key: String = "draft") async throws -> CheckedReply {
+        try await registry.call("take", arguments: ["key": .string(key), "plan": .bool(true), "drafts": .bool(true)], context: toolContext)
+    }
+
     func plan(_ key: String = "review") async throws -> CheckedReply {
         try await registry.call("take", arguments: ["key": .string(key), "plan": .bool(true)], context: toolContext)
     }
@@ -74,6 +78,54 @@ private extension CheckedReply {
 }
 
 @Suite struct HandedLineToolTests {
+    @Test func draftsNeedTheirOwnHandoffAndOnlyWriteTheCurrentStep() async throws {
+        let text = "- [ ] Plan: Venue\n  - [ ] Draft: Welcome\n  - [ ] Draft: Price\n  - [ ] Draft: Access\n  - [ ] Send invitation\n"
+        let review = try Table(text)
+        try review.hand(plan: true)
+        #expect(try await review.ai().draft()["line"] == nil)
+        let t = try Table(text)
+        try t.hand(plan: true, drafts: true)
+        #expect(try await t.ai().take() == nil)
+        #expect(try await t.ai().plan()["line"] == nil)
+        let first = try await t.ai().draft()
+        let line = try #require(first["line"])
+        #expect(first["stepText"] == "Draft: Welcome" && first.structuredContent?.objectValue?["drafts"] == .bool(true))
+        try t.hand(plan: true)
+        #expect(try await t.ai().plan()["line"] == nil)
+        try t.put(text.replacingOccurrences(of: "Draft: Price", with: "~~Draft: Price~~"))
+        let reply = ["line": line, "key": "first", "step": try #require(first["step"]), "status": "working", "text": "Welcome to the hall."]
+        for _ in 0..<2 { #expect(try await t.ai().ask("report", reply)["state"] == "saved") }
+        let saved = try t.text()
+        #expect(saved.components(separatedBy: "(draft): Welcome to the hall.").count == 2)
+        let next = try await t.ai().draft()
+        #expect(next["stepText"] == "Draft: Access")
+        try t.put(saved.replacingOccurrences(of: "Draft: Access", with: "! Ask first"))
+        #expect(try await t.ai().review(next).isError)
+        #expect(try await t.ai().draft().isError)
+        try t.put(saved.replacingOccurrences(of: "[ ] Draft: Access", with: "[x] Draft: Access"))
+        let stopped = try await t.ai().draft()
+        #expect(stopped.isError && !stopped.plainText.contains("Send invitation"))
+        #expect(try await t.ai().report(line, "Stopped", "stopped").isError)
+        #expect(try await t.ai().report(line).isError)
+        try t.put(saved.replacingOccurrences(of: "[ ] Draft: Access", with: "[x] Draft: Access").replacingOccurrences(of: "[ ] Send", with: "[x] Send"))
+        #expect(try await t.ai().draft().structuredContent?.objectValue?["step"] == .null)
+        #expect(try await t.ai().report(line)["state"] == "saved")
+    }
+
+    @Test func draftSuggestionsWaitForAcceptance() async throws {
+        let text = "- [ ] Plan: Hall\n  - [ ] Draft: Directions\n  - [ ] Draft: Welcome\n"
+        let t = try Table(text)
+        try t.hand(plan: true, drafts: true)
+        try t.allow("reads")
+        let step = try await t.ai().draft()
+        #expect(step["reports"] == "refused")
+        #expect(try await t.ai().review(step).isError)
+        try t.allow("suggests")
+        #expect(try await t.ai().review(step)["state"] == "waiting")
+        #expect(try await t.ai().draft().isError)
+        #expect(try t.text() == text)
+    }
+
     @Test func reviewRereadsTheListAndSkipsCrossedOutSteps() async throws {
         let title = "- [ ] Plan: Venue\n"
         let t = try Table(title + "  - [ ] Capacity\n  - [ ] Cost\n  - [ ] Address\n- [ ] Unrelated\n")

@@ -7,6 +7,12 @@ struct HandedPlan {
     struct Step {
         let id: String
         let text: String
+
+        var isDraft: Bool {
+            guard text.hasPrefix("Draft: ") else { return false }
+            let topic = text.dropFirst(7).trimmingCharacters(in: .whitespacesAndNewlines)
+            return !topic.isEmpty && !topic.hasPrefix("!")
+        }
     }
 
     static func isTitle(_ words: String) -> Bool {

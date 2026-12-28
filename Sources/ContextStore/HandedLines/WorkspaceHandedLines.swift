@@ -7,12 +7,14 @@ extension Workspace {
     func applyHandedLine(_ command: HandedLineCommand, patience: Duration) throws -> HandedLineReply {
         let files = HandedLineFiles(vault: vault, patience: patience)
         switch command {
-        case .hand(let pad, let note, let line, let text, let agent, let now, let plan):
-            return try files.locked { try hand(pad, note, line, text, to: agent, plan: plan, at: now, files) }
+        case .hand(let pad, let note, let line, let text, let agent, let now, let plan, let drafts):
+            guard !drafts || plan else { throw HandedLineError.notCheckbox }
+            return try files.locked { try hand(pad, note, line, text, to: agent, plan: plan, drafts: drafts, at: now, files) }
         case .recall(let pad, let note, let line, let text, let agent, let now):
             return try files.locked { try recall(pad, note, line, text, from: agent, at: now, files) }
-        case .take(let id, let agent, let key, let now, let plan):
-            return .taken(try files.locked { try take(id, agent, NoteVersion.fullHash(key.utf8), plan: plan, at: now, files) })
+        case .take(let id, let agent, let key, let now, let plan, let drafts):
+            guard !drafts || plan else { throw HandedLineError.noSuchLine }
+            return .taken(try files.locked { try take(id, agent, NoteVersion.fullHash(key.utf8), plan: plan, drafts: drafts, at: now, files) })
         case .report(let report, let saving, let now):
             return .reported(try files.locked { try self.report(report, saving, at: now, files) })
         }
@@ -65,7 +67,7 @@ extension Workspace {
     }
 
     private func hand(
-        _ pad: Pad, _ id: UUID, _ index: Int, _ text: String, to agent: String, plan: Bool, at now: Date, _ files: HandedLineFiles
+        _ pad: Pad, _ id: UUID, _ index: Int, _ text: String, to agent: String, plan: Bool, drafts: Bool, at now: Date, _ files: HandedLineFiles
     ) throws -> HandedLineReply {
         guard let seen = NoteLines(text).lines.first, seen.box != .none, !seen.words.isEmpty else { throw HandedLineError.notCheckbox }
         guard seen.box == .open else { throw HandedLineError.ticked }
@@ -82,7 +84,7 @@ extension Workspace {
         guard anchors.lines[index].box == .open, Self.distinct(anchors, index) else { throw HandedLineError.notShared }
         for var known in files.all() where known.agent == agent && known.closed == nil && self.path(of: known) == note.path {
             guard anchors.place(of: known.line, from: NoteLines(Array(known.base))) == index else { continue }
-            guard plan, known.plan == true, let claim = known.claim else { return .handed(isNew: false) }
+            guard plan, known.plan == true, (known.drafts == true) == drafts, let claim = known.claim else { return .handed(isNew: false) }
             // Only the person's menu action can release a live plan for a
             // new turn. Preserve its progress and refuse the old session.
             try recoverReview(&known, files)
@@ -97,17 +99,18 @@ extension Workspace {
         }
         let record = HandedLine(
             id: Self.freshID("h"), agent: agent, path: note.path, pad: pad, note: id, base: Data(anchors.bytes), line: index, handed: now,
-            plan: plan
+            plan: plan, drafts: drafts
         )
-        if plan, try HandedPlan.next(in: anchors, at: index, for: record) == nil { throw HandedLineError.notCheckbox }
+        if plan, try nextStep(in: anchors, at: index, for: record) == nil { throw HandedLineError.notCheckbox }
         try files.save(record)
         return .handed(isNew: true)
     }
 
-    private func take(_ id: String, _ agent: String, _ key: String, plan: Bool, at now: Date, _ files: HandedLineFiles) throws -> TakenLine {
+    private func take(_ id: String, _ agent: String, _ key: String, plan: Bool, drafts: Bool, at now: Date, _ files: HandedLineFiles) throws -> TakenLine {
         let records = files.all().filter { $0.agent == agent }
         guard !records.contains(where: { $0.retiredKeys?.contains(key) == true || ($0.claim?.key == key && $0.id != id) }),
-               var line = records.first(where: { $0.id == id }), (line.plan == true) == plan, line.isFree(for: key, at: now),
+               var line = records.first(where: { $0.id == id }), (line.plan == true) == plan, (line.drafts == true) == drafts,
+               line.isFree(for: key, at: now),
                let path = path(of: line), let note = sharedNote(path, with: agent) else { throw HandedLineError.noSuchLine }
         try recoverReview(&line, files)
         guard line.isFree(for: key, at: now) else { throw HandedLineError.noSuchLine }
@@ -204,7 +207,9 @@ extension Workspace {
         for entry in line.reports where entry.placed && entry.step != nil {
             guard (try agentTurn(entry.turn))?.changes.first?.state == .kept else { throw HandedLineError.changed }
         }
-        return try HandedPlan.next(in: lines, at: index, for: line)
+        let step = try HandedPlan.next(in: lines, at: index, for: line)
+        if line.drafts == true, let step, !step.isDraft { throw HandedLineError.permission }
+        return step
     }
 
     /// After a crash: whether the report got into its turn, and all the way.
@@ -252,7 +257,7 @@ extension Workspace {
                     guard report.step == nil else { throw HandedLineError.lineGone }
                 }
             }
-            let answer = lines.answer(report.text, by: Self.heading(report), below: here)
+            let answer = lines.answer(report.text, by: Self.heading(report, drafts: line.drafts == true), below: here)
             guard let change = HandedLineChange.make(adding: answer, at: lines.end(ofItem: here), in: note.bytes) else { throw HandedLineError.besideSecret }
             let words = anchors.lines[here].words
             let request = AgentEditRequest(
@@ -280,13 +285,13 @@ extension Workspace {
         throw AgentEditError.busy
     }
 
-    private static func heading(_ report: HandedLineReport) -> String {
+    private static func heading(_ report: HandedLineReport, drafts: Bool) -> String {
         // It goes into Markdown, and an AI picks its own name.
         let plain = report.label.filter { !"[]()<>*_`#|\\!~$:".contains($0) }
         let name = CleanText.line(plain, limit: 40)
         let who = name.isEmpty ? "AI" : name
         return switch report.progress {
-        case .working: who + " (working)"
+        case .working: who + (drafts ? " (draft)" : " (working)")
         case .done: who
         case .stopped: who + " (stopped)"
         }

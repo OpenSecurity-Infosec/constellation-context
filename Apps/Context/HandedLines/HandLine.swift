@@ -33,9 +33,12 @@ extension ContextWindowController {
     func handLineToServitor() { handLine(to: "servitor", called: "Servitor") }
 
     /// `agent` is the name the AI connects with.
-    func handLine(to agent: String, called name: String, recalling: Bool = false, plan: Bool = false) {
-        let result = handLine(to: agent, recalling: recalling, plan: plan)
+    func handLine(to agent: String, called name: String, recalling: Bool = false, plan: Bool = false, drafts: Bool = false) {
+        let result = handLine(to: agent, recalling: recalling, plan: plan, drafts: drafts)
         let message = switch (plan, result) {
+        case (true, .handed(mayAnswer: true)) where drafts: "Plan handed to \(name). Say “Draft my handed plan.”"
+        case (true, .resumed) where drafts: "Ready to continue. Say “Draft my handed plan.”"
+        case (true, .refused(.permission)): "Use Draft: followed by a topic. Resolve other steps yourself first."
         case (true, .handed(mayAnswer: true)): "Plan handed to \(name). Say “Review my handed plan.”"
         case (true, .refused(.notCheckbox)): "Use a Plan: checkbox with open steps indented two spaces below it."
         case (true, .refused(.lineGone)): "Check that the plan and its steps are unambiguous and can be shared."
@@ -61,7 +64,7 @@ extension ContextWindowController {
     }
 
     /// Hands over the line without a word to the person.
-    func handLine(to agent: String, at now: Date = Date(), recalling: Bool = false, plan: Bool = false) -> HandedOver {
+    func handLine(to agent: String, at now: Date = Date(), recalling: Bool = false, plan: Bool = false, drafts: Bool = false) -> HandedOver {
         guard walkthrough == nil, prompt.phase != .solid, let view = editor.view, view.window === window,
               !view.hasMarkedText() else { return .refused(.notCheckbox) }
         flushNow()
@@ -78,7 +81,7 @@ extension ContextWindowController {
                 guard case .handedLine(.recalled) = try workspace.apply(.handedLine(command), patience: .milliseconds(200)) else { return .failed }
                 return .recalled
             }
-            let command = HandedLineCommand.hand(pad, note: noteID, line: number, text: text.substring(with: line), to: agent, at: now, plan: plan)
+            let command = HandedLineCommand.hand(pad, note: noteID, line: number, text: text.substring(with: line), to: agent, at: now, plan: plan, drafts: drafts)
             let reply = try workspace.apply(.handedLine(command), patience: .milliseconds(200))
             if case .handedLine(.resumed) = reply { return .resumed }
             guard case .handedLine(.handed(let isNew)) = reply else { return .failed }

@@ -55,6 +55,37 @@ private final class HandBench {
 private let list = "# Trip\n- [ ] Find a venue\n- [ ] Call the bank\nplain words\n- [x] Pack\n"
 
 @Suite struct HandedLineTests {
+    @Test(arguments: [true, false]) func aHeldPlanReplyConflictsAfterStrikeoutAndCanUndoWhenKept(drafts: Bool) throws {
+        let text = "- [ ] Plan: Venue\n  - [ ] Draft: Capacity\n  - [ ] Draft: Cost\n"
+        let b = try HandBench(text)
+        try b.ws.apply(.handedLine(.hand(.scratch, note: b.note, line: 0, text: "- [ ] Plan: Venue", to: "helper", at: b.now, plan: true, drafts: drafts)))
+        let id = try #require(b.records.first?.id)
+        let take = HandedLineCommand.take(id: id, agent: "helper", key: "plan", at: b.now, plan: true, drafts: drafts)
+        guard case .handedLine(.taken(let first)) = try b.ws.apply(.handedLine(take)) else { Issue.record("No plan"); return }
+        var report = HandedLineReport(claim: first.claim, agent: "helper", label: "Helper", key: "a", progress: .working, text: "Room for 10")
+        report.step = try #require(first.step)
+        let reordered = "- [ ] Plan: Venue\n  - [ ] Draft: Cost\n  - [ ] Draft: Capacity\n"
+        try b.put(reordered)
+        #expect(throws: HandedLineError.lineGone) { try b.ws.apply(.handedLine(.report(report, saving: .hold, at: b.now))) }
+        try b.put(text)
+        try b.ws.apply(.handedLine(.report(report, saving: .hold, at: b.now)))
+        let turn = try #require(b.records.first?.reports.first?.turn)
+        let changed = text.replacingOccurrences(of: "Draft: Capacity", with: "~~Draft: Capacity~~")
+        for edited in [changed, reordered] {
+            try b.put(edited)
+            b.ws = Workspace(vault: b.vault)
+            guard case .turn(let refused) = try b.ws.apply(.turn(.keep(turn: turn))) else { Issue.record("No result"); return }
+            #expect(refused.conflicts.count == 1)
+            #expect(try b.text() == edited)
+        }
+        try b.put(text)
+        try b.ws.apply(.turn(.keep(turn: turn)))
+        #expect(try b.text().contains("Room for 10"))
+        try b.ws.apply(.turn(.undo(turn: turn)))
+        #expect(try b.text() == text)
+        #expect(throws: HandedLineError.changed) { try b.ws.apply(.handedLine(take)) }
+    }
+
     @Test func interruptedPlanReportIsRecoveredBeforeAnotherAnswer() throws {
         let text = "- [ ] Plan: Venue\n  - [ ] Capacity\n  - [ ] Cost\n"
         let b = try HandBench(text)

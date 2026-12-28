@@ -1,5 +1,7 @@
 # Context sprint: status
 
+Dec 27 drafts: [display surface](display-surface.md) partial. The disposable pair passed 141 checks, including the separate draft handoff, one saved welcome through a fresh caller retry and a pause before an unmarked Send step. Undo and both simulated pointer matches passed in the same run. The locked desktop left 25 keyboard checks undecided. After the PDF integration, 317 tests passed in 19 suites. Physical speech, imported PNGs and the latest task routing changes still need verification.
+
 Dec 27 follow-up: the next [paired launch](display-surface.md) passed all five saved-answer checks, including selective Undo with later typing retained and disk agreement. It passed 134 checks overall, with 25 keyboard checks undecided on the locked desktop. One simulated pointing check failed after the stream started. The expanded editor run passed all 176 tests in nine suites on Cortex-02, including overlapping saves, direct Library navigation, retained pack questions, Vim and the table restyle repair. Neither app has been installed from these branches.
 
 Dec 27 integration: [display surface](display-surface.md) partial. The first full run reported all 3,181 tests with three issues: the earlier picture-cost assumption, a damaged privacy key in a randomized test and a Stretch grip timeout. The revised pack and saved-answer checks passed all 57 tests. The paired preview showed both numbers in order. The test exceeded Undo’s ten-second lifetime and the locked desktop left 25 checks undecided. Rechecking on Cortex-02.

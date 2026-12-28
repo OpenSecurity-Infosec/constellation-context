@@ -150,7 +150,8 @@ extension Workspace {
         for (i, change) in request.changes.enumerated() {
             turn.changes.append(AgentChange(
                 id: first + i, path: note.path, find: change.find, replace: change.replace, why: change.why,
-                state: .waiting, spot: TextSpot(text: key, start: ranges[i].lowerBound, length: ranges[i].count)
+                state: .waiting, spot: TextSpot(text: key, start: ranges[i].lowerBound, length: ranges[i].count),
+                exactBase: requireExactBase ? key : nil
             ))
         }
         let added = Array(first..<(first + ranges.count))
@@ -315,7 +316,9 @@ extension Workspace {
         let plan = turn.placeWaiting(at: path, in: note.bytes, only: ids)
         let (after, inverse) = TextMerge.apply(plan, to: note.bytes)
         let done = Set(plan.flatMap(\.changes))
-        if plan.contains(where: \.conflicts) || done != ids {
+        let bases = turn.changes.compactMap { ids.contains($0.id) ? $0.exactBase : nil }
+        let changedPlan = !bases.isEmpty && Set(bases) != [NoteVersion.fullHash(note.bytes)]
+        if changedPlan || plan.contains(where: \.conflicts) || done != ids {
             let conflict = self.conflict(of: turn, .keep(ids), note, other: after)
             guard conflict == force else { return .conflict(conflict) }
         }

@@ -78,6 +78,22 @@ import Testing
         #expect(desk.controller.handoffNotice == nil)
     }
 
+    @Test func draftsNeedTheDraftMenuAndADraftTopic() throws {
+        let desk = try Desk("- [ ] Plan: Party\n  - [ ] Draft: Invitation")
+        defer { desk.close() }
+        let view = try desk.overlayView()
+        view.setSelectedRange(NSRange(location: 7, length: 0))
+        let item = try #require(desk.controller.noteMenuItems(for: .menuBar).first { $0.accessibilityIdentifier() == "note.handDrafts" })
+        #expect(NSApp.sendAction(try #require(item.action), to: item.target, from: item))
+        #expect(records(desk).first?.drafts == true)
+        #expect(view.selectedRange().location == 7 && view.window?.firstResponder === view)
+        #expect(desk.controller.handLine(to: "servitor", recalling: true) == .recalled)
+        view.setSelectedRange((view.string as NSString).range(of: "Draft: Invitation"))
+        desk.type("Send invitation", into: view)
+        view.setSelectedRange(NSRange(location: 7, length: 0))
+        #expect(desk.controller.handLine(to: "servitor", plan: true, drafts: true) == .refused(.permission))
+    }
+
     @Test func aPlanRequiresItsOwnMenuAction() throws {
         let desk = try Desk("- [ ] Plan: Check the venue\n  - [ ] Access")
         defer { desk.close() }

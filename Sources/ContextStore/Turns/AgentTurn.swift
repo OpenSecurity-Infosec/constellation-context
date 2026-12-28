@@ -136,6 +136,9 @@ public struct AgentChange: Codable, Equatable, Sendable, Identifiable {
     public internal(set) var state: State
     /// Where `find` is, in one of the turn's texts.
     var spot: TextSpot
+    /// A plan reply depends on steps outside its insertion range. Keep the
+    /// original digest even if another change has moved the insertion point.
+    var exactBase: String?
 
     var onlyAddsTags: Bool {
         func parts(_ text: String) -> (words: [Substring], tags: [Substring]) {
