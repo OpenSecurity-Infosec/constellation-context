@@ -256,6 +256,137 @@ private final class SeenPaths: @unchecked Sendable {
         #expect(shownThere.first { $0.key == "status" }?.text == "Open?" && shownThere.first { $0.key == "severity" }?.text.contains("?") == false)
     }
 
+    /// ⇧⌘Z makes the rows once more, without asking the model, and ⌘Z then
+    /// works as before.
+    @Test func whatWasTakenBackCanBeDoneAgain() async throws {
+        let d = try await DropDesk()
+        defer { d.close() }
+        let (model, target) = try await d.ready(), before = d.files(), page = d.tv.string, drag = FakeDrag(file: d.photo)
+        defer { drag.end() }
+        _ = target.draggingEntered(drag)
+        #expect(await d.until { d.ext.work?.stage == .ready })
+        _ = target.performDragOperation(drag)
+        let after = d.files(), door = try d.table.read("Findings/Door code on a sticky note.md")
+        #expect(after.count == before.count + 4)
+        d.tv.insertText("More. ", replacementRange: NSRange(location: (page as NSString).range(of: "Two of these").location, length: 0))
+        let typed = d.tv.string
+        for turn in 0..<3 {
+            d.tv.undo(nil)
+            #expect(d.tv.string == page && d.files() == after, "\(turn)")
+            d.tv.undo(nil)
+            #expect(d.files() == before && model.total == 5 && d.tv.undoManager?.canRedo == true, "\(turn)")
+            // The index has seen that they are gone.
+            if turn == 1 { await d.table.settle() }
+            d.tv.redo(nil)
+            #expect(d.files() == after && model.total == 8 && d.tv.string == page, "\(turn)")
+            #expect(try d.table.read("Findings/Door code on a sticky note.md") == door)
+            // What was typed after it is still ahead.
+            d.tv.redo(nil)
+            #expect(d.tv.string == typed, "\(turn)")
+        }
+        #expect(d.tv.undoManager?.canRedo == false && d.transport.bodies.count == 1)
+        model.load()
+        #expect(await d.until { !model.isLoading })
+        #expect(model.rows.filter { $0.name.hasPrefix("Door code") }.count == 1 && model.total == 8)
+    }
+
+    /// Keeping or changing the guesses, and undoing that, leaves the note as
+    /// it was made, so the drop can still be undone.
+    @Test func theDropCanBeUndoneAfterItsGuessesWereKeptAndThatWasUndone() async throws {
+        let d = try await DropDesk()
+        defer { d.close() }
+        let (model, target) = try await d.ready(), before = d.files(), path = "Findings/Door code on a sticky note.md"
+        for keeps in [true, false] {
+            let drag = FakeDrag(file: d.photo)
+            defer { drag.end() }
+            _ = target.draggingEntered(drag)
+            #expect(await d.until { d.ext.work?.stage == .ready })
+            _ = target.performDragOperation(drag)
+            let made = try d.table.read(path)
+            if keeps { model.keepGuesses(of: path) } else {
+                #expect(model.set("Low", .init(path: path, column: "severity")) && model.set("Fixed", .init(path: path, column: "status")))
+                d.tv.undo(nil)
+            }
+            #expect(try d.table.read(path) != made)
+            d.tv.undo(nil)
+            #expect(try d.table.read(path) == made)
+            d.tv.undo(nil)
+            #expect(d.files() == before && model.notice == nil && model.total == 5, "\(keeps)")
+        }
+    }
+
+    /// A table added above the one that waits for its rows doesn't get them.
+    @Test func theRowsStayWithTheirTableWhenAnotherComesAboveIt() async throws {
+        let d = try await DropDesk {
+            try $0.search.write("Other/Other.base", TableDesk.base.replacingOccurrences(of: "Findings", with: "Other"))
+            try $0.search.write("Other/One.md", "---\nseverity: Low\nstatus: Open\n---\n")
+        }
+        defer { d.close() }
+        d.transport.delay = { _ in 300 }
+        let (model, target) = try await d.ready(), before = d.files(), drag = FakeDrag(file: d.photo), page = d.tv.string
+        defer { drag.end() }
+        func others() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: d.table.search.desk.vault.root.appendingPathComponent("Other").path)) ?? []).sorted() }
+        _ = target.draggingEntered(drag)
+        #expect(target.performDragOperation(drag))
+        target.draggingEnded(drag)
+        d.tv.insertText("![[Other.base]]\n\n", replacementRange: NSRange(location: (page as NSString).range(of: "Two of these").location, length: 0))
+        #expect(await d.until { d.ext.targets.count == 2 && d.ext.work?.stage == .ready })
+        #expect(d.ext.targets[1].model === model && d.ext.work?.model === model && d.ext.targets[0].model.source == .file(target: "Other.base", view: nil))
+        // And it goes again, with the rows still there.
+        d.tv.undo(nil)
+        #expect(await d.until { d.ext.targets.count == 1 })
+        #expect(d.ext.targets[0].model === model && d.ext.work?.stage == .ready && !d.ext.ghost.isHidden)
+        d.tv.redo(nil)
+        #expect(await d.until { d.ext.targets.count == 2 })
+        // The table's own line says something else by now: nothing is added.
+        let work = try #require(d.ext.work), line = (d.tv.string as NSString).range(of: "![[Findings.base]]")
+        d.tv.insertText("![[Other.base]]", replacementRange: line)
+        #expect(await d.until { model.source == .file(target: "Other.base", view: nil) })
+        #expect(!work.add() && model.notice?.contains("nothing was added") == true && d.files() == before && others() == ["One.md", "Other.base"])
+        d.tv.undo(nil)
+        #expect(await d.until { model.source == .file(target: "Findings.base", view: nil) && model.isReady })
+        #expect(work.add() && d.files().count == before.count + 4 && others() == ["One.md", "Other.base"])
+    }
+
+    /// It would have put its path in the note.
+    @Test func aSecondPhotoIsToldToWait() async throws {
+        let d = try await DropDesk()
+        defer { d.close() }
+        d.transport.delay = { _ in 200 }
+        let (model, target) = try await d.ready(), before = d.files(), page = d.tv.string, first = FakeDrag(file: d.photo)
+        defer { first.end() }
+        let other = d.photo.deletingLastPathComponent().appendingPathComponent("second.png")
+        try DropSample.photo().write(to: other)
+        _ = target.draggingEntered(first)
+        #expect(target.performDragOperation(first))
+        target.draggingEnded(first)
+        let work = try #require(d.ext.work), second = FakeDrag(file: other)
+        defer { second.end() }
+        #expect(target.draggingEntered(second) == .copy && target.isTaken)
+        #expect(target.prepareForDragOperation(second) && target.performDragOperation(second))
+        target.draggingEnded(second)
+        #expect(d.ext.work === work && work.hasRefusedOther && d.tv.string == page)
+        #expect(await d.until { work.stage == .ready })
+        #expect(work.sentence == "3 rows read in the photo. " + PhotoRows.oneAtATime)
+        // ⌥ is an ordinary drop, as always.
+        d.isOptionDown = true
+        #expect(!d.ext.takes(second, at: target))
+        d.isOptionDown = false
+        #expect(d.files() == before && d.ext.escape() && d.transport.bodies.count == 1)
+        // Now it is its turn. One that came to nothing makes way at once.
+        d.transport.reply = { _, _ in "no list" }
+        #expect(d.ext.takes(second, at: target))
+        d.ext.letGo(target)
+        #expect(await d.until { if case .failed = d.ext.work?.stage { true } else { false } })
+        d.transport.reply = { _, _ in DropSample.answer() }
+        let third = FakeDrag(file: d.photo)
+        defer { third.end() }
+        #expect(d.ext.takes(third, at: target) && d.ext.work?.isLetGo == false)
+        #expect(await d.until { d.ext.work?.stage == .ready })
+        d.ext.letGo(target)
+        #expect(model.total == 8 && d.tv.string == page)
+    }
+
     @Test func movingAwayLeavesNothing() async throws {
         let d = try await DropDesk()
         defer { d.close() }
@@ -293,8 +424,6 @@ private final class SeenPaths: @unchecked Sendable {
             target.concludeDragOperation(drag)
             target.draggingEnded(drag)
             #expect(d.ext.work?.isLetGo == true && d.files() == before)
-            // A second photo doesn't get in between.
-            #expect(!d.ext.takes(drag, at: target))
         }
         try await drop()
         #expect(await d.until { d.ext.work?.stage == .ready })
@@ -469,6 +598,41 @@ private final class SeenPaths: @unchecked Sendable {
         #expect(d.ext.keyDown(enter) && model.total == 8)
         let kept = try Data(contentsOf: d.table.search.desk.vault.root.appendingPathComponent("Findings/Photo.png"))
         #expect(kept.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    /// Cells of a spreadsheet come as words and as a picture of them.
+    @Test func wordsWithAPictureOfThemAreWords() throws {
+        let picture = try DropSample.photo()
+        for (text, isPhoto) in [("cell one\tcell two", false), ("cell", false), ("https://example.com/a.png", true), ("https://example.com/a.png and more", false), ("", true)] {
+            let drag = FakeDrag(), item = NSPasteboardItem()
+            defer { drag.end() }
+            item.setData(picture, forType: .png)
+            item.setString(text, forType: .string)
+            drag.board.writeObjects([item])
+            #expect(DropThing.photo(on: drag.board) == (isPhoto ? .picture : nil), "\(text)")
+        }
+    }
+
+    /// The same password in two rows makes it a word of its column.
+    @Test func thePasswordsOfAColumnAreNotSent() async throws {
+        let words = ["Tr0ub4dor&3x", "C0rrect!horse7", "Zx9$kkP2wq"]
+        let d = try await DropDesk {
+            try $0.search.write("Findings/Findings.base", TableDesk.base.replacingOccurrences(of: "      - owner\n", with: "      - owner\n      - password\n      - api_key\n"))
+            for index in 0..<6 {
+                try $0.search.write("Findings/Shared \(index).md", "---\nnumber: \(index + 10)\nseverity: Low\nstatus: Open\nowner: Ada\npassword: \(words[index % 3])\napi_key: \(words[index % 3])\n---\n")
+            }
+        }
+        defer { d.close() }
+        let (model, target) = try await d.ready(), drag = FakeDrag(file: d.photo)
+        defer { drag.end() }
+        let secret = try #require(model.columns.first { $0.key == "password" })
+        #expect(Set(model.choices(secret)) == Set(words))
+        _ = target.draggingEntered(drag)
+        #expect(await d.until { d.ext.work?.stage == .ready })
+        let sent = try #require(d.transport.bodies.first)
+        for word in words { #expect(!sent.contains(word), "\(word)") }
+        #expect(!sent.contains("- password") && !sent.contains("- api_key") && sent.contains("- severity") && sent.contains("- status"))
+        target.draggingExited(drag)
     }
 
     /// People write a label above its password. The numbers of the lines must

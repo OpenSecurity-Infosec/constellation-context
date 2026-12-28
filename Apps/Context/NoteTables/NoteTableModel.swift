@@ -67,8 +67,9 @@ final class NoteTableModel {
 
     /// The height it needs may be another one now.
     @ObservationIgnored var onChange: (() -> Void)?
-    /// Something was done that ⌘Z takes back.
-    @ObservationIgnored var onStep: ((_ name: String, _ takeBack: @escaping @MainActor () throws -> Void) -> Void)?
+    /// Something was done that ⌘Z takes back. `again` is for ⇧⌘Z: it does it
+    /// once more, in the table that shows the same notes then.
+    @ObservationIgnored var onStep: ((_ name: String, _ again: (@MainActor (NoteTableModel) -> Void)?, _ takeBack: @escaping @MainActor () throws -> Void) -> Void)?
     @ObservationIgnored var open: ((String) -> Void)?
     /// Keeps or undoes what an AI would change.
     @ObservationIgnored var decide: ((_ key: HeldKey, _ keep: Bool) -> Void)?
@@ -453,7 +454,7 @@ final class NoteTableModel {
             guard let change = try data.keepGuesses(of: path) else { return }
             settle(change, in: index)
             changed()
-            onStep?("Keep Guesses") { [weak self] in
+            onStep?("Keep Guesses", nil) { [weak self] in
                 try change.takeBack()
                 self?.unsettle(change)
                 self?.changed()
@@ -513,7 +514,7 @@ final class NoteTableModel {
             settle(change, in: index)
             if !column.isTags { known[cell.column, default: []] += (before + values).filter { !$0.isEmpty && known[cell.column]?.contains($0) != true } }
             changed()
-            onStep?("Change \(column.title)") { [weak self] in
+            onStep?("Change \(column.title)", nil) { [weak self] in
                 try change.takeBack()
                 self?.unsettle(change)
                 self?.undid(cell, before, instead: values)
@@ -630,19 +631,27 @@ final class NoteTableModel {
 
     /// The columns a value can be found for, each with the words it goes by.
     /// Only words from notes that an AI may read. What the view asks of a row
-    /// is known without asking.
+    /// is known without asking. A column that goes by a password is left out:
+    /// in a list of words only the first stands behind its label, where the
+    /// black-out of the whole text would find it.
     func columnsForAI() async -> [(column: Column, words: [String])] {
         guard let data else { return [] }
         let known = Set(plan.properties.map { Self.plain($0.key) })
         let open = columns.filter { !$0.isFile && !$0.isTags && !known.contains(Self.plain($0.key)) }
         let seen = await data.wordsForAI(query)
-        return open.map { column in
+        return open.compactMap { column in
             var words = choices(column).filter { seen[column.key]?.contains($0) == true }
             // A rank not used yet is one all the same.
             if isRanked(column), !words.isEmpty {
                 words += ["High", "Medium", "Low"].filter { rank in !words.contains { $0.lowercased() == rank.lowercased() } }
             }
-            return (column, words)
+            return words.contains { Self.isSecret($0, in: column) } ? nil : (column, words)
+        }
+    }
+
+    private static func isSecret(_ word: String, in column: Column) -> Bool {
+        !BlackOut.cover(word).spots.isEmpty || [plain(column.key), column.title].contains {
+            BlackOut.cover(value: word, label: $0) != nil || !BlackOut.cover("\($0): \(word)").spots.isEmpty
         }
     }
 
@@ -658,12 +667,15 @@ final class NoteTableModel {
     /// Rows read in a photo, as one step. False when they couldn't be made:
     /// then nothing was.
     @discardableResult
-    func add(_ new: [DroppedRow], photo: DroppedPhoto) -> Bool {
+    func add(_ new: [DroppedRow], photo: DroppedPhoto, in folder: String? = nil) -> Bool {
         notice = nil
         guard let data else { return false }
+        let folder = folder ?? plan.folder
         do {
-            let (made, change) = try data.add(new, in: plan.folder, photo: photo)
+            let (made, change) = try data.add(new, in: folder, photo: photo)
             for one in made.rows {
+                // It may have been taken back a moment ago.
+                gone[one.path] = nil
                 let row = row(one.path, one.properties, written: change.written)
                 waitingRows.append((row, change.written))
                 self.made.insert(row.path)
@@ -671,7 +683,7 @@ final class NoteTableModel {
             }
             total = (total ?? 0) + made.rows.count
             let paths = Set(made.rows.map(\.path)), count = made.rows.count
-            onStep?("Add \(count) \(count == 1 ? "Row" : "Rows")") { [weak self] in
+            onStep?("Add \(count) \(count == 1 ? "Row" : "Rows")", { $0.add(new, photo: photo, in: folder) }) { [weak self] in
                 try change.takeBack()
                 self?.forget(paths)
             }
@@ -726,7 +738,7 @@ final class NoteTableModel {
             made.insert(row.path)
             rows.append(row)
             total = (total ?? 0) + 1
-            onStep?("New \(noun.prefix(1).uppercased() + noun.dropFirst())") { [weak self] in
+            onStep?("New \(noun.prefix(1).uppercased() + noun.dropFirst())", nil) { [weak self] in
                 try change.takeBack()
                 self?.forget([change.path])
             }

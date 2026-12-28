@@ -139,6 +139,22 @@ import Testing
         #expect(sent.contains("cannot find 'totl'") && sent.contains("main.swift") && !sent.contains("hunter2"))
     }
 
+    /// Whichever line ends the model writes, the file keeps its own.
+    @Test func aFixFitsAFileWithWindowsLineEnds() async throws {
+        let file = "{\r\n  \"host\": \"lk-1\"\r\n  \"port\": 22\r\n}\r\n", fixed = "{\r\n  \"host\": \"lk-1\",\r\n  \"port\": 22\r\n}\r\n"
+        for (find, replace) in [("\"lk-1\"\n  \"port\"", "\"lk-1\",\n  \"port\""), ("\"lk-1\"\r\n  \"port\"", "\"lk-1\",\r\n  \"port\""), ("\"lk-1\"\r\n  \"port\"", "\"lk-1\",\n  \"port\""), ("\"lk-1\"", "\"lk-1\",")] {
+            let fake = FakeModel()
+            fake.reply = change(find, replace)
+            let fix = try await Fixer(client: client(fake), textGuard: Self.open).fix(for: .init(fileName: "hosts.json", file: file, error: "SyntaxError: x"))
+            #expect(Array(fix.fixed.utf8) == Array(fixed.utf8), "\(find.debugDescription)")
+        }
+        // More lines for one: they end as the others do.
+        let fake = FakeModel()
+        fake.reply = change("\"port\": 22", "\"port\": 22,\n  \"up\": true")
+        let fix = try await Fixer(client: client(fake), textGuard: Self.open).fix(for: .init(fileName: "hosts.json", file: file, error: "SyntaxError: x"))
+        #expect(!fix.fixed.replacingOccurrences(of: "\r\n", with: "").utf8.contains(10))
+    }
+
     @Test func aFixThatDoesNotFitIsNone() async throws {
         for (reply, why) in [
             (change("prnt(", "print("), ""), (change("items", "all"), ""), (change("let token = \"[blacked out]\"", "x"), nil), ("I can’t tell.", ""),

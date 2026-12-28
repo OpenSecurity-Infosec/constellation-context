@@ -11,6 +11,8 @@ struct EditStep: Equatable {
     /// Not an edit to this page: an AI's change to another note, accepted
     /// here. It is taken back by its own undo manager, in its turn.
     var isElsewhere = false
+    /// Does such a change again, once it was taken back. Nil when it can't be.
+    var again: StepAgain?
     /// Vim's cursor and marks from before one of its steps.
     var vim: VimMoment?
     /// Vim's step isn't over: one stay in insert mode is one step.
@@ -75,6 +77,12 @@ struct EditStep: Equatable {
             undone[i].edit = fitted.weak
             change = fitted.strong
         }
-        return (steps.filter { !$0.edit.isEmpty || $0.isElsewhere }, undone.filter { !$0.edit.isEmpty })
+        return (steps.filter { !$0.edit.isEmpty || $0.isElsewhere }, undone.filter { !$0.edit.isEmpty || $0.isElsewhere })
     }
+}
+
+final class StepAgain: Equatable {
+    let run: @MainActor () -> Void
+    init(_ run: @escaping @MainActor () -> Void) { self.run = run }
+    static func == (a: StepAgain, b: StepAgain) -> Bool { a === b }
 }

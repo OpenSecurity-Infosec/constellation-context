@@ -76,7 +76,10 @@ extension Workspace {
         do {
             for row in rows {
                 let source = PropertyEntry(key: PhotoSource.key, value: .text(PhotoSource(photo: name, spot: row.spot).text))
-                let properties = row.properties.filter { $0.key.lowercased() != PhotoSource.key } + [source]
+                // What is still a guess comes last: it goes when it is kept,
+                // and an undo of that puts it back at the end.
+                let given = row.properties.filter { $0.key.lowercased() != PhotoSource.key }, isGuess = { (entry: PropertyEntry) in entry.key.lowercased() == PhotoSource.guessedKey }
+                let properties = given.filter { !isGuess($0) } + [source] + given.filter(isGuess)
                 let body = row.words.isEmpty ? "" : row.words + "\n"
                 guard case .row(let path) = try createRow(folder: folder, name: row.name, properties: properties, body: body) else { throw WorkspaceError.notWritable }
                 done.append(.init(path: path, properties: properties, body: body))
@@ -116,14 +119,25 @@ extension Workspace {
         for row in made.rows { _ = try takeBackRow(path: row.path, properties: row.properties, body: row.body) }
         if let hash = made.madePhoto {
             let url = vault.url(forRelativePath: made.photo)
-            // One that was drawn on since is left there.
-            if Self.isInsideVault(url, root: vault.root), let data = try? Data(contentsOf: url), Self.hash(data) == hash {
+            // One that was drawn on since is left there, and so is one that
+            // the rows of a later drop were read in.
+            if Self.isInsideVault(url, root: vault.root), !isNamedBeside(made.photo), let data = try? Data(contentsOf: url), Self.hash(data) == hash {
                 let trash = vault.trash.appendingPathComponent((made.photo as NSString).deletingLastPathComponent, isDirectory: true)
                 try? FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
                 _ = try? VaultFile.move(url, stem: url.deletingPathExtension().lastPathComponent, ext: url.pathExtension, to: trash)
             }
         }
         return .none
+    }
+
+    /// A note in the photo's folder says that it came from it.
+    private func isNamedBeside(_ photo: String) -> Bool {
+        let url = vault.url(forRelativePath: photo), beside = try? FileManager.default.contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+        return (beside ?? []).contains { note in
+            guard note.pathExtension.lowercased() == "md", let data = try? Data(contentsOf: note),
+                  let source = MarkdownDocument(parsing: String(decoding: data, as: UTF8.self)).value(for: PhotoSource.key).flatMap(PhotoSource.init) else { return false }
+            return source.photo == url.lastPathComponent || source.photo == photo
+        }
     }
 
     private static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }

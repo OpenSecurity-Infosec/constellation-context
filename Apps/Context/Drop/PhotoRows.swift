@@ -35,8 +35,14 @@ final class PhotoRows {
     var isLetGo = false { didSet { if isLetGo != oldValue { onChange() } } }
     /// Return is a yes. Not anymore once the person writes on.
     var addsWithReturn = true
+    /// Another photo was let go meanwhile, and that one was not taken.
+    var hasRefusedOther = false { didSet { if hasRefusedOther != oldValue { onChange() } } }
+    static let oneAtATime = "One photo at a time: drop the other one again after this."
 
     let model: NoteTableModel
+    /// What the table was when the photo came. Its line can be changed since.
+    @ObservationIgnored private let source: PageParts.Source
+    @ObservationIgnored private let folder: String
     /// Nil for a picture that is no file.
     let photo: URL?
     @ObservationIgnored private let picture: () -> Data?
@@ -47,7 +53,10 @@ final class PhotoRows {
     @ObservationIgnored private var task: Task<Void, Never>?
 
     /// `picture` gives one that is no file, while it is being dragged.
-    init(_ photo: URL?, on model: NoteTableModel, picture: @escaping () -> Data? = { nil }) { (self.photo, self.model, self.picture) = (photo, model, picture) }
+    init(_ photo: URL?, on model: NoteTableModel, picture: @escaping () -> Data? = { nil }) {
+        (self.photo, self.model, self.picture) = (photo, model, picture)
+        (source, folder) = (model.source, model.plan.folder)
+    }
 
     /// A picture that is no file is there only as long as the drag.
     func take() { if photo == nil, !isTaken { (taken, isTaken) = (picture(), true) } }
@@ -129,6 +138,10 @@ final class PhotoRows {
     /// Makes the rows. True when they are there; else the table says why not.
     func add() -> Bool {
         guard stage == .ready, let read else { return false }
+        guard model.source == source, model.plan.folder == folder else {
+            model.notice = "This table shows other notes by now, so nothing was added. Drop the photo again."
+            return false
+        }
         let known = Set(model.plan.properties.map { NoteTableModel.plain($0.key) })
         let new = rows.map { row in
             var properties = model.plan.properties, guessed: [String] = []
@@ -151,9 +164,9 @@ final class PhotoRows {
     var sentence: String {
         switch stage {
         case .waiting: ""
-        case .reading: "Reading the photo…"
+        case .reading: "Reading the photo…" + (hasRefusedOther ? " " + Self.oneAtATime : "")
         case .ready:
-            (isLetGo ? "\(count) read in the photo. " : "Let go to add \(count). ") + (rows.count == 1 ? "It keeps a link to its spot in the photo." : "Each keeps a link to its spot in the photo.")
+            (isLetGo ? "\(count) read in the photo. " : "Let go to add \(count). ") + (hasRefusedOther ? Self.oneAtATime : rows.count == 1 ? "It keeps a link to its spot in the photo." : "Each keeps a link to its spot in the photo.")
         case .failed(let why): why + " Nothing was added."
         }
     }

@@ -19,7 +19,14 @@ enum DropThing: Equatable {
             return .photo(file)
         }
         guard let items = board.pasteboardItems, items.count == 1, items[0].availableType(from: [.png, .tiff]) != nil else { return nil }
+        // Words that also come as a picture, such as cells of a spreadsheet,
+        // are words. A picture from a web page has its address with it.
+        if let text = items[0].string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, !isAddress(text) { return nil }
         return .picture
+    }
+
+    private static func isAddress(_ text: String) -> Bool {
+        !text.contains(where: \.isWhitespace) && ["http", "https", "data", "blob", "file"].contains(URL(string: text)?.scheme?.lowercased())
     }
 
     /// The picture as it is on the pasteboard.
