@@ -105,13 +105,18 @@ extension AgentTurn {
     }
 
     fileprivate mutating func dropUnusedTexts() {
-        let used = Set(placeable.map(\.spot.text))
-            .union(saves.flatMap { $0.inverse.map(\.spot.text) })
-            .union((undone ?? []).flatMap { entry in
-                // What `redo` needs: the note as it was, the saves, and where each change sat.
-                [entry.from] + entry.saves.flatMap { $0.inverse.map(\.spot.text) }
-                    + changes.filter { entry.changes.contains($0.id) }.map(\.spot.text)
-            })
+        // Of every save, not only the last: when that one is taken back, the one
+        // before it can be next.
+        let saved = Set(saves.flatMap(\.changes))
+        var used = Set<String>()
+        for change in changes where change.state == .waiting || saved.contains(change.id) { used.insert(change.spot.text) }
+        for save in saves { used.formUnion(save.inverse.map(\.spot.text)) }
+        for entry in undone ?? [] {
+            // What `redo` needs: the note as it was, the saves, and where each change sat.
+            used.insert(entry.from)
+            for save in entry.saves { used.formUnion(save.inverse.map(\.spot.text)) }
+            for change in changes where entry.changes.contains(change.id) { used.insert(change.spot.text) }
+        }
         texts = texts.filter { used.contains($0.key) }
     }
 
@@ -120,11 +125,31 @@ extension AgentTurn {
         paths.compactMap { path in saves.last { $0.path == path } }.filter { $0.before != $0.after }
     }
 
-    /// Changes whose place must stay known: the waiting ones, and those that
-    /// would wait again if their save turns out not to have happened.
-    private var placeable: [AgentChange] {
-        let recent = Set(lastSaves.flatMap(\.changes))
-        return changes.filter { $0.state == .waiting || recent.contains($0.id) }
+    /// Takes a save that is not in the note off the record. Its changes wait
+    /// again where they did, or count as undone where that isn't known: older
+    /// records left the text out.
+    mutating func forget(_ save: TurnSave) {
+        saves.removeAll { $0 == save }
+        for i in changes.indices where save.changes.contains(changes[i].id) {
+            let change = changes[i]
+            let isTaken = waiting.contains { (other: AgentChange) -> Bool in
+                guard other.path == change.path, other.spot.text == change.spot.text else { return false }
+                return other.spot.range.overlaps(change.spot.range)
+            }
+            changes[i].state = hasPlace(change) && !isTaken ? .waiting : .undone
+        }
+    }
+
+    private func fits(_ spot: TextSpot) -> Bool {
+        guard let text = texts[spot.text], spot.start >= 0, spot.length >= 0 else { return false }
+        return spot.start <= text.count && spot.length <= text.count - spot.start
+    }
+
+    /// The words it is about are where it says.
+    private func hasPlace(_ change: AgentChange) -> Bool {
+        let words = Array(change.find.utf8)
+        guard !words.isEmpty, change.spot.length == words.count, fits(change.spot) else { return false }
+        return Array(text(change.spot.text)[change.spot.range]) == words
     }
 
     /// Hashes prove each text, and that taking back each save gives exactly
@@ -140,12 +165,9 @@ extension AgentTurn {
     }
 
     /// The file can be edited by anything that can reach the vault. Every
-    /// offset is checked here so the rest can trust them.
+    /// offset is checked here so the rest can trust them; those of kept changes
+    /// only when they are to wait again (`forget`).
     fileprivate var isWellFormed: Bool {
-        func fits(_ spot: TextSpot) -> Bool {
-            guard let text = texts[spot.text], spot.start >= 0, spot.length >= 0 else { return false }
-            return spot.start <= text.count && spot.length <= text.count - spot.start
-        }
         func inOrder(_ ranges: [Range<Int>]) -> Bool {
             zip(ranges, ranges.dropFirst()).allSatisfy { $0.upperBound <= $1.lowerBound }
         }
@@ -153,13 +175,8 @@ extension AgentTurn {
               Set(changes.map(\.id)).count == changes.count
         else { return false }
         let ids = Set(changes.map(\.id))
-        let placeable = self.placeable
-        for change in placeable {
-            guard fits(change.spot), change.spot.length > 0, change.spot.length == change.find.utf8.count,
-                  text(change.spot.text)[change.spot.range].elementsEqual(change.find.utf8)
-            else { return false }
-        }
-        for group in Dictionary(grouping: placeable, by: { [$0.path, $0.spot.text] }).values {
+        guard waiting.allSatisfy(hasPlace) else { return false }
+        for group in Dictionary(grouping: waiting, by: { [$0.path, $0.spot.text] }).values {
             guard inOrder(group.map(\.spot.range).sorted { $0.lowerBound < $1.lowerBound }) else { return false }
         }
         guard (undone ?? []).allSatisfy({ texts[$0.from] != nil && ids.isSuperset(of: $0.changes) }) else { return false }
