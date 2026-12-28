@@ -390,8 +390,8 @@ public struct ResolvedRefresh: Equatable, Sendable {
     public var maxTokens = 30_000
 }
 
-/// The user's choices only. Fingerprints, last runs and the timer itself
-/// belong to the checker, not to this file.
+/// The user's choices only. Fingerprints and last runs are in `RefreshLedger`,
+/// and what wakes the jobs is the app's.
 public struct RefreshSettings: SettingsGroup {
     /// Changed jobs only, by job id.
     public var jobs = SettingsMap<RefreshChoice>()
@@ -403,8 +403,10 @@ public struct RefreshSettings: SettingsGroup {
     public static let defaultJobs: [String: ResolvedRefresh] = [
         "embed": .init(when: .daily(hour: 23, weekdaysOnly: false)),
         "summarize": .init(when: .afterQuiet(minutes: 10), skipIfEditedWithinMinutes: 0),
-        "voice": .init(when: .weekly(weekday: 1, hour: 21)),
-        "skills": .init(when: .whenChanged, skipIfEditedWithinMinutes: 0, maxTokens: 0),
+        // Off until the person turns it on: it sends what they wrote to a model.
+        "voice": .init(paused: true, when: .weekly(weekday: 1, hour: 21), oldAfterHours: 336),
+        "skills": .init(when: .whenChanged, skipIfEditedWithinMinutes: 0, oldAfterHours: 0, maxTokens: 0),
+        "linkedNotes": .init(when: .every(minutes: 60), skipIfEditedWithinMinutes: 0, maxTokens: 0),
     ]
 
     public func resolved(_ job: String) -> ResolvedRefresh {
