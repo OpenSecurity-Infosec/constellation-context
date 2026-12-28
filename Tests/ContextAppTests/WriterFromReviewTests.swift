@@ -415,6 +415,29 @@ import Testing
         #expect(choices.takenOut(f.places("Now.md")) == ["Third.md"] && choices.takenOut(f.places("Then.md")) == ["Else.md"])
     }
 
+    /// The look at the files sees the page before it is renamed, and is over
+    /// when a new page has its name and choices of its own.
+    @Test func aRenameWhileTheFilesAreLookedAtMixesUpNoPages() async throws {
+        let f = Folder()
+        defer { f.end() }
+        for name in ["Now", "Other", "Third"] { try f.write(name, name + ".md") }
+        let choices = WriterChoices(file: nil)
+        var isDone = false
+        choices.whileFollowing = {
+            guard !isDone else { return }
+            isDone = true
+            try f.move("Now.md", "Then.md")
+            WriterChoices.renamed(f.vault.url(forRelativePath: "Now.md"), to: f.vault.url(forRelativePath: "Then.md"))
+            try f.write("new", "Now.md")
+            choices.change(f.places("Now.md"), marks: [:]) { $0.takenOut.append("Third.md") }
+        }
+        // The page has no mark yet, so nothing else says that it changed.
+        await f.takeOut("Other.md", on: "Now.md", choices)
+        await choices.followFiles(in: f.vault)
+        #expect(isDone && choices.takenOut(f.places("Now.md")) == ["Third.md"])
+        #expect(choices.takenOut(f.places("Then.md")) == ["Other.md"])
+    }
+
     @Test func aPageThatHasNotHeardOfItsNewNameCanPutEverythingBack() async throws {
         let f = Folder()
         defer { f.end() }
