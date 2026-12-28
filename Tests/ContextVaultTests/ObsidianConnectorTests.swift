@@ -131,6 +131,31 @@ import Testing
         }
     }
 
+    @Test func onlyANoteThatIsReallyGoneIsNotFound() async throws {
+        let (c, root) = try fixture(), fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        func problem(_ connector: ObsidianConnector) async -> VaultError? {
+            do { _ = try await connector.read(VaultNoteRef(vaultID: "obs", noteID: "Projects/Alpha/Plan.md")) } catch { return error as? VaultError }
+            return nil
+        }
+        func isUnavailable(_ error: VaultError?) -> Bool { if case .unavailable = error { true } else { false } }
+        // Its disk is not there. Also for one that is made meanwhile.
+        let away = root.deletingLastPathComponent().appendingPathComponent(root.lastPathComponent + "-away")
+        try fm.moveItem(at: root, to: away)
+        #expect(await isUnavailable(problem(c)))
+        #expect(await isUnavailable(problem(ObsidianConnector(id: "obs", displayName: "Notes", root: root))))
+        try fm.moveItem(at: away, to: root)
+        #expect(await problem(c) == nil)
+        // There, but it can't be read.
+        let plan = root.appendingPathComponent("Projects/Alpha/Plan.md")
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: plan.path)
+        #expect(await isUnavailable(problem(c)))
+        try fm.removeItem(at: plan)
+        #expect(await problem(c) == .notFound)
+        try fm.removeItem(at: root.appendingPathComponent("Projects"))
+        #expect(await problem(c) == .notFound)
+    }
+
     @Test func newNotesGoWhereObsidianSaysAndConfigIsUntouched() async throws {
         let (c, root) = try fixture()
         let config = snapshot(root).filter { $0.key.hasPrefix(".obsidian") }

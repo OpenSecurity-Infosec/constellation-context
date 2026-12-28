@@ -558,6 +558,28 @@ private final class Bench {
         #expect(try ledger.records(skill: "client-report").map(\.vault) == ["b"])
     }
 
+    /// The other vault has the same words as an edit made over there. For the
+    /// vault the copy is from, that edit is still an edit.
+    @Test func lookingFromAnotherVaultLearnsNothing() throws {
+        let bench = try Bench(), targets = bench.copies.targets
+        let mine = SkillCopies(ledger: bench.ledger, targets: targets, vault: "a"), others = SkillCopies(ledger: bench.ledger, targets: targets, vault: "b")
+        let skill = try bench.skill()
+        try mine.setEnabled("claude-code", true)
+        #expect(try mine.update(skill, target: "claude-code") == .copied)
+        let edited = try bench.write("client-report/SKILL.md", "---\nname: client-report\ndescription: Write a client report.\n---\nEdited there.\n", in: bench.claude)
+        let theirs = SkillSource(name: skill.name, folder: bench.root.appendingPathComponent("second/client-report", isDirectory: true), origin: .madeHere)
+        try bench.write("SKILL.md", try #require(bench.text(edited)), in: theirs.folder)
+        #expect(others.rows(for: theirs).first?.state == .same)
+        #expect(others.sync(theirs)["claude-code"] == .unchanged)
+        #expect(mine.rows(for: skill).first?.state == .editedThere)
+        #expect(mine.sync(skill)["claude-code"] == .kept(.editedThere))
+        // The vault it is from does learn.
+        try bench.write("client-report/SKILL.md", try #require(bench.text(edited)), in: bench.here)
+        #expect(mine.rows(for: skill).first?.state == .same)
+        _ = try bench.skill(body: "One more.")
+        #expect(mine.rows(for: skill).first?.state == .behind)
+    }
+
     @Test func fingerprintSeesNameBytesAndExecutableMark() throws {
         let bench = try Bench()
         let a = try bench.skill("a")

@@ -312,6 +312,60 @@ struct RefreshRunnerTests {
         #expect(peek.retry.withLock { $0 } == Self.at(21, 6, 5))
     }
 
+    @Test("A clock that was a month ahead and is right again does not stop a job", arguments: [RefreshWhen.every(minutes: 60), .daily(hour: 7, weekdaysOnly: false), .weekly(weekday: 1, hour: 21)])
+    func clockPutBack(_ when: RefreshWhen) async throws {
+        let bench = try Bench(FakeRefreshJob(usesModel: false)), runner = bench.runner(), right = Self.at(1, 8)
+        bench.choose { ($0.when, $0.onlyIfChanged) = (when, false) }
+        bench.clock.set(right.addingTimeInterval(30 * 86_400))
+        await runner.run("job")
+        bench.clock.set(right)
+        // Woken every 15 minutes at the latest, as `RefreshCenter` does it.
+        while bench.clock.now < right.addingTimeInterval(8 * 86_400) {
+            _ = await runner.runDue()
+            bench.clock.add(minutes: 15)
+        }
+        #expect(bench.job.sends > 1)
+    }
+
+    /// Waits until it is told to end, whatever else happens.
+    private final class Stuck: RefreshJob {
+        let id = "stuck", title = "", about = "", usesModel = false, times: [RefreshWhen] = []
+        let starts = Mutex(0)
+        private let ends = AsyncStream.makeStream(of: Void.self)
+        func end() { ends.continuation.finish() }
+        func read(_ question: RefreshQuestion) async throws -> RefreshReading {
+            starts.withLock { $0 += 1 }
+            for await _ in ends.stream {}
+            return RefreshReading([RefreshInput(id: "a", hash: "1")])
+        }
+        func run(_ reading: RefreshReading, _ spent: RefreshSpent) async throws -> RefreshDone { RefreshDone(changes: 3) }
+    }
+
+    @Test("A job that never ends counts as failed, holds no other up and is not started twice", .timeLimit(.minutes(1)))
+    func neverEnds() async throws {
+        let stuck = Stuck(), other = FakeRefreshJob(usesModel: false), clock = RefreshClock(Self.at(21, 6)), ledger = try RefreshLedger(path: nil, vaultRoot: URL(fileURLWithPath: "/tmp/v"))
+        var rules = RefreshSettings()
+        for id in [stuck.id, other.id] { rules.jobs[id] = RefreshChoice(); rules.jobs[id]?.when = .every(minutes: 60) }
+        let runner = RefreshRunner(jobs: [stuck, other], ledger: ledger, rules: { [rules] in rules }, now: { clock.now }, calendar: { Self.calendar }, limit: .milliseconds(200))
+        defer { stuck.end() }
+        _ = await runner.runDue()
+        for hour in 7...9 {
+            clock.set(Self.at(21, hour))
+            _ = await runner.runDue()
+        }
+        #expect(try ledger.runs(job: other.id).count == 3)
+        #expect(stuck.starts.withLock { $0 } == 1)
+        #expect(try ledger.runs(job: stuck.id) == [RefreshRun(at: Self.at(21, 7), outcome: .failed, reason: .failed)])
+        let state = await runner.states().first
+        #expect(state?.isRunning == false && state?.past.failures == 1)
+
+        // It does end after all, and says how it went.
+        stuck.end()
+        for _ in 0..<2_000 where try ledger.runs(job: stuck.id).count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try ledger.runs(job: stuck.id).first?.changes == 3)
+        #expect(await runner.run(stuck.id)?.outcome == .unchanged)
+    }
+
     @Test("Only the last runs are kept")
     func most() throws {
         let ledger = try RefreshLedger(path: nil, vaultRoot: URL(fileURLWithPath: "/tmp/v"))

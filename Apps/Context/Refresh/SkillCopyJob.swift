@@ -23,7 +23,10 @@ struct SkillCopyJob: RefreshJob {
     func read(_ question: RefreshQuestion) async throws -> RefreshReading {
         guard let shelf = await shelf() else { return RefreshReading([]) }
         let copies = try await shelf.ownCopies()
-        return RefreshReading(copies.map { RefreshInput(id: "\($0.app)/\($0.skill)", hash: $0.mark) }, reason: copies.contains(where: \.waitsForYes) ? .scripts : nil, kept: copies)
+        return RefreshReading(
+            copies.map { RefreshInput(id: "\($0.app)/\($0.skill)", hash: $0.mark) }, reason: copies.contains(where: \.waitsForYes) ? .scripts : nil,
+            // Behind although the skill here is as it was: an edit over there was taken back.
+            hasWork: copies.contains(where: \.canBringUp), kept: copies)
     }
 
     func run(_ reading: RefreshReading, _ spent: RefreshSpent) async throws -> RefreshDone {

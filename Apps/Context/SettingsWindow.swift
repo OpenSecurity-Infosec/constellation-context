@@ -18,7 +18,7 @@ final class SettingsWindowController {
                 saved: { try? HiddenList.standard.entries() }
             ),
             turnAgentNamesProvider: {
-                Workspace(vault: SettingsWindowController.baseVault).agentTurns().turns.map(\.agent)
+                SettingsWindowController.turns.map(\.agent)
             }
         ),
         live: true
@@ -28,6 +28,9 @@ final class SettingsWindowController {
             URL(fileURLWithPath: $0, isDirectory: true)
         } ?? BaseVault.defaultRoot)
     }
+
+    /// Asked on the main thread, so it hardly waits for another program.
+    private static var turns: [AgentTurn] { Workspace(vault: baseVault).agentTurns(patience: .milliseconds(200)).turns }
 
     let window: NSWindow
     let model: SettingsPanelModel
@@ -40,7 +43,7 @@ final class SettingsWindowController {
             // "Last here" and "This week" come from the turns on record.
             model.writing = .live { SettingsWindowController.baseVault }
             model.refresh = .live
-            model.turnsProvider = { Workspace(vault: SettingsWindowController.baseVault).agentTurns().turns }
+            model.turnsProvider = { SettingsWindowController.turns }
         }
         let window = SettingsNSWindow(
             contentRect: NSRect(origin: .zero, size: WindowPlacement.fittedSize(in: WindowPlacement.primaryVisible)),

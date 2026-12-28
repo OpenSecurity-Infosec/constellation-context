@@ -94,7 +94,7 @@ public final class SkillCopies: Sendable {
 
     // MARK: - Reading
 
-    /// Changes nothing in any app. A copy of Context's that is the same again,
+    /// Changes nothing in any app. This vault's copy that is the same again,
     /// because somebody made one edit on both sides, is learned as it is now:
     /// it can be taken away then, and the next edit here is one edit.
     public func rows(for skill: SkillSource) -> [SkillCopyRow] {
@@ -289,9 +289,10 @@ public final class SkillCopies: Sendable {
     private func remember(_ skill: SkillSource, _ target: any SkillTarget, _ here: SkillSnapshot) throws {
         // Only a copy Context wrote is learned. One it did not write stays unrecorded,
         // so turning the app off never removes it.
-        guard let record = try ledger.record(skill: skill.name, target: target.id), record.sentHash != here.fingerprint else { return }
-        // Looking doesn't make it another vault's.
-        try ledger.remember(skill: skill.name, target: target.id, sentHash: here.fingerprint, vault: record.vault)
+        // One of another vault isn't learned either: that vault would take an
+        // edit made over there for its own old copy, and write over it.
+        guard let record = try ledger.record(skill: skill.name, target: target.id), record.vault == vault, record.sentHash != here.fingerprint else { return }
+        try ledger.remember(skill: skill.name, target: target.id, sentHash: here.fingerprint, vault: vault)
     }
 
     /// Checks, then writes the copy next to its place and swaps it in.
