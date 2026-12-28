@@ -180,6 +180,17 @@ public enum PartsPlanner {
         return plan
     }
 
+    /// The pages that show how the person writes and may go, by the same rules
+    /// and with the same reasons, in the order they came in. For what is about
+    /// nobody: give it a page without a text, and no page about a client passes.
+    public static func learnable(_ reading: PartsReading, rules: PartsRules) -> [PartsSource] {
+        let gate = Gate(reading, rules: rules)
+        return reading.sources.filter { $0.kind == .page && gate.isLearnedFrom($0) && gate.refusal(of: $0) == nil }
+    }
+
+    /// Whether a text names one of the clients.
+    public static func namesClient(_ text: String, clients: [String]) -> Bool { !ClientNames(clients).found(in: text).isEmpty }
+
     /// Less than this shows no voice.
     static let leastWords = 60
 
