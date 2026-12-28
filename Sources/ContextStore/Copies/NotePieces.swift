@@ -23,6 +23,11 @@ public struct NotePiece: Equatable, Sendable {
 
     func says(_ other: NotePiece) -> Bool { words.isSame(as: other.words) }
 
+    /// How many bytes are only in one of the two.
+    static func apart(_ first: String, _ second: String) -> Int {
+        ByteDiff.hunks(from: Array(first.utf8), to: Array(second.utf8)).reduce(0) { $0 + $1.old.count + $1.new.count }
+    }
+
     static func trimmed(_ text: String) -> String {
         var end = text.endIndex
         while end > text.startIndex, text[text.index(before: end)].isWhitespace { end = text.index(before: end) }
@@ -41,7 +46,9 @@ public struct NotePieces: Sendable {
     public let cut: Int
     /// The headings below the title, in their order. The first one has level 0
     /// when nothing is above it: it starts a piece wherever the text is cut.
-    let marks: [(key: String, level: Int)]
+    /// `body` is a line break and the words down to the next heading, if there
+    /// are enough to know them by.
+    let marks: [(key: String, level: Int, body: String?)]
 
     /// Deeper than any heading: every paragraph is a piece, with the heading
     /// right above it if it has one.
@@ -71,21 +78,23 @@ public struct NotePieces: Sendable {
         head = (document.header ?? "") + lines[..<start].joined()
 
         let below = headings.filter { $0.key >= start }, sorted = below.values.sorted()
-        marks = below.keys.sorted().compactMap { line in
-            let key = PieceMatch.key(Self.heading(lines[line]))
-            return key.isEmpty ? nil : (key, line == start ? 0 : below[line] ?? 0)
+        let places = below.keys.sorted()
+        marks = zip(places, places.dropFirst() + [lines.count]).compactMap { line, next in
+            let key = PieceMatch.key(Self.heading(lines[line])), body = lines[(line + 1)..<next].filter { !Self.isBlank($0) }.joined()
+            return key.isEmpty ? nil : (key, line == start ? 0 : below[line] ?? 0, body.utf8.count { $0 == 0x20 } < 3 ? nil : "\n" + NotePiece.trimmed(body))
         }
         let level = cut ?? sorted.first { level in sorted.count { $0 == level } > 1 } ?? sorted.first ?? Self.paragraphs
         self.cut = level
         var cuts = level < Self.paragraphs ? below.filter { $0.value <= level }.keys.sorted() : []
         if cuts.isEmpty {
-            // Paragraphs. A fence with blank lines in it is one.
+            // Paragraphs. A fence with blank lines in it is one, and a line
+            // such as "Password:" belongs to what it announces.
             let fenced = Self.fenced(lines)
-            var isBelowHeading = false
+            var isAnnounced = false
             for index in lines.indices.dropFirst(start) where !Self.isBlank(lines[index]) {
                 let isHeading = below[index] != nil
-                if index > start, isHeading || (Self.isBlank(lines[index - 1]) && !fenced.contains(index) && !isBelowHeading) { cuts.append(index) }
-                isBelowHeading = isHeading
+                if index > start, isHeading || (Self.isBlank(lines[index - 1]) && !fenced.contains(index) && !isAnnounced) { cuts.append(index) }
+                isAnnounced = isHeading || !fenced.contains(index) && lines[index].trimmingCharacters(in: Self.aroundWords).last.map { ":：".contains($0) } ?? false
             }
         }
         if start < lines.count, cuts.first != start { cuts.insert(start, at: 0) }
@@ -135,6 +144,8 @@ public struct NotePieces: Sendable {
 
     static func isBlank(_ line: String) -> Bool { line.allSatisfy(\.isWhitespace) }
 
+    private static let aroundWords = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "*_`"))
+
     /// The words of a line without a heading's marks.
     static func heading(_ line: String) -> String {
         var words = line.trimmingCharacters(in: .whitespacesAndNewlines)[...]
@@ -172,7 +183,8 @@ public struct NotePieces: Sendable {
 }
 
 /// Which piece of a note each piece of its copy stands for: the same words, the
-/// same heading, or else most of the same words. So a piece that was moved or
+/// same heading, or else most of the same words. Where a heading is there more
+/// than once it alone says nothing. So a piece that was moved or
 /// got another heading is still known.
 public struct PieceMatch: Equatable, Sendable {
     /// For each piece of the copy the piece of the note, if there is one.
@@ -180,7 +192,10 @@ public struct PieceMatch: Equatable, Sendable {
     /// The pieces of the copy that stand in another order than in the note.
     public let moved: Set<Int>
 
-    public init(note: [NotePiece], copy: [NotePiece]) {
+    public init(note: [NotePiece], copy: [NotePiece]) { self.init(note: note, copy: copy) { _ in nil } }
+
+    /// `was` gives what a piece of the copy was made from, where that is known.
+    init(note: [NotePiece], copy: [NotePiece], was: (Int) -> NotePiece?) {
         var mine = [Int?](repeating: nil, count: copy.count), free = Set(note.indices)
         func pair(_ index: Int, _ other: Int?) {
             guard let other else { return }
@@ -189,10 +204,44 @@ public struct PieceMatch: Equatable, Sendable {
         }
         let same = Dictionary(grouping: note.indices) { note[$0].words }
         for (index, piece) in copy.enumerated() { pair(index, same[piece.words]?.first { free.contains($0) && note[$0].says(piece) }) }
-        let headed = Dictionary(grouping: free.sorted()) { note[$0].heading.map(Self.key) ?? "" }
-        for (index, piece) in copy.enumerated() where mine[index] == nil {
-            guard let key = piece.heading.map(Self.key), !key.isEmpty else { continue }
-            pair(index, headed[key]?.first { free.contains($0) })
+        let mineBy = Self.byHeading(note), theirsBy = Self.byHeading(copy)
+        for (key, new) in theirsBy {
+            guard let old = mineBy[key] else { continue }
+            if new.count == 1, old.count == 1 {
+                if mine[new[0]] == nil, free.contains(old[0]) { pair(new[0], old[0]) }
+                continue
+            }
+            // The same heading more than once: the words tell which is which,
+            // and then the heading above. If neither does, the piece is a new
+            // one, so that nothing is lost for it.
+            func above(_ index: Int, _ all: [NotePiece], _ headed: [String: [Int]]) -> String? {
+                for before in stride(from: index - 1, through: 0, by: -1) {
+                    if let key = all[before].heading.map(Self.key), headed[key]?.count == 1 { return key }
+                }
+                return nil
+            }
+            let newAbove = new.map { above($0, copy, theirsBy) }, oldAbove = old.map { above($0, note, mineBy) }
+            let words = WordIndex(old.map { note[$0].body }, all: true)
+            var pairs: [(score: Double, new: Int, old: Int)] = []
+            for at in new.indices where mine[new[at]] == nil {
+                let alike = words.alike(copy[new[at]].body, atLeast: 0.4).filter { free.contains(old[$0.text]) }.sorted { $0.likeness > $1.likeness }
+                let made = alike.count > 1 ? was(new[at]) : nil
+                for (rank, one) in alike.enumerated() {
+                    let text = note[old[one.text]].words, piece = copy[new[at]].words
+                    // The one that came from this copy, whatever was written in it since.
+                    let isTaken = rank < 4 && made.map { NotePiece.apart(text, piece) < NotePiece.apart(text, $0.words) } ?? false
+                    pairs.append((one.likeness + (newAbove[at] == oldAbove[one.text] ? 0.15 : 0) + (isTaken ? 1 : 0), at, one.text))
+                }
+            }
+            for one in pairs.sorted(by: { ($1.score, $0.new, $0.old) < ($0.score, $1.new, $1.old) }) where mine[new[one.new]] == nil && free.contains(old[one.old]) {
+                let isUnclear = pairs.contains { $0.new == one.new && $0.old != one.old && $0.score > one.score - 0.05 && free.contains(old[$0.old]) }
+                if !isUnclear { pair(new[one.new], old[one.old]) }
+            }
+            for at in new.indices where mine[new[at]] == nil {
+                let same = old.indices.filter { oldAbove[$0] == newAbove[at] }
+                guard same.count == newAbove.count(where: { $0 == newAbove[at] }) else { continue }
+                pair(new[at], same.first { free.contains(old[$0]) }.map { old[$0] })
+            }
         }
         let left = free.sorted(), new = copy.indices.filter { mine[$0] == nil }, words = WordIndex(new.isEmpty ? [] : left.map { note[$0].text })
         var pairs: [(likeness: Double, copy: Int, note: Int)] = []
@@ -209,6 +258,12 @@ public struct PieceMatch: Equatable, Sendable {
     /// Two headings with this in common are the same one.
     static func key(_ heading: String) -> String {
         heading.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+    }
+
+    private static func byHeading(_ pieces: [NotePiece]) -> [String: [Int]] {
+        var out = Dictionary(grouping: pieces.indices) { pieces[$0].heading.map(key) ?? "" }
+        out[""] = nil
+        return out
     }
 
     /// All but the longest run that is in the note's order.

@@ -253,6 +253,174 @@ private func file(_ original: String = copyNote, _ reply: String = attackReply, 
         #expect(try #require(CopyTaking(note: more, file: copied).taking(0, at: .own)).text.contains(secret))
     }
 
+    /// A later copy is made from the note with the person's words in it.
+    @Test func whatWasWrittenBetweenTwoCopiesStays() throws {
+        let first = try file()
+        let now = copyNote.replacingOccurrences(of: "What we tested and when", with: "What we tested and when, and my own words")
+            .replacingOccurrences(of: "## What to fix", with: "## My part\nWritten this morning\n\n## What to fix")
+        let second = try file(now, "## Summary\nTested, and my own words too\n\n## My part\nThis morning\n\n## What to fix\nTwo things for Tom\n")
+        let taking = CopyTaking(note: now, file: first, others: [second]), all = try #require(taking.takingAll())
+        #expect(all.keptYours && all.text.contains("and my own words") && all.text.contains("## My part\nWritten this morning"))
+        #expect(!all.text.contains("Findings, worst first"))
+        // What the second AI made of them holds them too.
+        let taken = try #require(CopyTaking(note: now, file: second, others: [first]).takingAll()).text
+        let both = try #require(CopyTaking(note: taken, file: first, others: [second]).takingAll()).text
+        #expect(both.contains("Tested, and my own words too") && both.contains("## My part\nThis morning"))
+        // But not what it made of words that were there all along.
+        #expect(!both.contains("Two things for Tom"))
+        // A copy of the same text has nothing of the person's.
+        let twin = try file(copyNote, "## Summary\nTested in January\n"), other = try #require(CopyTaking(note: copyNote, file: twin).taking(0, at: .own)).text
+        #expect(try #require(CopyTaking(note: other, file: first, others: [twin]).takingAll()).text == CopyTaking(note: copyNote, file: first).takingAll()?.text)
+    }
+
+    /// Whatever stays of a password stays readable as one, so that the next
+    /// question sends it blacked out too.
+    @Test(arguments: [
+        "| Name | Password |\n| --- | --- |\n| guest | none |\n| admin | Tr0ub4dor&3xyz |",
+        "| Name | Passwort |\n|---|---|\n| admin | Tr0ub4dor&3xyz |\n| root | Tr0ub4dor&4xyz |",
+        "Password:\nTr0ub4:dor&3xyz", "Password:\nTr0ub4=dor&3xyz", "Password:\n\nTr0ub4dor&3xyz", "**Password:**\n\nTr0ub4dor&3xyz", "Password\n\nTr0ub4dor&3xyz",
+        "name: DB_PASSWORD\nvalue: Tr0ub4dor&3xyz", "name,password\nguest,\nadmin,Tr0ub4dor&3xyz", "```\nuser: admin\npassword: Tr0ub4dor&3xyz\n```", "The box. password: Tr0ub4dor&3xyz",
+    ]) func whatGivesAPasswordAwayStaysWithIt(_ secret: String) throws {
+        func isSafe(_ text: String) -> Bool { !BlackOut.cover(text).text.contains("dor&") }
+        let headed = "# Halden lab\n\n## Access\nThe box is in the rack by the door\n\n\(secret)\n\nAsk Priya\n\n## What to fix\nThe guest network\n"
+        let plain = "Halden lab\n\nThe box is in the rack by the door\n\n\(secret)\n\nAsk Priya for the key to the room\n"
+        let replies = [
+            (headed, "## Access\nIn the rack by the door\n\n## What to fix\nThe guest network first\n"), (headed, "## What to fix\nThe guest network first\n"),
+            (plain, "The box is in the rack at the door\n\nPriya has the key to the room\n"), (plain, "One new thing for Tom\n\nAsk Priya for the key to the room\n"),
+            (plain, "The box is in the rack at the door\n\n\(secret.split(separator: "\n")[0])\n\nAsk Priya for the key to the room\n"),
+        ]
+        for (note, reply) in replies {
+            #expect(isSafe(note), "or else this shows nothing")
+            let copied = try file(note, reply), taking = CopyTaking(note: note, file: copied)
+            var results = [taking.takingAll()]
+            for index in taking.pieces.changed.pieces.indices {
+                results += [.own, .end].map { taking.taking(index, at: $0) }
+                results += taking.pieces.now.pieces.enumerated().map { taking.taking(index, at: .above(words: $1.words, near: $0)) }
+            }
+            for result in results.compactMap({ $0 }) {
+                #expect(isSafe(result.text) && result.text.components(separatedBy: "\n").contains { $0.contains("dor&3xyz") }, "\(result.text)")
+                // And from there on.
+                let next = CopyTaking(note: result.text, file: copied)
+                if let all = next.takingAll() { #expect(isSafe(all.text) && all.text.contains("dor&3xyz"), "\(all.text)") }
+            }
+        }
+    }
+
+    @Test func aRowStaysWithTheNamesOfItsColumns() throws {
+        let note = "# Halden lab\n\n## Access\nIn the rack\n\n| Name | Password |\n| --- | --- |\n| guest | none |\n| admin | Tr0ub4dor&3xyz |\n\n## What to fix\nThe guest network\n"
+        let copied = try file(note, "## Access\nBy the door\n\n## What to fix\nThe guest network\n"), one = try #require(CopyTaking(note: note, file: copied).taking(0, at: .own))
+        #expect(one.keptHidden && one.text.contains("## Access\nBy the door\n\n| Name | Password |\n| --- | --- |\n| admin | Tr0ub4dor&3xyz |\n\n## What"))
+        #expect(!CopyTaking(note: one.text, file: copied).changes(0))
+    }
+
+    /// Text above the first heading would be read as part of a piece above it.
+    @Test func anOpeningStaysAboveWhatIsPutAtTheTop() throws {
+        let intro = "Priya asked for this in January, after the switch in the office had failed twice in a week."
+        let note = "# Larkspur report\n\n\(intro)\n\n## Summary\nWhat we tested\n"
+        let copied = try file(note, "\(intro)\n\n## One evening\nFour steps\n\n## Summary\nWhat we tested\n"), taking = CopyTaking(note: note, file: copied)
+        let top = try #require(taking.taking(1, at: .above(words: intro)))
+        #expect(top.text == note.replacingOccurrences(of: "## Summary", with: "## One evening\nFour steps\n\n## Summary"))
+        #expect(CopyTaking(note: top.text, file: copied).takingAll() == nil)
+        // The person's own heading above it: the opening is part of that now.
+        let under = note.replacingOccurrences(of: intro, with: "## One evening\nFour steps\n\n" + intro), again = CopyTaking(note: under, file: copied)
+        #expect(!again.changes(1))
+        #expect(try #require(again.takingAll()).text.components(separatedBy: "## One evening").count == 2)
+        // One that moves goes no further down than the first heading.
+        let moved = CopyTaking(note: note, file: try file(note, "\(intro) Tom did it.\n\n## Summary\nWhat we tested\n"))
+        #expect(try #require(moved.taking(0, at: .end)).text == note.replacingOccurrences(of: intro, with: intro + " Tom did it."))
+    }
+
+    /// The copy and what it was made from have the same words.
+    @Test func aTakenPieceThatDiffersInAMarkIsNotPutInTwice() throws {
+        let note = "# Larkspur report\n\n## Summary\nWhat we tested, and when\nIn January\n\n### Notes\nThe lab is on the first floor\n"
+        let copied = try file(note, "## Summary\nWhat we tested and when\nIn January\n\n## Notes\nThe lab is on the first floor\n")
+        let all = try #require(CopyTaking(note: note, file: copied).takingAll()).text
+        for (find, replace) in [("tested and when", "tested and when, Tom"), ("In January", "In January, Tom"), ("first floor", "first floor, Tom")] {
+            let taking = CopyTaking(note: all.replacingOccurrences(of: find, with: replace), file: copied)
+            #expect(!taking.changes(0) && !taking.changes(1) && taking.takingAll() == nil, "\(find)")
+        }
+    }
+
+    @Test func ofTwoWithTheSameHeadingTheWordsTellWhichItIs() throws {
+        let note = "# Week\n\n## Monday\nIn the office\n\n## Notes\nThe badge reader is open to everyone\n\n## Tuesday\nIn the lab\n\n## Notes\nPriya wants the switch report before Friday noon\n"
+        let less = "## Monday\nIn the office\n\n## Tuesday\nIn the lab\n\n## Notes\nThe switch report goes to Priya before Friday noon\n"
+        let one = try #require(CopyTaking(note: note, file: try file(note, less)).taking(2, at: .own)).text
+        #expect(one == note.replacingOccurrences(of: "Priya wants the switch report before", with: "The switch report goes to Priya before"))
+        // The two days change places.
+        let swapped = "## Tuesday\nIn the lab\n\n## Notes\nThe switch report goes to Priya before Friday noon\n\n## Monday\nIn the office\n\n## Notes\nAnyone can open the badge reader\n"
+        let taking = CopyTaking(note: note, file: try file(note, swapped))
+        #expect(taking.match.mine == [2, 3, 0, 1])
+        // In quite other words, the heading above tells.
+        let other = "## Tuesday\nIn the lab\n\n## Notes\nWrite it up\n\n## Monday\nIn the office\n\n## Notes\nLock doors\n"
+        #expect(CopyTaking(note: note, file: try file(note, other)).match.mine == [2, 3, 0, 1])
+        // Nothing tells: it is a new one, and no other goes for it.
+        let lone = CopyTaking(note: note, file: try file(note, "## Notes\nWrite it up\n"))
+        #expect(lone.match.mine == [nil])
+        #expect(try #require(lone.taking(0, at: .end)).text == note + "\n## Notes\nWrite it up\n")
+        // All alike but for their order.
+        let same = "# T\n\n## Notes\none\n\n## Notes\ntwo\n"
+        #expect(CopyTaking(note: same, file: try file(same, "## Notes\nuno\n\n## Notes\ndue\n")).match.mine == [0, 1])
+    }
+
+    @Test func aPartThatMovedUnderAnotherHeadingIsNotLost() throws {
+        let note = "# Larkspur report\n\n## Findings\nWhat we found\n\n### Guest Wi-Fi\nIt reaches the admin page\n\n### Admin page\nIt has its first password\n\n## The end\nThanks\n"
+        let copied = try file(note, "## Wireless\nIt reaches the admin page\n\n## Findings\nOne thing\n\n### Admin page\nIt has its first password\n\n## The end\nThanks\n")
+        let taking = CopyTaking(note: note, file: copied)
+        #expect(taking.pieces.changed.pieces[1].heading == "Findings")
+        #expect(try #require(taking.taking(1, at: .own)).text == note.replacingOccurrences(of: "What we found", with: "One thing"))
+    }
+
+    /// Two copies, headings that are there twice, an opening and a password:
+    /// typing and taking in any order loses nothing of the person's, puts
+    /// nothing in twice and leaves no password for an AI to read.
+    @Test func anyOrderOfTwoCopiesAndTypingIsSafe() throws {
+        var random = Seeded(seed: 53)
+        let secrets = ["password: Tr0ub4dor&3xyz", "| Name | Password |\n| --- | --- |\n| admin | Tr0ub4dor&3xyz |", "Password:\n\nTr0ub4:dor&3xyz", "name: DB_PASSWORD\nvalue: Tr0ub4dor&3xyz"]
+        for round in 0..<250 {
+            let isPlain = round % 4 == 0, hash = isPlain ? "" : "## ", secret = secrets[round % secrets.count]
+            let start = "# Halden lab\n\nPriya asked for all of this in January, after the switch had failed.\n\n\(hash)Access\nThe rack is by the door\n\n\(secret)\n\n\(hash)Notes\nThe badge reader is open to everyone\n\n\(hash)Tuesday\nIn the lab with Tom\n\n\(hash)Notes\nThe switch report has to be there on Friday\n"
+            /// Some pieces left out, some in other words, in another order.
+            func reply(_ now: String, _ mark: String) -> String {
+                var left = NotePieces(now).pieces.filter { !$0.text.contains("dor&") || Bool.random(using: &random) }.map { piece -> String in
+                    var lines = piece.words.components(separatedBy: "\n").filter { !$0.contains("dor&") }
+                    if Int.random(in: 0..<3, using: &random) > 0, let last = lines.indices.last { lines[last] += " \(mark)\(Int.random(in: 0..<9, using: &random))" }
+                    return lines.joined(separator: "\n")
+                }
+                if left.count > 2, Bool.random(using: &random) { left.remove(at: Int.random(in: 0..<left.count, using: &random)) }
+                if Bool.random(using: &random) { left.insert("\(hash)New \(mark)\nFour steps for \(mark)", at: Int.random(in: 0...left.count, using: &random)) }
+                if Bool.random(using: &random), left.count > 1 { left.swapAt(left.count - 1, left.count - 2) }
+                return left.joined(separator: "\n\n")
+            }
+            var now = start, own: [String] = [], copies = [try file(start, reply(start, "north"))]
+            for step in 0..<6 {
+                if Bool.random(using: &random) {
+                    let word = "mine\(own.count)x", lines = now.components(separatedBy: "\n"), at = Int.random(in: 2..<lines.count, using: &random)
+                    if !lines[at].contains("dor&"), !lines[at].contains("|"), !lines[at].lowercased().contains("password") {
+                        now = (lines[..<at] + [lines[at].isEmpty ? "\n\(word)\n" : lines[at] + " " + word] + lines[(at + 1)...]).joined(separator: "\n")
+                        own.append(word)
+                    }
+                }
+                if step == 2 { copies.insert(try file(now, reply(now, "south")), at: 0) }
+                let pick = Int.random(in: 0..<copies.count, using: &random), others = copies.enumerated().filter { $0.offset != pick }.map(\.element)
+                let taking = CopyTaking(note: now, file: copies[pick], others: others), theirs = taking.pieces.changed.pieces
+                let index = Int.random(in: 0..<theirs.count, using: &random), place: CopyPlace = [.own, .end, .above(words: taking.pieces.now.pieces[0].words)][Int.random(in: 0..<3, using: &random)]
+                let isAll = Int.random(in: 0..<4, using: &random) == 0
+                guard let done = isAll ? taking.takingAll() : taking.taking(index, at: place) else { continue }
+                // A line the second copy left out or that stood in a piece it took over may go only when it was in that copy.
+                let mayGo = pick < copies.count - 1 ? Set(own.filter { copies[pick].original.contains($0) }) : []
+                for word in own where !mayGo.contains(word) { #expect(done.text.contains(word), "round \(round): \(word) of\n\(now)\nis not in\n\(done.text)") }
+                own.removeAll { !done.text.contains($0) }
+                // Typing may have parted it from its label: then every AI reads it anyway.
+                if now.contains("dor&"), !BlackOut.cover(now).text.contains("dor&") {
+                    #expect(done.text.contains("dor&3xyz") && !BlackOut.cover(done.text).text.contains("dor&"), "round \(round):\n\(now)\nbecame\n\(done.text)")
+                }
+                let new = theirs.filter { $0.words.hasPrefix("## New") }
+                for piece in new { #expect(done.text.components(separatedBy: "\n").count { $0 == piece.words.prefix { $0 != "\n" } } <= 1, "round \(round):\n\(done.text)") }
+                now = done.text
+            }
+        }
+    }
+
     @Test func ofTwoThatSayTheSameItGoesToTheOnePointedAt() throws {
         let note = "Kickoff\n\nPriya starts\n\n---\n\nTom comes later\n\n---\n\nThe end\n"
         let taking = CopyTaking(note: note, file: try file(note, note + "\nWho owns the jump box?\n"))
@@ -311,6 +479,30 @@ private func file(_ original: String = copyNote, _ reply: String = attackReply, 
                 out[String(url.path.dropFirst(root.path.count))] = SHA256.hash(data: try Data(contentsOf: url)).description
             }
             return out
+        }
+    }
+
+    /// Whichever line ends in another way than the rest.
+    @Test func undoGivesTheSameBytesBack() throws {
+        let lines = copyNote.components(separatedBy: "\n"), top = NotePieces(copyNote).pieces[0].words
+        for odd in 5..<(lines.count - 1) {
+            let place = try Place(lines.enumerated().map { $1 + ($0 == lines.count - 1 ? "" : $0 == odd || $0 == odd + 1 ? "\n" : "\r\n") }.joined())
+            defer { place.close() }
+            func bytes() throws -> Data { try Data(contentsOf: place.root.appendingPathComponent(place.path)) }
+            func taken(_ command: CopyCommand) throws -> CopyTaken {
+                guard case .taken(let done) = try place.workspace.apply(.copy(command)) else { throw CopyError.noSuchCopy }
+                return done
+            }
+            let copy = try place.make(), before = try bytes()
+            #expect(before.contains(13) && before.count { $0 == 13 } < before.count { $0 == 10 })
+            for command in [CopyCommand.takeAll(copy: copy.id, path: place.path), .take(copy: copy.id, path: place.path, piece: 3, at: .above(words: top))] {
+                let done = try taken(command), after = try bytes(), back = try taken(.putBack(done))
+                #expect(try bytes() == before, "line \(odd)")
+                let again = try taken(.putBack(back))
+                #expect(try bytes() == after, "line \(odd)")
+                _ = try taken(.putBack(again))
+                #expect(try bytes() == before, "line \(odd)")
+            }
         }
     }
 

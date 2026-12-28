@@ -140,6 +140,8 @@ final class CopyModel {
     @ObservationIgnored let note: LibraryItemID
     @ObservationIgnored private let environment: CopyEnvironment
     @ObservationIgnored let undo = UndoManager()
+    /// The step just undone or redone could not be.
+    @ObservationIgnored private var isRefused = false
     /// The window a question about a large job is asked at.
     @ObservationIgnored weak var window: NSWindow?
     /// A note changed, by its place in the vault.
@@ -536,7 +538,13 @@ final class CopyModel {
     }
 
     private func putBack(_ done: CopyTaken, _ name: String) {
-        guard let back = change(.putBack(done)) else { return }
+        guard let back = change(.putBack(done)) else {
+            // Nothing happened, so the same step has to be there again. What is
+            // remembered now is for the other way: `undoLast` goes that way at
+            // once, and nothing else is forgotten.
+            isRefused = true
+            return remember(name) { $0.remember(name) { $0.putBack(done, name) } }
+        }
         remember(name) { $0.putBack(back, name) }
     }
 
@@ -571,8 +579,19 @@ final class CopyModel {
         undo.endUndoGrouping()
     }
 
-    func undoLast() { if undo.canUndo { undo.undo() } }
-    func redoLast() { if undo.canRedo { undo.redo() } }
+    func undoLast() {
+        guard undo.canUndo else { return }
+        isRefused = false
+        undo.undo()
+        if isRefused { undo.redo() }
+    }
+
+    func redoLast() {
+        guard undo.canRedo else { return }
+        isRefused = false
+        undo.redo()
+        if isRefused { undo.undo() }
+    }
 
     // MARK: - Throwing away
 
