@@ -27,6 +27,7 @@ struct ModelsTabView: View {
         Job(raw: "stretch", title: "Stretch a paragraph", detail: "For pulling one shorter, or into plainer words", glyph: nil),
         Job(raw: "lens", title: "Look through a lens", detail: "For the client, and what is risky", glyph: nil),
         Job(raw: "goBig", title: "Try on a copy", detail: "For a whole note told another way, on a copy", glyph: nil),
+        Job(raw: "style", title: "How I write", detail: "For the weekly look at what you wrote, under Refresh", glyph: nil, hasLimit: false),
     ]
 
     /// The older name for `jobs`.
@@ -37,7 +38,8 @@ struct ModelsTabView: View {
         var title: String
         var detail: String
         var glyph: SettingsGlyph?
-        /// False for the writer: how much it may use is set under Writing.
+        /// False when how much it may use is set elsewhere: under Writing, or
+        /// under Refresh.
         var hasLimit = true
         var id: String { raw }
     }

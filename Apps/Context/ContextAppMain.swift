@@ -83,7 +83,9 @@ final class ContextAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             for url in pending { presented = handleSchemeURL(url) || presented }
             if !presented { controller.show() }
         }
+        controller.onFilesChanged = { RefreshCenter.current?.heard($0) }
         controller.startIndex()
+        RefreshCenter.start(for: controller)
         ReaderWarmUp.start()
     }
 

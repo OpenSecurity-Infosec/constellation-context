@@ -139,6 +139,8 @@ final class SkillShelf: Sendable {
     static let mostUses = 5
 
     let vault: BaseVault
+    /// What the list of copies calls this vault: a hash, so no path is in it.
+    private let vaultKey: String
     private let places: SkillPlaces
     private let reader: IndexReader
     /// One at a time, on a thread that may wait for the disk.
@@ -148,6 +150,7 @@ final class SkillShelf: Sendable {
     init(root: URL, places: SkillPlaces) {
         self.places = places
         vault = BaseVault(root: root, hiddenList: places.hiddenList)
+        vaultKey = RefreshInput.hash(Data(vault.root.path.utf8))
         reader = IndexReader(databaseURL: places.index, vaultRoot: vault.root, registry: places.registry, hiddenList: places.hiddenList)
     }
 
@@ -250,7 +253,7 @@ final class SkillShelf: Sendable {
                 hides: { [vault] file, data in
                     guard let hidden = try? vault.hiddenFromAIs() else { return true }
                     return data.map { hidden.hides(file, $0) } ?? hidden.hides(at: file)
-                })
+                }, vault: vaultKey)
             made = new
             return new
         }
@@ -310,11 +313,73 @@ final class SkillShelf: Sendable {
             try copies.setEnabled(app, true)
             _ = try copies.update(source(skill, scripts: scripts), target: app)
         }
+        await tellRefresh(skill)
+    }
+
+    /// A yes to a script changes no file here, so the job that keeps the
+    /// copies hears of it from here.
+    private func tellRefresh(_ skill: String) async {
+        await MainActor.run { RefreshCenter.current?.heard(["Skills/" + skill]) }
+    }
+
+    /// One of the copies Context made from this vault, with a mark that is
+    /// another one when the skill here changes, or whether an AI may see it.
+    struct OwnCopy: Sendable {
+        var skill: String
+        var app: String
+        var state: CopyState?
+        var mark: String
+        /// It is behind, and has scripts the person has not said yes to.
+        var waitsForYes: Bool
+    }
+
+    /// Looking never makes the list of copies.
+    private var hasList: Bool { FileManager.default.fileExists(atPath: places.copies.path) }
+
+    /// Also true when that can't be found out: then the job says so.
+    func hasOwnCopies() async -> Bool {
+        (try? await run { [self] in try hasList && !ownRecords(copies()).isEmpty }) ?? true
+    }
+
+    /// The list is one for all vaults, and a skill of the same name can be in
+    /// two of them. A copy from another vault is left alone, and so is one from
+    /// before the vault was written down, until the person updates it once.
+    private func ownRecords(_ copies: SkillCopies) throws -> [SkillCopyLedger.Record] {
+        try copies.targets.flatMap { try copies.ledger.isEnabled($0.id) ? copies.ledger.records(target: $0.id) : [] }.filter { $0.vault == vaultKey }
+    }
+
+    /// Every copy Context made from this vault, in apps that are switched on.
+    func ownCopies() async throws -> [OwnCopy] {
+        try await run { [self] in
+            guard hasList else { return [] }
+            let copies = try copies()
+            return try ownRecords(copies).map { record in
+                let source = source(record.skill), state = copies.rows(for: source).first { $0.target == record.target }?.state
+                let here = try? SkillSnapshot.read(source.folder), isHidden = isHidden(record.skill)
+                return OwnCopy(
+                    skill: record.skill, app: record.target, state: state, mark: (here?.fingerprint ?? "unreadable") + (isHidden ? " hidden" : ""),
+                    waitsForYes: state == .behind && here?.scripts.isEmpty == false && !isHidden && isUsable(record.skill))
+            }
+        }
+    }
+
+    /// Brings a copy that is behind up to date, and touches no other: not one
+    /// that was edited over there, and not one that was taken away.
+    func bringUp(_ copy: OwnCopy) async throws -> Bool {
+        try await run { [self] in
+            guard isUsable(copy.skill) else { return false }
+            let copies = try copies(), source = source(copy.skill)
+            guard try copies.ledger.record(skill: copy.skill, target: copy.app)?.vault == vaultKey else { return false }
+            guard let row = copies.rows(for: source).first(where: { $0.target == copy.app }), row.canUpdate else { return false }
+            return try copies.update(source, target: copy.app) == .updated
+        }
     }
 
     /// False when the copy stays, because somebody edited it.
     func takeAway(_ skill: String, from app: String) async throws -> Bool {
-        try await run { [self] in try copies().remove(skill, target: app) }
+        let isGone = try await run { [self] in try copies().remove(skill, target: app) }
+        await tellRefresh(skill)
+        return isGone
     }
 
     /// Both texts, for the person to choose from.
@@ -353,6 +418,7 @@ final class SkillShelf: Sendable {
                 _ = try copies.replaceThere(source, target: app, confirmed: true)
             }
         }
+        await tellRefresh(skill)
     }
 
     /// The scripts a skill has and their fingerprint, to ask about.

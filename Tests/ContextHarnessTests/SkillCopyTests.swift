@@ -1,6 +1,7 @@
 import ContextHarness
 import ContextVault
 import Foundation
+import SQLite3
 import Testing
 
 /// A temp folder holding a fake "here" and a fake other app. Nothing here
@@ -529,6 +530,32 @@ private final class Bench {
         #expect(try reopened.records(skill: "client-report").count == 1)
         #expect(try reopened.records(target: "claude-code").count == 1)
         #expect(bench.ledgerFile.lastPathComponent == "skillcopies.sqlite")
+    }
+
+    @Test func anOldListIsReadAndLearnsTheVaultAtTheNextPress() throws {
+        let bench = try Bench(), file = bench.root.appendingPathComponent("old.sqlite")
+        var db: OpaquePointer?
+        #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
+        #expect(sqlite3_exec(db, """
+        CREATE TABLE skill_copy (skill TEXT NOT NULL, target TEXT NOT NULL, sent_hash TEXT NOT NULL, sent_at REAL NOT NULL, PRIMARY KEY (skill, target));
+        CREATE TABLE skill_target (target TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
+        INSERT INTO skill_copy VALUES ('client-report', 'claude-code', 'x', 5); INSERT INTO skill_target VALUES ('claude-code', 1);
+        PRAGMA user_version = 1;
+        """, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+        let ledger = try SkillCopyLedger(url: file)
+        let old = try #require(try ledger.record(skill: "client-report", target: "claude-code"))
+        #expect(try old.sentHash == "x" && old.vault == nil && ledger.isEnabled("claude-code"))
+        let copies = SkillCopies(ledger: ledger, targets: [ClaudeCodeSkillTarget(skillsRoot: bench.claude)], vault: "a")
+        let skill = try bench.skill()
+        #expect(try copies.update(skill, target: "claude-code") == .copied)
+        #expect(try ledger.records(target: "claude-code").map(\.vault) == ["a"])
+        // Looking from another vault leaves it, a press there does not.
+        let other = SkillCopies(ledger: ledger, targets: copies.targets, vault: "b")
+        #expect(other.rows(for: skill).first?.state == .same)
+        #expect(try ledger.records(skill: "client-report").map(\.vault) == ["a"])
+        #expect(try other.update(skill, target: "claude-code") == .unchanged)
+        #expect(try ledger.records(skill: "client-report").map(\.vault) == ["b"])
     }
 
     @Test func fingerprintSeesNameBytesAndExecutableMark() throws {

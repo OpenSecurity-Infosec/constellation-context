@@ -74,6 +74,8 @@ public final class SkillCopies: Sendable {
     private let limits: SkillSnapshot.Limits
     private let turn = NSLock()
     private let workRoot: URL?
+    /// Whose skills these are. The list of copies is one for all vaults.
+    private let vault: String?
 
     /// `hides` is the one privacy check: pass `HiddenFromAIs.hides(_:_:)` from the
     /// vault, and `hides(at:)` for a file without text. The default only knows
@@ -81,7 +83,8 @@ public final class SkillCopies: Sendable {
     public init(ledger: SkillCopyLedger, targets: [any SkillTarget],
                 hides: @escaping Hides = { _, data in data.map { NotePrivacy.isPrivate(data: $0) } ?? false },
                 limits: SkillSnapshot.Limits = SkillSnapshot.Limits(),
-                workRoot: URL? = nil) {
+                workRoot: URL? = nil, vault: String? = nil) {
+        self.vault = vault
         self.workRoot = workRoot
         self.ledger = ledger
         self.targets = targets
@@ -137,7 +140,12 @@ public final class SkillCopies: Sendable {
         guard (try? ledger.isEnabled(id)) == true else { throw SkillCopyError.targetOff(id) }
         let (here, there, state) = try look(skill, target)
         switch state {
-        case .same: try remember(skill, target, here); return .unchanged
+        case .same:
+            // Asked for here, so from now on it is this vault's.
+            if let record = try ledger.record(skill: skill.name, target: id), record.vault != vault || record.sentHash != here.fingerprint {
+                try ledger.remember(skill: skill.name, target: id, sentHash: here.fingerprint, vault: vault)
+            }
+            return .unchanged
         case .behind, .gone: return try put(skill, target, here, expecting: there?.fingerprint)
         case .editedThere, .bothEdited: throw SkillCopyError.wouldOverwrite(state)
         }
@@ -282,7 +290,8 @@ public final class SkillCopies: Sendable {
         // Only a copy Context wrote is learned. One it did not write stays unrecorded,
         // so turning the app off never removes it.
         guard let record = try ledger.record(skill: skill.name, target: target.id), record.sentHash != here.fingerprint else { return }
-        try ledger.remember(skill: skill.name, target: target.id, sentHash: here.fingerprint)
+        // Looking doesn't make it another vault's.
+        try ledger.remember(skill: skill.name, target: target.id, sentHash: here.fingerprint, vault: record.vault)
     }
 
     /// Checks, then writes the copy next to its place and swaps it in.
@@ -327,7 +336,7 @@ public final class SkillCopies: Sendable {
             try? fm.removeItem(at: temp)
             throw (error as? SkillCopyError) ?? SkillCopyError.writeFailed
         }
-        try ledger.remember(skill: skill.name, target: target.id, sentHash: here.fingerprint)
+        try ledger.remember(skill: skill.name, target: target.id, sentHash: here.fingerprint, vault: vault)
         return expecting == nil ? .copied : .updated
     }
 }

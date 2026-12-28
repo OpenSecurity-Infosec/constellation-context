@@ -15,6 +15,7 @@ extension ContextWindowController {
             self?.notices.hear($0)
             self?.openNotes.held.hear($0)
             self?.library.model?.filesChanged($0)
+            self?.onFilesChanged($0)
         }
         index.start(vaultRoot: workspace.vault.root)
         // A note may have been made private while Context wasn't running.

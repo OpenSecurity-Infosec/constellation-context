@@ -66,8 +66,8 @@ import Testing
         let model = Recorder().model()
         model.query = "learn how"
         #expect(model.results.map(\.id) == ["writing.learnFrom"])
-        // `refresh.jobs` is in the registry but its feature is not built.
-        #expect(SettingsRegistry.info("refresh.jobs") != nil && !SettingsShown.ids.contains("refresh.jobs"))
+        // This one is in the registry and has no row.
+        #expect(SettingsRegistry.info("obsidianVaultPath") != nil && !SettingsShown.ids.contains("obsidianVaultPath"))
         #expect(!model.matchesLinkedVaultsFind)
         // The linked-vaults section is found as a custom result.
         model.query = "obsidian"
@@ -80,9 +80,8 @@ import Testing
 
     @Test func hiddenTabsDoNotAppear() {
         let model = Recorder().model()
-        // Usage appears since card M3: the meter really uses its settings.
-        // Writing appears with the writer. Refresh waits for its feature.
-        #expect(model.visibleTabs == [.general, .writing, .models, .knowledge, .usage, .ais])
+        // Every tab has something in it by now.
+        #expect(model.visibleTabs == [.general, .writing, .models, .knowledge, .refresh, .usage, .ais])
     }
 
     @Test func revealGoesToTheTabAndMarksTheRow() {
@@ -95,7 +94,7 @@ import Testing
         #expect(model.reveal(SettingsShown.linkedVaultsID))
         #expect(model.selectedTab == .knowledge)
         // A registry id that is not shown cannot be revealed.
-        #expect(!model.reveal("refresh.jobs"))
+        #expect(!model.reveal("obsidianVaultPath"))
         #expect(model.highlightedID == SettingsShown.linkedVaultsID)
     }
 

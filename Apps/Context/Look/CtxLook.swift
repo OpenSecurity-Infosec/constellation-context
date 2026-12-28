@@ -308,12 +308,14 @@ struct CtxMarkRow: View {
     var title: String
     var detail: String?
     var chosen: Bool
+    /// How far below the top of the text its mark starts.
+    var markTop: CGFloat = 4
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: 12) {
-                mark.padding(.top, 4)
+                mark.padding(.top, markTop)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title)
                         .font(.system(size: 16))

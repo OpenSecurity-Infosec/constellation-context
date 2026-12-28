@@ -35,7 +35,7 @@ enum SettingsContributions {
     /// Settings other cards add, by id. Their ids are shown in find.
     static var bindings: [String: Binding] = [:]
     /// Tab views other cards add.
-    static var tabViews: [SettingTab: (SettingsPanelModel) -> AnyView] = [:]
+    static var tabViews: [SettingTab: (SettingsPanelModel) -> AnyView] = [.refresh: { AnyView(RefreshTabView(model: $0)) }]
 
     static var shownIDs: Set<String> { Set(bindings.keys) }
 
@@ -45,7 +45,7 @@ enum SettingsContributions {
 
     static func binding(for id: String) -> Binding? {
         if let own = bindings[id] { return own }
-        return writingBinding(id) ?? jobBinding(id)
+        return writingBinding(id) ?? jobBinding(id) ?? refreshBinding(id)
     }
 
     // MARK: Writing
@@ -95,6 +95,42 @@ enum SettingsContributions {
         case "writing.neverFrom": lines(\.neverFrom)
         case "writing.instructions":
             made({ .text(WriterSettingsMap.told($0)) }, { if case .text(let v) = $1 { ($0.instructions, $0.toldInFull) = (v, v != nil) } })
+        default: nil
+        }
+    }
+
+    // MARK: Refresh
+
+    static func refreshID(_ job: String, _ field: String) -> String { "refresh.\(job).\(field)" }
+
+    /// `refresh.<job>.<field>`, for any job. What wakes the jobs hears of it.
+    private static func refreshBinding(_ id: String) -> Binding? {
+        let parts = id.split(separator: ".").map(String.init)
+        guard parts.count == 3, parts[0] == "refresh" else { return nil }
+        let job = parts[1]
+        func made(_ title: String, _ get: @escaping (ResolvedRefresh) -> Value, _ set: @escaping (inout RefreshChoice, Value) -> Void) -> Binding {
+            Binding(title: title, get: { get($0.refresh.resolved(job)) }, set: { settings, value in
+                var choice = settings.refresh.jobs[job] ?? RefreshChoice()
+                set(&choice, value)
+                settings.refresh.jobs[job] = choice
+            }, relay: { _, _ in RefreshCenter.current?.wake() })
+        }
+        func bool(_ title: String, _ get: @escaping (ResolvedRefresh) -> Bool, _ path: WritableKeyPath<RefreshChoice, Bool?>) -> Binding {
+            made(title, { .bool(get($0)) }, { if case .bool(let v) = $1 { $0[keyPath: path] = v } })
+        }
+        func number(_ title: String, _ get: @escaping (ResolvedRefresh) -> Int, _ path: WritableKeyPath<RefreshChoice, Int?>) -> Binding {
+            made(title, { .number(Double(get($0))) }, { if case .number(let v) = $1 { $0[keyPath: path] = SettingsPanelModel.clampedTokenLimit(double: v) } })
+        }
+        return switch parts[2] {
+        case "paused": bool("Pause a refresh", \.paused, \.paused)
+        case "onlyIfChanged": bool("Only if something changed", \.onlyIfChanged, \.onlyIfChanged)
+        case "onlyOnPower": bool("Only when plugged in", \.onlyOnPower, \.onlyOnPower)
+        case "skipIfEditedWithinMinutes": number("Not right after an edit", \.skipIfEditedWithinMinutes, \.skipIfEditedWithinMinutes)
+        case "oldAfterHours": number("Mark it old after", \.oldAfterHours, \.oldAfterHours)
+        case "maxTokens": number("Most a refresh may use", \.maxTokens, \.maxTokens)
+        // As it is saved, in one line of JSON.
+        case "when":
+            made("When it refreshes", { .text(RefreshWords.code($0.when)) }, { if case .text(let v) = $1, let when = v.flatMap(RefreshWords.when) { $0.when = when } })
         default: nil
         }
     }
