@@ -101,12 +101,21 @@ final class EditorVim: NSObject {
         }
         status.message = nil
         // What is on screen matters to few keys and takes a while to find out.
-        let effect = engine.handle(key, in: text, selection: view.selectedRange(), visible: engine.mode.isTyping ? nil : view.shownRange)
+        let visible = engine.mode.isTyping ? nil : view.shownRange, mayPass = !engine.mode.isTyping && !isMidCommand && engine.recordingRegister == nil && Self.upAndDown.contains(key)
+        var effect = engine.handle(key, in: text, selection: view.selectedRange(), visible: visible)
+        // A table's line of dashes isn't there to be seen, and a j by itself
+        // goes past it, as the arrows do without Vim. A count can reach it.
+        if mayPass, let selection = effect.selection, view.quiet.tables.isRule(at: engine.cursor) {
+            let next = engine.handle(key, in: text, selection: selection, visible: visible)
+            if next.selection != nil { effect = next }
+        }
         assert(!effect.isOutOfStep, "an edit wasn't reported to Vim")
         let isTaken = perform(effect)
         refresh()
         return isTaken
     }
+
+    private static let upAndDown = [VimKeyEvent(character: "j"), VimKeyEvent(character: "k"), VimKeyEvent(key: .downArrow), VimKeyEvent(key: .upArrow)]
 
     /// macOS shows what it expects you to write as marked text after the caret.
     /// An input method has the caret behind or inside its text.

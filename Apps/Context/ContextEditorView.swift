@@ -860,11 +860,23 @@ final class ContextTextView: NSTextView {
 
     override func shouldChangeText(inRanges ranges: [NSValue], replacementStrings: [String]?) -> Bool {
         if selectionBeforeEdit == nil { selectionBeforeEdit = selectedRange() }
+        layOutCaretsLine()
         // Here AppKit notes its own undo step, whatever `allowsUndo` says.
         let manager = undoManager
         manager?.disableUndoRegistration()
         defer { manager?.enableUndoRegistration() }
         return super.shouldChangeText(inRanges: ranges, replacementStrings: replacementStrings)
+    }
+
+    /// In a line that comes to show its marks and isn't laid out yet AppKit
+    /// puts the caret on the next one after an edit, and what is typed then
+    /// lands there.
+    private func layOutCaretsLine() {
+        guard stylesAsMarkdown, let storage = textStorage, storage.editedMask.isEmpty, let layout = textLayoutManager else { return }
+        let line = storage.mutableString.paragraphRange(for: NSRange(location: min(selectedRange().location, storage.length), length: 0))
+        guard let start = layout.location(layout.documentRange.location, offsetBy: line.location), let end = layout.location(start, offsetBy: line.length),
+              let range = NSTextRange(location: start, end: end) else { return }
+        layout.ensureLayout(for: range)
     }
 
     /// Brings the page up to date before an edit to `range`, and says where
@@ -883,16 +895,7 @@ final class ContextTextView: NSTextView {
     override func insertText(_ text: Any, replacementRange: NSRange) {
         let range = upToDate(replacementRange)
         edit {
-            let at = range.location == NSNotFound && !hasMarkedText() ? selectedRange() : range, length = textStorage?.length ?? 0
-            let isAtCaret = !hasMarkedText() && at == selectedRange()
             super.insertText(text, replacementRange: range)
-            guard isAtCaret, !hasMarkedText(), let storage = textStorage else { return }
-            // In a line that comes to show its marks and isn't laid out yet
-            // AppKit puts the caret on the next one.
-            let words = (text as? NSAttributedString)?.string ?? text as? String ?? "", end = at.location + (words as NSString).length
-            guard storage.length == length - at.length + (words as NSString).length, selectedRange() != NSRange(location: end, length: 0),
-                  storage.mutableString.substring(with: NSRange(location: at.location, length: end - at.location)) == words else { return }
-            setSelectedRange(NSRange(location: end, length: 0))
         }
     }
 
@@ -1288,11 +1291,12 @@ final class ContextTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         isUntouched = false
-        quiet.willClick(event.clickCount)
+        // Now, for a drag can scroll the page.
+        let point = convert(event.locationInWindow, from: nil), before = selectedRange()
+        quiet.willClick(event.clickCount, at: point)
         // Option-click (or double-click) a link reveals the full URL in place:
         // selection expands to the whole URL so it can be edited/copied.
         if stylesAsMarkdown, event.modifierFlags.contains(.option) || event.clickCount >= 2 {
-            let point = convert(event.locationInWindow, from: nil)
             let idx = characterIndexForInsertion(at: point)
             for urlRange in LinkShrink.urlRanges(in: string) {
                 let ns = NSRange(urlRange, in: string)
@@ -1306,7 +1310,11 @@ final class ContextTextView: NSTextView {
         // Comes back when the button is up, or a drag has begun.
         isMouseSelecting = true
         super.mouseDown(with: event)
-        quiet.didClick(at: convert(event.locationInWindow, from: nil), count: event.clickCount, to: buttonUp(), flags: event.modifierFlags)
+        let up = buttonUp()
+        // Selected words that are being dragged somewhere stay selected, or
+        // AppKit couldn't take them away from here. It says so a moment later.
+        let isTakingWords = isMouseDragging || up == nil && before.length > 0 && selectedRange() == before
+        if !isTakingWords { quiet.didClick(at: point, count: event.clickCount, to: up, flags: event.modifierFlags) }
         isMouseSelecting = false
     }
 
@@ -1323,8 +1331,8 @@ final class ContextTextView: NSTextView {
     }
 
     override func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+        // NSTextView has no such method to call, unlike the one below.
         isMouseDragging = true
-        super.draggingSession(session, willBeginAt: screenPoint)
     }
 
     override func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {

@@ -38,7 +38,7 @@ final class WritingFocus: NSObject, EditorExtension {
     private let pointer = HeldPointer()
     private var pointerWas: NSPoint?
     private nonisolated(unsafe) var watches: [NSObjectProtocol] = []
-    private var focusWatch: NSKeyValueObservation?
+    private var focusWatch: NSKeyValueObservation?, voiceWatch: NSKeyValueObservation?
     private weak var window: NSWindow?
 
     init(needs: @escaping () -> Needs = { Needs.now }) {
@@ -70,6 +70,10 @@ final class WritingFocus: NSObject, EditorExtension {
                 MainActor.assumeIsolated { if let self, self.needs().everythingClear { self.end() } }
             },
         ]
+        // The notification above doesn't come for VoiceOver.
+        voiceWatch = NSWorkspace.shared.observe(\.isVoiceOverEnabled) { [weak self] _, _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { if let self, self.needs().everythingClear { self.end() } } }
+        }
     }
 
     // MARK: - When
