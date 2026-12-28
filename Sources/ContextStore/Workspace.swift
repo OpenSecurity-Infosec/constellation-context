@@ -54,6 +54,8 @@ public enum ContextCommand: Equatable, Sendable {
     case property(PropertyCommand)
     /// A checkbox line handed to an AI, and its answer (HandedLines/).
     case handedLine(HandedLineCommand)
+    /// What dropping one thing on another makes (Drop/).
+    case drop(DropCommand)
 }
 
 public enum CommandResult: Equatable, Sendable {
@@ -73,6 +75,8 @@ public enum CommandResult: Equatable, Sendable {
     /// (`.remove` when the key was new). Also the undo step for a note that is
     /// not open in a pad.
     case changed(path: String, key: String, before: PropertyValue)
+    /// New rows made from one photo (`DropCommand.addRows`).
+    case rows(DroppedRows)
     case none
 }
 
@@ -353,6 +357,8 @@ public final class Workspace: @unchecked Sendable {
             return try applyProperty(command)
         case .handedLine(let command):
             return .handedLine(try applyHandedLine(command, patience: patience))
+        case .drop(let command):
+            return try applyDrop(command)
         }
     }
 

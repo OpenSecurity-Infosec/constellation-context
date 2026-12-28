@@ -558,7 +558,7 @@ struct CodeTextHost: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         let code = CodeExtension(model: model)
-        tv.install([code], scroll: scroll)
+        tv.install([code] + CodePageParts.make(for: model), scroll: scroll)
         // Tab is a tab at the caret, not a list's indent; the prose page's list rules don't apply.
         tv.onIndent = { [weak tv] in
             guard let tv else { return }

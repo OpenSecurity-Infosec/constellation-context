@@ -77,6 +77,8 @@ final class NoteTableModel {
     @ObservationIgnored var open: ((String) -> Void)?
     /// Keeps or undoes what an AI would change.
     @ObservationIgnored var decide: ((_ key: HeldKey, _ keep: Bool) -> Void)?
+    /// Shows where in its photo a row was read (`Drop/`). False when it can't.
+    @ObservationIgnored var showSource: ((NoteRow, PhotoSource) -> Bool)?
     /// Typing in a cell is over, so the keyboard goes back to the note.
     @ObservationIgnored var onDone: (() -> Void)?
 
@@ -201,6 +203,8 @@ final class NoteTableModel {
         var asked = NoteRowQuery(base: base, view: index, limit: wantedLook == .board ? NoteRowQuery.mostPerPage : shownRows)
         let columns = Self.columns(asked.columns, base)
         if let group = base.views[index].groupBy, !asked.columns.contains(where: { Self.plain($0) == Self.plain(group) }) { asked.columns.append(group) }
+        // Which cells are a guess, and where a row was read.
+        for key in [PhotoSource.guessedKey, PhotoSource.key] where !asked.columns.contains(key) { asked.columns.append(key) }
         if let sort { asked.sort = [sort] }
         let page: NoteRowsPage
         do { page = try await data.rows(asked) } catch is CancellationError { return } catch {
@@ -423,6 +427,57 @@ final class NoteTableModel {
         return values.enumerated().sorted { (weight($0.element), $0.offset) < (weight($1.element), $1.offset) }.map(\.element)
     }
 
+    /// The value was guessed from a photo, and the person has neither kept nor
+    /// changed it, here or in the note itself.
+    func isGuess(_ row: NoteRow, _ column: Column) -> Bool {
+        guard let guessed = row.values[PhotoSource.guessedKey], let now = row.values[column.key], now.count == 1 else { return false }
+        return guessed.compactMap(PhotoSource.guess).contains { Self.plain($0.key) == Self.plain(column.key) && $0.value == now[0] }
+    }
+
+    /// The text of a cell as it is drawn: a guess says that it is one.
+    func shownText(_ row: NoteRow, _ column: Column) -> String {
+        let text = text(row, column)
+        return !text.isEmpty && isGuess(row, column) ? text + "?" : text
+    }
+
+    /// A click on a row: the spot in the photo it was read in, or its note.
+    func press(_ row: NoteRow) {
+        if let source = photo(of: row), showSource?(row, source) == true { return }
+        open?(row.path)
+    }
+
+    func photo(of row: NoteRow) -> PhotoSource? { row.values[PhotoSource.key]?.first.flatMap(PhotoSource.init) }
+
+    func hasGuess(_ row: NoteRow) -> Bool { columns.contains { isGuess(row, $0) } }
+
+    /// Every guess of that row is right.
+    func keepGuesses(of path: String) {
+        notice = nil
+        guard let data, let index = rows.firstIndex(where: { $0.path == path }) else { return }
+        do {
+            guard let change = try data.keepGuesses(of: path) else { return }
+            settle(change, in: index)
+            changed()
+            onStep?("Keep Guesses") { [weak self] in
+                try change.takeBack()
+                self?.unsettle(change)
+                self?.changed()
+            }
+        } catch { notice = Self.sentence(error) }
+    }
+
+    private func settle(_ change: NoteTableSource.Change, in index: Int) {
+        guard let guessed = change.guessed else { return }
+        waiting[Cell(path: change.path, column: PhotoSource.guessedKey)] = (guessed.after, change.written)
+        rows[index].values[PhotoSource.guessedKey] = guessed.after
+    }
+
+    private func unsettle(_ change: NoteTableSource.Change) {
+        guard let guessed = change.guessed else { return }
+        waiting[Cell(path: change.path, column: PhotoSource.guessedKey)] = (guessed.before, Date())
+        if let index = rows.firstIndex(where: { $0.path == change.path }) { rows[index].values[PhotoSource.guessedKey] = guessed.before }
+    }
+
     /// Opens a cell for typing, with what the file says in it.
     func edit(_ cell: Cell) {
         // One that is still open is kept first, and stays when it can't be.
@@ -461,10 +516,12 @@ final class NoteTableModel {
             let values = change.after + (column.isTags ? before.filter { !change.before.contains($0) && !change.after.contains($0) } : [])
             waiting[cell] = (values, change.written)
             rows[index].values[cell.column] = values
+            settle(change, in: index)
             if !column.isTags { known[cell.column, default: []] += (before + values).filter { !$0.isEmpty && known[cell.column]?.contains($0) != true } }
             changed()
             onStep?("Change \(column.title)") { [weak self] in
                 try change.takeBack()
+                self?.unsettle(change)
                 self?.undid(cell, before, instead: values)
             }
             return true
@@ -478,7 +535,7 @@ final class NoteTableModel {
         waiting[cell] = (values, Date())
         if let index = rows.firstIndex(where: { $0.path == cell.path }) { rows[index].values[cell.column] = values }
         // A word that was a slip is no column of the board.
-        known[cell.column]?.removeAll { instead.contains($0) }
+        known[cell.column]?.removeAll { instead.contains($0) && instead != values }
         changed()
     }
 
@@ -577,6 +634,86 @@ final class NoteTableModel {
         })
     }
 
+    /// The columns a value can be found for, each with the words it goes by.
+    /// Only words from notes that an AI may read. What the view asks of a row
+    /// is known without asking.
+    func columnsForAI() async -> [(column: Column, words: [String])] {
+        guard let data else { return [] }
+        let known = Set(plan.properties.map { Self.plain($0.key) })
+        let open = columns.filter { !$0.isFile && !$0.isTags && !known.contains(Self.plain($0.key)) }
+        let seen = await data.wordsForAI(query)
+        return open.map { column in
+            var words = choices(column).filter { seen[column.key]?.contains($0) == true }
+            // A rank not used yet is one all the same.
+            if isRanked(column), !words.isEmpty {
+                words += ["High", "Medium", "Low"].filter { rank in !words.contains { $0.lowercased() == rank.lowercased() } }
+            }
+            return (column, words)
+        }
+    }
+
+    /// Where the rows of this table and what they are chosen by stand, to be
+    /// asked about before a model is told anything of it.
+    var places: [String] { [note, plan.folder] + [basePath].compactMap { $0 } }
+    var isReady: Bool { data != nil && problem == nil && total != nil }
+
+    func inVault(_ url: URL) -> String? { data?.inVault(url) }
+    func keepsFromAI(photo: URL?) async -> Bool { await data?.keepsFromAI(places, photo: photo) ?? true }
+    func find(_ source: PhotoSource, of row: NoteRow) async -> URL? { await data?.photo(source, of: row.path) }
+
+    /// Rows read in a photo, as one step. False when they couldn't be made:
+    /// then nothing was.
+    @discardableResult
+    func add(_ new: [DroppedRow], photo: DroppedPhoto) -> Bool {
+        notice = nil
+        guard let data else { return false }
+        do {
+            let (made, change) = try data.add(new, in: plan.folder, photo: photo)
+            for one in made.rows {
+                let row = row(one.path, one.properties, written: change.written)
+                waitingRows.append((row, change.written))
+                self.made.insert(row.path)
+                rows.append(row)
+            }
+            total = (total ?? 0) + made.rows.count
+            let paths = Set(made.rows.map(\.path)), count = made.rows.count
+            onStep?("Add \(count) \(count == 1 ? "Row" : "Rows")") { [weak self] in
+                try change.takeBack()
+                self?.forget(paths)
+            }
+            changed()
+            return true
+        } catch {
+            notice = Self.sentence(error)
+            return false
+        }
+    }
+
+    /// A new row as it is until the index has read its note.
+    private func row(_ path: String, _ properties: [PropertyEntry], written: Date) -> NoteRow {
+        var row = NoteRow(path: path, name: NoteTableSource.name(path), modified: written, values: [:])
+        for column in query.columns {
+            if Self.plain(column) == "file.name" { row.values[column] = [row.name] }
+            guard let entry = properties.first(where: { Self.plain($0.key) == Self.plain(column) }) else { continue }
+            switch entry.value {
+            case .text(let text): row.values[column] = [text]
+            case .list(let items): row.values[column] = items
+            default: break
+            }
+        }
+        return row
+    }
+
+    /// They were taken back.
+    private func forget(_ paths: Set<String>) {
+        waitingRows.removeAll { paths.contains($0.row.path) }
+        for path in paths { gone[path] = Date() }
+        let before = rows.count
+        rows.removeAll { paths.contains($0.path) }
+        total = max(0, (total ?? before) - (before - rows.count))
+        changed()
+    }
+
     /// False when it couldn't be made: then its name stays to be put right.
     @discardableResult
     func add(_ name: String) -> Bool {
@@ -589,16 +726,7 @@ final class NoteTableModel {
         let plan = plan
         do {
             let change = try data.create(name, in: plan.folder, plan.properties)
-            var row = NoteRow(path: change.path, name: NoteTableSource.name(change.path), modified: change.written, values: [:])
-            for column in query.columns {
-                if Self.plain(column) == "file.name" { row.values[column] = [row.name] }
-                guard let entry = plan.properties.first(where: { Self.plain($0.key) == Self.plain(column) }) else { continue }
-                switch entry.value {
-                case .text(let text): row.values[column] = [text]
-                case .list(let items): row.values[column] = items
-                default: break
-                }
-            }
+            let row = row(change.path, plan.properties, written: change.written)
             isAdding = false
             waitingRows.append((row, change.written))
             made.insert(row.path)
@@ -606,14 +734,7 @@ final class NoteTableModel {
             total = (total ?? 0) + 1
             onStep?("New \(noun.prefix(1).uppercased() + noun.dropFirst())") { [weak self] in
                 try change.takeBack()
-                guard let self else { return }
-                waitingRows.removeAll { $0.row.path == change.path }
-                gone[change.path] = Date()
-                if let at = rows.firstIndex(where: { $0.path == change.path }) {
-                    rows.remove(at: at)
-                    total = max(0, (total ?? 1) - 1)
-                }
-                changed()
+                self?.forget([change.path])
             }
             changed()
             return true
