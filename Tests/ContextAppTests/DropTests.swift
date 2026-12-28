@@ -290,6 +290,25 @@ private final class SeenPaths: @unchecked Sendable {
         #expect(model.rows.filter { $0.name.hasPrefix("Door code") }.count == 1 && model.total == 8)
     }
 
+    /// The index hears of a ⌘Z a moment later, and its count is too high until then.
+    @Test func rowsThatWereTakenBackAreNotCounted() async throws {
+        let d = try await DropDesk()
+        defer { d.close() }
+        let (model, target) = try await d.ready(), before = d.files(), drag = FakeDrag(file: d.photo)
+        defer { drag.end() }
+        _ = target.draggingEntered(drag)
+        #expect(await d.until { d.ext.work?.stage == .ready })
+        _ = target.performDragOperation(drag)
+        // The index has the new rows.
+        let reader = try #require(d.table.search.index.reader), query = NoteRowQuery(base: BaseFile(parsing: TableDesk.base), view: 0, limit: 50)
+        #expect(await d.table.search.eventually { try await reader.rows(query, includePrivate: true).total == 8 })
+        d.tv.undo(nil)
+        #expect(d.files() == before && model.total == 5)
+        model.load()
+        #expect(await d.until { !model.isLoading })
+        #expect(model.rows.count == 5 && model.total == 5)
+    }
+
     /// Keeping or changing the guesses, and undoing that, leaves the note as
     /// it was made, so the drop can still be undone.
     @Test func theDropCanBeUndoneAfterItsGuessesWereKeptAndThatWasUndone() async throws {

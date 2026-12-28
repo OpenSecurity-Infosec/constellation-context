@@ -214,7 +214,9 @@ final class NoteTableModel {
         isTruncated = page.isTruncated
         hasUnsupportedFilter = !page.unsupported.isEmpty
         rows = settled(page.rows)
-        total = max(rows.count, viewLimit.map { $0 > 0 ? min($0, page.total) : page.total } ?? page.total)
+        // The index still counts the rows that were just taken back.
+        let count = page.total - gone.count
+        total = max(rows.count, viewLimit.map { $0 > 0 ? min($0, count) : count } ?? count)
         Self.counts[memory] = shown.count
         isSettingUp = true
         // Not remembered: this is what the file says, or what was chosen before.

@@ -471,6 +471,115 @@ extension Desk {
         #expect(try desk.file() == tv.string)
     }
 
+    /// Another program saved the note, and nobody has told of it when ⇧⌘Z is
+    /// pressed. What was typed goes back to its own place.
+    @Test(arguments: [false, true]) func aKeepDoneAgainAfterAnUnseenSave(vim: Bool) async throws {
+        VimSwitch.isOn = vim
+        defer { VimSwitch.isOn = false }
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), ai = try await ToolAI(desk.vault.root), page = try #require(tv.heldPage)
+        func longer(_ text: String) -> String { text.replacingOccurrences(of: "# Plan\n", with: "# Plan\n\nA line from another program.\n") }
+        let kept = Self.page.replacingOccurrences(of: "never expires", with: "works for days")
+        let first = try await ai.edit(desk.path, "never expires", "works for days"), id = try #require(first.turn)
+        await desk.hear(id)
+        page.keepTurn()
+        await desk.settleHeld()
+        tv.insertText("mine", replacementRange: NSRange(location: (tv.string as NSString).range(of: "words: ").upperBound, length: 0))
+        let typed = tv.string
+        tv.undo(nil)
+        tv.undo(nil)
+        await desk.settleHeld()
+        #expect(tv.string == Self.page)
+        try desk.saveOutside(longer(Self.page))
+        tv.redo(nil)
+        #expect(try tv.string == longer(kept) && desk.file() == longer(kept))
+        #expect(try desk.workspace.agentTurn(id)?.changes.first?.state == .kept)
+        tv.redo(nil)
+        #expect(tv.string == longer(typed) && tv.undoManager?.canRedo == false)
+        tv.undo(nil)
+        tv.undo(nil)
+        #expect(tv.string == longer(Self.page))
+    }
+
+    /// The same when the words are gone from the note.
+    @Test func aKeepIsNotDoneAgainInANoteThatGotShort() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), ai = try await ToolAI(desk.vault.root), page = try #require(tv.heldPage)
+        let first = try await ai.edit(desk.path, "never expires", "works for days")
+        await desk.hear(first.turn)
+        page.keepTurn()
+        await desk.settleHeld()
+        tv.insertText("mine", replacementRange: NSRange(location: (tv.string as NSString).length, length: 0))
+        tv.undo(nil)
+        tv.undo(nil)
+        await desk.settleHeld()
+        let short = "# Plan\n\nShort.\n"
+        try desk.saveOutside(short)
+        tv.redo(nil)
+        #expect(try tv.string == short && desk.file() == short)
+        // What was typed was no part of it.
+        while tv.undoManager?.canRedo == true { tv.redo(nil) }
+        #expect(tv.string.replacingOccurrences(of: "mine", with: "") == short)
+    }
+
+    /// Kept in one window and taken back in the other: the change waits again,
+    /// also when the person writes on there.
+    @Test func aKeepTakenBackInTheOtherWindow() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let a = try desk.overlayView(), b = try desk.libraryView(), page = try #require(a.heldPage), ai = try await ToolAI(desk.vault.root)
+        let kept = Self.page.replacingOccurrences(of: "never expires", with: "works for days")
+        let first = try await ai.edit(desk.path, "never expires", "works for days"), id = try #require(first.turn)
+        func state() throws -> AgentChange.State? { try desk.workspace.agentTurn(id)?.changes.first?.state }
+        await desk.hear(id)
+        page.keepTurn()
+        await desk.settleHeld()
+        #expect(b.string == kept)
+        b.undo(nil)
+        #expect(b.string == Self.page)
+        b.insertText("x", replacementRange: NSRange(location: (b.string as NSString).length, length: 0))
+        desk.controller.openNotes.save()
+        await desk.hear(id)
+        #expect(try state() == .waiting && a.string == Self.page + "x")
+        #expect(a.held?.marks.count == 1 && b.held?.marks.count == 1)
+        // The same when it was ⇧⌘Z that kept it.
+        page.keepTurn()
+        await desk.settleHeld()
+        a.undo(nil)
+        a.redo(nil)
+        await desk.settleHeld()
+        #expect(try state() == .kept && a.string == kept + "x" && b.string == kept + "x")
+        b.undo(nil)
+        await desk.settleHeld()
+        #expect(try state() == .waiting && a.string == Self.page + "x" && desk.file() == Self.page + "x")
+    }
+
+    /// Thrown away after ⌘Z, it stays away. What was typed after it doesn't.
+    @Test func aKeepThatWasThrownAwayIsNotDoneAgain() async throws {
+        let desk = try Desk(Self.page)
+        defer { desk.close() }
+        let tv = try desk.overlayView(), page = try #require(tv.heldPage), ai = try await ToolAI(desk.vault.root)
+        let first = try await ai.edit(desk.path, "never expires", "is good for days"), id = try #require(first.turn)
+        await desk.hear(id)
+        page.keepTurn()
+        await desk.settleHeld()
+        desk.type("mine", into: tv)
+        tv.undo(nil)
+        tv.undo(nil)
+        await desk.settleHeld()
+        page.undoTurn()
+        await desk.settleHeld()
+        tv.redo(nil)
+        #expect(tv.string == Self.page)
+        #expect(try desk.workspace.agentTurn(id)?.changes.first?.state == .dropped)
+        tv.redo(nil)
+        #expect(tv.string == Self.page + "mine" && tv.undoManager?.canRedo == false)
+        tv.undo(nil)
+        #expect(tv.string == Self.page)
+    }
+
     /// Two kept one by one, ⌘Z, and then Stop.
     @Test func stopAfterTheNewestKeepIsTakenBack() async throws {
         let desk = try Desk(Self.page)
