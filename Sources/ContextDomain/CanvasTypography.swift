@@ -35,6 +35,28 @@ public enum CanvasTypography {
     public static let tallHeight: CGFloat = 640
     /// Least top space, in a very short window.
     public static let titleTopShort: CGFloat = 36
+
+    // MARK: A page of the writing look (boards 37 to 39)
+
+    /// Text size relative to the usual body size (21 at 18).
+    public static let writingScale: CGFloat = 21 / 18
+    /// Its line height (36 at 18), the space between two paragraphs (28) and
+    /// under the title (34), all relative to the usual body size.
+    public static let writingLineHeight: CGFloat = 36 / 18
+    public static let writingSpacing: CGFloat = 28 / 18
+    public static let writingTitleSpacing: CGFloat = 34 / 18
+    /// Width of its column (680 at 18): as many words to a line as elsewhere.
+    public static let writingColumnRatio: CGFloat = 680 / 18
+
+    // MARK: A table in the text (boards 16 and 25)
+
+    /// Size of its words and of its head relative to the body size.
+    public static let tableScale: CGFloat = 16 / 18
+    public static let tableHeadScale: CGFloat = 13 / 18
+    /// Line height of its words, and the space above and below them in a row.
+    public static let tableLineHeight: CGFloat = 24 / 18
+    public static let tableRowSpacing: CGFloat = 11 / 18
+
     /// The caret is this wide.
     public static let caretWidth: CGFloat = 2
 
@@ -45,8 +67,8 @@ public enum CanvasTypography {
         public var titleTop: CGFloat
     }
 
-    public static func page(width: CGFloat, height: CGFloat, textSize: CGFloat) -> PageLayout {
-        let wanted = columnWidthRatio * textSize
+    public static func page(width: CGFloat, height: CGFloat, textSize: CGFloat, columnRatio: CGFloat = columnWidthRatio) -> PageLayout {
+        let wanted = columnRatio * textSize
         let column = max(0, min(wanted, width - 2 * minSideMargin))
         let top = height >= tallHeight
             ? titleTopTall
@@ -70,6 +92,8 @@ public enum CanvasTypography {
             guard words.location != NSNotFound else { return nil }
             line = ns.lineRange(for: words)
         }
+        // A note can begin with a table, and its head is no title.
+        guard !MarkdownTable.isHead(ns, line) else { return nil }
         let content = ns.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines)
         return content.isEmpty ? nil : line
     }
