@@ -78,6 +78,7 @@ final class PromptBox: ObservableObject {
     private var closedByEscape = false
     private var typedInNote: NSObjectProtocol?
     private var selectionWatch: NSObjectProtocol?
+    private var lensWatch: NSObjectProtocol?
     private weak var watchedView: NSTextView?
     private var hideTask: Task<Void, Never>?
     private var heldFade: Task<Void, Never>?
@@ -199,6 +200,10 @@ final class PromptBox: ObservableObject {
         overlay.hosting = hosting
         refreshModel()
         watchNote()
+        if let lensWatch { NotificationCenter.default.removeObserver(lensWatch) }
+        lensWatch = NotificationCenter.default.addObserver(forName: LensExtension.changed, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.settle() }
+        }
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
         escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated { self?.noteEscape(event) == true } ? nil : event
@@ -207,7 +212,7 @@ final class PromptBox: ObservableObject {
 
     /// Esc in the note closes an answer or a message that is showing over it.
     func noteEscape(_ event: NSEvent) -> Bool {
-        guard event.keyCode == 53, !isFocused, let view = env?.editor.view, event.window === view.window,
+        guard event.keyCode == 53, !isFocused, isOpen, let view = env?.editor.view, event.window === view.window,
               view.window?.firstResponder === view, !view.hasMarkedText() else { return false }
         switch outcome {
         case .answer(_, isStreaming: false), .failed:
@@ -263,6 +268,8 @@ final class PromptBox: ObservableObject {
             return false
         }
         if watchedView !== view { watchNote() }
+        // The lenses to choose from are in the same place. This gives the page the keyboard back.
+        lens?.close()
         if !isFocused { savedSelection = view.selectedRange() }
         closedByEscape = false
         refreshModel()
@@ -331,6 +338,7 @@ final class PromptBox: ObservableObject {
     }
 
     private var hasPage: Bool { env?.hasPage() ?? true }
+    private var lens: LensExtension? { env?.editor.view?.extensions.lazy.compactMap { $0 as? LensExtension }.first }
 
     /// A pack took the page's place, or the page is back.
     func pageChanged() {
@@ -353,12 +361,13 @@ final class PromptBox: ObservableObject {
     }
 
     /// Chooses what shows: solid with the keyboard; faint while the pointer is
-    /// in the band or words or an answer wait; nothing otherwise.
+    /// in the band or words or an answer wait; nothing otherwise. While a lens
+    /// is held its row is there instead, and what waits comes back after it.
     private func settle() {
         let next: Phase
         if isFocused {
             next = .solid
-        } else if hasPage, outcome != .idle || (!words.isEmpty && !closedByEscape) || (pointerInBand && !closedByEscape) {
+        } else if hasPage, lens?.isOpen != true, outcome != .idle || (!words.isEmpty && !closedByEscape) || (pointerInBand && !closedByEscape) {
             next = .faint
         } else {
             next = .hidden
@@ -754,6 +763,8 @@ final class PromptBox: ObservableObject {
     func tearDown() {
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
         escapeMonitor = nil
+        if let lensWatch { NotificationCenter.default.removeObserver(lensWatch) }
+        lensWatch = nil
         task?.cancel()
         task = nil
     }

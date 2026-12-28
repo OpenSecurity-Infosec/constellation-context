@@ -127,13 +127,21 @@ public struct MarkdownDocument: Equatable, Sendable {
         return Self.spans(inner).first { $0.key == key }.map { Array(inner[$0.start...$0.end]) }
     }
 
+    /// The line between the fences that a top-level key starts on, from 0.
+    public func place(of key: String) -> Int? {
+        guard let header else { return nil }
+        return Self.spans(Self.lines(header).dropFirst().dropLast().map(\.content)).first { $0.key == key }?.start
+    }
+
     /// Puts back what `lines(for:)` gave, in place of `key` where it is there.
+    /// Else at `place`, from `place(of:)`, or at the end when that is now in
+    /// the middle of another key.
     /// False, and nothing done, when these are not the lines of one key.
-    public mutating func setLines(_ lines: [String], for key: String) -> Bool {
+    public mutating func setLines(_ lines: [String], for key: String, at place: Int? = nil) -> Bool {
         let spans = Self.spans(lines)
         guard spans.count == 1, spans[0].start == 0, spans[0].end == lines.count - 1,
               !lines.contains(where: { $0 == "---" || $0.contains(where: \.isNewline) }) else { return false }
-        replaceEntry(key: key, with: lines)
+        replaceEntry(key: key, with: lines, at: place)
         return true
     }
 
@@ -144,7 +152,7 @@ public struct MarkdownDocument: Equatable, Sendable {
         replaceEntry(key: key, with: rendered)
     }
 
-    private mutating func replaceEntry(key: String, with newLines: [String]?) {
+    private mutating func replaceEntry(key: String, with newLines: [String]?, at place: Int? = nil) {
         guard let header else {
             guard let newLines else { return }
             self.header = "---\n" + newLines.joined(separator: "\n") + "\n---\n"
@@ -159,7 +167,8 @@ public struct MarkdownDocument: Equatable, Sendable {
         if let span = spans.first(where: { $0.key == key }) {
             lines.replaceSubrange((span.start + 1)...(span.end + 1), with: replacement)
         } else if !replacement.isEmpty {
-            lines.insert(contentsOf: replacement, at: lines.count - 1)
+            let isFree = place.map { place in (0...inner.count).contains(place) && !spans.contains { $0.start < place && place <= $0.end } } ?? false
+            lines.insert(contentsOf: replacement, at: isFree ? (place ?? 0) + 1 : lines.count - 1)
         }
         self.header = lines.map { $0.content + $0.terminator }.joined()
     }

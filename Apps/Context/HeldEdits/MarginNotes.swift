@@ -42,6 +42,10 @@ final class MarginNotes: EditorExtension {
         return nil
     }
 
+    /// Something else is in the margin for the moment. The page keeps its
+    /// lines, so this is not the same as having no room.
+    var isCovered = false { didSet { if isCovered != oldValue { place() } } }
+
     func show(_ next: [Note], from source: Source) {
         guard notes[source, default: []] != next else { return }
         notes[source] = next
@@ -50,7 +54,7 @@ final class MarginNotes: EditorExtension {
 
     private func place() {
         guard let view else { return }
-        let all = room == nil ? [] : Source.allCases.flatMap { notes[$0] ?? [] }.sorted { $0.y < $1.y }
+        let all = room == nil || isCovered ? [] : Source.allCases.flatMap { notes[$0] ?? [] }.sorted { $0.y < $1.y }
         let keys = Set(all.map(\.key))
         for (key, card) in cards where !keys.contains(key) {
             card.removeFromSuperview()

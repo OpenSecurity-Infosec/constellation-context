@@ -24,7 +24,8 @@ struct LensRow {
     init(_ row: NoteRow, in model: NoteTableModel, _ metrics: NoteTableMetrics, widths: [CGFloat]) {
         let words = model.columns.map { model.text(row, $0) }
         path = row.path
-        passage = LensPassage(row: words, columns: model.columns.map(\.title))
+        // As the table shows them: a guess says that it is one.
+        passage = LensPassage(row: model.columns.map { model.shownText(row, $0) }, columns: model.columns.map(\.title))
         height = metrics.row - 4 * metrics.scale
         isHidden = row.isHiddenFromAI
         // With its column's name: that is what gives a password away.

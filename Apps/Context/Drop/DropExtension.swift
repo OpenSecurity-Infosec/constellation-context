@@ -90,6 +90,9 @@ final class DropExtension: EditorExtension, DropTaker {
         return true
     }
 
+    /// Its button says ↩.
+    var comesBeforeVim: Bool { work?.isLetGo == true }
+
     func keyDown(_ event: NSEvent) -> Bool {
         guard let work, work.isLetGo, work.stage == .ready, work.addsWithReturn, [36, 76].contains(event.keyCode),
               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
@@ -153,9 +156,17 @@ final class DropExtension: EditorExtension, DropTaker {
         host.frame.minY + metrics.height(work.model) - metrics.footTop - metrics.foot
     }
 
+    /// The part of the page that is seen, without what an AI's row covers.
+    private func seen(_ view: ContextTextView) -> NSRect {
+        var seen = view.visibleRect
+        guard let scroll = view.enclosingScrollView else { return seen }
+        seen.size.height = max(0, min(seen.maxY, scroll.contentView.bounds.maxY - scroll.contentInsets.bottom) - seen.minY)
+        return seen
+    }
+
     private func look(_ work: PhotoRows, _ host: PageHost) -> Look? {
         guard let metrics = metrics(host), let view = textView else { return nil }
-        return Look(metrics: metrics, gap: DropGhost.gap(work, metrics, room: view.visibleRect.maxY - bottom(work, metrics, host)))
+        return Look(metrics: metrics, gap: DropGhost.gap(work, metrics, room: seen(view).maxY - bottom(work, metrics, host)))
     }
 
     private func ghostFrame(_ work: PhotoRows, _ host: PageHost) -> NSRect {
@@ -163,7 +174,7 @@ final class DropExtension: EditorExtension, DropTaker {
         let height = DropGhost.height(work, metrics, gap: look.gap)
         var y = bottom(work, metrics, host)
         // The end of a long table may be far below what is seen.
-        let seen = view.visibleRect
+        let seen = seen(view)
         // It then lies over the last rows that are, never over half of one.
         if seen.height > height, y + height > seen.maxY {
             y = max(seen.minY, y - ((y + height - seen.maxY) / metrics.row).rounded(.up) * metrics.row)
@@ -327,6 +338,8 @@ final class DropExtension: EditorExtension, DropTaker {
             hosting.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -64),
         ])
         list = hosting
+        // The AIs' reasons are in the same margin.
+        MarginNotes.of(view)?.isCovered = true
         view.sideRoom = room
     }
 
@@ -335,6 +348,7 @@ final class DropExtension: EditorExtension, DropTaker {
         list.removeFromSuperview()
         self.list = nil
         textView?.sideRoom = 0
+        textView.flatMap(MarginNotes.of)?.isCovered = false
     }
 
     // MARK: - Where a row was read

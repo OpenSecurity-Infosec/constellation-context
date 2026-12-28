@@ -1300,7 +1300,10 @@ final class ContextTextView: NSTextView {
             if !hasMarkedText(), extensions.contains(where: { $0.escape() }) { return }
             if onEscape?() == true { return }
         }
-        if vim?.takes(event) == true { return }
+        if let vim {
+            if !vim.isMidCommand, !hasMarkedText(), extensions.contains(where: { $0.comesBeforeVim && $0.keyDown(event) }) { return }
+            if vim.takes(event) { return }
+        }
         // While an input method has marked text the keys are its own: Tab and
         // Return choose a candidate, and nothing here may take them.
         if !hasMarkedText() {

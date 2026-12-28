@@ -132,6 +132,7 @@ final class LensTableDesk {
         let d = try await LensTableDesk()
         defer { d.close() }
         d.model.look = .board
+        defer { d.model.look = .table }
         await d.t.settle()
         try await d.open(.risky)
         #expect(d.ext.spots().contains { $0.isBoard && $0.sight == .through } && d.ext.model.said.contains("board"))

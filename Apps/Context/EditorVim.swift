@@ -79,6 +79,9 @@ final class EditorVim: NSObject {
 
     // MARK: - Keys
 
+    /// A command is half typed, or a line for one is open.
+    var isMidCommand: Bool { !engine.pendingKeys.isEmpty || engine.prompt != nil }
+
     /// Whether Vim took the key. If not, it goes where it goes without Vim.
     func takes(_ event: NSEvent) -> Bool {
         guard !event.modifierFlags.contains(.command) else { return false }
