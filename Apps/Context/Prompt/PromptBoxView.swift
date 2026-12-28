@@ -74,7 +74,7 @@ struct PromptBoxView: View {
     private var trailing: some View {
         if box.isWorking {
             HStack(spacing: 10) {
-                Text("Working…").font(.system(size: 13)).foregroundStyle(Color.ctx(.secondary))
+                Text(box.workingLine).font(.system(size: 13)).foregroundStyle(Color.ctx(.secondary))
                 Button("Stop") { box.stop() }
                     .buttonStyle(.plain)
                     .font(.system(size: 13)).foregroundStyle(Color.ctx(.text))

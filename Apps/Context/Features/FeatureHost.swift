@@ -61,6 +61,7 @@ final class FeatureHost {
     private(set) var editMenuItems: [FeatureMenuItem] = []
     private(set) var headerTiles: [FeatureTile] = []
     private(set) var editorExtensions: [EditorSetup] = []
+    private(set) var promptCommands: [PromptCommand] = []
     let windows = FeatureWindows()
     /// Per-window state a feature keeps, under its own key.
     var store: [String: Any] = [:]
@@ -69,6 +70,7 @@ final class FeatureHost {
     func addNoteMenuItem(_ item: FeatureMenuItem) { noteMenuItems.append(item) }
     func addEditMenuItem(_ item: FeatureMenuItem) { editMenuItems.append(item) }
     func addHeaderTile(_ tile: FeatureTile) { headerTiles.append(tile) }
+    func addPromptCommand(_ command: PromptCommand) { promptCommands.append(command) }
     func addEditorExtension(_ ext: @escaping EditorSetup) { editorExtensions.append(ext) }
 
     /// Runs every extension on a page. The editor calls this when it makes one.

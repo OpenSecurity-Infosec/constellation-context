@@ -26,6 +26,7 @@ final class ContextWindowController {
     var aiTask: Task<Void, Never>?
     /// Where AI actions are sent. Tests have a fake.
     var aiClient: () -> ModelClient = { AIConfig.client }
+    var jobClient: (ModelJob) -> ModelClient = { AIConfig.client(for: $0) }
     /// The search index. Only the app says where its file is; without one
     /// there is no finder. See `FinderWiring.swift`.
     let index: AppIndex?
@@ -729,11 +730,12 @@ final class ContextWindowController {
 
     /// Tests pass a temp registry so the Library never reads the real one.
     var libraryRegistry: LinkedVaultRegistry? = .standard
-    private(set) lazy var library = LibraryWindowController(
-        workspace: { [weak self, workspace] in self?.workspace ?? workspace },
-        registry: libraryRegistry,
-        notes: openNotes
-    )
+    private(set) lazy var library: LibraryWindowController = {
+        let library = LibraryWindowController(
+            workspace: { [weak self, workspace] in self?.workspace ?? workspace }, registry: libraryRegistry, notes: openNotes)
+        library.fitPrompt = { [weak self] in self?.fitPrompt(&$0) }
+        return library
+    }()
 
     func openLibrary() {
         flushNow()

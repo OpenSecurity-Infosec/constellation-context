@@ -1160,6 +1160,8 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
     private(set) var window: NSWindow?
     private(set) var model: LibraryModel?
     let prompt = PromptBox()
+    /// What the app adds to the box of this window.
+    var fitPrompt: (inout PromptEnvironment) -> Void = { _ in }
     private let workspace: () -> Workspace
     private let registry: LinkedVaultRegistry?
     private let notes: OpenNotes?
@@ -1224,7 +1226,9 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         ])
         container.onPointer = { [weak model] point, _ in model?.pointer(point) }
         window.contentView = container
-        prompt.install(in: container, environment: .library(model, workspace))
+        var environment = PromptEnvironment.library(model, workspace)
+        fitPrompt(&environment)
+        prompt.install(in: container, environment: environment)
         model.onKindShown = { [weak self] in self?.prompt.pageChanged() }
         model.editor.window = window
         let center = NotificationCenter.default
