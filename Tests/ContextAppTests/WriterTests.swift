@@ -54,7 +54,7 @@ final class WriterDesk {
     let settings = SettingsBox()
     var outcomes: [(UUID, SuggestionOutcome)] = []
 
-    init(_ text: String, hasKey: Bool = true, models: [String]? = nil, configure: (WriterTransport, SettingsBox) -> Void = { _, _ in }) throws {
+    init(_ text: String, hasKey: Bool = true, models: [String]? = nil, below: [EditorExtension] = [], configure: (WriterTransport, SettingsBox) -> Void = { _, _ in }) throws {
         desk = try Desk(text)
         tv = try desk.overlayView()
         let transport = transport, settings = settings
@@ -70,7 +70,7 @@ final class WriterDesk {
             clock: QuickClock(), privacy: { WriterExtension.privacy(for: $0) })
         outcomeBox = box
         ext = WriterExtension(environment)
-        tv.install([ext], scroll: try #require(tv.enclosingScrollView))
+        tv.install(below + [ext], scroll: try #require(tv.enclosingScrollView))
     }
 
     @MainActor final class OutcomeBox { var items: [(UUID, SuggestionOutcome)] = [] }

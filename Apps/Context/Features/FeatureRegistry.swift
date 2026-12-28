@@ -5,6 +5,8 @@ import Foundation
 @MainActor
 enum FeatureRegistry {
     static let all: [any Feature.Type] = [
+        // First, so that it lies below what the others draw on a page.
+        WritingFocusFeature.self,
         WriterFeature.self, CodeFeature.self, NotesTableFeature.self, SkillFeature.self,
         PackFeature.self, AskFeature.self, MapFeature.self, StretchFeature.self,
         LensFeature.self, DropFeature.self, CopyFeature.self, WalkthroughFeature.self,
