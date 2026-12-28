@@ -1,0 +1,310 @@
+@testable import ContextAI
+import Foundation
+import Testing
+
+private struct FillFake: ModelTransport {
+    var text = #"{"items": []}"#
+    let seen = Seen()
+    final class Seen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [[String: Any]] = []
+        func add(_ json: [String: Any]) { lock.withLock { all.append(json) } }
+        var bodies: [[String: Any]] { lock.withLock { all } }
+    }
+
+    func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
+        seen.add(try JSONSerialization.jsonObject(with: body) as? [String: Any] ?? [:])
+        return (200, try JSONSerialization.data(withJSONObject: [
+            "model": "m", "choices": [["message": ["content": text]]], "usage": ["prompt_tokens": 50, "completion_tokens": 40],
+        ]))
+    }
+}
+
+private let kickoff = """
+# Larkspur kickoff
+
+Priya, Tom and Ada on the call
+start Jan 11, two weeks
+web app + VPN portal, **not** payroll
+tests after 8pm only
+who owns the jump box? ask Tom
+
+## Transcript
+
+[00:01:10] Ada: We start on January 11 and we finish on the twenty-second.
+[00:02:30] Priya: I want a first look at findings by January 15.
+[00:06:02] Priya: Payroll runs at another company, so leave it out.
+[00:14:05] Tom: Nothing before eight. The call center is still taking calls.
+[00:14:40] Tom: I will be on call both weeks.
+[00:21:00] Tom: The jump box is mine. I'll send access by January 8.
+"""
+
+@Suite struct FillInPageTests {
+    private func rough(_ text: String) -> [String] { FillInPage(text).rough.map(\.text) }
+
+    @Test func theRoughLinesAreTheirsAndTheTranscriptIsNot() {
+        let page = FillInPage(kickoff)
+        #expect(page.rough.map(\.text) == [
+            "Priya, Tom and Ada on the call", "start Jan 11, two weeks", "web app + VPN portal, **not** payroll", "tests after 8pm only", "who owns the jump box? ask Tom",
+        ])
+        #expect(page.spoken.map(\.title) == ["Ada, 1 minute in", "Priya, 2 minutes in", "Priya, 6 minutes in", "Tom, 14 minutes in", "Tom, 14 minutes in", "Tom, 21 minutes in"])
+        #expect(page.spoken[3].words == "Nothing before eight. The call center is still taking calls.")
+        let bytes = Array(kickoff.utf8)
+        for line in page.rough { #expect(String(decoding: bytes[line.range], as: UTF8.self) == line.text) }
+    }
+
+    @Test func nothingGoesBelowWhatIsNoLineOfWords() {
+        let text = """
+        ---
+        project: Larkspur
+        ---
+        Kickoff
+        - first point
+          * a nested one
+        1. counted
+        ```
+        code
+        ```
+        | a | b |
+        > a quote
+        ![[plan.png]]
+        <!-- not
+        this --> 
+        ::sum
+        #larkspur #kickoff
+        Part
+        ----
+        last
+        """
+        let page = FillInPage(text)
+        #expect(page.rough.map(\.text) == ["- first point", "* a nested one", "1. counted", "last"])
+        #expect(page.rough.map(\.indent) == ["  ", "    ", "   ", ""])
+        #expect(page.rest.values.sorted() == ["Kickoff", "Part"])
+    }
+
+    @Test func windowsLineEndsAndALastLineWithoutOne() {
+        let page = FillInPage("Title\r\none\r\ntwo")
+        #expect(page.rough.map(\.text) == ["one", "two"])
+        #expect(page.rough.map(\.lineBreak) == ["\r\n", "\r\n"])
+        #expect(FillInPage("").rough.isEmpty && FillInPage("\n\n").rough.isEmpty)
+    }
+
+    /// A day's plan has times as well, and one time says nothing at all.
+    @Test func timesAreNotAlwaysACall() {
+        #expect(rough("Day\n9:00 stand-up\n10:30 call Tom") == ["9:00 stand-up", "10:30 call Tom"])
+        #expect(rough("Day\n14:05 Tom: call back") == ["14:05 Tom: call back"])
+        #expect(rough("Day\n10:00-12:00 workshop\n13:00-14:00 lunch\n15:00-16:00 more").count == 3)
+    }
+
+    @Test func otherWaysToWriteACallDown() {
+        func said(_ text: String) -> [String] { FillInPage(text).spoken.map { "\($0.title): \($0.words)" } }
+        #expect(said("Call\n**Tom** 14:05\nNothing before eight.\nReally.\n\n**Ada** 14:06\nFine.") == ["Tom at 14:05: Nothing before eight. Really.", "Ada at 14:06: Fine."])
+        #expect(said("Call\nTom (0:14): One.\nAda (1:02:00): Two.").first == "Tom, in the first minute: One.")
+        #expect(said("Call\n## Transcript\nWEBVTT\n\n1\n00:00:05.000 --> 00:00:08.000\nTom: Hello there.\n\n2\n01:04:09.000 --> 01:04:12.000\nTom: Bye now.") == ["Tom, in the first minute: Hello there.", "Tom, 1 hour 4 minutes in: Bye now."])
+        #expect(said("Call\n2:01 PM Tom: One thing.\n2:03 PM Ada: Another thing.") == ["Tom at 2:01 pm: One thing.", "Ada at 2:03 pm: Another thing."])
+        // What the person typed right under it is theirs.
+        #expect(rough("Call\n[00:01] Tom: One.\n[00:02] Ada: Two.\nask about the lab") == ["ask about the lab"])
+    }
+
+    @Test func anotherNoteInPieces() {
+        let passages = FillInPassage.read("# Scope\n\nThe portal is in.\nThe lab is out.\n\n## People\n- Tom owns it\n- [ ] ask Ada\n\n| who | what |\n|---|---|\n| Ada | keys |", title: "Scope", path: "Projects/L/docs/Scope.md")
+        #expect(passages.map(\.words) == ["The portal is in. The lab is out.", "Tom owns it", "ask Ada", "who | what", "Ada | keys"])
+        #expect(passages.map(\.heading) == [nil, "People", "People", "People", "People"])
+        #expect(passages.allSatisfy { $0.title == "Scope" && $0.note == "Projects/L/docs/Scope.md" })
+    }
+
+    @Test func aLongNoteIsReadQuickly() {
+        // Processor time: other tests may be busy beside this one.
+        let text = "Title\n" + String(repeating: "- a line of words with **bold** in it and a [[link]]\n", count: 20_000)
+        let start = clock()
+        #expect(FillInPage(text).rough.count == 20_000)
+        #expect(Double(clock() - start) / Double(CLOCKS_PER_SEC) < 20)
+    }
+
+    // MARK: - Finding the lines again
+
+    @Test func aLineIsFoundAgainOnlyWhenNobodyCouldMistakeIt() {
+        func place(_ number: Int, _ old: String, _ new: String) -> Int? { FillInPage.place([number], from: old, to: new)[number]?.number }
+        #expect(place(1, "T\nask Tom\nx", "T\nnew\nask Tom\nx") == 2)
+        #expect(place(1, "T\nask Tom\nx", "T\nask Tom and Ada\nx") == nil)
+        #expect(place(3, "T\nask Tom\nx\nask Tom\ny", "T\nnew\nask Tom\nx\nask Tom\ny") == 4)
+        // Typed right beside one of two: which one is it?
+        #expect(place(3, "T\nask Tom\nx\nask Tom\ny", "T\nask Tom\nx\nnew\nask Tom\ny") == nil)
+        #expect(place(1, "T\nask Tom", "T\nask Tom\nask Tom") == nil)
+        // It became code.
+        #expect(place(1, "T\nask Tom", "T\n```\nask Tom\n```") == nil)
+    }
+
+    /// Lines are typed, taken out and copied at random. The model knows each
+    /// line by a number of its own and not by its words.
+    @Test(arguments: [5, 17, 291, 4_444, 81_818, 700_001])
+    func aLineIsNeverTakenForAnother(seed: UInt64) {
+        var random = FillDice(state: seed), found = 0
+        for _ in 0..<60 {
+            struct Known { var id: Int, words: String }
+            let some = ["ask Tom", "call Ada", "ask Tom again", "plan", "next week"]
+            var count = 0
+            func line(_ random: inout FillDice) -> Known { count += 1; return Known(id: count, words: Int.random(in: 0..<3, using: &random) == 0 ? "only \(count)" : some.randomElement(using: &random) ?? "") }
+            let old = [Known(id: 0, words: "Title")] + (0..<Int.random(in: 1...8, using: &random)).map { _ in line(&random) }
+            var new = old
+            // Only in one place: then what is unique around a line stays true.
+            let at = Int.random(in: 1...new.count, using: &random)
+            switch Int.random(in: 0..<3, using: &random) {
+            case 0: new.insert(line(&random), at: at)
+            case 1: if at < new.count { new[at].words += "!" ; new[at].id = -1 }
+            default: if at < new.count, new.count > 2 { new.remove(at: at) }
+            }
+            let places = FillInPage.place(1..<old.count, from: old.map(\.words).joined(separator: "\n"), to: new.map(\.words).joined(separator: "\n"))
+            for (number, there) in places {
+                #expect(there.text == old[number].words, "seed \(seed)")
+                // Among lines with the same words it is that very one, unless
+                // that one is gone.
+                if new.contains(where: { $0.id == old[number].id }) { #expect(new[there.number].id == old[number].id, "seed \(seed): \(old.map(\.words)) → \(new.map(\.words)), line \(number)") }
+                found += 1
+            }
+        }
+        #expect(found > 60)
+    }
+}
+
+@Suite struct FillInAnswerTests {
+    private func reply(_ items: [(line: Int, text: String, from: [(Int, String)])]) -> String {
+        let json = ["items": items.map { item in
+            ["line": item.line, "add": [["text": item.text, "from": item.from.map { ["id": $0.0, "words": $0.1] }]]] as [String: Any]
+        }]
+        return String(decoding: (try? JSONSerialization.data(withJSONObject: json)) ?? Data(), as: UTF8.self)
+    }
+
+    private func check(_ items: [(line: Int, text: String, from: [(Int, String)])], _ note: String = kickoff) -> [FillInAddition] {
+        let page = FillInPage(note)
+        return FillInAnswer.check(reply(items), lines: page.rough, passages: page.spoken, page: page, known: LensGuard.names(ofPage: note), holdsMark: { $0.contains("[blacked out]") }) ?? []
+    }
+
+    @Test func theAdditionsOfTheDrawingPass() throws {
+        let all = check([
+            (2, "Ends Jan 22.", [(1, "we finish on the twenty-second")]), (2, "Priya wants a first look at findings by Jan 15.", [(2, "a first look at findings by January 15")]),
+            (3, "Payroll runs at another company, so it is out of scope.", [(3, "Payroll runs at another company")]),
+            (4, "The call center is live until 8.", [(4, "Nothing before eight")]), (4, "Tom will be on call both weeks.", [(5, "I will be on call both weeks")]),
+            (5, "Tom does.", [(6, "The jump box is mine")]), (5, "He sends access by Jan 8.", [(6, "I'll send access by January 8")]),
+        ])
+        #expect(all.map(\.text) == [
+            "Ends Jan 22. Priya wants a first look at findings by Jan 15.", "Payroll runs at another company, so it is out of scope.",
+            "The call center is live until 8. Tom will be on call both weeks.", "Tom does. He sends access by Jan 8.",
+        ])
+        let source = try #require(all[2].sentences[0].sources.first)
+        #expect(source.passage.title == "Tom, 14 minutes in")
+        #expect(source.quote == "Nothing before eight.")
+    }
+
+    @Test(arguments: [
+        "Ends Jan 23.", "Halden finishes on the twenty-second.", "Ends on Friday the 22.", "Ends Jan 22 for $400.", "Ends Jan 22 on srv-mail.", "See [[Lab]] by Jan 22.", "Jan 22 #private.", "Ends at [blacked out] Jan 22.", "# Ends Jan 22",
+    ])
+    func whatTheSourceDoesNotSayIsLeftOut(text: String) {
+        #expect(check([(2, text, [(1, "we finish on the twenty-second")])]).isEmpty)
+    }
+
+    @Test func aSentenceWithoutASourceIsLeftOut() {
+        #expect(check([(2, "Ends Jan 22.", [])]).isEmpty)
+        #expect(check([(2, "Ends Jan 22.", [(99, "we finish")])]).isEmpty)
+        #expect(check([(77, "Ends Jan 22.", [(1, "we finish")])]).isEmpty)
+        // Nothing to do with it.
+        #expect(check([(4, "Bring sandwiches along.", [(1, "we finish")])]).isEmpty)
+    }
+
+    @Test func whatTheNoteSaysAlreadyIsNotSaidAgain() {
+        #expect(check([(2, "tests after 8pm only", [(4, "Nothing before eight")])]).isEmpty)
+        #expect(check([(4, "Tom will be on call both weeks.", [(5, "both weeks")]), (5, "Tom will be on call both weeks", [(5, "both weeks")])]).map(\.line) == [5])
+    }
+
+    /// Words the model made up are never shown as the source's.
+    @Test func theQuoteIsAlwaysOfTheSource() {
+        for words in ["Tom shouted: never before eight!", "", "eight", "NOTHING BEFORE eight."] {
+            let quote = FillInAnswer.quote(words, in: "Nothing before eight. The call center is still taking calls.", for: "The call center is live until 8.")
+            #expect("Nothing before eight. The call center is still taking calls.".contains(quote) && !quote.isEmpty, "\(words)")
+        }
+    }
+
+    @Test func anAnswerThatIsNoneIsNone() {
+        let page = FillInPage(kickoff)
+        for reply in ["", "Sorry.", "{", #"{"lines": 2}"#] {
+            #expect(FillInAnswer.check(reply, lines: page.rough, passages: page.spoken, page: page, holdsMark: { _ in false }) == nil)
+        }
+    }
+}
+
+@Suite struct NoteFillerTests {
+    private func filler(_ fake: FillFake, maxTokens: Int? = nil) -> NoteFiller {
+        NoteFiller(
+            client: ModelClient(config: ModelConfig(baseURL: URL(string: "https://example.invalid/v1")!, model: "m"), apiKey: "k", transport: fake),
+            textGuard: TextGuard(isPrivate: { $0.contains("#private") }, cover: { $0.replacingOccurrences(of: "hunter2", with: "[blacked out]") }, holdsMark: { $0.contains("[blacked out]") }),
+            maxTokens: maxTokens)
+    }
+
+    private let answer = #"{"items": [{"line": 5, "add": [{"text": "He sends access by Jan 8.", "from": [{"id": 6, "words": "I'll send access by January 8"}]}]}]}"#
+
+    @Test func theLinesAreNumberedAndTheAnswerFindsThem() async throws {
+        let fake = FillFake(text: answer)
+        let reply = try await filler(fake).fill(kickoff)
+        #expect(reply.additions.map(\.line) == [6])
+        let sent = String(describing: fake.seen.bodies)
+        #expect(sent.contains("who owns the jump box? ask Tom") && sent.contains("Tom, 14 minutes in"))
+    }
+
+    @Test func aLineWithAPasswordGetsNothingAndIsNotSent() async throws {
+        let note = kickoff.replacingOccurrences(of: "tests after 8pm only", with: "the box says hunter2")
+        let fake = FillFake(text: answer)
+        // Four lines are asked about now, so the fifth is no line at all.
+        await #expect(throws: FillInError.nothingMissing) { try await filler(fake).fill(note) }
+        let sent = String(describing: fake.seen.bodies)
+        #expect(!sent.contains("hunter2") && sent.contains("[blacked out]"))
+    }
+
+    @Test func nothingPrivateGoes() async throws {
+        let fake = FillFake(text: answer), filler = filler(fake), seen = fake.seen
+        await #expect(throws: AIActionError.privateNote) { try await filler.fill(kickoff + "\n#private") }
+        await #expect(throws: AIActionError.clientData) { try await filler.fill(kickoff) { AIActionError.clientData } }
+        #expect(seen.bodies.isEmpty)
+        await #expect(throws: AIActionError.privateNote) { try await filler.fill(kickoff) { seen.bodies.isEmpty ? nil : AIActionError.privateNote } }
+        #expect(seen.bodies.count == 1)
+        // One passage that is private stays behind.
+        _ = try await filler.fill(kickoff, passages: [FillInPassage(title: "Diary", words: "secret plan #private", note: "Diary.md")])
+        #expect(!String(describing: seen.bodies.last).contains("secret plan"))
+    }
+
+    @Test func withoutLinesOrSourcesNothingIsAsked() async throws {
+        let fake = FillFake(), filler = filler(fake)
+        await #expect(throws: FillInError.noLines) { try await filler.fill("# Title\n\n## Transcript\n[00:01] Tom: One.") }
+        await #expect(throws: FillInError.noSources) { try await filler.fill("# Title\nask Tom") }
+        await #expect(throws: FillInError.noLines) { try await filler.fill(kickoff, added: Set(FillInPage(kickoff).rough.map(\.text))) }
+        await #expect(throws: FillInError.tooLong) { try await filler.fill(kickoff, maxTokens: 900, fake: fake) }
+        #expect(fake.seen.bodies.isEmpty)
+        await #expect(throws: FillInError.nothingMissing) { try await filler.fill(kickoff) }
+        await #expect(throws: FillInError.unusable) { try await self.filler(FillFake(text: "Sorry")).fill(kickoff) }
+    }
+
+    @Test func aLongCallIsCutToWhatBelongsToTheLines() async throws {
+        let talk = (3...900).map { "[\($0 / 60):\(String(format: "%02d", $0 % 60)):00] Ada: Some more about the weather and the garden, part \($0) of it." }
+        let note = kickoff + "\n" + talk.joined(separator: "\n")
+        let fake = FillFake(text: answer)
+        _ = try? await filler(fake, maxTokens: 9_000).fill(note)
+        let sent = try #require((fake.seen.bodies.first?["messages"] as? [[String: Any]])?.last?["content"] as? String)
+        #expect(sent.count < 24_000)
+        #expect(sent.contains("The jump box is mine") && sent.contains("Nothing before eight"))
+    }
+}
+
+private extension NoteFiller {
+    func fill(_ note: String, maxTokens: Int, fake: FillFake) async throws -> FillInReply {
+        var next = self
+        next.maxTokens = maxTokens
+        return try await next.fill(note)
+    }
+}
+
+private struct FillDice: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return state ^ (state >> 29)
+    }
+}
