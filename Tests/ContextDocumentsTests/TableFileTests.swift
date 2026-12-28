@@ -476,6 +476,9 @@ import Testing
             let old = file.database.stopRequested
             file.database.stopRequested = {
                 _ = busy.withLock { $0.insert(index) }
+                // Its thread is taken all the same, and the processor isn't:
+                // on a busy machine this took 20 minutes from all other tests.
+                usleep(2_000)
                 return old?() ?? false
             }
             readers.append(Task { @Sendable in
