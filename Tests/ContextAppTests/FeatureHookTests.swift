@@ -36,13 +36,13 @@ private enum TestFeature: Feature {
         return ContextWindowController(workspace: Workspace(vault: BaseVault(root: root)), live: false)
     }
 
-    @Test func registryHasTheSixteenStubsAndTheyAddNothing() {
-        #expect(FeatureRegistry.all.count == 17)
+    @Test func theFeaturesAddOnlyWhatIsKnown() {
+        #expect(FeatureRegistry.all.count == 18)
         let host = FeatureRegistry.makeHost()
         // Ask, the live map and the lens each put one item in the Window menu.
         #expect(host.windowMenuItems.map(\.id).filter { ![AskFeature.menuID, MapFeature.menuID, LensFeature.menuID].contains($0) }.isEmpty)
-        // Packs and copies put an item in the Note menu, and Stretch its one in Edit.
-        #expect(host.noteMenuItems.map(\.id).filter { ![PackFeature.menuID, WriterFeature.menuID, CopyFeature.menuID].contains($0) }.isEmpty)
+        // Packs, copies and Fill in put an item in the Note menu, and Stretch its one in Edit.
+        #expect(host.noteMenuItems.map(\.id).filter { ![PackFeature.menuID, WriterFeature.menuID, CopyFeature.menuID, FillInFeature.menuID].contains($0) }.isEmpty)
         #expect(host.editMenuItems.map(\.id).filter { $0 != StretchFeature.menuID }.isEmpty)
         #expect(host.headerTiles.isEmpty && host.editorExtensions.isEmpty)
     }

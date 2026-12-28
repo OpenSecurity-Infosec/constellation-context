@@ -360,6 +360,7 @@ struct AIHistoryReader: Sendable {
             if !did.isEmpty { out.says = "\(agent) says: “\(did)”" }
         }
         var named = Set<String>(), undoable = Set<String>()
+        let sightOf = sight
         for change in turn.changes {
             let sight = sight(change.path)
             var row = AIHistoryChange(
@@ -369,7 +370,7 @@ struct AIHistoryReader: Sendable {
             )
             if sight == .open {
                 row.words = words(old: change.find, new: change.replace)
-                row.reason = CleanText.line(change.why, limit: 240)
+                row.reason = CleanText.line(change.why.isEmpty ? sources(of: change, sightOf) : change.why, limit: 240)
             }
             out.changes.append(row)
         }
@@ -377,6 +378,14 @@ struct AIHistoryReader: Sendable {
         let order = Dictionary(turn.paths.enumerated().map { ($1, $0) }) { first, _ in first }
         out.changes.sort { (order[$0.path] ?? 0, $0.id) < (order[$1.path] ?? 0, $1.id) }
         return out
+    }
+
+    /// What a filled in line is from. Not a note that no AI may see by now.
+    private static func sources(of change: AgentChange, _ sight: (String) -> NoteSight) -> String {
+        let seen = (change.from ?? []).filter { $0.note.map { sight($0) == .open } ?? true }
+        var titles: [String] = []
+        for source in seen where !titles.contains(source.title) { titles.append(source.title) }
+        return titles.isEmpty ? "" : "From " + titles.joined(separator: "; ")
     }
 
     static let shownStart = 140

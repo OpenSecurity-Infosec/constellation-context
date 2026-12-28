@@ -9,6 +9,9 @@ struct HeldMark: Equatable, Sendable {
     var key: HeldKey
     var agent: String
     var why: String
+    /// Where what it adds is from, sentence by sentence. Such a change only adds
+    /// a line below one of the person's (`isFillIn`).
+    var from: [AgentSource] = []
     /// The words the AI named. Once the person edits any of them the change is
     /// out of date.
     var whole: NSRange
@@ -18,12 +21,17 @@ struct HeldMark: Equatable, Sendable {
     /// What would come right after `old`.
     var new: String
 
+    /// It leaves the line as it is and adds one below it, with where that is
+    /// from.
+    var isFillIn: Bool { !from.isEmpty && old.length == 0 && new.hasPrefix("\n") }
+
     /// Only what differs, by whole words, and from the first difference to the
     /// last in one piece, so that it reads.
     init(_ mark: AgentMark, agent: String, in text: NSString) {
         key = HeldKey(turn: mark.turn, change: mark.change)
         self.agent = agent
         why = CleanText.line(mark.why, limit: 240)
+        from = mark.from
         whole = mark.range
         let find = text.substring(with: mark.range), replace = LineEndings.plain(mark.replacement)
         (old, oldText, new) = (whole, find, replace)
@@ -71,6 +79,8 @@ final class HeldPage {
         var isElsewhere = false
         /// The AI is at it still, so there is a Stop.
         var isWriting = false
+        /// All it would do is add lines below the person's, on this page.
+        var isFillIn = false
     }
 
     /// An AI that is at it still, and that no other pill is about.
@@ -141,7 +151,9 @@ final class HeldPage {
 
     /// The last change of each turn here: where the AI's name goes.
     func newest(_ marks: [HeldMark]) -> Set<HeldKey> {
-        Set(Dictionary(grouping: marks.map(\.key), by: \.turn).values.compactMap { $0.max { $0.change < $1.change } })
+        // Lines that are filled in have the row at the bottom to say whose
+        // they are.
+        Set(Dictionary(grouping: marks.filter { !$0.isFillIn }.map(\.key), by: \.turn).values.compactMap { $0.max { $0.change < $1.change } })
     }
 
     /// Whether the AI is writing, and this is the last it wrote anywhere.
@@ -245,9 +257,19 @@ final class HeldPage {
         return Found(
             path: path,
             marks: here.isEmpty ? [] : Workspace.agentMarks(for: path, in: text, turns: here).filter { !$0.isConflicted }
-                .map { HeldMark($0, agent: names[$0.turn] ?? "", in: page) },
+                .map { shown($0, workspace) }.map { HeldMark($0, agent: names[$0.turn] ?? "", in: page) },
             saved: saved.flatMap { Workspace.savedMarks(of: $0.changes, for: path, in: text, turn: $0.turn) },
             rows: rows.intersection(saved.flatMap(\.turn.paths)).filter { workspace.noteSight($0) == .open })
+    }
+
+    /// Without the words of another note that has been hidden since.
+    private nonisolated static func shown(_ mark: AgentMark, _ workspace: Workspace) -> AgentMark {
+        var mark = mark
+        for i in mark.from.indices {
+            guard let note = mark.from[i].note, workspace.noteSight(note) != .open else { continue }
+            (mark.from[i].title, mark.from[i].words) = ("A note that is hidden or gone now", "")
+        }
+        return mark
     }
 
     private func show(_ marks: [HeldMark], saved: [NSRange]) {
@@ -314,7 +336,8 @@ final class HeldPage {
             let agent = HeldAgent.name(turn)
             next = Waiting(
                 agent: agent, changes: own + others.count, notes: (isHere ? 1 : 0) + otherNotes,
-                isElsewhere: !isHere && !others.isEmpty, isWriting: atIt.contains(agent))
+                isElsewhere: !isHere && !others.isEmpty, isWriting: atIt.contains(agent),
+                isFillIn: own > 0 && others.isEmpty && marks.allSatisfy { $0.key.turn != id || $0.isFillIn })
         }
         if next?.changes == 0, next?.isWriting == false { next = nil }
         let last = path == nil ? nil : saved.last?.turn, by = last.map(HeldAgent.name)
@@ -364,7 +387,8 @@ final class HeldPage {
         editor.view?.scrollRangeToVisible(marks[next].old)
     }
 
-    private func choose(_ key: HeldKey?) {
+    /// A click on it does so, or the keys.
+    func choose(_ key: HeldKey?) {
         guard chosen != key else { return }
         chosen = key
         editor.view?.held?.choose(key)

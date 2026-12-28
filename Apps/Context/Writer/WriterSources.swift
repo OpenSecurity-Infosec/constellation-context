@@ -192,13 +192,14 @@ enum WriterSources {
     /// Reads what is going once more, right before a request leaves: a note
     /// made private or changed since is not sent, nor one that is another
     /// client's now. That can be said by its project and not by itself. False
-    /// asks for a new choice.
-    static func mayStillGo(_ ids: Set<String>, _ found: WriterFound, in vault: BaseVault) -> Bool {
+    /// asks for a new choice. Without `sameWords` one may have been written on
+    /// since, for an answer that was asked for before.
+    static func mayStillGo(_ ids: Set<String>, _ found: WriterFound, in vault: BaseVault, sameWords: Bool = true) -> Bool {
         guard !ids.isEmpty else { return true }
         guard let gate = Gate(vault) else { return false }
         let owners = found.owners()
         return ids.allSatisfy { id in
-            guard let data = gate.data(id), hash(data) == found.marks[id]?.hash, gate.refusal(vault.url(forRelativePath: id), data) == nil,
+            guard let data = gate.data(id), !sameWords || hash(data) == found.marks[id]?.hash, gate.refusal(vault.url(forRelativePath: id), data) == nil,
                   let text = WriterSources.text(data) else { return false }
             // A table is nobody's by itself: its rows are asked.
             return isTable(id) || clients(MarkdownDocument(parsing: text), path: id, vault) == owners[id]
@@ -387,7 +388,7 @@ enum WriterSources {
     // MARK: - Facts
 
     /// The files behind the links of a page, in the page's order.
-    private static func targets(of links: [String], from path: String, _ reader: IndexReader) async -> [String] {
+    static func targets(of links: [String], from path: String, _ reader: IndexReader) async -> [String] {
         let wanted = links.filter { !$0.lowercased().hasSuffix(".base") }.prefix(60).map { $0.lowercased().hasSuffix(".md") ? String($0.dropLast(3)) : $0 }
         guard !wanted.isEmpty else { return [] }
         let names = Set(wanted.map { ($0 as NSString).lastPathComponent })
