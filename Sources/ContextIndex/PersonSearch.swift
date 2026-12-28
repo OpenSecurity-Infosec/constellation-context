@@ -363,6 +363,7 @@ private struct HiddenForPerson {
 /// and again when it changes.
 public actor NoteFiles {
     private let folder: VaultFolder
+    /// Whose list says what no AI sees: the Context vault's, for a linked one too.
     private let vault: BaseVault
     private let extractor = IndexExtractor(registry: .standard)
     private var notes: [String: IndexRecord] = [:]
@@ -375,19 +376,32 @@ public actor NoteFiles {
         vault = BaseVault(root: vaultRoot, hiddenList: hiddenList)
     }
 
+    /// For the notes of a linked vault, which has no index.
+    init(linked: URL, base: BaseVault) {
+        folder = VaultFolder(url: linked, databaseURL: base.state.appendingPathComponent("none"), leavingOut: base.root)
+        vault = base
+    }
+
     /// For tests.
     var held: Set<String> { Set(notes.keys) }
 
     public func find(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil) async throws -> PersonAnswer {
+        try await look(text, inProject: project, aiKinds: aiKinds).answer
+    }
+
+    /// `unread` counts the notes and folders that couldn't be read. What was
+    /// looked for may be in one of them.
+    func look(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil) async throws -> (answer: PersonAnswer, unread: Int) {
         let root = try folder.root(), hidden = HiddenForPerson(vault, root)
-        let files = try VaultFolder.list("", in: root).files.filter { ["md", "markdown"].contains(($0.path as NSString).pathExtension.lowercased()) }
+        let listing = try VaultFolder.list("", in: root)
+        let files = listing.files.filter { ["md", "markdown"].contains(($0.path as NSString).pathExtension.lowercased()) }
         // Nothing of a note that is gone stays in memory.
         let listed = Set(files.map(\.path))
         notes = notes.filter { listed.contains($0.key) }
         var found: [IndexRecord] = []
         for file in files {
             try Task.checkCancellation()
-            if notes[file.path]?.stamp != file.stamp {
+            if notes[file.path]?.stamp != file.stamp || notes[file.path]?.wasRead == false {
                 switch try await extractor.read(file.path, at: root.url(file.path)) {
                 case .record(let record): notes[file.path] = record
                 case .gone: notes[file.path] = nil
@@ -396,11 +410,12 @@ public actor NoteFiles {
             }
             if let note = notes[file.path], !note.isCompanion { found.append(note) }
         }
+        let unread = listing.unlisted.count + found.count { $0.hash.isEmpty }
         let query = IndexQuery.forPerson(text) { key in found.contains { $0.props.contains { $0.key == key } } }
         let matcher = TextMatcher(forPerson: query.terms)
         var answer = PersonAnswer(terms: query.terms)
-        if let aiKinds, aiKinds.isEmpty { return answer }
-        guard query.terms.isEmpty || !matcher.isEmpty else { return answer }
+        if let aiKinds, aiKinds.isEmpty { return (answer, unread) }
+        guard query.terms.isEmpty || !matcher.isEmpty else { return (answer, unread) }
 
         let everything = TextMatcher(terms: [])
         func fits(_ note: IndexRecord, _ filter: IndexQuery.Filter) -> Bool {
@@ -445,6 +460,6 @@ public actor NoteFiles {
         if answer.hits.isEmpty {
             answer.unknownFilter = query.filters.first { filter in !found.contains { fits($0, filter) } }?.forPerson
         }
-        return answer
+        return (answer, unread)
     }
 }

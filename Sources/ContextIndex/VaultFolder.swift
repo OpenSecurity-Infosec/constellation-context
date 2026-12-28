@@ -10,13 +10,20 @@ import Foundation
 struct VaultFolder: Sendable {
     let url: URL
     let databaseURL: URL
+    /// For a linked vault: a folder in it that is the Context vault, which is
+    /// searched on its own. Its clipboard history stays out this way too.
+    var leavingOut: URL?
 
     /// The vault once it has been found on disk.
     struct Root: Sendable {
         /// Links resolved, letter case as on disk, no slash at the end.
         let path: String
-        /// The index's own files, if someone keeps them inside the vault.
+        /// The index's own files, if someone keeps them inside the vault, and
+        /// a folder that is left out.
         let ownFiles: Set<String>
+        /// A linked vault that never was Context's: `Clipboard` in it is a
+        /// folder like any other.
+        var isForeign = false
 
         /// Which vault an index belongs to, without storing its path.
         var key: String { VaultFolder.digest(path) }
@@ -70,7 +77,8 @@ struct VaultFolder: Sendable {
             let inside = String((folder + "/" + databaseURL.lastPathComponent).dropFirst(path.count + 1))
             own = Set(IndexFile.suffixes.map { inside + $0 })
         }
-        return Root(path: path, ownFiles: own)
+        if let out = leavingOut.flatMap(Self.realPath), out.hasPrefix(path + "/") { own.insert(String(out.dropFirst(path.count + 1))) }
+        return Root(path: path, ownFiles: own, isForeign: leavingOut != nil && Self.info(path + "/.context") == nil)
     }
 
     static func realPath(_ url: URL) -> String? {
@@ -106,7 +114,7 @@ struct VaultFolder: Sendable {
                 out.unlisted.append(folder)
                 continue
             }
-            for name in names where !Root.isExcluded(name: name) {
+            for name in names where root.isForeign ? !name.hasPrefix(".") : !Root.isExcluded(name: name) {
                 let path = folder.isEmpty ? name : folder + "/" + name
                 guard !root.ownFiles.contains(path) else { continue }
                 guard let info = info(root.path + "/" + path) else {

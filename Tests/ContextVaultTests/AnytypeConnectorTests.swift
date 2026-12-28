@@ -52,6 +52,16 @@ import Testing
         await #expect(throws: VaultError.unauthorized) { _ = try await c.list() }
     }
 
+    /// A search tells what is known of a note beside its text, because its tags
+    /// can say that no AI may have it. A list stays as small as it was.
+    @Test func aSearchTellsTheTags() async throws {
+        let fake = FakeAnytype()
+        fake.add(richObject())
+        let found = try #require(try await connector(fake).search("Launch").first)
+        #expect(found.header.contains("work") && found.header.contains("home"))
+        #expect(try await connector(fake).list().allSatisfy { $0.header.isEmpty })
+    }
+
     @Test func objectsBecomeMarkdownWithPropertiesAsFrontmatter() async throws {
         let fake = FakeAnytype()
         fake.add(richObject())

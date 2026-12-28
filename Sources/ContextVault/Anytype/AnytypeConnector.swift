@@ -19,11 +19,11 @@ public struct AnytypeConnector: VaultConnector {
     }
 
     public func list() async throws -> [VaultNoteSummary] {
-        try await client.objects(space: spaceID).filter(isNote).map(summary)
+        try await client.objects(space: spaceID).filter(isNote).map { summary($0) }
     }
 
     public func search(_ query: String) async throws -> [VaultNoteSummary] {
-        try await client.search(space: spaceID, query: query).filter(isNote).map(summary)
+        try await client.search(space: spaceID, query: query).filter(isNote).map { summary($0, withHeader: true) }
     }
 
     public func read(_ ref: VaultNoteRef) async throws -> VaultNote {
@@ -58,13 +58,13 @@ public struct AnytypeConnector: VaultConnector {
         object.archived != true && AnytypeAPI.noteLayouts.contains(object.layout ?? "basic")
     }
 
-    func summary(_ object: AnytypeObject) -> VaultNoteSummary {
+    func summary(_ object: AnytypeObject, withHeader: Bool = false) -> VaultNoteSummary {
         let snippet = object.snippet ?? ""
         let title = object.name.flatMap { $0.isEmpty ? nil : $0 }
             ?? snippet.components(separatedBy: .newlines).first ?? "Untitled"
         return VaultNoteSummary(
             ref: VaultNoteRef(vaultID: id, noteID: object.id),
-            title: title, snippet: snippet, modified: object.modified
+            title: title, snippet: snippet, modified: object.modified, header: withHeader ? Self.document(for: object).header ?? "" : ""
         )
     }
 

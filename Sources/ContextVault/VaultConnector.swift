@@ -17,14 +17,18 @@ public struct VaultNoteSummary: Identifiable, Equatable, Sendable {
     public var title: String
     public var snippet: String
     public var modified: Date?
+    /// What a source without files says about the note beside its text, as
+    /// front matter: its tags are in here.
+    public var header: String
 
     public var id: VaultNoteRef { ref }
 
-    public init(ref: VaultNoteRef, title: String, snippet: String = "", modified: Date? = nil) {
+    public init(ref: VaultNoteRef, title: String, snippet: String = "", modified: Date? = nil, header: String = "") {
         self.ref = ref
         self.title = title
         self.snippet = snippet
         self.modified = modified
+        self.header = header
     }
 }
 
@@ -102,8 +106,12 @@ public protocol VaultConnector: Sendable {
     func create(title: String, body: String) async throws -> VaultNote
     /// Where the note is on this Mac, for a vault that is a folder.
     func file(of ref: VaultNoteRef) -> URL?
+    /// The vault itself, if it is a folder on this Mac. Its notes can then be
+    /// searched by the same rules as the base vault's.
+    var folder: URL? { get }
 }
 
 extension VaultConnector {
+    public var folder: URL? { nil }
     public func file(of ref: VaultNoteRef) -> URL? { nil }
 }
