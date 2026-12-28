@@ -39,8 +39,9 @@ extension Workspace {
         case .putBack(let taken):
             let note = try openNote(taken.path), now = LineEndings.plain(note.text)
             guard let text = now.isSame(as: taken.after) ? taken.before : LineMerge.merge(base: taken.after, mine: now, theirs: taken.before) else { throw WorkspaceError.changedSince }
-            try note.save(LineEndings.restored(text, like: note.text))
-            return .taken(CopyTaken(path: taken.path, before: now, after: text, keptYours: false, keptHidden: false))
+            let whole = note.text.isSame(as: taken.fileAfter) ? taken.fileBefore : LineEndings.restored(text, like: note.text)
+            try note.save(whole)
+            return .taken(CopyTaken(path: taken.path, before: now, after: text, fileBefore: note.text, fileAfter: whole, keptYours: false, keptHidden: false))
         }
     }
 
@@ -59,8 +60,9 @@ extension Workspace {
         let others = files.all().filter { $0.id != id }.compactMap { $0.file(path) }
         let note = try openNote(path), before = LineEndings.plain(note.text)
         guard let made = change(CopyTaking(note: before, file: file, others: others, cut: cut)) else { throw CopyError.nothingToTake }
-        try note.save(LineEndings.restored(made.text, like: note.text))
-        return CopyTaken(path: path, before: before, after: made.text, keptYours: made.keptYours, keptHidden: made.keptHidden)
+        let whole = LineEndings.restored(made.text, like: note.text)
+        try note.save(whole)
+        return CopyTaken(path: path, before: before, after: made.text, fileBefore: note.text, fileAfter: whole, keptYours: made.keptYours, keptHidden: made.keptHidden)
     }
 
     /// A note's text now, and the way to save another. One that is open in a

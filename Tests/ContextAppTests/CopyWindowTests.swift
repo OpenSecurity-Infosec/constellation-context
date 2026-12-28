@@ -280,6 +280,58 @@ final class CopyDesk {
         #expect(try tv.string == typed && d.desk.file() == typed)
     }
 
+    /// The person asks for another one after writing, and goes back.
+    @Test func whatWasTypedBetweenTwoCopiesStays() async throws {
+        let d = try CopyDesk()
+        defer { d.close() }
+        try d.add()
+        let tv = try d.desk.overlayView()
+        tv.setSelectedRange(NSRange(location: NSMaxRange((tv.string as NSString).range(of: "tested and when")), length: 0))
+        d.desk.type(" and my own words", into: tv)
+        d.now += 60
+        d.transport.reply = { _, _ in "## Summary\nWhat we tested\n\n## What to fix\nEight actions" }
+        d.model.pick(.half)
+        await d.until("the second copy") { d.model.chosen?.name == "Half the length" }
+        d.model.pick(.asAttack)
+        #expect(d.model.chosen?.name == "Told as an attack" && d.model.takeAll())
+        #expect(try d.desk.file().contains("tested and when and my own words") && d.model.notice?.contains("Your words are all still in it") == true)
+    }
+
+    /// The next question goes out with the whole table's names of columns, and
+    /// so with the password blacked out.
+    @Test func aPasswordInATableIsNotSentAfterAPieceWasTaken() async throws {
+        let d = try CopyDesk(report.replacingOccurrences(of: "Two pages\n", with: "Two pages\n\n| Name | Password |\n| --- | --- |\n| admin | Tr0ub4dor&3xyz |\n"))
+        defer { d.close() }
+        try d.add()
+        #expect(try d.model.take(3) && d.desk.file().contains("| admin | Tr0ub4dor&3xyz |"))
+        d.model.pick(.half)
+        await d.until("the copy") { d.model.asking == nil }
+        #expect(d.transport.bodies.count == 1 && !d.transport.bodies.joined().contains("Tr0ub4dor"))
+    }
+
+    /// The same words were changed since: the step waits for another try.
+    @Test func anUndoThatCannotBeIsThereForLater() async throws {
+        let d = try CopyDesk()
+        defer { d.close() }
+        try d.add()
+        let before = try d.desk.file(), tv = try d.desk.overlayView()
+        #expect(d.model.take(0) && d.model.take(1))
+        d.model.undoLast()
+        let end = NSMaxRange((tv.string as NSString).range(of: "One evening on the guest Wi-Fi"))
+        tv.setSelectedRange(NSRange(location: end, length: 0))
+        d.desk.type("x", into: tv)
+        let typed = tv.string
+        d.model.undoLast()
+        #expect(try d.desk.file() == typed && d.model.notice?.contains("You changed the same words since") == true)
+        #expect(d.model.undo.canUndo && d.model.undo.canRedo && d.model.undo.undoActionName == "Take “One evening on the guest Wi-Fi”")
+        tv.insertText("", replacementRange: NSRange(location: end, length: 1))
+        d.model.undoLast()
+        #expect(try d.desk.file() == before && !d.model.undo.canUndo)
+        d.model.redoLast()
+        d.model.redoLast()
+        #expect(d.model.taken == 2 && !d.model.undo.canRedo)
+    }
+
     @Test func thrownAwayAndBackAgain() async throws {
         let d = try CopyDesk()
         defer { d.close() }

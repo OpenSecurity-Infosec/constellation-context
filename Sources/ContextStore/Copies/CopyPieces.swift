@@ -5,10 +5,13 @@ import Foundation
 struct WordIndex {
     private var counts: [Int] = []
     private var places: [String: [(text: Int, count: Int)]] = [:]
+    /// Every word counts, even in a text of only a few.
+    private let all: Bool
 
-    init(_ texts: [String]) {
+    init(_ texts: [String], all: Bool = false) {
+        self.all = all
         for (index, text) in texts.enumerated() {
-            let bag = Self.bag(text)
+            let bag = Self.bag(text, all: all)
             counts.append(bag.values.reduce(0, +))
             for (word, count) in bag { places[word, default: []].append((index, count)) }
         }
@@ -17,24 +20,24 @@ struct WordIndex {
     /// The texts that are at least so much like this one, from 0 to 1, in their
     /// order. A few words say nothing.
     func alike(_ text: String, atLeast least: Double) -> [(text: Int, likeness: Double)] {
-        let bag = Self.bag(text), count = bag.values.reduce(0, +)
-        guard count >= 4 else { return [] }
+        let bag = Self.bag(text, all: all), count = bag.values.reduce(0, +), fewest = all ? 1 : 4
+        guard count >= fewest else { return [] }
         var shared = [Int](repeating: 0, count: counts.count)
         for (word, here) in bag {
             for place in places[word] ?? [] { shared[place.text] += min(here, place.count) }
         }
         return shared.indices.compactMap { index in
-            guard shared[index] > 0, counts[index] >= 4 else { return nil }
+            guard shared[index] > 0, counts[index] >= fewest else { return nil }
             let likeness = 2 * Double(shared[index]) / Double(count + counts[index])
             return likeness >= least ? (index, likeness) : nil
         }
     }
 
-    /// The same for two texts, where even a few words count.
-    static func likeness(_ first: String, _ second: String) -> Double {
+    /// How many of the words of one text are in the other too, from 0 to 1.
+    static func share(of first: String, in second: String) -> Double {
         let one = bag(first, all: true), other = bag(second, all: true)
         let shared = one.reduce(0) { $0 + min($1.value, other[$1.key] ?? 0) }
-        return 2 * Double(shared) / Double(max(1, one.values.reduce(0, +) + other.values.reduce(0, +)))
+        return Double(shared) / Double(max(1, one.values.reduce(0, +)))
     }
 
     /// Without words such as "the" and "of", which any two pieces share.
@@ -65,7 +68,8 @@ public struct CopyPieces: Sendable {
     }
 
     /// Deep enough for each of them, and for a heading that two of them have to
-    /// start a piece in both or be in the same piece in both.
+    /// start a piece in both or be in the same piece in both. So too for the
+    /// same words under two headings.
     private static func level(_ original: NotePieces, _ changed: NotePieces, _ now: NotePieces) -> Int {
         // A note the person emptied since says nothing about the other two.
         var cut = max(original.cut, changed.cut, now.marks.isEmpty ? 0 : now.cut)
@@ -85,16 +89,18 @@ public struct CopyPieces: Sendable {
         return cut
     }
 
-    /// For each heading its level, the highest where there are more of them, and
-    /// the headings of the pieces it is in.
+    /// For each heading, and for the words below one, its level, the highest
+    /// where there are more of them, and the headings of the pieces it is in.
     private static func places(_ note: NotePieces, _ cut: Int) -> [String: (level: Int, pieces: Set<String>)] {
         var out: [String: (level: Int, pieces: Set<String>)] = [:], piece = ""
-        for (key, level) in note.marks {
-            if level <= cut { piece = key }
-            var place = out[key] ?? (level, [])
-            place.level = min(place.level, level)
-            place.pieces.insert(piece)
-            out[key] = place
+        for mark in note.marks {
+            if mark.level <= cut { piece = mark.key }
+            for key in [mark.key, mark.body].compactMap({ $0 }) {
+                var place = out[key] ?? (mark.level, [])
+                place.level = min(place.level, mark.level)
+                place.pieces.insert(piece)
+                out[key] = place
+            }
         }
         return out
     }

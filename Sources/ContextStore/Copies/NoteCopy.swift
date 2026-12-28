@@ -66,6 +66,8 @@ public struct CopyTaken: Equatable, Sendable {
     public let path: String
     /// The note's whole text before and after, with LF.
     public let before, after: String
+    /// The same with the line ends the file has.
+    let fileBefore, fileAfter: String
     /// The person had changed the same words since the copy was made. Theirs
     /// are all still there.
     public let keptYours: Bool
