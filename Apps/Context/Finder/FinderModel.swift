@@ -350,6 +350,9 @@ final class FinderModel {
         let (current, text) = (question, text)
         asking = Task { [weak self] in
             guard (try? await linked.rest()) != nil, self?.question == current else { return }
+            // Your own notes first, on a busy Mac too.
+            await self?.searching?.value
+            guard self?.question == current else { return }
             let (asked, events) = await linked.ask(text)
             guard let self, question == current else { return }
             if answers.waiting != asked {

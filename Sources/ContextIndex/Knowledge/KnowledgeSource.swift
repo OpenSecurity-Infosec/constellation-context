@@ -149,7 +149,9 @@ public struct SourceAsker: Sendable {
     /// stops them all, and nothing comes any more.
     public func ask(_ text: String, _ sources: [any KnowledgeSource]) -> AsyncStream<Event> {
         AsyncStream { stream in
-            let work = Task {
+            // Behind the search of the Context vault, which nobody waits longer
+            // for because of these.
+            let work = Task(priority: .utility) {
                 await withTaskGroup(of: Void.self) { group in
                     for source in sources { group.addTask { await one(source, text, stream) } }
                 }

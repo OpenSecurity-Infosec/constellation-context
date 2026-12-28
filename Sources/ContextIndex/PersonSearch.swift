@@ -393,6 +393,27 @@ public actor NoteFiles {
         try await look(text, inProject: project, aiKinds: aiKinds).answer
     }
 
+    /// How many of the telling words each note has, and nil for one with all
+    /// that was typed. Every text is read, so all the cores help.
+    private static func counts(_ notes: [IndexRecord], _ matcher: TextMatcher, _ telling: TextMatcher?) async throws -> [Int?] {
+        let size = max(100, notes.count / ProcessInfo.processInfo.activeProcessorCount + 1)
+        return try await withThrowingTaskGroup(of: (Int, [Int?]).self) { group in
+            for start in stride(from: 0, to: notes.count, by: size) {
+                let part = notes[start..<min(start + size, notes.count)]
+                group.addTask {
+                    (start, try part.map { note in
+                        try Task.checkCancellation()
+                        guard !note.answers(matcher, []) else { return nil }
+                        return telling?.countOfTerms(names: [note.title, IndexRecord.plainName(note.path)], text: note.body) ?? 0
+                    })
+                }
+            }
+            var all: [Int: [Int?]] = [:]
+            for try await (start, part) in group { all[start] = part }
+            return all.sorted { $0.key < $1.key }.flatMap(\.value)
+        }
+    }
+
     /// `unread` counts the notes and folders that couldn't be read. What was
     /// looked for may be in one of them.
     func look(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil) async throws -> (answer: PersonAnswer, unread: Int) {
@@ -438,15 +459,12 @@ public actor NoteFiles {
         }
         func isHidden(_ note: IndexRecord) -> Bool { note.isHiddenFromAI || hidden.holds(note.path, note.body) }
         found.sort { (-$0.stamp.modified, $0.path) < (-$1.stamp.modified, $1.path) }
-        for (number, note) in found.enumerated() where filters.allSatisfy({ fits(note, $0) }) && kindFits(note) {
-            try Task.checkCancellation()
+        let candidates = found.enumerated().filter { _, note in filters.allSatisfy { fits(note, $0) } && kindFits(note) }
+        let counts = matcher.isEmpty ? [] : try await Self.counts(candidates.map(\.element), matcher, telling)
+        for (at, (number, note)) in candidates.enumerated() {
             guard !matcher.isEmpty else { ranked.append((0, 0, number, note)); continue }
-            guard note.answers(matcher, []) else {
-                let count = telling?.countOfTerms(names: [note.title, IndexRecord.plainName(note.path)], text: note.body) ?? 0
-                if count > 0 { some.append((count, note)) }
-                continue
-            }
-            ranked.append((words.place(in: note).rawValue, aiKinds == nil ? 0 : note.aiKind?.finderOrder ?? 0, number, note))
+            guard let count = counts[at] else { ranked.append((words.place(in: note).rawValue, aiKinds == nil ? 0 : note.aiKind?.finderOrder ?? 0, number, note)); continue }
+            if count > 0 { some.append((count, note)) }
         }
         ranked.sort { ($0.place, $0.kind, $0.number) < ($1.place, $1.kind, $1.number) }
         var shown = ranked.prefix(matcher.isEmpty ? 200 : 50).map { (note: $0.note, words: words) }
