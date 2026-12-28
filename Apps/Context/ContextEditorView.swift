@@ -693,9 +693,28 @@ final class ContextTextView: NSTextView {
         // Only lines coming or going above move what is on screen.
         if let place, edit.changes.contains(where: { $0.at < place.index && ($0.old + $0.new).contains(0x0A) }) {
             scroll(edit.place(of: place.index, lineStart: false), to: place.top)
-        }
+        } else if let place { layOut(edit, above: edit.place(of: place.index, lineStart: false), at: place.top) }
         // The `::` list holds a position in the text.
         if hasTokenUnderCaret { checkSlashTrigger() }
+    }
+
+    /// A changed line above the visible part has no height until it is laid
+    /// out, and what is on screen would move up by that. Only those lines are
+    /// laid out: the whole page takes long in a long note.
+    private func layOut(_ edit: TextEdit, above index: Int, at top: CGFloat) {
+        guard let layout = textLayoutManager, let scroll = enclosingScrollView else { return }
+        var shift = 0, isAbove = false
+        for change in edit.changes {
+            let start = change.at + shift
+            shift += change.growth
+            guard start < index else { break }
+            let lines = (string as NSString).paragraphRange(for: NSRange(location: start, length: change.new.count))
+            guard let from = layout.location(layout.documentRange.location, offsetBy: lines.location), let to = layout.location(from, offsetBy: lines.length),
+                  let range = NSTextRange(location: from, end: to) else { continue }
+            layout.ensureLayout(for: range)
+            isAbove = true
+        }
+        if isAbove, let now = self.top(of: index) { self.scroll(by: now - scroll.contentView.bounds.minY - top) }
     }
 
     private func make(_ edit: TextEdit) {

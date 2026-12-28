@@ -259,7 +259,7 @@ import Testing
         #expect(tv.string == Self.sample)
     }
 
-    /// Undo and Keep are there under the pointer. The rest of a chip lets
+    /// Undo and Keep are there under the pointer. The words of a change let
     /// clicks through to the page.
     @Test func keepWithTheMouse() async throws {
         let desk = try Desk(Self.sample)
@@ -268,14 +268,22 @@ import Testing
         try desk.ask("t-a", [("never expires", "expires soon")])
         await desk.settleHeld()
         let chip = try #require(chips(tv).first)
-        let buttons = chip.subviews.compactMap { $0 as? NSButton }
-        #expect(buttons.count == 2 && buttons.allSatisfy(\.isHidden))
-        let event = try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
-        chip.mouseEntered(with: event)
-        let keep = try #require(buttons.first { $0.title == "Keep" })
-        #expect(chip.hitTest(tv.convert(NSPoint(x: keep.frame.midX, y: keep.frame.midY), from: chip)) === keep)
-        #expect(chip.hitTest(NSPoint(x: chip.frame.minX + 8, y: chip.frame.midY)) == nil)
-        #expect(keep.frame.maxX <= chip.bounds.maxX && buttons.allSatisfy { chip.bounds.intersects($0.frame) })
+        let held = try #require(tv.held), over = NSPoint(x: chip.frame.minX + 8, y: chip.frame.midY)
+        held.point(at: over)
+        let flag = try #require(chip.flag), buttons = flag.subviews.compactMap { $0 as? NSButton }
+        #expect(flag.isOpen && !flag.isHidden && buttons.count == 2 && buttons.filter(\.isHidden).isEmpty)
+        #expect(chip.hitTest(over) == nil)
+        // The way from the words to the buttons doesn't close them.
+        flag.layoutSubtreeIfNeeded()
+        let keep = try #require(buttons.first { $0.title == "Keep" }), press = tv.convert(NSPoint(x: keep.frame.midX, y: keep.frame.midY), from: flag)
+        held.point(at: NSPoint(x: flag.frame.minX + 4, y: chip.frame.minY + 1))
+        held.point(at: press)
+        #expect(flag.isOpen && flag.hitTest(press) === keep)
+        #expect(buttons.allSatisfy { flag.bounds.contains($0.frame) })
+        #expect(tv.bounds.contains(flag.frame))
+        held.point(at: nil)
+        #expect(!flag.isOpen && buttons.filter(\.isHidden).count == 2 && flag.hitTest(press) == nil)
+        held.point(at: over)
         let caret = tv.selectedRange()
         // `performClick` can end the whole test run; see WhiteboardInputTests.
         keep.sendAction(keep.action, to: keep.target)

@@ -9,6 +9,8 @@ struct NoteTableMetrics: Equatable {
     var scale: CGFloat
     /// The column of text the table stands in.
     var width: CGFloat
+    /// The page has no margin for an AI's reasons, so they are below the rows.
+    var hasReasons = false
 
     /// The chosen row reaches this far past the text on both sides.
     var inset: CGFloat { 14 * scale }
@@ -28,14 +30,21 @@ struct NoteTableMetrics: Equatable {
 
     @MainActor func height(_ model: NoteTableModel) -> CGFloat {
         if model.problem != nil { return heading + headerTop + 2 * header }
-        guard model.look == .board, model.total != nil else { return top + CGFloat(model.expectedRows) * row + footTop + foot }
+        guard model.look == .board, model.total != nil else { return top + CGFloat(model.expectedRows) * row + model.places(self).reasonsHeight + footTop + foot }
         let most = CGFloat(max(1, model.stacks.map { model.cut($0.rows).count }.max() ?? 1))
         return top + most * card + (most - 1) * cardGap + footTop + foot
     }
 
+    @MainActor func reasons(below path: String, _ model: NoteTableModel) -> [NoteTablePlaces.Reason] {
+        guard hasReasons, !model.held.isEmpty else { return [] }
+        return model.places(self).reasons[path] ?? []
+    }
+
     /// The name has what the others leave. Each of those is as wide as what is
     /// in it, within limits, so that the columns line up as on the board.
-    @MainActor func widths(_ model: NoteTableModel) -> [CGFloat] {
+    @MainActor func widths(_ model: NoteTableModel) -> [CGFloat] { model.places(self).widths }
+
+    @MainActor fileprivate func measuredWidths(_ model: NoteTableModel) -> [CGFloat] {
         guard !model.columns.isEmpty else { return [] }
         let font = NSFont.systemFont(ofSize: 16 * scale), small = NSFont.systemFont(ofSize: 13 * scale)
         func measure(_ text: String, _ font: NSFont) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
@@ -43,7 +52,10 @@ struct NoteTableMetrics: Equatable {
         var widths = model.columns.enumerated().map { index, column -> CGFloat in
             guard index != wide else { return 0 }
             let dot: CGFloat = model.isRanked(column) ? 16 * scale : 0
-            let cells = model.shown.prefix(200).map { measure(model.text($0, column), font) + dot }.max() ?? 0
+            let cells = model.shown.prefix(200).map { row -> CGFloat in
+                let held = model.held.isEmpty ? nil : model.held[NoteTableModel.Cell(path: row.path, column: column.key)]
+                return measure(model.text(row, column), font) + dot + (held.map { measure(model.text($0.new, column), font) + 10 * scale } ?? 0)
+            }.max() ?? 0
             let isLast = index == model.columns.count - 1
             let least = (isLast ? 80 : model.isRanked(column) ? 110 : 120) * scale
             return min(220 * scale, max(least, ceil(max(cells, measure(column.title, small))) + (isLast ? 6 : 30) * scale))
@@ -56,9 +68,41 @@ struct NoteTableMetrics: Equatable {
 
     /// Where a cell is, in the table's own place.
     @MainActor func frame(of cell: NoteTableModel.Cell, in model: NoteTableModel) -> CGRect? {
-        guard let row = model.shown.firstIndex(where: { $0.path == cell.path }), let column = model.columns.firstIndex(where: { $0.key == cell.column }) else { return nil }
-        let widths = widths(model)
-        return CGRect(x: inset + widths[..<column].reduce(0, +), y: top + CGFloat(row) * self.row, width: widths[column], height: self.row)
+        let places = model.places(self)
+        guard let row = places.rows[cell.path], let column = model.columns.firstIndex(where: { $0.key == cell.column }) else { return nil }
+        return CGRect(x: inset + places.widths[..<column].reduce(0, +), y: places.tops[row], width: places.widths[column], height: self.row)
+    }
+}
+
+/// Where the rows and columns of a table are. All its words are measured for
+/// that, so the model keeps it until one of them changes: it is asked for
+/// with each key typed on the page.
+struct NoteTablePlaces {
+    typealias Reason = (cell: HeldCell, height: CGFloat)
+
+    var widths: [CGFloat]
+    /// By path, in the order of the rows shown.
+    var rows: [String: Int] = [:]
+    var tops: [CGFloat] = []
+    /// Below the row of that path.
+    var reasons: [String: [Reason]] = [:]
+    var reasonsHeight: CGFloat = 0
+
+    @MainActor init(_ model: NoteTableModel, _ metrics: NoteTableMetrics) {
+        widths = metrics.measuredWidths(model)
+        var y = metrics.top
+        for row in model.shown {
+            rows[row.path] = rows[row.path] ?? tops.count
+            tops.append(y)
+            y += metrics.row
+            guard metrics.hasReasons, !model.held.isEmpty else { continue }
+            let below = model.held(in: row.path).filter { !$0.why.isEmpty }.map { ($0, HeldReason.height($0.why, width: metrics.width)) }
+            guard !below.isEmpty else { continue }
+            reasons[row.path] = below
+            let height = below.reduce(0) { $0 + $1.1 }
+            y += height
+            reasonsHeight += height
+        }
     }
 }
 
@@ -132,6 +176,9 @@ struct NoteTableView: View {
             .padding(.bottom, metrics.rowsTop)
             ForEach(Array(shown.enumerated()), id: \.element.path) { index, row in
                 line(row, widths, isLast: index == shown.count - 1)
+                ForEach(metrics.reasons(below: row.path, model), id: \.cell.key) { cell, height in
+                    HeldReasonLine(cell: cell).frame(width: metrics.width, height: height, alignment: .leading)
+                }
             }
             // Until the notes are read there is only the room they will need.
             if model.total == nil { Color.clear.frame(height: CGFloat(model.expectedRows) * metrics.row) }
@@ -178,6 +225,16 @@ struct NoteTableView: View {
         }
         .contextMenu {
             Button("Open Note") { model.open?(row.path) }
+            ForEach(model.held(in: row.path), id: \.key) { cell in
+                Divider()
+                if model.heldPartly.contains(cell.key) {
+                    // Keep would also write words this page doesn't show.
+                    Button("See All of \(cell.agent)’s Change") { model.open?(row.path) }
+                } else {
+                    Button("Keep \(cell.agent)’s Change") { model.decide?(cell.key, true) }
+                }
+                Button("Undo \(cell.agent)’s Change") { model.decide?(cell.key, false) }
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(row.name)
@@ -186,6 +243,7 @@ struct NoteTableView: View {
     @ViewBuilder
     private func cell(_ row: NoteRow, _ column: NoteTableModel.Column) -> some View {
         let place = NoteTableModel.Cell(path: row.path, column: column.key), text = model.text(row, column)
+        let held = model.held[place], next = held.map { model.text($0.new, column) }
         if model.editing == place {
             CellField(text: $model.draft, prompt: column.title, size: 16 * s) { model.finish(place) } done: { model.onDone?() } cancel: { model.cancel() }
             .padding(.trailing, 8 * s)
@@ -194,11 +252,17 @@ struct NoteTableView: View {
                 if column.isFile { model.open?(row.path) } else if model.choices(column).isEmpty { model.edit(place) } else { choose(place) }
             } label: {
                 HStack(spacing: 7 * s) {
-                    if model.isRanked(column), let rank = CellText.rank(text) {
+                    if model.isRanked(column), let rank = CellText.rank(next ?? text) {
                         Circle().fill(Color.ctx(rank.token)).frame(width: 9 * s, height: 9 * s).accessibilityHidden(true)
                     }
-                    Text(text).font(.system(size: 16 * s)).lineLimit(1).truncationMode(.tail)
-                        .foregroundStyle(Color.ctx(CellText.isDone(text) ? .secondary : .text))
+                    if let next {
+                        // As the page has a change: the old word struck, the new one on green.
+                        if !text.isEmpty { Text(text).font(.system(size: 16 * s)).strikethrough().lineLimit(1).foregroundStyle(Color.ctx(.tertiary)).padding(.trailing, -2 * s) }
+                        if !next.isEmpty { Text(next).font(.system(size: 16 * s)).lineLimit(1).foregroundStyle(Color.ctx(.good)).background(Color.ctx(.good).opacity(0.16)).layoutPriority(1) }
+                    } else {
+                        Text(text).font(.system(size: 16 * s)).lineLimit(1).truncationMode(.tail)
+                            .foregroundStyle(Color.ctx(CellText.isDone(text) ? .secondary : .text))
+                    }
                     Spacer(minLength: 0)
                 }
                 .padding(.trailing, 10 * s)
@@ -207,7 +271,7 @@ struct NoteTableView: View {
                 .ctxFocusRing(radius: 4)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(column.title), \(text.isEmpty ? "empty" : text)")
+            .accessibilityLabel("\(column.title), \(text.isEmpty ? "empty" : text)" + (held.map { ". \($0.agent) would \(next?.isEmpty == false ? "make it \(next ?? "")" : "clear it").\($0.why.isEmpty ? "" : " \($0.why)")" } ?? ""))
             .accessibilityHint(column.isFile ? "Opens the note" : "Changes it")
         }
     }
@@ -364,6 +428,13 @@ struct NoteTableView: View {
         if model.hasUnsupportedFilter { return "Context can’t run a part of this view’s filter, so it may show more." }
         return model.isTruncated ? "Only the newest notes were looked at." : nil
     }
+}
+
+/// Why, on a line under the row, where the page has no margin for it.
+private struct HeldReasonLine: NSViewRepresentable {
+    var cell: HeldCell
+    func makeNSView(context: Context) -> HeldReason { HeldReason(agent: cell.agent, why: cell.why) }
+    func updateNSView(_ view: HeldReason, context: Context) { view.needsDisplay = true }
 }
 
 extension CellText.Rank {

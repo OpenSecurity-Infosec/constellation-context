@@ -429,16 +429,16 @@ final class AIHistoryModel {
         func notes(_ n: Int, _ one: String, _ many: String) -> String { n == 1 ? "1 note \(one)" : "\(n) notes \(many)" }
         var parts: [String] = []
         let isUndo = switch command {
-        case .undo, .redo: true
+        case .undo, .redo, .unkeep: true
         case .settle(let conflict, _): conflict.action == .undo
-        case .keep, .drop: false
+        case .keep, .drop, .stop: false
         }
         if saved > 0 { parts.append("\(isUndo ? "Undone" : "Kept") in \(saved == 1 ? "1 note" : "\(saved) notes").") }
         if same > 0 {
             switch command {
-            case .drop: break
+            case .drop, .stop: break
             case .settle(_, .current): parts.append("Your version stays.")
-            case .keep, .undo, .redo, .settle: parts.append(notes(same, "already read that way.", "already read that way."))
+            case .keep, .unkeep, .undo, .redo, .settle: parts.append(notes(same, "already read that way.", "already read that way."))
             }
         }
         if asks > 0 { parts.append(notes(asks, "needs your choice.", "need your choice.") + " Nothing was changed there.") }
@@ -446,6 +446,7 @@ final class AIHistoryModel {
         if locked > 0 { parts.append(notes(locked, "is locked, so nothing was changed there.", "are locked, so nothing was changed there.")) }
         if failed > 0 { parts.append(notes(failed, "couldn't be saved. Try again in a moment.", "couldn't be saved. Try again in a moment.")) }
         if dropped > 0 { parts.append(dropped == 1 ? "1 waiting change was dropped." : "\(dropped) waiting changes were dropped.") }
+        if case .stop = command { parts.append("Stopped. That AI can change nothing more in this piece of work.") }
         if case .drop = command { parts.append("Your notes didn't change.") }
         return parts.isEmpty ? "Nothing was changed." : parts.joined(separator: " ")
     }

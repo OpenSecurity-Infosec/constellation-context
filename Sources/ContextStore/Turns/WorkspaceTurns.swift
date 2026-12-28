@@ -14,7 +14,11 @@ extension Workspace {
             return try files.locked { try edit(request, saving: saving, files, requireExactBase: requireExactBase) }
         case .undo(let id, let agent):
             return try files.locked {
-                let turn = try own(id, of: agent, files)
+                var turn = try own(id, of: agent, files)
+                if turn.quietAt != nil {
+                    turn.progress?.ending = .finished
+                    try files.save(turn)
+                }
                 let report = undo(turn, by: .agent, files)
                 return AgentReply(turn: id, notes: report.notes.map { .init(path: $0.path, outcome: .init($0.outcome)) })
             }
@@ -23,8 +27,9 @@ extension Workspace {
                 var turn = try own(id, of: agent, files)
                 let waiting = Set(turn.waiting.map(\.id)), dropped = turn.paths(of: waiting)
                 let saved = Set(turn.changes.filter { $0.state == .kept }.map(\.path))
-                if !waiting.isEmpty {
+                if !waiting.isEmpty || turn.quietAt != nil {
                     turn.set(.dropped, waiting)
+                    if turn.quietAt != nil { turn.progress?.ending = .finished }
                     try files.save(turn)
                 }
                 return AgentReply(turn: id, notes: turn.paths.compactMap { path in
@@ -50,6 +55,8 @@ extension Workspace {
             switch command {
             case .keep(let id, let changes):
                 return try keep(id, changes, files)
+            case .unkeep(let id, let changes):
+                return try unkeep(id, changes, files)
             case .drop(let id, let changes):
                 return try drop(id, changes, files)
             case .undo(let id, let paths):
@@ -68,6 +75,13 @@ extension Workspace {
                 return redo(turn, files, only: paths)
             case .settle(let conflict, let choice):
                 return try settle(conflict, choice, files)
+            case .stop(let id):
+                var turn = try existing(id, files)
+                if !turn.isStopped {
+                    turn.progress = TurnProgress(lastEdit: turn.progress?.lastEdit ?? turn.started, ending: .stopped)
+                    try files.save(turn)
+                }
+                return TurnReport(turn: id)
             }
         }
     }
@@ -83,12 +97,17 @@ extension Workspace {
         case .keep(let id, let changes), .drop(let id, let changes):
             turn = try existing(id, files)
             paths = touched(by: changes)
+        case .unkeep(let id, let changes):
+            turn = try existing(id, files)
+            paths = touched(by: changes)
         case .undo(let id, let some), .redo(let id, let some):
             turn = try existing(id, files)
             paths = some ?? touched(by: nil)
         case .settle(let conflict, _):
             turn = try existing(conflict.turn, files)
             paths = [conflict.path]
+        // Whatever came in since, it is to stop.
+        case .stop: return
         }
         guard turn.changes.allSatisfy({ !paths.contains($0.path) || seen[$0.id] == $0.state }) else {
             throw AgentEditError.somethingNew
@@ -122,6 +141,7 @@ extension Workspace {
             throw AgentEditError.turnTaken
         }
         guard turn.agent == request.agent else { throw AgentEditError.turnTaken }
+        guard !turn.isStopped else { throw AgentEditError.stopped }
         turn.asked = turn.asked ?? request.asked
         if turn.did == nil, let did = request.did.map({ CleanText.line($0, limit: 120) }), !did.isEmpty { turn.did = did }
 
@@ -155,7 +175,8 @@ extension Workspace {
                 exactBase: requireExactBase ? key : nil
             ))
         }
-        let added = Array(first..<(first + ranges.count))
+        let added = Array(first..<(first + ranges.count)), progress = turn.progress
+        turn.progress = TurnProgress(lastEdit: now, ending: request.more == true ? nil : .finished)
         let outcome: AgentReply.Outcome
         switch saving {
         case .hold:
@@ -170,6 +191,7 @@ extension Workspace {
             // It was to be saved or refused, never left waiting.
             guard case .saved = result else {
                 turn.changes.removeAll { added.contains($0.id) }
+                turn.progress = progress
                 try files.save(turn)
                 throw AgentEditError.couldNotSave
             }
@@ -184,6 +206,43 @@ extension Workspace {
         for path in turn.paths(of: chosen) {
             let outcome = keep(chosen.intersection(turn.waiting(at: path)), at: path, of: &turn, files)
             report.notes.append(.init(path: path, outcome: outcome, stillWaiting: turn.waiting(at: path)))
+        }
+        return report
+    }
+
+    private func unkeep(_ id: String, _ changes: Set<Int>, _ files: TurnFiles) throws -> TurnReport {
+        var turn = try existing(id, files)
+        guard !changes.isEmpty else { throw AgentEditError.nothingChosen }
+        var plans: [(note: TurnNote, save: TurnSave, bytes: [UInt8], places: [ByteEdit])] = []
+        for path in turn.paths(of: changes) {
+            let ids = Set(turn.changes.filter { $0.path == path && changes.contains($0.id) }.map(\.id))
+            guard let note = turnNote(path), !note.isReadOnly, let save = turn.saves.last(where: { $0.path == path && Set($0.changes) == ids }), let key = save.after else {
+                throw AgentEditError.somethingNew
+            }
+            let edits = save.inverse.map { ByteEdit(range: $0.spot.range, replacement: Array($0.original), changes: $0.changes) }
+            let plan = TextMerge.rebase(edits, from: turn.text(key), to: note.bytes)
+            let (bytes, places) = TextMerge.apply(plan, to: note.bytes)
+            // Each has to find its old words again, to wait on them.
+            guard !plan.contains(where: \.conflicts), Set(places.flatMap(\.changes)) == ids, places.allSatisfy({ place in
+                place.changes.count == 1 && turn.changes.contains { $0.id == place.changes[0] && bytes[place.range].elementsEqual($0.find.utf8) }
+            }) else { throw AgentEditError.somethingNew }
+            plans.append((note, save, bytes, places))
+        }
+        var report = TurnReport(turn: id)
+        for plan in plans {
+            // The note first, as `undo` does. Without the record the changes
+            // still count as kept, and can be undone.
+            let before = turn, path = plan.save.path
+            guard plan.bytes == plan.note.bytes || write(plan.bytes, to: plan.note) else {
+                report.notes.append(.init(path: path, outcome: .notSaved, stillWaiting: turn.waiting(at: path)))
+                continue
+            }
+            turn.saves.removeAll { $0 == plan.save }
+            turn.set(.waiting, Set(plan.save.changes))
+            let key = turn.remember(plan.bytes)
+            for place in plan.places { turn.move(place, to: key) }
+            if (try? files.save(turn)) == nil { turn = before }
+            report.notes.append(.init(path: path, outcome: .saved(version: NoteVersion.of(plan.bytes)), stillWaiting: turn.waiting(at: path)))
         }
         return report
     }

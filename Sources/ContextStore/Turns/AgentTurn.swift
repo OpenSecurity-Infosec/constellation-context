@@ -51,10 +51,12 @@ public struct AgentEditRequest: Codable, Equatable, Sendable {
     /// What the AI says it did, in its words, when known. Stored as
     /// one clean line; the first one a turn gives stays.
     public var did: String?
+    /// The AI says that more edits of this turn follow. Nil is no.
+    public var more: Bool?
 
     public init(
         path: String, base: String, changes: [AgentReplacement],
-        turn: String, agent: String, asked: String? = nil, did: String? = nil
+        turn: String, agent: String, asked: String? = nil, did: String? = nil, more: Bool? = nil
     ) {
         self.path = path
         self.base = base
@@ -63,7 +65,26 @@ public struct AgentEditRequest: Codable, Equatable, Sendable {
         self.agent = agent
         self.asked = asked
         self.did = did
+        self.more = more
     }
+}
+
+/// Whether an AI is still at a turn. Only the AI knows, so it is open only
+/// after an edit that said more would follow. An AI that dies says nothing,
+/// so an open turn counts for `quiet` after its last edit and no longer.
+public struct TurnProgress: Codable, Equatable, Sendable {
+    public enum Ending: String, Codable, Sendable {
+        /// By the AI's last edit, or its undo.
+        case finished
+        /// By the person. The turn takes no edit after that.
+        case stopped
+    }
+
+    /// Long enough for an AI to think between two edits.
+    public static let quiet: TimeInterval = 120
+
+    public internal(set) var lastEdit: Date
+    public internal(set) var ending: Ending?
 }
 
 /// What happens to an accepted edit. Always passed in by the caller, which
@@ -92,6 +113,8 @@ public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
     /// What the last undo of each note took out, so that `redo` can put it
     /// back. Nil in records written before the field existed.
     var undone: [TurnUndo]?
+    /// Nil in records written before the field existed: those are finished.
+    public internal(set) var progress: TurnProgress?
     /// Note texts that `changes` and `saves` point into, by full hash.
     var texts: [String: Data] = [:]
 
@@ -112,6 +135,21 @@ public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
     public var onlyAddsTags: Bool { !changes.isEmpty && changes.allSatisfy(\.onlyAddsTags) }
 
     public var waiting: [AgentChange] { changes.filter { $0.state == .waiting } }
+    /// The person pressed Stop.
+    public var isStopped: Bool { progress?.ending == .stopped }
+
+    /// When the turn stops counting as being written. Nil when it is over.
+    public var quietAt: Date? {
+        guard let progress, progress.ending == nil else { return nil }
+        return progress.lastEdit.addingTimeInterval(TurnProgress.quiet)
+    }
+
+    /// Also not when its last edit lies far ahead: the clock was put back.
+    public func isWriting(at now: Date) -> Bool {
+        guard let quietAt else { return false }
+        return abs(quietAt.timeIntervalSince(now) - TurnProgress.quiet) < TurnProgress.quiet
+    }
+
     /// True while some saved change can still be taken back.
     public var canUndo: Bool { changes.contains { $0.state == .kept } }
 

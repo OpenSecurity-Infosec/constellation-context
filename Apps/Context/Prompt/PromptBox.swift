@@ -247,7 +247,7 @@ final class PromptBox: ObservableObject {
         var lift: CGFloat = Self.bottomMargin
         if view?.vimStatus.mode != nil { lift = VimLine.height + 8 }
         if let taken = env?.takenBelow() { lift = taken }
-        if let rows = env?.editor.held.rows, rows > 0 { lift += CGFloat(rows) * HeldRow.height + 8 }
+        if let rows = env?.editor.held.rows, rows > 0 { lift += HeldRow.room(rows) + 8 }
         if columnWidth != column { columnWidth = column }
         if width.constant != column + 2 * Self.bleed { width.constant = column + 2 * Self.bleed }
         let x = frame.midX

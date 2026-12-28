@@ -24,6 +24,8 @@ public enum AgentEditError: Error, Equatable, Sendable {
     /// The turn id is in use, by another AI or by a record that is damaged.
     case turnTaken
     case turnUnreadable
+    /// The person pressed Stop on this turn.
+    case stopped
     case readOnly
     /// Another command has held the turns for too long.
     case busy
@@ -68,6 +70,8 @@ public enum AgentEditError: Error, Equatable, Sendable {
             "That turn id is already in use. Pick a new one."
         case .turnUnreadable:
             "The saved record of this turn can't be read. Use a new turn id."
+        case .stopped:
+            "The person pressed Stop, so this turn takes no more edits. Nothing was changed. What you sent before is theirs to keep or undo. Don't go on with this work in a new turn unless they ask you to."
         case .readOnly:
             "The note is read-only, so it was not changed."
         case .busy:
