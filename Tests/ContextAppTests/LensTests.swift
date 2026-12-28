@@ -409,7 +409,7 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
                 switch port % 4 {
                 case 0: return cell.replacingOccurrences(of: "\(port)", with: "\(port + 1)")
                 case 2: return cell.replacingOccurrences(of: "Halden", with: "Larkspur").replacingOccurrences(of: "Tom", with: "Tim")
-                default: return cell + " today"
+                default: return cell + " now"
                 }
             }
         }

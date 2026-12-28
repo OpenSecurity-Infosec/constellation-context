@@ -54,6 +54,8 @@ enum GermanWords {
     computer laptop telefon handy drucker kamera kabel strom internet web website mail email nachricht schutz kopie version hersteller anbieter dienst betrieb geschäft arbeit aufgabe projekt plan pläne termin zeit \
     anfang ende beginn weg teil art form weise fall fälle beispiel wert preis kosten geld vertrag verträge recht regel gruppe team leiter chef person mensch leute welt ort straße gespräch treffen anruf pflege \
     austausch wechsel eingang ausgang zentrale speicher platz größe höhe menge anzahl rest summe verkehr schritt hilfe hinweis eintrag einträge feld knopf fremde unbefugte dritte besucher partner lieferant \
-    unternehmen alltag maßnahme
+    unternehmen alltag maßnahme vertrieb freigabe laufwerk einkauf verkauf buchhaltung personal abteilung rechnung angebot auftrag bestellung kunden lager produktion lieferung zahlung umsatz budget ziel ergebnis \
+    übersicht zusammenfassung anhang vorlage dokument unterlage ordner verzeichnis sicherung rechte rolle regelung vorgabe richtlinie prüfung umstellung einstellung sitzung besprechung absprache rückmeldung \
+    monitor bildschirm tastatur anschluss leitung verbindung abfrage ausfall störung wartung reparatur ablauf vorgang schulung
     """)
 }
