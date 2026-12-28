@@ -2,6 +2,7 @@ import AppKit
 @testable import ContextApp
 import ContextDomain
 import ContextIndex
+import ContextVault
 import Darwin
 import Foundation
 import Testing
@@ -804,7 +805,15 @@ private final class FinderKeyPanel: NSPanel {
         // Many times longer than it takes alone.
         for _ in 0..<10 where await !vault.until({ try await vault.index.find("", inProject: nil).notice == nil }) {}
         func cpu() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e6 }
-        let finder = FinderController(index: vault.index, actions: FinderActions(open: { _, _ in }))
+        // CONTEXT_FINDER_LINKED=2000: with a linked vault of so many notes.
+        let linkedCount = Int(ProcessInfo.processInfo.environment["CONTEXT_FINDER_LINKED"] ?? "") ?? 0
+        let main = vault.folder.appendingPathComponent("Main", isDirectory: true)
+        try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
+        for note in 0..<linkedCount { try Data((0..<300).map { _ in word() }.joined(separator: " ").utf8).write(to: main.appendingPathComponent("m\(note).md")) }
+        let registry = LinkedVaultRegistry(fileURL: vault.folder.appendingPathComponent("vaults.json")), base = BaseVault(root: vault.root)
+        if linkedCount > 0 { try registry.linkObsidian(folder: main) }
+        let linked = LinkedSources(registry: { registry }, base: { base }, connect: { Connectors.make($0, secrets: MemorySecretStore()) })
+        let finder = FinderController(index: vault.index, actions: FinderActions(open: { _, _ in }), linked: linked)
         finder.staysOpen()
         let page = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1180, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
         page.isReleasedWhenClosed = false
@@ -838,6 +847,11 @@ private final class FinderKeyPanel: NSPanel {
                 longest["key to list, wall", default: []].append((ContinuousClock.now - asked) / Duration.milliseconds(1))
             }
             #expect(await finderWait { finder.model.preview?.path == finder.model.markedItem?.path })
+            if linkedCount > 0 {
+                let asked = ContinuousClock.now
+                #expect(await finderWait { !finder.model.rows.contains { if case .waiting = $0 { true } else { false } } })
+                longest[round == 0 ? "last key to the linked vault, first time, wall" : "last key to the linked vault, wall", default: []].append((ContinuousClock.now - asked) / Duration.milliseconds(1))
+            }
             finder.close()
         }
         // No words to look up, so every text is read.

@@ -10,6 +10,7 @@ extension ContextWindowController {
     /// Once the first window is on screen, and again for another vault.
     func startIndex() {
         guard let index else { return }
+        linkedSources.look()
         NoteTableSource.connect(self, index)
         index.onFilesChanged = { [weak self] in
             self?.notices.hear($0)
@@ -90,7 +91,7 @@ extension ContextWindowController {
     private func openFinder(over page: NSWindow, project: String?, text: String = "") {
         guard let index else { return }
         flushNow()
-        let finder = finder ?? FinderController(index: index, actions: finderActions)
+        let finder = finder ?? FinderController(index: index, actions: finderActions, linked: linkedSources)
         self.finder = finder
         finderPage = page
         finder.show(over: page, project: project, text: text)
@@ -104,6 +105,7 @@ extension ContextWindowController {
     }
 
     private func revealInFinder(_ item: FinderItem) {
+        if let source = item.source { return linkedSources.folder(source.id).map { reveal($0.appendingPathComponent(item.path)) } ?? NSSound.beep() }
         reveal(workspace.vault.root.appendingPathComponent(item.path))
     }
 
@@ -111,6 +113,7 @@ extension ContextWindowController {
     /// Library.
     private func open(_ item: FinderItem) {
         flushNow()
+        if let source = item.source { return library.show(selecting: .linked(VaultNoteRef(vaultID: source.id, noteID: item.path))) }
         guard item.kind == .note, (item.path as NSString).pathExtension.lowercased() == "md" else {
             return library.show(selecting: .file(item.path))
         }

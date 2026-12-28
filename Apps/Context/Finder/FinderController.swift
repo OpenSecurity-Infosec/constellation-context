@@ -36,13 +36,20 @@ final class FinderController: NSObject, NSWindowDelegate {
     private weak var index: AppIndex?
     private var opening = 0
 
-    init(index: AppIndex, actions: FinderActions) {
+    private let linked: LinkedSources?
+
+    init(index: AppIndex, actions: FinderActions, linked: LinkedSources? = nil) {
+        self.linked = linked
         model = FinderModel(
             search: { [weak index] in
                 guard let index else { throw CancellationError() }
                 return try await index.find($0, inProject: $1, forMyAIs: $2)
             },
             load: { [weak index] item, terms in
+                if let source = item.source {
+                    let vault = await linked?.vault(source.id)
+                    return await FinderPreview.load(item, from: vault, source, registry: index?.registry ?? .standard, terms: terms)
+                }
                 guard let index, let root = index.vaultRoot else {
                     return FinderPreview(path: item.path, title: item.name, detail: item.spokenDay, body: .facts(""))
                 }
@@ -51,7 +58,8 @@ final class FinderController: NSObject, NSWindowDelegate {
             apps: { [weak index] skills in
                 guard let root = index?.vaultRoot, let shelf = SkillShelves.shelf(for: root) else { return [:] }
                 return await shelf.apps(with: skills)
-            })
+            },
+            linked: linked?.forFinder)
         view = FinderView(model: model, actions: actions)
         scrim = FinderScrim(card: view)
         let panel = FinderPanel(contentRect: view.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -86,7 +94,9 @@ final class FinderController: NSObject, NSWindowDelegate {
             self?.close()
             self?.model.forget()
         }
-        view.isThere = { [weak index] in index?.isThere($0.path) == true }
+        // A linked vault can be on a slow drive. The Library says it if a note
+        // is gone there.
+        view.isThere = { [weak index] in $0.source != nil || index?.isThere($0.path) == true }
         panel.onInput = { [weak model] in model?.dropPress() }
         panel.onDelete = { [weak view] in view?.commandDelete(isRepeat: $0) }
         view.onClose = { [weak self] in self?.close() }
@@ -94,7 +104,7 @@ final class FinderController: NSObject, NSWindowDelegate {
             guard let self else { return }
             let place = view.place
             close()
-            index?.markOpened(item.path)
+            if item.source == nil { index?.markOpened(item.path) }
             if beside { actions.openBeside?(item, place) } else { actions.open(item, place) }
         }
         view.onAsk = { [weak self] text in
@@ -120,6 +130,7 @@ final class FinderController: NSObject, NSWindowDelegate {
     func show(over page: NSWindow, project: String? = nil, text: String = "") {
         self.page = page
         opening += 1
+        linked?.opened()
         model.begin(text: text, project: project)
         view.reset()
         panel.appearance = page.appearance
@@ -145,6 +156,7 @@ final class FinderController: NSObject, NSWindowDelegate {
         panel.orderOut(nil)
         model.end()
         index?.finderClosed()
+        linked?.closed()
         if hadKeyboard { page?.makeKey() }
     }
 

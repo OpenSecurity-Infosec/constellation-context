@@ -53,9 +53,7 @@ public actor LinkedVaultSource: KnowledgeSource {
         }
         let hits = answer.hits.filter { vault.file(of: VaultNoteRef(vaultID: card.id, noteID: $0.path)) != nil }.map { hit in
             var hit = hit
-            // As the Library calls it. What is for the person's AIs is only
-            // that in the Context vault.
-            hit.item.title = IndexRecord.plainName(hit.path)
+            // What is for the person's AIs is only that in the Context vault.
             hit.item.aiKind = nil
             hit.comesWith = []
             return hit

@@ -367,6 +367,7 @@ public actor NoteFiles {
     private let vault: BaseVault
     private let extractor = IndexExtractor(registry: .standard)
     private var notes: [String: IndexRecord] = [:]
+    private let isLinked: Bool
 
     private let queue = DispatchSerialQueue(label: "context.index.files", qos: .userInitiated)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
@@ -374,10 +375,13 @@ public actor NoteFiles {
     public init(vaultRoot: URL, databaseURL: URL, hiddenList: HiddenList = .standard) {
         folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL)
         vault = BaseVault(root: vaultRoot, hiddenList: hiddenList)
+        isLinked = false
     }
 
-    /// For the notes of a linked vault, which has no index.
+    /// For the notes of a linked vault, which has no index. They go by the
+    /// names of their files, as in the Library and in Obsidian.
     init(linked: URL, base: BaseVault) {
+        isLinked = true
         folder = VaultFolder(url: linked, databaseURL: base.state.appendingPathComponent("none"), leavingOut: base.root)
         vault = base
     }
@@ -403,7 +407,9 @@ public actor NoteFiles {
             try Task.checkCancellation()
             if notes[file.path]?.stamp != file.stamp || notes[file.path]?.wasRead == false {
                 switch try await extractor.read(file.path, at: root.url(file.path)) {
-                case .record(let record): notes[file.path] = record
+                case .record(var record):
+                    if isLinked { record.title = IndexRecord.plainName(file.path) }
+                    notes[file.path] = record
                 case .gone: notes[file.path] = nil
                 case .changed: break // Its last version, until it is read again.
                 }

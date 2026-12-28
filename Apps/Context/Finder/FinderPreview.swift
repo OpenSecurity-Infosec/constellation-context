@@ -39,6 +39,10 @@ struct FinderPreview: Equatable, Sendable {
     var detail: String
     var body: Body
     var place: Place?
+    /// The linked vault it is in.
+    var source: String?
+
+    var id: FinderItem.ID { .init(source: source, path: path) }
 
     static let mostText = 200 * 1024
     /// A page file has to be read whole to find the page.
@@ -71,7 +75,7 @@ struct FinderPreview: Equatable, Sendable {
             guard let text = try? start(of: url), let pieces = try? pieces(of: text, words) else { return preview }
             preview.body = .plain(pieces)
         case .markdown:
-            guard var text = try? start(of: url) else { return preview }
+            guard let text = try? start(of: url) else { return preview }
             let document = MarkdownDocument(parsing: text)
             let people = ["person", "people"].flatMap { document.list(for: $0) }
             if !people.isEmpty { preview.detail += "  ·  " + people.joined(separator: ", ") }
@@ -85,17 +89,49 @@ struct FinderPreview: Equatable, Sendable {
                 preview.body = .kind(facts)
                 return preview
             }
-            // The first line is above the detail already.
-            text = String(document.body.drop(while: \.isWhitespace))
-            let line = text.prefix { !$0.isNewline }
-            if line.drop(while: { $0 == "#" || $0 == " " }).trimmingCharacters(in: .whitespaces) == item.name {
-                text = String(text.dropFirst(line.count).drop(while: \.isNewline))
-            }
-            guard let pieces = try? pieces(of: text, words) else { return preview }
-            preview.body = .note(pieces)
+            guard let body = try? note(document, named: item.name, words) else { return preview }
+            preview.body = body
         default: break
         }
         return preview
+    }
+
+    /// Of a linked vault, read where it is.
+    nonisolated static func load(_ item: FinderItem, from vault: (any VaultConnector)?, _ source: FinderItem.Source, registry: DocumentRegistry, terms: [String]) async -> FinderPreview {
+        let time = source.askedAt.formatted(date: .omitted, time: .shortened).replacingOccurrences(of: "\u{202F}", with: " ")
+        let place = "\(source.name), asked at \(time)"
+        var preview = FinderPreview(path: item.path, title: item.name, detail: place, body: .facts(""), source: source.id)
+        guard let vault else {
+            preview.body = .facts("This vault isn’t linked anymore.")
+            return preview
+        }
+        if let folder = vault.folder, let file = vault.file(of: VaultNoteRef(vaultID: source.id, noteID: item.path)) {
+            let read = await load(item, vaultRoot: folder, registry: registry, terms: terms)
+            guard (try? file.checkResourceIsReachable()) == true else {
+                preview.body = .facts("This note was moved, renamed or deleted.")
+                return preview
+            }
+            (preview.body, preview.detail) = (read.body, place + "  ·  " + read.detail)
+            return preview
+        }
+        do {
+            let found = try await vault.read(VaultNoteRef(vaultID: source.id, noteID: item.path))
+            preview.body = try note(MarkdownDocument(parsing: String(found.document.text.prefix(mostText))), named: item.name, FoundWords(terms))
+            if !item.spokenDay.isEmpty { preview.detail += "  ·  " + DayNames(calendar: .current, now: Date()).word(of: item.modified) }
+        } catch {
+            preview.body = .facts((error as? VaultError)?.message ?? "This note couldn’t be read.")
+        }
+        return preview
+    }
+
+    /// Without its name, which is above the detail already.
+    private static func note(_ document: MarkdownDocument, named name: String, _ words: FoundWords) throws -> Body {
+        var text = String(document.body.drop(while: \.isWhitespace))
+        let line = text.prefix { !$0.isNewline }
+        if line.drop(while: { $0 == "#" || $0 == " " }).trimmingCharacters(in: .whitespaces) == name {
+            text = String(text.dropFirst(line.count).drop(while: \.isNewline))
+        }
+        return .note(try pieces(of: text, words))
     }
 
     /// The first `most` bytes as text, and not a byte more is read.

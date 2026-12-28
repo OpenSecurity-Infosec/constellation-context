@@ -176,7 +176,7 @@ private func everything(in root: URL) throws -> [String: String] {
     @Test func aFolderIsSearchedLikeTheContextVaultAndLeftAlone() async throws {
         let linked = Linked()
         try linked.main.write("Clients/Larkspur.md", "---\ntags: [client]\n---\n# Larkspur Health\n\nThe contract is signed.\n")
-        try linked.main.write("Clipboard/Kept words.md", "contract words that were kept\n")
+        try linked.main.write("Clipboard/Kept words.md", "# Kept words\n\nof a contract\n")
         try linked.main.write("Contract Larkspur.md", "in the name\n")
         try linked.main.write("Other.md", "nothing\n")
         try linked.main.write(".obsidian/contract.md", "contract\n")
@@ -190,6 +190,10 @@ private func everything(in root: URL) throws -> [String: String] {
         let note = try #require(found.hits.first { $0.path == "Clients/Larkspur.md" })
         #expect(note.title == "Larkspur", "as the Library calls it")
         #expect(note.snippet.contains("contract is signed") && !note.matches.isEmpty)
+        // Its first line isn't its name, so it is shown.
+        try linked.main.write("Larkspur invoice.md", "Sent Dec 18, not paid yet\n")
+        #expect(try await source.find("invoice").hits.map(\.snippet) == ["Sent Dec 18, not paid yet"])
+        try FileManager.default.removeItem(at: linked.main.url("Larkspur invoice.md"))
         #expect(try await source.find("tag:client contract").hits.map(\.path) == ["Clients/Larkspur.md"])
         #expect(try everything(in: linked.main.root) == before)
         #expect(try everything(in: linked.base.root) == base, "nothing is copied")
