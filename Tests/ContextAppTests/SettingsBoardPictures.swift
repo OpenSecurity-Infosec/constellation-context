@@ -1,11 +1,12 @@
 import AppKit
 @testable import ContextApp
 import ContextDomain
+import ContextStore
 import Foundation
 import Testing
 
 /// Pictures of the settings window for `Scripts/compare-boards.py`: boards 33
-/// (General), 34 (Models), 40 (Writing) and 44 (AIs). Opt-in with CONTEXT_BOARD_DIR. Text
+/// (General), 34 (Models), 35 (Refresh), 40 (Writing) and 44 (AIs). Opt-in with CONTEXT_BOARD_DIR. Text
 /// size and theme are set in memory and put back; nothing is saved.
 @MainActor
 @Suite(.serialized) struct SettingsBoardPictures {
@@ -60,6 +61,23 @@ import Testing
         try picture(34, tab: .models, settings: settings) { $0.selectedJob = "fillIn" }
     }
 
+    /// The board's own jobs, made up, and beside them (335 and on) those the
+    /// app has: as they come, with something to look at, and one without a model.
+    @Test(.enabled(if: boardPicturesEnabled)) func board35Refresh() throws {
+        func show(_ jobs: [RefreshJobState], _ chosen: String) -> (SettingsPanelModel) -> Void {
+            { model in
+                model.now = { RefreshBoard.now }
+                (model.refreshJobs, model.selectedRefresh) = (jobs, chosen)
+                model.refresh.states = { jobs }
+                model.refresh.hasBattery = true
+            }
+        }
+        try picture(35, tab: .refresh, settings: RefreshBoard.settings, prepare: show(RefreshBoard.jobs, "living"))
+        try picture(335, tab: .refresh, settings: ContextSettings(), prepare: show(RefreshBoard.real(hasNote: false), "voice"))
+        try picture(336, tab: .refresh, settings: RefreshBoard.settings, prepare: show(RefreshBoard.real(held: 2), "voice"))
+        try picture(337, tab: .refresh, settings: RefreshBoard.settings, prepare: show(RefreshBoard.real(), "skills"))
+    }
+
     @Test(.enabled(if: boardPicturesEnabled)) func board40Writing() throws {
         var settings = ContextSettings()
         settings.writing.toldInFull = true
@@ -109,7 +127,7 @@ import Testing
         var settings = ContextSettings()
         settings.general.theme = .paper
         settings.ais.known["Claude Code"] = AIAccess(may: .writes)
-        for tab in [SettingTab.general, .writing, .models, .ais] {
+        for tab in [SettingTab.general, .writing, .models, .refresh, .ais] {
             let model = SettingsPanelModel(
                 store: BoxSettingsStore(value: settings) { _ in },
                 relayers: SettingsPanelModel.Relayers(
@@ -119,6 +137,9 @@ import Testing
                 )
             )
             model.selectedTab = tab
+            model.now = { RefreshBoard.now }
+            (model.refreshJobs, model.selectedRefresh) = (RefreshBoard.real(held: 2), "voice")
+            model.refresh.states = { RefreshBoard.real(held: 2) }
             let controller = SettingsWindowController(model: model)
             let window = controller.window
             defer { window.orderOut(nil) }

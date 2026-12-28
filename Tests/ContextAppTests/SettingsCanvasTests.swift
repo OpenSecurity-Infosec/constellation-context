@@ -285,14 +285,10 @@ import Testing
         #expect(!SettingsShown.ids.contains(id) || SettingsContributions.bindings[id] != nil)
     }
 
-    @Test func aTabWithNoViewAndNoSettingsStaysHidden() {
+    @Test func aTabsViewCanComeFromTheContributions() {
         let model = Bench().model
-        #expect(!model.visibleTabs.contains(.refresh))
-        #expect(SettingsContributions.tabView(.refresh, model) == nil)
-        SettingsContributions.tabViews[.refresh] = { _ in AnyView(Text("r")) }
-        defer { SettingsContributions.tabViews[.refresh] = nil }
-        #expect(model.visibleTabs.contains(.refresh), "a tab that has a view appears")
-        #expect(SettingsContributions.tabView(.refresh, model) != nil)
+        #expect(SettingsContributions.tabView(.refresh, model) != nil && model.visibleTabs.contains(.refresh))
+        #expect(SettingsContributions.tabView(.general, model) == nil, "the panel draws that one itself")
     }
 
     // MARK: Models
@@ -338,7 +334,7 @@ import Testing
 
     @Test func theModelsTabListsOnlyJobsTheAppCalls() {
         let raws = ModelsTabView.jobs.map(\.raw)
-        #expect(raws == ["suggest", "fillIn", "read", "ask", "stretch", "lens"], "circle and ask sends its picture as `ask`, so nothing calls a job for pictures")
+        #expect(raws == ["suggest", "fillIn", "read", "ask", "stretch", "lens", "style"], "circle and ask sends its picture as `ask`, so nothing calls a job for pictures")
         #expect(ModelsTabView.displayName("claude-opus-5-6") == "Opus 5.6")
         #expect(ModelsTabView.displayName("some-other-model") == "some-other-model")
         #expect(ModelsTabView.tokensText(30_000) == "30k tokens")

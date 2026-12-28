@@ -31,6 +31,7 @@ enum SettingsShown {
         "aiModel",
         "aiBaseURL",
         "models.jobs",
+        "refresh.jobs",
         "usage.dailyLimit",
         "usage.askOver",
         "usage.atLimit",

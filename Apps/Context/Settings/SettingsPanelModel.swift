@@ -100,6 +100,9 @@ final class SettingsPanelModel {
     /// The job chosen on the Models tab, and the AI chosen on the AIs tab.
     var selectedJob = "fillIn"
     var selectedAI: String?
+    /// The Refresh tab: the job on the right, and all there are.
+    var selectedRefresh: String?
+    var refreshJobs: [RefreshJobState] = []
     var highlightedID: String?
     /// Text typed into the endpoint and model fields, committed on Return,
     /// on losing focus, and when the window closes.
@@ -148,6 +151,8 @@ final class SettingsPanelModel {
     @ObservationIgnored var turnsProvider: (@MainActor () -> [AgentTurn])?
     /// What the Writing tab asks of the rest of the app.
     @ObservationIgnored var writing = WritingHooks()
+    /// What the Refresh tab asks of the rest of the app.
+    @ObservationIgnored var refresh = RefreshHooks()
     /// The clock, so a test can say what day it is.
     @ObservationIgnored var now: () -> Date = { Date() }
     /// The panel's one undo manager, handed to the window by its delegate.
