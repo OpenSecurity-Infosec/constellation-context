@@ -615,6 +615,10 @@ final class NoteTableExtension: EditorExtension {
         menu.autoenablesItems = false
         guard let column = model.columns.first(where: { $0.key == cell.column }), let row = model.rows.first(where: { $0.path == cell.path }) else { return menu }
         let now = row.values[column.key]?.first ?? "", isRanked = model.isRanked(column), isSwitch = model.choices(column) == ["true", "false"]
+        if !now.isEmpty, model.isGuess(row, column) {
+            menu.addItem(ActionMenuItem("Keep “\(model.text(row, column))”") { model.set(now, cell) })
+            menu.addItem(.separator())
+        }
         for value in model.choices(column) {
             let item = ActionMenuItem(isSwitch ? (value == "true" ? "Yes" : "No") : CellText.shown(value), isOn: value == now) { model.set(value, cell) }
             if isRanked, let rank = CellText.rank(value) { item.image = Self.dot(rank) }

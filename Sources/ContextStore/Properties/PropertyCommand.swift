@@ -146,26 +146,31 @@ extension Workspace {
         return String(key.dropFirst().dropLast())
     }
 
-    private func createRow(folder: String, name rawName: String, properties: [PropertyEntry]) throws -> CommandResult {
+    func createRow(folder: String, name rawName: String, properties: [PropertyEntry], body: String = "") throws -> CommandResult {
         let name = rawName.trimmingCharacters(in: .whitespaces)
         let folder = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !name.isEmpty, name.count <= 150, name.utf8.count <= 200, !name.hasPrefix("."),
               !name.contains(where: { $0.isNewline || "/\\:\0#^[]|".contains($0) }),
               Self.isNotePath(folder.isEmpty ? name + ".md" : folder + "/" + name + ".md")
         else { throw PropertyError.badPlace }
-        let document = try Self.newRow(properties)
-        let place = folder.isEmpty ? vault.root : vault.url(forRelativePath: folder)
-        var isFolder: ObjCBool = false
-        guard folder.isEmpty || Self.isInsideVault(place, root: vault.root), FileManager.default.fileExists(atPath: place.path, isDirectory: &isFolder), isFolder.boolValue
-        else { throw PropertyError.badPlace }
+        let document = try Self.newRow(properties, body: body), place = try rowFolder(folder)
         let made: URL
         do { made = try VaultFile.create(Data(document.text.utf8), stem: name, in: place) } catch { throw WorkspaceError.notWritable }
         return .row(path: folder.isEmpty ? made.lastPathComponent : folder + "/" + made.lastPathComponent)
     }
 
+    /// The folder new rows go in, which is there already.
+    func rowFolder(_ folder: String) throws -> URL {
+        let place = folder.isEmpty ? vault.root : vault.url(forRelativePath: folder)
+        var isFolder: ObjCBool = false
+        guard folder.isEmpty || Self.isInsideVault(place, root: vault.root), FileManager.default.fileExists(atPath: place.path, isDirectory: &isFolder), isFolder.boolValue
+        else { throw PropertyError.badPlace }
+        return place
+    }
+
     /// What a new row's file says.
-    private static func newRow(_ properties: [PropertyEntry]) throws -> MarkdownDocument {
-        var document = MarkdownDocument(body: "")
+    private static func newRow(_ properties: [PropertyEntry], body: String) throws -> MarkdownDocument {
+        var document = MarkdownDocument(body: body)
         for entry in properties {
             let key = columnNames(entry.key).fresh
             guard isPropertyKey(key) else { throw PropertyError.badKey }
@@ -183,16 +188,23 @@ extension Workspace {
         return document
     }
 
-    private func takeBackRow(path: String, properties: [PropertyEntry]) throws -> CommandResult {
+    /// Throws unless the note says what it said when it was made.
+    func checkRow(path: String, properties: [PropertyEntry], body: String = "") throws {
         guard Self.isNotePath(path) else { throw WorkspaceError.noSuchNote }
         let url = vault.url(forRelativePath: path)
         guard Self.isInsideVault(url, root: vault.root), let data = try? Data(contentsOf: url) else { throw WorkspaceError.noSuchNote }
-        guard data == Data(try Self.newRow(properties).text.utf8) else { throw WorkspaceError.changedSince }
-        switch locate(relativePath: path) {
-        case .note(let pad, let id)?:
-            // Typing that isn't in the file yet counts too.
+        guard data == Data(try Self.newRow(properties, body: body).text.utf8) else { throw WorkspaceError.changedSince }
+        // Typing that isn't in the file yet counts too.
+        if case .note(let pad, let id)? = locate(relativePath: path) {
             guard store(for: pad).note(id: id).map({ Data($0.text.utf8) == data }) == true else { throw WorkspaceError.changedSince }
-            return try apply(.trash(pad, id: id))
+        }
+    }
+
+    func takeBackRow(path: String, properties: [PropertyEntry], body: String = "") throws -> CommandResult {
+        try checkRow(path: path, properties: properties, body: body)
+        let url = vault.url(forRelativePath: path)
+        switch locate(relativePath: path) {
+        case .note(let pad, let id)?: return try apply(.trash(pad, id: id))
         case .document(let project, let fileName)?: return try apply(.removeDocument(project: project, fileName: fileName))
         case nil:
             let trash = vault.trash.appendingPathComponent((path as NSString).deletingLastPathComponent, isDirectory: true)

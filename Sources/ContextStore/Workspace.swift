@@ -50,6 +50,8 @@ public enum ContextCommand: Equatable, Sendable {
     case turn(TurnCommand, seen: [Int: AgentChange.State]? = nil)
     /// One property of one note's front matter (Properties/).
     case property(PropertyCommand)
+    /// What dropping one thing on another makes (Drop/).
+    case drop(DropCommand)
 }
 
 public enum CommandResult: Equatable, Sendable {
@@ -68,6 +70,8 @@ public enum CommandResult: Equatable, Sendable {
     /// (`.remove` when the key was new). Also the undo step for a note that is
     /// not open in a pad.
     case changed(path: String, key: String, before: PropertyValue)
+    /// New rows made from one photo (`DropCommand.addRows`).
+    case rows(DroppedRows)
     case none
 }
 
@@ -309,6 +313,8 @@ public final class Workspace: @unchecked Sendable {
             return .turn(try applyTurn(command, seen: seen, patience: patience))
         case .property(let command):
             return try applyProperty(command)
+        case .drop(let command):
+            return try applyDrop(command)
         }
     }
 
