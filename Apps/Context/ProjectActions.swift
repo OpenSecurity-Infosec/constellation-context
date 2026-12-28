@@ -41,7 +41,7 @@ final class ProjectContextService {
         ContextDelivery(log: DeliveryLog(fileURL: workspace.vault.state.appendingPathComponent("deliveries.jsonl")))
     }
 
-    private nonisolated static func connectors(_ registry: LinkedVaultRegistry?) -> [String: any VaultConnector] {
+    nonisolated static func connectors(_ registry: LinkedVaultRegistry?) -> [String: any VaultConnector] {
         let secrets = KeychainSecretStore()
         var out: [String: any VaultConnector] = [:]
         for vault in registry?.load() ?? [] {
@@ -75,6 +75,24 @@ final class ProjectContextService {
             }
             refreshing.remove(file)
         }
+    }
+
+    /// The same at once, for a caller that waits for it. True when the file is
+    /// another one now. `connectors` were asked for these notes already.
+    func refreshNow(_ project: ProjectFiles, workspace: Workspace, connectors: [String: any VaultConnector]) async -> Bool {
+        let file = project.output
+        while refreshing.contains(file) { try? await Task.sleep(for: .milliseconds(100)) }
+        refreshing.insert(file)
+        let delivery = delivery(for: workspace)
+        let isNew = await Task(executorPreference: queue, priority: .utility) {
+            guard FileManager.default.fileExists(atPath: project.folder.path) else { return false }
+            let context = await ContextAssembler().assemble(project, connectors: connectors)
+            return (try? delivery.writeFile(context, for: project)) ?? false
+        }.value
+        refreshing.remove(file)
+        // A note changed meanwhile.
+        if stale.contains(file) { refreshSoon(project, workspace: workspace) }
+        return isNew
     }
 }
 

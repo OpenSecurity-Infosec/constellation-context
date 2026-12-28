@@ -35,6 +35,9 @@ final class ContextWindowController {
     /// Shows a file in the Mac's Finder. Tests have their own.
     var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
     var hasAIHistory = false
+    /// Files of the open vault changed, relative to it; an empty list stands
+    /// for any of them. For what runs beside the windows.
+    var onFilesChanged: ([String]) -> Void = { _ in }
     /// Opens the Mac's share picker. Tests have their own.
     var sharePresenter: (String, NSView, NSRect) -> Void = { text, view, rect in
         NSSharingServicePicker(items: [text]).show(relativeTo: rect, of: view, preferredEdge: .minY)

@@ -312,6 +312,45 @@ final class SkillShelf: Sendable {
         }
     }
 
+    /// One of the copies Context made, with a mark that is another one when
+    /// the skill here changes, or whether an AI may see it.
+    struct OwnCopy: Sendable {
+        var skill: String
+        var app: String
+        var state: CopyState?
+        var mark: String
+    }
+
+    /// False while Context has no list of copies. Looking never makes one.
+    var hasCopies: Bool { FileManager.default.fileExists(atPath: places.copies.path) }
+
+    /// Every copy Context made, in apps that are switched on.
+    func ownCopies() async throws -> [OwnCopy] {
+        try await run { [self] in
+            guard hasCopies else { return [] }
+            let copies = try copies()
+            return try copies.targets.flatMap { target -> [OwnCopy] in
+                guard try copies.ledger.isEnabled(target.id) else { return [] }
+                return try copies.ledger.records(target: target.id).map { record in
+                    let source = source(record.skill), state = copies.rows(for: source).first { $0.target == target.id }?.state
+                    let here = (try? SkillSnapshot.read(source.folder))?.fingerprint ?? "unreadable"
+                    return OwnCopy(skill: record.skill, app: target.id, state: state, mark: here + (isHidden(record.skill) ? " hidden" : ""))
+                }
+            }
+        }
+    }
+
+    /// Brings a copy that is behind up to date, and touches no other: not one
+    /// that was edited over there, and not one that was taken away.
+    func bringUp(_ copy: OwnCopy) async throws -> Bool {
+        try await run { [self] in
+            guard isUsable(copy.skill) else { return false }
+            let copies = try copies(), source = source(copy.skill)
+            guard let row = copies.rows(for: source).first(where: { $0.target == copy.app }), row.canUpdate else { return false }
+            return try copies.update(source, target: copy.app) == .updated
+        }
+    }
+
     /// False when the copy stays, because somebody edited it.
     func takeAway(_ skill: String, from app: String) async throws -> Bool {
         try await run { [self] in try copies().remove(skill, target: app) }
