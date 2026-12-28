@@ -230,7 +230,7 @@ private func finder(_ vaults: ToldVaults, _ base: @escaping (String) async throw
         #expect(await finderWait { vaults.questions.count == 1 })
         vaults.say(ToldVaults.answer("main", [finderHit("a.md")]))
         vaults.say(ToldVaults.answer("team", [finderHit("t")]))
-        #expect(await finderWait { rows(model).count == 3 && model.isCurrent })
+        #expect(await finderWait { rows(model) == ["[Asked just now]", "main/a.md", "team/t"] })
         (view.field.currentEditor() as? NSTextView)?.setSelectedRange(NSRange(location: 0, length: 0))
         view.commandDelete(isRepeat: false)
         #expect(touched.isEmpty && rows(model).count == 3)

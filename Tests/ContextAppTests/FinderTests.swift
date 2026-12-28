@@ -800,16 +800,16 @@ private final class FinderKeyPanel: NSPanel {
         for note in 0..<count {
             try vault.write("Scratch/\(note / 500)/n\(note).md", "# \(word()) \(word())\n\n" + (0..<300).map { _ in word() }.joined(separator: " "), daysAgo: Double(note) / 50)
         }
-        vault.index.start(vaultRoot: vault.root)
-        #expect(await finderWait(.seconds(600)) { FileManager.default.fileExists(atPath: vault.database.path) })
-        // Many times longer than it takes alone.
-        for _ in 0..<10 where await !vault.until({ try await vault.index.find("", inProject: nil).notice == nil }) {}
-        func cpu() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e6 }
         // CONTEXT_FINDER_LINKED=2000: with a linked vault of so many notes.
         let linkedCount = Int(ProcessInfo.processInfo.environment["CONTEXT_FINDER_LINKED"] ?? "") ?? 0
         let main = vault.folder.appendingPathComponent("Main", isDirectory: true)
         try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
         for note in 0..<linkedCount { try Data((0..<300).map { _ in word() }.joined(separator: " ").utf8).write(to: main.appendingPathComponent("m\(note).md")) }
+        vault.index.start(vaultRoot: vault.root)
+        #expect(await finderWait(.seconds(600)) { FileManager.default.fileExists(atPath: vault.database.path) })
+        // Many times longer than it takes alone.
+        for _ in 0..<10 where await !vault.until({ try await vault.index.find("", inProject: nil).notice == nil }) {}
+        func cpu() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e6 }
         let registry = LinkedVaultRegistry(fileURL: vault.folder.appendingPathComponent("vaults.json")), base = BaseVault(root: vault.root)
         if linkedCount > 0 { try registry.linkObsidian(folder: main) }
         let linked = LinkedSources(registry: { registry }, base: { base }, connect: { Connectors.make($0, secrets: MemorySecretStore()) })
