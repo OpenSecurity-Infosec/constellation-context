@@ -67,9 +67,11 @@ struct LensGround: Sendable {
     }
 
     /// Whether all of these lines, by their hashes, are still on the page and
-    /// not for oneself.
-    static func hasOpen(_ lines: Set<String>, in text: String, titlesFirstLine: Bool) -> Bool {
+    /// not for oneself. `tables` are those in whose place the page draws a
+    /// table of notes.
+    static func hasOpen(_ lines: Set<String>, tables: Set<String> = [], in text: String, titlesFirstLine: Bool) -> Bool {
         let now = full(text, titlesFirstLine: titlesFirstLine, file: nil, workspace: nil), all = now.page.passages
+        guard tables.isSubset(of: all.lazy.filter { !$0.isForSelf }.map(\.hash)) else { return false }
         return lines.isSubset(of: all.indices.lazy.filter { all[$0].isAskable && !now.secrets.contains($0) }.map { all[$0].hash })
     }
 

@@ -143,6 +143,9 @@ struct LensDrawing {
         return out
     }
 
+    /// Where each cell begins, its dot included. For the tests.
+    var lefts: [CGFloat] { parts.map { $0.x - ($0.dot == nil ? 0 : 16 * ContextSettings.shared.fontSize / 18) } }
+
     /// `left` is the page's column and `baseline` the first line's.
     func draw(left: CGFloat, baseline: CGFloat) {
         for part in parts {

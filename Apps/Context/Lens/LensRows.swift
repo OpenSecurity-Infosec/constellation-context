@@ -19,6 +19,8 @@ struct LensRow {
     var isHidden: Bool
     /// A cell of it is a password or key.
     var isSecret: Bool
+    /// The hash of the page's own line that the table stands for.
+    var line = ""
 
     @MainActor
     init(_ row: NoteRow, in model: NoteTableModel, _ metrics: NoteTableMetrics, widths: [CGFloat]) {

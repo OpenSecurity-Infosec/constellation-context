@@ -107,8 +107,14 @@ struct LensRequest {
             if passage.selfCells.contains(index) { out.append([lens.isForOthers ? LensReading.leftOut : LensPiece(cell.words)]); continue }
             // Numbers, names and severities that stand alone are the page's own.
             guard passage.openCells.contains(index) else { out.append([LensPiece(cell.words)]); continue }
-            guard let words = Self.clean(answer[index]), LensText.wordCount(words) <= LensText.wordCount(cell.words) * 2 + 8,
+            guard var words = Self.clean(answer[index]), LensText.wordCount(words) <= LensText.wordCount(cell.words) * 2 + 8,
                   LensGuard.holds(words, original: cell.words, known: known) else { return .differs }
+            // In a table it says that the cell is only a guess, and that must
+            // not get lost.
+            if case .row = passage.kind, cell.words.hasSuffix("?"), !words.hasSuffix("?") {
+                while let last = words.last, ".! ".contains(last) { words.removeLast() }
+                words += "?"
+            }
             out.append([LensPiece(words)])
         }
         return .reading(LensReading(cells: out, isWhole: true))

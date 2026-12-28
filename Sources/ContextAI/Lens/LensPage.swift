@@ -107,8 +107,10 @@ public struct LensPage: Equatable, Sendable {
         /// The level of the heading above that says its part is for oneself.
         var selfLevel: Int?
         /// The same under a line that only looks like a heading ("**Private**"),
-        /// and the line that began it.
-        var selfPart: Int?
+        /// the line that began it, and the level of a heading that ends it.
+        var selfPart: (line: Int, level: Int)?
+        /// The level of the last heading that is not the title.
+        var section: Int?
         /// The note to oneself above, while it goes on.
         var reach: SelfReach?
         /// The code or formula that is open belongs to one.
@@ -203,30 +205,38 @@ public struct LensPage: Equatable, Sendable {
                 if let inside = selfLevel, level <= inside { selfLevel = nil }
                 let isForSelf = !isTitle && LensText.isForSelf(heading: LensText.plain(String(line.dropFirst(mark.count))))
                 if isForSelf, selfLevel == nil { selfLevel = level }
-                (reach, selfPart) = (nil, nil)
+                // A smaller heading may still belong to the part it is in.
+                if let part = selfPart, level <= part.level { selfPart = nil }
+                if !isTitle { section = level }
+                reach = nil
                 add(isTitle ? .title : .heading(level), mark: mark)
                 continue
             }
             let mark = LensText.mark(of: line), isItem = LensText.isItem(mark), said = String(line.dropFirst(mark.count))
             if hasTitle, LensText.isRule(bare) {
                 // A line under a heading's words belongs to them.
-                if selfPart != index - 1 { selfPart = nil }
+                if selfPart?.line != index - 1 { selfPart = nil }
                 add(.rule)
                 reach = nil
                 continue
             }
             // Two ways to write a heading without "#": all of the line in bold,
             // or with a line under it.
-            let words = LensText.plain(said), isBold = LensText.isBold(said), isUnderlined = mark.isEmpty && LensText.isUnderline(next)
-            if isBold, mark.isEmpty, LensText.wordCount(words) <= 6, words.last.map({ !".!?,;".contains($0) }) == true,
-               index == 0 || ns.substring(with: lines[index - 1]).allSatisfy(\.isWhitespace) { selfPart = nil }
+            let isBold = LensText.isBold(said), isUnderlined = mark.isEmpty && LensText.isUnderline(next)
             let goesOn = isReached(), isLabel = LensText.isLabel(said, mayBeBare: hasTitle && (isBold || isUnderlined || !isItem))
             let isForSelf = goesOn || isLabel || LensText.isForSelf(said)
-            if hasTitle, isLabel, mark.isEmpty, isUnderlined || (isBold && words.last != ":") { selfPart = selfPart ?? index }
+            // Its part goes on to a line across the page, or to a heading that
+            // is surely not below it. Another line in bold may be one of its
+            // own, "**Tom is leaving**", so that doesn't end it.
+            if hasTitle, isLabel, mark.isEmpty, isUnderlined || isBold, selfPart == nil {
+                selfPart = (index, isUnderlined ? (next.contains("=") ? 1 : 2) : section ?? 2)
+            }
             if isForSelf, !goesOn {
-                reach = SelfReach(indent: LensText.indent(of: line), isItem: isItem && !mark.contains(">"), isQuote: mark.contains(">"), isLabel: isLabel)
+                reach = SelfReach(
+                    indent: LensText.indent(of: line), isItem: isItem && !mark.contains(">"), isQuote: mark.contains(">"), isLabel: isLabel, isPart: isLabel && LensText.isPart(said))
             } else if isLabel, !isItem {
                 reach?.isLabel = true
+                reach?.isPart = LensText.isPart(said)
                 reach?.hasBlock = false
             }
             if !hasTitle { hasTitle = true; add(.title, isForSelf: isForSelf); continue }
@@ -263,15 +273,19 @@ public struct LensPage: Equatable, Sendable {
     /// How far a note to oneself reaches. The next line of the same thought is
     /// for oneself too, and so is what stands under it in a list. A new item
     /// beside it is not. A line that is only the label, "Note to self:", has
-    /// the next block as well, over empty lines.
+    /// the next block as well, over empty lines. "Private notes" are more than
+    /// one: they have all the paragraphs up to a heading or a rule, or the one
+    /// list that comes first.
     private struct SelfReach {
         var indent: Int
         var isItem: Bool
         var isQuote: Bool
         var isLabel: Bool
+        var isPart: Bool
         /// What the label is for has begun, and whether that is a list.
         var hasBlock = false
         var isInList = false
+        var beganWithList = false
         var isAfterGap = false
 
         mutating func takes(mark: String, indent: Int) -> Bool {
@@ -281,10 +295,11 @@ public struct LensPage: Equatable, Sendable {
             // The label stood in an item of a list, and this is the next one.
             if self.indent >= 2, indent < self.indent, isNext || isAfterGap { return false }
             if isAfterGap {
-                guard isLabel, !hasBlock || (isInList && (isNext || indent >= 2)) else { return false }
+                guard isLabel, !hasBlock || (isInList && (isNext || indent >= 2)) || (isPart && !isQuote && !beganWithList) else { return false }
             } else if isQuote, !isPlain, !mark.contains(">") {
                 return false
             }
+            if !hasBlock { beganWithList = isNext }
             (hasBlock, isInList) = (true, isInList || isNext)
             return true
         }
@@ -322,22 +337,42 @@ public enum LensText {
     private static func plain(_ text: String, withStruck: Bool) -> String {
         var out = text
         // A space before what is gone goes with it.
-        if out.contains(gone) { out = out.replacingOccurrences(of: "[ \\t]*\(gone)+", with: "", options: .regularExpression) }
-        for (pattern, with) in withStruck || !out.contains("~~") ? marks : struck + marks {
+        if out.contains(gone) { out = out.replacingOccurrences(of: "(?<![ \\t])[ \\t]*+\(gone)+", with: "", options: .regularExpression) }
+        if !withStruck { out = withoutStruck(out) }
+        for (pattern, with) in marks {
             guard let pattern, out.contains(where: { "*_`[]\\!~=".contains($0) }) else { continue }
             out = pattern.stringByReplacingMatches(in: out, range: NSRange(location: 0, length: (out as NSString).length), withTemplate: with)
         }
         return out.trimmingCharacters(in: .whitespaces)
     }
 
-    private static let struck: [(NSRegularExpression?, String)] = [
-        "[ \\t]*(\\*{1,3}|_{1,3}|==)~~(?=\\S)(?:.+?)(?<=\\S)~~\\1", "(?<=[*_=(\\[])~~(?=\\S)(?:.+?)(?<=\\S)~~[ \\t]*", "[ \\t]*~~(?=\\S)(?:.+?)(?<=\\S)~~",
-    ].map { (try? NSRegularExpression(pattern: $0), "") }
+    /// Looks no further than the last mark that can end one: a line may have
+    /// thousands that end nothing.
+    private static func withoutStruck(_ text: String) -> String {
+        var out = text
+        for pattern in struck {
+            var end = out.endIndex
+            while let mark = out.range(of: "~~", options: [.backwards, .literal], range: out.startIndex..<end) {
+                end = mark.lowerBound
+                guard end > out.startIndex, !out[out.index(before: end)].isWhitespace else { continue }
+                // The marks around it may stand behind it.
+                let last = out.index(mark.upperBound, offsetBy: 3, limitedBy: out.endIndex) ?? out.endIndex
+                out = pattern?.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..<last, in: out), withTemplate: "") ?? out
+                break
+            }
+        }
+        return out
+    }
+
+    // A run of spaces is looked at once, from its first one.
+    private static let struck: [NSRegularExpression?] = [
+        "(?<![ \\t])[ \\t]*+(\\*{1,3}|_{1,3}|==)~~(?=\\S)(?:.+?)(?<=\\S)~~\\1", "(?<=[*_=(\\[])~~(?=\\S)(?:.+?)(?<=\\S)~~[ \\t]*", "(?<![ \\t])[ \\t]*+~~(?=\\S)(?:.+?)(?<=\\S)~~",
+    ].map { try? NSRegularExpression(pattern: $0) }
 
     private static let marks: [(NSRegularExpression?, String)] = [
         ("!?\\[\\[(?:[^\\[\\]\\n|]*\\\\?\\|)?([^\\[\\]\\n|]+)\\]\\]", "$1"),
         ("!?\\[([^\\[\\]\\n]+)\\]\\([^()\\n]*\\)", "$1"),
-        ("(\\*\\*\\*|\\*\\*|__|~~|==)(?=\\S)(.+?)(?<=\\S)\\1", "$2"),
+        ("(\\*\\*\\*|\\*\\*|__|~~|==)(?=\\S)(.{1,2000}?)(?<=\\S)\\1", "$2"),
         ("(?<![\\w*])\\*(?=[^\\s*])([^*\\n]+?)(?<=\\S)\\*(?![\\w*])", "$1"),
         ("(?<![\\w_])_(?=[^\\s_])([^_\\n]+?)(?<=\\S)_(?![\\w_])", "$1"),
         ("`+([^`\\n]+)`+", "$1"),
@@ -412,7 +447,8 @@ public enum LensText {
 
     /// All of the line is in bold or underlined.
     static func isBold(_ text: String) -> Bool {
-        text.filter { $0 != gone }.range(of: "^\\s*(?:\\*\\*|__|<u>|<b>|<strong>)+(?:(?!\\*\\*|__).)+?(?:\\*\\*|__|</u>|</b>|</strong>)+[*_:\\s]*$", options: .regularExpression) != nil
+        guard text.contains("**") || text.contains("__") || text.contains("<") else { return false }
+        return text.filter { $0 != gone }.range(of: "^\\s*(?:\\*\\*|__|<u>|<b>|<strong>)+(?:(?!\\*\\*|__).)+?(?:\\*\\*|__|</u>|</b>|</strong>)+[*_:\\s]*$", options: .regularExpression) != nil
     }
 
     /// The line under the words of a heading.
@@ -468,12 +504,21 @@ public enum LensText {
         "private", "internal", "personal", "todo", "to do", "to-do", "to dos", "todos", "for me", "for myself", "intern", "privat", "self", "for internal use",
     ]
 
+    /// No line without one of these is a note to oneself. Most lines have
+    /// none, and to look closer takes long.
+    private static let selfHint = try? NSRegularExpression(
+        pattern: "self|privat|intern|personal|confiden|vertraulich|note|comment|remark|reminder|memo|thought|to.{0,2}do|fixme|for.{0,2}me|client|customer|mention|share|send|tell|record|between you"
+            + "|notiz|bemerk|komment|anmerk|gedanke|kunde", options: .caseInsensitive)
+    private static func maySayIt(_ text: String) -> Bool { text.contains(gone) || fits(selfHint, text) }
+
     /// "Private note", "internal comments", "reminder to self", "notes
-    /// (internal)", "not for client".
+    /// (internal)", "not for client", "for internal use only".
     private static let selfWords: String = {
         let own = "(?:private|internal|personal|confidential|own|my(?:\\s+own)?|interne?r?|eigener?|persönlicher?|meine?|vertrauliche)"
         let note = "(?:(?:note|comment|remark|reminder|memo|thought|todo|to-do)s?|notiz(?:en)?|bemerkung(?:en)?|kommentare?|anmerkung(?:en)?|gedanken)"
-        return "(?:\(own)\\s+\(note)|\(note)\\s+(?:to|for)\\s+(?:self|myself|me)|\(note)\\s+(?:an|für)\\s+mich"
+        return "(?:\(own)[\\s-]+\(note)|\(note)[\\s-]+(?:to|for)[\\s-]+(?:self|myself|me)|\(note)\\s+(?:an|für)\\s+mich"
+            + "|(?:strictly\\s+|for\\s+)*internal[\\s-]+use(?:[\\s-]+only)?|(?:private|internal)[\\s-]+only|strictly\\s+(?:private|internal)"
+            + "|nur\\s+(?:für\\s+)?(?:intern|privat)|(?:nur\\s+)?für\\s+(?:den\\s+)?internen\\s+gebrauch"
             + "|\(note)[\\s,–—-]*[(\\[]?(?:private|internal|personal|confidential|intern|privat|vertraulich)(?:\\s+only)?[)\\]]?+"
             + "|not\\s+for\\s+(?:the\\s+|our\\s+)?(?:client|customer)s?|nicht\\s+für\\s+(?:den\\s+|die\\s+)?kunden?)"
     }()
@@ -483,23 +528,47 @@ public enum LensText {
     private static func fits(_ rule: NSRegularExpression?, _ text: String) -> Bool { rule?.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil }
 
     /// One of them with something after it: "Private note from Tuesday: …".
-    private static let selfLine = rule("(?:^|[(\\[.!?;–—]\\s*)\(selfWords)\(selfAbout)\\s*(?::|[)\\]]|\\s[-–—]+\\s)|^personal\\s*:|[(\\[](?:private|internal|personal|intern|privat)\\s*:")
+    private static let selfLine = rule("(?:^|[(\\[.!?;–—]\\s*)\(selfWords)\(selfAbout)\\s*(?::|[)\\]]|\\s[-–—]+\\s)"
+        // One word is enough with a colon or a dash behind it, where a thought
+        // begins: "Price agreed. Internal: our cost is 2,500."
+        + "|(?:^|[(\\[]|[.!?][\"'”)\\]]*\\s+|[–—]\\s*|\\s-+\\s+)(?:private|internal|personal|confidential|intern|privat|vertraulich)(?:\\s*:|\\s*[–—]+\\s|\\s+-+\\s)")
     private static let selfPerson = rule("(?<![\\p{L}\\p{N}])(?:note|reminder|remark|memo)s?\\s+(?:to|for)\\s+(?:self|myself)(?![\\p{L}\\p{N}-])")
     /// One of them and nothing else.
-    private static let selfLabel = rule("^\(selfWords)$")
+    private static let selfLabel = rule("^\(selfWords)(?:\\s*\\([^()]*\\))?$")
     private static let selfHead = rule("^\(selfWords)\(selfAbout)$")
 
-    /// In small letters, from the first letter on.
+    /// One thing, and not a part of the page: "Note to self", "TODO".
+    private static let selfSingle = rule("(?<!\\p{L})(?:note|comment|remark|reminder|memo|thought|notiz|bemerkung|kommentar|anmerkung|to[\\s-]?dos?|fixme)(?!\\p{L})")
+    /// These speak of the thing that is described, and not of the note.
+    private static let selfHarmless = rule(
+        "(?<!this )(?<!that )(?<!\\p{L})(?:page|portal|site|server|service|interface|port|network|system|api|app|host|dashboard|panel|share|access)s?\\s+(?:(?:is|are|be|to|as)\\s+)*internal only"
+            + "|(?:do not|don't)\\s+(?:share|send)\\s+(?:(?!this|these|that|it\\b|them)\\p{L}+\\s+){0,2}(?:password|passphrase|credential|key|token|secret|login|pin|code|account)s?(?!\\p{L})(?![^.]*(?:client|customer))")
+
+    /// "3.", "3.2", "A)", "iv." or "Appendix B:" before the words.
+    private static let number = "^(?:(?:section|part|chapter|appendix|annex|abschnitt|teil|kapitel|anhang)\\s+(?:[0-9]{1,3}|[a-z]|[ivxl]{1,5})(?![0-9a-z])|[0-9]{1,2}(?:\\.[0-9]{1,2}){1,2}(?![0-9.][0-9])|[0-9]{1,3}[.):]|[a-z][.):]|[ivxl]{1,5}[.):])[\\s.:)–—-]+"
+    private static let foldings: [(NSRegularExpression?, String)] = [
+        // A sign drawn as a picture may be a letter: "ℹ️".
+        ("[0-9#*]\\x{FE0F}?\\x{20E3}|.\\x{FE0F}", ""), ("(?<=\\p{L})_+(?=\\p{L})", " "), ("\\x{2011}", "-"), ("^[^\\p{L}\\p{N}#]+", ""), (number, ""),
+    ].map { (rule($0.0), $0.1) }
+
+    /// In small letters, from the first letter on, without a number in front
+    /// and signs at the end.
     private static func folded(_ text: String) -> String {
         var text = text.lowercased().replacingOccurrences(of: "’", with: "'")
-        if text.contains("<") { text = text.replacingOccurrences(of: "</?[a-z]+>", with: "", options: .regularExpression) }
-        return String(plain(text, withStruck: true).drop { !$0.isLetter && !$0.isNumber && $0 != "#" }).trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "*_`~=([\"'“”!-–—>")))
+        if text.contains("<") {
+            text = text.replacingOccurrences(of: "\\s*<br\\s*/?>\\s*", with: ". ", options: .regularExpression).replacingOccurrences(of: "</?[a-z]+>", with: "", options: .regularExpression)
+        }
+        text = plain(text, withStruck: true)
+        for (rule, with) in foldings { text = rule?.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: with) ?? text }
+        while let last = text.last, !last.isLetter, !last.isNumber, !":)]?".contains(last) { text.removeLast() }
+        return String(text.drop { !$0.isLetter && !$0.isNumber && $0 != "#" }).trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "*_`~=([\"'“”!-–—>")))
     }
 
     /// Whether a line says that it is only for the person: "Note to self: …".
     static func isForSelf(_ line: String) -> Bool {
-        let text = folded(line)
-        if selfAnywhere.contains(where: text.contains) || text.contains("#private") || fits(selfLine, text) || fits(selfPerson, text) { return true }
+        guard maySayIt(line) else { return false }
+        let text = folded(line), said = selfHarmless?.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: "") ?? text
+        if selfAnywhere.contains(where: said.contains) || text.contains("#private") || fits(selfLine, text) || fits(selfPerson, text) { return true }
         return selfStarts.contains { start in
             guard text.hasPrefix(start) else { return false }
             // "Todoist" is no to-do.
@@ -511,10 +580,14 @@ public enum LensText {
     /// `mayBeBare` when it needs no colon for that: "**Private**", but not the
     /// item "Private" in a list.
     static func isLabel(_ line: String, mayBeBare: Bool) -> Bool {
+        guard maySayIt(line) else { return false }
         let text = folded(line)
         if text.hasSuffix(":") { return isForSelf(line) || isForSelf(heading: line) }
         return mayBeBare && isOnlyLabel(text)
     }
+
+    /// A label for all that comes, "Private notes", and not for one thing.
+    static func isPart(_ line: String) -> Bool { !fits(selfSingle, folded(line)) }
 
     private static func isOnlyLabel(_ text: String) -> Bool {
         let bare = text.trimmingCharacters(in: CharacterSet(charactersIn: ":)]. "))
@@ -526,9 +599,14 @@ public enum LensText {
     /// "Private", "Internal notes" and "Comments (internal)", but not
     /// "Internal IP". For a heading and for the head of a column.
     static func isForSelf(heading: String) -> Bool {
-        let text = folded(heading).trimmingCharacters(in: CharacterSet(charactersIn: ": "))
+        guard maySayIt(heading) else { return false }
+        // Here a number needs no dot: "3 Internal notes".
+        let text = folded(heading).replacingOccurrences(of: "^[0-9]{1,3}[\\s–—-]+", with: "", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: ": "))
         return isForSelf(heading) || isOnlyLabel(text) || fits(selfHead, text) || selfHeadings.contains { text == $0 + " notes" }
     }
 
-    static func isForSelf(column: String) -> Bool { isForSelf(heading: column) }
+    /// The head of a column may be written in any way: "Internal/note".
+    static func isForSelf(column: String) -> Bool {
+        isForSelf(heading: column) || (maySayIt(column) && isForSelf(heading: folded(column).split { !$0.isLetter }.joined(separator: " ")))
+    }
 }

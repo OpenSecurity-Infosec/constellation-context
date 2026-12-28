@@ -18,8 +18,8 @@ final class LensTableDesk {
     let transport = WriterTransport()
 
     /// `files` are written before the page is opened.
-    init(_ files: [String: String] = [:]) async throws {
-        t = try TableDesk()
+    init(_ files: [String: String] = [:], page: String = TableDesk.page) async throws {
+        t = try TableDesk(page)
         for (path, text) in files { try t.search.write(path, text) }
         await t.search.start()
         t.controller.window.setFrame(NSRect(x: 80, y: 80, width: 1180, height: 900), display: true)
@@ -126,6 +126,45 @@ final class LensTableDesk {
         try await d.hold(overRow: 1)
         #expect(!d.transport.bodies.contains { body in TableDesk.findings.contains { body.contains($0.0) } })
         #expect(d.sight("VPN portal shows its version") == .leftOut("Left out: a private note"))
+    }
+
+    /// The page's own line for the table is under a heading or a label that
+    /// says it is for oneself, and so are the rows.
+    @Test(arguments: ["## Private", "Internal notes:"]) func aTableInAPrivatePartIsNeitherSentNorShown(label: String) async throws {
+        let d = try await LensTableDesk(page: TableDesk.front + "# Larkspur findings\n\n\(label)\n\n![[Findings.base]]\n\n## Fix\n\nThe box needs an update.\n")
+        defer { d.close() }
+        try await d.open(.client)
+        #expect(d.ext.spots().contains { $0.sight == .leftOut("Left out: a note to yourself") && $0.frame.height > 0 } && d.ext.spots().allSatisfy { $0.row == nil })
+        #expect(d.ext.spoken.contains("Left out: a note to yourself") && !d.ext.spoken.contains("Password reset"))
+        d.ext.choose(.risky)
+        await d.settle()
+        #expect(d.sight("VPN portal shows its version").map { if case .reading(let reading) = $0 { reading.spoken.contains("A note to yourself.") } else { false } } == true)
+        #expect(!d.transport.bodies.contains { body in TableDesk.findings.contains { body.contains($0.0) } })
+    }
+
+    /// The person writes the label while the request waits.
+    @Test func aTableMadePrivateAtTheLastMomentIsNotSent() throws {
+        let page = "# T\n\n![[Findings.base]]\n", line = try #require(LensPage.read(page).passages.last).hash
+        #expect(LensGround.hasOpen([], tables: [line], in: page, titlesFirstLine: true))
+        #expect(!LensGround.hasOpen([], tables: [line], in: "# T\n\n## Private\n\n![[Findings.base]]\n", titlesFirstLine: true))
+    }
+
+    /// Other words in one row move the columns of all of them.
+    @Test func whatIsDrawnFollowsTheColumns() async throws {
+        let d = try await LensTableDesk()
+        defer { d.close() }
+        try await d.open(.client)
+        func drawn() throws -> [CGFloat] { try #require(d.ext.drawnLefts(ofRow: "Findings/VPN portal shows its version.md")) }
+        func table() throws -> [CGFloat] {
+            let metrics = try #require(try d.host.key as? NoteTableMetrics)
+            return d.model.places(metrics).widths.reduce(into: [metrics.inset]) { $0.append(($0.last ?? 0) + $1) }.dropLast()
+        }
+        let before = try table()
+        #expect(try drawn() == before)
+        try d.t.search.write("Findings/Verbose error on login.md", "---\nnumber: 5\nseverity: Low\nstatus: Fixed\nowner: Priya Nair of Larkspur\n---\n# Verbose error on login\n\nSteps\n")
+        #expect(await d.t.search.eventually(seconds: 120) { d.t.search.desk.pump(0.01); return (try? table()) != before }, "the columns move")
+        await d.settle()
+        #expect(try drawn() == table())
     }
 
     @Test func aBoardShowsThroughAndTheLensSaysSo() async throws {
