@@ -125,7 +125,14 @@ final class LensTableDesk {
         d.ext.choose(.client)
         try await d.hold(overRow: 1)
         #expect(!d.transport.bodies.contains { body in TableDesk.findings.contains { body.contains($0.0) } })
-        #expect(d.sight("VPN portal shows its version") == .leftOut("Left out: a private note"))
+        // The table sorts its rows again when it hears of the change, so the
+        // lens goes where the row is by then.
+        #expect(await d.t.search.eventually(seconds: 120) {
+            guard let row = d.model.shown.firstIndex(where: { $0.path == "Findings/VPN portal shows its version.md" }) else { return false }
+            try await d.hold(overRow: row)
+            return d.sight("VPN portal shows its version") == .leftOut("Left out: a private note")
+        })
+        #expect(!d.transport.bodies.contains { body in TableDesk.findings.contains { body.contains($0.0) } })
     }
 
     /// The page's own line for the table is under a heading or a label that
