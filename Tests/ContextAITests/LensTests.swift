@@ -70,14 +70,20 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
         "Note to self: Tom was annoyed.", "- [ ] **Note to self:** Tom", "> notes to self", "TODO ask Tom", "Private: he is leaving", "Upgrade done (note to self: ask Tom)",
         "Don’t send this before Friday", "Internal: margin is thin", "Notiz an mich: Tom fragen", "| Admin page | High | note to self: check again |", "ask #private/x",
         "(Private) we were sloppy here.", "Do not mention this to the client.", "Please don’t mention it to them.", "Confidential: they owe money.", "My own note: we never tested this.",
+        "Private note: we never tested the backup.", "Private notes: Tom is cross.", "Internal notes: margin is thin", "Internal comment: they pay late", "Personal note: ask Tom", "My note: ask Tom",
+        "Note for me: ask Tom", "Reminder to self: ask Tom", "**Private note:** ask Tom", "Internal notes from Tuesday: Tom is cross", "Upgrade done (private note: ask Tom)", "It works. My comment: barely.",
+        "Interne Notiz: Tom fragen", "Personal: he is leaving", "Not for client: we were late", "~~Note to self: Tom~~", "<u>Internal note</u>: ask Tom",
     ]) func aNoteToOneselfIsKnown(line: String) {
         let head = line.hasPrefix("|") ? "| a | b | c |\n|--|--|--|\n" : ""
         #expect(LensPage.read("T\n\n\(head)\(line)\n").passages.last?.isForSelf == true)
     }
 
-    @Test(arguments: ["Todoist is used by the team.", "The internal network is flat.", "Private keys are readable by everyone.", "Selfridges is a shop.", "Internal IP 10.0.0.4 answers.", "The docs do not mention TLS.", "Confidential data leaves the network."])
+    @Test(arguments: ["Todoist is used by the team.", "The internal network is flat.", "Private keys are readable by everyone.", "Selfridges is a shop.", "Internal IP 10.0.0.4 answers.", "The docs do not mention TLS.", "Confidential data leaves the network.",
+        "Private notes are readable by everyone.", "My notes show an open port.", "The app stores comments (private ones too).", "Notes to self-service users are public.", "- Private", "- Internal", "Internal comments are open to guests.",
+        "| Private notes | anyone reads them | High |", "| Internal | 10.0.0.0/8 | flat |", "**Private keys are readable**", "Confidential"])
     func otherWordsAreNot(line: String) {
-        #expect(LensPage.read("T\n\n\(line)\n").passages.last?.isForSelf == false)
+        let head = line.hasPrefix("|") ? "| a | b | c |\n|--|--|--|\n" : ""
+        #expect(LensPage.read("T\n\n\(head)\(line)\n").passages.last?.isForSelf == false)
     }
 
     @Test func whatBelongsToANoteToOneselfIsLeftOutToo() {
@@ -88,6 +94,54 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
         #expect(own("## Internal\nmargin\n### more\nx\n## Fix\nupdate") == ["Internal", "margin", "more", "x"])
         #expect(own("## Internal network\nflat").isEmpty)
         #expect(own("> [!private] Mine\n> do we even know this\n\n> said") == ["[!private] Mine", "do we even know this"])
+    }
+
+    /// "Note to self:" on a line of its own is about what comes next.
+    @Test(arguments: ["Note to self:", "**Note to self:**", "Private:", "Private notes", "Internal notes:", "**Private**", "__Internal__", "<u>Private</u>", "**My notes**", "Private\n---", "Internal\n===", "TODO", "Notes (internal):"])
+    func aLabelHasTheNextBlockToo(label: String) {
+        func open(_ text: String) -> [String] { LensPage.read("T\n\n\(label)\n" + text).passages.dropFirst().filter { !$0.isForSelf && $0.kind != .rule }.map(\.words) }
+        #expect(open("\n- Tom is a real pain\n- the margin is thin\n\n- we were late\n\n## Fix\nThe page.") == ["Fix", "The page."])
+        #expect(open("- Tom is a real pain\n- the margin is thin\n\n## Fix\nThe page.") == ["Fix", "The page."])
+        #expect(open("\nTom is a real pain\nand late.\n\n---\n\nThe page.") == ["The page."])
+        #expect(open("\n| a | b |\n|--|--|\n| Tom | pain |\n\n# Fix").suffix(1) == ["Fix"])
+        #expect(open("\n```\nTom\n\npain\n```\n\n# Fix") == ["Fix"])
+    }
+
+    @Test func aLabelEndsAfterItsBlock() {
+        func own(_ text: String) -> [String] { LensPage.read("T\n\n" + text).passages.filter(\.isForSelf).map(\.words) }
+        #expect(own("Note to self:\n\n- Tom\n\n  still Tom\n\nThe page.\n- and this") == ["Note to self:", "Tom", "still Tom"])
+        #expect(own("Note to self:\nTom is cross.\n\nThe page.") == ["Note to self:", "Tom is cross."])
+        #expect(own("- Internal:\n\n  - margin\n\n    thin\n- the fix\n\nThe page.") == ["Internal:", "margin", "thin"])
+        #expect(own("- a fix\n  Note to self:\n\n  - Tom\n- the fix") == ["Note to self:", "Tom"])
+        #expect(own("> Note to self:\n> - Tom\n>\n> cross\n\nThe page.") == ["Note to self:", "Tom", "", "cross"])
+        // A line in bold is a heading: its part goes on to the next one.
+        #expect(own("**Private**\n\nTom\n\n**he is a pain.**\n\nthin\n\n**The fix**\n\nupdate") == ["Private", "Tom", "he is a pain.", "thin"])
+        #expect(own("## Private\n\n**Tom**\n\ncross\n---\nlate\n## Fix\nupdate") == ["Private", "Tom", "cross", "---", "late"])
+        #expect(LensPage.read("Note to self:\n\n- Tom\n\nThe page.").passages.map(\.isForSelf) == [true, true, false], "also in the first line")
+        #expect(LensPage.read("Private\n\nThe page.").passages.map(\.isForSelf) == [false, false], "a title is about the whole page")
+    }
+
+    /// The page draws a paragraph with soft breaks as one piece.
+    @Test(arguments: ["\u{2028}", "\u{85}"]) func aSoftBreakMakesNoNewPassage(gap: String) {
+        func read(_ parts: String...) -> [LensPassage] { Array(LensPage.read("T\n\n" + parts.joined(separator: gap) + "\n\nThe page.").passages.dropFirst()) }
+        let page = read("The gateway is old.", "It is slow.")
+        #expect(page.map(\.words) == ["The gateway is old. It is slow.", "The page."] && page.map(\.isForSelf) == [false, false])
+        #expect(page[0].kind == .text && page[0].isAskable && page[0].range == NSRange(location: 3, length: 31))
+        for parts in [["The gateway is old.", "Note to self: Tom is a pain", "It is slow."], ["", "Private: he is late"], ["Fine.", "| a | note to self: b |"], ["- item", "Internal notes:", "- late"]] {
+            let page = read(parts.joined(separator: gap))
+            #expect(page.count == 2 && page[0].isForSelf && !page[0].isAskable && !page[1].isForSelf, "\(parts)")
+        }
+        #expect(read("Old.", "%%Tom%%", "Slow.")[0].hasComment)
+        #expect(LensPage.read("Title\(gap)Note to self: Tom").passages.map(\.isForSelf) == [true])
+        let row = LensPage.read("T\n\n| Finding | Internal note |\n|--|--|\n| Door | we forgot\(gap)to test |").passages.last
+        #expect(row?.isForSelf == true)
+    }
+
+    @Test func whatIsStruckOutIsGone() {
+        #expect(LensText.plain("The price is ~~5,000~~ 4,000 euros now.") == "The price is 4,000 euros now.")
+        #expect(LensText.plain("~~Critical~~ High risk") == "High risk" && LensText.plain("**~~5,000~~** 4,000") == "4,000")
+        #expect(LensText.plain("**~~Critical~~ High** risk, a~~b~~c") == "High risk, ac" && LensText.plain("~~all of it~~").isEmpty && LensText.plain("about ~5 ~ 6") == "about ~5 ~ 6")
+        #expect(LensPage.read("T\n\n| a | b |\n|--|--|\n| ~~Low~~ High | x |").passages.last?.cells.map(\.words) == ["High", "x"])
     }
 
     /// A comment is for the person, wherever it stands: no reader draws it.
@@ -113,12 +167,12 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
 
     @Test func aColumnForOneselfIsNotForOthers() {
         func row(_ head: String) -> LensPassage { LensPage.read("T\n\n| Finding | \(head) |\n|--|--|\n| Door stands wide open | we forgot to test the back |").passages[3] }
-        for head in ["Internal note", "Private remarks", "Note to self", "**Internal**", "My notes", "Interne Notiz"] {
+        for head in ["Internal note", "Private remarks", "Note to self", "**Internal**", "My notes", "Interne Notiz", "Comments (internal)", "Notes (private)", "Not for client", "Not for the client", "Remarks for me", "Kommentar (intern)"] {
             let row = row(head)
             #expect(row.selfCells == [1] && row.openCells == [0] && row.openWords == ["Door stands wide open", ""], "\(head)")
             #expect(LensReading.own(row, forOthers: true).spoken == "Door stands wide open, Left out")
         }
-        for head in ["Internal IP", "Private key", "Evidence", "Note"] { #expect(row(head).selfCells.isEmpty, "\(head)") }
+        for head in ["Internal IP", "Private key", "Evidence", "Note", "Comments", "Notes (public)"] { #expect(row(head).selfCells.isEmpty, "\(head)") }
     }
 
     @Test func aLongPageIsReadQuickly() {
@@ -204,6 +258,19 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
         ("Eine kritische Lücke in der Anmeldung", "Eine geringe Lücke in der Anmeldung"), ("Das ist eine hohe Gefahr", "Das ist eine niedrige Gefahr"),
         ("This is the highest risk we found", "This is the lowest risk we found"), ("An urgent problem in the login", "A small problem in the login"),
         ("It is due on monday", "It is due on friday"),
+        ("March 5 is the deadline", "May 5 is the deadline"), ("March 2027", "May 2027"), ("March was the deadline", "May was the deadline"), ("It ends in march", "It ends in may"), ("It ends on 5 march", "It ends on 5 may"),
+        ("Mar 5 is the deadline", "Apr 5 is the deadline"), ("Due 5 Jan 2027", "Due 5 Jun 2027"), ("May 5 is the deadline", "The 5th is the deadline"), ("Sat 5 March", "Sun 5 March"), ("Open april 5 and may 6", "Open may 5 and april 6"),
+        ("twenty-one users", "twenty users"), ("Twenty one users sign in", "Twenty users sign in"), ("The twenty-first try", "The twentieth try"), ("one hundred and one users", "one hundred users"),
+        ("zero open doors", "several open doors"), ("Thousands of records", "Millions of records"), ("Dozens of users", "Hundreds of users"), ("It failed once", "It failed twice"), ("It failed once", "It failed"),
+        ("It takes ½ day", "It takes ¼ day"), ("It takes 1½ days", "It takes 1 day"), ("It cost 12 million euros", "It cost 12 million dollars"),
+        // German.
+        ("Das Kennwort hat Herr Schmidt an alle Kollegen geschickt", "Das Kennwort hat Herr Weber an alle Kollegen geschickt"), ("Das Kennwort hat Frau Koch an alle geschickt", "Das Kennwort hat Frau Weber an alle geschickt"),
+        ("Das Gateway der Firma Halden ist seit langem nicht mehr aktuell", "Das Gateway der Firma Larkspur ist seit langem nicht mehr aktuell"),
+        ("Der Server steht hier seit dem 5. März", "Der Server steht hier seit dem 5. Mai"), ("Die Sitzung ist am Montag", "Die Sitzung ist am Freitag"), ("Das dauert 3 Tage", "Das dauert 3 Monate"),
+        ("Es kostet 12 Millionen Euro", "Es kostet 12 Milliarden Euro"), ("Es kostet 12 Millionen Euro", "Es kostet 12 Millionen Dollar"), ("drei Server stehen offen", "fünf Server stehen offen"),
+        ("Das Kennwort hat Schmidt an alle geschickt", "Das Kennwort hat Weber an alle geschickt"), ("Die Telekom betreibt das Gateway für die Firma", "Die Vodafone betreibt das Gateway für die Firma"),
+        ("Das Gateway in Berlin ist für alle Gäste offen", "Das Gateway in Hamburg ist für alle Gäste offen"), ("Der Server gehört dem Kunden Halden und ist alt", "Der Server gehört dem Kunden und ist alt"),
+        ("Es sind einundzwanzig Server", "Es sind zwanzig Server"), ("Das dauert eine Woche", "Das dauert eine Stunde"), ("Es waren zweihundert Konten", "Es waren dreihundert Konten"), ("Tausende Konten sind offen", "Hunderte Konten sind offen"),
     ]) func whatOnceGotThrough(page: String, answer: String) {
         #expect(!holds(answer, page))
     }
@@ -211,6 +278,10 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
     @Test(arguments: [
         ("The banner on /remote/login shows it", "Anyone can read it there"), ("The fine is $1.2m", "The fine is $1.2 million"), ("The token lives 90d", "The link works for 90 days"),
         ("Unauthenticated users can read it", "Anyone can read it"), ("Misconfigured firewalls and/or routers", "Network boxes set up wrongly"), ("Sign-in is reachable, e.g. from home", "People can sign in from home"),
+        ("March 5 is the deadline", "It has to be done by 5 March"), ("Due Mar 5", "It has to be done by March 5"), ("Attackers may read it", "Others could read it"), ("May expose passwords", "Could give passwords away"),
+        ("All 12 may be open", "All 12 could be open"), ("Once you sign in, the page shows it", "The page shows it after you sign in"), ("There are zero open doors", "There are 0 open doors"), ("We found twenty-one ways in", "We found 21 ways in"),
+        ("A zero-day flaw in the login", "A flaw in the login that nobody knew"), ("½ of them are open", "Half of them can be opened"), ("Das dauert drei Tage", "Das dauert 3 Tage"), ("Seit dem 5. März steht der Server offen", "Der Server steht seit dem 5. März offen"),
+        ("Der Drucker steht offen im Netzwerk der Verwaltung", "Jeder kommt an den Drucker der Verwaltung"),
         ("Passwords are stored in clear text", "Anyone who gets in can read them"), ("Pages 5-10 are open", "Pages 5-10 can be read"), ("Wi-Fi guests reach it over re-used keys", "Guests get to it"),
     ]) func plainWordsMayBeOthers(page: String, answer: String) {
         #expect(holds(answer, page))

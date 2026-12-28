@@ -549,11 +549,17 @@ final class LensExtension: EditorExtension {
 
     private func mayAsk(about note: LibraryItemID?) -> Bool { isOpen && noteID == note && environment.hasKey() && mayAsk(now: true) }
 
+    /// The text as it is now, or nil when it is still that version.
+    private func text(since old: Int) -> (words: String, isTitled: Bool, version: Int)? {
+        guard version != old, let view = textView, let text = view.textStorage?.string else { return nil }
+        return (String(decoding: Array(text.utf8), as: UTF8.self), view.titlesFirstLine, version)
+    }
+
     /// Asks for the passages that lie under the lens now and are neither known
     /// nor on their way.
     private func ask() {
         guard lens.needsModel, isResting, let ground = now, ground.isFull, let workspace else { return }
-        var wanted: [(key: String, passage: LensPassage)] = [], paths: Set<String> = []
+        var wanted: [(key: String, passage: LensPassage)] = [], paths: Set<String> = [], lines: Set<String> = []
         for spot in spots() {
             guard let passage = spot.passage, spot.index.map({ !ground.secrets.contains($0) }) ?? true else { continue }
             if let row = spot.row { guard rowIsOpen[row.path] == true, !row.isHidden, !row.isSecret else { continue } }
@@ -563,15 +569,23 @@ final class LensExtension: EditorExtension {
             if let row = spot.row, wanted.contains(where: { $0.key == key }) || (passage.isAskable && environment.cache[key] == nil) { paths.insert(row.path) }
             guard passage.isAskable, environment.cache[key] == nil, !unanswered.contains(key), !pending.contains(key), !wanted.contains(where: { $0.key == key }) else { continue }
             wanted.append((key, passage))
+            if spot.row == nil { lines.insert(passage.hash) }
         }
         guard !wanted.isEmpty else { return }
         guard environment.hasKey() else { return failure = ModelError.missingKey.message }
         guard mayAsk() else { return failure = AIActionError.privateNote.message }
         let note = note, file = file, vault = workspace.vault
-        let notes = Array(paths)
+        let notes = Array(paths), asked = version, sent = lines
         let refusal: @Sendable () async -> AIActionError? = { [weak self] in
             guard await self?.mayAsk(about: note) == true else { return .privateNote }
             guard await !StretchExtension.isPrivate(file, in: vault) else { return .privateNote }
+            // The page may have changed while the person was asked about a
+            // large job: a line may be a note to oneself by now.
+            var seen = asked
+            while let now = await self?.text(since: seen) {
+                guard LensGround.hasOpen(sent, in: now.words, titlesFirstLine: now.isTitled) else { return .privateNote }
+                seen = now.version
+            }
             // Each row is from a note of its own.
             let found = await LensRow.open(notes, in: vault)
             return notes.allSatisfy { found[$0] == true } ? nil : .privateNote
@@ -582,7 +596,7 @@ final class LensExtension: EditorExtension {
         pending.formUnion(keys)
         asking[job] = Task { @MainActor [weak self] in
             await LargeJobWindow.$current.withValue(window) {
-                var said: String?
+                var said: String?, asksAgain = false
                 do {
                     let answers = try await asker.read(wanted.map(\.passage), through: lens, known: ground.known, noteID: id, refusal: refusal)
                     guard !Task.isCancelled, let self else { return }
@@ -594,15 +608,21 @@ final class LensExtension: EditorExtension {
                     return
                 } catch {
                     said = Self.message(error)
-                    if !notes.isEmpty, error as? AIActionError == .privateNote, let self, !Task.isCancelled, self.mayAsk(about: note) {
-                        said = "One of these notes is private now, so nothing was sent. Press Return to ask about the others."
-                        self.checkRows(thenAsks: false)
+                    if error as? AIActionError == .privateNote, let self, !Task.isCancelled, self.mayAsk(about: note) {
+                        if self.version != asked {
+                            // Only the lines are others now.
+                            (said, asksAgain) = (nil, true)
+                        } else if !notes.isEmpty {
+                            said = "One of these notes is private now, so nothing was sent. Press Return to ask about the others."
+                            self.checkRows(thenAsks: false)
+                        }
                     }
                 }
                 guard !Task.isCancelled, let self else { return }
                 self.asking[job] = nil
                 self.pending.subtract(keys)
                 if let said, self.lens == lens { self.failure = said }
+                if asksAgain { self.ask() }
                 self.overlay?.glass.redraw()
                 self.say()
             }

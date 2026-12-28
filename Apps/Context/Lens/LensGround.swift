@@ -66,6 +66,13 @@ struct LensGround: Sendable {
         return ground
     }
 
+    /// Whether all of these lines, by their hashes, are still on the page and
+    /// not for oneself.
+    static func hasOpen(_ lines: Set<String>, in text: String, titlesFirstLine: Bool) -> Bool {
+        let now = full(text, titlesFirstLine: titlesFirstLine, file: nil, workspace: nil), all = now.page.passages
+        return lines.isSubset(of: all.indices.lazy.filter { all[$0].isAskable && !now.secrets.contains($0) }.map { all[$0].hash })
+    }
+
     // MARK: - The two lenses that need no model
 
     /// The changes in one passage. Words that were taken out belong to the
