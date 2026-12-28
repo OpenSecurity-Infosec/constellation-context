@@ -858,6 +858,8 @@ extension NoteTableExtension: HeldFollower {
         return shown
     }
 
+    var paths: Set<String> { Set(tables.flatMap { $0.model.shown.map(\.path) }) }
+
     func kept(_ keys: Set<HeldKey>, takeBack: @escaping @MainActor (Set<HeldKey>) throws -> Void) {
         var was: [(model: NoteTableModel, cells: [NoteTableModel.Cell: [String]])] = [], mine = Set<HeldKey>()
         for table in tables {

@@ -32,11 +32,11 @@ struct HeldRow: View {
                     }
                 }
                 if let name = page.savedBy {
-                    let words = page.savedIsWriting ? "Changed this note, still writing" : "\(name) changed this note"
+                    let what = page.savedInRow ? "a row" : "this note", words = page.savedIsWriting ? "Changed \(what), still writing" : "\(name) changed \(what)"
                     pill(words, page.savedIsWriting ? ["Stop", "Undo"] : ["Undo"]) { isSmall, _ in
                         initial(name)
                         Text(words)
-                            .accessibilityLabel(page.savedIsWriting ? "\(name) changed this note, still writing" : "\(name) changed this note")
+                            .accessibilityLabel(page.savedIsWriting ? "\(name) changed \(what), still writing" : "\(name) changed \(what)")
                             .accessibilityIdentifier("held.saved")
                         Spacer(minLength: 4)
                         if page.savedIsWriting { button("Stop", id: "held.stop", isSmall) { page.stopSaved() } }
@@ -50,7 +50,7 @@ struct HeldRow: View {
                             .accessibilityLabel("\(writer.agent): still writing")
                             .accessibilityIdentifier("held.writer")
                         Spacer(minLength: 4)
-                        button("Stop", id: "held.stop", isSmall) { page.stop(writer.id) }
+                        button("Stop", id: "held.stop", isSmall) { page.stop(writer.agent) }
                     }
                     .help(writer.agent)
                 }

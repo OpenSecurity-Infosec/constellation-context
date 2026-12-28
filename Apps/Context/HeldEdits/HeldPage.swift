@@ -75,9 +75,8 @@ final class HeldPage {
 
     /// An AI that is at it still, and that no other pill is about.
     struct Writer: Equatable, Identifiable {
-        /// Of its turn.
-        var id: String
         var agent: String
+        var id: String { agent }
     }
 
     /// What the row at the bottom says about the turn it is for.
@@ -86,6 +85,8 @@ final class HeldPage {
     private(set) var savedBy: String?
     /// It is at it still.
     private(set) var savedIsWriting = false
+    /// In a row of a table here, not in this note.
+    private(set) var savedInRow = false
     /// Whoever else writes here, so that each of them can be stopped.
     private(set) var writers: [Writer] = []
     /// What came of a press, when the page doesn't show it.
@@ -104,8 +105,8 @@ final class HeldPage {
     @ObservationIgnored private var rowTurn: String?
     /// Changes to other notes that a table here shows.
     @ObservationIgnored private var inTables = HeldShown()
-    /// The turns those were of. Once a cell is kept the note it is in is all
-    /// that names the turn, and the AI may be at the next one.
+    /// The turns that had to do with a row of those tables. The AI may be at the
+    /// next note, or the row gone from its table.
     @ObservationIgnored private var tableTurns: Set<String> = []
     @ObservationIgnored private var saved: [HeldTurns.Fresh] = []
     @ObservationIgnored private var generation = 0
@@ -196,6 +197,8 @@ final class HeldPage {
         var path: String?
         var marks: [HeldMark] = []
         var saved: [NSRange] = []
+        /// The notes in rows here that something was saved in.
+        var rows: Set<String> = []
     }
 
     private func look() {
@@ -209,20 +212,21 @@ final class HeldPage {
             return show([], saved: [])
         }
         isLooking = true
-        let text = editor.text, workspace = editor.notes.workspace()
+        let text = editor.text, workspace = editor.notes.workspace(), rows = saved.isEmpty ? [] : inRows
         Task { [weak self] in
-            let found = await Task.detached(priority: .userInitiated) { Self.find(workspace, url, text, waiting, open, saved) }.value
+            let found = await Task.detached(priority: .userInitiated) { Self.find(workspace, url, text, waiting, open, saved, rows) }.value
             guard let self, generation == mine else { return }
             guard TextEdit.same(text, editor.text) else { return textChanged() }
             isLooking = false
             path = found.path
-            self.saved.removeAll { !$0.turn.paths.contains(found.path ?? "") }
+            let here = found.rows.union([found.path].compactMap(\.self))
+            self.saved.removeAll { here.isDisjoint(with: $0.turn.paths) }
             show(found.marks.filter { self.turns.isWaiting($0.key) }, saved: found.saved)
         }
     }
 
     private nonisolated static func find(
-        _ workspace: Workspace, _ url: URL, _ text: String, _ waiting: [AgentTurn], _ open: Set<String>, _ saved: [HeldTurns.Fresh]
+        _ workspace: Workspace, _ url: URL, _ text: String, _ waiting: [AgentTurn], _ open: Set<String>, _ saved: [HeldTurns.Fresh], _ rows: Set<String>
     ) -> Found {
         // A page no turn names can have a table of notes that some do.
         guard let path = workspace.turnPath(of: url), open.contains(path) || workspace.noteSight(path) == .open, !NotePrivacy.isPrivate(text: text) else { return Found() }
@@ -233,7 +237,8 @@ final class HeldPage {
             path: path,
             marks: here.isEmpty ? [] : Workspace.agentMarks(for: path, in: text, turns: here).filter { !$0.isConflicted }
                 .map { HeldMark($0, agent: names[$0.turn] ?? "", in: page) },
-            saved: saved.flatMap { Workspace.savedMarks(of: $0.changes, for: path, in: text, turn: $0.turn) })
+            saved: saved.flatMap { Workspace.savedMarks(of: $0.changes, for: path, in: text, turn: $0.turn) },
+            rows: rows.intersection(saved.flatMap(\.turn.paths)).filter { workspace.noteSight($0) == .open })
     }
 
     private func show(_ marks: [HeldMark], saved: [NSRange]) {
@@ -247,9 +252,9 @@ final class HeldPage {
 
     /// A table came, or has other rows now.
     func tablesChanged() {
-        guard !turns.cells.isEmpty || !inTables.isEmpty else { return }
-        let now = shownInTables()
-        guard now != inTables else { return }
+        guard !turns.isEmpty || !inTables.isEmpty else { return }
+        let known = tableTurns, now = shownInTables()
+        guard now != inTables || tableTurns != known else { return }
         inTables = now
         updateRow(marks)
     }
@@ -264,16 +269,19 @@ final class HeldPage {
             shown.partly.formUnion(next.partly)
         }
         shown.partly.subtract(shown.full)
-        tableTurns.formUnion(shown.full.union(shown.partly).map(\.turn))
+        if path != nil { tableTurns.formUnion(turns.writing(at: inRows.intersection(turns.read.open)).map(\.id)) }
         return shown
     }
+
+    /// The notes in the rows of tables here.
+    private var inRows: Set<String> { Set(followers.flatMap(\.paths)) }
 
     private var followers: [any HeldFollower] { (editor.view?.extensions ?? []).compactMap { $0 as? any HeldFollower } }
 
     private func updateRow(_ marks: [HeldMark]) {
         var next: Waiting?
         func inOrder(_ keys: Set<HeldKey>) -> [HeldKey] { keys.sorted { ($0.turn, $0.change) < ($1.turn, $1.change) } }
-        let writing = path.map { turns.writing(at: $0, or: tableTurns) } ?? [], here = marks.map(\.key) + inOrder(inTables.full), partly = inOrder(inTables.partly)
+        let writing = path.map { turns.writing(at: [$0], or: tableTurns) } ?? [], atIt = writing.map(HeldAgent.name), here = marks.map(\.key) + inOrder(inTables.full), partly = inOrder(inTables.partly)
         // What can be decided here first, and of that what is still being
         // written. An AI that writes and has nothing here has its own pill.
         rowTurn = chosen?.turn ?? [here, partly].lazy.compactMap { keys in (keys.first { self.turns.isWriting($0.turn) } ?? keys.first)?.turn }.first ?? writing.first?.id
@@ -281,20 +289,24 @@ final class HeldPage {
             let own = marks.count { $0.key.turn == id }, others = turns.waiting(in: id, outside: path)
             let isHere = own > 0 || inTables.full.contains { $0.turn == id }
             let otherNotes = Set(others.filter { !inTables.full.contains(HeldKey(turn: id, change: $0.id)) }.map(\.path)).count
+            let agent = HeldAgent.name(turn)
             next = Waiting(
-                agent: HeldAgent.name(turn), changes: own + others.count, notes: (isHere ? 1 : 0) + otherNotes,
-                isElsewhere: !isHere && !others.isEmpty, isWriting: turns.isWriting(id))
+                agent: agent, changes: own + others.count, notes: (isHere ? 1 : 0) + otherNotes,
+                isElsewhere: !isHere && !others.isEmpty, isWriting: atIt.contains(agent))
         }
         if next?.changes == 0, next?.isWriting == false { next = nil }
-        let last = path == nil ? nil : saved.last?.turn
-        // One row for one AI: the one about what it saved has the Stop too.
-        if next?.changes == 0, last != nil, last?.id == rowTurn { next = nil }
+        let last = path == nil ? nil : saved.last?.turn, by = last.map(HeldAgent.name)
+        // One Stop for each AI, for all it is at here: on the row about its
+        // changes, or on the one about what it saved, or on one of its own.
+        if next?.changes == 0, next?.agent == by { next = nil }
         if waiting != next { waiting = next }
-        let by = last.map(HeldAgent.name)
         if savedBy != by { savedBy = by }
-        let isAtIt = last.map { turns.isWriting($0.id) && (next == nil || $0.id != rowTurn) } ?? false
+        let isInRow = last.map { !$0.paths.contains(path ?? "") } ?? false
+        if savedInRow != isInRow { savedInRow = isInRow }
+        let isAtIt = by.map { atIt.contains($0) && $0 != next?.agent } ?? false
         if savedIsWriting != isAtIt { savedIsWriting = isAtIt }
-        let rest = writing.filter { !(next != nil && $0.id == rowTurn) && $0.id != last?.id }.map { Writer(id: $0.id, agent: HeldAgent.name($0)) }
+        var rest: [Writer] = []
+        for agent in atIt where agent != next?.agent && agent != by && !rest.contains(where: { $0.agent == agent }) { rest.append(Writer(agent: agent)) }
         if writers != rest { writers = rest }
         let room = HeldRow.room(rows)
         // What lies on the page makes way for the pills (`NoteTableExtension`).
@@ -351,7 +363,9 @@ final class HeldPage {
         // nothing in a private note.
         let ids = key.map { [$0.change] } ?? Set(marks.filter { $0.key.turn == id }.map(\.key.change) + turns.waiting(in: id, outside: path).map(\.id))
         guard !ids.isEmpty else { return }
+        if keep { editor.view?.keeping = Set(turn.changes.filter { ids.contains($0.id) && $0.path == path }.map { HeldKey(turn: id, change: $0.id) }) }
         let outcome = turns.run(keep ? .keep(turn: id, changes: ids) : .drop(turn: id, changes: ids), on: turn)
+        editor.view?.keeping = []
         if keep, outcome.isPlain {
             let keys = Set(ids.map { HeldKey(turn: id, change: $0) })
             for part in followers {
@@ -365,22 +379,37 @@ final class HeldPage {
         finish(outcome, turn: id)
     }
 
+    /// ⌘Z took this keep off the page, so its changes wait again. Where the
+    /// note is no longer as it was before, they stay as they are.
+    func tookBack(_ kept: Set<HeldKey>) {
+        guard let turn = kept.first?.turn else { return }
+        try? turns.unkeep(Set(kept.map(\.change)), of: turn)
+    }
+
+    /// ⇧⌘Z after that. False when it can't be kept as it was.
+    func keepAgain(_ kept: Set<HeldKey>) -> Bool {
+        guard let turn = kept.first?.turn else { return false }
+        editor.view?.keeping = kept
+        defer { editor.view?.keeping = [] }
+        return turns.keepAgain(Set(kept.map(\.change)), of: turn)
+    }
+
     /// Leads to what the row counts and this page doesn't show.
     func showElsewhere() {
         if let rowTurn { turns.showHistory(rowTurn) }
     }
 
-    /// Lets the AI change nothing more in this piece of work. What it has done
-    /// stays, to keep or undo. Without a turn, the one of the row.
-    func stop(_ turn: String? = nil) {
-        guard let id = turn ?? rowTurn, let turn = turns.turn(id) else { return }
-        finish(turns.stop(turn), turn: id)
+    /// Lets the AI change nothing more in all it is at here. What it has done
+    /// stays, to keep or undo. Without a name, the AI of the row.
+    func stop(_ agent: String? = nil) {
+        guard let path, let agent = agent ?? waiting?.agent ?? savedBy else { return }
+        let results = turns.writing(at: [path], or: tableTurns).filter { HeldAgent.name($0) == agent }.map { (turn: $0.id, outcome: turns.stop($0)) }
+        // One that couldn't be stopped is what there is to say.
+        if let result = results.first(where: { !$0.outcome.isPlain }) ?? results.first { finish(result.outcome, turn: result.turn) }
     }
 
     /// Stops the AI that just saved something here.
-    func stopSaved() {
-        if let last = saved.last { stop(last.turn.id) }
-    }
+    func stopSaved() { stop(savedBy) }
 
     /// Takes back all a turn just saved, here and in other notes.
     func undoSaved() {

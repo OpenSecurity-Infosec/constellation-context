@@ -603,6 +603,9 @@ final class ContextTextView: NSTextView {
     /// and when this page has no steps left.
     weak var undoElsewhere: UndoManager?
 
+    /// What is being kept on this page right now, for the step that makes.
+    var keeping: Set<HeldKey> = []
+
     /// Nobody has typed or clicked here since it was opened.
     private var isUntouched = true
 
@@ -624,7 +627,7 @@ final class ContextTextView: NSTextView {
         let moved = edit.place(of: selection, in: page)
         if asStep {
             closeVimStep()
-            record(EditStep(edit: edit, before: selection, after: moved, name: "AI Edit"))
+            record(EditStep(edit: edit, before: selection, after: moved, name: "AI Edit", kept: keeping))
         } else {
             (steps, undone) = EditStep.moved(steps, undone, over: edit)
         }
@@ -958,6 +961,14 @@ final class ContextTextView: NSTextView {
             return
         }
         guard var step = isUndo ? steps.popLast() : undone.popLast() else { return }
+        if !isUndo, !step.kept.isEmpty {
+            // Kept once more, which makes the same step again.
+            let others = undone
+            if heldPage?.keepAgain(step.kept) == true {
+                if steps.last?.kept == step.kept { undone = others }
+                return scrollRangeToVisible(selectedRange())
+            }
+        }
         step.isOpen = false
         let edit = isUndo ? step.edit.inverse : step.edit
         make(edit)
@@ -971,6 +982,7 @@ final class ContextTextView: NSTextView {
         for part in extensions { part.textChanged(edit: edit) }
         scrollRangeToVisible(selectedRange())
         onChange?(page)
+        if isUndo, !step.kept.isEmpty { heldPage?.tookBack(step.kept) }
     }
 
     /// ⌘Z while composing takes the provisional text away as well.

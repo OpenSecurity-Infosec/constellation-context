@@ -11,6 +11,9 @@ struct EditStep: Equatable {
     /// Not an edit to this page: an AI's change to another note, accepted
     /// here. It is taken back by its own undo manager, in its turn.
     var isElsewhere = false
+    /// An AI's changes to this page that this step kept: they wait again
+    /// after ⌘Z.
+    var kept: Set<HeldKey> = []
     /// Vim's cursor and marks from before one of its steps.
     var vim: VimMoment?
     /// Vim's step isn't over: one stay in insert mode is one step.

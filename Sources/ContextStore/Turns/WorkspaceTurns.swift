@@ -205,9 +205,15 @@ extension Workspace {
     private func unkeep(_ id: String, _ changes: Set<Int>, _ files: TurnFiles) throws -> TurnReport {
         var turn = try existing(id, files)
         guard !changes.isEmpty else { throw AgentEditError.nothingChosen }
-        var plans: [(note: TurnNote, save: TurnSave, bytes: [UInt8], places: [ByteEdit])] = []
+        var plans: [(note: TurnNote, save: TurnSave, bytes: [UInt8], places: [ByteEdit])] = [], report = TurnReport(turn: id)
         for path in turn.paths(of: changes) {
             let ids = Set(turn.changes.filter { $0.path == path && changes.contains($0.id) }.map(\.id))
+            // The note has its old text already, as after ⌘Z on its own page, and
+            // `recovered` saw that. Only the record has to say so.
+            if ids.isSubset(of: turn.waiting(at: path)) {
+                report.notes.append(.init(path: path, outcome: .unchanged, stillWaiting: turn.waiting(at: path)))
+                continue
+            }
             guard let note = turnNote(path), !note.isReadOnly, let save = turn.saves.last(where: { $0.path == path && Set($0.changes) == ids }), let key = save.after else {
                 throw AgentEditError.somethingNew
             }
@@ -220,7 +226,7 @@ extension Workspace {
             }) else { throw AgentEditError.somethingNew }
             plans.append((note, save, bytes, places))
         }
-        var report = TurnReport(turn: id)
+        if !report.notes.isEmpty { try files.save(turn) }
         for plan in plans {
             // The note first, as `undo` does. Without the record the changes
             // still count as kept, and can be undone.
@@ -349,8 +355,7 @@ extension Workspace {
     private func recovered(_ turn: AgentTurn) -> AgentTurn {
         var turn = turn
         for save in turn.lastSaves where noteFile(save.path, has: save.before, size: save.beforeSize) {
-            turn.saves.removeAll { $0 == save }
-            turn.set(.waiting, Set(save.changes))
+            turn.forget(save)
         }
         return turn
     }
