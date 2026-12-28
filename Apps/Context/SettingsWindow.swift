@@ -43,6 +43,7 @@ final class SettingsWindowController {
             // "Last here" and "This week" come from the turns on record.
             model.writing = .live { SettingsWindowController.baseVault }
             model.refresh = .live
+            model.linkedVaults = .live(undo: model.undoManager) { SettingsWindowController.baseVault }
             model.turnsProvider = { SettingsWindowController.turns }
         }
         let window = SettingsNSWindow(
@@ -78,6 +79,8 @@ final class SettingsWindowController {
         // Values may have been saved elsewhere since the panel last showed.
         model.refreshFromStore()
         HiddenListRelayer.panel = model
+        // The tab stays as it was in a closed window, and doesn't look again.
+        if !window.isVisible, model.selectedTab == .knowledge { model.linkedVaults.opened() }
         if let settingID {
             model.reveal(settingID)
         }
@@ -152,6 +155,7 @@ final class SettingsWindowDelegate: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         model.cancelRecording()
         model.commitAIFields()
+        if model.selectedTab == .knowledge { model.linkedVaults.closed() }
     }
 }
 
