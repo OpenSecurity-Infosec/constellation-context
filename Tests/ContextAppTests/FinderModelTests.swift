@@ -446,8 +446,14 @@ private func fixed(_ hits: @escaping (String, String?, Bool) -> [SearchHit]) -> 
                 waitingFor = nil
             case 10:
                 // ⌫ at the start clears a filter; otherwise widen the project.
-                if view.field.stringValue.isEmpty { _ = view.handle(#selector(NSResponder.deleteBackward(_:))) } else { model.widen() }
-                waitingFor = nil
+                if view.field.stringValue.isEmpty {
+                    _ = view.handle(#selector(NSResponder.deleteBackward(_:)))
+                    waitingFor = nil
+                } else {
+                    // With no project it does nothing, and ↵ goes on waiting.
+                    if model.project != nil { waitingFor = nil }
+                    model.widen()
+                }
             default:
                 // Esc and reopening: through `end`/`begin` it opens unfiltered.
                 model.end()
