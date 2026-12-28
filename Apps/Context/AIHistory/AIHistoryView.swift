@@ -11,11 +11,13 @@ enum AIHistoryColors {
     private static let known: [String: ThemeToken] = ["servitor": .accent, "claude-code": .warn, "local-model": .good]
 
     /// "Claude Code" and "claude-code" are the same AI.
-    static func agent(_ name: String) -> Color {
+    static func agent(_ name: String) -> Color { .ctx(token(name)) }
+
+    static func token(_ name: String) -> ThemeToken {
         let name = String(name.lowercased().map { $0 == " " || $0 == "_" ? "-" : $0 })
-        if let token = known[name] { return .ctx(token) }
+        if let token = known[name] { return token }
         let sum = name.unicodeScalars.reduce(UInt32(0)) { $0 &* 31 &+ $1.value }
-        return .ctx(palette[Int(sum % UInt32(palette.count))])
+        return palette[Int(sum % UInt32(palette.count))]
     }
 }
 

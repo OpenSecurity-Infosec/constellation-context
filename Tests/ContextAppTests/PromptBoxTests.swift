@@ -434,7 +434,7 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         await until("held") { !box.isWorking }
         await desk.settleHeld()
         #expect(held.rows == 1)
-        #expect(try bottom() >= PromptBox.bottomMargin + HeldRow.height)
+        #expect(try bottom() >= PromptBox.bottomMargin + HeldRow.room(1))
         held.keepTurn()
         await desk.settleHeld()
         #expect(held.rows == 0)
