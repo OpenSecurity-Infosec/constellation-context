@@ -130,6 +130,9 @@ final class PageTables {
     private unowned let view: ContextTextView
     /// In order.
     private(set) var all: [PageTable] = []
+    /// All that was written since they were looked for last. It can be more
+    /// than the difference between the two texts.
+    private var written: NSRange?
 
     init(_ view: ContextTextView) { self.view = view }
 
@@ -199,6 +202,8 @@ final class PageTables {
 
     /// Words came or went.
     func moved(by growth: Int, at start: Int, to oldEnd: Int) {
+        let old = written ?? NSRange(location: start, length: 0), from = min(old.location, start)
+        written = NSRange(location: from, length: max(NSMaxRange(old), oldEnd) + growth - from)
         for table in all {
             func moved(_ range: NSRange) -> NSRange {
                 if NSMaxRange(range) <= start, range.length > 0 || range.location < start { return range }
@@ -218,7 +223,8 @@ final class PageTables {
     ///   with a letter, and then its other lines look different too.
     func find(in lines: NSRange?, plain: MarkdownStyling.Plain) -> NSRange? {
         guard let text = view.textStorage?.mutableString else { return lines }
-        guard let lines else {
+        defer { written = nil }
+        guard var lines else {
             // One that is still there keeps its columns while a row is written.
             let known = Dictionary(all.map { ($0.range, $0) }) { first, _ in first }
             all = MarkdownTable.tables(in: text, NSRange(location: 0, length: text.length), skipping: plain.meets).map { range in
@@ -228,6 +234,11 @@ final class PageTables {
                 return old
             }
             return nil
+        }
+        // The rows an edit went over are not known any more, also those that
+        // are the same again.
+        if let written, written.location < lines.location || NSMaxRange(written) > NSMaxRange(lines) {
+            lines = NSUnionRange(lines, text.lineRange(for: NSIntersectionRange(written, NSRange(location: 0, length: text.length))))
         }
         let end = NSMaxRange(lines)
         let touched = all.filter { $0.range.location <= end && NSMaxRange($0.range) >= lines.location }
@@ -289,9 +300,11 @@ final class PageTables {
     /// - Returns: the tables whose columns changed.
     func settle(around shown: [NSRange]) -> [NSRange] {
         guard !all.isEmpty else { return [] }
-        var changed: [NSRange] = []
+        let shown = shown.filter { $0.length > 0 }.sorted { $0.location < $1.location }
+        var changed: [NSRange] = [], next = 0
         for table in all {
-            let here = shown.first { $0.length > 0 && NSIntersectionRange($0, table.range).length > 0 }?.location
+            while next < shown.count, NSMaxRange(shown[next]) <= table.range.location { next += 1 }
+            let here = next < shown.count && shown[next].location < NSMaxRange(table.range) ? shown[next].location : nil
             if table.isStale, here == nil || here != table.writing {
                 table.isStale = false
                 if let old = table.columns {
@@ -566,8 +579,10 @@ final class PageTables {
     struct Hit {
         /// The words of the cell, in the page's text.
         var words: NSRange
-        /// The letter, unless AppKit found the right one by itself.
+        /// The place, unless AppKit found the right one by itself.
         var index: Int?
+        /// The letter under the point, in a cell that is drawn by itself.
+        var letter: Int?
         /// The cells are drawn by themselves, and AppKit knows nothing of them.
         var isDrawn: Bool
     }
@@ -580,32 +595,39 @@ final class PageTables {
               let fragment = layout.textLayoutFragment(for: start) as? TableFragment, let line = fragment.line, !line.showsMarkdown else { return nil }
         let origin = view.textContainerOrigin
         let place = NSPoint(x: point.x - origin.x - (view.textContainer?.lineFragmentPadding ?? 0), y: point.y - origin.y - fragment.layoutFragmentFrame.minY)
+        let columns = columns(of: table), cells = MarkdownTable.read(text, row).cells
+        // Half of the space between two columns belongs to each.
+        let half = Self.gap * size / 36, number = columns.lefts.prefix(cells.count).lastIndex { $0 - half <= place.x } ?? 0
         if !line.cells.isEmpty {
+            // An empty one isn't drawn, and is there to be clicked.
+            if !columns.isStacked, cells.indices.contains(number), cells[number].words.length == 0 {
+                return Hit(words: cells[number].words, index: MarkdownTable.end(of: cells[number]), isDrawn: true)
+            }
             func off(_ frame: NSRect) -> CGFloat {
                 let y = max(frame.minY - place.y, place.y - frame.maxY, 0), x = max(frame.minX - place.x, place.x - frame.maxX, 0)
                 return y * 10_000 + x
             }
             guard let cell = line.cells.filter({ $0.words != nil }).min(by: { off($0.frame) < off($1.frame) }), var words = cell.words else { return nil }
             words.location += first
-            return Hit(words: words, index: words.location + Self.letter(at: NSPoint(x: place.x - cell.frame.minX, y: place.y - cell.frame.minY), in: cell), isDrawn: true)
+            let (index, letter) = Self.letter(at: NSPoint(x: place.x - cell.frame.minX, y: place.y - cell.frame.minY), in: cell)
+            return Hit(words: words, index: words.location + index, letter: letter.map { words.location + $0 }, isDrawn: true)
         }
-        let columns = columns(of: table), cells = MarkdownTable.read(text, row).cells
         guard !cells.isEmpty, cells.count <= columns.lefts.count else { return nil }
-        // Half of the space between two columns belongs to each.
-        let half = Self.gap * size / 36, number = columns.lefts.prefix(cells.count).lastIndex { $0 - half <= place.x } ?? 0
         let words = cells[number].words, isInside = words.length > 0 && index >= words.location && index <= NSMaxRange(words)
         return Hit(words: words, index: isInside ? nil : words.length == 0 ? MarkdownTable.end(of: cells[number]) : index < words.location ? words.location : NSMaxRange(words), isDrawn: false)
     }
 
-    private static func letter(at point: NSPoint, in cell: TableLine.Cell) -> Int {
+    /// The place nearest to a point, and the letter that is right there.
+    private static func letter(at point: NSPoint, in cell: TableLine.Cell) -> (place: Int, letter: Int?) {
         let storage = NSTextStorage(attributedString: cell.text), layout = NSLayoutManager(), container = NSTextContainer(size: NSSize(width: cell.frame.width, height: 0))
         container.lineFragmentPadding = 0
         layout.addTextContainer(container)
         storage.addLayoutManager(layout)
         var part: CGFloat = 0
         let index = layout.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: &part)
-        guard part > 0.5, index < storage.length else { return min(index, storage.length) }
-        return NSMaxRange(storage.mutableString.rangeOfComposedCharacterSequence(at: index))
+        guard index < storage.length else { return (storage.length, nil) }
+        let isThere = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil), in: container).contains(point)
+        return (part > 0.5 ? NSMaxRange(storage.mutableString.rangeOfComposedCharacterSequence(at: index)) : index, isThere ? index : nil)
     }
 
     // MARK: - The keyboard

@@ -263,6 +263,27 @@ import Testing
         #expect(!focus.isOn)
     }
 
+    /// VoiceOver comes on while someone writes. macOS says so to whoever
+    /// watches that property.
+    @Test func thePageIsClearWhenVoiceOverComesOn() async throws {
+        var isOn = false
+        let focus = WritingFocus(needs: { .init(everythingClear: isOn, noMotion: true) })
+        let (desk, tv) = try open(focus: focus)
+        defer { desk.close() }
+        desk.type("x", into: tv)
+        #expect(focus.isOn && !focus.sheets.isEmpty)
+        isOn = true
+        func tell() {
+            NSWorkspace.shared.willChangeValue(for: \.isVoiceOverEnabled)
+            NSWorkspace.shared.didChangeValue(for: \.isVoiceOverEnabled)
+        }
+        tell()
+        for _ in 0..<500 where focus.isOn { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!focus.isOn && focus.sheets.isEmpty)
+        desk.type("y", into: tv)
+        #expect(!focus.isOn)
+    }
+
     @Test func itGoesSoftly() async throws {
         let focus = WritingFocus(needs: { .init(everythingClear: false, noMotion: false) })
         let (desk, tv) = try open(focus: focus)

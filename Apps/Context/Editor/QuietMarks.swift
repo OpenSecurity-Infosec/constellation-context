@@ -33,6 +33,8 @@ final class QuietMarks: NSObject {
     /// its line stays in its place. It is the start of the words when the caret
     /// was somewhere else, or the mouse took them.
     private(set) var caret: Int?
+    /// Where the button went down, asked before a drag scrolls the page.
+    private var pressed: (index: Int, hit: PageTables.Hit?)?
     /// The selection before the last single click.
     private var beforeClick = NSRange(location: 0, length: 0)
     private var isLayingOut = false
@@ -74,6 +76,7 @@ final class QuietMarks: NSObject {
     @objc private func edited(_ note: Notification) {
         guard let storage, storage.editedMask.contains(.editedCharacters) else { return }
         atClick = nil
+        pressed = nil
         column = nil
         let new = storage.editedRange, growth = storage.changeInLength
         let start = new.location, oldEnd = NSMaxRange(new) - growth
@@ -143,16 +146,22 @@ final class QuietMarks: NSObject {
         return storage.mutableString.paragraphRange(for: NSRange(location: start, length: max(0, end - start)))
     }
 
+    /// What is left, in order. One pass over both: a page can have many tables.
     private static func subtract(_ taken: [NSRange], from ranges: [NSRange]) -> [NSRange] {
-        var left = ranges.filter { $0.length > 0 }
-        for part in taken where part.length > 0 {
-            left = left.flatMap { range -> [NSRange] in
-                guard NSIntersectionRange(range, part).length > 0 else { return [range] }
-                return [
-                    NSRange(location: range.location, length: max(0, part.location - range.location)),
-                    NSRange(location: NSMaxRange(part), length: max(0, NSMaxRange(range) - NSMaxRange(part))),
-                ].filter { $0.length > 0 }
+        func inOrder(_ ranges: [NSRange]) -> [NSRange] { ranges.filter { $0.length > 0 }.sorted { $0.location < $1.location } }
+        var parts: [NSRange] = [], left: [NSRange] = [], first = 0
+        for part in inOrder(taken) {
+            if let last = parts.last, part.location <= NSMaxRange(last) { parts[parts.count - 1] = NSUnionRange(last, part) } else { parts.append(part) }
+        }
+        for range in inOrder(ranges) {
+            while first < parts.count, NSMaxRange(parts[first]) <= range.location { first += 1 }
+            var from = range.location, next = first
+            while next < parts.count, parts[next].location < NSMaxRange(range) {
+                if parts[next].location > from { left.append(NSRange(location: from, length: parts[next].location - from)) }
+                from = NSMaxRange(parts[next])
+                next += 1
             }
+            if from < NSMaxRange(range) { left.append(NSRange(location: from, length: NSMaxRange(range) - from)) }
         }
         return left
     }
@@ -342,6 +351,12 @@ final class QuietMarks: NSObject {
         }
         run.made = view.selectedRange()
         column = run
+        // AppKit shows the end that moves only when the move is its own. Its
+        // place is known when the lines whose marks came and went are laid out.
+        guard extending, run.isOff, let text = storage?.mutableString else { return }
+        _ = height(of: text.paragraphRange(for: NSRange(location: min(old.head, run.head), length: abs(run.head - old.head))), laidOut: true)
+        guard let box = view.rect(forCharacterRange: NSRange(location: run.head, length: 0)) else { return }
+        _ = view.scrollToVisible(NSRect(x: box.minX, y: box.minY, width: 1, height: max(box.height, view.look.line)))
     }
 
     /// A new run. Which end of a selection moves shows when it has moved.
@@ -423,7 +438,8 @@ final class QuietMarks: NSObject {
 
     /// The first click of a double click showed the line's marks and moved
     /// its letters. The second one finds them where they were.
-    func willClick(_ count: Int) {
+    func willClick(_ count: Int, at point: NSPoint? = nil) {
+        defer { pressed = point.flatMap { tables.all.isEmpty ? nil : look(at: $0) } }
         caret = nil
         guard count > 1 else {
             beforeClick = view.selectedRange()
@@ -432,6 +448,12 @@ final class QuietMarks: NSObject {
         guard let atClick, atClick != shown else { return }
         show(atClick)
         view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+    }
+
+    /// The place AppKit has for a point, and the cell that is there.
+    private func look(at point: NSPoint) -> (index: Int, hit: PageTables.Hit?) {
+        let index = view.characterIndexForInsertion(at: point)
+        return (index, tables.hit(at: point, near: index))
     }
 
     /// The click put the caret somewhere, or a drag took some words. Before
@@ -444,14 +466,15 @@ final class QuietMarks: NSObject {
     func didClick(at point: NSPoint, count: Int = 1, to end: NSPoint? = nil, flags: NSEvent.ModifierFlags = []) {
         let range = view.selectedRange()
         guard !tables.all.isEmpty, !flags.contains(.command) else { return count == 1 ? select(range, clickedAt: point) : () }
-        func look(at point: NSPoint) -> PageTables.Hit? { tables.hit(at: point, near: view.characterIndexForInsertion(at: point)) }
-        let hit = look(at: point), isDrag = end.map { hypot($0.x - point.x, $0.y - point.y) > 3 } == true
+        let (start, hit) = pressed ?? look(at: point), isDrag = end.map { hypot($0.x - point.x, $0.y - point.y) > 3 } == true
         // Of cells that are drawn by themselves AppKit knows no letters.
         if count == 1, isDrag, let end {
-            let other = look(at: end)
+            // Below what shows AppKit answers with the end of the text.
+            let seen = view.visibleRect
+            let (last, other) = look(at: NSPoint(x: end.x, y: max(seen.minY + 1, min(end.y, seen.maxY - 1))))
             guard hit?.isDrawn == true || other?.isDrawn == true, !flags.contains(.option) else { return select(range, clickedAt: point) }
-            let to = other?.index ?? view.characterIndexForInsertion(at: end)
-            let from = flags.contains(.shift) ? stays(whenClickedAt: to) : hit?.index ?? view.characterIndexForInsertion(at: point)
+            let to = other?.index ?? last
+            let from = flags.contains(.shift) ? stays(whenClickedAt: to) : hit?.index ?? start
             return view.setSelectedRange(NSRange(location: min(from, to), length: abs(to - from)))
         }
         if let hit, hit.isDrawn, let index = hit.index {
@@ -462,11 +485,13 @@ final class QuietMarks: NSObject {
                 }
                 view.setSelectedRange(NSRange(location: index, length: 0))
                 if flags.contains(.option) { return }
-                if let link = index < storage?.length ?? 0 ? storage?.attribute(.link, at: index, effectiveRange: nil) : nil { view.clicked(onLink: link, at: index) }
+                if let letter = hit.letter, letter < storage?.length ?? 0, let link = storage?.attribute(.link, at: letter, effectiveRange: nil) { view.clicked(onLink: link, at: letter) }
                 return
             }
-            let taken = view.selectionRange(forProposedRange: NSRange(location: index, length: 0), granularity: count == 2 ? .selectByWord : .selectByParagraph)
-            let words = count == 2 ? NSIntersectionRange(taken, hit.words) : taken
+            let taken = view.selectionRange(forProposedRange: NSRange(location: hit.letter ?? index, length: 0), granularity: count == 2 ? .selectByWord : .selectByParagraph)
+            var words = count == 2 ? NSIntersectionRange(taken, hit.words) : taken
+            // Beside the words there is none to take.
+            if words.length == 0 { words = NSRange(location: index, length: 0) }
             return view.setSelectedRange(flags.contains(.shift) ? NSUnionRange(words, NSRange(location: stays(whenClickedAt: index), length: 0)) : words)
         }
         guard count == 1 else { return }
