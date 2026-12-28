@@ -33,7 +33,7 @@ final class CopyWindowController {
         observers = [
             // The note may have been typed in, or changed by another program.
             center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak model] _ in
-                MainActor.assumeIsolated { model?.refresh() }
+                MainActor.assumeIsolated { model?.refreshSoon() }
             },
             center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak model] _ in
                 MainActor.assumeIsolated { model?.stopAsking() }
@@ -41,7 +41,7 @@ final class CopyWindowController {
         ]
         if let index {
             observers.append(center.addObserver(forName: AppIndex.changed, object: index, queue: .main) { [weak model] _ in
-                MainActor.assumeIsolated { model?.refresh() }
+                MainActor.assumeIsolated { model?.refreshSoon() }
             })
         }
     }

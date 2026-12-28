@@ -26,7 +26,7 @@ struct CopyEnvironment {
 /// One piece, as a card shows it.
 struct CopyCard: Identifiable, Equatable {
     enum Kind: Equatable {
-        /// The note says exactly this.
+        /// The note says this, or did before the person went on writing in it.
         case same
         /// It does since the piece was taken over.
         case taken
@@ -48,6 +48,66 @@ struct CopyCard: Identifiable, Equatable {
     var saysMore = false
 
     var canBeTaken: Bool { kind == .changed || kind == .fresh }
+}
+
+/// All the cards, worked out from the note's text and the copy's. A long note
+/// takes a while, so this can be made away from the main thread.
+private struct CopySheet: Sendable {
+    var title: String?
+    var mine: [CopyCard] = []
+    var theirs: [CopyCard] = []
+    var words: [String] = []
+    var cut: Int?
+    var canTakeAll = false
+
+    init() {}
+
+    init(text: String, file: CopiedFile?, others: [CopiedFile], facts: CopyFacts?) {
+        guard let file else {
+            let note = NotePieces(text)
+            take(note)
+            return
+        }
+        let taking = CopyTaking(note: text, file: file, others: others), now = taking.pieces.now, copy = taking.pieces.changed.pieces, match = taking.match
+        take(now)
+        cut = taking.pieces.cut
+        canTakeAll = taking.takingAll() != nil
+        let before = Set(taking.pieces.original.pieces.map(\.words))
+        theirs = copy.enumerated().map { index, piece in
+            var card = Self.card(piece, id: index)
+            card.mine = match.mine[index]
+            let was = card.mine.map { now.pieces[$0] }
+            if let was, !taking.changes(index) {
+                card.kind = before.contains(piece.words) ? .same : .taken
+                let isWhole = was.words == piece.words
+                if card.kind == .taken { card.detail = isWhole ? "In your note now" : "In your note, changed since" } else if !isWhole { card.detail = "You changed it since" }
+            } else if let was {
+                card.kind = .changed
+                card.detail = CopyModel.change(from: was, to: piece, moved: match.moved.contains(index) ? (index, copy.count) : nil)
+            } else {
+                card.kind = .fresh
+            }
+            card.saysMore = card.canBeTaken && facts?.isExceeded(by: piece.words) == true
+            return card
+        }
+    }
+
+    private mutating func take(_ note: NotePieces) {
+        title = note.title.map(LensText.plain).flatMap { $0.isEmpty ? nil : $0 }
+        mine = note.pieces.enumerated().map { Self.card($1, id: $0) }
+        words = note.pieces.map(\.words)
+    }
+
+    private static func card(_ piece: NotePiece, id: Int) -> CopyCard {
+        let lines = piece.words.split(separator: "\n").map(plain).filter { !$0.isEmpty }
+        // A paragraph has no heading: its first line stands for one.
+        return CopyCard(id: id, title: piece.heading.map(LensText.plain) ?? lines.first ?? "", detail: lines.dropFirst().first ?? "", text: lines.dropFirst().joined(separator: "\n"))
+    }
+
+    /// A line as it is read, without the marks in front.
+    private static func plain(_ line: Substring) -> String {
+        LensText.plain(String(line).replacing(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[.\]\s+)?)/, with: ""))
+    }
 }
 
 /// One note beside what an AI tried on a copy of it (board 31). The note
@@ -117,7 +177,24 @@ final class CopyModel {
     private var openMine: Set<Int> = []
 
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var notePieces: [NotePiece] = []
+    /// The words of the note's pieces.
+    @ObservationIgnored private var mineWords: [String] = []
+    /// Where both sides are cut now.
+    @ObservationIgnored private var cut: Int?
+
+    /// What the cards were last made from, or are being made from.
+    private struct Made: Equatable {
+        var text: String?
+        var copy: String?
+        var path: String?
+    }
+    @ObservationIgnored private var made: Made?
+    @ObservationIgnored private(set) var timesMade = 0
+    @ObservationIgnored private var making: Task<Void, Never>?
+    /// Every copy there is, and which files they were read from.
+    @ObservationIgnored private var all: (version: [String], path: String?, copies: [NoteCopy])?
+    /// The numbers and links in what the chosen copy was made from.
+    @ObservationIgnored private var facts: (copy: String, facts: CopyFacts)?
 
     init(note: LibraryItemID, notes: OpenNotes, environment: CopyEnvironment = .live) {
         (self.note, self.notes, self.environment) = (note, notes, environment)
@@ -133,7 +210,9 @@ final class CopyModel {
     var chosen: NoteCopy? { copies.first { $0.id == chosenID } }
 
     var taken: Int { theirs.count { $0.kind == .taken } }
-    var canTakeAll: Bool { theirs.contains(where: \.canBeTaken) || theirs.map(\.mine) != mine.map { $0.id } }
+    private(set) var canTakeAll = false
+    /// Why there is nothing to try: the note is in the trash, or gone.
+    private(set) var missing: String?
 
     /// The buttons over the copy: what is suggested, and what was asked for in
     /// the person's own words.
@@ -162,62 +241,88 @@ final class CopyModel {
     /// Reads the note and its copies again: another program or another window
     /// may have changed them.
     func refresh() {
-        let all = workspace.copies(), path = path
-        copies = all.filter { copy in path.map { copy.file($0) != nil } ?? false }
-        old = all.filter { $0.isOld(at: environment.now()) }
-        if chosen == nil, asking == nil { chosenID = copies.first?.id }
+        readCopies()
         lay()
     }
 
+    /// The same for news that comes on its own, at every pause in typing: does
+    /// nothing when nothing here changed, and works away from the main thread
+    /// when it is only the note.
+    func refreshSoon() {
+        guard !readCopies() else { return lay() }
+        let text = noteText()
+        guard made != Made(text: text, copy: chosenID, path: path) else { return }
+        guard let text, let work = work(on: text) else { return lay() }
+        making = Task { [weak self] in
+            let sheet = await Task.detached(priority: .userInitiated) { work() }.value
+            // Something newer is on its way, or there already.
+            guard let self, !Task.isCancelled else { return }
+            show(sheet)
+        }
+    }
+
+    /// The note with the latest typing, or as another program saved it a moment
+    /// ago. Nil when it isn't there to be tried on a copy.
+    private func noteText() -> String? {
+        guard case .note(let pad, let id) = note else { return path.flatMap(workspace.textForCopy(of:)) }
+        let (text, isNews) = workspace.textForCopy(of: id, in: pad)
+        if isNews { notes.followAll(asStep: false) }
+        return text
+    }
+
+    /// True when there are others now, or one was chosen or lost.
+    @discardableResult
+    private func readCopies() -> Bool {
+        let version = workspace.copiesVersion(), path = path, before = chosenID
+        let isNew = all.map { $0.version != version || $0.path != path } ?? true
+        if isNew {
+            all = (version, path, workspace.copies())
+            copies = (all?.copies ?? []).filter { copy in path.map { copy.file($0) != nil } ?? false }
+            if let facts, !copies.contains(where: { $0.id == facts.copy }) { self.facts = nil }
+        }
+        let old = (all?.copies ?? []).filter { $0.isOld(at: environment.now()) }
+        if old != self.old { self.old = old }
+        if chosen == nil, asking == nil { chosenID = copies.first?.id }
+        return isNew || chosenID != before
+    }
+
     private func lay() {
-        guard let path, let text = workspace.textForCopy(of: path) else {
-            (mine, theirs, notePieces) = ([], [], [])
-            title = title.isEmpty ? "Note" : title
+        let text = noteText()
+        guard let text, let work = work(on: text) else {
+            making?.cancel()
+            made = Made(text: nil, copy: chosenID, path: path)
+            let name = title
+            show(CopySheet())
+            // As it was called here a moment ago.
+            if !name.isEmpty { title = name }
+            if case .note(let pad, let id) = note, workspace.store(for: pad).note(id: id)?.isTrashed == true { missing = "This note is in the trash." } else { missing = "This note is gone." }
             return
         }
-        let file = chosen?.file(path), base = file?.originalPieces
-        let now = NotePieces(text, titled: base?.hasTitle)
-        title = now.title.map(LensText.plain).flatMap { $0.isEmpty ? nil : $0 } ?? ((path as NSString).lastPathComponent as NSString).deletingPathExtension
-        notePieces = now.pieces
-        mine = now.pieces.enumerated().map { Self.card($1, id: $0) }
-        guard let file, let base else { theirs = []; return }
-        let copy = file.changedPieces.pieces, match = PieceMatch(note: now.pieces, copy: copy)
-        theirs = copy.enumerated().map { index, piece in
-            var card = Self.card(piece, id: index)
-            card.mine = match.mine[index]
-            if let own = card.mine {
-                let was = now.pieces[own]
-                if was.words == piece.words {
-                    card.kind = base.pieces.contains { $0.words == piece.words } ? .same : .taken
-                } else {
-                    card.kind = .changed
-                    card.detail = Self.change(from: was, to: piece, moved: match.moved.contains(index) ? (index, copy.count) : nil)
-                }
-            } else {
-                card.kind = .fresh
-            }
-            if card.kind == .taken { card.detail = "In your note now" }
-            card.saysMore = card.canBeTaken && CopyAsker.saysMore(piece.words, than: file.original)
-            return card
-        }
+        show(work())
+    }
+
+    /// What makes the cards. Whatever was being made before is dropped.
+    private func work(on text: String) -> (@Sendable () -> CopySheet)? {
+        making?.cancel()
+        guard let path else { return nil }
+        made = Made(text: text, copy: chosenID, path: path)
+        timesMade += 1
+        let file = chosen?.file(path), others = copies.filter { $0.id != chosenID }.compactMap { $0.file(path) }
+        if let chosenID, let file, facts?.copy != chosenID { facts = (chosenID, CopyFacts(file.original)) }
+        return { [facts = facts?.facts] in CopySheet(text: text, file: file, others: others, facts: facts) }
+    }
+
+    private func show(_ sheet: CopySheet) {
+        (mine, theirs, mineWords, cut) = (sheet.mine, sheet.theirs, sheet.words, sheet.cut)
+        (canTakeAll, missing) = (sheet.canTakeAll, nil)
+        title = sheet.title ?? path.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension } ?? (title.isEmpty ? "Note" : title)
         if let focus, focus >= theirs.count { self.focus = nil }
         open = open.filter { $0 < theirs.count }
         if let drag, !theirs.indices.contains(drag.piece) || !theirs[drag.piece].canBeTaken { self.drag = nil }
     }
 
-    private static func card(_ piece: NotePiece, id: Int) -> CopyCard {
-        let lines = piece.words.split(separator: "\n").map(plain).filter { !$0.isEmpty }
-        // A paragraph has no heading: its first line stands for one.
-        return CopyCard(id: id, title: piece.heading.map(LensText.plain) ?? lines.first ?? "", detail: lines.dropFirst().first ?? "", text: lines.dropFirst().joined(separator: "\n"))
-    }
-
-    /// A line as it is read, without the marks in front.
-    private static func plain(_ line: Substring) -> String {
-        LensText.plain(String(line).replacing(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[.\]\s+)?)/, with: ""))
-    }
-
     /// What is different about a piece the note has its own version of.
-    static func change(from was: NotePiece, to now: NotePiece, moved: (place: Int, of: Int)?) -> String {
+    nonisolated static func change(from was: NotePiece, to now: NotePiece, moved: (place: Int, of: Int)?) -> String {
         var parts: [String] = []
         if let moved { parts.append(moved.place == 0 ? "Moved to the front" : moved.place == moved.of - 1 ? "Moved to the back" : "Moved") }
         let (before, after) = (length(was.body), length(now.body))
@@ -226,7 +331,7 @@ final class CopyModel {
         return text.prefix(1).uppercased() + text.dropFirst()
     }
 
-    static func length(_ text: String) -> String {
+    nonisolated static func length(_ text: String) -> String {
         let words = LensText.wordCount(text)
         return switch words {
         case 1: "1 word"
@@ -241,6 +346,7 @@ final class CopyModel {
 
     /// Shows what was tried before, or has it tried now.
     func pick(_ idea: CopyIdea) {
+        guard missing == nil else { return }
         if asking == idea { return choose(nil) }
         if let there = copies.first(where: { $0.name == idea.name && $0.ask == idea.ask }) { return choose(there.id) }
         ask(idea)
@@ -272,7 +378,7 @@ final class CopyModel {
         // Another program may have made the note private a moment ago.
         notes.beforeChange()
         let vault = workspace.vault
-        guard let path, let whole = workspace.textForCopy(of: path) else { return notice = "Only notes in Context’s own vault can be tried on a copy." }
+        guard let whole = noteText() else { return notice = "Only notes in Context’s own vault can be tried on a copy." }
         do { _ = try vault.hiddenFromAIs() } catch { return notice = HiddenListError.messageForPerson }
         if let why = whyNot() { return notice = why.message }
         guard environment.hasKey() else { return notice = ModelError.missingKey.message }
@@ -314,7 +420,7 @@ final class CopyModel {
     /// Whether the note as it is now may go to a model. The same check as
     /// everywhere, and a pack marked Client data stays here too.
     private func whyNot() -> AIActionError? {
-        guard let path, let text = workspace.textForCopy(of: path) else { return .privateNote }
+        guard let text = noteText() else { return .privateNote }
         guard PackManifest.mayOpen(text, ai: nil) else { return .clientData }
         return ContextWindowController.mayRead(text, of: notes.url(of: note), in: workspace.vault) ? nil : .privateNote
     }
@@ -345,9 +451,11 @@ final class CopyModel {
     }
 
     private func failed(_ message: String) {
-        (asking, task, notice) = (nil, nil, message)
+        (asking, task) = (nil, nil)
         if chosenID == nil { chosenID = copies.first?.id }
         lay()
+        // The page says it when the note is gone.
+        notice = missing == nil ? message : nil
         tell(message)
     }
 
@@ -397,7 +505,7 @@ final class CopyModel {
         let far = CGFloat.greatestFiniteMagnitude
         guard let gap = (0...count).min(by: { abs((edge($0) ?? far) - drag.pointer.y) < abs((edge($1) ?? far) - drag.pointer.y) }) else { return nil }
         if let own, gap == own || gap == own + 1 { return Landing(place: .own, replaces: own) }
-        return Landing(place: gap < count ? .above(words: notePieces[gap].words) : .end, gap: gap, leaves: own)
+        return Landing(place: gap < count ? .above(words: mineWords[gap], near: gap) : .end, gap: gap, leaves: own)
     }
 
     // MARK: - Taking
@@ -405,7 +513,7 @@ final class CopyModel {
     @discardableResult
     func take(_ piece: Int, at place: CopyPlace = .own) -> Bool {
         guard let chosen, let path, theirs.indices.contains(piece), theirs[piece].canBeTaken else { return false }
-        return take("Take “\(theirs[piece].title)”", .take(copy: chosen.id, path: path, piece: piece, at: place))
+        return take("Take “\(theirs[piece].title)”", .take(copy: chosen.id, path: path, piece: piece, at: place, cut: cut))
     }
 
     @discardableResult
@@ -418,7 +526,11 @@ final class CopyModel {
         guard let done = change(command) else { return false }
         environment.writer.wrote(done.after, replacing: done.before, in: done.path)
         remember(name) { $0.putBack(done, name) }
-        if done.keptYours { notice = "You changed the note since this copy was made. Your words are all still in it." }
+        let kept = [
+            done.keptYours ? "You changed the note since this copy was made. Your words are all still in it." : nil,
+            done.keptHidden ? "The AI couldn’t see your passwords, so their lines are still in your note." : nil,
+        ].compactMap { $0 }
+        if !kept.isEmpty { notice = kept.joined(separator: " ") }
         tell(status)
         return true
     }

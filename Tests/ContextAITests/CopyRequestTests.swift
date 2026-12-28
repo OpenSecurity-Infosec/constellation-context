@@ -64,9 +64,9 @@ private struct CopyFake: ModelTransport {
     }
 
     @Test func aNumberOrLinkTheNoteHasNotIsSeen() {
-        let note = "Four findings in 12 days, see [[Lab]]."
-        #expect(!CopyAsker.saysMore("1. first\n2. then 12 days, 4 findings", than: note))
-        #expect(CopyAsker.saysMore("It took 14 days.", than: note) && CopyAsker.saysMore("See [[Office]].", than: note))
+        let note = CopyFacts("Four findings in 12 days, see [[Lab]].")
+        #expect(!note.isExceeded(by: "1. first\n2. then 12 days, 4 findings, see [[Lab]]"))
+        #expect(note.isExceeded(by: "It took 14 days.") && note.isExceeded(by: "See [[Office]]."))
         #expect(CopyIdea(words: "  as a \n letter ").name == "as a letter")
         #expect(CopyIdea(words: String(repeating: "long ", count: 30)).name.count <= 40)
     }

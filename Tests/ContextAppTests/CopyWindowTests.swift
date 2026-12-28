@@ -292,6 +292,82 @@ final class CopyDesk {
         #expect(d.desk.workspace.copies().isEmpty)
     }
 
+    /// News of the index comes at every pause in typing, about any note.
+    @Test func theCardsAreMadeAgainOnlyWhenSomethingChanged() async throws {
+        let d = try CopyDesk()
+        defer { d.close() }
+        let copy = try d.add(), times = d.model.timesMade
+        for _ in 0..<5 { d.model.refreshSoon() }
+        #expect(d.model.timesMade == times)
+        try d.desk.saveOutside(report.replacingOccurrences(of: "What we tested and when", with: "What we tested, and with whom"))
+        d.model.refreshSoon()
+        // Not on the main thread, so not there yet. Asked again, it goes on.
+        d.model.refreshSoon()
+        #expect(d.model.timesMade == times + 1 && d.model.mine[0].detail == "What we tested and when")
+        await d.until("the new words") { d.model.mine[0].detail == "What we tested, and with whom" }
+        // One that comes too late counts no more.
+        try d.desk.saveOutside(report)
+        d.model.refreshSoon()
+        #expect(d.model.take(0))
+        d.desk.pump(0.3)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(d.model.mine.count == 5 && d.model.theirs[0].kind == .taken)
+        // Another window threw the copy away.
+        try d.desk.workspace.apply(.copy(.throwAway(ids: [copy.id])))
+        d.model.refreshSoon()
+        #expect(d.model.chosen == nil && d.model.theirs.isEmpty)
+    }
+
+    @Test func aTakenPieceStaysTakenWhenItIsWrittenOn() async throws {
+        let d = try CopyDesk()
+        defer { d.close() }
+        try d.add()
+        #expect(d.model.take(0) && d.model.theirs[0].detail == "In your note now")
+        let tv = try d.desk.overlayView()
+        tv.setSelectedRange(NSRange(location: NSMaxRange((tv.string as NSString).range(of: "One evening on the guest Wi-Fi")), length: 0))
+        d.desk.type(" or so", into: tv)
+        d.model.refresh()
+        #expect(d.model.theirs[0].kind == .taken && d.model.theirs[0].detail == "In your note, changed since" && d.model.status == "1 piece taken")
+        // And one that was the same on both sides is the person's own now.
+        tv.setSelectedRange(NSRange(location: NSMaxRange((tv.string as NSString).range(of: "A list of eight actions")), length: 0))
+        d.desk.type(" for Tom", into: tv)
+        d.model.refresh()
+        #expect(d.model.theirs[2].kind == .same && d.model.theirs[2].detail == "You changed it since" && !d.model.theirs[2].canBeTaken)
+    }
+
+    @Test func aPasswordStaysAndThatIsSaid() async throws {
+        let d = try CopyDesk(report.replacingOccurrences(of: "Two pages\n", with: "Two pages\npassword: Tr0ub4dor&3xyz\n"))
+        defer { d.close() }
+        try d.add()
+        #expect(d.model.take(3))
+        #expect(try d.desk.file().contains("password: Tr0ub4dor&3xyz") && d.model.notice?.contains("couldn’t see your passwords") == true)
+        #expect(d.model.theirs[3].kind == .taken)
+    }
+
+    @Test func aNoteInTheTrashIsSaidToBeThere() async throws {
+        let d = try CopyDesk()
+        defer { d.close() }
+        try d.add()
+        try d.desk.workspace.apply(.trash(.scratch, id: d.desk.note))
+        d.model.refreshSoon()
+        #expect(d.model.missing == "This note is in the trash." && d.model.mine.isEmpty && d.model.chosen == nil && d.model.title == "Larkspur report")
+        d.model.pick(.half)
+        #expect(d.model.asking == nil && d.transport.bodies.isEmpty)
+        try d.desk.workspace.apply(.restore(.scratch, id: d.desk.note))
+        d.model.refreshSoon()
+        #expect(d.model.missing == nil && d.model.mine.count == 4 && d.model.chosen != nil)
+    }
+
+    /// What doesn't fit goes on a line below, and the cards make room for it.
+    @Test func everyIdeaIsInSightInASmallWindow() async throws {
+        let d = try CopyDesk()
+        defer { d.close() }
+        try d.add(CopyIdea(words: "as a letter to the board of Halden"))
+        let wide = try await d.place(0).minY
+        d.controller.window.setContentSize(NSSize(width: 900, height: 600))
+        await d.until("the cards move down") { (d.model.places[0]?.minY ?? 0) >= wide + 38 }
+    }
+
     /// Offered, for any note; and nothing goes by itself.
     @Test func copiesOlderThanFourteenDaysAreOffered() async throws {
         let d = try CopyDesk()
@@ -419,6 +495,14 @@ final class CopyDesk {
             d.model.moveFocus(1)
             d.model.take(1)
             try picture(d, "open")
+        }
+        try await onTheBoard { d in
+            try d.add(CopyIdea(words: "as a letter to the board of Halden"))
+            d.controller.window.setContentSize(NSSize(width: 900, height: 600))
+            try picture(d, "small")
+            try d.desk.workspace.apply(.trash(.scratch, id: d.desk.note))
+            d.model.refreshSoon()
+            try picture(d, "trash")
         }
         for (theme, dark) in [(ColorTheme.paper, false), (.mocha, true), (.forest, false)] {
             try await onTheBoard(theme) { d in

@@ -132,11 +132,12 @@ enum StretchReply {
     private static let spelled: [String: String] = Dictionary(uniqueKeysWithValues: zip(
         ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"], (0...12).map(String.init)))
 
-    private static func spelledNumbers(in text: String) -> Set<String> {
+    static func spelledNumbers(in text: String) -> Set<String> {
         Set(text.lowercased().split { !$0.isLetter }.compactMap { spelled[String($0)] })
     }
 
-    private static func pointers(in text: String) -> [String] {
+    /// Links, tags and embeds.
+    static func pointers(in text: String) -> [String] {
         matches("\\[\\[[^\\]]*\\]\\]|\\]\\([^)]*\\)|https?://[^\\s)\\]]+|(?<![^\\s])#[\\p{L}][\\p{L}\\p{N}_/-]*", in: text)
     }
 

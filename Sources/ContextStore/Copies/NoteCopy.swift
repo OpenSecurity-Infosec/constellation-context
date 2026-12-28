@@ -54,8 +54,9 @@ public enum CopyPlace: Equatable, Sendable {
     /// In the place of the note's own version of it. One the note doesn't have
     /// goes behind the piece it follows in the copy.
     case own
-    /// Above the piece of the note that says this. If none does any more, `own`.
-    case above(words: String)
+    /// Above the piece of the note that says this, the one closest to `near`
+    /// where more than one does. If none does any more, `own`.
+    case above(words: String, near: Int = 0)
     /// Below everything.
     case end
 }
@@ -68,6 +69,8 @@ public struct CopyTaken: Equatable, Sendable {
     /// The person had changed the same words since the copy was made. Theirs
     /// are all still there.
     public let keptYours: Bool
+    /// Lines with a password stayed, which the AI never saw.
+    public let keptHidden: Bool
 }
 
 /// Everything that happens to copies, and the one way their pieces get into a
@@ -77,8 +80,9 @@ public enum CopyCommand: Equatable, Sendable {
     case keep(NoteCopy)
     /// The vault's notes are what they were.
     case throwAway(ids: [String])
-    /// Gives back `CommandResult.taken`.
-    case take(copy: String, path: String, piece: Int, at: CopyPlace)
+    /// Gives back `CommandResult.taken`. `piece` counts them as `CopyPieces`
+    /// cuts them, at `cut` when the person saw them cut there.
+    case take(copy: String, path: String, piece: Int, at: CopyPlace, cut: Int? = nil)
     case takeAll(copy: String, path: String)
     /// Undoes a take. What the person wrote since stays; where that is in the
     /// same place nothing happens and it throws `WorkspaceError.changedSince`.

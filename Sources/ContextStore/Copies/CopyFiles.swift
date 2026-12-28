@@ -18,6 +18,12 @@ struct CopyFiles {
             .sorted { ($0.made, $0.id) > ($1.made, $1.id) }
     }
 
+    /// The names of the files, and what tells that one was written again.
+    func version() -> [String] {
+        let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        return items.map { "\($0.lastPathComponent) \(FileStamp(of: $0).map { "\($0.identity.number) \($0.date.timeIntervalSince1970) \($0.size)" } ?? "")" }.sorted()
+    }
+
     /// The file can be edited by anything that can reach the vault, so nothing
     /// in it is believed: its paths are checked, and the hashes.
     func load(_ id: String) -> NoteCopy? {

@@ -127,12 +127,26 @@ public struct CopyAsker: Sendable {
         guard !text.isEmpty else { throw CopyAskError.empty }
         return CopyReply(text: text, model: reply.model)
     }
+}
 
-    /// Whether a piece has a number, a link or a tag that the note hasn't. Words
-    /// can't be checked this way, and those three do harm when they are wrong.
-    public static func saysMore(_ piece: String, than note: String) -> Bool {
+/// The numbers, links and tags of a note, read once for all the pieces of its
+/// copy. Words can't be checked this way, and those three do harm when they are
+/// wrong.
+public struct CopyFacts: Sendable {
+    private let note: String
+    private let numbers, pointers: Set<String>
+
+    public init(_ note: String) {
+        self.note = note
+        numbers = StretchReply.numbers(in: note).union(StretchReply.spelledNumbers(in: note))
+        pointers = Set(StretchReply.pointers(in: note))
+    }
+
+    /// Whether a piece has one that the note hasn't.
+    public func isExceeded(by piece: String) -> Bool {
         // The numbers of a list count nothing.
         let words = piece.split(separator: "\n", omittingEmptySubsequences: false).map { $0.replacing(/^\s*[0-9]+[.)]\s/, with: "") }.joined(separator: "\n")
-        return !StretchReply.says(words, onlyWhat: note)
+        guard StretchReply.numbers(in: words).isSubset(of: numbers) else { return true }
+        return !StretchReply.pointers(in: words).allSatisfy { pointers.contains($0) || note.contains($0) }
     }
 }

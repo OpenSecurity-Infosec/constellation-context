@@ -179,6 +179,94 @@ private func file(_ original: String = copyNote, _ reply: String = attackReply, 
         }
     }
 
+    /// Each side alone would be cut at another level, and a piece of one would
+    /// be only a part of one of the other.
+    @Test func bothSidesAreCutAlike() throws {
+        let nested = "# Larkspur report\n\n## Findings\nWhat we found\n\n### Guest Wi-Fi\nIt reaches the admin page\n\n### Admin page\nIt has its first password\n"
+        let doubling = try file(nested, "## Summary\nAll of it in short\n\n## Findings\nTwo things we found\n\n### Guest Wi-Fi\nIt reaches the admin page\n\n### Admin page\nIt has its first password\n")
+        let taking = CopyTaking(note: nested, file: doubling)
+        #expect(taking.pieces.now.pieces.map(\.heading) == ["Findings", "Guest Wi-Fi", "Admin page"])
+        #expect(taking.pieces.changed.pieces.map(\.heading) == ["Summary", "Findings", "Guest Wi-Fi", "Admin page"])
+        #expect(taking.taking(1, at: .own)?.text == nested.replacingOccurrences(of: "What we found", with: "Two things we found"))
+
+        let whole = nested + "\n## What to fix\nThe guest network first\n"
+        let losing = try file(whole, "## Findings\nTwo things we found\n\n### Guest Wi-Fi\nIt reaches the admin page\n\n### Admin page\nIt has its first password\n\n### What to fix\nThe guest network first\n")
+        #expect(CopyTaking(note: whole, file: losing).taking(0, at: .own)?.text == whole.replacingOccurrences(of: "What we found", with: "Two things we found"))
+
+        // "By who fixes it": the same parts, under other headings.
+        let sorted = "## Findings\nWhat we found\n\n### Guest Wi-Fi\nIt reaches the admin page\n\n### Admin page\nIt has its first password\n\n## What to fix\nAll of it\n"
+        let fixer = try file(sorted, "## Tom\nThe network\n\n### Guest Wi-Fi\nTom splits it\n\n## Priya\nThe rest\n\n### Admin page\nPriya changes the password\n")
+        #expect(CopyTaking(note: sorted, file: fixer).pieces.changed.pieces.map(\.heading) == ["Tom", "Guest Wi-Fi", "Priya", "Admin page"])
+        #expect(CopyTaking(note: sorted, file: fixer).taking(1, at: .own)?.text == sorted.replacingOccurrences(of: "It reaches the admin page", with: "Tom splits it"))
+
+        // One side has no headings at all.
+        let plain = "Kickoff\n\nPriya and Tom start on Monday morning\n\nNobody owns the jump box in the office\n"
+        let headed = try file(plain, "## Who\n\nPriya and Tom start on Monday morning\n\nNobody owns the jump box in the office yet\n")
+        #expect(CopyTaking(note: plain, file: headed).taking(0, at: .own)?.text == plain.replacingOccurrences(of: "Priya", with: "## Who\n\nPriya"))
+        // The level the person saw counts, whatever became of the note since.
+        #expect(CopyTaking(note: plain, file: doubling, cut: 3).pieces.changed.pieces.count == 4)
+    }
+
+    /// Any headings at any levels, in any order: a piece that comes over takes
+    /// the place of the note's own, and no other part is lost or there twice.
+    @Test func noPartIsLostOrDoubledWhateverTheLevels() throws {
+        var random = Seeded(seed: 7)
+        func text(_ parts: [Int], _ word: String) -> String {
+            "# Larkspur report\n\n" + parts.map { "\(String(repeating: "#", count: Int.random(in: 2...4, using: &random))) Part \($0)\n\(word)\($0) says what it says there\n" }.joined(separator: "\n")
+        }
+        for _ in 0..<300 {
+            let count = Int.random(in: 2...7, using: &random), note = text(Array(0..<count), "old"), copied = try file(note, text((0...count).shuffled(using: &random), "new"))
+            let taking = CopyTaking(note: note, file: copied), now = taking.pieces.now.pieces
+            for index in taking.pieces.changed.pieces.indices {
+                let at = Int.random(in: 0..<now.count, using: &random)
+                let place: CopyPlace = [.own, .end, .above(words: now[at].words, near: at)][Int.random(in: 0..<3, using: &random)]
+                let lines = try #require(taking.taking(index, at: place)).text.components(separatedBy: "\n")
+                for part in 0..<count {
+                    #expect(lines.count { $0.hasSuffix("# Part \(part)") } == 1 && lines.count { $0.hasPrefix("old\(part) ") || $0.hasPrefix("new\(part) ") } == 1, "part \(part) in \(lines)")
+                }
+            }
+            let all = try #require(taking.takingAll()).text
+            #expect(all.components(separatedBy: "\n").count { $0.contains("# Part ") } == count + 1 && !all.contains("old"))
+        }
+    }
+
+    /// The AI saw it blacked out and was told to leave it out.
+    @Test func aPasswordTheAINeverSawStays() throws {
+        let secret = "password: Tr0ub4dor&3xyz"
+        let note = "# Halden lab\n\n## Access\nThe box is in the rack by the door\n\(secret)\n\n## What to fix\nThe guest network\n\n## Old switch\nIn the basement\n\n```\npassword: hunter2-Again!\n```\n"
+        let copied = try file(note, "## Access\nIn the rack by the door\n\n## What to fix\nThe guest network first\n")
+        let taking = CopyTaking(note: note, file: copied), one = try #require(taking.taking(0, at: .own))
+        #expect(one.keptHidden && !one.keptYours)
+        #expect(one.text == note.replacingOccurrences(of: "The box is in the rack by the door\n\(secret)", with: "In the rack by the door\n\n\(secret)"))
+        #expect(try #require(taking.taking(1, at: .own)).keptHidden == false)
+        // Taken is taken.
+        #expect(!CopyTaking(note: one.text, file: copied).changes(0))
+        let moved = try #require(taking.taking(0, at: .end))
+        #expect(moved.keptHidden && moved.text.hasSuffix("In the rack by the door\n\n\(secret)\n"))
+        // All of it: also from the part the copy left out, with its heading.
+        let all = try #require(taking.takingAll())
+        #expect(all.keptHidden && all.text.contains("## Access\nIn the rack by the door\n\n\(secret)\n"))
+        #expect(all.text.contains("## Old switch\n\n```\npassword: hunter2-Again!\n```") && !all.text.contains("basement"))
+        #expect(CopyTaking(note: all.text, file: copied).takingAll() == nil)
+        // The person wrote on in it meanwhile.
+        let more = note.replacingOccurrences(of: secret, with: secret + "\nAsk Tom for the key")
+        #expect(try #require(CopyTaking(note: more, file: copied).taking(0, at: .own)).text.contains(secret))
+    }
+
+    @Test func ofTwoThatSayTheSameItGoesToTheOnePointedAt() throws {
+        let note = "Kickoff\n\nPriya starts\n\n---\n\nTom comes later\n\n---\n\nThe end\n"
+        let taking = CopyTaking(note: note, file: try file(note, note + "\nWho owns the jump box?\n"))
+        #expect(taking.taking(5, at: .above(words: "---", near: 3))?.text == note.replacingOccurrences(of: "later\n\n---", with: "later\n\nWho owns the jump box?\n\n---"))
+        #expect(taking.taking(5, at: .above(words: "---", near: 1))?.text == note.replacingOccurrences(of: "starts\n\n---", with: "starts\n\nWho owns the jump box?\n\n---"))
+    }
+
+    @Test func aTakenPieceThePersonWroteOnInHasNothingMoreToGive() throws {
+        let copied = try file(), taken = try #require(CopyTaking(note: copyNote, file: copied).taking(3, at: .own)).text
+        #expect(CopyTaking(note: copyNote, file: copied).changes(3) && !CopyTaking(note: taken, file: copied).changes(3))
+        // So few words that only the heading tells what it was.
+        #expect(!CopyTaking(note: taken.replacingOccurrences(of: "Half a page", with: "Half a page or so"), file: copied).changes(3))
+    }
+
     private struct Seeded: RandomNumberGenerator {
         var state: UInt64
         init(seed: UInt64) { state = seed }
