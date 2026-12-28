@@ -445,7 +445,7 @@ import Testing
         try desk.ask("t-1", [(find: "guest Wi-Fi", replace: "the guest network")])
         await desk.settleHeld()
         #expect(held.rows == 1)
-        #expect(try bottom() >= room + HeldRow.height)
+        #expect(try bottom() >= room + HeldRow.room(1))
         held.keepTurn()
         await desk.settleHeld()
         #expect(held.rows == 0)

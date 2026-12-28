@@ -1,5 +1,7 @@
 # Context sprint: status
 
+Dec 27 release candidate: `release/context-next` combines Servitor display and handoffs, AI presence and Stop, Lens, and photo and code drops with the latest master. The combined app and both helpers built. Installed feature checks remain open.
+
 Dec 27 full run: all 3,339 tests in 410 suites passed with zero issues on Cortex-02, before the Void recovery and file watcher changes. The display branch remains uninstalled.
 
 Dec 27 pointing: 73 focused Servitor tests passed on Intel Cortex-02. The isolated preview used the installed English dictation model. In two silent real-time tests, the measured endpoints for “this” and “that” were within 57 ms of the separate clips. Apple’s usual recognizer is unsupported here. Ordinary voice and the physical 20-command trial remain open.
