@@ -48,7 +48,7 @@ final class PageRequests {
     func hasPendingEdits(at file: URL, on page: ContextWindowController) -> Bool {
         // The Library can still be saving Keep From AIs or Leave Out for a
         // previous selection. Disk permissions can lag behind those clicks.
-        if let model = page.library.model, model.ai.unsaved > 0 { return true }
+        if page.library.model?.ai.mustSettle == true { return true }
         // A specialized field can hold provisional text outside OpenEditor.
         // Count it against the actual open page as well as a pending selection.
         let fields = editingFields(page)
@@ -63,7 +63,7 @@ final class PageRequests {
     /// A click on Open cannot discard a failed cell submission or queue
     /// a Library selection behind a board save. Leave these to the person.
     func canNavigate(_ page: ContextWindowController) -> Bool {
-        page.library.model?.delaysDelivery != true && NoteTableSource.of(page.openNotes)?.hasDraft != true &&
+        page.circleAsk == nil && page.library.model?.delaysDelivery != true && NoteTableSource.of(page.openNotes)?.hasDraft != true &&
             editingFields(page).isEmpty
     }
 
@@ -217,7 +217,8 @@ final class PageRequests {
     /// composition can contain a new private tag or secret, so fail closed.
     static func readable(_ page: ContextWindowController, _ path: String, agent: String) -> String? {
         let vault = page.workspace.vault
-        guard page.pad != .clipboard, let note = page.editor.note, let url = page.openNotes.url(of: note),
+        guard page.circleAsk == nil, page.library.model?.ai.pdf.hasQuestion != true,
+              page.pad != .clipboard, let note = page.editor.note, let url = page.openNotes.url(of: note),
               vault.relativePath(of: url) == path, NotePath.isSafe(path),
               page.editor.view != nil, !page.pageRequests.hasPendingEdits(at: url, on: page),
               let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 512 * 1024,

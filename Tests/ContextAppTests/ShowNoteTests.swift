@@ -147,6 +147,32 @@ import Testing
         #expect(controller.pageRequests.panel == nil)
     }
 
+    @Test func startingACircleAfterAnOfferProtectsBothTheBoardAndThePage() async throws {
+        let desk = try AskCircleTests().desk()
+        defer { desk.end() }
+        let ws = desk.workspace
+        let here = try scratchNote(ws, named: "Here", text: "Example text")
+        _ = try scratchNote(ws, named: "Other", text: "Other text")
+        let page = makeController(ws)
+        defer { putAway(page) }
+        let path = "Scratch/Here.md"
+        #expect(page.showNote(path: path))
+        _ = try await desk.openBoard(AskCircleTests.path)
+        #expect(PageRequests.readable(page, path, agent: "servitor") != nil)
+        guard case .offered = page.pageRequests.deliver("Scratch/Other.md", from: "servitor", on: page, needsClick: true) else {
+            Issue.record("Expected Open"); return
+        }
+        page.startCircle(on: try #require(desk.board))
+        let circle = try #require(page.circleAsk)
+        defer { circle.close() }
+        #expect(!page.pageRequests.canNavigate(page))
+        #expect(PageRequests.readable(page, path, agent: "servitor") == nil)
+        page.pageRequests.openOfferedPage()
+        #expect(circle.isOpen && page.noteID == here)
+        circle.close()
+        #expect(PageRequests.readable(page, path, agent: "servitor") != nil)
+    }
+
     @Test func aPackUsesTheActualLibrarySelectionAndProtectsItsFieldEditor() throws {
         let (ws, vault) = makeWorkspace()
         defer { try? FileManager.default.removeItem(at: vault.root) }

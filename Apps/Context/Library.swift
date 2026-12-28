@@ -98,7 +98,7 @@ final class LibraryModel {
     /// An outside request must never become a selection that opens later,
     /// when the board finishes saving and its access check is stale.
     var delaysDelivery: Bool {
-        if leaving != nil || settling != nil || file.mustSettle { return true }
+        if leaving != nil || settling != nil || file.mustSettle || ai.pdf.hasQuestion { return true }
         // A non-key Open click can arrive after focus has left the question.
         guard let pack = kindStates[AIFileKind.pack.rawValue] as? PackModel else { return false }
         return pack.isAsking && !pack.question.isEmpty
@@ -317,6 +317,7 @@ final class LibraryModel {
     /// Nothing stays open behind a closed window.
     func windowClosed() {
         isShown = false
+        ai.keepTyped()
         file.close()
     }
 
@@ -532,12 +533,16 @@ final class LibraryModel {
             do {
                 switch id {
                 case .note(let pad, let note):
-                    let old = workspace().store(for: pad).fileURL(id: note)?.deletingPathExtension().lastPathComponent
+                    let file = workspace().store(for: pad).fileURL(id: note), old = file?.deletingPathExtension().lastPathComponent
                     try workspace().apply(.renameNote(pad, id: note, name: name))
-                    if let old, old != workspace().store(for: pad).fileURL(id: note)?.deletingPathExtension().lastPathComponent { undo("Rename") { $0.rename(id, to: old) } }
+                    let now = workspace().store(for: pad).fileURL(id: note)
+                    if let old, old != now?.deletingPathExtension().lastPathComponent { undo("Rename") { $0.rename(id, to: old) } }
+                    if let file, let now { WriterChoices.renamed(file, to: now) }
                 case .doc(let project, let file):
                     let result = try workspace().apply(.renameDocument(project: project, fileName: file, name: name))
                     guard case .document(_, let new) = result, new != file else { return }
+                    let docs = workspace().project(project).docs
+                    WriterChoices.renamed(docs.appendingPathComponent(file), to: docs.appendingPathComponent(new))
                     let now = LibraryItemID.doc(project: project, fileName: new)
                     if selection == id { selection = now }
                     undo("Rename") { $0.rename(now, to: file) }
@@ -551,7 +556,7 @@ final class LibraryModel {
 
     /// Marks that are being saved are saved for the file as it is called now.
     private func afterMarks(_ work: @escaping @MainActor () -> Void) {
-        guard ai.unsaved > 0 else { return work() }
+        guard ai.mustSettle else { return work() }
         Task {
             await ai.settle()
             work()

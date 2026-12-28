@@ -2,7 +2,7 @@ import AppKit
 import ContextAI
 import ContextDomain
 
-/// ⇧⌘A, "Circle and Ask…": on a board, circle part of it; in a note, ask about
+/// ⇧⌘A, "Circle and Ask…": on a board or a PDF, circle part of it; in a note, ask about
 /// the words selected, in the one prompt box the note already has.
 extension ContextWindowController {
     private static let askKey = "ask.circle"
@@ -33,6 +33,7 @@ extension ContextWindowController {
         if library.window?.isKeyWindow == true, let board = libraryBoard {
             return startCircle(on: board)
         }
+        if library.window?.isKeyWindow == true, let file = library.model?.file, let ground = PageGround(file) { return startCircle(on: ground) }
         if library.window?.isKeyWindow == true { return library.prompt.open() ? .note : .nothing }
         if !window.isKeyWindow { show() }
         return prompt.open() ? .note : .nothing
@@ -40,18 +41,29 @@ extension ContextWindowController {
 
     @discardableResult
     func startCircle(on board: OpenBoard) -> AskStart {
-        let ask = AskCircle(board: board, environment: askEnvironment())
+        start(AskCircle(board: board, environment: askEnvironment()))
+        return .board
+    }
+
+    @discardableResult
+    func startCircle(on page: PageGround) -> AskStart {
+        let ask = AskCircle(on: page, environment: askEnvironment())
+        page.ask = ask
+        start(ask)
+        return .page
+    }
+
+    private func start(_ ask: AskCircle) {
         ask.onClose = { [weak self, weak ask] in
             if self?.circleAsk === ask { self?.circleAsk = nil }
         }
         circleAsk = ask
         ask.begin()
-        return .board
     }
 }
 
 /// What ⇧⌘A did.
-enum AskStart: Equatable { case board, note, nothing }
+enum AskStart: Equatable { case board, page, note, nothing }
 
 extension AskEnvironment {
     /// The models ⇥ goes through: the one the Ask job uses first, then the

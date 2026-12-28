@@ -230,7 +230,7 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
             var settings = WriterSettingsMap.suggest(from: ContextSettings().writing)
             settings.waitMilliseconds = 0
             let suggester = Suggester(
-                clients: [client], settings: settings, clock: QuickClock(), mayRead: { true }, mayReadAtSend: { allowed },
+                clients: [client], settings: settings, clock: QuickClock(), mayRead: { true }, mayReadAtSend: { _ in allowed },
                 isBlackedOut: { _ in false })
             suggester.update(text: text, selection: NSRange(location: text.length, length: 0), isComposing: false)
             suggester.askByHand()
@@ -587,8 +587,33 @@ private struct Lab {
     @Test func theToldTextGoesFirstAndEmptyMeansTheBuiltInOne() {
         var writing = WritingSettings()
         #expect(WriterSettingsMap.parts(from: writing).told.isEmpty)
-        writing.instructions = "Plain words."
+        (writing.instructions, writing.toldInFull) = ("Plain words.", true)
         #expect(WriterSettingsMap.parts(from: writing).told == "Plain words.")
+        #expect(!WriterSettingsMap.parts(from: writing).systemText.contains("Match the samples"))
+    }
+
+    /// Saved while it was added to the original: it still is.
+    @Test func whatWasSavedAsAnAdditionStaysOne() throws {
+        let old = try JSONDecoder().decode(WritingSettings.self, from: Data(#"{"instructions": "Use British spelling."}"#.utf8))
+        #expect(!old.toldInFull && WriterSettingsMap.parts(from: old).told == SuggestParts.original + "\n\nUse British spelling.")
+        #expect(try JSONDecoder().decode(WritingSettings.self, from: JSONEncoder().encode(old)) == old, "and after it was saved again")
+        var settings = ContextSettings()
+        settings.writing = old
+        let row = try #require(SettingsContributions.binding(for: "writing.instructions"))
+        #expect(row.get(settings) == .text(SuggestParts.original + "\n\nUse British spelling."))
+        row.set(&settings, .text("Plain."))
+        #expect(WriterSettingsMap.told(settings.writing) == "Plain." && settings.writing.toldInFull)
+        row.set(&settings, .text(nil))
+        #expect(WriterSettingsMap.told(settings.writing) == nil, "the original can be put back")
+    }
+
+    @Test func aNoteIsFromTheDayItSays() {
+        let now = Date(timeIntervalSince1970: 1_797_000_000)
+        func month(_ front: String) -> Int? {
+            WriterSources.day(MarkdownDocument(parsing: "---\n\(front)\n---\nText."), now: now).map { Calendar.current.component(.month, from: $0) }
+        }
+        #expect(month("date: 2026-10-14") == 10 && month("created: \"2026-03-02T08:00\"") == 3)
+        #expect(month("date: 2027-10-14") == nil && month("date: soon") == nil && month("title: x") == nil && month("date: 2026-99-01") == nil)
     }
 
     @Test func modelNamesAsTheBoardWritesThem() {

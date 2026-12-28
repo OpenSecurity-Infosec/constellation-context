@@ -1,3 +1,4 @@
+import ContextDomain
 import ContextVault
 import Foundation
 
@@ -55,6 +56,18 @@ final class WriterPrivacy {
     func mayReadNow() -> Bool {
         let hidden = currentList(fresh: true)
         return decide(hidden, file: source.file())
+    }
+
+    /// The same asked of the page's file, off the main thread: another program
+    /// may have made it private a moment ago, and the page doesn't show that
+    /// yet. True for a page that has no file so far.
+    func mayReadFile() async -> Bool {
+        guard let file = source.file(), let vault = source.vault() else { return true }
+        return await Task.detached(priority: .userInitiated) {
+            guard FileManager.default.fileExists(atPath: file.path) else { return true }
+            guard let hidden = try? vault.hiddenFromAIs(), let data = try? Data(contentsOf: file) else { return false }
+            return !hidden.hides(file, data) && PackManifest.mayOpen(String(decoding: data, as: UTF8.self), ai: nil)
+        }.value
     }
 
     private func currentList(fresh: Bool) -> HiddenFromAIs? {

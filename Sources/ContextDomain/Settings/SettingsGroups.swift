@@ -89,8 +89,12 @@ public struct WritingSettings: SettingsGroup {
     public var models = [ModelID.ember, ModelID.opus, ModelID.terra]
     /// Undecided by the owner: change the default here and nowhere else.
     public var askOthers = AskOthers.whenPressed
-    /// Nil means the built-in text.
+    /// What the writer is told. Nil means the built-in text.
     public var instructions: String? = nil
+    /// Whether `instructions` stand in place of the built-in text. False for
+    /// what was saved while they were still added to it: that keeps its
+    /// meaning until it is edited.
+    public var toldInFull = false
     public var roomTokens = 4_000
     public var learnFrom = ["#report", "#blog"]
     /// Text an AI wrote is never learned from, whatever this says.
@@ -111,6 +115,7 @@ public struct WritingSettings: SettingsGroup {
         .value("models", \.models),
         .value("askOthers", \.askOthers),
         .optional("instructions", \.instructions),
+        .value("toldInFull", \.toldInFull),
         .value("roomTokens", \.roomTokens, valid: { $0 >= 0 }),
         .value("learnFrom", \.learnFrom),
         .value("neverFrom", \.neverFrom, repair: { keepingReadableTags($0, and: Self().neverFrom) }),

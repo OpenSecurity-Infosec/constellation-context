@@ -23,10 +23,17 @@ struct PDFPane: View {
     private let byPage: [Int: [Passage]]
     /// The Library's side panel shares it.
     private let selection: PassageSelection
+    private let place: PagePlace
 
     @State private var position = ScrollPosition()
     /// What is shown, in the scroll view's own coordinates.
     @State private var shown = CGRect.zero
+    /// What is in the middle, on whatever page and at whatever size.
+    @State private var middle = Middle()
+    /// Where the pane was told to go. Until it is there, what it reports is
+    /// the old place on pages of a new size.
+    @State private var goingTo: (point: CGPoint, until: ContinuousClock.Instant)?
+    @State private var tries = 0
     @State private var zoom = 1.0
     @GestureState private var pinch = 1.0
     @FocusState private var isFocused: Bool
@@ -35,12 +42,12 @@ struct PDFPane: View {
     /// `Passage.mark`, not the id.
     init(
         title: String, pageSizes: [CGSize], passages: PagePassages, leftOutIDs: Set<String>, selection: PassageSelection,
-        loadPage: @escaping (Int, Int) async throws -> PagePicture, onOpenLink: @escaping (URL) -> Void,
+        place: PagePlace = PagePlace(), loadPage: @escaping (Int, Int) async throws -> PagePicture, onOpenLink: @escaping (URL) -> Void,
         onToggleLeaveOut: @escaping (Passage) -> Void
     ) {
         (self.title, self.pageSizes, self.passages, self.leftOutIDs) = (title, pageSizes, passages.all, leftOutIDs)
         (self.loadPage, self.onOpenLink, self.onToggleLeaveOut) = (loadPage, onOpenLink, onToggleLeaveOut)
-        (byPage, self.selection) = (passages.byPage, selection)
+        (byPage, self.selection, self.place) = (passages.byPage, selection, place)
     }
 
     var body: some View {
@@ -67,8 +74,33 @@ struct PDFPane: View {
             .focusEffectDisabled()
             .focused($isFocused)
             .onAppear { isFocused = true }
-            .onScrollGeometryChange(for: CGRect.self, of: \.visibleRect) { shown = $1 }
-            .onChange(of: stack.scale) { old, new in keepPlace(from: PageStack(pageSizes, scale: old), to: stack, by: new / old) }
+            .onScrollGeometryChange(for: Reported.self) { Reported(shown: $0.visibleRect, height: $0.contentSize.height) } action: { _, now in
+                shown = now.shown
+                // Pages of a new size, still at the old place: `keepPlace` is next.
+                if middle.scale > 0, middle.scale != stack.scale { return }
+                if let goingTo, abs(now.shown.minY - goingTo.point.y) > 1, ContinuousClock.now < goingTo.until {
+                    // It couldn't go below the pages as they were. Again, now
+                    // that they are longer.
+                    tries += 1
+                    // The same place again would be no change to the scroll view.
+                    let point = CGPoint(x: goingTo.point.x, y: goingTo.point.y - CGFloat(tries % 5 + 1) * 0.1)
+                    Task { position.scrollTo(point: point) }
+                    return
+                }
+                goingTo = nil
+                noteMiddle(in: stack)
+            }
+            .onChange(of: stack.scale) { old, new in keepPlace(in: stack, by: new / old) }
+            .onChange(of: Seen(shown: shown, scale: stack.scale, width: proxy.size.width), initial: true) {
+                place.moved(stack, shown: shown, width: max(proxy.size.width, widest * stack.scale))
+            }
+            .onChange(of: place.wanted, initial: true) {
+                guard let number = place.wanted else { return }
+                place.wanted = nil
+                showPage(number, in: stack)
+            }
+            .overlay { if let ground = place.ground { LassoLayerView(ground: ground).id(ObjectIdentifier(ground)) } }
+            .onChange(of: place.ground == nil) { if place.ground == nil { isFocused = true } }
             .overlay(alignment: .bottom) { pageNumber(stack.number(at: shown.midY)).padding(.bottom, 20) }
             .onKeyPress(keys: [.pageDown, .pageUp, .rightArrow, .leftArrow, .home, .end]) { press in
                 let page = stack.number(at: shown.midY)
@@ -99,26 +131,57 @@ struct PDFPane: View {
         .accessibilityLabel(title)
     }
 
+    private struct Seen: Equatable {
+        let shown: CGRect
+        let scale: CGFloat
+        let width: CGFloat
+    }
+
     /// Also notes the new place at once, so the next key counts from there.
     private func scroll(to y: CGFloat, in stack: PageStack) {
-        shown.origin.y = min(max(y, 0), max(0, stack.height - shown.height))
-        position.scrollTo(y: shown.minY)
+        go(to: CGPoint(x: shown.minX, y: min(max(y, 0), max(0, stack.height - shown.height))))
+        noteMiddle(in: stack)
+    }
+
+    private func go(to point: CGPoint) {
+        goingTo = abs(point.y - shown.minY) > 1 ? (point, ContinuousClock.now + .seconds(1)) : nil
+        shown.origin = point
+        position.scrollTo(point: point)
+    }
+
+    private struct Reported: Equatable {
+        let shown: CGRect
+        let height: CGFloat
+    }
+
+    private struct Middle {
+        var page = 0
+        /// From the top of that page, in its own points.
+        var y: CGFloat = 0
+        /// The size the pages had then. Nothing is known before the first.
+        var scale: CGFloat = 0
+    }
+
+    private func noteMiddle(in stack: PageStack) {
+        guard !stack.frames.isEmpty, stack.scale > 0 else { return }
+        let page = stack.number(at: shown.midY) - 1
+        middle = Middle(page: page, y: (shown.midY - stack.frames[page].minY) / stack.scale, scale: stack.scale)
     }
 
     private func showPage(_ number: Int, in stack: PageStack) {
         guard stack.frames.indices.contains(number - 1) else { return }
         let page = stack.frames[number - 1]
         // A page that fits is centered, of a longer one the top is shown.
-        scroll(to: page.height < shown.height ? page.midY - shown.height / 2 : page.minY - 16, in: stack)
+        scroll(to: page.height < shown.height ? page.midY - shown.height / 2 : page.minY - PageStack.gap, in: stack)
     }
 
-    /// Zooming keeps what is in the middle there.
-    private func keepPlace(from old: PageStack, to new: PageStack, by factor: CGFloat) {
-        guard !old.frames.isEmpty else { return }
-        let index = old.number(at: shown.midY) - 1
-        let y = new.frames[index].minY + (shown.midY - old.frames[index].minY) * factor - shown.height / 2
-        shown.origin = CGPoint(x: max(0, shown.midX * factor - shown.width / 2), y: min(max(y, 0), max(0, new.height - shown.height)))
-        position.scrollTo(point: shown.origin)
+    /// Zooming keeps what is in the middle there, and so does a pane that gets
+    /// another width, which happens in many small steps.
+    private func keepPlace(in new: PageStack, by factor: CGFloat) {
+        guard new.frames.indices.contains(middle.page) else { return }
+        middle.scale = new.scale
+        let y = new.frames[middle.page].minY + middle.y * new.scale - shown.height / 2
+        go(to: CGPoint(x: max(0, shown.midX * factor - shown.width / 2), y: min(max(y, 0), max(0, new.height - shown.height))))
     }
 
     private func pageNumber(_ number: Int) -> some View {
@@ -150,6 +213,9 @@ struct PDFPane: View {
 /// Where every page sits. The sizes are known, so nothing is guessed while
 /// scrolling, and page 4,000 is as easy to find as page 1.
 struct PageStack {
+    /// Between two pages.
+    static let gap: CGFloat = 24
+
     let scale: CGFloat
     /// From the top of the first page's margin. Only y and the size count.
     let frames: [CGRect]
@@ -159,10 +225,10 @@ struct PageStack {
         var y: CGFloat = 64
         self.scale = scale
         frames = sizes.map { size in
-            defer { y += size.height * scale + 16 }
+            defer { y += size.height * scale + Self.gap }
             return CGRect(x: 0, y: y, width: size.width * scale, height: size.height * scale)
         }
-        height = y + 48
+        height = y + 64 - Self.gap
     }
 
     /// The page at this height, or the nearest one. Counted from 1.

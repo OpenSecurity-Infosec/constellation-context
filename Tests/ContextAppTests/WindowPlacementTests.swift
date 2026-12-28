@@ -2,7 +2,7 @@ import AppKit
 @testable import ContextApp
 import Testing
 
-/// Where the main windows open. Pure arithmetic: no window is made.
+/// Where the main windows open. Mostly arithmetic.
 @MainActor
 struct WindowPlacementTests {
     let screen = NSRect(x: 0, y: 25, width: 1512, height: 920)
@@ -45,5 +45,14 @@ struct WindowPlacementTests {
 
     @Test func theMainWindowSavesItsFrameUnderANewName() {
         #expect(ContextWindowController.frameName == "ContextMainWindow2")
+    }
+
+    /// A size one test gave its window came back in the next one, also in
+    /// another process.
+    @Test func aTestsWindowSavesNoFrame() throws {
+        let desk = try Desk("Sample")
+        defer { desk.close() }
+        #expect(desk.controller.window.frameAutosaveName.isEmpty)
+        #expect(desk.controller.window.contentRect(forFrameRect: desk.controller.window.frame).size == WindowPlacement.fittedSize(in: WindowPlacement.primaryVisible))
     }
 }

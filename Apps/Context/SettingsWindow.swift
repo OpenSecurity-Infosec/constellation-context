@@ -38,6 +38,7 @@ final class SettingsWindowController {
         delegate = SettingsWindowDelegate(model: model)
         if live {
             // "Last here" and "This week" come from the turns on record.
+            model.writing = .live { SettingsWindowController.baseVault }
             model.turnsProvider = { Workspace(vault: SettingsWindowController.baseVault).agentTurns().turns }
         }
         let window = SettingsNSWindow(

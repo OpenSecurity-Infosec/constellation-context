@@ -39,10 +39,10 @@ private enum TestFeature: Feature {
     @Test func registryHasTheSixteenStubsAndTheyAddNothing() {
         #expect(FeatureRegistry.all.count == 16)
         let host = FeatureRegistry.makeHost()
-        // Ask, which is built, puts its one item in the Window menu.
-        #expect(host.windowMenuItems.map(\.id).filter { $0 != AskFeature.menuID }.isEmpty)
+        // Ask and the live map each put one item in the Window menu.
+        #expect(host.windowMenuItems.map(\.id).filter { ![AskFeature.menuID, MapFeature.menuID].contains($0) }.isEmpty)
         // Packs put New Pack in the Note menu, and Stretch its one item in Edit.
-        #expect(host.noteMenuItems.map(\.id).filter { $0 != PackFeature.menuID }.isEmpty)
+        #expect(host.noteMenuItems.map(\.id).filter { ![PackFeature.menuID, WriterFeature.menuID].contains($0) }.isEmpty)
         #expect(host.editMenuItems.map(\.id).filter { $0 != StretchFeature.menuID }.isEmpty)
         #expect(host.headerTiles.isEmpty && host.editorExtensions.isEmpty)
     }

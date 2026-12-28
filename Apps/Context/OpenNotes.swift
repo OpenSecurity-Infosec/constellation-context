@@ -177,14 +177,16 @@ final class OpenNotes: NSObject {
         return editors.contains { $0.window === window }
     }
 
-    @objc private func cameForward(_ notification: Notification) {
+    /// Not private so that a test can hand one desk the news of the whole app,
+    /// and not every open note of every other test.
+    @objc func cameForward(_ notification: Notification) {
         guard concerns(notification) else { return }
         checkFiles()
         held.refresh()
     }
 
     /// Nothing typed waits while its window is out of sight.
-    @objc private func left(_ notification: Notification) {
+    @objc func left(_ notification: Notification) {
         guard concerns(notification) else { return }
         beforeLeaving?(notification.object as? NSWindow)
         if notification.name == NSWindow.willCloseNotification {
@@ -193,7 +195,7 @@ final class OpenNotes: NSObject {
         saveWhatWaits()
     }
 
-    @objc private func quitting(_ notification: Notification) {
+    @objc func quitting(_ notification: Notification) {
         beforeLeaving?(nil)
         editors.forEach { $0.commitComposition() }
         save(certain: true)

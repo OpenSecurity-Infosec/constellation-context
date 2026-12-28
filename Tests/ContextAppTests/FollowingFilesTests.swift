@@ -219,7 +219,7 @@ import Testing
         #expect(desk.controller.aiState == .idle, "said once")
         #expect(tv.string == "alpha12")
         // Quitting would take the typing with it.
-        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: NSApp)
+        desk.controller.openNotes.quitting(Notification(name: NSApplication.willTerminateNotification, object: NSApp))
         #expect(try desk.file() == "alpha")
         #expect(try copies(desk).map(read) == ["alpha12"])
     }
@@ -371,13 +371,13 @@ import Testing
         library.window?.close()
         #expect(try desk.file() == "alpha12", "closed")
         desk.type("3", into: library)
-        NotificationCenter.default.post(name: NSApplication.didHideNotification, object: NSApp)
+        desk.controller.openNotes.left(Notification(name: NSApplication.didHideNotification, object: NSApp))
         #expect(try desk.file() == "alpha123", "the app hidden")
         desk.type("4", into: library)
         desk.model.editor.show(nil)
         #expect(try desk.file() == "alpha1234", "another note")
         desk.type("5", into: overlay)
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        desk.controller.openNotes.left(Notification(name: NSApplication.didResignActiveNotification, object: NSApp))
         #expect(try desk.file().contains("5"), "another app")
     }
 

@@ -7,6 +7,8 @@ import Foundation
 /// cannot be read is not sent: it fails closed.
 struct CoveringTransport: ModelTransport {
     var base: any ModelTransport
+    /// Told what is about to leave, word for word.
+    var sent: (@Sendable (WriterRequest) -> Void)?
 
     func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
         guard var json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
@@ -29,6 +31,14 @@ struct CoveringTransport: ModelTransport {
         }
         json["messages"] = covered
         guard let safe = try? JSONSerialization.data(withJSONObject: json) else { throw ModelError.unreachable(host: "") }
+        if let sent {
+            func text(_ role: String) -> String {
+                covered.filter { $0["role"] as? String == role }.map { message in
+                    message["content"] as? String ?? (message["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+                }.joined(separator: "\n\n")
+            }
+            sent(WriterRequest(system: text("system"), page: text("user"), model: json["model"] as? String))
+        }
         return try await base.post(url, headers: headers, body: safe)
     }
 }
@@ -39,7 +49,7 @@ enum WriterClients {
     /// `base` is the client for the suggest job; the first model keeps its
     /// thinking level and fallback, the others get neither, so that all of
     /// them are asked the same thing.
-    static func make(models: [String], base: ModelClient) -> [ModelClient] {
+    static func make(models: [String], base: ModelClient, sent: (@Sendable (WriterRequest) -> Void)? = nil) -> [ModelClient] {
         models.enumerated().map { index, id in
             var client = base
             client.config.model = id
@@ -47,7 +57,7 @@ enum WriterClients {
                 client.config.reasoningEffort = nil
                 client.fallbackModel = nil
             }
-            client.transport = CoveringTransport(base: base.transport)
+            client.transport = CoveringTransport(base: base.transport, sent: sent)
             return client
         }
     }

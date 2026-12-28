@@ -142,6 +142,25 @@ struct CompanionCommandTests {
         #expect(try verdict(new) == .whole)
     }
 
+    /// The marks would go back to a name and to bytes that are both gone, and
+    /// then nobody finds them: all of the file would go to AIs.
+    @Test func yesIsNotTakenBackOnceTheFileChanged() throws {
+        try put("a = 1\n", doc)
+        let marked = try #require(try mark(doc).companion), new = "Projects/Lark/docs/new.py"
+        try FileManager.default.moveItem(at: vault.url(forRelativePath: doc), to: vault.url(forRelativePath: new))
+        guard case .companion(let yes) = try workspace.apply(.companion(.reattach(marked, file: new, fileHash: hash(new)))) else { return }
+        try put("a = 1\nb = 2\n", new)
+        #expect(try verdict(new) == .unclear)
+        #expect(throws: CompanionError.changedSinceMarked) { try workspace.apply(.companion(.putBack(yes.step))) }
+        #expect(try verdict(new) == .unclear)
+        #expect(try names("Projects/Lark/docs") == ["new.py", "new.py.md"])
+        // As it was, it can be taken back and made again.
+        try put("a = 1\n", new)
+        try workspace.apply(.companion(.putBack(yes.step)))
+        try workspace.apply(.companion(.putBack(yes.step.reversed)))
+        #expect(try verdict(new) == .parts(leaveOut: ["t1#1"], sourceHash: hash(new)))
+    }
+
     // MARK: - Moving
 
     @Test func aDocumentTakesItsMarksAlong() throws {

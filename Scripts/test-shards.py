@@ -3,9 +3,11 @@
 
   Scripts/test-shards.py [processes] [-- swift build flags]
 
-Most tests take turns on the main thread, so one process uses one core however
-many there are. The tests are built once, then whole suites are dealt out to
-separate processes. Prints one result line for each process, every issue, and
+Most tests need the main thread, so one process uses little more than one core
+however many there are. The tests are built once, then whole suites are dealt out
+to separate processes. In each of them one test runs after the other: hundreds
+at once share one main thread, a turn of it can take minutes, and then time
+limits run out and settings one test changes show up in another. Prints one result line for each process, every issue, and
 one last line. Logs stay in .build/shards. A process that runs longer than
 CONTEXT_TEST_LIMIT seconds (default 1800) is stopped and counts as failed.
 """
@@ -30,7 +32,7 @@ if os.path.isdir(PLATFORM):
 def main():
     args = sys.argv[1:]
     flags = args[args.index("--") + 1:] if "--" in args else []
-    count = int(args[0]) if args and args[0].isdigit() else max(2, (os.cpu_count() or 4) // 2)
+    count = int(args[0]) if args and args[0].isdigit() else max(2, (os.cpu_count() or 4) * 3 // 4)
     limit = int(os.environ.get("CONTEXT_TEST_LIMIT", "1800"))
     begun = time.time()
     if not HELPER:
@@ -70,7 +72,7 @@ def main():
             log = open(f"{logs}/{number}.log", "w")
             only = "^(" + "|".join(map(re.escape, part)) + ")(/|$)"
             running.append((number, log, time.time(),
-                            subprocess.Popen([*base, "--filter", only], stdout=log, stderr=subprocess.STDOUT)))
+                            subprocess.Popen([*base, "--no-parallel", "--filter", only], stdout=log, stderr=subprocess.STDOUT)))
     ran = issues = 0
     failed = []
     finished = []

@@ -323,7 +323,10 @@ extension IndexReader {
     /// that turned private after the last scan is gone and its values are
     /// never in the answer. A note of which the person left parts out has
     /// empty cells.
-    public func rows(_ query: NoteRowQuery, includePrivate: Bool) async throws -> NoteRowsPage {
+    ///
+    /// `inOnePage` gives all the rows at once, whatever the query's offset and
+    /// limit: every page is a whole scan.
+    public func rows(_ query: NoteRowQuery, includePrivate: Bool, inOnePage: Bool = false) async throws -> NoteRowsPage {
         let scan = min(max(query.scanLimit, 0), NoteRowQuery.mostScanned)
         let folder = query.folder.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/")).precomposedStringWithCanonicalMapping }.flatMap { $0.isEmpty ? nil : $0 }
         // What the index can narrow to. The same tests run again on what comes
@@ -397,8 +400,8 @@ extension IndexReader {
             return a.one.item.path.localizedStandardCompare(b.one.item.path) == .orderedAscending
         }
         sources = decorated.map(\.one)
-        let from = min(max(query.offset, 0), sources.count)
-        let to = min(from + min(max(query.limit, 0), NoteRowQuery.mostPerPage), sources.count)
+        let from = inOnePage ? 0 : min(max(query.offset, 0), sources.count)
+        let to = inOnePage ? sources.count : min(from + min(max(query.limit, 0), NoteRowQuery.mostPerPage), sources.count)
         let rows = sources[from..<to].map { one in
             var cells: [String: [String]] = [:]
             for column in query.columns { cells[column] = one.source.values(column) }

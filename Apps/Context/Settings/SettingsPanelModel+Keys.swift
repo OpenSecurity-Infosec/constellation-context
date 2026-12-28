@@ -1,3 +1,4 @@
+import ContextAI
 import ContextDomain
 import Foundation
 
@@ -141,12 +142,13 @@ extension SettingsPanelModel {
         setText("writing.models", models.joined(separator: "\n"))
     }
 
-    /// Saves what was typed into "What it's told". Nothing typed is nothing told.
+    /// Saves what was typed into "What it's told", in place of the original.
+    /// Nothing typed, or the original unchanged, is the original.
     func commitInstructions() {
         guard let draft = instructionsDraft else { return }
         instructionsDraft = nil
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        setText("writing.instructions", text.isEmpty ? nil : text)
+        setText("writing.instructions", text.isEmpty || text == SuggestParts.original ? nil : text)
     }
 
     func setJobThinking(_ job: String, _ thinking: Thinking) {

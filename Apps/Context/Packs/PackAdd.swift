@@ -127,7 +127,7 @@ struct PackAddAI: View {
     }
 }
 
-private struct PackPick: View {
+struct PackPick: View {
     var icon: KindIcon
     var title: String
     var detail: String

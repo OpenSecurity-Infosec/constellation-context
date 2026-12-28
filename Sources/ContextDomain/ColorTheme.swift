@@ -32,6 +32,8 @@ public enum ThemeToken: String, CaseIterable, Sendable {
     case warn
     /// The light page of a document shown inside the app.
     case paperPage
+    /// Behind the live map.
+    case sky
 }
 
 /// Every token of one theme in one appearance, as six hex digits.
@@ -41,6 +43,8 @@ public struct ThemeTokens: Equatable, Sendable {
     public var text, textSoft, secondary, tertiary, faint: String
     public var accent, strategy, good, bad, live, warn: String
     public var paperPage: String
+    /// As `deep` where a theme gives none.
+    public var sky: String?
 
     public subscript(token: ThemeToken) -> String {
         switch token {
@@ -63,6 +67,7 @@ public struct ThemeTokens: Equatable, Sendable {
         case .live: live
         case .warn: warn
         case .paperPage: paperPage
+        case .sky: sky ?? deep
         }
     }
 }
@@ -106,7 +111,7 @@ public enum ColorTheme: String, Codable, Sendable, CaseIterable {
         line: "34374F", lineSoft: "282B40",
         text: "E6E8F6", textSoft: "D8DBEE", secondary: "A2A7C6", tertiary: "7F85A8", faint: "4A4E6C",
         accent: "8FB8FF", strategy: "C4B3FF", good: "A6E3A1", bad: "F28CAA", live: "FAB387", warn: "F9D698",
-        paperPage: "F4F3EF"
+        paperPage: "F4F3EF", sky: "0B0D1C"
     )
 
     static let paperLight = ThemeTokens(

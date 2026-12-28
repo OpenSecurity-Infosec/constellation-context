@@ -182,16 +182,19 @@ public struct CompanionStep: Equatable, Sendable {
     }
 
     let parts: [Part]
-    public var reversed: CompanionStep { CompanionStep(parts: parts.map { Part(url: $0.url, before: $0.after, after: $0.before) }) }
+    /// The file that took over the marks of another name. Nil for all else.
+    let file: URL?
+    public var reversed: CompanionStep { CompanionStep(parts: parts.map { Part(url: $0.url, before: $0.after, after: $0.before) }, file: file) }
 
-    init(parts: [Part]) { self.parts = parts.filter { $0.before != $0.after } }
+    init(parts: [Part], file: URL? = nil) { (self.parts, self.file) = (parts.filter { $0.before != $0.after }, file) }
 
     /// From one companion to another. Nil stands for none.
-    public init(from old: Companion?, to new: Companion?) {
+    public init(from old: Companion?, to new: Companion?, takenOverBy file: URL? = nil) {
         if let old, let new, old.url == new.url {
-            self.init(parts: [Part(url: old.url, before: old.data, after: new.data)])
+            self.init(parts: [Part(url: old.url, before: old.data, after: new.data)], file: file)
         } else {
-            self.init(parts: [old.map { Part(url: $0.url, before: $0.data, after: nil) }, new.map { Part(url: $0.url, before: nil, after: $0.data) }].compactMap(\.self))
+            self.init(parts: [old.map { Part(url: $0.url, before: $0.data, after: nil) }, new.map { Part(url: $0.url, before: nil, after: $0.data) }].compactMap(\.self),
+                      file: file)
         }
     }
 

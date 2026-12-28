@@ -60,6 +60,14 @@ import Testing
         bench.desk.pump(0.1)
         looksCalm("after the tag")
 
+        // What the writer writes from, over all of it: Esc takes only that away.
+        let from = try #require(tv.extensions.lazy.compactMap { $0 as? WriterExtension }.first)
+        #expect(from.openPanel() == nil && from.panel.isOpen)
+        bench.desk.pump(0.1)
+        looksCalm("with the panel")
+        try bench.escape()
+        #expect(!from.panel.isOpen && tv.string == tagged && tv.sideRoom == 0)
+
         // The paragraph below is pulled shorter; the front matter above it stays.
         StretchLedger.shared(for: bench.desk.vault).loadNow()
         #expect(stretch.open(range(stretchParagraph)))

@@ -57,6 +57,9 @@ import Testing
             ("writing.quietAfterPasses", .number(0), { $0.quietAfterPasses == 0 }),
             ("writing.length", .text("paragraph"), { $0.length == .paragraph }),
             ("writing.models", .text("a\nb"), { $0.models == ["a", "b"] }),
+            ("writing.roomTokens", .number(6_000), { $0.roomTokens == 6_000 }),
+            ("writing.learnFrom", .text("#report\n#letter"), { $0.learnFrom == ["#report", "#letter"] }),
+            ("writing.neverFrom", .text("#private\n#draft"), { $0.neverFrom == ["#private", "#draft"] }),
             ("writing.askOthers", .text("everyTime"), { $0.askOthers == .everyTime }),
             ("writing.instructions", .text("Be brief."), { $0.instructions == "Be brief." }),
         ]
@@ -251,6 +254,44 @@ import Testing
         settings.general.keys["whatTheAIReads"] = "control+g"
         hints.state = KeyState(settings)
         #expect(LibraryAccessory.aiReading.tooltip == "What the AI reads (⌃G)")
+    }
+
+    @Test func tagsAreCleanedAndHeldOnce() {
+        let box = SettingsBox(), model = panel(box)
+        step(model) { #expect(model.addWriterTag(" Letter ", to: "writing.learnFrom")) }
+        #expect(box.value.writing.learnFrom == ["#report", "#blog", "#letter"])
+        #expect(model.addWriterTag("#LETTER", to: "writing.learnFrom") && box.value.writing.learnFrom.count == 3)
+        for bad in ["", "#", "two words", "a,b", "2026"] { #expect(!model.addWriterTag(bad, to: "writing.neverFrom"), "\(bad)") }
+        step(model) { model.removeWriterTag("#blog", from: "writing.learnFrom") }
+        #expect(box.value.writing.learnFrom == ["#report", "#letter"])
+        step(model) { for tag in box.value.writing.learnFrom { model.removeWriterTag(tag, from: "writing.learnFrom") } }
+        #expect(box.value.writing.learnFrom.isEmpty)
+        model.undoManager.undo()
+        #expect(box.value.writing.learnFrom == ["#report", "#letter"])
+    }
+
+    /// The original, opened and closed again, is still the original.
+    @Test func theOriginalIsNotSavedAsThePersonsOwn() {
+        let box = SettingsBox(), model = panel(box)
+        model.instructionsDraft = SuggestParts.original
+        model.commitInstructions()
+        #expect(box.value.writing.instructions == nil && !model.undoManager.canUndo)
+    }
+
+    @Test func tryItOnAPageAsksThereOrSaysWhyNot() async throws {
+        let w = try WriterDesk("# Now\n\nIt held up well and")
+        defer { w.close() }
+        await w.quiet()
+        let sent = w.transport.bodies.count
+        #expect(w.ext.askNow() == nil)
+        await w.until("a request") { w.transport.bodies.count > sent }
+        w.tv.setSelectedRange(NSRange(location: 2, length: 3))
+        #expect(w.ext.askNow()?.contains("caret") == true)
+        w.settings.value.writing.on = false
+        #expect(w.ext.askNow() == "Suggestions are off.")
+        let locked = try WriterDesk("# Now #private\n\nIt held up.")
+        defer { locked.close() }
+        #expect(locked.ext.askNow()?.contains("private") == true && locked.transport.bodies.isEmpty)
     }
 
     @Test func whatItIsToldGoesAlong() async throws {

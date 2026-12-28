@@ -82,8 +82,10 @@ struct LibraryView: View {
                     .frame(width: LibraryReveal.listWidth)
                     .transition(.move(edge: .leading))
             }
-            LibraryCanvas(model: model)
-            if let accessory = LibraryAccessories.open(model) {
+            let accessory = LibraryAccessories.open(model)
+            LibraryCanvas(model: model, side: accessory?.width(width) ?? 0)
+                .zIndex(1) // its tiles are over the panel
+            if let accessory {
                 accessory.view(model)
                     .frame(width: accessory.width(width))
                     .transition(.move(edge: .trailing))
@@ -259,6 +261,8 @@ private struct FileRow: View {
 /// Controls live in a header that fades in at the top edge.
 struct LibraryCanvas: View {
     @Bindable var model: LibraryModel
+    /// The width of the panel beside it.
+    var side: CGFloat = 0
     @State private var vim = VimStatus()
 
     var body: some View {
@@ -339,6 +343,6 @@ struct LibraryCanvas: View {
     private var isFile: Bool { model.file.isOpen || model.selection?.filePath != nil }
 
     private var header: some View {
-        LibraryHeader(model: model, isFile: isFile)
+        LibraryHeader(model: model, isFile: isFile, side: side)
     }
 }

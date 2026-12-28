@@ -40,12 +40,12 @@ enum WindowPlacement {
     }
 
     /// Opens `window` at its saved place, or centred at the design size, and
-    /// remembers it from now on under `autosaveName`.
-    static func place(_ window: NSWindow, autosaveName: String) {
+    /// remembers it from now on under `autosaveName`, if there is one.
+    static func place(_ window: NSWindow, autosaveName: String?) {
         window.setContentSize(fittedSize(in: primaryVisible))
         window.center()
         // Restores the saved frame when there is one.
-        window.setFrameAutosaveName(autosaveName)
+        if let autosaveName { window.setFrameAutosaveName(autosaveName) }
         let fixed = onScreen(window.frame, screens: NSScreen.screens.map(\.visibleFrame))
         if fixed != window.frame { window.setFrame(fixed, display: false) }
     }

@@ -348,7 +348,7 @@ public actor IndexReader {
 
     /// Looks at the file again. Nil when an AI must not see it. Anything
     /// uncertain is a no.
-    private func recheck(_ row: Row, _ call: Call, _ checks: inout Checks) async throws -> Shown? {
+    func recheck(_ row: Row, _ call: Call, _ checks: inout Checks) async throws -> Shown? {
         let root = call.root
         let path = row.item.path
         let url = root.url(path)
@@ -391,7 +391,7 @@ public actor IndexReader {
     }
 
     /// Nil when nobody knows what the person hid. Then an AI gets nothing.
-    private func newChecks() -> Checks? {
+    func newChecks() -> Checks? {
         guard let hidden = try? vault.hiddenFromAIs() else { return nil }
         if hidden != knownFor { (known, knownBytes, knownFor) = ([:], 0, hidden) }
         return Checks(hidden: hidden)
@@ -482,7 +482,7 @@ public actor IndexReader {
     }
 
     /// What is the same for many files of one answer.
-    private struct Checks {
+    struct Checks {
         let hidden: HiddenFromAIs
         /// Folders that are really in the vault.
         var isInside: [String: Bool] = [:]
@@ -492,7 +492,7 @@ public actor IndexReader {
         var companions: [String: [String]] = [:]
     }
 
-    private func loadCompanions(of hashes: [String], _ call: Call, _ checks: inout Checks) throws {
+    func loadCompanions(of hashes: [String], _ call: Call, _ checks: inout Checks) throws {
         let hashes = Array(Set(hashes + [""]))
         let marks = Array(repeating: "?", count: hashes.count).joined(separator: ", ")
         let rows = try read(call) { db in
