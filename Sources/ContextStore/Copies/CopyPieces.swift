@@ -40,6 +40,9 @@ struct WordIndex {
         return Double(shared) / Double(max(1, one.values.reduce(0, +)))
     }
 
+    /// Every word of a text.
+    static func words(of text: String) -> Set<String> { Set(bag(text, all: true).keys) }
+
     /// Without words such as "the" and "of", which any two pieces share.
     private static func bag(_ text: String, all: Bool = false) -> [String: Int] {
         var out: [String: Int] = [:]

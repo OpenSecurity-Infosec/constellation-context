@@ -335,6 +335,8 @@ public enum LensText {
     public static func plain(_ text: String) -> String { plain(text, withStruck: false) }
 
     private static func plain(_ text: String, withStruck: Bool) -> String {
+        // Most lines have no mark at all. 0xEE is the first byte of `gone`.
+        guard text.utf8.contains(where: { $0 == 0xEE || marking.contains($0) }) else { return text.trimmingCharacters(in: .whitespaces) }
         var out = text
         // A space before what is gone goes with it.
         if out.contains(gone) { out = out.replacingOccurrences(of: "(?<![ \\t])[ \\t]*+\(gone)+", with: "", options: .regularExpression) }
@@ -345,6 +347,8 @@ public enum LensText {
         }
         return out.trimmingCharacters(in: .whitespaces)
     }
+
+    private static let marking = Set("*_`[]\\!~=".utf8)
 
     /// Looks no further than the last mark that can end one: a line may have
     /// thousands that end nothing.

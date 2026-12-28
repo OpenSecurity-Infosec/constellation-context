@@ -32,6 +32,8 @@ public struct CopyTaking {
         var words: String
         /// Which of the note's pieces it is, or stands in the place of.
         var slot: Int?
+        /// The note has it in one piece with words of the person's.
+        var isHeld = false
     }
 
     public let pieces: CopyPieces
@@ -40,9 +42,14 @@ public struct CopyTaking {
     private var copy: NotePieces { pieces.changed }
     /// For each piece of the copy, what the AI made it from.
     private let was: [NotePiece?]
-    /// Pieces of the note as it was, and what AIs made of those. Any other was
-    /// written by the person since.
-    private let known: Set<String>
+    /// Pieces of the note as it was, and what AIs made of those, each with the
+    /// one it was first made from. Any other was written by the person since.
+    private let known: [String: String]
+    /// How often the note as it was, or any copy, has a piece that is in one
+    /// more than once.
+    private let often: [String: Int]
+    /// Every word of the note as it was. Empty when no piece was written in.
+    private let oldWords: Set<String>
     /// By the piece of the note they are in.
     private let hidden: [Int: [Hidden]]
     /// The lines with a password, how much of each is blacked out in the note
@@ -53,33 +60,46 @@ public struct CopyTaking {
     public init(note text: String, file: CopiedFile, others: [CopiedFile] = [], cut: Int? = nil) {
         let all = CopyPieces(file, beside: text, cut: cut)
         pieces = all
-        let old = PieceMatch(note: all.original.pieces, copy: all.changed.pieces).mine.map { $0.map { all.original.pieces[$0] } }
+        let made = PieceMatch(note: all.original.pieces, copy: all.changed.pieces), old = made.mine.map { $0.map { all.original.pieces[$0] } }
         was = old
-        match = PieceMatch(note: all.now.pieces, copy: all.changed.pieces) { old[$0] }
-        known = Self.known(all, others)
-        (hidden, secrets) = Self.hidden(in: all.now)
+        match = all.now.pieces == all.original.pieces ? made : PieceMatch(note: all.now.pieces, copy: all.changed.pieces) { old[$0] }
+        let known = Self.known(all, others)
+        (self.known, often) = known
+        oldWords = all.now.pieces.allSatisfy { known.0[$0.words] != nil } ? [] : WordIndex.words(of: all.original.text)
+        let unseen = text.isSame(as: file.original) ? [] : Set(Self.shaded(NotePieces.lines(all.original.text)).filter { $0.covered > 0 }.map(\.words))
+        (hidden, secrets) = Self.hidden(in: all.now, unseen)
     }
 
     /// What the person wrote after this copy may be in a later one: as it was,
     /// or in what that AI made of it. Neither is known.
-    private static func known(_ own: CopyPieces, _ others: [CopiedFile]) -> Set<String> {
-        var known = Set((own.original.pieces + own.changed.pieces).map(\.words))
+    private static func known(_ own: CopyPieces, _ others: [CopiedFile]) -> ([String: String], [String: Int]) {
+        var known: [String: String] = [:], often: [String: Int] = [:]
+        func add(_ words: String, from old: String) { if known[words] == nil { known[words] = known[old] ?? old } }
+        func count(_ pieces: [NotePiece]) {
+            for (words, count) in Dictionary(pieces.map { ($0.words, 1) }, uniquingKeysWith: +) where count > 1 { often[words] = max(count, often[words] ?? 0) }
+        }
+        for piece in own.original.pieces + own.changed.pieces { add(piece.words, from: piece.words) }
+        count(own.original.pieces)
+        count(own.changed.pieces)
         for file in others.reversed() {
             let other = CopyPieces(file, beside: "", cut: own.cut), original = other.original.pieces, changed = other.changed.pieces
-            if original.allSatisfy({ known.contains($0.words) }) {
-                known.formUnion(changed.map(\.words))
-            } else {
-                let match = PieceMatch(note: original, copy: changed)
-                known.formUnion(changed.indices.filter { match.mine[$0].map { known.contains(original[$0].words) } ?? false }.map { changed[$0].words })
+            let isAll = original.allSatisfy { known[$0.words] != nil }, match = PieceMatch(note: original, copy: changed)
+            // That AI may have put words of the person's in with others.
+            func words(_ isKnown: Bool) -> Set<String> { original.filter { (known[$0.words] != nil) == isKnown }.reduce(into: []) { $0.formUnion(WordIndex.words(of: $1.words)) } }
+            let typed = isAll ? [] : words(false).subtracting(words(true))
+            for (index, piece) in changed.enumerated() {
+                let old = match.mine[index].map { original[$0].words }
+                if isAll || old.map({ known[$0] != nil }) == true && typed.isDisjoint(with: WordIndex.words(of: piece.words)) { add(piece.words, from: old ?? piece.words) }
             }
+            count(changed)
         }
-        return known
+        return (known, often)
     }
 
     /// Whether taking this piece would change what the note says there. Not so
     /// for one that was taken and that the person wrote on in since.
     public func changes(_ index: Int) -> Bool {
-        guard let own = match.mine[index] else { return true }
+        guard let own = match.mine[index] else { return !isHeld(copy.pieces[index]) }
         return joined(index, own).parts.map(\.words) != [note.pieces[own].words]
     }
 
@@ -87,7 +107,7 @@ public struct CopyTaking {
     public func taking(_ index: Int, at place: CopyPlace) -> Result? {
         guard copy.pieces.indices.contains(index) else { return nil }
         let piece = copy.pieces[index], own = match.mine[index]
-        if let own, note.pieces[own].says(piece) { return nil }
+        if own.map({ note.pieces[$0].says(piece) }) ?? isHeld(piece) { return nil }
         let gap: Int? = switch place {
         case .own: nil
         // Two pieces can say the same, two rules between paragraphs for one.
@@ -116,28 +136,37 @@ public struct CopyTaking {
     /// The whole note as the copy has it. What the person wrote since is in it.
     public func takingAll() -> Result? { safely(copy.pieces, all) }
 
-    private func all(_ whole: Set<Int>) -> Joined {
-        var kept = Joined(parts: [])
+    private func all(_ whole: Set<Int>) -> Joined { all(whole, staying: []) }
+
+    /// `staying` are pieces the copy left out that stay all the same.
+    private func all(_ whole: Set<Int>, staying: Set<Int>) -> Joined {
+        var kept = Joined(parts: []), gone: [Int] = []
         /// The person's own pieces that the copy knows nothing of, by the piece
         /// of the note they stand behind.
         var yours: [Int: [Part]] = [:]
         let matched = Set(match.mine.compactMap { $0 })
-        var last = -1
+        var last = -1, seen = Dictionary(matched.map { (note.pieces[$0].words, 1) }, uniquingKeysWith: +)
         for (index, piece) in note.pieces.enumerated() {
             if matched.contains(index) {
                 last = index
-            } else if !known.contains(piece.words) {
+                continue
+            }
+            seen[piece.words, default: 0] += 1
+            // One more of the same than there ever was is the person's too.
+            if staying.contains(index) || known[piece.words] == nil || seen[piece.words] ?? 0 > often[piece.words] ?? 1 {
                 yours[last, default: []].append(Part(words: piece.words, slot: index))
                 kept.keptYours = true
             } else if let words = whole.contains(index) ? piece.words : keeping(index, in: piece.heading == nil ? "" : String(piece.words.prefix { $0 != "\n" })) {
                 // The copy left this one out, and never knew what is hidden in it.
                 yours[last, default: []].append(Part(words: words))
                 kept.keptHidden = true
+            } else {
+                gone.append(index)
             }
         }
         if copy.pieces.isEmpty { kept.parts = yours[-1] ?? [] }
         for (index, piece) in copy.pieces.enumerated() {
-            var fresh = Joined(parts: [Part(words: piece.words)])
+            var fresh = Joined(parts: [Part(words: piece.words, isHeld: match.mine[index] == nil && isHeld(piece))])
             if let own = match.mine[index] {
                 fresh = joined(index, own, whole: whole)
                 fresh.parts += yours[own] ?? []
@@ -148,7 +177,13 @@ public struct CopyTaking {
             kept.keptYours = kept.keptYours || fresh.keptYours
             kept.keptHidden = kept.keptHidden || fresh.keptHidden
         }
-        return kept
+        let rest = kept.parts.filter { !$0.isHeld }
+        kept.parts.removeAll { part in part.isHeld && (isTitle(part.words) || rest.contains { Self.holds($0.words, part.words) }) }
+        // Left out, but the copy has a line of it in a piece that didn't go in
+        // whole, as the person had changed the note there.
+        let lost = Self.lines(of: copy.pieces).subtracting(Self.lines(of: kept.parts.map(\.words)))
+        let more = lost.isEmpty ? [] : gone.filter { !lost.isDisjoint(with: Self.lines(of: [note.pieces[$0].words])) }
+        return more.isEmpty ? kept : all(whole, staying: staying.union(more))
     }
 
     /// A piece in the place of the note's version of it. What the person
@@ -156,24 +191,62 @@ public struct CopyTaking {
     /// theirs stays whole and the copy's comes below it.
     private func joined(_ index: Int, _ own: Int, whole: Set<Int> = []) -> Joined {
         let piece = copy.pieces[index], now = note.pieces[own]
-        if whole.contains(own) { return Joined(parts: [Part(words: piece.words), Part(words: now.words, slot: own)], keptHidden: true) }
+        if whole.contains(own) { return Joined(parts: (Self.holds(now.words, piece.words) ? [] : [Part(words: piece.words)]) + [Part(words: now.words, slot: own)], keptHidden: true) }
         func one(_ words: String, keptYours: Bool = false) -> Joined {
             let more = keeping(own, in: words)
             return Joined(parts: [Part(words: more ?? words, slot: own)], keptYours: keptYours, keptHidden: more != nil)
         }
         let plain = one(piece.words), taken = plain.parts[0].words
-        if now.says(piece) || known.contains(now.words) || taken == now.words { return plain }
+        if now.says(piece) || taken == now.words { return plain }
+        // The note as it was, or what an AI made of the same piece. Another
+        // piece that only has the same heading is not this one's to replace.
+        let from = [was[index], piece].compactMap { $0 }
+        if let first = known[now.words], from.contains(where: { first == known[$0.words] }), was[index]?.says(now) == true || !holdsMore(now, than: from) { return plain }
         // What it was before the person wrote in it: this piece as it was taken,
         // or what the AI made it from. Never any other, whose words would be
         // taken for ones the copy left out.
-        let before = was[index]?.words ?? "", isTaken = NotePiece.apart(now.words, taken) < NotePiece.apart(now.words, before)
-        if WordIndex.share(of: isTaken ? taken : before, in: now.words) >= 0.5 {
+        let before = was[index]?.words ?? "", new = WordIndex.words(of: piece.words).subtracting(oldWords)
+        let isTaken = NotePiece.apart(now.words, taken) < NotePiece.apart(now.words, before) && (new.isEmpty || WordIndex.share(of: new.joined(separator: " "), in: now.words) >= 0.5)
+        if known[now.words] == nil, WordIndex.share(of: isTaken ? taken : before, in: now.words) >= 0.5 {
             if isTaken { return one(now.words, keptYours: true) }
-            if let text = LineMerge.merge(base: before + "\n", mine: now.words + "\n", theirs: piece.words + "\n").map(NotePiece.trimmed), more(bare(in: text), than: bare(in: now.words)).isEmpty {
+            if let text = LineMerge.merge(base: before + "\n", mine: now.words + "\n", theirs: piece.words + "\n").map(NotePiece.trimmed), more(bare(in: text), than: bare(in: now.words)).isEmpty,
+               keeping(own, in: text) == nil, Self.isCodeWhole(text, [now.words, piece.words]) {
                 return one(text, keptYours: true)
             }
         }
-        return Joined(parts: [Part(words: now.words, slot: own), Part(words: piece.words)], keptYours: true)
+        return Joined(parts: [Part(words: now.words, slot: own)] + (Self.holds(now.words, piece.words) ? [] : [Part(words: piece.words)]), keptYours: true)
+    }
+
+    /// Whether another AI put lines of another part of the note in this piece.
+    private func holdsMore(_ piece: NotePiece, than others: [NotePiece]) -> Bool {
+        !Self.lines(of: [piece]).subtracting(Self.lines(of: others)).isDisjoint(with: Self.lines(of: pieces.original.pieces))
+    }
+
+    /// The lines with words in them.
+    private static func lines(of pieces: [NotePiece]) -> Set<String> { lines(of: pieces.map(\.words)) }
+
+    private static func lines(of texts: [String]) -> Set<String> {
+        Set(texts.flatMap(NotePieces.lines).map(NotePiece.trimmed).filter { !$0.isEmpty })
+    }
+
+    /// Whether it went in beside words of the person's and is one piece with
+    /// them now, as text above the first heading is.
+    private func isHeld(_ piece: NotePiece) -> Bool { isTitle(piece.words) || note.pieces.contains { known[$0.words] == nil && Self.holds($0.words, piece.words) } }
+
+    /// A paragraph the person moved to the first line is the title now.
+    private func isTitle(_ words: String) -> Bool { note.hasTitle && note.head != pieces.original.head && NotePiece.trimmed(note.head).split(separator: "\n").last.map { $0 == words } ?? false }
+
+    private static func holds(_ text: String, _ lines: String) -> Bool { ("\n" + text + "\n").range(of: "\n" + lines + "\n", options: .literal) != nil }
+
+    /// Whether no line went in or out of a code block, and none is left open.
+    private static func isCodeWhole(_ text: String, _ sources: [String]) -> Bool {
+        func code(_ text: String) -> (inside: Set<String>, outside: Set<String>, isOpen: Bool) {
+            let lines = NotePieces.lines(text + "\n\n"), fenced = NotePieces.fenced(lines)
+            return (Set(fenced.map { lines[$0] }), Set(lines.indices.filter { !fenced.contains($0) }.map { lines[$0] }), fenced.contains(lines.count - 1))
+        }
+        let made = code(text), from = sources.map(code)
+        return made.inside.isSubset(of: from.reduce(["\n"]) { $0.union($1.inside) }) && made.outside.isSubset(of: from.reduce(["\n"]) { $0.union($1.outside) })
+            && (!made.isOpen || from.contains { $0.isOpen })
     }
 
     // MARK: - What the AI never saw
@@ -236,26 +309,29 @@ public struct CopyTaking {
         }
     }
 
-    private static func hidden(in note: NotePieces) -> ([Int: [Hidden]], [String: (covered: Int, pieces: Set<Int>)]) {
+    /// `unseen` are lines the AI never saw, though nothing covers them now: the
+    /// person took their label away.
+    private static func hidden(in note: NotePieces, _ unseen: Set<String>) -> ([Int: [Hidden]], [String: (covered: Int, pieces: Set<Int>)]) {
         // With the whole note in sight, as when it was sent.
         var shaded = shaded(NotePieces.lines(note.text)).dropFirst(NotePieces.lines(note.head).count)
-        guard shaded.contains(where: { $0.covered > 0 }) else { return ([:], [:]) }
+        func isSecret(_ line: (words: String, covered: Int)) -> Bool { line.covered > 0 || unseen.contains(line.words) }
+        guard shaded.contains(where: isSecret) else { return ([:], [:]) }
         var out: [Int: [Hidden]] = [:], secrets: [String: (covered: Int, pieces: Set<Int>)] = [:]
         for (index, piece) in note.pieces.enumerated() {
             let lines = NotePieces.lines(piece.text), here = Array(shaded.prefix(lines.count))
             shaded = shaded.dropFirst(lines.count)
-            for line in here where line.covered > 0 {
+            for line in here where isSecret(line) {
                 let known = secrets[line.words] ?? (0, [])
                 secrets[line.words] = (max(known.covered, line.covered), known.pieces.union([index]))
             }
-            if here.contains(where: { $0.covered > 0 }) { out[index] = blocks(of: lines, here.map(\.covered)) }
+            if here.contains(where: isSecret) { out[index] = blocks(of: lines, here.map(\.covered), here.map(isSecret)) }
         }
         return (out, secrets)
     }
 
     /// The lines with a password and those that give it away as one. `covered`
     /// says how much of each line is blacked out.
-    private static func blocks(of lines: [String], _ covered: [Int]) -> [Hidden] {
+    private static func blocks(of lines: [String], _ covered: [Int], _ isSecret: [Bool]) -> [Hidden] {
         let fenced = NotePieces.fenced(lines), blank = lines.map(NotePieces.isBlank)
         /// Whether they are blacked out where nothing else is in sight.
         func isEnough(_ picked: [Int]) -> Bool { zip(picked, shaded(picked.map { lines[$0] })).allSatisfy { covered[$0] <= $1.covered } }
@@ -276,9 +352,9 @@ public struct CopyTaking {
         }
         var picked: [Set<Int>] = [], at = 0
         while at < lines.count {
-            guard covered[at] > 0 else { at += 1; continue }
+            guard isSecret[at] else { at += 1; continue }
             var end = at
-            while end + 1 < lines.count, covered[end + 1] > 0 { end += 1 }
+            while end + 1 < lines.count, isSecret[end + 1] { end += 1 }
             var more = Set(needed(at, end))
             while let last = picked.last, let from = more.min(), last.contains(where: { $0 >= from - 1 }) { more.formUnion(picked.removeLast()) }
             picked.append(more)
@@ -286,7 +362,7 @@ public struct CopyTaking {
         }
         return picked.map { set in
             let all = set.sorted()
-            return Hidden(text: NotePiece.trimmed(all.map { lines[$0] }.joined()), secrets: all.filter { covered[$0] > 0 }.map { NotePiece.trimmed(lines[$0]) })
+            return Hidden(text: NotePiece.trimmed(all.map { lines[$0] }.joined()), secrets: all.filter { isSecret[$0] }.map { NotePiece.trimmed(lines[$0]) })
         }
     }
 
@@ -331,6 +407,8 @@ public struct CopyTaking {
                 out += isAsBefore || kept.count(where: { $0 == "\n" }) > 1 ? kept : "\n\n"
             }
         }
+        // A rule on the first line would open front matter.
+        if note.head.isEmpty, out.hasPrefix("---"), !note.text.hasPrefix("---") { out = "\n" + out }
         return out.isSame(as: note.text) ? nil : Result(text: out, keptYours: made.keptYours, keptHidden: made.keptHidden)
     }
 }
