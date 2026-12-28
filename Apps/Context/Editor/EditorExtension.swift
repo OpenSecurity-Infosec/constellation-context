@@ -4,7 +4,7 @@ import ContextDomain
 /// A part that adds to the editor without the editor knowing about it: a
 /// ruler, a layer over the page, a key. Later features implement this and
 /// are listed in `PlainTextEditor.extensions`; `ContextTextView` calls them
-/// at seven points and nowhere else. Every method has an empty default.
+/// at the points below and nowhere else. Every method has an empty default.
 ///
 /// Nothing an extension draws may enter `textStorage`: it is what gets saved.
 @MainActor
@@ -25,6 +25,12 @@ protocol EditorExtension: AnyObject {
     /// The page's text changed, whoever changed it. After the page's own
     /// bookkeeping (saving, styling) is done.
     func textChanged(edit: TextEdit)
+    /// The same, for a part that asks who it was: the person by hand, an undo
+    /// or redo, or anybody else. The page calls only this one.
+    func textChanged(edit: TextEdit, by source: HandHistory.Source)
+    /// Another text was put in the page: another note, or the same one opened
+    /// again. Nothing known about the old one holds.
+    func textReplaced()
     /// The selection or the caret moved.
     func selectionChanged(_ range: NSRange)
     /// At the end of `refreshStyling`: `lines` is what was restyled, nil for
@@ -34,6 +40,15 @@ protocol EditorExtension: AnyObject {
     /// put what is drawn over them in its place. Inside the layout pass, so
     /// change nothing in `textStorage` here.
     func laidOut()
+    /// It shows something on the page that waits for a key: faded words, a
+    /// change it could make. Others keep theirs back, so there is one at a
+    /// time (`ContextTextView.hasOffer`).
+    var isOffering: Bool { get }
+    /// It has a row of its own at the foot of the page, where the prompt box
+    /// comes up. Post `PageFoot.changed` when that changes.
+    var isAtFoot: Bool { get }
+    /// Something else opens over the page. Not the person's "no".
+    func stepAside()
 }
 
 extension EditorExtension {
@@ -42,9 +57,24 @@ extension EditorExtension {
     var comesBeforeVim: Bool { false }
     func escape() -> Bool { false }
     func textChanged(edit: TextEdit) {}
+    func textChanged(edit: TextEdit, by source: HandHistory.Source) { textChanged(edit: edit) }
+    func textReplaced() {}
     func selectionChanged(_ range: NSRange) {}
     func styling(storage: NSTextStorage, lines: NSRange?) {}
     func laidOut() {}
+    var isOffering: Bool { false }
+    var isAtFoot: Bool { false }
+    func stepAside() { _ = escape() }
+}
+
+/// The foot of a page has room for one row.
+enum PageFoot {
+    static let changed = Notification.Name("ContextPageFootChanged")
+}
+
+extension ContextTextView {
+    /// Whether another part than this one shows something that waits for a key.
+    func hasOffer(besides part: EditorExtension) -> Bool { extensions.contains { $0 !== part && $0.isOffering } }
 }
 
 /// The editor's two switches that are read where they act. `Settings` keeps

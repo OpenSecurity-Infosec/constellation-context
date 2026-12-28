@@ -104,6 +104,10 @@ public enum Twice {
     /// More than this nobody looks through.
     public static let most = 5_000
 
+    /// How much of a line is its mark: "- ", "1. ", "- [ ] " or "## ", with
+    /// the spaces before it.
+    public static func headLength(of line: String) -> Int { TwiceText.head(Array(line.utf16)) }
+
     /// The rules that explain the newest of these changes and one before it,
     /// the best first. `changes` has the newest first. Costs nothing to speak
     /// of, so it is asked before the page is looked at.

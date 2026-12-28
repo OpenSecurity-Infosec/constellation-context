@@ -174,6 +174,15 @@ final class WriterExtension: EditorExtension {
         render()
     }
 
+    var isOffering: Bool { suggester?.shown != nil }
+
+    /// What is on its way is stopped too, or it would come up later.
+    func stepAside() {
+        panel.close()
+        suggester?.clear()
+        render()
+    }
+
     func keyDown(_ event: NSEvent) -> Bool { handle(event) }
 
     /// Before Vim: only when Vim is on, and only the keys it would eat.
@@ -238,7 +247,7 @@ final class WriterExtension: EditorExtension {
         // typed since `i`: close it, so the suggestion is a step alone.
         view.closeUndoStep()
         view.breakUndoCoalescing()
-        view.insertText(text, replacementRange: view.selectedRange())
+        view.writeForThem { view.insertText(text, replacementRange: view.selectedRange()) }
         view.nameLastStep("Suggestion")
         view.closeUndoStep()
         view.breakUndoCoalescing()
@@ -297,6 +306,8 @@ final class WriterExtension: EditorExtension {
         tookOver = true
         // Not in Vim's Normal mode, not on a `::` token, not in a code fence.
         if let vim = view.vim, vim.engine.mode != .insert { suggester.close(); return render() }
+        // Nor beside something else on the page that waits for a key.
+        if view.hasOffer(besides: self) { suggester.close(); return render() }
         if Self.isOnToken(in: storage.mutableString, caret: view.selectedRange().location)
             || isInFence(storage, caret: view.selectedRange().location) {
             suggester.close()

@@ -40,8 +40,6 @@ struct LensEnvironment {
 /// lens lies still, only for those lines, and is kept.
 @MainActor
 final class LensExtension: EditorExtension {
-    /// A lens was taken up or put away, on any page.
-    nonisolated static let changed = Notification.Name("ContextLensChanged")
     static let hint = "Drag it anywhere. The page underneath never changes."
 
     /// One passage under the lens, or something the page draws over its text.
@@ -103,6 +101,9 @@ final class LensExtension: EditorExtension {
     init(_ environment: LensEnvironment = .live) { self.environment = environment }
 
     var isOpen: Bool { overlay != nil }
+    var isOffering: Bool { isOpen }
+    var isAtFoot: Bool { isOpen }
+    func stepAside() { close() }
     var lens: Lens { model.chosen }
 
     func install(textView: ContextTextView, scroll: NSScrollView) {
@@ -127,7 +128,7 @@ final class LensExtension: EditorExtension {
         if case .note(.clipboard, _) = id { return "A lens works on notes, not on what you copied." }
         guard view.string.contains(where: { !$0.isWhitespace }) else { return "This note is empty." }
         // One thing at a time lies over the page.
-        for part in view.extensions where part !== self { _ = part.escape() }
+        for part in view.extensions where part !== self { part.stepAside() }
         note = id
         (hasMoved, failure, lastSaid) = (false, nil, "")
         let overlay = LensOverlay(frame: scroll.bounds, model: model)
@@ -172,7 +173,7 @@ final class LensExtension: EditorExtension {
         settleOnALine(glass)
         view.window?.makeFirstResponder(glass)
         moved()
-        NotificationCenter.default.post(name: Self.changed, object: nil)
+        NotificationCenter.default.post(name: PageFoot.changed, object: nil)
         return nil
     }
 
@@ -194,7 +195,7 @@ final class LensExtension: EditorExtension {
         (drawings, columns) = ([:], [:])
         overlay.removeFromSuperview()
         if hadKeys, let textView { window?.makeFirstResponder(textView) }
-        NotificationCenter.default.post(name: Self.changed, object: nil)
+        NotificationCenter.default.post(name: PageFoot.changed, object: nil)
     }
 
     /// The width of the page's column and 32 points on each side, with room

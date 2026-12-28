@@ -139,6 +139,7 @@ final class TagSkillsExtension: EditorExtension {
     init(_ shelfFor: @escaping @MainActor (URL) -> SkillShelf? = { SkillShelves.shelf(for: $0) }) { self.shelfFor = shelfFor }
 
     var isOpen: Bool { !list.isHidden }
+    var isOffering: Bool { isOpen }
 
     func install(textView: ContextTextView, scroll: NSScrollView) {
         self.textView = textView
@@ -394,7 +395,7 @@ final class TagSkillsExtension: EditorExtension {
         let clip = view.enclosingScrollView?.contentView, place = clip?.bounds.origin
         view.closeUndoStep()
         view.breakUndoCoalescing()
-        view.insertText(new, replacementRange: range)
+        view.writeForThem { view.insertText(new, replacementRange: range) }
         // The text that was written again took the look of its first letter,
         // and the page restyles only the lines that say something else.
         // Meanwhile it was taller too, and may have scrolled to the caret.

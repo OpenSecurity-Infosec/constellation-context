@@ -619,15 +619,45 @@ final class PageTables {
 
     /// The place nearest to a point, and the letter that is right there.
     private static func letter(at point: NSPoint, in cell: TableLine.Cell) -> (place: Int, letter: Int?) {
+        withLayout(of: cell) { layout, container in
+            let text = cell.text.string as NSString
+            var part: CGFloat = 0
+            let index = layout.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: &part)
+            guard index < text.length else { return (text.length, nil) }
+            let isThere = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil), in: container).contains(point)
+            return (part > 0.5 ? NSMaxRange(text.rangeOfComposedCharacterSequence(at: index)) : index, isThere ? index : nil)
+        }
+    }
+
+    /// The words of such a cell, laid out as they are drawn.
+    private static func withLayout<T>(of cell: TableLine.Cell, _ body: (NSLayoutManager, NSTextContainer) -> T) -> T {
         let storage = NSTextStorage(attributedString: cell.text), layout = NSLayoutManager(), container = NSTextContainer(size: NSSize(width: cell.frame.width, height: 0))
         container.lineFragmentPadding = 0
         layout.addTextContainer(container)
         storage.addLayoutManager(layout)
-        var part: CGFloat = 0
-        let index = layout.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: &part)
-        guard index < storage.length else { return (storage.length, nil) }
-        let isThere = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil), in: container).contains(point)
-        return (part > 0.5 ? NSMaxRange(storage.mutableString.rangeOfComposedCharacterSequence(at: index)) : index, isThere ? index : nil)
+        return withExtendedLifetime(storage) { body(layout, container) }
+    }
+
+    /// Where words are in a cell that is drawn by itself, one box for each of
+    /// its rows, from the view's corner. Nil where the paragraph's own letters
+    /// show, and TextKit knows.
+    func boxes(of range: NSRange) -> [NSRect]? {
+        guard let text = view.textStorage?.mutableString, let layout = view.textLayoutManager, NSMaxRange(range) <= text.length else { return nil }
+        let first = text.lineRange(for: NSRange(location: range.location, length: 0)).location
+        guard table(at: first) != nil, let start = layout.location(layout.documentRange.location, offsetBy: first),
+              let fragment = layout.textLayoutFragment(for: start) as? TableFragment, let line = fragment.line, !line.showsMarkdown, !line.cells.isEmpty else { return nil }
+        let place = NSRange(location: range.location - first, length: range.length)
+        guard let cell = line.cells.first(where: { cell in cell.words.map { $0.location <= place.location && NSMaxRange(place) <= NSMaxRange($0) } ?? false }), let words = cell.words else { return [] }
+        let corner = NSPoint(
+            x: view.textContainerOrigin.x + (view.textContainer?.lineFragmentPadding ?? 0) + cell.frame.minX, y: view.textContainerOrigin.y + fragment.layoutFragmentFrame.minY + cell.frame.minY)
+        return Self.withLayout(of: cell) { layout, container in
+            let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: place.location - words.location, length: place.length), actualCharacterRange: nil)
+            var out: [NSRect] = []
+            layout.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { box, _ in
+                out.append(box.offsetBy(dx: corner.x, dy: corner.y))
+            }
+            return out
+        }
     }
 
     // MARK: - The keyboard
