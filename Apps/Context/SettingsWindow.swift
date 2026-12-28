@@ -74,6 +74,7 @@ final class SettingsWindowController {
         // Values may have been saved elsewhere since the panel last showed.
         model.refreshFromStore()
         HiddenListRelayer.panel = model
+        VaultRelayer.panel = model
         if let settingID {
             model.reveal(settingID)
         }
@@ -182,5 +183,6 @@ enum ClipboardRelayer {
 /// Relays a base-vault change to the live store.
 @MainActor
 enum VaultRelayer {
+    static weak var panel: SettingsPanelModel?
     nonisolated(unsafe) static var baseVaultChanged: (URL) -> Void = { _ in }
 }

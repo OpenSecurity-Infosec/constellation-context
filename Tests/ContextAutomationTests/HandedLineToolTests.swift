@@ -3,6 +3,7 @@ import ContextDomain
 import ContextStore
 import ContextVault
 import Foundation
+import os
 import Testing
 
 /// The person hands lines over in a made-up vault; AIs connect with a name.
@@ -37,8 +38,11 @@ private final class Table {
     }
 
     /// Its own process, as far as one test can: a new workspace each time.
-    func ai(_ name: String? = "helper") async throws -> Automation {
-        let api = Automation(vault: BaseVault(root: root), tools: ToolRegistry([TakeTool(), ReportTool()]), openLink: { _ in },
+    func ai(_ name: String? = "helper", wait: HandedLineTools.Wait? = nil, afterHash: (@Sendable (URL) throws -> Void)? = nil) async throws -> Automation {
+        var take = TakeTool(), report = ReportTool()
+        if let wait { take.waitForSave = wait; report.waitForSave = wait }
+        report.afterHash = afterHash
+        let api = Automation(vault: BaseVault(root: root), tools: ToolRegistry([take, report]), openLink: { _ in },
                              indexURL: root.appendingPathComponent(".context/none.sqlite"), levels: AILevels(settingsURL: settings))
         let info: JSONValue = .object(name.map { ["clientInfo": .object(["name": .string($0), "version": .string("1")])] } ?? [:])
         _ = await MCP.respond(try JSONEncoder().encode(JSONValue.object([
@@ -151,6 +155,86 @@ private extension CheckedReply {
         #expect(try await t.ai().report(line)["state"] == "saved")
         #expect(try t.text().components(separatedBy: "Reviewed").count == 3)
         #expect(try t.text().hasPrefix(title))
+    }
+
+    @Test func unsavedChangesBlockOnlyTheirPlanAndRetryChecksPermissionsAgain() async throws {
+        let text = "- [ ] Plan: Venue\n  - [ ] Capacity\n  - [ ] Price\n  - [ ] Access\n"
+        let t = try Table(text)
+        try t.hand(plan: true)
+        let first = try await t.ai().plan()
+        try #require(first["stepText"] == "Capacity")
+        try t.workspace.apply(.renameNote(.scratch, id: t.note, name: "Moved"))
+        try t.workspace.apply(.stageText(.scratch, id: t.note, text: text.replacingOccurrences(of: "Price", with: "~~Price~~")))
+        for reply in [try await t.ai().plan(), try await t.ai().review(first)] {
+            #expect(reply.isError && reply.plainText.contains("busy"))
+            #expect(reply["stepText"] == nil && !reply.plainText.contains("Venue"))
+        }
+        #expect(try t.text() == text)
+        try t.allow("reads")
+        t.workspace.flushAll()
+        #expect(try await t.ai().review(first).isError)
+        #expect(try !t.text().contains("Reviewed"))
+        try t.allow("writes")
+        guard case .note(let other) = try t.workspace.apply(.createNote(.scratch, text: "Elsewhere")) else {
+            Issue.record("No second note"); return
+        }
+        try t.workspace.apply(.stageText(.scratch, id: other, text: "Still typing"))
+        #expect(try await t.ai().review(first)["state"] == "saved")
+        let next = try await t.ai().plan()
+        #expect(next["stepText"] == "Access" && next["line"] == first["line"])
+        #expect(next["path"]?.hasSuffix("Moved.md") == true)
+        #expect(t.workspace.store(for: .scratch).isUnsaved(id: other))
+        try t.workspace.apply(.stageText(.scratch, id: t.note, text: "#private\n" + (try t.text())))
+        #expect(try await t.ai().review(first)["state"] == "saved")
+        t.workspace.flushAll()
+        #expect(try await t.ai().plan()["line"] == nil)
+        #expect(try await t.ai().review(next, key: "last").isError)
+    }
+
+    @Test(arguments: [false, true])
+    func retryAfterSavingStaysOnTheSamePlan(tickParent: Bool) async throws {
+        let text = "- [ ] Plan: Venue\n  - [ ] Capacity\n  - [ ] Price\n"
+        let t = try Table(text)
+        try t.hand(plan: true)
+        let ws = t.workspace, id = t.note
+        let second = "- [ ] Plan: Unrelated"
+        guard case .note(let other) = try ws.apply(.createNote(.scratch, text: second + "\n  - [ ] Other")) else {
+            Issue.record("No second note"); return
+        }
+        try ws.apply(.handedLine(.hand(.scratch, note: other, line: 0, text: second, to: "helper", at: Date().addingTimeInterval(10), plan: true)))
+        let changed = tickParent ? text.replacingOccurrences(of: "[ ] Plan", with: "[x] Plan") : text.replacingOccurrences(of: "Capacity", with: "~~Capacity~~")
+        try ws.apply(.stageText(.scratch, id: id, text: changed))
+        let result = try await t.ai(wait: {
+            ws.flushAll()
+            try ws.apply(.renameNote(.scratch, id: id, name: "New name"))
+        }).plan()
+        #expect(try t.text() == changed)
+        if tickParent {
+            #expect(result.isError && result.plainText.contains("busy"))
+            #expect(result["line"] == nil && !result.plainText.contains("Unrelated"))
+            #expect(try await t.ai().plan("fresh")["stepText"] == "Other")
+        } else {
+            #expect(result["stepText"] == "Price")
+            #expect(result["path"]?.hasSuffix("New name.md") == true)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func retryOfReportRechecksPermissionAfterRename(revoke: Bool) async throws {
+        let text = "- [ ] Plan: Venue\n  - [ ] Capacity\n  - [ ] Price\n"
+        let t = try Table(text)
+        try t.hand(plan: true)
+        let first = try await t.ai().plan()
+        let ws = t.workspace, id = t.note, settings = t.settings
+        try ws.apply(.stageText(.scratch, id: id, text: text.replacingOccurrences(of: "Price", with: "~~Price~~")))
+        let reply = try await t.ai(wait: {
+            ws.flushAll()
+            try ws.apply(.renameNote(.scratch, id: id, name: "Renamed"))
+            if revoke { try Data("{}".utf8).write(to: settings, options: .atomic) }
+        }).review(first)
+        #expect(reply.isError == revoke)
+        #expect(try t.text().contains("Reviewed") == !revoke)
+        if !revoke { #expect(reply["path"]?.hasSuffix("Renamed.md") == true) }
     }
 
     @Test func handingThePlanBackResumesAfterAPauseAndRetiresTheOldSession() async throws {
@@ -271,6 +355,14 @@ private extension CheckedReply {
         let text = try t.text()
         try t.put(mark + "\n" + text)
         #expect(try await ai.report(line) == never)
+        func malformed(_ claim: String) async throws -> CheckedReply {
+            try await ai.registry.call("report", arguments: [
+                "line": .string(claim), "key": .string("r"), "status": .string("working"), "text": .string("Answer"), "step": .integer(1),
+            ], context: ai.toolContext)
+        }
+        let missing = try await malformed("w-000000000000")
+        #expect(missing.isError)
+        #expect(try await malformed(line) == missing)
         #expect(try await ai.ask("take", ["key": "mine"]) == nothing)
         #expect(try await ai.ask("take", ["key": "b"]) == nothing)
         #expect(try t.text() == mark + "\n" + text)
@@ -304,6 +396,52 @@ private extension CheckedReply {
         #expect(try t.text() == before)
     }
 
+    enum PeerSave: CaseIterable { case answer, batch, hidden, companion, revoke, recall, continuous, continuouslyHidden }
+
+    /// Swap the note at the exact point where the gate reopens its hashed
+    /// version to check for private text. The first read must never suffice.
+    @Test(arguments: PeerSave.allCases)
+    func reportDuringPeerSave(change: PeerSave) async throws {
+        let t = try Table()
+        try t.hand()
+        let line = try #require(try await t.ai().take())
+        let ws = t.workspace, id = t.note, settings = t.settings
+        let hidden = change == .hidden || change == .continuouslyHidden
+        let peer = (hidden ? "#private\n" : "") + (try t.text()) + "  - helper: Other answer\n"
+        let continuous = change == .continuous || change == .continuouslyHidden
+        if change == .continuouslyHidden { try t.put(peer) }
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let ai = try await t.ai(afterHash: { url in
+            let count = attempts.withLock { $0 += 1; return $0 }
+            guard count == 1 || continuous || (change == .batch && count <= 6) else { return }
+            try Data(peer.utf8).write(to: url, options: .atomic)
+            switch change {
+            case .companion: try Data("#private\n".utf8).write(to: url.appendingPathExtension("md"))
+            case .revoke: try Data("{}".utf8).write(to: settings, options: .atomic)
+            case .recall:
+                try ws.apply(.handedLine(.recall(.scratch, note: id, line: 0, text: "- [ ] Find a venue", from: "helper", at: Date())))
+            default: break
+            }
+        })
+        let reply = try await ai.report(line)
+        let reads = attempts.withLock { $0 }
+        switch change {
+        case .answer, .batch:
+            #expect(reads == (change == .batch ? 7 : 2))
+            #expect(reply["state"] == "saved")
+            #expect(try await t.ai().report(line)["state"] == "saved")
+            #expect(try t.text() == "- [ ] Find a venue\n  - helper: Yes\n- [ ] Call the bank\n  - helper: Other answer\n")
+            return
+        case .hidden, .companion, .recall, .continuous, .continuouslyHidden:
+            #expect(reads == (continuous ? 7 : hidden ? 2 : 1))
+            let missing = try await t.ai().report("w-000000000000")
+            #expect(reply == missing)
+        case .revoke:
+            #expect(reads == 2 && reply.isError && reply.plainText.contains("may read notes but not change them"))
+        }
+        #expect(try t.text() == peer)
+    }
+
     /// Several sessions at once: each line goes to one of them, and answers
     /// sent twice at the same moment are there once.
     @Test func manyAtOnce() async throws {
@@ -316,11 +454,16 @@ private extension CheckedReply {
             return try await group.reduce(into: [String]()) { if let line = $1 { $0.append(line) } }
         }
         #expect(Set(lines).count == 6)
-        try await withThrowingTaskGroup(of: Bool.self) { group in
+        try await withThrowingTaskGroup(of: String?.self) { group in
             for (i, line) in lines.enumerated() {
-                for ai in [sessions[i], sessions[(i + 1) % 6]] { group.addTask { try await ai.report(line, "answer").isError } }
+                for ai in [sessions[i], sessions[(i + 1) % 6]] {
+                    group.addTask {
+                        let response = try await ai.report(line, "answer")
+                        return response.isError || response["state"] != "saved" ? response.plainText : nil
+                    }
+                }
             }
-            for try await failed in group { #expect(!failed) }
+            for try await error in group { #expect(error == nil) }
         }
         #expect(try t.text() == (0..<6).map { "- [ ] task number \($0)\n  - helper: answer\n" }.joined())
     }

@@ -55,6 +55,59 @@ private final class HandBench {
 private let list = "# Trip\n- [ ] Find a venue\n- [ ] Call the bank\nplain words\n- [x] Pack\n"
 
 @Suite struct HandedLineTests {
+    @Test func collidingSlotsAndProvisionalEditsWaitForTheLastEditor() throws {
+        let b = try HandBench("# Test")
+        let reader = PlanEdits(b.vault)
+        let first = try #require(UUID(uuidString: "24324391-0031-4130-8312-888888888888"))
+        let second = try #require(UUID(uuidString: "24324391-0031-4130-8312-999999999999"))
+        let edits = PlanEdits(b.vault)
+        edits.setPending(true, for: first)
+        edits.setPending(true, for: second)
+        edits.setPending(false, for: first)
+        #expect(!reader.isClear(first))
+        edits.setPending(false, for: second)
+        #expect(reader.isClear(first))
+        let edit = b.ws.provisionalEdit(of: b.note)
+        try b.ws.apply(.stageText(.scratch, id: b.note, text: "# Changed"))
+        b.ws.flushAll()
+        withExtendedLifetime(edit) { #expect(!reader.isClear(b.note)) }
+    }
+
+    @Test func anUnavailableVaultDoesNotLookReadyAndOpeningItIsRetried() throws {
+        let vault = tempVault()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let writer = PlanEdits(vault), id = UUID()
+        #expect(!writer.isClear(id))
+        try vault.ensure()
+        let reader = PlanEdits(vault)
+        try #require(reader.isClear(id))
+        writer.setPending(true, for: id)
+        #expect(!reader.isClear(id))
+        #expect(!reader.isClear(UUID()))
+    }
+
+    @Test func everyEditorMustFinishAndAStaleSnapshotCannotPassAfterSave() throws {
+        let text = "- [ ] Plan: Venue\n  - [ ] Capacity\n"
+        let b = try HandBench(text)
+        let reader = Workspace(vault: b.vault)
+        let path = try #require(b.vault.relativePath(of: b.url))
+        let snapshot = try #require(reader.turnNote(path))
+        try #require(reader.planIsCurrent(snapshot))
+        try b.ws.apply(.stageText(.scratch, id: b.note, text: text))
+        var second: Workspace? = Workspace(vault: b.vault)
+        try second?.apply(.stageText(.scratch, id: b.note, text: text))
+        b.ws.flushAll()
+        #expect(!reader.planIsCurrent(snapshot))
+        second = nil
+        #expect(reader.planIsCurrent(snapshot))
+        try b.ws.apply(.stageText(.scratch, id: b.note, text: text.replacingOccurrences(of: "Capacity", with: "Access")))
+        #expect(!reader.planIsCurrent(snapshot))
+        b.ws.flushAll()
+        #expect(!reader.planIsCurrent(snapshot))
+        let current = try #require(reader.turnNote(path))
+        #expect(reader.planIsCurrent(current))
+    }
+
     @Test(arguments: [true, false]) func aHeldPlanReplyConflictsAfterStrikeoutAndCanUndoWhenKept(drafts: Bool) throws {
         let text = "- [ ] Plan: Venue\n  - [ ] Draft: Capacity\n  - [ ] Draft: Cost\n"
         let b = try HandBench(text)
@@ -71,6 +124,12 @@ private let list = "# Trip\n- [ ] Find a venue\n- [ ] Call the bank\nplain words
         try b.ws.apply(.handedLine(.report(report, saving: .hold, at: b.now)))
         let turn = try #require(b.records.first?.reports.first?.turn)
         let changed = text.replacingOccurrences(of: "Draft: Capacity", with: "~~Draft: Capacity~~")
+        let editor = Workspace(vault: b.vault)
+        try editor.apply(.stageText(.scratch, id: b.note, text: changed))
+        guard case .turn(let pending) = try b.ws.apply(.turn(.keep(turn: turn))) else { Issue.record("No result"); return }
+        #expect(pending.notes.first?.outcome == .notSaved)
+        #expect(try b.text() == text)
+        editor.flushAll()
         for edited in [changed, reordered] {
             try b.put(edited)
             b.ws = Workspace(vault: b.vault)

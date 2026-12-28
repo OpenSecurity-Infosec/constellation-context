@@ -14,13 +14,21 @@ struct HandedLineFiles {
     }
 
     /// Oldest first. A damaged one is left out and left alone.
-    func all() -> [HandedLine] {
-        let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-        return items.filter { $0.pathExtension == "json" }.compactMap { url in
-            guard let data = try? Data(contentsOf: url), let line = try? JSONDecoder.iso.decode(HandedLine.self, from: data),
+    func all() -> [HandedLine] { readAll().lines }
+
+    /// A final pause must distinguish an empty list from a read failure.
+    func readAll() -> (lines: [HandedLine], unreadable: Bool) {
+        guard let items = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+            return ([], true)
+        }
+        var unreadable = false
+        let lines = items.filter { $0.pathExtension == "json" }.compactMap { url -> HandedLine? in
+            guard let data = try? Data(contentsOf: url) else { unreadable = true; return nil }
+            guard let line = try? JSONDecoder.iso.decode(HandedLine.self, from: data),
                   line.isWellFormed, url.lastPathComponent == line.id + ".json" else { return nil }
             return line
         }.sorted { ($0.handed, $0.id) < ($1.handed, $1.id) }
+        return (lines, unreadable)
     }
 
     func save(_ line: HandedLine) throws(HandedLineError) {

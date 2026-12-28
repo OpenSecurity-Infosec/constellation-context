@@ -13,7 +13,15 @@ import Vision
 @MainActor
 final class ContextWindowController {
     let window: ContextPanel
-    private(set) var workspace: Workspace
+    /// Editors and prompts can outlive the window controller. Share one
+    /// reference so they don't retain a departed vault and its edit locks.
+    @MainActor private final class CurrentVault {
+        var workspace: Workspace
+        init(_ workspace: Workspace) { self.workspace = workspace }
+    }
+    private let current: CurrentVault
+    var workspace: Workspace { current.workspace }
+    var currentWorkspace: () -> Workspace { { [current] in current.workspace } }
     private(set) var pad: Pad = .scratch
     /// The current pad's notes. Reads go here; every change goes through
     /// `workspace.apply` (one mutation path).
@@ -49,7 +57,7 @@ final class ContextWindowController {
     private var commandTimers: [UUID: Date] = [:]
     private var hosting: NSHostingView<ContextEditorRoot>?
     /// Every open editor, here and in the Library, kept in step with the files.
-    private(set) lazy var openNotes = OpenNotes(workspace: { [weak self, workspace] in self?.workspace ?? workspace })
+    private(set) lazy var openNotes = OpenNotes(workspace: currentWorkspace)
     lazy var editor = OpenEditor(notes: openNotes)
     /// The prompt box, ⌘J. See `Prompt/PromptWiring.swift`.
     let prompt = PromptBox()
@@ -84,10 +92,10 @@ final class ContextWindowController {
     /// Tests pass a temporary workspace, and `live` false: the window's size is
     /// neither read from the last run nor saved for the next.
     init(workspace: Workspace? = nil, live: Bool = true, index: AppIndex? = nil) {
-        self.workspace = workspace ?? Self.openWorkspace()
+        current = CurrentVault(workspace ?? Self.openWorkspace())
         self.index = index
-        for p in [Pad.scratch, .clipboard] { self.workspace.store(for: p).collectGarbage() }
-        let scratch = self.workspace.store(for: .scratch)
+        for p in [Pad.scratch, .clipboard] { current.workspace.store(for: p).collectGarbage() }
+        let scratch = current.workspace.store(for: .scratch)
         let first = scratch.newestNote ?? scratch.create()
         noteID = first.id
         window = ContextPanel(
@@ -158,8 +166,8 @@ final class ContextWindowController {
 
     /// The base vault from Settings (default `~/Context`), after a one-time
     /// move of legacy `notes.json` content into it.
-    static func openWorkspace() -> Workspace {
-        let vault = BaseVault(root: ContextSettings.shared.baseVaultPath.map {
+    static func openWorkspace(at root: URL? = nil) -> Workspace {
+        let vault = BaseVault(root: root ?? ContextSettings.shared.baseVaultPath.map {
             URL(fileURLWithPath: $0, isDirectory: true)
         } ?? BaseVault.defaultRoot)
         if let legacy = NotesJSONMigration.legacyFile {
@@ -175,18 +183,24 @@ final class ContextWindowController {
             Task { if await settleBoard() { switchVault(to: url) } }
             return
         }
-        flushNow()
+        guard use(Self.openWorkspace(at: url)) else {
+            alert("Context couldn’t save a copy of your edits or pause work on a plan. The current vault is still open. Check that you can write to its folder and try again. To resume a paused plan, hand it over again.")
+            return
+        }
         ContextSettings.shared.baseVaultPath = url.path
         ContextSettings.shared.save()
-        use(Self.openWorkspace())
+        VaultRelayer.panel?.refreshVaultPath()
     }
 
     /// Everything on screen, and the index, is of this vault from now on.
-    func use(_ next: Workspace) {
+    @discardableResult
+    func use(_ next: Workspace) -> Bool {
         endWalkthrough()
         pageRequests.close()
-        flushNow()
-        workspace = next
+        guard openNotes.finishEditingVault() else { return false }
+        let previous = workspace
+        current.workspace = next
+        if previous !== next { previous.releaseClosedPads() }
         notices.forget()
         openNotes.forgetAll()
         undoElsewhere.removeAllActions()
@@ -198,6 +212,7 @@ final class ContextWindowController {
         noteID = store.newestNote?.id ?? store.create().id
         afterNavigate()
         startIndex()
+        return true
     }
 
     /// A board in the Library has to be saved before Context goes on.
@@ -206,16 +221,36 @@ final class ContextWindowController {
 
     private var isAskedToQuit = false
 
+    /// A failed pause at willTerminate would be too late to keep the
+    /// editor open. Let the person decide while the typing is still here.
+    var quitDespiteUnsavedNotes: () -> Bool = {
+        let alert = NSAlert()
+        alert.messageText = "Context couldn’t finish saving your notes."
+        alert.informativeText = "If you quit, you may lose edits and an AI may see an older version of a plan. Even if you keep Context open, you’ll need to hand over any paused plans again."
+        alert.addButton(withTitle: "Keep Open")
+        alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private func canLeaveNotes() -> Bool {
+        openNotes.beforeLeaving?(nil)
+        return openNotes.finishEditingVault() || quitDespiteUnsavedNotes()
+    }
+
     /// Answers `.terminateLater` while a board is being saved, and `reply` says
     /// whether to quit then. A second ⌘Q meanwhile changes nothing.
     func shouldQuit(_ reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         guard !isAskedToQuit else { return .terminateCancel }
-        guard boardMustSettle, let library = library.model else { return .terminateNow }
         isAskedToQuit = true
+        guard boardMustSettle, let library = library.model else {
+            defer { isAskedToQuit = false }
+            return canLeaveNotes() ? .terminateNow : .terminateCancel
+        }
         Task {
             let mayQuit = await library.settleBoard(toQuit: true)
+            let finished = mayQuit && canLeaveNotes()
             isAskedToQuit = false
-            reply(mayQuit)
+            reply(finished)
         }
         return .terminateLater
     }
@@ -759,7 +794,7 @@ final class ContextWindowController {
     /// Tests pass a temp registry so the Library never reads the real one.
     var libraryRegistry: LinkedVaultRegistry? = .standard
     private(set) lazy var library = LibraryWindowController(
-        workspace: { [weak self, workspace] in self?.workspace ?? workspace },
+        workspace: currentWorkspace,
         registry: libraryRegistry,
         notes: openNotes
     )

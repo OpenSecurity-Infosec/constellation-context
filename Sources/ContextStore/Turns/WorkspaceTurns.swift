@@ -130,6 +130,7 @@ extension Workspace {
         if requireExactBase, note.version != request.base {
             throw AgentEditError.stale(change: 0, passage: nil, version: note.version)
         }
+        if requireExactBase, !planIsCurrent(note) { throw HandedLineError.editing }
         let ranges = try request.place(in: note.bytes)
         let edits = zip(ranges, request.changes).map { ByteEdit(range: $0, replacement: Array($1.replace.utf8), changes: []) }
             .sorted { $0.range.lowerBound < $1.range.lowerBound }
@@ -317,6 +318,7 @@ extension Workspace {
         let (after, inverse) = TextMerge.apply(plan, to: note.bytes)
         let done = Set(plan.flatMap(\.changes))
         let bases = turn.changes.compactMap { ids.contains($0.id) ? $0.exactBase : nil }
+        if !bases.isEmpty, !planIsCurrent(note) { return .notSaved }
         let changedPlan = !bases.isEmpty && Set(bases) != [NoteVersion.fullHash(note.bytes)]
         if changedPlan || plan.contains(where: \.conflicts) || done != ids {
             let conflict = self.conflict(of: turn, .keep(ids), note, other: after)

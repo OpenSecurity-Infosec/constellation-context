@@ -38,6 +38,124 @@ import Testing
         #expect(throws: WorkspaceError.noSuchNote) { try ws.apply(.destroy(.scratch, id: a.id)) }
     }
 
+    @Test(arguments: ["Second name", "FIRST NAME"])
+    func aPeerSavingThenRenamingPreservesTheNoteID(name: String) async throws {
+        let vault = tempVault()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let writer = Workspace(vault: vault)
+        guard case .note(let id) = try writer.apply(.createNote(.scratch, text: "First")) else { Issue.record("No note"); return }
+        try writer.apply(.renameNote(.scratch, id: id, name: "First name"))
+        let reader = Workspace(vault: vault).store(for: .scratch)
+        try #require(reader.note(id: id)?.text == "First")
+        reader.hold([id])
+        try writer.apply(.setText(.scratch, id: id, text: "Second"))
+        try writer.apply(.renameNote(.scratch, id: id, name: "Intermediate"))
+        try writer.apply(.renameNote(.scratch, id: id, name: name))
+        _ = await reader.reloadInBackground()
+        #expect(reader.liveNotes.map(\.text) == ["First"])
+        reader.hold([])
+        reader.reloadFromDisk()
+        for store in [reader, Workspace(vault: vault).store(for: .scratch)] {
+            #expect(store.liveNotes.map(\.id) == [id])
+            #expect(store.note(id: id)?.text == "Second")
+            #expect(store.fileURL(id: id)?.lastPathComponent == name + ".md")
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aPeerEditingAndRenamingAClipTwiceClearsItsExpiry(editLast: Bool) throws {
+        let vault = tempVault()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let writer = Workspace(vault: vault)
+        guard case .note(let id) = try writer.apply(.captureClip(text: "First")) else { Issue.record("No clip"); return }
+        try writer.apply(.renameNote(.clipboard, id: id, name: "Original"))
+        let reader = Workspace(vault: vault).store(for: .clipboard)
+        let expiry = try #require(reader.note(id: id)?.expiresAt)
+        if !editLast { try writer.apply(.setText(.clipboard, id: id, text: "Edited")) }
+        try writer.apply(.renameNote(.clipboard, id: id, name: "Intermediate"))
+        // Saving an unrelated entry merges the intermediate name into the reader's index.
+        reader.create(text: "Unrelated")
+        try writer.apply(.renameNote(.clipboard, id: id, name: "Final"))
+        if editLast {
+            reader.create(text: "Another")
+            try writer.apply(.setText(.clipboard, id: id, text: "Edited"))
+        }
+        try #require(reader.reload(id: id))
+        for store in [reader, Workspace(vault: vault).store(for: .clipboard)] {
+            let clip = try #require(store.note(id: id))
+            #expect(clip.text == "Edited")
+            #expect(clip.expiresAt == nil)
+            #expect(store.fileURL(id: id)?.lastPathComponent == "Final.md")
+            store.collectGarbage(now: expiry.addingTimeInterval(60))
+            #expect(store.note(id: id)?.text == "Edited")
+        }
+    }
+
+    @Test func reusingTheOldNameAfterAPeerEditKeepsBothClips() throws {
+        let vault = tempVault()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let writer = Workspace(vault: vault).store(for: .clipboard)
+        let first = writer.create(text: "First").id
+        try writer.rename(id: first, name: "Original")
+        let reader = Workspace(vault: vault).store(for: .clipboard)
+        let second = reader.create(text: "Second").id
+        try writer.update(id: first, text: "Edited")
+        try writer.rename(id: first, name: "Moved")
+        try reader.rename(id: second, name: "Original")
+        for store in [reader, Workspace(vault: vault).store(for: .clipboard)] {
+            #expect(store.liveNotes.count == 2)
+            #expect(store.note(id: first)?.text == "Edited")
+            #expect(store.note(id: first)?.expiresAt == nil)
+            #expect(store.fileURL(id: first)?.lastPathComponent == "Moved.md")
+            #expect(store.note(id: second)?.text == "Second")
+            #expect(store.note(id: second)?.expiresAt != nil)
+            #expect(store.fileURL(id: second)?.lastPathComponent == "Original.md")
+        }
+    }
+
+    enum Reuse { case neither, rename, outsideMove }
+
+    @Test(arguments: [Reuse.neither, .rename, .outsideMove])
+    func aReusedIntermediateNameDoesNotInheritTheOldClipsExpiry(reuse: Reuse) throws {
+        let vault = tempVault()
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        let writer = Workspace(vault: vault).store(for: .clipboard)
+        let first = writer.create(text: "First")
+        try writer.rename(id: first.id, name: "Original")
+        let reader = Workspace(vault: vault).store(for: .clipboard)
+        try writer.rename(id: first.id, name: "Intermediate")
+        let second = reader.create(text: "Second").id
+        try reader.rename(id: second, name: "Other")
+        try reader.update(id: second, text: "Keep second")
+        writer.destroy(id: first.id)
+        let third = writer.create(text: "Third").id
+        try writer.update(id: third, text: "Edited")
+        try writer.rename(id: third, name: "Intermediate")
+        switch reuse {
+        case .rename: try reader.rename(id: second, name: "Original")
+        case .outsideMove:
+            let url = try #require(reader.fileURL(id: second))
+            try FileManager.default.moveItem(at: url, to: reader.folder.appendingPathComponent("Original.md"))
+            try #require(reader.reload(id: second))
+        case .neither: reader.reload(id: first.id)
+        }
+        #expect(reader.note(id: first.id) == nil)
+        reader.reloadFromDisk()
+        let expiry = try #require(first.expiresAt)
+        for store in [reader, Workspace(vault: vault).store(for: .clipboard)] {
+            #expect(store.note(id: first.id) == nil)
+            #expect(store.note(id: second)?.text == "Keep second")
+            #expect(store.note(id: second)?.expiresAt == nil)
+            #expect(store.note(id: third)?.text == "Edited")
+            #expect(store.note(id: third)?.expiresAt == nil)
+        }
+        reader.collectGarbage(now: expiry.addingTimeInterval(60))
+        let reopened = Workspace(vault: vault).store(for: .clipboard)
+        #expect(Set(reopened.liveNotes.map(\.id)) == [second, third])
+        #expect(reopened.note(id: second)?.text == "Keep second")
+        #expect(reopened.note(id: third)?.text == "Edited")
+    }
+
     @Test func renamePreservesBytesAndIdentityThenTrashRetainsFile() throws {
         let vault = tempVault()
         defer { try? FileManager.default.removeItem(at: vault.root) }

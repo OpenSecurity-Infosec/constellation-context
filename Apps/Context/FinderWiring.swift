@@ -163,7 +163,7 @@ extension ContextWindowController {
         if !hasAIHistory {
             hasAIHistory = true
             AIHistoryWindowController.configure(
-                workspace: { [weak self, workspace] in self?.workspace ?? workspace },
+                workspace: { [currentWorkspace] in currentWorkspace() },
                 openNote: { [weak self] in self?.openNote(path: $0) ?? false },
                 beforeChange: { [weak self] in self?.openNotes.beforeChange() },
                 afterChange: { [weak self] in self?.openNotes.afterChange() })

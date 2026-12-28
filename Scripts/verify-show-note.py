@@ -126,6 +126,7 @@ private func sandboxInit(_ profile: UnsafePointer<CChar>, _ flags: UInt64, _ err
         switch order["do"] as? String {
         case "simulatePane": simulatedPane = order["pane"] as? Int
         case "hide": main.window.orderOut(nil)
+        case "flush": main.flushNow()
         case "prompt": main.prompt.open()
         case "closePrompt": main.prompt.close()
         case "undoSaved":
@@ -363,11 +364,11 @@ def ci_busy():
         return False
 
 
-def tool(name, **arguments):
+def tool(name, *, client="show-note-check", **arguments):
     """One call in a new `contextctl mcp`, as an AI's app makes it."""
     lines = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "show-note-check", "version": "1"}}},
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": client, "version": "1"}}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": arguments}},
     ]
@@ -666,6 +667,26 @@ def verify_servitor(checkout):
         return
     order("caret", at=now["text"].index("Venue"))
     order("plan")
+    # Keep a real edit unsaved across the process launch, without changing
+    # the production autosave interval or depending on a timing race.
+    target = VAULT / plan
+    original_mode = target.stat().st_mode & 0o777
+    try:
+        target.chmod(0o444)
+        order("select", text="Price")
+        order("type", text="Cost")
+        edited = order("flush")
+        blocked = tool("take", client="servitor", plan=True, key="unsaved-check")
+        check("plan: separate client waits through a failed save",
+              "[ ] Cost" in edited.get("text", "") and "[ ] Price" in page(plan) and
+              blocked.get("isError") and "busy" in str(blocked.get("content")) and
+              "stepText" not in blocked.get("structuredContent", {}))
+    finally:
+        target.chmod(original_mode)
+    order("select", text="Cost")
+    order("type", text="Price")
+    settled = order("flush")
+    check("plan: resumed saving without a claim", "[ ] Price" in page(plan) and page(plan) == settled.get("text"))
     quit_app()
     # A different voice turn, with the same identity on all four retries.
     env["TEST_DISPLAY_TIME"] = str(time.time())

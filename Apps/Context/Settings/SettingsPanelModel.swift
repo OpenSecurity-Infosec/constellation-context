@@ -396,13 +396,14 @@ final class SettingsPanelModel {
         registerUndo(id: id, before: start.before, after: after)
     }
 
-    /// The vault folder moves the live store; not undoable. The change
-    /// handler (`VaultRelayer`) saves the file itself.
+    /// The old folder stays current until the live store finishes switching.
+    /// A board may still need a decision, or a final save may fail.
     func setBaseVault(_ url: URL) {
-        store.update { $0.baseVaultPath = url.path }
-        settings = store.get()
         relayers.vaultChanged(url)
+        refreshVaultPath()
     }
+
+    func refreshVaultPath() { settings.baseVaultPath = store.get().baseVaultPath }
 
     // MARK: - AIs: who may read, suggest or write
 

@@ -197,13 +197,51 @@ final class OpenNotes: NSObject {
 
     @objc func quitting(_ notification: Notification) {
         beforeLeaving?(nil)
+        _ = finishEditingVault()
+    }
+
+    /// The Library and the overlay must finish composing while their records
+    /// and any conflict copies still belong to this workspace.
+    func finishEditingVault() -> Bool {
         editors.forEach { $0.commitComposition() }
         save(certain: true)
-        // A file that is locked can't have it, and memory is about to go.
-        for id in Set(openIDs).union(pages.keys) where Self.isLocal(id) && isUnsaved(id) {
-            guard let text = text(of: id) else { continue }
-            keepAside(text, lost: text.components(separatedBy: "\n"), from: id, mine: text)
+        let paused = try? workspace().apply(.handedLine(.pauseUnsavedPlans), patience: .milliseconds(500))
+        // A failed save can outlive the editor that made it.
+        let pending = workspace().unsavedPadNotes().map { LibraryItemID.note($0.pad, $0.id) }
+        var recovered = true
+        for id in Set(pending).union(pages.keys) where Self.isLocal(id) && isUnsaved(id) {
+            if let text = text(of: id) {
+                if !recover(text, from: id) { recovered = false }
+            } else if case .note(let pad, let note) = id {
+                do { try workspace().apply(.recoverTrashedNote(pad, id: note)) }
+                catch { recovered = false }
+            } else { recovered = false }
         }
+        return paused != nil && recovered
+    }
+
+    /// The last copy must also preserve order and repeated lines. A note
+    /// created only in memory after a write failure is not a recovery copy.
+    private func recover(_ text: String, from id: LibraryItemID) -> Bool {
+        guard !text.isEmpty else { return true }
+        let copy: String
+        if case .linked = id { copy = outOfHiding(id, saying(whence: id, text)) }
+        else { copy = text }
+        func saved() -> Bool {
+            copies(beside: id).contains { TextEdit.same(Self.shown($0), copy) }
+        }
+        if saved() { return true }
+        let name = name(of: id) + " (conflict)"
+        switch id {
+        case .note(.project(let project), _), .doc(let project, _):
+            _ = addDocument(project, text: copy, name: name)
+        case .note, .linked:
+            let pad: Pad
+            if case .note(let original, _) = id { pad = original } else { pad = .scratch }
+            guard FileManager.default.isWritableFile(atPath: workspace().store(for: pad).folder.path) else { return false }
+            _ = create(pad, text: copy, name: name)
+        }
+        return saved()
     }
 
     /// Reads what other apps did to the open notes, and soon after to the rest

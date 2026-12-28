@@ -32,6 +32,7 @@ final class OpenEditor {
 
     /// A change is waiting for the input method or the mouse, and is an undo step.
     private var waitingIsStep = false
+    private var provisional: ProvisionalPlanEdit?
 
     init(notes: OpenNotes) {
         self.notes = notes
@@ -43,10 +44,17 @@ final class OpenEditor {
     private var isBusy: Bool { view.map { $0.hasMarkedText() || $0.isMouseBusy } ?? false }
 
     func attach(_ view: ContextTextView) {
+        if let old = self.view, old !== view { detach(old) }
+        if self.view !== view { provisional = nil }
         self.view = view
         view.load(text)
         view.willEdit = { [weak self] in self?.follow() }
         view.onChange = { [weak self] in self?.typed($0) }
+        view.onProvisionalEdit = { [weak self, weak view] pending in
+            guard let self, self.view === view else { return }
+            if !pending { provisional = nil }
+            else if provisional == nil, case .note(_, let id) = note { provisional = notes.workspace().provisionalEdit(of: id) }
+        }
         view.onMouseUp = { [weak self] in
             guard let self else { return }
             follow(asStep: waitingIsStep)
@@ -59,6 +67,7 @@ final class OpenEditor {
         guard self.view === view else { return }
         commitComposition()
         view.releaseMouse()
+        provisional = nil
         self.view = nil
     }
 
@@ -75,6 +84,7 @@ final class OpenEditor {
         commitComposition()
         view?.releaseMouse()
         notes.saveWhatWaits()
+        provisional = nil
         note = next
         notes.holdOpen()
         // One whose file turns out to be gone shows what it last said.

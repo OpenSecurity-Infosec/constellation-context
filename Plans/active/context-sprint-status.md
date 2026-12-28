@@ -1,5 +1,13 @@
 # Context sprint: status
 
+Dec 27 full run: all 3,339 tests in 410 suites passed with zero issues on Cortex-02, before the Void recovery and file watcher changes. The display branch remains uninstalled.
+
+Dec 27 pointing: 73 focused Servitor tests passed on Intel Cortex-02. The isolated preview used the installed English dictation model. In two silent real-time tests, the measured endpoints for “this” and “that” were within 57 ms of the separate clips. Apple’s usual recognizer is unsupported here. Ordinary voice and the physical 20-command trial remain open.
+
+Dec 27 unsaved plans: [display surface](display-surface.md) partial. All 168 paired checks passed on the unlocked desktop, including keyboard ownership and a separate client waiting through a failed save. Another 266 focused tests passed after fixing retry during a rename and releasing recovered notes on a Library vault switch. Checking unsaved words moved to the Void and typing immediately after a peer saves and renames an open note.
+
+Dec 27 integrated pair: [display surface](display-surface.md) partial. The caller passed 93 focused tests in 12 suites. The pair passed 141 checks, including Undo, simulated pointing and a draft retry. The locked desktop left 25 keyboard checks undecided. Testing unsaved plan changes separately.
+
 Dec 27 full repeat: [display surface](display-surface.md) partial. Cortex-02 passed 3,325 tests in 410 suites with zero issues on `843566b1`, including the Writer and PDF integration. The paired launch, physical speech, imported PNGs and installed builds have separate checks.
 
 Dec 27 drafts: [display surface](display-surface.md) partial. The disposable pair passed 141 checks, including the separate draft handoff, one saved welcome through a fresh caller retry and a pause before an unmarked Send step. Undo and both simulated pointer matches passed in the same run. The locked desktop left 25 keyboard checks undecided. After the PDF integration, 317 tests passed in 19 suites. Physical speech, imported PNGs and the latest task routing changes still need verification.
@@ -16,7 +24,7 @@ Updated Dec 24, 2026. This file says where each card stands, so a fresh thread c
 
 Follow-up on the display branch: 126 checks passed in the paired run; the locked screen left 25 keyboard checks undecided. Both delivery paths respected revoked access. Price was crossed out and saved while Capacity was under review. The same client received Access next. Resume preserved feedback. Undo removed only the saved answer, preserving later typing in memory and on disk. A16 is review-only. All 43 outside-app and Reporter tests passed, including the actual fallback window.
 
-A15 is partial. Servitor passed 67 focused tests including a simulated microphone, one-use speech boundaries, revocation during startup and detecting the reader leaving. Review cleared cancellation before synchronous saves and speech boundaries while the menu is blocked. Live accuracy remains unverified. Cortex-02 lacks speech recognition assets.
+A15 is partial. Servitor passed 67 focused tests including a simulated microphone, one-use speech boundaries, revocation during startup and detecting the reader leaving. Review cleared cancellation before synchronous saves and speech boundaries while the menu is blocked. Live accuracy remains unverified. Cortex-02 does not support the ordinary speech recognizer.
 
 Context passed 131 tests in nine suites on Cortex-02. The capture shows one number on the picture, one on a board shape and one on the filtered row. Review cleared separate A/B choices, transparent objects, clipping, filled loops, arrowheads and curves that extend past their control points. The earlier Finder failure passed in this run.
 

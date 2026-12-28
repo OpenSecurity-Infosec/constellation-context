@@ -19,6 +19,8 @@ public enum ContextCommand: Equatable, Sendable {
     /// Replaces a character range (UTF-16, as NSTextView reports it).
     case replace(Pad, id: UUID, range: NSRange, with: String)
     case trash(Pad, id: UUID)
+    /// Preserve unsaved typing in the Void before leaving this vault.
+    case recoverTrashedNote(Pad, id: UUID)
     case restore(Pad, id: UUID)
     case restoreMany(Pad, ids: [UUID], now: Date)
     case destroy(Pad, id: UUID)
@@ -95,6 +97,7 @@ public final class Workspace: @unchecked Sendable {
     public let vault: BaseVault
     private let lock = NSLock()
     private var stores: [Pad: NoteStore] = [:]
+    private let planEdits: PlanEdits
     private var linkedVaults: [URL] = []
     /// Folders of linked vaults, which may lie inside this one. Nothing is
     /// ever created there.
@@ -109,6 +112,7 @@ public final class Workspace: @unchecked Sendable {
     public init(vault: BaseVault) {
         self.vault = vault
         try? vault.ensure()
+        planEdits = PlanEdits(vault)
         for name in projects { FileSave.takeUpDrafts(in: project(name).docs, of: vault) }
         CompanionMove.tidyTrash(of: vault)
     }
@@ -119,6 +123,32 @@ public final class Workspace: @unchecked Sendable {
             let s = makeStore(pad)
             stores[pad] = s
             return s
+        }
+    }
+
+    public func provisionalEdit(of id: UUID) -> ProvisionalPlanEdit {
+        ProvisionalPlanEdit(planEdits, id)
+    }
+
+    /// Includes failed saves after the person moved to another note or pad.
+    public func unsavedPadNotes() -> [(pad: Pad, id: UUID)] {
+        let loaded = lock.withLock { stores }
+        return loaded.flatMap { pad, store in store.unsavedIDs.map { (pad, $0) } }
+    }
+
+    /// After the last editor switches vaults, history or the Void can keep
+    /// this workspace alive. Only release cached pads once pending text has
+    /// been saved or recovered and every affected plan has been paused.
+    public func releaseClosedPads() {
+        let closed = lock.withLock {
+            let closed = Array(stores.values)
+            stores.removeAll()
+            return closed
+        }
+        // A background scan may retain a store beyond the switch. A late
+        // flush must not replay the recovered typing into a repaired file.
+        for store in closed {
+            for id in store.unsavedIDs { _ = store.release(id: id) }
         }
     }
 
@@ -204,6 +234,9 @@ public final class Workspace: @unchecked Sendable {
             return .note(id)
         case .trash(let pad, let id):
             trashNote(try existing(pad, id), id)
+            return .none
+        case .recoverTrashedNote(let pad, let id):
+            guard try existing(pad, id).recoverTrashedNote(id: id) else { throw WorkspaceError.notWritable }
             return .none
         case .restore(let pad, let id):
             _ = try restoreNote(try existing(pad, id), id, now: nil)
@@ -364,20 +397,20 @@ public final class Workspace: @unchecked Sendable {
     private func makeStore(_ pad: Pad) -> NoteStore {
         switch pad {
         case .scratch:
-            return NoteStore(vault: vault)
+            return NoteStore(vault: vault, folder: vault.scratch, trash: vault.trash, index: vault.index, edits: planEdits)
         case .clipboard:
             return NoteStore(
                 vault: vault, folder: vault.clipboard,
                 trash: vault.trash.appendingPathComponent("Clipboard", isDirectory: true),
                 index: vault.state.appendingPathComponent("index-clipboard.json"),
-                options: .init(expireAfter: ClipboardPolicy.lifetime)
+                options: .init(expireAfter: ClipboardPolicy.lifetime), edits: planEdits
             )
         case .project(let name):
             return NoteStore(
                 vault: vault, folder: projectFolder(name),
                 trash: vault.trash.appendingPathComponent("Projects/\(name)", isDirectory: true),
                 index: vault.state.appendingPathComponent("index-project-\(name).json"),
-                options: .init(singleNoteStem: "context")
+                options: .init(singleNoteStem: "context"), edits: planEdits
             )
         }
     }

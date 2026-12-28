@@ -8,6 +8,7 @@ import Foundation
 /// may not see: both are as if nobody had handed anything.
 public struct TakeTool: ContextTool {
     public init() {}
+    var waitForSave: HandedLineTools.Wait = HandedLineTools.waitForSave
 
     public let name = "take"
     public let title = "Take a handed line"
@@ -45,16 +46,31 @@ public struct TakeTool: ContextTool {
         guard let agent = context.agent else { throw ToolError.message(HandedLineTools.noName) }
         let workspace = context.workspace
         for place in workspace.handedLines(for: agent, key: key, at: context.now()) {
-            guard try await HandedLineTools.mayRead(place.path, context) else { continue }
             let taken: TakenLine
             do {
-                let take = HandedLineCommand.take(id: place.id, agent: agent, key: key, at: context.now(), plan: plan, drafts: drafts)
-                guard case .handedLine(.taken(let line)) = try workspace.apply(.handedLine(take)) else { continue }
+                let reply = try await HandedLineTools.afterTyping(waitForSave) { retry in
+                    var current = place
+                    if retry {
+                        let available = workspace.handedLines(for: agent, key: key, at: context.now())
+                        guard let found = available.first(where: { $0.id == place.id }) else { throw HandedLineError.editing }
+                        current = found
+                    }
+                    guard try await HandedLineTools.mayRead(current.path, context) else {
+                        throw retry ? HandedLineError.editing : HandedLineError.noSuchLine
+                    }
+                    let take = HandedLineCommand.take(id: place.id, agent: agent, key: key, at: context.now(), plan: plan, drafts: drafts)
+                    do { return try workspace.apply(.handedLine(take)) } catch HandedLineError.noSuchLine where retry {
+                        // The saved parent can be ticked or removed even though
+                        // the handoff record still exists. Never take a sibling.
+                        throw HandedLineError.editing
+                    }
+                }
+                guard case .handedLine(.taken(let line)) = reply else { continue }
                 taken = line
             } catch HandedLineError.noSuchLine {
                 // Ticked, gone, or another session was quicker.
                 continue
-            } catch { throw HandedLineTools.message(error) }
+            } catch let error as ToolError { throw error } catch { throw HandedLineTools.message(error) }
 
             let grant = context.levels.grant(for: agent)
             let answers = grant.level == .reads ? "refused" : grant.savesRightAway ? "saved" : "wait"
@@ -90,6 +106,8 @@ public struct TakeTool: ContextTool {
 /// the person lets it.
 public struct ReportTool: ContextTool {
     public init() {}
+    var waitForSave: HandedLineTools.Wait = HandedLineTools.waitForSave
+    var afterHash: (@Sendable (URL) throws -> Void)?
 
     public let name = "report"
     public let title = "Report on a handed line"
@@ -138,24 +156,25 @@ public struct ReportTool: ContextTool {
         }
         guard !BlackOut.holdsMark(text) else { throw ToolError.message(BlackOut.markRefusal) }
 
-        let workspace = context.workspace
-        guard let place = workspace.handedLine(claim: claim, of: agent), try await HandedLineTools.mayRead(place.path, context) else {
-            throw HandedLineTools.message(HandedLineError.noSuchLine)
-        }
-        // The level counts again now, at the moment the change is made.
-        let grant = context.levels.grant(for: agent)
-        guard grant.level != .reads else { throw ToolError.message(LevelRefusal.message(for: agent)) }
         var report = HandedLineReport(
             claim: claim, agent: agent, label: context.displayName ?? "AI", key: key, progress: progress, text: text
         )
         if arguments["step"] != nil { report.step = try arguments.requiredString("step") }
+        let workspace = context.workspace
+        guard let place = workspace.handedLine(claim: claim, of: agent) else {
+            throw HandedLineTools.message(HandedLineError.noSuchLine)
+        }
         let done: ReportedLine
         do {
-            guard case .handedLine(.reported(let answer)) = try workspace.apply(
-                .handedLine(.report(report, saving: grant.savesRightAway ? .rightAway : .hold, at: context.now()))
-            ) else { throw HandedLineError.couldNotSave }
+            let reply = try await HandedLineTools.afterTyping(waitForSave) { retry in
+                try await checkAccess(to: place, for: report, refresh: retry, context: context)
+                let grant = context.levels.grant(for: agent)
+                guard grant.level != .reads else { throw ToolError.message(LevelRefusal.message(for: agent)) }
+                return try workspace.apply(.handedLine(.report(report, saving: grant.savesRightAway ? .rightAway : .hold, at: context.now())))
+            }
+            guard case .handedLine(.reported(let answer)) = reply else { throw HandedLineError.couldNotSave }
             done = answer
-        } catch { throw HandedLineTools.message(error) }
+        } catch let error as ToolError { throw error } catch { throw HandedLineTools.message(error) }
 
         var words = switch done.state {
         case .saved: "Saved below the line."
@@ -171,10 +190,47 @@ public struct ReportTool: ContextTool {
         }
         return ToolReply(content: [.text(words)], structuredContent: .object(fields))
     }
+
+    /// Another answer can replace this note between hashing and reading
+    /// its privacy marks. Retry only the read, before attempting any write.
+    private func checkAccess(to place: HandedLinePlace, for report: HandedLineReport, refresh: Bool, context: ToolContext) async throws {
+        // A batch of six answers can replace the file six times before a
+        // duplicate reads its receipt. Bound the work on a busy page.
+        for attempt in 0..<7 {
+            try Task.checkCancellation()
+            let current = refresh || attempt > 0 ? context.workspace.handedLine(claim: report.claim, of: report.agent) : place
+            guard let current, current.id == place.id else { throw HandedLineError.noSuchLine }
+            let vault = context.workspace.vault
+            let names = await context.companionNames(beside: vault.url(forRelativePath: current.path))
+            let gate = FileGate(vault: vault, companionNames: names, agent: report.agent)
+            do {
+                let allowed = try gate.open(current.path, retryChanges: true, afterHash: afterHash)
+                guard allowed.marks == .nothing else { throw HandedLineError.noSuchLine }
+                return
+            } catch FileGate.Refusal.failed(.changedWhileReading) {
+                continue
+            } catch is FileGate.Refusal { throw HandedLineError.noSuchLine }
+        }
+        // The latest version might be private. No verified read means no
+        // evidence that a claim exists, even if the file kept changing.
+        throw HandedLineError.noSuchLine
+    }
 }
 
 /// What the two share.
 enum HandedLineTools {
+    typealias Wait = @Sendable () async throws -> Void
+    static func waitForSave() async throws { try await Task.sleep(for: .milliseconds(850)) }
+
+    /// Allow one ordinary autosave outside both file locks. Repeat the
+    /// visibility and permission checks, using the original claim and key.
+    static func afterTyping(_ wait: Wait, _ attempt: (Bool) async throws -> CommandResult) async throws -> CommandResult {
+        do { return try await attempt(false) } catch HandedLineError.editing {
+            try await wait()
+            return try await attempt(true)
+        }
+    }
+
     static let maxKey = 128
     static let noName = "Context doesn't know which AI this is, so nothing can be handed to it. Connect with a name in `clientInfo`."
 
@@ -208,6 +264,7 @@ enum HandedLineTools {
         case .badText: "Argument `text` must be 1 to \(HandedLineReport.maxCharacters) characters of plain Markdown. Nothing was changed."
         case .besideSecret: "The line ends with a password or key and is the last in the note, so nothing can be written there. Nothing was changed. Tell the person instead."
         case .changed: "A previous reply is waiting for acceptance or has been taken back. Stop and check with the person."
+        case .editing: "This plan is busy. Wait for the person to finish editing and take it again with the same key."
         case .permission: "Drafting paused. Ask the person to resolve the next step in Context."
         case .notCheckbox, .ticked, .notShared, .couldNotSave, nil: AgentEditError.couldNotSave.message
         }

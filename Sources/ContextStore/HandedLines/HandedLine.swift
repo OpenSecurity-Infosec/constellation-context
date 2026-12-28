@@ -44,6 +44,9 @@ struct HandedLine: Codable, Equatable {
     var plan: Bool?
     /// Older handoffs never permit drafting. Separate from the review queue.
     var drafts: Bool?
+    /// Context had to leave this note with unsaved changes. Only a fresh
+    /// handoff after the person checks the original can release it.
+    var paused: Bool?
     var claim: Claim?
     /// Old request keys cannot silently acquire the next checkbox after a
     /// recall or another session taking over. Only hashes are retained.
@@ -58,6 +61,7 @@ struct HandedLine: Codable, Equatable {
 
     /// Whether `key` may have it now.
     func isFree(for key: String, at now: Date) -> Bool {
+        guard paused != true else { return false }
         guard let claim else { return closed == nil }
         if claim.key == key { return true }
         return closed == nil && now.timeIntervalSince(max(claim.at, reports.last?.at ?? claim.at)) > Self.patience
@@ -76,6 +80,8 @@ public enum HandedLineCommand: Equatable, Sendable {
     case hand(Pad, note: UUID, line: Int, text: String, to: String, at: Date, plan: Bool = false, drafts: Bool = false)
     /// Only the person can stop future reports on this checkbox.
     case recall(Pad, note: UUID, line: Int, text: String, from: String, at: Date)
+    /// Only for leaving a vault after the last save attempt.
+    case pauseUnsavedPlans
     /// For the AI it was handed to. The same key gets the same line.
     case take(id: String, agent: String, key: String, at: Date, plan: Bool = false, drafts: Bool = false)
     case report(HandedLineReport, saving: AgentEditSaving, at: Date)
@@ -115,6 +121,7 @@ public enum HandedLineReply: Equatable, Sendable {
     /// The person handed the same plan over again. Kept reviews still count.
     case resumed
     case recalled
+    case paused
     case taken(TakenLine)
     case reported(ReportedLine)
 }
@@ -159,6 +166,7 @@ public enum HandedLineError: Error, Equatable, Sendable {
     /// The note isn't what was on the screen.
     case changed
     case permission
+    case editing
     /// No AI may see the note.
     case notShared
 

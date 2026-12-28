@@ -7,6 +7,22 @@ extension Workspace {
     func applyHandedLine(_ command: HandedLineCommand, patience: Duration) throws -> HandedLineReply {
         let files = HandedLineFiles(vault: vault, patience: patience)
         switch command {
+        case .pauseUnsavedPlans:
+            let dirty = Set(unsavedPadNotes().map(\.id))
+            guard !dirty.isEmpty else { return .paused }
+            return try files.locked {
+                var failed = false
+                let records = files.readAll()
+                for var line in records.lines where line.plan == true && line.closed == nil && line.paused != true {
+                    guard line.note.map(dirty.contains) == true || hasUnsavedPadEdits(at: vault.url(forRelativePath: line.path)) else { continue }
+                    if let key = line.claim?.key { line.retiredKeys = (line.retiredKeys ?? []) + [key] }
+                    line.claim = nil
+                    line.paused = true
+                    do { try files.save(line) } catch { failed = true }
+                }
+                if failed || records.unreadable { throw HandedLineError.couldNotSave }
+                return .paused
+            }
         case .hand(let pad, let note, let line, let text, let agent, let now, let plan, let drafts):
             guard !drafts || plan else { throw HandedLineError.notCheckbox }
             return try files.locked { try hand(pad, note, line, text, to: agent, plan: plan, drafts: drafts, at: now, files) }
@@ -75,6 +91,7 @@ extension Workspace {
         guard let path = turnPath(of: store(for: pad).fileURL(id: id)), let note = sharedNote(path, with: agent) else {
             throw HandedLineError.notShared
         }
+        if plan, !planIsCurrent(note, handedAs: id) { throw HandedLineError.changed }
         let lines = NoteLines(note.bytes)
         guard lines.lines.indices.contains(index), case let line = lines.lines[index], line.box == seen.box, line.words == seen.words else {
             throw HandedLineError.changed
@@ -84,13 +101,15 @@ extension Workspace {
         guard anchors.lines[index].box == .open, Self.distinct(anchors, index) else { throw HandedLineError.notShared }
         for var known in files.all() where known.agent == agent && known.closed == nil && self.path(of: known) == note.path {
             guard anchors.place(of: known.line, from: NoteLines(Array(known.base))) == index else { continue }
-            guard plan, known.plan == true, (known.drafts == true) == drafts, let claim = known.claim else { return .handed(isNew: false) }
+            guard plan, known.plan == true, (known.drafts == true) == drafts,
+                  known.claim != nil || known.paused == true else { return .handed(isNew: false) }
             // Only the person's menu action can release a live plan for a
             // new turn. Preserve its progress and refuse the old session.
             try recoverReview(&known, files)
             guard known.closed == nil else { throw HandedLineError.finished }
             _ = try nextStep(in: anchors, at: index, for: known)
-            known.retiredKeys = (known.retiredKeys ?? []) + [claim.key]
+            if let key = known.claim?.key { known.retiredKeys = (known.retiredKeys ?? []) + [key] }
+            known.paused = nil
             known.claim = nil
             known.given = ""
             (known.path, known.base, known.line) = (note.path, Data(anchors.bytes), index)
@@ -123,6 +142,7 @@ extension Workspace {
         guard let index = lines.place(of: line.line, from: NoteLines(Array(line.base))),
               lines.lines[index].box != .none, Self.distinct(lines, index),
               isMine || lines.lines[index].box != .ticked else { throw HandedLineError.noSuchLine }
+        if plan, !planIsCurrent(note, handedAs: line.note) { throw HandedLineError.editing }
         let step = plan ? try nextStep(in: lines, at: index, for: line) : nil
         let claim = isMine ? line.claim : nil
         if !isMine, let old = line.claim { line.retiredKeys = (line.retiredKeys ?? []) + [old.key] }
@@ -131,6 +151,7 @@ extension Workspace {
         line.given = lines.lines[index].words
         (line.path, line.base, line.line) = (note.path, Data(lines.bytes), index)
         try files.save(line)
+        if plan, !planIsCurrent(note, handedAs: line.note) { throw HandedLineError.editing }
         return TakenLine(claim: taken.id, path: note.path, text: line.given, isFinished: false, step: step?.id, stepText: step?.text)
     }
 
@@ -140,7 +161,8 @@ extension Workspace {
               !report.text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control && !["\n", "\r", "\t"].contains($0) })
         else { throw HandedLineError.badText }
         guard var line = files.all().first(where: { $0.claim?.id == report.claim && $0.agent == report.agent }),
-               let path = path(of: line), sharedNote(path, with: report.agent) != nil else { throw HandedLineError.noSuchLine }
+               let path = path(of: line), let note = sharedNote(path, with: report.agent) else { throw HandedLineError.noSuchLine }
+        guard line.paused != true else { throw HandedLineError.noSuchLine }
         try recoverReview(&line, files)
         let key = NoteVersion.fullHash(report.key.utf8), content = NoteVersion.fullHash((report.progress.rawValue + "\n" + report.text).utf8)
         let n: Int
@@ -156,6 +178,7 @@ extension Workspace {
 
         var reworded: String?
         if !line.reports[n].placed {
+            if line.plan == true, !planIsCurrent(note, handedAs: line.note) { throw HandedLineError.editing }
             try settle(n, of: &line)
             if !line.reports[n].placed {
                 line.reports[n].held = saving == .hold

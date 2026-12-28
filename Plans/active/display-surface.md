@@ -19,6 +19,13 @@ Exit check: spoken request through to a saved, editable note with working links.
 
 ## Integration checks
 
+- Cross out Price while Capacity is running. Ask for a report and the next step from a second workspace before autosave, then after a failed save. Both must wait. After saving, retry the same report and claim: Access comes next, with one Capacity reply. Exercise both review and drafting.
+- During the wait, rename the note, revoke writes or check the parent. Only the original record can be retried. Leave the Library composing a strikeout and change vaults with the file writable and locked. Check that only the original vault receives the edit or recovery copy. Hold the handoff lock and try to switch or quit. Deny writes to the recovery folder. Verify the original vault stays open and work can resume after repair.
+- Move a locked plan with unsaved edits to the Void. Require one verified copy in the same trash folder across quit and switch attempts. Refuse to leave if the move failed or the copy cannot be saved. Check that typing immediately after a peer saves and renames an open note still edits that one file.
+- Move a link to a file outside the vault to the Void with typing still pending. Keep the typing in a regular file in the Void. Leave the target alone. Check two quick renames with an intervening index save and a renamed Clipboard note after the old expiry time.
+- Reuse a clip's original filename after a peer edits and renames it. Check identity and expiry for both clips. Reuse an intermediate filename for a third clip and require its current ID to survive collection of expired clips.
+- Have six sessions claim distinct lines on one page, then submit two copies of each answer concurrently. Require twelve successful receipts and exactly six answers in their original positions. If a save overlaps the access check, never let an old permission or a different claim authorize a write.
+
 - With the table and pack extensions installed, check the overlay has one attribution area, normal title styling and room for Writer after resizing. Keep the visible line steady across a held change to the header. For page sharing, omit collapsed source and hidden link destinations from both outputs. Treat open table cells (including failed saves) as pending edits on their target. Protect specialized text fields and confirm Library deliveries on the selected page.
 
 - Inspect the launched editor's creator, request, enabled source links, collapsed header, selection and focus. Send a walkthrough through MCP and Launch Services; require Open before starting, advance a step and restore the editor with Escape. The three-pane picture, board and filtered table have a separate window test with synthetic recognition results on Intel.
@@ -42,6 +49,10 @@ Exit check: spoken request through to a saved, editable note with working links.
 
 ### Physical pointing check
 
+On Intel Cortex-02, Apple’s `SpeechTranscriber` reports `isAvailable == false` and the US English module reports `unsupported`. The installed on-device `DictationTranscriber` prepared at 16 kHz. In a silent synthetic “Compare this with that” probe it measured “this” at 390–600 ms and “that” at 780–1150 ms. Exercise this option only in the isolated preview and keep the physical trial separate.
+
+For the silent fallback checks, require the normal recognizer to be unavailable. Build a sentence from separate clips with uneven pauses. Require both ends of each reference to fall within 150 ms of its clip and the measured interval to overlap the clip. Feed a second sentence longer than six seconds to the listener in real time. Require a single start, end and final with the same utterance ID. Keep the production recognition and cancellation deadlines.
+
 Use an unlocked test Mac with working speech recognition and a disposable vault. Use a picture with a visible label, a board with two distinct shapes and a table filtered to three rows. Keep all three panes in view. Agree on targets before each command. Open a fresh walkthrough each time, turn ordinary voice off, choose **Preview Pointing in Context…** while idle and click **Preview once**. Use a real microphone and pointer. Keep the pointer still over each target through its word. Finish by pressing Escape and checking the original editor.
 
 | Say | First target | Second target |
@@ -55,6 +66,34 @@ Use an unlocked test Mac with working speech recognition and a disposable vault.
 Repeat each phrase with the targets reversed, then repeat the ten trials at another window width with the board zoomed. Keep the targets visible. Count a trial only if the first preview gives both numbers on the correct objects in spoken order with no extras. A missing result or a question counts as a miss even if the person can clarify it. Record the number of correct trials out of 20, with a target of 18. Keep only trial numbers and outcomes. Stop on unexpected edits, movement or another command receiving speech. Separately try “here”, a change of target mid-word, cancellation and a change of focus.
 
 ## Verification on Cortex-02
+
+The expanded editor run passed the Clipboard, Void, watcher and unsaved plan cases. One of twelve concurrent report calls returned an error, though all six answers were saved exactly once. The next 393 tests in 24 suites passed. Only the concurrent test's failure diagnostics changed during that run.
+
+All 80 repetitions of the concurrent test passed before the fix. Forcing one peer save between hashing and verifying the text reproduced a false “no line with that id” in a separate fixture. The original failure lacked the response text, so its exact cause remains uncertain. Check one and six replacements, continuous changes, a private replacement, a private companion, revoked writes and recall. Compare malformed `step` replies for private and unknown claims.
+
+In a separate silent check with Samantha speaking the five complete trial phrases, Apple dictation measured both references in four phrases. “Check this against that” ended in “dad”. “Put this here” yielded both words. Preserve that miss: guessing “that” from “dad” could point at something the person never named. This check covers recognition alone. The 20 physical trials remain open.
+
+The isolated Servitor preview passed all 73 focused tests across 11 suites on the Intel Mac. Streaming separate silent clips in real time through the fallback recognizer gave “this” at 1860–2280 ms and “that” at 3030–3440 ms. Finishing took 73 ms under the 800 ms limit. The longer listener test gave “this” at 1860–2280 ms and “that” at 7170–7550 ms with matching start, end and final IDs. The largest difference from a clip boundary across both tests was 57 ms. These tests used no microphone or pointer.
+
+In the first 148-test run after the watcher changes, the locked Void, outside link and immediate typing cases passed. Reloading a Clipboard note failed in one of the two rename orders. Both clips could use the same timestamp filename within a second. The follow-up separates that collision from the two rename orders and forces reuse of the old filename.
+
+Adding a separate “one” clip after “that” gave a measured “that” at 3030–3440 ms for a clip at 3062–3413 ms with the Samantha voice. A comparison with Daniel timed out before yielding an answer. The two silent checks now both stream at recording speed. The physical trial still uses the original five phrases.
+
+The full run after the unlocked pair passed 3,339 tests in 410 suites, with zero issues in 1,066 seconds across 12 processes. It preceded the Void and file watcher changes.
+
+In a separate timing experiment, the dictation recognizer found “this” but missed the final “that” in both short and long sentences assembled from isolated clips. A single buffer took 1.40 seconds to finish. Streaming the longer sentence at recording speed produced 23 provisional updates and finished in 275 ms. These synthetic experiments do not count toward the physical accuracy target.
+
+All 168 checks passed on the unlocked desktop with the edit guard and vault switching changes. Context had the keyboard on a cold, running and hidden launch. A fresh Servitor client replayed the same request, leaving one editable sourced note. The prompt kept focus during an offer and Escape restored the prior note, scroll, selection and focus. The separate client waited through a failed save, then skipped the crossed-out step after saving. Undo arrived 576 ms after typing and preserved the later edit. Both simulated references matched (29 ms maximum gap). The temporary app and URL handler were cleaned up. This run preceded the Void recovery and file watcher changes. It used scripted actions and synthetic speech timing.
+
+The 266 focused tests in 13 suites passed, including the previously failing retry and Library switch checks. The retry cases covered permission revocation and a parent checked while waiting.
+
+Two expanded runs reproduced a failure when another editor saved and renamed a note during the wait. The reader assigned a new ID because the save had replaced the file. Both runs also showed a locked note still signaling edits after a Library vault switch. The follow-up checks retain the old store deliberately, verify recovery on disk and require the same ID in a fresh workspace after the rename.
+
+The disposable pair with the unsaved edit guard passed 145 checks. A separate MCP process waited through a failed save. After the file became writable, review skipped Price, returned Access and left two reviews and one summary. The other plan produced one draft across retries and stopped before Send. Undo arrived 579 ms after typing and kept the later text. Both simulated references matched in order (30 ms maximum gap). Cleanup passed. The locked desktop left 25 checks undecided. This run preceded the change to release the old workspace on a vault switch.
+
+Reproduced the unsaved strikeout on `843566b1`: a second workspace saved the first reply and returned Price or Draft: Price before autosave and after a failed save. The first fix passed 223 tests in 33 suites. The expanded run passed 330 tests in 38 suites, including composition, dragging, failed saves, vault switching, stalled Keep and independent editors.
+
+Servitor `a33c926` passed 93 focused tests in 12 suites, including failed corrections, spoken authorization and preserving unrelated tasks. Paired with Context `843566b1`, 141 checks passed and 25 keyboard checks needed an unlocked screen. Undo arrived 571 ms after typing, both simulated references matched in order (28 ms maximum gap), and one draft survived the retry before the caller paused at Send. Cleanup passed. The plan check used a saved strikeout.
 
 The full repeat at `843566b1` passed 3,325 tests in 410 suites with zero issues. All 12 processes reported results. The earlier picture-cost, private-header and Stretch failures were clear in this run.
 

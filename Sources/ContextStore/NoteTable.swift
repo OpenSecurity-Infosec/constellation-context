@@ -5,6 +5,14 @@ import Foundation
 /// something kept apart. A pad may have ten thousand notes, and what is asked
 /// for on each key or each save must not go through all of them.
 struct NoteTable {
+    private let edits: PlanEdits
+
+    init(edits: PlanEdits) { self.edits = edits }
+
+    mutating func releaseEdits() {
+        for id in dirty { edits.setPending(false, for: id) }
+    }
+
     private var all: [UUID: NoteStore.Entry] = [:]
     /// By the full path of the file.
     private(set) var byPath: [String: UUID] = [:]
@@ -36,7 +44,11 @@ struct NoteTable {
             if let old, byPath[old] == id { byPath[old] = nil }
             if let path { byPath[path] = id }
         }
-        if entry?.dirty == true { dirty.insert(id) } else { dirty.remove(id) }
+        if entry?.dirty == true {
+            if dirty.insert(id).inserted { edits.setPending(true, for: id) }
+        } else if dirty.remove(id) != nil {
+            edits.setPending(false, for: id)
+        }
         if entry?.doubt.map({ !$0.isSettled }) == true { inDoubt.insert(id) } else { inDoubt.remove(id) }
         if live != nil { touched.insert(id) }
     }

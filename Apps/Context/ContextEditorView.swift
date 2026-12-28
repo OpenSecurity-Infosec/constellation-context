@@ -588,6 +588,7 @@ final class ContextTextView: NSTextView {
     var isMouseDragging = false { didSet { mouseChanged() } }
     var isMouseBusy: Bool { isMouseSelecting || isMouseDragging }
     private var editWaits = false
+    var onProvisionalEdit: ((Bool) -> Void)?
     /// The mouse is done here; what waited can go in.
     var onMouseUp: (() -> Void)?
     var onCaret: ((Int) -> Void)?
@@ -833,7 +834,13 @@ final class ContextTextView: NSTextView {
         vim?.refresh()
         // Also when nothing changed: an outside change may have waited for
         // the input method to finish.
-        if isMouseBusy { editWaits = true } else { onChange?(new) }
+        if isMouseBusy {
+            editWaits = true
+            onProvisionalEdit?(true)
+        } else {
+            onChange?(new)
+            onProvisionalEdit?(false)
+        }
         onCaret?(selectedRange().location)
         checkSlashTrigger()
         guard !edit.isEmpty else { return nil }
@@ -854,6 +861,7 @@ final class ContextTextView: NSTextView {
         guard editWaits else { return }
         editWaits = false
         onChange?(page)
+        if !hasMarkedText() { onProvisionalEdit?(false) }
     }
 
     /// For leaving the note, whatever the mouse is doing.
@@ -1029,6 +1037,7 @@ final class ContextTextView: NSTextView {
         // The line it was on has lost its paragraph style.
         refreshStyling()
         onComposing?(false)
+        if !editWaits { onProvisionalEdit?(false) }
     }
 
     override func paste(_ sender: Any?) {
@@ -1076,6 +1085,7 @@ final class ContextTextView: NSTextView {
         replacementRange: NSRange
     ) {
         let range = upToDate(replacementRange)
+        onProvisionalEdit?(true)
         edit { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: range) }
         onComposing?(hasMarkedText())
     }
