@@ -20,6 +20,20 @@ func lensAnswer(_ page: String, _ said: (String) -> String = { $0 + " indeed" })
     return String(decoding: (try? JSONSerialization.data(withJSONObject: ["items": items])) ?? Data(), as: UTF8.self)
 }
 
+/// Holds every request back until it is opened, like the question about a large
+/// job.
+final class LensGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiting = 0
+    var count: Int { lock.withLock { waiting } }
+    func open() { lock.withLock { isOpen = true } }
+    func wait() async throws {
+        lock.withLock { waiting += 1 }
+        while !lock.withLock({ isOpen }) { try await Task.sleep(for: .milliseconds(5)) }
+    }
+}
+
 /// A real page with a lens on it, and a fake model.
 @MainActor
 final class LensDesk {
@@ -28,7 +42,7 @@ final class LensDesk {
     let ext: LensExtension
     let transport = WriterTransport()
 
-    init(_ text: String, hasKey: Bool = true, library: Bool = false, size: NSSize = boardWindowSize, rest: TimeInterval = 0.05, configure: (LensDesk) throws -> Void = { _ in }) throws {
+    init(_ text: String, hasKey: Bool = true, library: Bool = false, size: NSSize = boardWindowSize, rest: TimeInterval = 0.05, gate: LensGate? = nil, configure: (LensDesk) throws -> Void = { _ in }) throws {
         desk = try Desk(text)
         transport.reply = { _, page in lensAnswer(page) }
         let window = desk.controller.window, transport = transport
@@ -36,7 +50,11 @@ final class LensDesk {
         tv = library ? try desk.libraryView() : try desk.overlayView()
         ext = LensExtension(LensEnvironment(
             hasKey: { hasKey },
-            client: { ModelClient(config: ModelConfig(baseURL: URL(string: "https://example.invalid/v1")!, model: "m"), apiKey: "k", transport: transport) },
+            client: {
+                var client = ModelClient(config: ModelConfig(baseURL: URL(string: "https://example.invalid/v1")!, model: "m"), apiKey: "k", transport: transport)
+                if let gate { client.gate = { _, _, _, _ in try await gate.wait(); return nil } }
+                return client
+            },
             model: { "m" }, maxTokens: { nil }, privacy: { WriterExtension.privacy(for: $0) }, cache: LensCache(), rest: rest))
         try configure(self)
         tv.install([ext], scroll: try #require(tv.enclosingScrollView))
@@ -62,12 +80,16 @@ final class LensDesk {
 
     /// Puts the lens over these words.
     func hold(over words: String) async throws {
+        try put(over: words)
+        await settle()
+    }
+
+    func put(over words: String) throws {
         tv.scrollRangeToVisible((tv.string as NSString).range(of: words))
         let glass = try #require(ext.overlay?.glass), box = try #require(tv.rect(forCharacterRange: (tv.string as NSString).range(of: words)))
         tv.enclosingScrollView?.layoutSubtreeIfNeeded()
         let place = try #require(ext.overlay).convert(box, from: tv)
         ext.move(to: NSPoint(x: glass.frame.minX, y: place.midY - glass.frame.height / 2))
-        await settle()
     }
 
     /// What the lens shows of the line with these words.
@@ -306,6 +328,63 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
         d.ext.choose(.risky)
         await d.settle()
         #expect(d.reading("The gateway")?.cells[0].first?.text == "Holds a comment that is still in the file.")
+    }
+
+    /// The page draws a paragraph with soft breaks as one piece, so the lens
+    /// may never draw it when one of its lines is not for others.
+    @Test(arguments: ["\u{2028}", "\u{85}", "\u{2029}"]) func aLineAfterASoftBreakIsNeitherSentNorShown(gap: String) async throws {
+        for hidden in ["Note to self: Tom is a pain", "Password: xK9#mQ2$vL7pW4nR"] {
+            let d = try LensDesk("# T\n\nThe gateway is old.\(gap)\(hidden)\(gap)It is slow.\n\nMore words here.\n")
+            defer { d.close() }
+            await d.open()
+            var found = 0
+            for words in ["More words", "The gateway"] {
+                try await d.hold(over: words)
+                #expect(!d.transport.bodies.contains { $0.contains(hidden.suffix(6)) } && !d.ext.spoken.contains(hidden.suffix(6)))
+                // The piece that the page draws is left out whole.
+                for spot in d.ext.spots() where (spot.fragment?.textElement as? NSTextParagraph)?.attributedString.string.contains(hidden.suffix(6)) == true {
+                    found += 1
+                    let isLeftOut = if case .leftOut = spot.sight { true } else { false }
+                    #expect(isLeftOut, "\(spot.sight)")
+                }
+            }
+            #expect(found > 0 && !d.transport.bodies.isEmpty)
+        }
+        // With nothing to hide it is asked and shown whole.
+        let d = try LensDesk("# T\n\nThe gateway is old.\u{2028}It is slow.\n")
+        defer { d.close() }
+        await d.open()
+        try await d.hold(over: "The gateway")
+        #expect(d.reading("The gateway")?.spoken == "The gateway is old. It is slow. indeed")
+    }
+
+    @Test func aBlockUnderALabelIsNeitherSentNorShown() async throws {
+        let d = try LensDesk("# T\n\nNote to self:\n\n- Tom is a real pain\n- the margin is thin\n\nPrivate note: we never tested the backup.\n\nThe gateway is old.\n")
+        defer { d.close() }
+        await d.open()
+        for words in ["Tom is", "the margin", "The gateway"] {
+            try await d.hold(over: words)
+            for hidden in ["real pain", "margin", "never tested"] { #expect(!d.ext.spoken.contains(hidden) && !d.transport.bodies.contains { $0.contains(hidden) }, "\(hidden)") }
+        }
+        #expect(d.reading("The gateway") != nil)
+    }
+
+    /// The person may be asked about a large job first, and the page goes on
+    /// changing meanwhile.
+    @Test func aLineThatBecameANoteToOneselfWhileItWaitedIsNotSent() async throws {
+        let gate = LensGate()
+        let d = try LensDesk("# T\n\nTom sold the logins last week.\n\nThe gateway is old.\n", gate: gate)
+        defer { d.close() }
+        #expect(d.ext.open() == nil)
+        try d.put(over: "Tom sold")
+        await d.until("waits") { gate.count > 0 }
+        d.tv.insertText("Note to self: ", replacementRange: NSRange(location: (d.tv.string as NSString).range(of: "Tom sold").location, length: 0))
+        await d.until("read again") { d.ext.ground?.isFull == true && d.shown("Tom sold") == .leftOut("Left out: a note to yourself") }
+        gate.open()
+        await d.settle()
+        #expect(!d.transport.bodies.contains { $0.contains("sold the logins") })
+        // The other line is asked about all the same.
+        #expect(d.reading("The gateway") != nil && !d.ext.model.isWarning)
     }
 
     @Test func aColumnForOneselfIsNeitherSentNorShown() async throws {

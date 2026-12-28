@@ -121,7 +121,7 @@ struct LensRequest {
         guard let index = passage.openWords.firstIndex(where: { $0.contains(quote) }) else { return .differs }
         // What it says about them has no number, name or severity of its own.
         let said = LensGuard.facts(why, known: known), page = LensGuard.facts(passage.words, known: known.union(said.names))
-        guard Set(said.amounts).isSubset(of: page.amounts), Set(said.names).isSubset(of: page.names), Set(said.marks).isSubset(of: page.marks),
+        guard Set(said.amounts).isSubset(of: page.amounts), Set(said.dates).isSubset(of: page.dates), Set(said.names).isSubset(of: page.names), Set(said.marks).isSubset(of: page.marks),
               Set(LensGuard.technical(why).paths).isSubset(of: LensGuard.technical(passage.words).paths) else { return .differs }
         return .reading(Self.reading(passage, marking: quote, in: index, why: why))
     }

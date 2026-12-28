@@ -1,20 +1,24 @@
 import Foundation
 import NaturalLanguage
 
-/// Holds what a model wrote against the page: every number, name and severity
+/// Holds what a model wrote against the page: every number, date, name and severity
 /// of the passage is in it, in the same order, and no other. Code decides
 /// this, not the model. When in doubt the answer is refused, and the lens
 /// shows the page's own words.
 ///
-/// What it can't see is a claim that is wrong without one of the three:
-/// "is not reachable" for "is reachable". Nor a name that looks like any other
-/// word: "tom" in small letters, or a company called Apple at the start of a
-/// sentence, on a page that has it nowhere else.
+/// What it can't see is a claim that is wrong without one of these: "is not
+/// reachable" for "is reachable". Nor a name that looks like any other word:
+/// "tom" in small letters, or a company called Apple at the start of a
+/// sentence, on a page that has it nowhere else. And "one" counts only before
+/// a unit. In German every capitalised word that `GermanWords` doesn't know is
+/// taken for a name, so there more lines keep the page's own words.
 public enum LensGuard {
     /// What must be the same.
     struct Facts: Equatable {
         /// Numbers with what they count, and severities, in order.
         var amounts: [String]
+        /// Months and days of the week, in order.
+        var dates: [String] = []
         /// Each once, in the order they come up.
         var names: [String]
         /// Servers, accounts, files and addresses, in small letters.
@@ -31,7 +35,9 @@ public enum LensGuard {
     }
 
     static func facts(_ text: String, known: Set<String>) -> Facts {
-        Facts(amounts: amounts(text), names: names(text, known: known), marks: technical(text).marks)
+        // "ü" may be one letter or two.
+        let text = text.precomposedStringWithCanonicalMapping
+        return Facts(amounts: amounts(text), dates: dates(text).map(\.name), names: names(text, known: known), marks: technical(text).marks)
     }
 
     /// The words that can only be names, wherever they stand on the page, and
@@ -39,7 +45,7 @@ public enum LensGuard {
     public static func names(ofPage text: String) -> Set<String> {
         var found: Set<String> = []
         // In German every noun has a capital letter.
-        let isGerman = NLLanguageRecognizer.dominantLanguage(for: String(text.prefix(2_000))) == .german
+        let isGerman = Self.isGerman(String(text.prefix(2_000)))
         var number = 0, isInHeader = false, title: String?
         text.enumerateLines { line, _ in
             // Stars and brackets before a word would make it a name.
@@ -51,8 +57,7 @@ public enum LensGuard {
                 if parts.count == 2, clientKeys.contains(parts[0].lowercased()) { found.formUnion(Self.words(String(parts[1])).filter { !$0.isTerm }.map(\.text)) }
             } else if title == nil, words.contains(where: \.isLetter) { title = words }
             for word in Self.words(words) where !word.isTerm {
-                let isOne = isGerman ? !word.isAmbiguous && word.text.dropFirst().contains(where: \.isUppercase) : !word.isAmbiguous || !Vocabulary.has(word.text)
-                if isOne { found.insert(word.text) }
+                if isGerman ? isGermanName(word, in: words as NSString) : !word.isAmbiguous || !Vocabulary.has(word.text) { found.insert(word.text) }
             }
         }
         guard !isGerman, let title else { return found }
@@ -82,6 +87,13 @@ public enum LensGuard {
         for unit in ["second", "minute", "hour", "day", "week", "month", "year", "dollar", "pound", "thousand", "million", "billion"] {
             (all[unit], all[unit + "s"]) = (unit, unit)
         }
+        for (unit, words) in [
+            "second": "sekunde sekunden sek", "minute": "minuten", "hour": "stunde stunden std", "day": "tag tage tagen tages", "week": "woche wochen",
+            "month": "monat monate monaten monats", "year": "jahr jahre jahren jahres", "%": "prozent", "uhr": "uhr", "pound": "pfund", "franken": "franken",
+            // A German "Billion" is another number than an English one, and a
+            // "Milliarde" is none of the two.
+            "thousand": "tausend", "million": "millionen mio", "milliarde": "milliarde milliarden mrd", "billionen": "billionen",
+        ] { for word in words.split(separator: " ") { all[String(word)] = unit } }
         return all
     }()
 
@@ -89,15 +101,48 @@ public enum LensGuard {
     private static let stuck = ["d": "day", "h": "hour", "s": "second", "w": "week", "y": "year"]
 
     private static let spelled: [String: String] = {
-        var all = [
-            "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10", "eleven": "11", "twelve": "12",
-            "thirteen": "13", "fourteen": "14", "fifteen": "15", "sixteen": "16", "seventeen": "17", "eighteen": "18", "nineteen": "19", "twenty": "20",
-            "thirty": "30", "forty": "40", "fifty": "50", "sixty": "60", "seventy": "70", "eighty": "80", "ninety": "90", "dozen": "12",
-            "second": "2 nd", "third": "3 rd", "fourth": "4 th", "fifth": "5 th", "sixth": "6 th", "seventh": "7 th", "eighth": "8 th", "ninth": "9 th", "tenth": "10 th",
-        ]
-        for word in ["hundred", "thousand", "million", "billion", "half", "twice", "double", "triple"] { all[word] = word }
+        var all: [String: String] = ["zero": "0", "dozen": "12", "dutzend": "12", "eins": "1", "zwo": "2", "null": "0"]
+        let small = ["ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+        let ones = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"], tens = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+        let places = ["first": "1 st", "second": "2 nd", "third": "3 rd", "fourth": "4 th", "fifth": "5 th", "sixth": "6 th", "seventh": "7 th", "eighth": "8 th", "ninth": "9 th"]
+        for (index, word) in ones.enumerated().dropFirst() { all[word] = "\(index + 1)" }
+        for (index, word) in small.enumerated() { (all[word], all[word + "th"]) = ("\(index + 10)", "\(index + 10) th") }
+        all["twelfth"] = "12 th"
+        // "First" alone counts nothing: "First, sign in."
+        for (word, value) in places where word != "first" { all[word] = value }
+        for (index, ten) in tens.enumerated() {
+            let value = "\((index + 2) * 10)"
+            all[ten] = value
+            all[String(ten.dropLast()) + "ieth"] = value + " th"
+            for gap in ["-", " "] {
+                for (one, word) in ones.enumerated() { all[ten + gap + word] = "\((index + 2) * 10 + one + 1)" }
+                for (word, value) in places { all[ten + gap + word] = "\(index + 2)" + value }
+            }
+        }
+        for word in ["hundred", "thousand", "million", "billion", "half", "twice", "double", "triple", "once", "quarter", "quarters", "thirds", "fifths", "tenths",
+                     "dozens", "hundreds", "thousands", "millions", "billions", "trillion", "trillions", "drittel", "viertel"] { all[word] = word }
+
+        let eins = ["ein", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun"]
+        var german = ["zehn": 10, "elf": 11, "zwölf": 12, "dreizehn": 13, "vierzehn": 14, "fünfzehn": 15, "sechzehn": 16, "siebzehn": 17, "achtzehn": 18, "neunzehn": 19]
+        for (index, word) in eins.enumerated().dropFirst() { german[word] = index + 1 }
+        for (word, value) in ["zwanzig": 20, "dreißig": 30, "dreissig": 30, "vierzig": 40, "fünfzig": 50, "sechzig": 60, "siebzig": 70, "achtzig": 80, "neunzig": 90] {
+            german[word] = value
+            for (one, first) in eins.enumerated() { german[first + "und" + word] = value + one + 1 }
+        }
+        for (word, value) in german { (all[word], all[word + "tausend"]) = ("\(value)", "\(value) thousand") }
+        for (index, word) in eins.enumerated() { (all[word + "hundert"], all[word + "hunderttausend"]) = ("\(index + 1) hundred", "\(index + 1) hundred thousand") }
+        let endings = ["e", "en", "er", "es", "em"]
+        for (stem, value) in ["zweit": "2 nd", "dritt": "3 rd", "viert": "4 th", "fünft": "5 th", "sechst": "6 th", "siebt": "7 th", "acht": "8 th", "neunt": "9 th", "zehnt": "10 th", "halb": "half", "doppelt": "double"] {
+            for ending in endings { all[stem + ending] = value }
+        }
+        for (word, value) in ["hundert": "hundred", "tausend": "thousand", "hunderte": "hundreds", "hunderten": "hundreds", "tausende": "thousands", "tausenden": "thousands", "millionen": "millions",
+                              "milliarde": "milliarde", "milliarden": "milliarden", "billionen": "billionen", "dutzende": "dozens", "dutzenden": "dozens", "halb": "half", "hälfte": "half", "doppelt": "double",
+                              "anderthalb": "1.5", "eineinhalb": "1.5", "einmal": "once", "zweimal": "twice", "dreimal": "3 mal", "viermal": "4 mal", "fünfmal": "5 mal", "zehnmal": "10 mal"] { all[word] = value }
         return all
     }()
+
+    /// They count only before a unit: "one day", but not "the one that matters".
+    private static let ones: Set<String> = ["one", "ein", "eine", "einen", "einer", "einem", "eines"]
 
     /// Each with the endings that German gives it. "Higher" is none: more
     /// traffic is no severity.
@@ -114,32 +159,53 @@ public enum LensGuard {
 
     private static let amount: NSRegularExpression? = {
         func any(_ words: some Sequence<String>) -> String { words.sorted { ($0.count, $0) > ($1.count, $1) }.map(NSRegularExpression.escapedPattern).joined(separator: "|") }
-        let unit = "(?:[\\s\\u00A0-]?(" + any(units.keys) + ")(?![\\p{L}\\p{N}]))?"
+        // "12 million euros" has two of them.
+        func unit(_ name: String) -> String {
+            let one = any(units.keys)
+            return "[\\s\\u00A0-]?(?<\(name)>" + one + ")(?![\\p{L}\\p{N}])(?:[\\s\\u00A0-](?<\(name)b>" + one + ")(?![\\p{L}\\p{N}]))?"
+        }
         return try? NSRegularExpression(
-            pattern: "((?<![\\p{L}\\p{N}])[-−–](?=[$€£¥]?[0-9]))?([$€£¥]\\s?)?([0-9]+(?:[.,:][0-9]+)*)(\\s?[%€$£¥])?(?:" + unit.dropLast() + "|([\\p{L}]+))?"
-                + "|(?<![\\p{L}\\p{N}])(" + any(spelled.keys) + "|one)(?![\\p{L}\\p{N}])" + unit
-                + "|(?<![\\p{L}\\p{N}])(" + any(severities.keys) + ")(?![\\p{L}\\p{N}])",
+            pattern: "(?<sign>(?<![\\p{L}\\p{N}])[-−–](?=[$€£¥]?[0-9]))?(?<money>[$€£¥]\\s?)?(?<digits>[0-9]+(?:[.,:][0-9]+)*)(?<behind>\\s?[%€$£¥])?(?:" + unit("unit") + "|(?<stuck>[\\p{L}]+))?"
+                + "|(?<![\\p{L}\\p{N}])(?<word>" + any(Array(spelled.keys) + ones) + ")(?![\\p{L}\\p{N}])(?:" + unit("count") + ")?"
+                // "½", and all that is no digit but a number.
+                + "|(?<part>\\p{No})(?:" + unit("piece") + ")?"
+                + "|(?<![\\p{L}\\p{N}])(?<severity>" + any(severities.keys) + ")(?![\\p{L}\\p{N}])",
             options: .caseInsensitive)
     }()
 
-    static func amounts(_ text: String) -> [String] {
-        let ns = text as NSString
-        return (amount?.matches(in: text, range: NSRange(location: 0, length: ns.length)) ?? []).compactMap { match in
-            func group(_ index: Int) -> String? {
-                let range = match.range(at: index)
+    static func amounts(_ text: String) -> [String] { found(text).map(\.value) }
+
+    private static func found(_ text: String) -> [(range: NSRange, value: String)] {
+        // The hyphen that never breaks is one like any other.
+        let ns = text.replacingOccurrences(of: "\u{2011}", with: "-") as NSString
+        return (amount?.matches(in: ns as String, range: NSRange(location: 0, length: ns.length)) ?? []).compactMap { match in
+            func group(_ name: String) -> String? {
+                let range = match.range(withName: name)
                 return range.location == NSNotFound ? nil : ns.substring(with: range).trimmingCharacters(in: .whitespaces).lowercased()
             }
-            if let severity = group(9) { return severities[severity] ?? severity }
-            if let digits = group(3) {
-                let money = [group(2), group(4)].compactMap { $0 }.first.map { ["$": "dollar", "€": "euro", "£": "pound", "¥": "yen"][$0] ?? $0 }
-                let behind = group(6).map { $0 == "m" && money != nil ? "million" : stuck[$0] ?? $0 }
-                return (group(1) == nil ? "" : "-") + [plain(digits), money, group(5).map { units[$0] ?? $0 } ?? behind].compactMap { $0 }.joined(separator: " ")
+            func count(_ name: String) -> [String] { [group(name), group(name + "b")].compactMap { $0 }.map { units[$0] ?? $0 } }
+            func value(_ first: String, _ what: [String]) -> (range: NSRange, value: String) { (range: match.range, value: ([first] + what.sorted()).joined(separator: " ")) }
+            if let severity = group("severity") { return (range: match.range, value: severities[severity] ?? severity) }
+            if let digits = group("digits") {
+                let money = (group("money") ?? group("behind")).map { ["$": "dollar", "€": "euro", "£": "pound", "¥": "yen"][$0] ?? $0 }
+                let letters = group("stuck").map { $0 == "m" && money != nil ? "million" : stuck[$0] ?? $0 }
+                return value((group("sign") == nil ? "" : "-") + plain(digits), [money, letters].compactMap { $0 } + count("unit"))
             }
-            guard let word = group(7) else { return nil }
-            let unit = group(8).map { units[$0] ?? $0 }
-            // "One" alone counts nothing: "the one that matters".
-            if word == "one" { return unit.map { "1 " + $0 } }
-            return [spelled[word] ?? word, unit].compactMap { $0 }.joined(separator: " ")
+            if let part = group("part") { return value(["½": "half", "¼": "quarter"][part] ?? part, count("piece")) }
+            guard let word = group("word") else { return nil }
+            let what = count("count"), before = ns.substring(to: match.range.location).suffix(24).lowercased()
+            let after = ns.substring(from: NSMaxRange(match.range(withName: "word"))).prefix(24).lowercased()
+            if ones.contains(word) {
+                let isRest = before.range(of: "(?:hundred|thousand|million|billion)(?:\\s+and)?\\s+$", options: .regularExpression) != nil
+                if what.isEmpty, !isRest { return nil }
+                return value("1", what)
+            }
+            // "Once you sign in" and "at once" count nothing.
+            if word == "once", before.hasSuffix("at ") || after.range(of: "^\\s+(?:the|you|your|it|its|they|their|we|he|she|this|that|these|those|someone|anyone|inside|logged|signed)\\b", options: .regularExpression) != nil { return nil }
+            // Nor do a zero-day, zero trust and a null pointer.
+            if word == "zero", after.range(of: "^(?:-day|[\\s-](?:day|trust|knowledge|touch))\\b", options: .regularExpression) != nil { return nil }
+            if word == "null", !isGerman(text) { return nil }
+            return value(spelled[word] ?? word, what)
         }
     }
 
@@ -147,6 +213,62 @@ public enum LensGuard {
     private static func plain(_ digits: String) -> String {
         let parts = digits.split(separator: ",", omittingEmptySubsequences: false)
         return parts.count > 1 && parts.dropFirst().allSatisfy { $0.prefix { $0.isNumber }.count == 3 } ? parts.joined() : digits
+    }
+
+    // MARK: - Months and days
+
+    /// In small letters too: "due on friday".
+    private static let calendar: [String: String] = {
+        var all: [String: String] = [:]
+        for (name, words) in [
+            "monday": "montag", "tuesday": "dienstag", "wednesday": "mittwoch", "thursday": "donnerstag", "friday": "freitag", "saturday": "samstag sonnabend", "sunday": "sonntag",
+        ] { for word in [name] + words.split(separator: " ").map(String.init) { (all[word], all[word + "s"]) = (name, name) } }
+        for (name, words) in [
+            "january": "januar jänner", "february": "februar feber", "march": "märz", "april": "", "may": "mai", "june": "juni", "july": "juli", "august": "", "september": "", "october": "oktober",
+            "november": "", "december": "dezember",
+        ] { for word in [name] + words.split(separator: " ").map(String.init) { all[word] = name } }
+        return all
+    }()
+
+    /// Only beside a number, or they are other words or names.
+    private static let shortDates: [String: String] = [
+        "jan": "january", "feb": "february", "mar": "march", "mär": "march", "mrz": "march", "apr": "april", "jun": "june", "jul": "july", "aug": "august", "sep": "september", "sept": "september",
+        "oct": "october", "okt": "october", "nov": "november", "dec": "december", "dez": "december",
+        "mon": "monday", "tue": "tuesday", "tues": "tuesday", "wed": "wednesday", "thu": "thursday", "thur": "thursday", "thurs": "thursday", "fri": "friday", "sat": "saturday", "sun": "sunday",
+    ]
+
+    private static let date = try? NSRegularExpression(
+        pattern: "(?<!\\p{L})(?:" + (Array(calendar.keys) + shortDates.keys).sorted { ($0.count, $0) > ($1.count, $1) }.joined(separator: "|") + ")(?!\\p{L})", options: .caseInsensitive)
+
+    /// The months and days of the week in a text. "March" and "may" are words
+    /// too, so what stands around them decides.
+    static func dates(_ text: String) -> [(name: String, range: NSRange)] {
+        let ns = text as NSString
+        return (date?.matches(in: text, range: NSRange(location: 0, length: ns.length)) ?? []).compactMap { match in
+            let word = ns.substring(with: match.range), small = word.lowercased(), end = NSMaxRange(match.range)
+            let start = max(0, match.range.location - 16), before = ns.substring(with: NSRange(location: start, length: match.range.location - start))
+            let after = ns.substring(with: NSRange(location: end, length: min(24, ns.length - end)))
+            func has(_ text: String, _ pattern: String) -> Bool { text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil }
+            let next = after.first?.isWhitespace == true ? String(after.drop(while: \.isWhitespace).prefix(while: \.isLetter)).lowercased() : ""
+            let isBeforeNumber = has(after, "^\\.?,?\\s*(?:the\\s+)?[0-9]") || spelled[next]?.first?.isNumber == true
+            let isAfterNumber = has(before, "[0-9](?:st|nd|rd|th|\\.)?\\s*(?:of\\s+)?$")
+            let isAfterWord = has(before, "(?<!\\p{L})(?:in|by|since|until|till|from|of|before|after|during|early|late|mid|last|next|through|between|on)[\\s-]+$")
+            let isCapital = word.first?.isUppercase == true
+            if let name = shortDates[small] {
+                guard isBeforeNumber || isAfterNumber else { return nil }
+                return (name: name, range: match.range)
+            }
+            guard let name = calendar[small] else { return nil }
+            if small == "march", !isCapital, !isBeforeNumber, !isAfterNumber, !isAfterWord { return nil }
+            if small == "may" {
+                // "May was quiet" and "the May release", but not "May expose it".
+                let goesOn = next.isEmpty || ["is", "was", "will", "has", "and", "or", "to", "until"].contains(next)
+                let isMonth = isBeforeNumber || isAfterWord || (isAfterNumber && (isCapital || goesOn))
+                    || (isCapital && (goesOn || (!beginsSentence(match.range.location, in: ns) && after.drop(while: \.isWhitespace).first?.isLowercase == true)))
+                if !isMonth { return nil }
+            }
+            return (name: name, range: match.range)
+        }
     }
 
     // MARK: - Names
@@ -160,12 +282,6 @@ public enum LensGuard {
         "IPS", "SIEM", "EDR", "WI-FI", "WIFI", "OK", "AM", "PM", "POC", "FAQ", "TV", "SPF", "DKIM", "DMARC", "SNMP", "NTP", "RSA", "AES", "MD5", "SHA",
     ]
 
-    /// Names in small letters too: "due on friday". Not "march" and "may".
-    private static let days: Set<String> = [
-        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
-        "january", "february", "april", "june", "july", "august", "september", "october", "november", "december",
-    ]
-
     struct Word: Equatable {
         var text: String
         var range: NSRange
@@ -176,23 +292,24 @@ public enum LensGuard {
 
     private static let wordPattern = try? NSRegularExpression(pattern: "[\\p{L}][\\p{L}\\p{N}]*(?:[’'&-][\\p{L}\\p{N}]+)*")
 
-    /// The words with a capital letter in them, but for the severities, and
-    /// the days and months.
+    /// The words with a capital letter in them, but for the severities, the
+    /// numbers, the days and the months.
     static func words(_ text: String) -> [Word] {
         guard let wordPattern else { return [] }
         let ns = text as NSString
+        let dates = dates(text).map(\.range)
         let all = wordPattern.matches(in: text, range: NSRange(location: 0, length: ns.length)).map(\.range)
         let long = all.filter { $0.length >= 4 }
         // In a Heading Written Like This a capital says nothing.
         let capitals = long.count { ns.substring(with: $0).first?.isUppercase == true }
         let isTitled = long.count >= 3 && capitals * 10 >= long.count * 7
         return all.compactMap { range in
+            guard !dates.contains(where: { NSIntersectionRange($0, range).length > 0 }) else { return nil }
             var word = ns.substring(with: range)
             for ending in ["'s", "’s", "'", "’"] where word.hasSuffix(ending) { word = String(word.dropLast(ending.count)); break }
             let small = word.lowercased(), length = (word as NSString).length
-            if days.contains(small) { return Word(text: small.capitalized, range: NSRange(location: range.location, length: length), isAmbiguous: false, isTerm: false) }
             guard word != small, !["I", "I'm", "I’m", "I'll", "I’ll", "I'd", "I’d", "I've", "I’ve"].contains(word),
-                  severities[small] == nil, spelled[small] == nil, small != "one", units[small] == nil else { return nil }
+                  severities[small] == nil, spelled[small] == nil, !ones.contains(small), units[small] == nil else { return nil }
             let letters = word.filter(\.isLetter)
             // IBM and SonicWall are what they are anywhere; "Password" isn't.
             let isOwn = letters.count > 1 && letters.allSatisfy(\.isUppercase)
@@ -216,14 +333,25 @@ public enum LensGuard {
         let words = words(text)
         guard !words.isEmpty else { return [] }
         let tagged = words.contains { $0.isAmbiguous && !known.contains($0.text) } ? tagged(text, .nameType, [.personalName, .placeName, .organizationName]) : []
-        let isGerman = (words.count > 2 || text.contains { "äöüßÄÖÜ".contains($0) }) && NLLanguageRecognizer.dominantLanguage(for: text) == .german
+        let isGerman = (words.count > 2 || text.contains { "äöüßÄÖÜ".contains($0) }) && Self.isGerman(text)
         var out: [String] = []
         for word in words where !word.isTerm {
             let isName = known.contains(word.text) || tagged.contains { NSIntersectionRange($0, word.range).length > 0 }
-                || (isGerman ? !word.isAmbiguous && word.text.dropFirst().contains(where: \.isUppercase) : !word.isAmbiguous || !Vocabulary.has(word.text))
+                || (isGerman ? isGermanName(word, in: text as NSString) : !word.isAmbiguous || !Vocabulary.has(word.text))
             if isName, !out.contains(word.text) { out.append(word.text) }
         }
         return out
+    }
+
+    private static func isGerman(_ text: String) -> Bool { NLLanguageRecognizer.dominantLanguage(for: text) == .german }
+
+    /// A name is what isn't known as a German word, and whatever stands after
+    /// "Herr" or "Firma".
+    private static func isGermanName(_ word: Word, in text: NSString) -> Bool {
+        if !word.isAmbiguous, word.text.dropFirst().contains(where: \.isUppercase) { return true }
+        let start = max(0, word.range.location - 24), before = text.substring(with: NSRange(location: start, length: word.range.location - start))
+        if before.range(of: "(?<!\\p{L})(?:Herrn?|Frau|Firma|Familie|Dr\\.|Prof\\.|Kolleg(?:e|en|in)|Kund(?:e|en|in))\\s+(?:\\p{Lu}[\\p{L}.-]*\\s+)?$", options: .regularExpression) != nil { return true }
+        return !GermanWords.has(word.text, isFirst: word.isAmbiguous)
     }
 
     /// The words that macOS takes for one of these: a person, a noun.
@@ -290,11 +418,10 @@ public enum LensGuard {
         "re", "co", "un", "pre", "non", "anti", "de", "ex", "sub", "semi", "multi", "auth", "admin", "wi", "fi", "app", "apps", "info", "id", "ip", "it", "up", "in", "on", "to", "so", "vpn", "api", "url", "ssh", "tls", "ssl",
     ]
 
-    /// Numbers, names and severities, to tell the model what to keep.
+    /// Numbers, dates, names and severities, to tell the model what to keep.
     static func toKeep(_ text: String, known: Set<String>) -> [String] {
         let ns = text as NSString
-        let amounts = (amount?.matches(in: text, range: NSRange(location: 0, length: ns.length)) ?? []).map { ns.substring(with: $0.range) }.filter { $0.lowercased() != "one" }
-        return amounts + names(text, known: known) + technical(text).marks
+        return found(text).map { ns.substring(with: $0.range) } + dates(text).map { ns.substring(with: $0.range) } + names(text, known: known) + technical(text).marks
     }
 }
 
