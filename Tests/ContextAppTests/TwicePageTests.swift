@@ -502,6 +502,27 @@ final class TwiceDesk {
         #expect(d.ext.history.count <= 1)
     }
 
+    /// What a key costs here in a note of 12,000 lines, in processor time and
+    /// with as many lines known as it ever keeps: far too little to feel.
+    @Test func aKeyCostsNextToNothingInALongNote() throws {
+        let d = try TwiceDesk((0..<12_000).map { "\($0) a line with the client in it" }.joined(separator: "\n"))
+        defer { d.close() }
+        let text = try #require(d.tv.textStorage).mutableString
+        var starts: [Int] = [], at = 0
+        for _ in 0..<40 { starts.append(at); at = NSMaxRange(text.lineRange(for: NSRange(location: at, length: 0))) }
+        func hand(_ start: Int) { d.ext.textChanged(edit: TextEdit(changes: [.init(at: start, old: Array("x".utf16), new: [text.character(at: start)])]), by: .hand) }
+        starts.forEach(hand)
+        #expect(d.ext.history.count == HandHistory.most)
+        let began = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        for turn in 0..<1_000 {
+            hand(starts[turn % 40])
+            d.ext.selectionChanged(NSRange(location: starts[turn % 40], length: 0))
+        }
+        let each = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - began) / 1e9
+        print("TWICE \(String(format: "%.3f", each)) ms of processor time for a key")
+        #expect(each < 1)
+    }
+
     /// Random pages, edits by hand and from elsewhere, undo. What the page
     /// must say after a yes is worked out here with plain string calls, line
     /// by line; and ⌘Z must give back every letter.

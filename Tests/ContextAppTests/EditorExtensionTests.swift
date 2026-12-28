@@ -62,7 +62,7 @@ private final class Spy: EditorExtension {
         func who(_ what: () -> Void) -> [HandHistory.Source] { spy.sources = []; what(); return spy.sources }
         #expect(who { desk.type("x", into: tv) } == [.hand])
         #expect(who { tv.insertText("yy", replacementRange: NSRange(location: 0, length: 1)) } == [.hand])
-        #expect(who { tv.deleteBackward(nil) } == [.hand])
+        #expect(who { tv.doCommand(by: #selector(NSResponder.deleteBackward(_:))) } == [.hand], "as the key does it")
         #expect(who { tv.undo(nil) } == [.step])
         #expect(who { tv.redo(nil) } == [.step])
         #expect(who { tv.show(tv.string + "\nmore", asStep: false) } == [.other])
