@@ -40,6 +40,8 @@ struct LensEnvironment {
 /// lens lies still, only for those lines, and is kept.
 @MainActor
 final class LensExtension: EditorExtension {
+    /// A lens was taken up or put away, on any page.
+    nonisolated static let changed = Notification.Name("ContextLensChanged")
     static let hint = "Drag it anywhere. The page underneath never changes."
 
     /// One passage under the lens, or something the page draws over its text.
@@ -86,7 +88,6 @@ final class LensExtension: EditorExtension {
     private var rowIsOpen: [String: Bool] = [:]
     private var checking: Task<Void, Never>?
     private var rows: [String: LensRow] = [:]
-    private var rowWidths: [Int: [CGFloat]] = [:]
     private var drawings: [String: LensDrawing?] = [:]
     private var drawnFor = ""
     static let mostAtOnce = 10_000
@@ -169,6 +170,7 @@ final class LensExtension: EditorExtension {
         settleOnALine(glass)
         view.window?.makeFirstResponder(glass)
         moved()
+        NotificationCenter.default.post(name: Self.changed, object: nil)
         return nil
     }
 
@@ -182,7 +184,7 @@ final class LensExtension: EditorExtension {
         watching = nil
         reading?.cancel()
         checking?.cancel()
-        (checking, rowIsOpen, rows, rowWidths, unanswered) = (nil, [:], [:], [:], [])
+        (checking, rowIsOpen, rows, unanswered) = (nil, [:], [:], [])
         resting?.invalidate()
         rereading?.invalidate()
         for task in asking.values { task.cancel() }
@@ -190,6 +192,7 @@ final class LensExtension: EditorExtension {
         (drawings, columns) = ([:], [:])
         overlay.removeFromSuperview()
         if hadKeys, let textView { window?.makeFirstResponder(textView) }
+        NotificationCenter.default.post(name: Self.changed, object: nil)
     }
 
     /// The width of the page's column and 32 points on each side, with room
@@ -341,7 +344,7 @@ final class LensExtension: EditorExtension {
         guard noteID == note else { return close() }
         drawings = [:]
         columns = [:]
-        (rows, rowWidths) = ([:], [:])
+        rows = [:]
         overlay?.glass.redraw()
         if lines == nil { read() }
     }
@@ -349,7 +352,9 @@ final class LensExtension: EditorExtension {
     func laidOut() {
         guard isOpen else { return }
         // A drawn table lays the page out when its rows are others.
-        (rows, rowWidths) = ([:], [:])
+        rows = [:]
+        // So does the page when what lies at its foot needs more room, or less.
+        if let scroll { overlay?.foot = scroll.contentInsets.bottom }
         overlay?.glass.redraw()
     }
 
@@ -444,17 +449,18 @@ final class LensExtension: EditorExtension {
             let frame = table.host.frame, model = table.model
             guard model.problem == nil, model.total != nil, let metrics = table.host.key as? NoteTableMetrics else { add(frame, .through); continue }
             guard model.look == .table else { add(frame, notForOthers("Left out: a board of notes"), isBoard: true); continue }
-            let shown = model.shown, top = frame.minY + metrics.top, foot = top + CGFloat(shown.count) * metrics.row
+            // A row may have an AI's reasons below it, and then the next is lower.
+            let shown = model.shown, places = model.places(metrics), tops = places.tops.map { frame.minY + $0 }
+            let foot = frame.minY + metrics.top + CGFloat(shown.count) * metrics.row + places.reasonsHeight
             add(NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: metrics.top), .through)
             add(NSRect(x: frame.minX, y: foot, width: frame.width, height: max(0, frame.maxY - foot)), .through)
-            let first = max(0, Int(((seen.minY - top) / metrics.row).rounded(.down))), last = min(shown.count, Int(((seen.maxY - top) / metrics.row).rounded(.up)))
-            guard first < last else { continue }
-            let widths = rowWidths[index] ?? metrics.widths(model)
-            rowWidths[index] = widths
-            for at in first..<last {
-                let key = "\(index)|\(shown[at].path)", row = rows[key] ?? LensRow(shown[at], in: model, metrics, widths: widths)
+            for (at, top) in tops.enumerated() {
+                let end = at + 1 < tops.count ? tops[at + 1] : foot
+                guard end > seen.minY, top < seen.maxY else { continue }
+                let key = "\(index)|\(shown[at].path)", row = rows[key] ?? LensRow(shown[at], in: model, metrics, widths: places.widths)
                 rows[key] = row
-                add(NSRect(x: frame.minX, y: top + CGFloat(at) * metrics.row, width: frame.width, height: metrics.row), sight(row), row: row)
+                add(NSRect(x: frame.minX, y: top, width: frame.width, height: metrics.row), sight(row), row: row)
+                add(NSRect(x: frame.minX, y: top + metrics.row, width: frame.width, height: end - top - metrics.row), notForOthers("Left out: what an AI says of its change"))
             }
         }
         return out

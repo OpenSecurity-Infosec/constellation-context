@@ -365,11 +365,11 @@ final class NoteTableModel {
         return found
     }
 
-    /// The index reads the note again a moment later, and until then the cell
-    /// would show the old word.
+    /// The file has it. The index reads that a moment later, and until then the
+    /// cell would show the old word.
     func kept(_ cell: Cell, _ values: [String]) {
         guard let index = rows.firstIndex(where: { $0.path == cell.path }) else { return }
-        waiting[cell] = (values, Date().addingTimeInterval(-2))
+        waiting[cell] = (values, data?.written(cell.path) ?? Date())
         rows[index].values[cell.column] = values
         held[cell] = nil
     }

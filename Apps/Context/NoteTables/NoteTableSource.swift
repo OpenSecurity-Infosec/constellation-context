@@ -382,6 +382,9 @@ final class NoteTableSource {
         document(url).flatMap { d in d.existingKey(matching: [key]).flatMap(d.lines(for:)) }
     }
 
+    /// When the file of a note was written.
+    func written(_ path: String) -> Date? { notes.map { Self.modified($0.workspace().vault.url(forRelativePath: path)) } }
+
     private static func modified(_ url: URL) -> Date {
         (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date ?? Date()
     }

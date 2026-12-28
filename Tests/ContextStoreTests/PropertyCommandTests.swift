@@ -345,11 +345,10 @@ import Testing
             try workspace.apply(.property(.set(path: p, key: k, value: b)))
             #expect(try text(workspace, path) == original)
         }
-        // A key that goes comes back with its value (at the end of the front matter).
-        let gone = try change("note.Owner", .remove)
-        #expect(gone == .changed(path: path, key: "owner", before: .text("Priya Nair")))
-        try workspace.apply(.property(.set(path: path, key: "owner", value: .text("Priya Nair"))))
-        #expect(MarkdownDocument(parsing: try text(workspace, path)).value(for: "owner") == "Priya Nair")
+        // A key that goes comes back where it was.
+        guard case .changed(let p, "owner", let before) = try change("note.Owner", .remove) else { Issue.record("nothing went"); return }
+        try workspace.apply(.property(.set(path: p, key: "owner", value: before)))
+        #expect(try text(workspace, path) == original)
         // Nothing changed, nothing to undo.
         #expect(try change("status", .text("Open")) == .none)
     }
@@ -374,13 +373,35 @@ import Testing
                 try workspace.apply(.property(.set(path: path, key: name, value: before)))
                 #expect(try text(workspace, odd) == original, "\(key)")
             }
-            // One that went comes back as it was written, at the end.
+            // One that went comes back as it was written, and where it was.
             guard case .changed(let path, let name, let before) = try workspace.apply(.property(.set(path: odd, key: "due date", value: .remove))) else {
                 Issue.record("nothing went")
                 continue
             }
             try workspace.apply(.property(.set(path: path, key: name, value: before)))
-            #expect(try text(workspace, odd).replacingOccurrences(of: "\r\n", with: "\n").contains("\nz: 2\n\"Due date\": null\n---\nbody\n"))
+            #expect(try text(workspace, odd) == original)
+        }
+    }
+
+    /// Somebody changed the lines above meanwhile: a key that comes back never
+    /// lands between another key and its items.
+    @Test func aKeyThatComesBackNeverSplitsAnother() throws {
+        let odd = "Findings/Odd.md"
+        for (now, expected) in [
+            ("a:\n  - 1\n  - 2\n  - 3\nz: 2", "a:\n  - 1\n  - 2\n  - 3\nz: 2\nk: v"),
+            ("", "k: v"), ("a: 1", "a: 1\nk: v"), ("a: 1\nb: 1\nc: 1", "a: 1\nb: 1\nk: v\nc: 1"),
+        ] {
+            let (workspace, root) = try bench([odd: "---\na: 1\n# mine\nk: v\nz: 2\n---\n"])
+            defer { try? FileManager.default.removeItem(at: root) }
+            guard case .changed(let path, let name, let before) = try workspace.apply(.property(.set(path: odd, key: "k", value: .remove))) else {
+                Issue.record("nothing went")
+                continue
+            }
+            #expect(before == .asWritten(["k: v"], at: 2))
+            func lines(_ inner: String) -> String { "---\n" + (inner.isEmpty ? "" : inner + "\n") + "---\n" }
+            try Data(lines(now).utf8).write(to: workspace.vault.url(forRelativePath: odd))
+            try workspace.apply(.property(.set(path: path, key: name, value: before)))
+            #expect(try text(workspace, odd) == lines(expected))
         }
     }
 

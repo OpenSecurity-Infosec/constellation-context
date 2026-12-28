@@ -15,6 +15,9 @@ protocol EditorExtension: AnyObject {
     /// True takes the key. Not asked while an input method has marked text:
     /// its keys (Tab, Return) belong to the candidate list.
     func keyDown(_ event: NSEvent) -> Bool
+    /// While this is true and Vim is not in the middle of a command,
+    /// `keyDown` is asked before Vim: something on the page waits for a key.
+    var comesBeforeVim: Bool { get }
     /// Esc, before Vim and before the page's own `onEscape`. True uses the
     /// press up. An extension never sets `onEscape` itself: SwiftUI sets that
     /// again on every update of the page. Not asked while composing.
@@ -36,6 +39,7 @@ protocol EditorExtension: AnyObject {
 extension EditorExtension {
     func install(textView: ContextTextView, scroll: NSScrollView) {}
     func keyDown(_ event: NSEvent) -> Bool { false }
+    var comesBeforeVim: Bool { false }
     func escape() -> Bool { false }
     func textChanged(edit: TextEdit) {}
     func selectionChanged(_ range: NSRange) {}
