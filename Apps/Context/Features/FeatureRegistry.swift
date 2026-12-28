@@ -10,7 +10,7 @@ enum FeatureRegistry {
         WriterFeature.self, CodeFeature.self, NotesTableFeature.self, SkillFeature.self,
         PackFeature.self, AskFeature.self, MapFeature.self, StretchFeature.self,
         LensFeature.self, DropFeature.self, CopyFeature.self, WalkthroughFeature.self,
-        CoworkFeature.self, PDFAskFeature.self, WritingTabFeature.self, RefreshFeature.self,
+        CoworkFeature.self, PDFAskFeature.self, WritingTabFeature.self, RefreshFeature.self, TwiceFeature.self,
     ]
 
     /// Makes a host with `features` installed (every feature by default).

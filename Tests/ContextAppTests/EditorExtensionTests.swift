@@ -12,7 +12,9 @@ private final class Spy: EditorExtension {
     func keyDown(_ event: NSEvent) -> Bool { keys += 1; return takesKey }
     func escape() -> Bool { escapes += 1; return takesEscape }
     func laidOut() { layouts += 1 }
-    func textChanged(edit: TextEdit) { edits.append(edit) }
+    var sources: [HandHistory.Source] = [], replaced = 0
+    func textChanged(edit: TextEdit, by source: HandHistory.Source) { edits.append(edit); sources.append(source) }
+    func textReplaced() { replaced += 1 }
     func selectionChanged(_ range: NSRange) { selections.append(range) }
     func styling(storage: NSTextStorage, lines: NSRange?) { stylings.append(lines) }
 }
@@ -48,6 +50,59 @@ private final class Spy: EditorExtension {
         let text = tv.string
         desk.type("q", into: tv)
         #expect(tv.string == text && spy.keys == 2)
+    }
+
+    /// Who it was: the person by hand, a step through the undo list, or
+    /// anybody else, words that a feature writes for the person included.
+    @Test func anExtensionIsToldWhoItWas() throws {
+        let desk = try Desk("Title\nbody")
+        defer { desk.close() }
+        let tv = try desk.overlayView(), spy = Spy()
+        tv.install([spy], scroll: try #require(tv.enclosingScrollView))
+        func who(_ what: () -> Void) -> [HandHistory.Source] { spy.sources = []; what(); return spy.sources }
+        #expect(who { desk.type("x", into: tv) } == [.hand])
+        #expect(who { tv.insertText("yy", replacementRange: NSRange(location: 0, length: 1)) } == [.hand])
+        #expect(who { tv.deleteBackward(nil) } == [.hand])
+        #expect(who { tv.undo(nil) } == [.step])
+        #expect(who { tv.redo(nil) } == [.step])
+        #expect(who { tv.show(tv.string + "\nmore", asStep: false) } == [.other])
+        #expect(who { tv.show(tv.string + "\nand more", asStep: true) } == [.other])
+        #expect(who { tv.writeForThem { tv.insertText("z", replacementRange: NSRange(location: 0, length: 0)) } } == [.other])
+        #expect(who { desk.type("x", into: tv) } == [.hand], "and only those")
+        let whole = tv.string, at = NSRange(location: 0, length: 1)
+        #expect(who { if tv.shouldChangeText(in: at, replacementString: "Q") { tv.replaceCharacters(in: at, with: "Q"); tv.didChangeText() } } == [.other], "a command")
+        #expect(tv.string != whole)
+        spy.replaced = 0
+        tv.load("Another note")
+        #expect(spy.replaced == 1)
+    }
+
+    /// Several places at once: one step, saved, the caret on its words, and
+    /// nothing at all on a page that can't take it.
+    @Test func severalPlacesAreOneStep() throws {
+        let desk = try Desk("Title\none two one\nthree one")
+        defer { desk.close() }
+        let tv = try desk.overlayView()
+        desk.type("!", into: tv)
+        let before = tv.string, steps = tv.stepCount
+        tv.setSelectedRange((before as NSString).range(of: "three"))
+        let after = before.replacingOccurrences(of: "one", with: "eleven")
+        let edit = TextEdit.between(before, after, wholeWords: true)
+        tv.isEditable = false
+        #expect(!tv.change(edit, named: "Test") && tv.string == before)
+        tv.isEditable = true
+        #expect(tv.change(edit, named: "Test") && tv.string == after && tv.stepCount == steps + 1 && tv.nextStep(undo: true) == "Test")
+        #expect((tv.string as NSString).substring(with: tv.selectedRange()) == "three")
+        desk.time.pass(5)
+        #expect(try desk.file().contains("three eleven"))
+        // What is typed next is a step of its own.
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        desk.type("a", into: tv)
+        #expect(tv.stepCount == steps + 2)
+        tv.undo(nil)
+        tv.undo(nil)
+        #expect(tv.string == before)
+        #expect(!tv.change(TextEdit(), named: "Nothing") && tv.stepCount == steps)
     }
 
     @Test func escAsksTheExtensionsThenThePageAndNeverWhileComposing() throws {

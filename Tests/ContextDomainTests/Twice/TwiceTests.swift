@@ -202,10 +202,10 @@ private func offer(_ page: String, _ changes: (String, String)...) -> (TwiceShee
 
     /// Board 28, as far as the lines themselves say what they become.
     @Test func theNotesOfTheBoard() throws {
-        let page = "Call notes\ncall priya dec 3 kickoff\ncall tom dec 9 VPN\ncall ada dec 10 retest\ncall sam dec 11 script\ncall jo or jun dec 16 lab\ncall dana dec 17 budget\n\nbring the badge"
+        let page = "Call notes\ncall priya dec 3 kickoff\ncall tom dec 9 VPN\ncall ada dec 10 retest\ncall sam dec 11 the jump box\ncall jo or jun dec 16 lab\ncall dana dec 17 budget\n\nbring the badge"
         let (sheet, found) = offer(page, ("call priya dec 3 kickoff", "Dec 3, Priya, kickoff"), ("call tom dec 9 VPN", "Dec 9, Tom, VPN"))
         let it = try #require(found)
-        #expect(it.places.map(\.new) == ["Dec 10, Ada, retest", "Dec 11, Sam, script", "Dec 17, Dana, budget"])
+        #expect(it.places.map(\.new) == ["Dec 10, Ada, retest", "Dec 11, Sam, the jump box", "Dec 17, Dana, budget"])
         #expect(sheet.words(it.unsure.map(\.range)) == ["call jo or jun dec 16 lab"] && it.unsure.map(\.why) == [.otherShape])
     }
 

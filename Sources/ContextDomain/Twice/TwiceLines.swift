@@ -140,7 +140,8 @@ public struct LineRule: Hashable, Sendable {
     }
 
     /// A slot that goes over as it is may be longer elsewhere, when it is
-    /// clear where it ends: at a sign or at the edge of the line.
+    /// clear where it ends: at a sign, beside a number or at the edge of the
+    /// line.
     private static func widened(_ shape: [Part], _ made: [[Piece]]) -> [Part] {
         var shape = shape, number = -1
         for (at, part) in shape.enumerated() {
@@ -154,6 +155,8 @@ public struct LineRule: Hashable, Sendable {
                 // The head of the line is where it begins.
                 if last, index == 0, TwiceText.head(units + [0x61]) == units.count { return true }
                 let words = units.filter { !TwiceText.isSpace($0) }
+                let beyond = last ? index - 1 : index + 1
+                if words.isEmpty, shape.indices.contains(beyond), shape[beyond] == .slot(.number) { return true }
                 return (last ? words.last : words.first).map { !TwiceText.isWord($0) } ?? false
             }
             guard isSign(at - 1, last: true), isSign(at + 1, last: false) else { continue }
