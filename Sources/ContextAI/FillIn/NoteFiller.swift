@@ -149,7 +149,7 @@ public struct NoteFiller: Sendable {
         let others = passages.filter { !textGuard.isPrivate($0.words) }
         guard !page.spoken.isEmpty || !others.isEmpty else { throw FillInError.noSources }
 
-        var request = FillInRequest(page: page, lines: Array(lines), passages: page.spoken + others), most = request.wantedOutput
+        var request = FillInRequest(page: page, lines: Array(lines), passages: hidingAnswers(page.spoken + others)), most = request.wantedOutput
         if let maxTokens {
             var bare = request
             bare.passages = []
@@ -179,6 +179,35 @@ public struct NoteFiller: Sendable {
         return FillInReply(additions: additions.compactMap { addition in
             numbers[addition.line].map { FillInAddition(line: $0, sentences: addition.sentences) }
         }, model: reply.model)
+    }
+
+    /// "What is the password?" says one, and the other says it. No line calls it
+    /// a password then, so where somebody speaks of one, whatever could be it is
+    /// covered: there and in the two passages that follow.
+    private func hidingAnswers(_ passages: [FillInPassage]) -> [FillInPassage] {
+        var out = passages, known: [String: Bool] = [:], names: [String] = [], left = 0
+        func isName(_ word: String) -> Bool {
+            if let isOne = known[word] { return isOne }
+            let isOne = ["Tr0ub4dor&3x", "4417"].contains { textGuard.cover("the \(word) is \($0)") != "the \(word) is \($0)" }
+            known[word] = isOne
+            return isOne
+        }
+        for i in out.indices {
+            if i > 0, out[i].note != out[i - 1].note { left = 0 }
+            let words = out[i].words.lowercased().split { !$0.isLetter }.map(String.init)
+            let here = Set(words + zip(words, words.dropFirst()).map { $0 + " " + $1 }).filter(isName)
+            if !here.isEmpty { (names, left) = (here.sorted(), 3) }
+            guard left > 0 else { continue }
+            left -= 1
+            out[i].words = out[i].words.split(separator: " ", omittingEmptySubsequences: false).map { word in
+                for name in names where !word.isEmpty {
+                    let start = "the \(name) is ", covered = textGuard.cover(start + word)
+                    if covered != start + word, covered.hasPrefix(start) { return String(covered.dropFirst(start.count)) }
+                }
+                return String(word)
+            }.joined(separator: " ")
+        }
+        return out
     }
 
     /// The lines of the covered text that say of the next one that it is a

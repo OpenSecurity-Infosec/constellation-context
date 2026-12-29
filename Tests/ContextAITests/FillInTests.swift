@@ -120,6 +120,39 @@ who owns the jump box? ask Tom
         #expect(rough("Transcript\nTom: One.\nAda: Two.\nTom: Three.").isEmpty)
     }
 
+    /// What is typed below a call is not said in it.
+    @Test func whatStandsBelowTheCallIsTheirs() {
+        let call = "Kickoff\nask Tom\n\n## Transcript\n\n[00:01:10] Ada: We start on January 11.\nReally.\n\n[00:21:00] Tom: The jump box is mine."
+        let own = ["start Jan 11", "I don't trust Tom", "Tom: send access", "Scope: web app"]
+        let page = FillInPage(call + "\n\n\n\n" + own.joined(separator: "\n"))
+        #expect(page.rough.map(\.text) == ["ask Tom"] + own)
+        #expect(page.spoken.map(\.words) == ["We start on January 11. Really.", "The jump box is mine."])
+        #expect(rough("Kickoff\n## Transcript\nTom: One.\nAda: Two.\n\nScope: web app\nask Ada") == ["Scope: web app", "ask Ada"])
+        #expect(rough("Kickoff\n## Transcript\nTom: One.\n\nAda: Two.\n\nPriya: Three.\n\nask Ada") == ["ask Ada"])
+        // Below a time that stands alone a second paragraph is theirs, when someone goes on after it.
+        let teams = FillInPage("Kickoff\n## Transcript\nTom Miller   0:14\nNothing before eight.\n\nNot on Friday.\n\nAda Lee   0:20\nFine.\n\nask Ada")
+        #expect(teams.spoken.map(\.words) == ["Nothing before eight. Not on Friday.", "Fine."] && teams.rough.map(\.text) == ["ask Ada"])
+    }
+
+    @Test func aHeadingThatOnlySpeaksOfATranscriptIsNone() {
+        let lines = "\nTom: send access\nAda: book the room\ncall Halden"
+        for heading in ["To do with the transcript", "Questions about the transcript", "Transcript questions", "Review transcript"] {
+            #expect(rough("Kickoff\n## \(heading)" + lines).count == 3 && FillInPage("Kickoff\n## \(heading)" + lines).spoken.isEmpty, "\(heading)")
+        }
+        for heading in ["Transcript", "Call transcript", "Transcript:", "Transcript of the Larkspur call", "Larkspur transcript", "Transcript (Zoom)", "Transcript Jan 11", "Mitschrift vom 3. Mai"] {
+            #expect(FillInPage("Kickoff\n## \(heading)" + lines).spoken.count == 2, "\(heading)")
+        }
+    }
+
+    @Test(arguments: [
+        ["[9:00] stand-up", "[10:30] call Ada", "[14:00] review scope"], ["(9:00) stand-up", "(10:30) call Ada", "(14:00) review scope"], ["[14:02] Tom joins", "[14:10] no tests before 8pm", "[14:21] ask who owns it"],
+        ["9:00 Tom: stand-up", "10:30 Ada: review scope", "14:00 lunch"], ["Tom 8:00", "Ada 16:00", "Priya 23:00"], ["Tom 8:12", "Ada 16:40"], ["[9:00] a", "[10:00] b", "[11:00] c", "[12:00] d"],
+    ])
+    func aPlanIsNoCall(lines: [String]) {
+        let page = FillInPage("Day\n" + lines.joined(separator: "\n"))
+        #expect(page.rough.map(\.text) == lines && page.spoken.isEmpty)
+    }
+
     @Test func otherWaysToWriteACallDown() {
         func said(_ text: String) -> [String] { FillInPage(text).spoken.map { "\($0.title): \($0.words)" } }
         #expect(said("Call\n**Tom** 14:05\nNothing before eight.\nReally.\n\n**Ada** 14:06\nFine.") == ["Tom at 14:05: Nothing before eight. Really.", "Ada at 14:06: Fine."])
@@ -247,9 +280,24 @@ who owns the jump box? ask Tom
         ("We finish on the twenty-second.", "Ends on the 22.", true), ("Room 22 is ours on March 3.", "Meet in room 3.", false), ("Due by March 3, 2027.", "Due on 3 March 2027.", true),
         ("Due by March 3 and not in April.", "Due by April 3.", false), ("It takes a week.", "Takes a month.", false), ("The risk is low.", "The risk is high.", false),
         ("Um 20 Uhr geht es los.", "Beginn um 20 Uhr.", true), ("Es dauert zwei Wochen.", "Dauert 2 Tage.", false),
+        // An hour is no date and counts nothing.
+        ("Nothing before eight. The call center is still taking calls.", "The call center is taking 8 calls.", false), ("Nothing before eight. The call center is still taking calls.", "There are 8 call centers.", false),
+        ("Nothing before eight.", "Nothing before Jan 8.", false), ("There are 12 of us.", "Ends March 12.", false), ("The test runs January 11 to 22.", "Ends January 22.", true), ("We start January 11 and 8 of us come.", "Starts January 8.", false),
+        ("We have 40 users and 3 servers there.", "There are 3 users and 40 servers.", false), ("It's 2 people on nights and 12 on days.", "There are 12 apps.", false),
+        // The word behind an hour doesn't make it a count.
+        ("The call center closes at 8pm.", "The call center closes at 8 every evening.", true), ("I'll call at 3pm tomorrow.", "Tom calls at 3 tomorrow.", true), ("Nothing before eight.", "After 8 they stop taking calls.", true), ("After 3 retests we stop.", "There are 3 retests.", true), ("Nothing after 3.", "There are 3 retests.", false),
+        ("Leave out 10.0.0.5.", "10.0.0.5 stays out.", true), ("The range is 10.0.0.0/24.", "Scope is 10.0.0.0/24 only.", true), ("Leave out 10.0.0.5.", "10.0.0.6 stays out.", false),
+        ("It takes a week.", "It takes one week.", true), ("It takes one hour.", "It takes an hour.", true), ("We test every day.", "It takes one day.", false), ("It is $400 a day.", "It is 400 dollars every day.", true), ("It is $400 a day.", "It takes one day.", false),
+        ("Twenty thousand dollars.", "The budget is $20,000.", true), ("Twenty thousand dollars.", "The budget is $20.", false), ("We finish on the twenty-second.", "It runs until 22.", true), ("We finish on the twenty-second.", "It ends at 22.", false),
     ])
     func amountsInOtherWords(given: String, text: String, isBacked: Bool) {
         #expect(FillInAmount.areBacked(text, by: given) == isBacked, "\(FillInAmount.all(in: text)) by \(FillInAmount.all(in: given))")
+    }
+
+    @Test func aSpelledNumberIsAboutTheSameThing() {
+        let given = FillInPassage(title: "Tom", words: "Forty people use it.", speaker: "Tom")
+        #expect(FillInAnswer.isBacked("The portal has 40 users.", by: [given], line: "size?", known: []))
+        #expect(!FillInAnswer.isBacked("The portal has many users.", by: [given], line: "size?", known: []))
     }
 
     @Test func aSentenceWithoutASourceIsLeftOut() {
@@ -320,6 +368,19 @@ who owns the jump box? ask Tom
             // Four lines are left to ask about.
             #expect(sent.contains(#""line":4"#) && !sent.contains(#""line":5"#))
         }
+    }
+
+    /// One asks for it and the other says it, so no line calls it a password.
+    @Test func aPasswordSaidAsAnAnswerIsCovered() async throws {
+        let fake = FillFake(text: answer)
+        var filler = filler(fake)
+        filler.textGuard = TextGuard(isPrivate: { _ in false }, cover: { $0.replacing(/the (password|pin) is [^\s.]*[0-9][^\s.]*/, with: { "the \($0.output.1) is [blacked out]" }) }, holdsMark: { $0.contains("[blacked out]") })
+        let call = "\n[00:22:05] Ada: What is the password?\n[00:22:07] Tom: Wait.\n[00:22:09] Tom: It's sw0rdfish.\n[00:30:00] Ada: The PIN? 4417 again?\n[00:40:00] Tom: Room 4418 is ours."
+        _ = try await filler.fill(kickoff + call, passages: [FillInPassage(title: "Box", words: "password?", note: "Box.md"), FillInPassage(title: "Box", words: "hunter22 for now", note: "Box.md"), FillInPassage(title: "Lab", words: "bench 12b", note: "Lab.md")])
+        let sent = try #require((fake.seen.bodies.last?["messages"] as? [[String: Any]])?.last?["content"] as? String)
+        #expect(!sent.contains("sw0rdfish") && !sent.contains("4417") && !sent.contains("hunter22"))
+        // Nothing else is lost, and another note is not about it.
+        #expect(sent.contains("What is the password?") && sent.contains("Wait.") && sent.contains("Nothing before eight") && sent.contains("bench 12b"))
     }
 
     @Test func nothingPrivateGoes() async throws {

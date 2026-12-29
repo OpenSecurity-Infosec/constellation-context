@@ -66,8 +66,8 @@ enum FillInAnswer {
         guard FillInAmount.areBacked(text, by: given),
               Set(want.dates).isSubset(of: have.dates), want.names.allSatisfy({ name in openers.contains(name) && text.hasPrefix(name + " ") || isName(name, in: given, names) }), Set(want.marks).isSubset(of: have.marks),
               Set(LensGuard.technical(text).paths).isSubset(of: LensGuard.technical(given).paths) else { return false }
-        // And it has to be about the same thing at all.
-        let words = content(text), source = content(given)
+        // And it has to be about the same thing at all. "Forty" is 40.
+        let words = content(text), source = content(given).union(FillInAmount.all(in: given).map(\.number))
         return words.isEmpty || words.contains { word in source.contains { $0 == word || word.count > 4 && $0.count > 4 && $0.prefix(5) == word.prefix(5) } }
     }
 

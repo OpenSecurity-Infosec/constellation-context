@@ -338,6 +338,11 @@ final class FillDesk {
         try await d.fill()
         #expect(!(d.tap.sent.last ?? "Tr0ub4dor").contains("Tr0ub4dor"))
         #expect(try d.file().contains("Tr0ub4dor&3x"))
+        let said = try await FillDesk(fillInNote + "[00:22:05] Ada: What is the password?\n[00:22:09] Tom: Tr0ub4dor&3x\n")
+        defer { said.close() }
+        try await said.fill()
+        let sent = try #require(said.tap.sent.last)
+        #expect(sent.contains("What is the password?") && !sent.contains("Tr0ub4dor") && said.added.count == 4)
     }
 
     // MARK: - Asking
