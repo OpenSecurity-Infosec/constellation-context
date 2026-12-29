@@ -77,6 +77,8 @@ final class WriterExtension: EditorExtension {
     private var reserved: (height: CGFloat, line: Int)?
     /// How much taller than its line the suggestion was when last placed.
     private var room: CGFloat = 0
+    /// Where the paragraph begins that the suggestion was last placed in.
+    private var line = 0
     /// Where the caret was, and how wide the page, when the suggestion was
     /// last placed. Nil while none is drawn.
     private var placed: (caret: NSRect, width: CGFloat)?
@@ -443,6 +445,7 @@ final class WriterExtension: EditorExtension {
         guard let storage = view.textStorage, storage.length > 0 else { return }
         let text = storage.mutableString
         let line = text.lineRange(for: NSRange(location: min(caret, text.length - 1), length: 0))
+        self.line = line.location
         let isLast = NSMaxRange(line) >= text.length
         let wanted = isLast || height <= 0 ? 0 : ceil(height)
         if let reserved, reserved.height == wanted, reserved.line == line.location, !roomLost { return }
@@ -450,6 +453,14 @@ final class WriterExtension: EditorExtension {
         if let old = reserved, old.line != line.location { layer.reserveHeight(0, belowLine: old.line) }
         layer.reserveHeight(wanted, belowLine: line.location)
         reserved = wanted > 0 ? (wanted, line.location) : nil
+    }
+
+    /// What the suggestion takes below its paragraph, and how much of that the
+    /// paragraph has got. An AI's words that are held there go below it too
+    /// (`EditorHeld`).
+    var below: (line: Int, height: CGFloat, made: CGFloat)? {
+        guard placed != nil, room > 0 else { return nil }
+        return (line, ceil(room), reserved?.height ?? 0)
     }
 
     /// What left the page without being taken was passed, the lines of the
