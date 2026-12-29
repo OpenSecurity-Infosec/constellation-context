@@ -22,6 +22,9 @@ struct AskRegion {
     var covered: Int
     /// Pictures on the board inside the part that were painted over.
     var leftOut: Int
+    /// All words of the part, nothing blacked out, as `secretShapes` reads them.
+    /// Nil when no word is a secret.
+    var unsent: String?
 
     static let longestSide = 1_568
     static let leftOutNote = "Pictures on the board were painted over, because Context can't check them for passwords yet."
@@ -96,7 +99,7 @@ struct AskRegion {
             return LassoBox(minX: bounds.minX, minY: bounds.minY, maxX: bounds.maxX, maxY: bounds.maxY)
         }
         let elements = part.shapes.filter { !$0.isDeleted }
-        let secret = secretShapes(elements.compactMap { element in words(of: element).map { (element.id, $0) } })
+        let all = elements.compactMap { element in words(of: element).map { (id: element.id, text: $0) } }, secret = secretShapes(all)
         let inside = elements.filter { lasso.touches(box($0)) }
         // Only what the loop holds goes as data. The rest of the board is
         // neither in the picture (it is blanked) nor in the words.
@@ -135,7 +138,8 @@ struct AskRegion {
         }
         return AskRegion(
             rect: rect, picture: picture, shapes: shapes, inCircle: inside.count, notes: notes,
-            told: told.isEmpty ? nil : told.joined(separator: " "), covered: secret.count, leftOut: leftOut)
+            told: told.isEmpty ? nil : told.joined(separator: " "), covered: secret.count, leftOut: leftOut,
+            unsent: secret.isEmpty ? nil : all.map(\.text).joined(separator: "\n"))
     }
 
     /// Paints over the boxes and, outside the circle, the page's own color.

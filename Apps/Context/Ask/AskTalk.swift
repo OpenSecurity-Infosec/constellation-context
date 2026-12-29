@@ -15,6 +15,8 @@ struct AskPart: Sendable {
     var words: String?
     /// The person's own note about the file.
     var remark: String?
+    /// The words of the shapes as they are, which are never sent.
+    var unsent: String?
     /// What may go of the file it is from. Earlier answers can hold words of
     /// before, so they go along only while this is the same.
     var basis = ""
@@ -33,7 +35,7 @@ struct AskPart: Sendable {
     func request(_ question: String, earlier: [AskTurn]) -> RegionRequest {
         RegionRequest(
             question: question, what: what, picture: picture, shapes: shapes, inCircle: inCircle, earlier: earlier, notes: notes,
-            scope: scope, words: words, remark: remark)
+            scope: scope, words: words, remark: remark, unsent: unsent)
     }
 }
 

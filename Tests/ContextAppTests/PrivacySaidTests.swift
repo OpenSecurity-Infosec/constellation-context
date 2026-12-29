@@ -127,13 +127,18 @@ import Testing
     @Test func aPartDrawnRoundSendsNoneInItsWordsNorOnThePicture() async throws {
         let rules = await rules(), words = ["Guest wifi password:", "sunflower", "Printer on floor two"]
         let shapes = words.enumerated().map { AskShape(id: "s\($0.offset)", kind: "text", text: $0.element, x: 0, y: $0.offset * 40, width: 200, height: 25) }
-        let request = RegionRequest(question: "is sunflower old?", picture: RegionPicture(data: Data([0x89, 0x50, 0x4E, 0x47]), width: 200, height: 120), shapes: shapes)
+        // On the picture the shape is painted over, and its words are the mark.
+        let secret = await AskRegion.secretShapes(shapes.map { ($0.id, $0.text ?? "") })
+        #expect(secret == ["s1"])
+        let sent = shapes.map { AskShape(id: $0.id, kind: $0.kind, text: secret.contains($0.id) ? BlackOut.mark : $0.text, x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+        let part = AskPart(picture: RegionPicture(data: Data([0x89, 0x50, 0x4E, 0x47]), width: 200, height: 120), shapes: sent, inCircle: 3, unsent: words.joined(separator: "\n"))
+        // The question goes by what the board says too.
+        let request = part.request("is sunflower old?", earlier: [])
         let tap = Tap(reply: "ANSWER\nIt is."), bad = Tap(reply: "ANSWER\nIt is [blacked out].")
         _ = try await RegionAsker(client: client(tap), textGuard: rules).ask(request)
         expectHidden(tap)
+        #expect(tap.seen.text.hasSuffix("The person's question: is [blacked out] old?"))
         await #expect(throws: AIActionError.blackedOutReply) { try await RegionAsker(client: client(bad), textGuard: rules).ask(request) }
-        // On the picture the shape is painted over.
-        #expect(await AskRegion.secretShapes(shapes.map { ($0.id, $0.text ?? "") }) == ["s1"])
         // The words of a file, a passage each.
         let page = CoveredPassages(words.map { Passage(id: $0, text: $0, place: "p. 1") })
         #expect(page.texts.map(\.text) == [words[0], BlackOut.mark, words[2]])

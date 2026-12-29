@@ -111,7 +111,7 @@ final class BoardGround: AskGround {
     private func part(_ region: AskRegion) -> AskPart {
         let path = open?.place?.path, workspace = workspace()
         return AskPart(
-            picture: region.picture, shapes: region.shapes, inCircle: region.inCircle, notes: region.notes, told: region.told,
+            picture: region.picture, shapes: region.shapes, inCircle: region.inCircle, unsent: region.unsent, notes: region.notes, told: region.told,
             refusal: { await AskCircle.isPrivate(path: path, in: workspace) ? .privateNote : nil },
             sentence: { $0 == .privateNote ? AskCircle.privateBoard : $0.message })
     }

@@ -76,10 +76,13 @@ public struct RegionRequest: Sendable {
     public var words: String?
     /// What the person wrote about the file, for the AI.
     public var remark: String?
+    /// The words of the shapes as they are. Never sent: what they call a
+    /// password is blacked out in the question too.
+    public var unsent: String?
 
     public init(
         question: String, what: String = "board", picture: RegionPicture? = nil, shapes: [AskShape] = [], inCircle: Int? = nil,
-        earlier: [AskTurn] = [], notes: [String] = [], scope: Scope = .circled, words: String? = nil, remark: String? = nil
+        earlier: [AskTurn] = [], notes: [String] = [], scope: Scope = .circled, words: String? = nil, remark: String? = nil, unsent: String? = nil
     ) {
         self.question = question
         self.what = what
@@ -91,6 +94,7 @@ public struct RegionRequest: Sendable {
         self.scope = scope
         self.words = words
         self.remark = remark
+        self.unsent = unsent
     }
 
     /// Every word of the part, for the privacy check.
@@ -227,7 +231,8 @@ public struct RegionAsker: Sendable {
             return release
         }
         let system = textGuard.cover(request.system)
-        let user = textGuard.cover(request.user)
+        // Only the first of the two goes.
+        guard let user = textGuard.coverAll([request.user, request.unsent ?? ""]).first else { throw AIActionError.privateNote }
         var text = ""
         var model = client.config.model
         let guardCopy = textGuard
