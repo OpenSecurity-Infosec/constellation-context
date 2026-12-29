@@ -819,7 +819,7 @@ import Testing
         // that comes in from the left. The model is told of all seven as before.
         #expect(ask.model.shapeLine == "Plus the 3 shapes in it, so it can draw back")
         #expect(ask.region?.inCircle == 7 && ask.region?.shapes.count == 7)
-        #expect(LibraryHeader.name(ofFile: desk.model.file.name).shown == "Larkspur network")
+        #expect(LibraryHeader.name(ofFile: desk.model.file.name, kind: desk.model.file.kind, listed: desk.model.listedFile).shown == "Larkspur network")
     }
 
     @Test(.enabled(if: boardPicturesEnabled)) func board15() async throws {

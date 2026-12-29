@@ -22,7 +22,7 @@ struct LibraryHeader: View {
         ZStack(alignment: .top) {
             if model.selection != nil { tiles.offset(x: side) }
             if isFile, !model.file.name.isEmpty {
-                let name = Self.name(ofFile: model.file.name)
+                let name = Self.name(ofFile: model.file.name, kind: model.file.kind, listed: model.listedFile)
                 title(name.shown, spoken: name.spoken)
             } else if !isFile, let kind = LibraryKindViews.title(for: model.selection, text: model.text) {
                 title(kind, spoken: kind)
@@ -38,10 +38,14 @@ struct LibraryHeader: View {
         }
     }
 
-    /// A board's goes without its ending, so VoiceOver says that it is one.
-    static func name(ofFile file: String) -> (shown: String, spoken: String) {
-        let shown = TableNames.shown(FileNames.shown(file))
-        return (shown, "\(FileNames.isBoard(file) ? "Board" : "File") \(shown)")
+    /// The name the list has for it. A board's goes without its ending, so
+    /// VoiceOver says that it is one. `kind` is what the file is, whatever it
+    /// is called; until it has been looked at, its name has to do.
+    static func name(ofFile file: String, kind: DocumentKind?, listed: VaultFileItem? = nil) -> (shown: String, spoken: String) {
+        let kind = kind ?? listed?.kind ?? (FileNames.isBoard(file) ? .board : .other)
+        let same = listed.flatMap { $0.name == file && $0.kind == kind ? $0 : nil }
+        let shown = same?.shownName ?? VaultFileItem.shown(file, kind)
+        return (shown, "\(kind == .board ? "Board" : "File") \(shown)")
     }
 
     private func title(_ name: String, spoken: String) -> some View {

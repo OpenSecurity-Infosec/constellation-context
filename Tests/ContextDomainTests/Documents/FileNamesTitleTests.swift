@@ -14,4 +14,12 @@ import Testing
             #expect(FileNames.isBoard(file) == (file != shown))
         }
     }
+
+    @Test func twinsAreTheOthersThatWouldShowTheSame() {
+        let folder = ["Plan.excalidraw", "Plan.excalidraw.md", "Plan.md", "Plan v2.excalidraw", "Net.excalidraw", "Plan.pdf"]
+        #expect(FileNames.twins(of: "Plan.excalidraw", among: folder) == ["Plan.excalidraw.md"])
+        #expect(FileNames.twins(of: "Plan.excalidraw.md", among: folder) == ["Plan.excalidraw"])
+        #expect(FileNames.twins(of: "Net.excalidraw", among: folder).isEmpty)
+        #expect(FileNames.twins(of: "Plan.pdf", among: folder).isEmpty)
+    }
 }

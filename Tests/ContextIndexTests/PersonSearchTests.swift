@@ -45,6 +45,25 @@ import Testing
         }
     }
 
+    /// Which boards need their endings to be told apart. The other one counts
+    /// also when it isn't among the finds.
+    @Test func boardsThatWouldShowOneNameAreNamed() async throws {
+        let vault = try TempVault()
+        let board = #"{"type":"excalidraw","version":2,"elements":[],"appState":{},"files":{}}"#
+        let note = "---\nexcalidraw-plugin: parsed\nstatus: open\n---\n# Excalidraw Data\n## Drawing\n```json\n\(board)\n```\n%%"
+        for path in ["a/Plan.excalidraw", "b/Plan.excalidraw", "a/Plan v2.excalidraw", "a/Plan.v2.excalidraw", "Plan.excalidraw", "a/Net.excalidraw"] { try vault.write(path, board) }
+        try vault.write("a/Plan.excalidraw.md", note)
+        try vault.write("Plan.excalidraw.md", note)
+        // What Context keeps about a board is no other board.
+        try vault.write("a/Net.excalidraw.md", "---\nsource: Net.excalidraw\nsource_hash: \(String(repeating: "a", count: 64))\n---\nMine.\n")
+        let (_, reader) = try await vault.built()
+        let all = try await reader.find("")
+        #expect(all.hits.count { $0.item.kind == "board" } == 8, "\(all.hits.map { ($0.path, $0.item.kind) })")
+        #expect(all.twins == ["a/Plan.excalidraw", "a/Plan.excalidraw.md", "Plan.excalidraw", "Plan.excalidraw.md"])
+        let some = try await reader.find("status:open")
+        #expect(Set(some.hits.map(\.path)) == ["a/Plan.excalidraw.md", "Plan.excalidraw.md"] && some.twins == ["a/Plan.excalidraw.md", "Plan.excalidraw.md"])
+    }
+
     /// The words in a title, then a note that begins with them, then the rest.
     /// What has only some of the words is last.
     @Test func thePhraseInATitleOrTheFirstLinesWins() async throws {

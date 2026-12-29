@@ -11,6 +11,14 @@ public enum FileNames {
         return String(name.dropLast(ending.count))
     }
 
+    /// Those of a folder's `names` that would show the same as `name`: a
+    /// drawing kept in both of Obsidian's forms. Where one of them is a board
+    /// too, each of the two goes by its whole file name.
+    public static func twins(of name: String, among names: some Sequence<String>) -> [String] {
+        let shown = shown(name)
+        return names.filter { $0 != name && Self.shown($0) == shown }
+    }
+
     public static func isBoard(_ name: String) -> Bool { boardEnding(of: name) != nil }
 
     /// Nil for a file that is called nothing but the ending.

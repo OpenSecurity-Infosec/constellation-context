@@ -56,7 +56,13 @@ struct PackReader: Sendable {
     /// made goes by its first line.
     private static func name(of path: String, in vault: BaseVault) -> String {
         let name = (path as NSString).lastPathComponent
-        if FileNames.isBoard(name) { return FileNames.shown(name) }
+        if FileNames.isBoard(name) {
+            let folder = vault.url(forRelativePath: path).deletingLastPathComponent()
+            let twins = FileNames.twins(of: name, among: (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            // The other may only be what Context keeps beside the board.
+            let isAlone = !twins.contains { (try? DocumentRecognizer.recognize(folder.appendingPathComponent($0)).kind) == .board }
+            return isAlone ? FileNames.shown(name) : name
+        }
         guard name.lowercased().hasSuffix(".md") else { return name }
         let stem = String(name.dropLast(3))
         guard stem.range(of: #"^\d{4}-\d{2}-\d{2} \d{6}( \d+)?$"#, options: .regularExpression) != nil,
