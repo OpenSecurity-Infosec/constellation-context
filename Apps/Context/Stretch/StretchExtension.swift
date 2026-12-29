@@ -146,6 +146,8 @@ final class StretchExtension: EditorExtension {
         }
     }
 
+    var isOffering: Bool { session != nil }
+
     func selectionChanged(_ range: NSRange) {
         if session == nil { hideGrip() }
     }
@@ -685,7 +687,7 @@ final class StretchExtension: EditorExtension {
         // In Vim's Insert mode the page keeps one step open: this is its own.
         view.closeUndoStep()
         view.breakUndoCoalescing()
-        view.insertText(words, replacementRange: now.range)
+        view.writeForThem { view.insertText(words, replacementRange: now.range) }
         view.nameLastStep("Stretch")
         view.closeUndoStep()
         view.breakUndoCoalescing()

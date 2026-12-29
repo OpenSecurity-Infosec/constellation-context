@@ -577,6 +577,8 @@ final class ContextTextView: NSTextView {
     /// Inside an edit by the keyboard or the Edit menu, not one made by a
     /// command or an AI.
     private var handDepth = 0
+    /// Inside words that a feature writes for the person.
+    private var isWritingForThem = false
 
     // MARK: - Text from elsewhere
 
@@ -590,6 +592,7 @@ final class ContextTextView: NSTextView {
             held?.end()
             held = nil
             vim?.begin()
+            for part in extensions { part.textReplaced() }
         }
     }
 
@@ -608,6 +611,10 @@ final class ContextTextView: NSTextView {
     /// Set while one of them is taken back, by those that ⇧⌘Z can do again.
     var again: StepAgain?
     private var isDoingAgain = false
+
+    /// Something waits in the prompt box at the foot of the page: an answer,
+    /// or words the person began to write there.
+    var isPromptWaiting = false
 
     /// What is being kept on this page right now, for the step that makes.
     var keeping: Set<HeldKey> = []
@@ -629,9 +636,11 @@ final class ContextTextView: NSTextView {
         guard !hasMarkedText() else { return }
         let edit = TextEdit.between(page, text, wholeWords: true)
         guard !edit.isEmpty else { return }
-        let selection = selectedRange(), place = placeOnScreen()
-        let moved = edit.place(of: selection, in: page)
-        if asStep {
+        put(edit) { selection, moved in
+            guard asStep else {
+                (steps, undone) = EditStep.moved(steps, undone, over: edit)
+                return
+            }
             closeVimStep()
             if isDoingAgain {
                 // It takes the place of the step it makes again. What was taken
@@ -642,15 +651,37 @@ final class ContextTextView: NSTextView {
                 if !rest.isEmpty { (_, undone) = EditStep.moved([], undone, over: rest) }
             }
             record(EditStep(edit: edit, before: selection, after: moved, name: "AI Edit", kept: keeping))
-        } else {
-            (steps, undone) = EditStep.moved(steps, undone, over: edit)
         }
+    }
+
+    /// Changes a few places at once because the person said so: one step, the
+    /// caret on the same words and the page standing still. False when the
+    /// page can't take it now, or has just changed underneath.
+    func change(_ edit: TextEdit, named name: String) -> Bool {
+        guard !edit.isEmpty, isEditable, !hasMarkedText(), editDepth == 0 else { return false }
+        let was = page
+        willEdit?()
+        guard TextEdit.same(was, page) else { return false }
+        put(edit) { selection, moved in
+            closeVimStep()
+            record(EditStep(edit: edit, before: selection, after: moved, name: name))
+        }
+        closeVimStep()
+        onChange?(page)
+        return true
+    }
+
+    /// An edit that isn't typed. `record` gets the selection before and after.
+    private func put(_ edit: TextEdit, record: (NSRange, NSRange) -> Void) {
+        let selection = selectedRange(), place = placeOnScreen()
+        let moved = edit.place(of: selection, in: page)
+        record(selection, moved)
         isTypingRun = false
         if let vim { vim.whileFollowing { make(edit) } } else { make(edit) }
         setSelectedRange(vim?.changed(edit, selection: moved) ?? moved)
         refreshStyling(after: edit)
         vim?.refresh()
-        for part in extensions { part.textChanged(edit: edit) }
+        for part in extensions { part.textChanged(edit: edit, by: .other) }
         // Only lines coming or going above move what is on screen.
         if let place, edit.changes.contains(where: { $0.at < place.index && ($0.old + $0.new).contains(0x0A) }) {
             scroll(edit.place(of: place.index, lineStart: false), to: place.top)
@@ -818,7 +849,8 @@ final class ContextTextView: NSTextView {
         onCaret?(selectedRange().location)
         checkSlashTrigger()
         guard !edit.isEmpty else { return nil }
-        for part in extensions { part.textChanged(edit: edit) }
+        let source: HandHistory.Source = !isWritingForThem && (vimEdit != nil || handDepth > 0) ? .hand : .other
+        for part in extensions { part.textChanged(edit: edit, by: source) }
         if EditorSwitches.typewriterScroll, !isMouseBusy { typewrite() }
         return edit
     }
@@ -842,6 +874,16 @@ final class ContextTextView: NSTextView {
         guard isMouseBusy else { return }
         isMouseSelecting = false
         isMouseDragging = false
+    }
+
+    /// A feature puts in words the person took from it, such as a suggestion.
+    /// They are the person's step to undo and no edit by hand: nobody should
+    /// learn from them what the person does.
+    func writeForThem(_ body: () -> Void) {
+        let was = isWritingForThem
+        isWritingForThem = true
+        body()
+        isWritingForThem = was
     }
 
     private func edit(_ body: () -> Void) {
@@ -1027,7 +1069,7 @@ final class ContextTextView: NSTextView {
         setSelectedRange(NSRange(location: start, length: min(wanted.length, length - start)))
         refreshStyling(after: edit)
         vim?.refresh()
-        for part in extensions { part.textChanged(edit: edit) }
+        for part in extensions { part.textChanged(edit: edit, by: .step) }
         scrollRangeToVisible(selectedRange())
         onChange?(page)
         if isUndo, !step.kept.isEmpty { heldPage?.tookBack(step.kept) }

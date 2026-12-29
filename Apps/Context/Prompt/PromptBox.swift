@@ -78,7 +78,7 @@ final class PromptBox: ObservableObject {
     private var closedByEscape = false
     private var typedInNote: NSObjectProtocol?
     private var selectionWatch: NSObjectProtocol?
-    private var lensWatch: NSObjectProtocol?
+    private var footWatch: NSObjectProtocol?
     private weak var watchedView: NSTextView?
     private var hideTask: Task<Void, Never>?
     private var heldFade: Task<Void, Never>?
@@ -200,8 +200,8 @@ final class PromptBox: ObservableObject {
         overlay.hosting = hosting
         refreshModel()
         watchNote()
-        if let lensWatch { NotificationCenter.default.removeObserver(lensWatch) }
-        lensWatch = NotificationCenter.default.addObserver(forName: LensExtension.changed, object: nil, queue: nil) { [weak self] _ in
+        if let footWatch { NotificationCenter.default.removeObserver(footWatch) }
+        footWatch = NotificationCenter.default.addObserver(forName: PageFoot.changed, object: nil, queue: nil) { [weak self] _ in
             MainActor.assumeIsolated { self?.settle() }
         }
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
@@ -268,8 +268,8 @@ final class PromptBox: ObservableObject {
             return false
         }
         if watchedView !== view { watchNote() }
-        // The lenses to choose from are in the same place. This gives the page the keyboard back.
-        lens?.close()
+        // What else is at the foot of the page is in the same place. This gives the page the keyboard back.
+        for part in view.extensions where part.isAtFoot { part.stepAside() }
         if !isFocused { savedSelection = view.selectedRange() }
         closedByEscape = false
         refreshModel()
@@ -338,7 +338,7 @@ final class PromptBox: ObservableObject {
     }
 
     private var hasPage: Bool { env?.hasPage() ?? true }
-    private var lens: LensExtension? { env?.editor.view?.extensions.lazy.compactMap { $0 as? LensExtension }.first }
+    private var isFootTaken: Bool { env?.editor.view?.extensions.contains { $0.isAtFoot } ?? false }
 
     /// A pack took the page's place, or the page is back.
     func pageChanged() {
@@ -362,12 +362,14 @@ final class PromptBox: ObservableObject {
 
     /// Chooses what shows: solid with the keyboard; faint while the pointer is
     /// in the band or words or an answer wait; nothing otherwise. While a lens
-    /// is held its row is there instead, and what waits comes back after it.
+    /// is held, or an offer waits, its row is there instead, and what waits
+    /// comes back after it.
     private func settle() {
+        env?.editor.view?.isPromptWaiting = isFocused || outcome != .idle || !words.isEmpty && !closedByEscape
         let next: Phase
         if isFocused {
             next = .solid
-        } else if hasPage, lens?.isOpen != true, outcome != .idle || (!words.isEmpty && !closedByEscape) || (pointerInBand && !closedByEscape) {
+        } else if hasPage, !isFootTaken, outcome != .idle || (!words.isEmpty && !closedByEscape) || (pointerInBand && !closedByEscape) {
             next = .faint
         } else {
             next = .hidden
@@ -763,8 +765,8 @@ final class PromptBox: ObservableObject {
     func tearDown() {
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
         escapeMonitor = nil
-        if let lensWatch { NotificationCenter.default.removeObserver(lensWatch) }
-        lensWatch = nil
+        if let footWatch { NotificationCenter.default.removeObserver(footWatch) }
+        footWatch = nil
         task?.cancel()
         task = nil
     }

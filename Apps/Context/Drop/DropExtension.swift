@@ -92,6 +92,7 @@ final class DropExtension: EditorExtension, DropTaker {
 
     /// Its button says ↩.
     var comesBeforeVim: Bool { work?.isLetGo == true }
+    var isOffering: Bool { work?.isLetGo == true }
 
     func keyDown(_ event: NSEvent) -> Bool {
         guard let work, work.isLetGo, work.stage == .ready, work.addsWithReturn, [36, 76].contains(event.keyCode),
@@ -285,7 +286,7 @@ final class DropExtension: EditorExtension, DropTaker {
         let hasBreak = end > 0 && text.character(at: end - 1) == 0x0A
         stop()
         view.window?.makeFirstResponder(view)
-        view.insertText(hasBreak ? photo.path + "\n" : "\n" + photo.path, replacementRange: NSRange(location: end, length: 0))
+        view.writeForThem { view.insertText(hasBreak ? photo.path + "\n" : "\n" + photo.path, replacementRange: NSRange(location: end, length: 0)) }
         view.nameLastStep("Add File Path")
     }
 

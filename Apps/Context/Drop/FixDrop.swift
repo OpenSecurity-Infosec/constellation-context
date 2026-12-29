@@ -293,7 +293,7 @@ final class FixDrop: EditorExtension, DropTaker {
         (start, end) = (whole.location, old.length - NSMaxRange(whole))
         range = whole
         stop()
-        view.insertText(new.substring(with: NSRange(location: start, length: max(0, new.length - start - end))), replacementRange: range)
+        view.writeForThem { view.insertText(new.substring(with: NSRange(location: start, length: max(0, new.length - start - end))), replacementRange: range) }
         view.nameLastStep("Fix")
         view.scrollRangeToVisible(NSRange(location: start, length: 0))
         view.window?.makeFirstResponder(view)
