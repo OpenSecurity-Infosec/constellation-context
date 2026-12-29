@@ -274,6 +274,22 @@ private func leaks(_ text: String) -> [String] {
         #expect(fields?["text"] == .string("[blacked out] works") && fields?["sunflower"] == .string("x") && fields?["path"] == .string("Notes/sunflower.md"))
     }
 
+    /// Each item is covered by itself: what the last one calls a password is one in
+    /// the first too, and so is a word of the person's note about a file.
+    @Test func theItemsOfAPackAndANoteAboutAFileGoTogether() async throws {
+        let vault = try Vault()
+        try vault.put("Tom typed Sunflower and it worked.\n", "Scratch/first.md")
+        try vault.put("The wifi password is sunflower.\n", "Scratch/last.md")
+        try vault.put("---\ntype: pack\nitems:\n  - {\"note\": \"Scratch/first.md\"}\n  - {\"note\": \"Scratch/last.md\"}\n---\n# Two\n", "Files/two.md")
+        let pack = String(describing: try await vault.api.call("read_pack", arguments: ["path": .string("Files/two.md")]))
+        #expect(pack.contains("Tom typed [blacked out] and it worked.") && pack.contains("wifi password is [blacked out]") && !pack.lowercased().contains("sunflower"))
+        let made = try await PackAssembler().assemble(packPath: "Files/two.md", context: ToolContext(workspace: vault.workspace, now: Date.init))
+        #expect(made.unsent == ["sunflower"] && made.items.allSatisfy { $0.isIncluded && $0.tokens == PackAssembler.tokens($0.pieces) } && !String(describing: made.items).lowercased().contains("sunflower"))
+        // One text of a tool was covered before the other was read.
+        let checked = await CheckedReply.make(failure: "x") { ToolReply(content: [.text(BlackOut.cover("The wifi password is sunflower.").text), .text("Tom has sunflower.")]) }
+        #expect(checked.content.prefix(2) == [.text("The wifi password is [blacked out]."), .text("Tom has [blacked out].")])
+    }
+
     @Test func theMarkIsNotWrittenBack() async throws {
         let vault = try Vault()
         let before = try FileManager.default.contentsOfDirectory(atPath: vault.root.appendingPathComponent("Scratch").path).sorted()

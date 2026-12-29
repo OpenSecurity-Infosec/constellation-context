@@ -58,7 +58,7 @@ struct PackAsker: Sendable {
             case .picture(let picture): picture.label
             case .data(let data): String(decoding: data, as: UTF8.self)
             }
-        } + [question])
+        } + [BlackOut.hide(pack.unsent.words, in: question).text])
         return zip(pieces, texts).map { piece, text in
             if case .picture(let picture) = piece { .image(picture.data, mime: picture.mimeType, label: text) } else { .text(text) }
         } + [.text("The person's question: " + texts[pieces.count])]

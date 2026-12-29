@@ -7,6 +7,9 @@ import Foundation
 /// cannot be read is not sent: it fails closed.
 struct CoveringTransport: ModelTransport {
     var base: any ModelTransport
+    /// What the sources call a password. They come covered, so nobody could tell
+    /// from them that the same word on the page is one.
+    var unsent: (@Sendable () async -> [String])?
     /// Told what is about to leave, word for word.
     var sent: (@Sendable (WriterRequest) -> Void)?
 
@@ -23,7 +26,7 @@ struct CoveringTransport: ModelTransport {
             default: throw ModelError.unreachable(host: "")
             }
         }
-        var safe = BlackOut.cover(texts).map(\.text)[...]
+        var safe = BlackOut.cover(texts, hiding: await unsent?() ?? []).map(\.text)[...]
         let covered = messages.map { message -> [String: Any] in
             var message = message
             if message["content"] is String { message["content"] = safe.removeFirst() } else if let parts = message["content"] as? [[String: Any]] {
@@ -55,7 +58,7 @@ enum WriterClients {
     /// `base` is the client for the suggest job; the first model keeps its
     /// thinking level and fallback, the others get neither, so that all of
     /// them are asked the same thing.
-    static func make(models: [String], base: ModelClient, sent: (@Sendable (WriterRequest) -> Void)? = nil) -> [ModelClient] {
+    static func make(models: [String], base: ModelClient, unsent: (@Sendable () async -> [String])? = nil, sent: (@Sendable (WriterRequest) -> Void)? = nil) -> [ModelClient] {
         models.enumerated().map { index, id in
             var client = base
             client.config.model = id
@@ -63,7 +66,7 @@ enum WriterClients {
                 client.config.reasoningEffort = nil
                 client.fallbackModel = nil
             }
-            client.transport = CoveringTransport(base: base.transport, sent: sent)
+            client.transport = CoveringTransport(base: base.transport, unsent: unsent, sent: sent)
             return client
         }
     }

@@ -36,6 +36,23 @@ import Testing
         #expect(BlackOut.cover([String]()).isEmpty)
     }
 
+    /// Texts that are read one by one, and go together later.
+    @Test func whatWasNamedBeforeIsHiddenLater() {
+        let names = BlackOutNames()
+        let (first, second) = BlackOutNames.$current.withValue(names) { (BlackOut.cover("The wifi password is sunflower.").text, BlackOut.cover("Try Sunflower first.").text) }
+        #expect(first == "The wifi password is [blacked out]." && second == "Try Sunflower first." && names.values == ["sunflower"])
+        #expect(BlackOut.hide(names.values, in: second).text == "Try [blacked out] first." && BlackOut.hide([], in: second).text == second)
+        #expect(BlackOut.cover([second, "No flower."], hiding: names.values).map(\.text) == ["Try [blacked out] first.", "No flower."])
+        // Nobody listens any more.
+        _ = BlackOut.cover("The wifi password is foxglove.")
+        #expect(names.values == ["sunflower"])
+        // Kept for later, and not printed.
+        let kept = ["x": UnsentWords(names.values)]
+        var dumped = ""
+        dump(kept, to: &dumped)
+        #expect(kept["x"]?.words == ["sunflower"] && !"\(kept) \(String(reflecting: kept)) \(dumped)".contains("sunflower"))
+    }
+
     /// Fill In asks about one word at a time, and there any would be one.
     @Test func shapesAloneSayNothingOfPlainWords() {
         #expect(BlackOut.coverShapes("the password is sunflower").spots.isEmpty)

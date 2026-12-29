@@ -76,8 +76,8 @@ public struct RegionRequest: Sendable {
     public var words: String?
     /// What the person wrote about the file, for the AI.
     public var remark: String?
-    /// The words of the shapes as they are. Never sent: what they call a
-    /// password is blacked out in the question too.
+    /// The words of the shapes, or of the whole PDF, as they are. Never sent: what
+    /// they call a password is blacked out in the question too.
     public var unsent: String?
 
     public init(

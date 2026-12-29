@@ -350,6 +350,20 @@ enum SamplePDF {
         #expect(try isBlack(sent.picture, at: area.x + area.width / 2, area.y + area.height / 2))
     }
 
+    /// Page 4 names it, and the person's note names another: a question about page
+    /// 3 has neither of them.
+    @Test func aQuestionHasNoPasswordThatThePDFOrTheNoteNames() async throws {
+        let tap = AskTap(reply: "ANSWER\nok")
+        let desk = try desk(extra: "The VPN password is sunflower.")
+        defer { desk.end() }
+        let ai = try await open(desk, tap, page: 3)
+        ai.note = "The door password is marigold."
+        try await ask("Is sunflower or Marigold still right?", ai, desk)
+        let sent = try Sent(try #require(tap.sent.last)), all = tap.sent.joined().lowercased()
+        #expect(sent.text.hasSuffix("The person's question: Is [blacked out] or [blacked out] still right?"), "\(sent.text.suffix(200))")
+        #expect(!all.contains("sunflower") && !all.contains("marigold"))
+    }
+
     @Test func theNoteGoesAlongAsThePersonsWordsAndIsOneUndo() async throws {
         let tap = AskTap(reply: "ANSWER\nok")
         let desk = try desk()

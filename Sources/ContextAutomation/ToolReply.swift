@@ -95,19 +95,22 @@ public struct CheckedReply: Sendable, Equatable {
     /// becomes a reply that says what was wrong. Anything else thrown may
     /// hold a path or a note's words, so only `failure` is said.
     static func make(failure: String, _ work: () async throws -> ToolReply) async -> CheckedReply {
-        let tally = BlackOutTally()
+        let tally = BlackOutTally(), names = BlackOutNames()
         return await BlackOutTally.$current.withValue(tally) {
-            do { return CheckedReply(try await work(), tally) } catch let error as ToolError {
-                return CheckedReply(.error(error.message), tally)
-            } catch { return CheckedReply(.error(failure), tally) }
+            await BlackOutNames.$current.withValue(names) {
+                do { return CheckedReply(try await work(), tally, names) } catch let error as ToolError {
+                    return CheckedReply(.error(error.message), tally, names)
+                } catch { return CheckedReply(.error(failure), tally, names) }
+            }
         }
     }
 
-    private init(_ reply: ToolReply, _ tally: BlackOutTally) {
-        // Together: a password that one text names is hidden in all of them.
+    private init(_ reply: ToolReply, _ tally: BlackOutTally, _ names: BlackOutNames) {
+        // Together: a password that one text names is hidden in all of them, also
+        // when a tool covered that text by itself before.
         var texts = reply.content.compactMap { block in if case .text(let text) = block { text } else { nil } }
         if let value = reply.structuredContent { Self.strings(in: value, &texts) }
-        let covered = Dictionary(zip(texts, BlackOut.cover(texts)), uniquingKeysWith: { first, _ in first })
+        let covered = Dictionary(zip(texts, BlackOut.cover(texts, hiding: names.values)), uniquingKeysWith: { first, _ in first })
         func blackedOut(_ text: String) -> String {
             guard let one = covered[text] else { return ContextAutomation.blackedOut(text, tally) }
             tally.add(one.secrets)

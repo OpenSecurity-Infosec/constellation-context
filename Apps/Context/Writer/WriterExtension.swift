@@ -328,7 +328,7 @@ final class WriterExtension: EditorExtension {
         guard WriterSettingsMap.isOn(next.writing, hasKey: next.hasKey), let privacy else { return }
         let models = WriterSettingsMap.models(next.writing, pinned: next.aiModel)
         let base = environment.baseClient()
-        let clients = WriterClients.make(models: models, base: base) { [weak self] request in
+        let clients = WriterClients.make(models: models, base: base, unsent: { [weak self] in await self?.from.unsent ?? [] }) { [weak self] request in
             Task { @MainActor in self?.from.didSend(request) }
         }
         let suggester = Suggester(

@@ -51,6 +51,23 @@ import Testing
             && d.leftOut["halden-only"] == "it’s about Halden Shipping" && d.leftOut["Halden facts"] == "it’s about Halden Shipping", "\(d.leftOut)")
     }
 
+    /// One page that goes along names it. Another one and this page only use it.
+    @Test func aPasswordThatOneSourceNamesGoesInNoneOfThem() async throws {
+        var files = Self.vault
+        files["Work/Larkspur facts.md"] = "# Facts\n\nThe Larkspur portal password is sunflower.\n"
+        files["Work/Plain blog.md"] = "# On writing #blog\n\nI typed Sunflower first. " + writerProse("plain")
+        files["Rows/Old build.md"] = "---\nkind: finding\nclient: Larkspur Logistics\nseverity: high\n---\nAnyone gets in with sunflower.\n"
+        let page = Self.page + "We tried sunflower. ", d = try await WriterFromDesk(page, files)
+        defer { d.end() }
+        #expect(d.picked.contains("Larkspur facts") && d.picked.contains("Plain blog") && d.picked.contains("Findings"), "\(d.picked) \(d.leftOut)")
+        let next = try #require(d.writer.request), sent = try await d.ask()
+        for text in ["portal password is [blacked out]", "I typed [blacked out] first.", "Anyone gets in with [blacked out]."] { #expect(sent.system.contains(text), "\(text)") }
+        #expect(sent.page.hasSuffix("We tried [blacked out]. ") && !sent.body.lowercased().contains("sunflower"))
+        // What the list says goes is what went.
+        #expect(next.system == sent.system && next.page == sent.page)
+        #expect(d.tv.string == page)
+    }
+
     @Test func theListIsTheRequestWordForWordAndAddsUp() async throws {
         let d = try await WriterFromDesk(Self.page, Self.vault)
         defer { d.end() }

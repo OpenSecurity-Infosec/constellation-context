@@ -19,10 +19,24 @@ public enum BlackOut {
     public static func cover(_ text: String) -> Covered { cover([text])[0] }
 
     /// For texts that go to an AI together, such as what it is told and the page:
-    /// a value that one of them names is hidden in all of them.
-    public static func cover(_ texts: [String]) -> [Covered] {
+    /// a value that one of them names is hidden in all of them. So is `more`,
+    /// which `BlackOutNames` heard in texts that were covered before.
+    public static func cover(_ texts: [String], hiding more: [String] = []) -> [Covered] {
         let looks = texts.map(Look.init), values = looks.flatMap(\.values)
-        return looks.map { $0.covered(with: values) }
+        BlackOutNames.current?.add(values)
+        return looks.map { $0.covered(with: values + more) }
+    }
+
+    /// Only `values`, in a text that was covered by itself already.
+    public static func hide(_ values: [String], in text: String) -> Covered {
+        guard !values.isEmpty else { return Covered(text: text, spots: []) }
+        return cover(Array(text.utf8), places(of: values, in: text), text)
+    }
+
+    private static func places(of values: [String], in text: String) -> [Range<Int>] {
+        let found = SecretValues(values).found(in: text), counts = Dictionary(found.map { ($0.letters, 1) }, uniquingKeysWith: +)
+        // A word that a text is full of is hidden beside its name only.
+        return found.filter { one in counts[one.letters, default: 0] < 10 || !one.letters.allSatisfy { $0 > 57 } }.map(\.place)
     }
 
     /// Without what sentences say, for a rule that asks about a single word:
@@ -51,11 +65,7 @@ public enum BlackOut {
         }
 
         func covered(with values: [String]) -> Covered {
-            guard !values.isEmpty else { return cover(bytes, own, text) }
-            let found = SecretValues(values).found(in: text), counts = Dictionary(found.map { ($0.letters, 1) }, uniquingKeysWith: +)
-            // A word that a text is full of is hidden beside its name only.
-            let more = found.filter { one in counts[one.letters, default: 0] < 10 || !one.letters.allSatisfy { $0 > 57 } }.map(\.place)
-            return cover(bytes, own + more, text)
+            cover(bytes, values.isEmpty ? own : own + places(of: values, in: text), text)
         }
     }
 
@@ -209,6 +219,34 @@ public final class BlackOutTally: @unchecked Sendable {
 
     public func add(_ more: Set<Int>) { lock.withLock { secrets.formUnion(more) } }
     public var count: Int { lock.withLock { secrets.count } }
+}
+
+/// What texts call a password while they are read one after the other. They go to
+/// an AI together, so what one of them names is hidden in the others too. It
+/// holds the words themselves: they are never sent, shown or written down.
+public final class BlackOutNames: @unchecked Sendable {
+    @TaskLocal public static var current: BlackOutNames?
+
+    private let lock = NSLock()
+    private var all: Set<String> = []
+
+    public init() {}
+
+    func add(_ more: [String]) { if !more.isEmpty { lock.withLock { all.formUnion(more) } } }
+    public var values: [String] { lock.withLock { all.sorted() } }
+}
+
+/// Words that something keeps to hide them later. They don't print with it, so
+/// they can't end up in a log or a failure message.
+public struct UnsentWords: Sendable, Equatable, ExpressibleByArrayLiteral, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public let words: [String]
+
+    public init(_ words: [String]) { self.words = words }
+    public init(arrayLiteral words: String...) { self.words = words }
+
+    public var description: String { "\(words.count) unsent" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: []) }
 }
 
 /// The words of a file, blacked out across all its passages at once, because

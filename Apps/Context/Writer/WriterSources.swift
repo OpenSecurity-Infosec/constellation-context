@@ -35,6 +35,8 @@ struct WriterFound: Sendable {
     var sawIndex = false
     /// False when not every note could be asked for the names of clients.
     var isWhole = true
+    /// What the sources call a password, to hide it on the page too. Never sent.
+    var unsent: UnsentWords = []
     /// All of it, gone through once for choosing.
     var reading: PartsReading?
 
@@ -61,10 +63,23 @@ enum WriterSources {
     private static let clientKeys = ["client", "clients", "customer", "customers"]
 
     static func find(_ places: WriterPlaces, text: String, learnFrom: [String], added: [String], ledger: WriterLedger) async -> WriterFound {
-        var found = await collect(places, text: text, learnFrom: learnFrom, added: added, ledger: ledger)
+        // Each source is covered by itself, and they go together.
+        let names = BlackOutNames()
+        var found = await BlackOutNames.$current.withValue(names) { await collect(places, text: text, learnFrom: learnFrom, added: added, ledger: ledger) }
+        found.unsent = UnsentWords(names.values)
+        found.sources = found.sources.map { hiding(names.values, in: $0) }
         found.own = WriterMark(of: places.vault.url(forRelativePath: places.path))
         found.reading = PartsReading(page: found.page, sources: found.sources, clients: found.clients, aiMarks: found.aiMarks)
         return found
+    }
+
+    private static func hiding(_ values: [String], in source: PartsSource) -> PartsSource {
+        guard !values.isEmpty else { return source }
+        var source = source
+        source.text = BlackOut.hide(values, in: source.text).text
+        source.whole = source.whole.map { BlackOut.hide(values, in: $0).text }
+        source.rows = source.rows?.map { hiding(values, in: $0) }
+        return source
     }
 
     private static func collect(_ places: WriterPlaces, text: String, learnFrom: [String], added: [String], ledger: WriterLedger) async -> WriterFound {

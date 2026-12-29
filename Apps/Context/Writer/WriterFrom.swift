@@ -186,6 +186,8 @@ final class WriterFrom {
     }
 
     var learnFrom: [String] { rules.learnFrom }
+    /// What the sources call a password.
+    var unsent: [String] { found?.unsent.words ?? [] }
 
     /// The index was built or has changed. A choice is kept while the page is
     /// open, but not when there are other clients than it knew of: a page can
@@ -370,8 +372,8 @@ final class WriterFrom {
     /// The request to show: the last one that left while it still starts the
     /// way the next one will, else the next one.
     func shown(next: (system: String, page: String)?) -> WriterRequest? {
-        let both = next.map { BlackOut.cover([$0.system, $0.page]).map(\.text) }
-        if let sent, sent.system == both?[0] || sent.system == BlackOut.cover(plan.parts.systemText).text { return sent }
+        let both = next.map { BlackOut.cover([$0.system, $0.page], hiding: unsent).map(\.text) }
+        if let sent, sent.system == both?[0] || sent.system == BlackOut.cover([plan.parts.systemText], hiding: unsent)[0].text { return sent }
         return both.map { WriterRequest(system: $0[0], page: $0[1], model: nil) }
     }
 }

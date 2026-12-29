@@ -149,8 +149,11 @@ struct PageForAI: Sendable {
                 return try PagePermit(for: file, path: path, in: vault) == permit ? nil : .changed
             } catch { return error }
         }
+        // The words of all pages and of the note, so that a password in any of
+        // them is one in the question too.
+        let unsent = (((try? document.passagesForAI(leaving: permit.marks)) ?? []).map(\.text) + [permit.note ?? ""]).joined(separator: "\n")
         return AskPart(
-            what: "PDF", scope: scope, remark: permit.note.map { PersonsNote($0).words },
+            what: "PDF", scope: scope, remark: permit.note.map { PersonsNote($0).words }, unsent: unsent,
             basis: file.hash + permit.marks.ids.sorted().joined(separator: "|") + "\n" + (permit.note ?? ""),
             refusal: { await now() == nil ? nil : .privateNote },
             sentence: { error in

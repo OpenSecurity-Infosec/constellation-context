@@ -73,6 +73,9 @@ public struct PackResult: Sendable, Equatable {
     public let allowedAIs: [String]
     public let items: [PackItemResult]
     public let budget: Int
+    /// What the items call a password, to hide it in a question about them.
+    /// Never sent, shown or written down.
+    public var unsent: UnsentWords = []
     /// The sum of what each included item costs, which is the number shown.
     public var total: Int { items.filter(\.isIncluded).reduce(0) { $0 + $1.tokens } }
 }
@@ -153,9 +156,13 @@ public struct PackAssembler: Sendable {
 
         var results: [PackItemResult] = []
         var spent = 0
+        // Each item is covered by itself, and they go together.
+        let names = BlackOutNames()
         for (index, item) in manifest.items.enumerated() {
             try Task.checkCancellation()
-            var result = await make(item, index: index, remaining: budget - spent, context: context)
+            var result = await BlackOutNames.$current.withValue(names) { [spent] in
+                await make(item, index: index, remaining: budget - spent, context: context)
+            }
             if result.isIncluded {
                 if spent + result.tokens > budget {
                     result = result.with(state: .overBudget)
@@ -167,7 +174,8 @@ public struct PackAssembler: Sendable {
         do { try gate.confirm(try gate.open(packPath)) } catch { throw PackError.notFound }
         let name = URL(fileURLWithPath: allowed.path).deletingPathExtension().lastPathComponent
         return PackResult(
-            name: flattened(name), clientData: manifest.clientData, allowedAIs: manifest.allowedAIs, items: results, budget: budget)
+            name: flattened(name), clientData: manifest.clientData, allowedAIs: manifest.allowedAIs, items: results.map { $0.hiding(names.values) },
+            budget: budget, unsent: UnsentWords(names.values))
     }
 
     // MARK: - One item
@@ -388,6 +396,26 @@ extension PackItemResult {
     /// Now over the limit: its words are not kept.
     fileprivate func with(state: State, tokens: Int? = nil) -> PackItemResult { PackItemResult(copying: self, state: state, pieces: [], tokens: tokens) }
     fileprivate func with(saving: Int) -> PackItemResult { PackItemResult(copying: self, saving: .some(saving)) }
+    /// Without what another item calls a password.
+    fileprivate func hiding(_ values: [String]) -> PackItemResult {
+        guard !values.isEmpty, !pieces.isEmpty else { return self }
+        func hide(_ text: String) -> String {
+            let covered = BlackOut.hide(values, in: text)
+            BlackOutTally.current?.add(covered.secrets)
+            return covered.text
+        }
+        let hidden = pieces.map { piece -> Handover in
+            switch piece {
+            case .text(let text): return .text(hide(text))
+            case .picture(var picture):
+                picture.label = hide(picture.label)
+                return .picture(picture)
+            case .data: return piece
+            }
+        }
+        return hidden == pieces ? self : PackItemResult(copying: self, pieces: hidden, tokens: PackAssembler.tokens(hidden))
+    }
+
     fileprivate func with(adding piece: Handover) -> PackItemResult {
         PackItemResult(copying: self, pieces: pieces + [piece], tokens: tokens + PackAssembler.tokens([piece]))
     }

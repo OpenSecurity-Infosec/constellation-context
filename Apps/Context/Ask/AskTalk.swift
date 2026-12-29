@@ -15,7 +15,7 @@ struct AskPart: Sendable {
     var words: String?
     /// The person's own note about the file.
     var remark: String?
-    /// The words of the shapes as they are, which are never sent.
+    /// The words of the shapes or of the PDF as they are, which are never sent.
     var unsent: String?
     /// What may go of the file it is from. Earlier answers can hold words of
     /// before, so they go along only while this is the same.
