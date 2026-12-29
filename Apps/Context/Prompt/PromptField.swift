@@ -129,6 +129,18 @@ final class PromptTextView: NSTextView {
         return NSRect(x: line.minX, y: line.maxY - height, width: CanvasTypography.caretWidth, height: height)
     }
 
+    /// AppKit asks for the caret's place as one point wide when it blinks or
+    /// moves. Only so much of it would be drawn then, and the rest of an old
+    /// one would stay.
+    override func setNeedsDisplay(_ rect: NSRect, avoidAdditionalLayout flag: Bool) {
+        super.setNeedsDisplay(Self.withCaret(rect), avoidAdditionalLayout: flag)
+    }
+
+    static func withCaret(_ rect: NSRect) -> NSRect {
+        guard rect.width > 0, rect.width < CanvasTypography.caretWidth else { return rect }
+        return NSRect(x: rect.minX, y: rect.minY, width: CanvasTypography.caretWidth, height: rect.height)
+    }
+
     /// Lines the words take at the current width, at least one.
     func measure() {
         guard let layout = layoutManager, let container = textContainer else { return }

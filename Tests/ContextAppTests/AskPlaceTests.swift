@@ -1,3 +1,4 @@
+import AppKit
 @testable import ContextApp
 import CoreGraphics
 import Foundation
@@ -192,6 +193,14 @@ import Testing
     @MainActor @Test func theCaretIsTheOneOfTheBoard() {
         #expect(PromptTextView.caret(in: Self.rect(40, 0, 1, 26)) == Self.rect(40, 6, 2, 20))
         #expect(PromptTextView.caret(in: Self.rect(0, 26, 1, 14)) == Self.rect(0, 26, 2, 14))
+        // All of it is drawn and taken away again, though AppKit asks for one point.
+        for x: CGFloat in [0, 20.5, 60.15] {
+            let line = Self.rect(x, 0.01, 1, 25.98), drawn = PromptTextView.withCaret(line)
+            #expect(drawn.minX <= x && drawn.maxX >= PromptTextView.caret(in: line).maxX, "\(drawn)")
+        }
+        for same in [Self.rect(0, 0, 260, 26), .zero, .infinite] { #expect(PromptTextView.withCaret(same) == same) }
+        let asked = #selector(NSTextView.setNeedsDisplay(_:avoidAdditionalLayout:))
+        #expect(PromptTextView.instanceMethod(for: asked) != NSTextView.instanceMethod(for: asked), "it is where AppKit asks")
         #expect(AskBarModel().field.insertionPointColor == ContextTheme.color(.accent))
     }
 }
