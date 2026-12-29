@@ -1,4 +1,5 @@
 import AppKit
+import ContextDomain
 import SwiftUI
 
 /// The prompt box's one text field: one line that grows to five. Return sends,
@@ -115,6 +116,17 @@ final class PromptTextView: NSTextView {
             .font: font ?? Self.font, .foregroundColor: ContextTheme.color(.tertiary), .paragraphStyle: defaultParagraphStyle ?? NSParagraphStyle.default,
         ]
         (placeholder as NSString).draw(at: NSPoint(x: inset.width + padding, y: inset.height), withAttributes: attributes)
+    }
+
+    /// As high as the words, which stand at the foot of their line, and two
+    /// points wide.
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        super.drawInsertionPoint(in: Self.caret(in: rect), color: color, turnedOn: flag)
+    }
+
+    static func caret(in line: NSRect) -> NSRect {
+        let height = min(line.height, 20)
+        return NSRect(x: line.minX, y: line.maxY - height, width: CanvasTypography.caretWidth, height: height)
     }
 
     /// Lines the words take at the current width, at least one.
