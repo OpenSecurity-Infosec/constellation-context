@@ -114,7 +114,10 @@ final class OpenEditor {
     func typed(_ new: String) {
         guard let was = note else { return }
         let new = LineEndings.plain(new)
-        if notes.text(of: was) == nil { notes.bringBack(was, text: text, in: self) }
+        if notes.text(of: was) == nil {
+            notes.bringBack(was, text: text, in: self)
+            notes.linkedTyped(in: was)
+        }
         guard let note, let record = notes.text(of: note) else { return }
         var result = new
         if !TextEdit.same(record, text) {

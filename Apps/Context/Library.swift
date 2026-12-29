@@ -216,9 +216,18 @@ final class LibraryModel {
     /// Linked notes as their connector last gave them.
     private var loadedLinked: [VaultNoteRef: VaultNote] = [:]
     @ObservationIgnored private var linkedPlaces: [VaultNoteRef: LinkedPlace] = [:]
-    /// Work with connectors runs one after another, so each save sees the
-    /// previous write.
-    private var linkedWork: Task<Void, Never>?
+    /// Work with a connector runs one after another, so each save sees the
+    /// previous write. Other vaults don't wait for one that hangs.
+    @ObservationIgnored private var linkedWork: [String: (number: Int, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var lastLinkedWork = 0
+    /// What the last work with a connector had to say, to take it back.
+    @ObservationIgnored private var linkedTrouble: String?
+    /// Also of vaults that aren't linked any more.
+    @ObservationIgnored private var linkedNames: [String: String] = [:]
+    /// How long quitting waits for linked vaults.
+    @ObservationIgnored var linkedPatience: TimeInterval = 4
+    /// Makes the connector of a linked vault. Tests make their own.
+    @ObservationIgnored var connect: (LinkedVault) -> (any VaultConnector)? = { Connectors.make($0, secrets: KeychainSecretStore()) }
     private var loadTask: Task<Void, Never>?
 
     private let registry: LinkedVaultRegistry?
@@ -242,7 +251,7 @@ final class LibraryModel {
             guard let self else { return }
             if locked { status = OpenNotes.lockedMessage } else if status == OpenNotes.lockedMessage { status = nil }
         }
-        notes.vaultName = { [weak self] id in self?.linked.first { $0.id == id }?.name }
+        notes.vaultName = { [weak self] in self?.linkedNames[$0] }
         notes.saveLinked = { [weak self] in self?.saveLinked($0) }
         notes.readLinked = { [weak self] in self?.readLinked($0) }
         notes.linkedPlace = { [weak self] in self?.linkedPlaces[$0]?.place ?? .unknown }
@@ -458,11 +467,15 @@ final class LibraryModel {
     }
 
     func reloadSources() {
+        // With the connectors it was typed for, also of a vault that goes now.
+        let unsaved = connectors.isEmpty ? [] : notes.unsavedLinked
+        if !unsaved.isEmpty { notes.save() }
         linked = registry?.load() ?? []
+        for vault in linked { linkedNames[vault.id] = vault.name }
         workspace().linkedFolders = linked.compactMap { $0.path.map { URL(fileURLWithPath: $0, isDirectory: true) } }
-        let secrets = KeychainSecretStore()
-        connectors = Dictionary(uniqueKeysWithValues: linked.compactMap { v in Connectors.make(v, secrets: secrets).map { (v.id, $0) } })
+        connectors = Dictionary(uniqueKeysWithValues: linked.compactMap { v in connect(v).map { (v.id, $0) } })
         connectors[Workspace.baseSourceID] = workspace().baseConnector
+        if unsaved.contains(where: { !hasVault($0) }) { Task { await settleLinked() } }
         folders = [:]
         noteFolders = [:]
         listFiles()
@@ -708,11 +721,11 @@ final class LibraryModel {
                     }
                     let ids = id == Workspace.baseSourceID ? baseIDs() : [:]
                     noteItems = visible.map { LibraryItem(id: ids[$0.ref.noteID] ?? .linked($0.ref), title: $0.title, snippet: $0.snippet, modified: $0.modified, source: connector.displayName) }
-                    status = nil
+                    if status == linkedTrouble { status = nil }
                 } catch let error as VaultError {
-                    status = error.message
+                    linkedFailed(error.message)
                 } catch {
-                    status = "Couldn't list this vault."
+                    linkedFailed("Couldn't list this vault.")
                 }
             }
         case nil:
@@ -854,6 +867,8 @@ final class LibraryModel {
             return
         }
         guard connectors[ref.vaultID] != nil else { status = "This vault isn't linked anymore."; return }
+        // Without a page, what was read before says nothing about the file.
+        if notes.text(of: id) == nil { loadedLinked[ref] = nil }
         readLinked(id)
     }
 
@@ -868,20 +883,72 @@ final class LibraryModel {
         notes.save()
     }
 
+    private func hasVault(_ id: LibraryItemID) -> Bool {
+        if case .linked(let ref) = id { connectors[ref.vaultID] != nil } else { true }
+    }
+
     private func linked(_ id: LibraryItemID, _ work: @escaping (VaultNoteRef, any VaultConnector) async throws -> Void) {
         guard case .linked(let ref) = id, let connector = connectors[ref.vaultID] else { return }
-        let previous = linkedWork
-        linkedWork = Task {
+        let previous = linkedWork[ref.vaultID]?.task
+        lastLinkedWork += 1
+        let number = lastLinkedWork
+        let task = Task {
             await previous?.value
             do {
                 try await work(ref, connector)
-                if selection == id { status = nil }
+                // Not what else is said there, such as that both sides changed it.
+                if selection == id, status == linkedTrouble { status = nil }
             } catch let error as VaultError {
-                if selection == id || notes.unsavedText(of: id) != nil { status = error.message }
+                if selection == id || notes.unsavedText(of: id) != nil { linkedFailed(error.message) }
             } catch {
-                status = "Couldn't reach \(connector.displayName)."
+                linkedFailed("Couldn't reach \(connector.displayName).")
             }
+            if linkedWork[ref.vaultID]?.number == number { linkedWork[ref.vaultID] = nil }
         }
+        linkedWork[ref.vaultID] = (number, task)
+    }
+
+    private func linkedFailed(_ message: String) {
+        linkedTrouble = message
+        status = message
+    }
+
+    /// Typing in linked notes isn't in their vaults yet.
+    var linkedMustSettle: Bool { !notes.unsavedLinked.isEmpty }
+
+    /// Everything typed in linked notes is in their vaults when this returns.
+    /// Or in Scratch, when a vault refuses it or doesn't answer in time. Wait
+    /// for this before the vault changes or Context quits.
+    func settleLinked() async {
+        // Twice, for what was typed during the first save.
+        for _ in 0..<2 {
+            notes.save()
+            guard linkedMustSettle else { return }
+            guard await linkedWorkEnds() else { break }
+        }
+        let left = notes.unsavedLinked
+        guard !left.isEmpty else { return }
+        notes.keepLinked(left)
+        status = Self.keptInScratch
+    }
+
+    private static let keptInScratch = "The linked vault didn’t take your text, so it is in a note in Scratch."
+
+    /// False when it takes too long. The work goes on.
+    private func linkedWorkEnds() async -> Bool {
+        let vaults = Set(notes.unsavedLinked.compactMap { if case .linked(let ref) = $0 { ref.vaultID } else { nil } })
+        let work = vaults.compactMap { linkedWork[$0]?.task }, (answers, end) = AsyncStream.makeStream(of: Bool.self)
+        let stop = notes.timing.after(linkedPatience) { end.yield(false) }
+        let watch = Task {
+            for one in work { await one.value }
+            end.yield(true)
+        }
+        defer {
+            stop()
+            watch.cancel()
+        }
+        for await isDone in answers { return isDone }
+        return false
     }
 
     private func readLinked(_ id: LibraryItemID) {
@@ -889,6 +956,7 @@ final class LibraryModel {
             let note = try await connector.read(ref)
             // Before its words are on the page.
             await look(at: ref, in: connector)
+            if keepsTypingOffBoard(id, note, connector) { return }
             guard selection == id || notes.unsavedText(of: id) != nil else { return }
             if selection == id, notes.unsavedText(of: id) == nil, let url = Self.boardURL(note, connector) {
                 editor.show(nil)
@@ -946,25 +1014,49 @@ final class LibraryModel {
         return keys.contains("excalidraw-plugin") || isNamed ? try? vault.fileURL(for: note.ref.noteID) : nil
     }
 
+    /// Typed before it was there to read, and then it is a board: the words go
+    /// to Scratch, and not into the board.
+    private func keepsTypingOffBoard(_ id: LibraryItemID, _ note: VaultNote, _ connector: any VaultConnector) -> Bool {
+        guard loadedLinked[note.ref] == nil, notes.unsavedText(of: id) != nil, Self.boardURL(note, connector) != nil else { return false }
+        notes.keepLinked([id])
+        status = Self.keptInScratch
+        return true
+    }
+
     /// What isn't saved stays with `notes` and is tried again. When another
     /// app changed the note, both changes are joined first. The page's place is
     /// looked up before each step, so that what lies in a folder no AI sees is
     /// at no moment open to one.
     private func saveLinked(_ id: LibraryItemID) {
+        guard hasVault(id) else {
+            // Unlinked. What was on its way when that happened is waited for.
+            guard case .linked(let ref) = id, linkedWork[ref.vaultID] == nil else { return }
+            notes.keepLinked([id])
+            return status = Self.keptInScratch
+        }
         linked(id) { [self] ref, connector in
-            for attempt in 0..<2 {
+            let most = 4
+            for attempt in 1...most {
                 guard notes.unsavedText(of: id) != nil else { return }
                 await look(at: ref, in: connector)
-                guard let text = notes.unsavedText(of: id), var note = loadedLinked[ref] else { return }
-                note.document = MarkdownDocument(parsing: text)
+                guard let text = notes.unsavedText(of: id) else { return }
                 do {
+                    // Typed before it was there to read.
+                    guard var note = loadedLinked[ref] else { throw VaultError.conflict }
+                    note.document = MarkdownDocument(parsing: text)
                     let written = try await connector.write(note)
                     await look(at: ref, in: connector)
                     loadedLinked[ref] = written
                     return notes.linkedSaved(text, for: id)
-                } catch VaultError.conflict where attempt == 0 {
-                    let latest = try await connector.read(ref)
+                } catch VaultError.conflict where attempt < most {
+                    var latest = try await connector.read(ref)
+                    if latest.document.text.allSatisfy(\.isWhitespace) {
+                        // Some programs empty a file and then fill it.
+                        try? await Task.sleep(for: .milliseconds(200))
+                        latest = try await connector.read(ref)
+                    }
                     await look(at: ref, in: connector)
+                    if keepsTypingOffBoard(id, latest, connector) { return }
                     loadedLinked[ref] = latest
                     notes.linkedRead(latest.document.text, for: id)
                 }
