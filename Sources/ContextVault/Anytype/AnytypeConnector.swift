@@ -33,7 +33,11 @@ public struct AnytypeConnector: VaultConnector {
     @discardableResult
     public func write(_ note: VaultNote) async throws -> VaultNote {
         let current = try await client.object(space: spaceID, id: note.ref.noteID)
+        guard current.archived != true else { throw VaultError.notFound }
         let before = Self.document(for: current)
+        // The API takes no version with a change, so what another app changes
+        // between this look and the change can't be told.
+        guard note.version == Self.version(before) || note.document.text.utf8.elementsEqual(before.text.utf8) else { throw VaultError.conflict }
         var options: [String: [AnytypeTag]] = [:]
         for property in current.properties ?? []
         where ["select", "multi_select"].contains(property.format)
@@ -44,7 +48,11 @@ public struct AnytypeConnector: VaultConnector {
         }
         let fields = try Self.changes(from: current, to: note.document, options: options)
         guard !fields.isEmpty else { return self.note(from: current) }
-        return self.note(from: try await client.update(space: spaceID, id: current.id, fields: fields))
+        var written = self.note(from: try await client.update(space: spaceID, id: current.id, fields: fields))
+        // Something else came out changed too: the page doesn't show it yet, so
+        // the next write has to be told.
+        if !Self.isOnly(fields, from: before, to: written.document) { written.version = nil }
+        return written
     }
 
     public func create(title: String, body: String) async throws -> VaultNote {
@@ -73,8 +81,20 @@ public struct AnytypeConnector: VaultConnector {
             ref: VaultNoteRef(vaultID: id, noteID: object.id),
             document: Self.document(for: object),
             modified: object.modified,
-            name: object.name
+            name: object.name,
+            version: Self.version(Self.document(for: object))
         )
+    }
+
+    /// Of all that Context shows. What Anytype changes by itself is not in it.
+    static func version(_ document: MarkdownDocument) -> String { VaultNote.version(Data(document.text.utf8)) }
+
+    /// Whether nothing changed but what was sent.
+    static func isOnly(_ fields: [String: Any], from old: MarkdownDocument, to new: MarkdownDocument) -> Bool {
+        let sent = Set((fields["properties"] as? [[String: Any]] ?? []).compactMap { $0["key"] as? String })
+            .union(fields["name"] == nil ? [] : ["title"]).union(fields["type_key"] == nil ? [] : ["type"])
+        return (fields["markdown"] != nil || old.body == new.body)
+            && Set(old.keys).union(new.keys).subtracting(sent).allSatisfy { rendered(old, $0) == rendered(new, $0) }
     }
 
     /// Frontmatter for an object, in a stable order: title, type, then

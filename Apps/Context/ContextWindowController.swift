@@ -160,10 +160,14 @@ final class ContextWindowController {
     /// Switches to another base-vault folder. Files in the old folder stay
     /// where they are.
     func switchVault(to url: URL) {
-        guard !boardMustSettle else {
-            Task { if await settleBoard() { switchVault(to: url) } }
+        guard !mustSettle else {
+            Task { if await settle() { goTo(vault: url) } }
             return
         }
+        goTo(vault: url)
+    }
+
+    private func goTo(vault url: URL) {
         flushNow()
         ContextSettings.shared.baseVaultPath = url.path
         ContextSettings.shared.save()
@@ -173,6 +177,8 @@ final class ContextWindowController {
     /// Everything on screen, and the index, is of this vault from now on.
     func use(_ next: Workspace) {
         flushNow()
+        // Linked notes that couldn't be saved leave with this vault's notes.
+        openNotes.keepLinked()
         workspace = next
         notices.forget()
         openNotes.forgetAll()
@@ -186,20 +192,31 @@ final class ContextWindowController {
         startIndex()
     }
 
-    /// A board in the Library has to be saved before Context goes on.
+    /// A board in the Library has to be saved before Context goes on, and what
+    /// was typed in notes of linked vaults.
     var boardMustSettle: Bool { library.model?.file.mustSettle == true }
+    private var mustSettle: Bool { boardMustSettle || library.model?.linkedMustSettle == true }
     func settleBoard() async -> Bool { await library.model?.settleBoard() ?? true }
+
+    private func settle(toQuit: Bool = false) async -> Bool {
+        guard let library = library.model else { return true }
+        guard await library.settleBoard(toQuit: toQuit) else { return false }
+        await library.settleLinked()
+        return true
+    }
 
     private var isAskedToQuit = false
 
-    /// Answers `.terminateLater` while a board is being saved, and `reply` says
-    /// whether to quit then. A second ⌘Q meanwhile changes nothing.
+    /// Answers `.terminateLater` while a board or a linked note is being saved,
+    /// and `reply` says whether to quit then. A second ⌘Q meanwhile changes
+    /// nothing.
     func shouldQuit(_ reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         guard !isAskedToQuit else { return .terminateCancel }
-        guard boardMustSettle, let library = library.model else { return .terminateNow }
+        library.model?.editor.commitComposition()
+        guard mustSettle else { return .terminateNow }
         isAskedToQuit = true
         Task {
-            let mayQuit = await library.settleBoard(toQuit: true)
+            let mayQuit = await settle(toQuit: true)
             isAskedToQuit = false
             reply(mayQuit)
         }

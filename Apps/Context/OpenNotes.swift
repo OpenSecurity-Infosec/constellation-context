@@ -27,7 +27,8 @@ import ContextVault
 /// Notes in linked vaults are different: their connector may be slow or
 /// offline, so nothing waits for them. `beforeChange()` starts the save and
 /// returns. What is typed stays on the page and in memory until a save gets
-/// through. No AI edit reaches these vaults.
+/// through. When it can't, because Context quits or the vault isn't linked any
+/// more, it becomes a note in Scratch. No AI edit reaches these vaults.
 @MainActor
 final class OpenNotes: NSObject {
     /// A note that is in no pad: a project document, another file in the base
@@ -39,6 +40,8 @@ final class OpenNotes: NSObject {
         private(set) var saved: String
         private var shown: String
         var identity: FileIdentity?
+        /// A linked note that is typed in and isn't there to read yet.
+        var isEarly = false
         /// See `NoteStore.Doubt`.
         var doubt: (data: Data, written: Date?, since: Date, isSettled: Bool)?
 
@@ -108,6 +111,8 @@ final class OpenNotes: NSObject {
     var readLinked: ((LibraryItemID) -> Void)?
     /// Where a linked note's file is.
     var linkedPlace: ((VaultNoteRef) -> Place)?
+    /// Whether that is a place no AI sees, by this list. Asks no disk.
+    var linkedIsHidden: ((VaultNoteRef, HiddenFromAIs) -> Bool)?
     /// What a linked vault is called.
     var vaultName: ((String) -> String?)?
 
@@ -202,6 +207,8 @@ final class OpenNotes: NSObject {
             guard let text = text(of: id) else { continue }
             keepAside(text, lost: text.components(separatedBy: "\n"), from: id, mine: text)
         }
+        // Nobody waits for a linked vault any more.
+        keepLinked()
     }
 
     /// Reads what other apps did to the open notes, and soon after to the rest
@@ -609,8 +616,25 @@ final class OpenNotes: NSObject {
 
     /// The connector's text for a linked note, first or later.
     func linkedRead(_ text: String, for id: LibraryItemID) {
-        if pages[id] == nil { pages[id] = Page(file: text) } else { join(text, into: id) }
+        if let early = pages[id], early.isEarly {
+            var page = Page(file: text)
+            if early.isDirty {
+                // They began on an empty page, so theirs is the top of it.
+                var document = MarkdownDocument(parsing: page.text)
+                document.body = early.text + (document.body.isEmpty || early.text.hasSuffix("\n") ? "" : "\n") + document.body
+                page.text = document.text
+            }
+            pages[id] = page
+        } else if pages[id] == nil { pages[id] = Page(file: text) } else { join(text, into: id) }
         followAll(asStep: false)
+    }
+
+    /// The person types in a linked note that isn't there to read yet. Its text
+    /// joins what they type when it comes.
+    func linkedTyped(in id: LibraryItemID) {
+        guard !Self.isLocal(id), pages[id] == nil else { return }
+        pages[id] = Page(file: "")
+        pages[id]?.isEarly = true
     }
 
     func linkedSaved(_ text: String, for id: LibraryItemID) { pages[id]?.settle(text) }
@@ -618,6 +642,14 @@ final class OpenNotes: NSObject {
     func unsavedText(of id: LibraryItemID) -> String? {
         pages[id].flatMap { $0.isDirty ? $0.output : nil }
     }
+
+    /// The linked notes with typing that isn't in their vault.
+    var unsavedLinked: [LibraryItemID] { pages.compactMap { !Self.isLocal($0.key) && $0.value.isDirty ? $0.key : nil } }
+
+    /// What is typed in linked notes and can't wait for their vaults: each
+    /// becomes a note in Scratch that says where it is from, and a page that
+    /// shows it goes on there.
+    func keepLinked(_ ids: [LibraryItemID]? = nil) { (ids ?? unsavedLinked).forEach(putBack) }
 
     // MARK: - Nothing typed is lost
 
@@ -645,7 +677,8 @@ final class OpenNotes: NSObject {
     }
 
     /// A document deleted while it had unsaved typing goes back where it was;
-    /// another file goes to Scratch, where Context can make notes.
+    /// another file, or a linked note, goes to Scratch, where Context can make
+    /// notes.
     private func putBack(_ id: LibraryItemID) {
         guard let page = pages[id] else { return }
         let new: LibraryItemID?
@@ -690,6 +723,10 @@ final class OpenNotes: NSObject {
     /// `text`, for Scratch. If the note's own folder is kept from AIs, or
     /// nobody can tell, it is marked private.
     private func outOfHiding(_ id: LibraryItemID, _ text: String) -> String {
+        if case .linked(let ref) = id, !Self.isLocal(id) {
+            guard let hidden = try? workspace().vault.hiddenFromAIs(), linkedIsHidden?(ref, hidden) == false else { return NoteMerge.outOfHiddenFolder(text) }
+            return text
+        }
         guard let folder = url(of: id)?.deletingLastPathComponent() else { return text }
         guard let hidden = try? workspace().vault.hiddenFromAIs(), !hidden.hides(at: folder) else { return NoteMerge.outOfHiddenFolder(text) }
         return text

@@ -42,6 +42,12 @@ final class FakeAnytype: AnytypeTransport, @unchecked Sendable {
 
     func object(_ id: String) -> Object? { lock.withLock { objects[id] } }
 
+    /// What somebody does in Anytype itself.
+    func change(_ id: String, _ body: (inout Object) -> Void) { lock.withLock { if objects[id] != nil { body(&objects[id]!) } } }
+    func remove(_ id: String) { lock.withLock { objects[id] = nil } }
+    /// The same, in the moment before the next change arrives.
+    var beforeNextPatch: ((inout Object) -> Void)?
+
     func send(_ request: AnytypeRequest, apiKey: String?) async throws -> (status: Int, data: Data) {
         lock.withLock { handle(request, apiKey: apiKey) }
     }
@@ -96,6 +102,8 @@ final class FakeAnytype: AnytypeTransport, @unchecked Sendable {
             return json(200, ["object": encode(o, body: true)])
         case ("PATCH", let p) where p.count == 5 && p[3] == "objects":
             guard var o = objects[p[4]] else { return error(404, "object_not_found") }
+            beforeNextPatch?(&o)
+            beforeNextPatch = nil
             if let md = body["markdown"] as? String { o.markdown = md }
             if let name = body["name"] as? String { o.name = name }
             if let type = body["type_key"] as? String { o.typeKey = type }

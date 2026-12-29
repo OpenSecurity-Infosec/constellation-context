@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Points at one note inside one linked vault. `noteID` is connector
@@ -41,13 +42,21 @@ public struct VaultNote: Equatable, Sendable {
     /// The source's own name for the note: a file name without `.md`,
     /// or an Anytype object name.
     public var name: String?
+    /// What the source held when this was read or written, as a hash. A write
+    /// goes by it and by nothing else: a date can be older, or the same, and
+    /// the note another one. Nil when nobody knows; such a note is never saved
+    /// over what is there.
+    public var version: String?
 
-    public init(ref: VaultNoteRef, document: MarkdownDocument, modified: Date? = nil, name: String? = nil) {
+    public init(ref: VaultNoteRef, document: MarkdownDocument, modified: Date? = nil, name: String? = nil, version: String? = nil) {
         self.ref = ref
         self.document = document
         self.modified = modified
         self.name = name
+        self.version = version
     }
+
+    static func version(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
 
     public var title: String {
         for candidate in [document.value(for: "title"), name] {
@@ -100,7 +109,10 @@ public protocol VaultConnector: Sendable {
     func read(_ ref: VaultNoteRef) async throws -> VaultNote
     /// Writes an edited note back. Unchanged parts must stay byte- or
     /// value-identical in the source; edits that cannot be represented
-    /// throw `.unsupported` instead of being dropped.
+    /// throw `.unsupported` instead of being dropped. Whatever is in the
+    /// source and is not what was read (`VaultNote.version`) stays, and this
+    /// throws `.conflict`. A note that is gone stays gone: `.notFound`.
+    /// The answer is what was written, not what another program made of it since.
     @discardableResult
     func write(_ note: VaultNote) async throws -> VaultNote
     func create(title: String, body: String) async throws -> VaultNote

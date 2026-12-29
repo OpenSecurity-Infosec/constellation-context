@@ -3,7 +3,7 @@ import Foundation
 
 public enum BaseVaultCommand: Sendable {
     /// `base` is the file's text that the note was made from. Without it, a
-    /// note whose file has a later date is refused.
+    /// note whose file no longer says what was read is refused.
     case write(VaultNote, base: String? = nil)
 }
 
@@ -14,7 +14,7 @@ extension Workspace {
         ObsidianConnector(id: Self.baseSourceID, displayName: "Base Vault", root: vault.root)
     }
 
-    /// Paths and dates are checked as the connector does; the file is saved the
+    /// Paths and versions are checked as the connector does; the file is saved the
     /// way a pad's notes are.
     public func apply(_ command: BaseVaultCommand) async throws -> VaultNote {
         switch command {
@@ -24,7 +24,7 @@ extension Workspace {
             var known = base
             if known == nil {
                 let now = try await connector.read(note.ref)
-                if let readAt = note.modified, let date = now.modified, date > readAt.addingTimeInterval(0.001) { throw VaultError.conflict }
+                guard note.version == now.version else { throw VaultError.conflict }
                 known = now.document.text
             }
             do { try FileSave(vault: vault, url: url, swap: swap).save(note.document.text, base: known) } catch FileSave.Failure.missing {
