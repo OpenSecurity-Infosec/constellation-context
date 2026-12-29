@@ -447,7 +447,7 @@ who owns the jump box? ask Tom
     /// Only a word that says so. What it is worth is for the app's own rules.
     private func gapFiller(_ fake: FillFake) -> NoteFiller {
         var out = filler(fake)
-        out.textGuard.speaksOfSecret = { $0.lowercased().contains("password") }
+        out.textGuard.speaksOfSecret = { ($0.map { $0.lowercased().contains("password") }, []) }
         return out
     }
 
@@ -501,6 +501,28 @@ who owns the jump box? ask Tom
         let went = try await sent("Call\nask Tom", passages)
         for word in ["printer", "green", "Lunch is at noon", "lab opens"] { #expect(went.all.contains(word), "\(word)") }
         for word in ["sunflower", "moonlight", "lantern", "walnut", "The password", "Who | Password", "Our passwords"] { #expect(!went.all.contains(word), "\(word)") }
+    }
+
+    /// Whose column is named for one has none of its cells sent, in any row.
+    @Test func theCellsBelowAPasswordAreNotSent() async throws {
+        #expect(FillInTable.cells(#"| [[Lab|the lab]] | a \| b | `x | y` | | last |"#).count == 5)
+        let table = "| Room | Password | Who |\n|---|---|---|\n| Hall | sunflower | Ada has the keys |\n| Attic | moonlight | Tom |", note = "Call\nask Tom\n\n\(table)" + call(12, [])
+        for (note, passages) in [(note, []), ("Call\nask Tom" + call(12, []), FillInPassage.read("# Rooms\n\n" + table, title: "Rooms", path: "Rooms.md"))] {
+            let went = try await sent(note, passages)
+            for word in ["sunflower", "moonlight", "Password"] { #expect(!went.all.contains(word), "\(word)") }
+            #expect(went.turns == Array(1...12) && (passages.isEmpty || went.all.contains("Hall | Ada has the keys")))
+        }
+    }
+
+    /// A heading is about all that is below it, up to the next one as high, and
+    /// the last words before a call are about how it begins.
+    @Test func aHeadingIsAboutWhatIsBelowIt() async throws {
+        let office = "# Office\n\n## Passwords\n\n### Guests\n\nEverybody who comes for a day gets sunflower from the desk\n\n## Bins\n\nThey go out on Thursday evening"
+        let went = try await sent("Call\nask Tom" + call(12, []), FillInPassage.read(office, title: "Office", path: "Office.md"))
+        #expect(!went.all.contains("sunflower") && went.all.contains("Thursday evening") && went.turns == Array(1...12))
+        for above in ["the password?", "## The password"] { #expect(try await sent("Call\nask Tom\n\n\(above)" + call(20, [])).turns == Array(9...20), "\(above)") }
+        let list = try await sent("Call\nask Tom\n- the password\n  - downstairs it has been sunflower since the spring and nobody minds\n- ask Ada about the lab and the portal" + call(12, []))
+        #expect(!list.all.contains("sunflower") && list.all.contains("the lab and the portal"))
     }
 
     /// What was found in there is hidden wherever else it is said.
