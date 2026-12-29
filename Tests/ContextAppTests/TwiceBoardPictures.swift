@@ -75,6 +75,16 @@ extension TwicePageTests {
                 try save(d, name)
             }
         }
+        // In a table ⇥ goes on to the next cell: the button names no key.
+        try await onTheBoard {
+            let d = try desk("# People\n\n| Who | What |\n| --- | --- |\n| client one | asks |\n| client two | waits |\n| client three | pays |\n| client four | calls |\n")
+            defer { d.close() }
+            d.change("client one", "customer one")
+            d.change("client two", "customer two")
+            await d.offered()
+            #expect(d.ext.model.key.isEmpty)
+            try save(d, "table")
+        }
         let dates = "# Plan\n- 3/14 kickoff\n- 3/20 access\n- 4/2 retest, or 4/9\n- 12/1 report\n- 13/45 what is this\n- add 1/2 cup\n- on 5/6 we start\n"
         let marks = "# Files\nopen notes.swift first\nthen main.swift\nlast.swift is last, after first.py\nand `done.swift` too\n"
         for (name, theme, text, changes) in [
