@@ -97,6 +97,42 @@ extension FillInTests {
         #expect(d.held.marks.count == 3)
     }
 
+    /// Moved to the top and then written in, a line of a word or two keeps what goes
+    /// below it, at each letter and after each pause.
+    @Test(arguments: ["budget", "ask Tom", "電話は八時"], [("", ", ok"), ("- [ ] ", ""), ("- ", " and more")])
+    func aShortLineMovedAndWrittenOnInKeepsItsAddition(line: String, typed: (head: String, tail: String)) async throws {
+        for ending in ["\n", "\r\n"] {
+            let d = try await FillDesk(fillInNote.replacingOccurrences(of: "tests after 8pm only", with: line).replacingOccurrences(of: "\n", with: ending))
+            defer { d.close() }
+            try await d.fill()
+            #expect(d.held.marks.count == 4)
+            d.view.insertText("", replacementRange: place(d, line + "\n"))
+            await d.desk.settleHeld()
+            d.view.insertText(line + "\n", replacementRange: NSRange(location: place(d, "start Jan").location, length: 0))
+            await d.desk.settleHeld()
+            #expect(d.held.marks.count == 4)
+            let first = place(d, line).location
+            for (n, letter) in typed.head.enumerated() {
+                d.view.insertText(String(letter), replacementRange: NSRange(location: first + n, length: 0))
+                #expect(d.held.marks.count == 4)
+                await d.desk.settleHeld()
+                #expect(d.held.marks.count == 4, "“\(typed.head.prefix(n + 1))”, after the pause")
+            }
+            let last = NSMaxRange(place(d, line))
+            for (n, letter) in typed.tail.enumerated() {
+                d.view.insertText(String(letter), replacementRange: NSRange(location: last + n, length: 0))
+                #expect(d.held.marks.count == 4)
+                await d.desk.settleHeld()
+                #expect(d.held.marks.count == 4, "“\(typed.tail.prefix(n + 1))”, after the pause")
+            }
+            let now = typed.head + line + typed.tail
+            #expect(d.view.string.contains(now + "\nstart Jan"))
+            d.held.keepTurn()
+            await d.desk.settleHeld()
+            #expect(try d.file().contains([now, "The call center is live until 8. Tom will be on call both weeks.", "start Jan"].joined(separator: ending)))
+        }
+    }
+
     /// The page and the pause after typing say the same of what is typed right
     /// behind the last word or in front of the first, letter by letter, and
     /// nothing below it moves.

@@ -257,6 +257,66 @@ import Testing
         }
     }
 
+    /// Short ones too, which begin the line there, behind a mark at most.
+    @Test(arguments: ["budget", "ask Tom", "web app", "電話は八時", "at 8"], ["", "- ", "- [ ] ", "- [", "  ", "2. "])
+    func aShortMovedLineMayBeWrittenOnIn(own: String, head: String) throws {
+        let tails = ["", ", ok", " and more", ": 40", "?", "…", " for the web, says the call"] + (own == "電話は八時" ? ["にする", "半"] : [])
+        for ending in ["\n", "\r\n"] {
+            for tail in tails where head + tail != "" {
+                let b = TurnBench(), typed = head + own + tail
+                // Another line has its words too.
+                let lines = ["Call", "start Jan 11", "webs", own, "who owns it, \(own)", "no Friday", ""]
+                try b.put(lines.joined(separator: ending))
+                try b.ask(.edit(AgentEditRequest(
+                    path: path, base: NoteVersion.of(try b.bytes()),
+                    changes: [AgentReplacement(
+                        find: own, replace: own + ending + "From the call.", from: [AgentSource(about: "From the call.", title: "Tom", words: "Yes.")],
+                        at: lines[..<3].joined(separator: ending).utf8.count + ending.utf8.count)],
+                    turn: "t-1", agent: "sample-ai"), saving: .hold))
+                for order in [["Call", typed, "start Jan 11", "webs", "who owns it, \(own)", "no Friday", ""], ["Call", "start Jan 11, two weeks", "webs", "who owns it, \(own), I think", "no Friday", typed]] {
+                    let text = order.joined(separator: ending), marks = Workspace.agentMarks(for: path, in: text, turns: [try #require(try b.ws.agentTurn("t-1"))])
+                    #expect(marks.count == 1 && marks.allSatisfy { !$0.isConflicted && (text as NSString).substring(with: $0.range) == own + tail }, "\(text)")
+                    try b.put(text)
+                    try b.run(.keep(turn: "t-1"))
+                    let after = try b.text(), all = order.flatMap { $0 == typed ? [$0, "From the call."] : [$0] }.joined(separator: ending)
+                    #expect(after.utf8.elementsEqual(all.utf8), "\(after)")
+                    try b.run(.unkeep(turn: "t-1", changes: [0]))
+                    #expect(try b.text().utf8.elementsEqual(text.utf8))
+                }
+            }
+        }
+    }
+
+    /// A line that begins with the same words need not be the one that is gone.
+    @Test(arguments: [
+        // "web" was written on in, "web app" deleted.
+        (["web app", "start", "web"], ["start", "web app, later"]),
+        (["web app", "start", "the web app is down"], ["start", "web app is down"]),
+        (["web app", "start", "web thing, later"], ["start", "web app, later"]),
+        (["web app", "start", "web app is down"], ["start", "web app is down"]),
+        // Two that may be it.
+        (["web app", "start", "no Friday", "price"], ["start", "web app, ok", "no Friday", "price", "web app, no"]),
+        (["web app", "start", "no Friday", "price"], ["start", "web apps", "no Friday", "price", "web app, no"]),
+        // Another word.
+        (["web app", "start", "no Friday", "price"], ["start", "no Friday", "price", "web apps"]),
+        (["予算", "start", "no Friday", "price"], ["start", "no Friday", "price", "予算書"]),
+        (["アプリ", "start", "no Friday", "price"], ["start", "no Friday", "price", "アプリケーション"]),
+        (["at 8", "start", "no Friday", "price"], ["start", "no Friday", "price", "at 80"]),
+        (["web app", "start", "no Friday", "price"], ["start", "no Friday", "price", "8 web app"]),
+    ])
+    func aLineThatOnlyBeginsTheSameAsks(was: [String], now: [String]) throws {
+        for ending in ["\n", "\r\n"] {
+            let b = TurnBench(), text = now.joined(separator: ending)
+            try b.put(was.joined(separator: ending))
+            try b.ask(.edit(AgentEditRequest(
+                path: path, base: NoteVersion.of(try b.bytes()),
+                changes: [AgentReplacement(find: was[0], replace: was[0] + ending + "Not payroll.", from: [AgentSource(about: "Not payroll.", title: "Tom", words: "No.")], at: 0)],
+                turn: "t-1", agent: "sample-ai"), saving: .hold))
+            let turn = try #require(try b.ws.agentTurn("t-1"))
+            #expect(Workspace.agentMarks(for: path, in: text, turns: [turn]).map(\.isConflicted) == [true], "\(text)")
+        }
+    }
+
     /// Two lines made one far from where either was: nobody knows which goes first.
     @Test func twoMovedLinesMadeOneAsk() throws {
         let b = TurnBench()
