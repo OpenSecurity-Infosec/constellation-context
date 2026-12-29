@@ -169,6 +169,29 @@ extension FillInTests {
         #expect(d.held.marks.count == 4)
     }
 
+    /// Moved, and written on there. The page looks the same after the pause.
+    @Test(arguments: [("re", ""), ("", " and not on Friday"), ("- ", ".")], [false, true])
+    func aMovedLineThatIsWrittenOnInKeepsItsAddition(typed: (front: String, behind: String), windows: Bool) async throws {
+        let d = try await FillDesk(windows ? fillInNote.replacingOccurrences(of: "\n", with: "\r\n") : fillInNote)
+        defer { d.close() }
+        try await d.fill()
+        let line = "tests after 8pm only"
+        d.view.insertText("", replacementRange: place(d, line + "\n"))
+        d.view.insertText(line + "\n", replacementRange: NSRange(location: place(d, "start Jan 11").location, length: 0))
+        await d.desk.settleHeld()
+        #expect(d.added.count == 4)
+        d.view.insertText(typed.front, replacementRange: NSRange(location: place(d, line).location, length: 0))
+        d.view.insertText(typed.behind, replacementRange: NSRange(location: NSMaxRange(place(d, line)), length: 0))
+        #expect(d.added.count == 4)
+        await d.desk.settleHeld()
+        #expect(d.added.count == 4)
+        d.held.keepTurn()
+        await d.desk.settleHeld()
+        let below = "\nThe call center is live until 8. Tom will be on call both weeks.\n"
+        let all = filled.replacingOccurrences(of: line + below, with: "").replacingOccurrences(of: "start Jan 11,", with: typed.front + line + typed.behind + below + "start Jan 11,")
+        #expect(try d.file().utf8.elementsEqual((windows ? all.replacingOccurrences(of: "\n", with: "\r\n") : all).utf8))
+    }
+
     @Test func aLineThatIsMovedTakesItsAdditionAlong() async throws {
         let d = try await FillDesk()
         defer { d.close() }
@@ -206,9 +229,10 @@ extension FillInTests {
     /// key, and again after the pause. The lines are followed in a list that
     /// knows nothing of the page: an addition is there for as long as its line's
     /// own words stand in one piece. Broken, it goes at the key, and it is back
-    /// after the pause when they are whole again.
-    @Test(arguments: [8, 60, 512, 4_040, 77_077, 900_001])
-    func theAdditionsStandBelowTheirLineWithEveryKey(seed: UInt64) async throws {
+    /// after the pause when they are whole again. A line that is cut and pasted
+    /// elsewhere takes it along, and keeps it when it is written on in there.
+    @Test(arguments: [8, 60, 512, 4_040, 77_077, 900_001], [false, true])
+    func theAdditionsStandBelowTheirLineWithEveryKey(seed: UInt64, windows: Bool) async throws {
         struct Line { var text: String, own = "", below: String? = nil, isGone = false }
         var state = seed
         func dice(_ sides: Int) -> Int {
@@ -227,7 +251,7 @@ extension FillInTests {
         }
         // One of the lines ends in a digit, one begins with one.
         let note = fillInNote.replacingOccurrences(of: "8pm only", with: "8").replacingOccurrences(of: "start Jan 11, two weeks", with: "11 Jan start, two weeks")
-        let d = try await FillDesk(note, size: NSSize(width: 1180, height: 1000))
+        let d = try await FillDesk(windows ? note.replacingOccurrences(of: "\n", with: "\r\n") : note, size: NSSize(width: 1180, height: 1000))
         defer { d.close() }
         try await d.fill()
         let starts = ["11 Jan": 0, "web app": 1, "tests after": 2, "who owns": 3], added = d.added
@@ -284,9 +308,31 @@ extension FillInTests {
             if stands(above) { below = Line(text: tail) } else if stands(below) { above = Line(text: head) } else { below = Line(text: tail); above.isGone = true }
             lines.replaceSubrange(i...i, with: [above, below])
         }
+        /// Cut with its break, and pasted in front of another one of the first lines.
+        func move(_ i: Int, _ name: String) async {
+            let line = lines[i]
+            d.view.insertText("", replacementRange: NSRange(location: start(i), length: line.text.utf16.count + 1))
+            lines.remove(at: i)
+            if dice(2) == 0 { await d.desk.settleHeld() }
+            var to = 1 + dice(6)
+            if to == i { to = i == 1 ? 6 : 1 }
+            d.view.insertText(line.text + "\n", replacementRange: NSRange(location: start(to), length: 0))
+            lines.insert(line, at: to)
+            await settle(name + ", moved")
+        }
         let letters = ["a", "t", "8", "1", " ", "é", "に", "“", "(", ".", "-", "🙂", ", s", "re"]
         for step in 0..<40 {
             let name = "seed \(seed), step \(step)"
+            // Moved, and then written on in front, behind and on both sides.
+            let waiting = lines.indices.filter { lines[$0].below != nil && !lines[$0].isGone }
+            if step % 8 == 5, !waiting.isEmpty {
+                let i = waiting[dice(waiting.count)], line = lines[i], side = step / 8 % 3
+                await move(i, name)
+                guard let now = lines.firstIndex(where: { $0.below == line.below }) else { return }
+                if side != 1 { write(["- ", "re", "に"][dice(3)], now, 0); look(name + ", in front"); await settle(name + ", in front") }
+                if side != 0 { write([" and more", ".", "に"][dice(3)], now, lines[now].text.count); look(name + ", behind"); await settle(name + ", behind") }
+                continue
+            }
             let i = lines.indices.filter { lines[$0].below != nil }[dice(4)], line = lines[i], count = line.text.count
             // How many letters stand in front of its own words, and behind them.
             let there = line.text.range(of: line.own, options: .literal), head = there.map { line.text.distance(from: line.text.startIndex, to: $0.lowerBound) } ?? 0, tail = there.map { line.text.distance(from: $0.upperBound, to: line.text.endIndex) } ?? 0
@@ -318,9 +364,10 @@ extension FillInTests {
         await settle("seed \(seed), at the end")
         d.held.keepTurn()
         await d.desk.settleHeld()
-        #expect(try d.file() == lines.flatMap { [$0.text] + ($0.isGone ? [] : $0.below.map { [$0] } ?? []) }.joined(separator: "\n"), "seed \(seed)")
+        let ending = windows ? "\r\n" : "\n"
+        #expect(try d.file().utf8.elementsEqual(lines.flatMap { [$0.text] + ($0.isGone ? [] : $0.below.map { [$0] } ?? []) }.joined(separator: ending).utf8), "seed \(seed)")
         d.view.undoManager?.undo()
-        #expect(try d.file() == text(), "seed \(seed)")
+        #expect(try d.file().utf8.elementsEqual(text().replacingOccurrences(of: "\n", with: ending).utf8), "seed \(seed)")
     }
 
     // MARK: - The note a sentence is from

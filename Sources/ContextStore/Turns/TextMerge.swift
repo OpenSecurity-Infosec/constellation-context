@@ -297,21 +297,52 @@ enum TextMerge {
     }
 
     /// An edit that adds lines below a whole line, put where that line is now
-    /// when it was only moved: it stands in both texts once, as it was.
+    /// when it was moved, and widened like one in `goingOn` when it was written
+    /// on in since. Both texts have one line only that says its words (`places`).
+    /// Something may stand in front of them there: they were kept once, taken
+    /// back, and moved again.
+    ///
+    /// A few letters may be in a line that never was this one: "web app" in "the
+    /// web app". Those have to be the whole line, as they were.
     static func atMovedLine(_ edit: ByteEdit, from old: [UInt8], to new: [UInt8]) -> ByteEdit? {
-        guard linesBelow(edit, in: old) != nil else { return nil }
-        let start = lineStart(edit.range.lowerBound, in: old)
-        guard old[start..<edit.range.lowerBound].allSatisfy({ $0 == 0x20 || $0 == 0x09 }) else { return nil }
+        guard let added = linesBelow(edit, in: old) else { return nil }
+        let start = lineStart(edit.range.lowerBound, in: old), words = Array(old[edit.range])
         let line = old[start..<edit.range.upperBound]
-        func places(_ text: [UInt8]) -> [Int] {
+        func same(_ text: [UInt8]) -> [Int] {
             text.split(separator: 0x0A, omittingEmptySubsequences: false).filter { ($0.last == 0x0D ? $0.dropLast() : $0).elementsEqual(line) }.map(\.startIndex)
         }
-        let there = places(new)
-        guard there.count == 1, places(old).count == 1 else { return nil }
+        /// From the words to the end of the line, for each line that says them.
+        func saying(_ text: [UInt8]) -> [Range<Int>] {
+            var out: [Range<Int>] = [], last = -1
+            for place in TextSearch.matches(of: words, in: text) {
+                let start = lineStart(place, in: text)
+                var end = text[place...].firstIndex(of: 0x0A) ?? text.count
+                if end > place + words.count, text[end - 1] == 0x0D { end -= 1 }
+                guard start != last, places(of: words, in: Array(text[start..<end])).contains(place - start) else { continue }
+                last = start
+                out.append(place..<end)
+            }
+            return out
+        }
         var moved = edit
-        let from = there[0] + edit.range.lowerBound - start
-        moved.range = from..<(from + edit.range.count)
+        let there = same(new)
+        if there.count == 1, same(old).count == 1 {
+            let from = there[0] + edit.range.lowerBound - start
+            moved.range = from..<(from + edit.range.count)
+            return moved
+        }
+        guard there.isEmpty, isLong(words), saying(old).count == 1 else { return nil }
+        let now = saying(new)
+        guard now.count == 1 else { return nil }
+        moved.range = now[0]
+        moved.replacement = Array(new[now[0]] + added)
         return moved
+    }
+
+    /// Enough words, or letters, that no other line says them by chance.
+    private static func isLong(_ words: [UInt8]) -> Bool {
+        let text = String(decoding: words, as: UTF8.self)
+        return text.count > 9 || text.split(whereSeparator: \.isWhitespace).count > 2
     }
 
     /// What an edit adds below a line it leaves as it is, or nil when it does

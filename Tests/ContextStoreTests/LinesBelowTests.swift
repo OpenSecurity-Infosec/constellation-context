@@ -228,6 +228,45 @@ import Testing
         #expect(try b.text() == moved)
     }
 
+    /// And when it is written on in there, in front, behind and on both sides.
+    @Test(arguments: ["", "- ", "re", "に", "“"], ["", " and not on Friday", "x", "…", "に"])
+    func aMovedLineMayBeWrittenOnIn(head: String, tail: String) throws {
+        for ending in ["\n", "\r\n"] { try moveAndWrite(head, tail, ending) }
+    }
+
+    private func moveAndWrite(_ head: String, _ tail: String, _ ending: String) throws {
+        let b = TurnBench(), lines = ["Call", "start Jan 11", "web app", "tests after 8pm", "who owns it", ""], own = "tests after 8pm"
+        try b.put(lines.joined(separator: ending))
+        try b.ask(.edit(AgentEditRequest(
+            path: path, base: NoteVersion.of(try b.bytes()),
+            changes: [(own, "Until eight."), ("web app", "Not payroll.")].map {
+                AgentReplacement(find: $0.0, replace: $0.0 + ending + $0.1, from: [AgentSource(about: $0.1, title: "Tom", words: "Nothing before eight.")])
+            }, turn: "t-1", agent: "sample-ai"), saving: .hold))
+        for order in [["Call", own, "start Jan 11", "web app", "who owns it", ""], ["Call", "start Jan 11", "web app", "who owns it", own, ""], ["Call", "start Jan 11", "web app", "who owns it", own]] {
+            let typed = order.map { $0 == own ? head + own + tail : $0 }, text = typed.joined(separator: ending), turn = try #require(try b.ws.agentTurn("t-1"))
+            let marks = Workspace.agentMarks(for: path, in: text, turns: [turn])
+            #expect(marks.count == 2 && marks.allSatisfy { !$0.isConflicted }, "\(text)")
+            #expect(marks.contains { (text as NSString).substring(with: $0.named) == own && (text as NSString).substring(with: $0.range) == own + tail })
+            try b.put(text)
+            try b.run(.keep(turn: "t-1"))
+            let all = typed.flatMap { $0 == head + own + tail ? [$0, "Until eight."] : $0 == "web app" ? [$0, "Not payroll."] : [$0] }
+            let after = try b.text()
+            #expect(after.utf8.elementsEqual(all.joined(separator: ending).utf8), "\(after)")
+            try b.run(.unkeep(turn: "t-1", changes: [0, 1]))
+            #expect(try b.text().utf8.elementsEqual(text.utf8))
+        }
+    }
+
+    /// Two lines made one far from where either was: nobody knows which goes first.
+    @Test func twoMovedLinesMadeOneAsk() throws {
+        let b = TurnBench()
+        try b.put("Call\ntests after 8pm only\nweb app and portal\nwho owns it\nmore\n")
+        try add([("tests after 8pm only", "Until eight.", nil), ("web app and portal", "Not payroll.", nil)], b)
+        try b.put("Call\nwho owns it\nmore\ntests after 8pm only web app and portal\n")
+        #expect(try b.run(.keep(turn: "t-1")).conflicts.count == 1)
+        #expect(try b.text() == "Call\nwho owns it\nmore\ntests after 8pm only web app and portal\n")
+    }
+
     /// Twice there, or only as a part of another line, nobody knows.
     @Test(arguments: ["web app\nstart\nweb app\nmore\n", "start\nthe web app\n", "start\nweb apps\nweb\n"])
     func aLineThatMayBeAnotherAsks(moved: String) throws {

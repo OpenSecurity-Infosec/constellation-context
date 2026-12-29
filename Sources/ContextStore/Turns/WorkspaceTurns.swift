@@ -593,12 +593,20 @@ extension AgentTurn {
             var edits = group.map(edit).sorted { $0.range.lowerBound < $1.range.lowerBound }
             let base = text(key)
             // A line that is filled in goes along with the line it is for when
-            // that was only moved.
+            // that was moved, also when it was written on in there.
             let filled = Set(group.filter { $0.from?.isEmpty == false }.map(\.id))
             var moved: [ByteEdit] = []
             if !filled.isEmpty, base != bytes {
                 let lost = Set(TextMerge.rebase(edits, from: base, to: bytes, joined: false).filter(\.conflicts).flatMap(\.changes)).intersection(filled)
                 moved = edits.filter { lost.isSuperset(of: $0.changes) }.compactMap { TextMerge.atMovedLine($0, from: base, to: bytes) }
+                // Written on in there it goes to the end of the line. Where that
+                // meets another edit, two lines were made one, and it clashes.
+                let wider = Set(moved.filter { one in edits.contains { $0.changes == one.changes && $0.range.count < one.range.count } }.flatMap(\.changes))
+                if !wider.isEmpty {
+                    let all = moved, moving = Set(all.flatMap(\.changes))
+                    let others = all + TextMerge.rebase(edits.filter { moving.isDisjoint(with: $0.changes) }, from: base, to: bytes, joined: false).filter { !$0.conflicts }
+                    moved.removeAll { one in !wider.isDisjoint(with: one.changes) && others.contains { $0.changes != one.changes && meets($0.range, one.range) } }
+                }
                 let found = Set(moved.flatMap(\.changes))
                 edits.removeAll { found.isSuperset(of: $0.changes) }
             }
