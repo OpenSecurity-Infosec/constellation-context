@@ -647,6 +647,48 @@ import Testing
         #expect(ask.model.stage != .answer("late", streaming: false))
     }
 
+    // MARK: - Board 15
+
+    @Test(.enabled(if: boardPicturesEnabled)) func board15() async throws {
+        let saved = ContextSettings.shared.colorTheme
+        defer { ContextSettings.shared.colorTheme = saved; ContextTheme.themeChanged() }
+        ContextSettings.shared.colorTheme = .navy
+        ContextTheme.themeChanged()
+        // The board as it is drawn there, without the question beside the arrow.
+        var file = try #require(try JSONSerialization.jsonObject(with: WhiteboardBoardTests.network()) as? [String: Any])
+        file["elements"] = (file["elements"] as? [[String: Any]])?.filter { $0["id"] as? String != "s18" }
+        let data = try JSONSerialization.data(withJSONObject: file), path = "Larkspur network.excalidraw"
+        let desk = try FileDesk { root in try SampleFiles.write(data, path, in: root) }
+        defer { desk.end() }
+        desk.window.appearance = NSAppearance(named: .darkAqua)
+        desk.window.setFrame(NSRect(origin: NSPoint(x: 60, y: 60), size: boardWindowSize), display: true)
+        desk.window.makeKeyAndOrderFront(nil)
+        try await desk.showAll()
+        _ = try await desk.openBoard(path)
+        let ask = AskCircle(board: try #require(desk.board), environment: environment(desk, AskTap(reply: "ANSWER\nNothing."), models: ["Servitor", "gpt-6.1-terra"]))
+        ask.begin()
+        defer { ask.close() }
+        // The loop of the drawing, corner by corner.
+        let corners: [[Double]] = [[424, 150, 500, 128, 930, 132, 1010, 214], [1010, 214, 1052, 300, 1016, 400, 930, 398], [930, 398, 800, 400, 640, 330, 470, 308], [470, 308, 404, 286, 396, 176, 424, 150]]
+        let points = corners.flatMap { c in
+            (0..<24).map { step -> LassoPoint in
+                let t = Double(step) / 24, u = 1 - t
+                func at(_ i: Int) -> Double { u * u * u * c[i] + 3 * u * u * t * c[i + 2] + 3 * u * t * t * c[i + 4] + t * t * t * c[i + 6] }
+                return LassoPoint(x: at(0), y: at(1))
+            }
+        }
+        let loop = try #require(Lasso(points: points))
+        ask.overlay?.show(loop)
+        ask.circled(loop)
+        ask.model.words = "What would break if we moved the jump box here?"
+        ask.model.field.string = ask.model.words
+        try await desk.until("the part") { ask.model.picture != nil }
+        desk.model.reveal.pointer(CGPoint(x: 600, y: 10), hasNote: true)
+        try await Task.sleep(for: .seconds(1))
+        try boardPicture(desk.window, 15)
+        desk.window.appearance = nil
+    }
+
     // MARK: - Helpers
 
     private func mouse(_ type: NSEvent.EventType, _ viewPoint: NSPoint, in view: WhiteboardView) throws -> NSEvent {
