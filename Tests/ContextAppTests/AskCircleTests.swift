@@ -342,7 +342,8 @@ import Testing
         let region = try #require(ask.region)
         // The portal box and its words, the jump box and its words, the secret.
         #expect(region.inCircle == 5)
-        #expect(ask.model.shapeLine == "Plus the 5 shapes in it, so it can draw back")
+        // For a person: two boxes, and the words that stand by themselves.
+        #expect(ask.model.shapeLine == "Plus the 3 shapes in it, so it can draw back")
         #expect(region.shapes.prefix(5).allSatisfy { $0.id != "f" && $0.id != "g" }, "payroll is not in the circle")
     }
 
@@ -645,6 +646,58 @@ import Testing
         #expect(closed == 1)
         #expect(ask.host == nil && ask.overlay == nil)
         #expect(ask.model.stage != .answer("late", streaming: false))
+    }
+
+    // MARK: - What a person would count
+
+    /// How many things are in the loop, and how many shapes the model is told of.
+    private func counted(_ shapes: [String], _ loop: Lasso? = nil) async throws -> (told: Int, sent: Int, line: String) {
+        let desk = try desk(Data(SampleBoards.json(shapes).utf8))
+        defer { desk.end() }
+        let ask = try await circled(desk, AskTap(reply: ""), loop: loop)
+        defer { ask.close() }
+        let region = try #require(ask.region)
+        #expect(ask.part?.inCircle == region.inCircle && region.shapes.count == region.inCircle, "all of it still goes")
+        return (region.things, region.inCircle, ask.model.shapeLine)
+    }
+
+    private static func arrow(_ id: String, _ x: Int, _ y: Int, _ dx: Int, _ dy: Int) -> String {
+        ##"{"id":"\##(id)","type":"arrow","x":\##(x),"y":\##(y),"width":\##(abs(dx)),"height":\##(abs(dy)),"points":[[0,0],[\##(dx),\##(dy)]],"startArrowhead":null,"endArrowhead":"arrow","startBinding":null,"endBinding":null,"elbowed":false,"seed":7,"version":3,"versionNonce":5,"updated":1,"index":"b\##(id)","isDeleted":false,"strokeColor":"#1e1e1e","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":2,"roughness":1,"opacity":100,"angle":0,"groupIds":[],"boundElements":null}"##
+    }
+
+    @Test func wordsInABoxAreNotAThingOfTheirOwn() async throws {
+        let box = SampleBoards.box("a", 330, 130, order: "a1"), words = SampleBoards.words("b", "VPN portal", 345, 140, order: "a2")
+        let more = SampleBoards.words("c", "9.1.4, old build", 345, 170, order: "a3")
+        var found = try await counted([box, words, more])
+        #expect(found == (1, 3, "Plus the 1 shape in it, so it can draw back"))
+        // Tied to its box, as Excalidraw does it, wherever it says it is.
+        let tied = SampleBoards.words("b", "VPN portal", 700, 240, order: "a2").replacingOccurrences(of: ##""containerId":null"##, with: ##""containerId":"a""##)
+        found = try await counted([box, tied])
+        #expect(found.told == 1 && found.sent == 2)
+        // By itself it is one.
+        found = try await counted([box, SampleBoards.words("b", "who owns this?", 700, 240, order: "a2")])
+        #expect(found.told == 2 && found.sent == 2)
+    }
+
+    @Test func anArrowIsOneWhenAllOfItIsInTheCircle() async throws {
+        let boxes = [SampleBoards.box("a", 330, 130, order: "a1"), SampleBoards.box("c", 620, 130, order: "a3")]
+        var found = try await counted(boxes + [Self.arrow("x", 485, 165, 130, 0)])
+        #expect(found.told == 3 && found.sent == 3)
+        // One that comes in from outside goes along, but isn't in it.
+        found = try await counted(boxes + [Self.arrow("x", 200, 60, 125, 100)])
+        #expect(found.told == 2 && found.sent == 3)
+        // Never "No shapes in it" while something goes.
+        found = try await counted([Self.arrow("x", 200, 60, 125, 100)])
+        #expect(found.told == 1 && found.sent == 1)
+    }
+
+    @Test func theGroundTheCircleIsDrawnOnIsNotCounted() async throws {
+        let ground = SampleBoards.box("z", 100, 20, order: "a0").replacingOccurrences(of: ##""width":150,"height":70"##, with: ##""width":1400,"height":600"##)
+        let notes = [SampleBoards.words("b", "first", 345, 140, order: "a2"), SampleBoards.words("c", "second", 600, 240, order: "a3")]
+        var found = try await counted([ground] + notes)
+        #expect(found.told == 2 && found.sent == 3)
+        found = try await counted([ground])
+        #expect(found.told == 1 && found.sent == 1)
     }
 
     // MARK: - Board 15

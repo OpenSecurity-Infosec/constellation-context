@@ -154,6 +154,10 @@ public final class BoardEditor {
     /// The upright box round a shape on screen.
     public func bounds(of id: String) -> Rect2D? { element(id: id).map(BoardGeometry.bounds) }
 
+    /// Where a line's, an arrow's or a drawing's points are on the board. Nil
+    /// for the other shapes.
+    public func path(of id: String) -> [Point2D]? { element(id: id).flatMap(BoardGeometry.path) }
+
     func canChange(_ element: CanvasElement) -> Bool {
         !element.isDeleted && !element.locked && element.kind != .unknown && !unreadable.contains(element.id)
     }

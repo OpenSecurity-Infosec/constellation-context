@@ -98,7 +98,7 @@ final class BoardGround: AskGround {
     func prepare(_ lasso: Lasso, _ done: @escaping @MainActor (AskPart, String) -> Void) {
         let made = AskRegion.make(lasso: lasso, in: view)
         region = made
-        let count = made.inCircle
+        let count = made.things
         done(part(made), count == 0 ? "No shapes in it" : "Plus the \(count) shape\(count == 1 ? "" : "s") in it" + (canDraw ? ", so it can draw back" : ""))
     }
 

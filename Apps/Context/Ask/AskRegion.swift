@@ -13,7 +13,10 @@ struct AskRegion {
     var rect: Rect2D
     var picture: RegionPicture?
     var shapes: [AskShape]
+    /// What the model is told: each text and each arrow is one.
     var inCircle: Int
+    /// What the person is told, counted as they would (`BoardThings`).
+    var things: Int
     /// Notes to the model about what it did not get.
     var notes: [String]
     /// What the person is told: pictures left out, passwords covered. Nil for none.
@@ -83,6 +86,12 @@ struct AskRegion {
         }
     }
 
+    @MainActor
+    static func box(of element: CanvasElement, in editor: BoardEditor) -> LassoBox {
+        let bounds = editor.bounds(of: element.id) ?? Rect2D(x: element.x, y: element.y, width: element.width, height: element.height)
+        return LassoBox(minX: bounds.minX, minY: bounds.minY, maxX: bounds.maxX, maxY: bounds.maxY)
+    }
+
     /// Reads the part of the board. Everything that can hold words goes
     /// through the one black-out; a picture on the board is painted over; if
     /// the picture can't be painted, none goes.
@@ -91,10 +100,7 @@ struct AskRegion {
         let rect = Rect2D(x: lasso.box.minX, y: lasso.box.minY, width: lasso.box.width, height: lasso.box.height)
         let part = view.region(rect, longestSide: longestSide)
         let editor = view.editor
-        func box(_ element: CanvasElement) -> LassoBox {
-            let bounds = editor.bounds(of: element.id) ?? Rect2D(x: element.x, y: element.y, width: element.width, height: element.height)
-            return LassoBox(minX: bounds.minX, minY: bounds.minY, maxX: bounds.maxX, maxY: bounds.maxY)
-        }
+        func box(_ element: CanvasElement) -> LassoBox { Self.box(of: element, in: editor) }
         let elements = part.shapes.filter { !$0.isDeleted }
         let secret = secretShapes(elements.compactMap { element in words(of: element).map { (element.id, $0) } })
         let inside = elements.filter { lasso.touches(box($0)) }
@@ -134,7 +140,8 @@ struct AskRegion {
             told.append("The picture could not be made, so only the shapes go along.")
         }
         return AskRegion(
-            rect: rect, picture: picture, shapes: shapes, inCircle: inside.count, notes: notes,
+            rect: rect, picture: picture, shapes: shapes, inCircle: inside.count,
+            things: BoardThings.count(inside, in: lasso, box: box, path: { editor.path(of: $0.id) }), notes: notes,
             told: told.isEmpty ? nil : told.joined(separator: " "), covered: secret.count, leftOut: leftOut)
     }
 
