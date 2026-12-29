@@ -65,7 +65,7 @@ extension TwicePageTests {
     /// and other themes, to look at.
     @Test(.enabled(if: boardPicturesEnabled)) func otherSightsOfTheOffer() async throws {
         let words = "# Larkspur\nAsk the client today\nThe client pays on the 3rd\n\n## Later\nWhat the client wants is what the client gets, most of the time. Nobody asked the client about the portal, and nobody told Client what it costs. See `client.json` and [the client](https://example.com/client).\n\n- tell the client\n- the client’s portal\n\n| Who | What the client said |\n| --- | --- |\n| Priya | the client wants a second look at everything that was found before the end of the year, and the client pays |\n| Tom | the client is fine |\n"
-        for (name, theme, size, text, window) in [("words", ColorTheme.navy, 18.0, words, boardWindowSize), ("words-large", .navy, 24, words, NSSize(width: 900, height: 900)), ("words-small", .paper, 15, words, NSSize(width: 560, height: 620))] {
+        for (name, theme, size, text, window) in [("words", ColorTheme.navy, 18.0, words, boardWindowSize), ("words-large", .navy, 24, words, NSSize(width: 900, height: 900)), ("words-small", .paper, 15, words, NSSize(width: 560, height: 620)), ("words-narrow", .paper, 15, words, NSSize(width: 400, height: 620))] {
             try await onTheBoard(theme, size: size) {
                 let d = try desk(text, size: window)
                 defer { d.close() }

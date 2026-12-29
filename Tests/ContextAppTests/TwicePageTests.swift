@@ -5,6 +5,7 @@ import AppKit
 @testable import ContextStore
 import ContextVault
 import Foundation
+import SwiftUI
 import Testing
 
 /// The real page with the offer on it, in a temp vault. The clock of the
@@ -170,6 +171,49 @@ final class TwiceDesk {
         await d.until("the next day") { second.offer != nil }
     }
 
+    /// The third change makes a wider rule of the two that were declined.
+    @Test func noIsNoForAWiderRuleToo() async throws {
+        let d = try TwiceDesk("Calls\ncall tom dec 3 kickoff\ncall tom dec 9 access\ncall priya dec 10 retest\ncall ada dec 11 script\ncall tom dec 13 b\ncall tom dec 14 c\n\nAsk the client\nTell the client\nThe client pays\nA client")
+        defer { d.close() }
+        d.change("call tom dec 3 kickoff", "Dec 3, Tom, kickoff")
+        d.change("call tom dec 9 access", "Dec 9, Tom, access")
+        await d.offered()
+        d.esc()
+        d.change("call priya dec 10 retest", "Dec 10, Priya, retest")
+        await d.isQuiet("the same wish")
+        // Another change is another question.
+        d.change("Ask the client", "Ask the customer")
+        d.change("Tell the client", "Tell the customer")
+        await d.offered("the other one")
+        #expect(d.ext.offer?.rule.isAboutLines == false)
+        // Written past, it is the same: not again on this page.
+        d.change("Calls", "Calls now")
+        d.change("The client pays", "The customer pays")
+        await d.isQuiet("passed")
+    }
+
+    /// A task stays a task, and a link a link, on the real page.
+    @Test func tasksAndLinksStayWhole() async throws {
+        let d = try TwiceDesk("# Setup\n- owner: Priya\n- due: Friday\n- [ ] call: Tom\n- [x] ask: Ada\n- [[Plan: Q3]] next\n- where: Oslo\n- who: Sam")
+        defer { d.close() }
+        d.change("owner: Priya", "**owner** Priya")
+        d.change("due: Friday", "**due** Friday")
+        await d.offered()
+        #expect(d.ext.model.rest == "three left for you" && d.ext.drawn.count { $0 == "another kind of line" } == 2 && d.ext.drawn.contains("in a link"), "\(d.ext.drawn)")
+        d.tab()
+        #expect(d.tv.string == "# Setup\n- **owner** Priya\n- **due** Friday\n- [ ] call: Tom\n- [x] ask: Ada\n- [[Plan: Q3]] next\n- **where** Oslo\n- **who** Sam")
+    }
+
+    /// An answer nobody waits for is not worked out to its end.
+    @Test func workEndsWhenNobodyWaits() async {
+        let waiting = Task { await TwiceExtension.aside { () -> Bool in
+            for _ in 0..<20_000 where !Task.isCancelled { usleep(500) }
+            return Task.isCancelled
+        } }
+        waiting.cancel()
+        #expect(await waiting.value)
+    }
+
     @Test func whoWritesOnHasPassedIt() async throws {
         let d = try TwiceDesk(TwiceDesk.calls + "\n\nAnd then")
         defer { d.close() }
@@ -185,7 +229,7 @@ final class TwiceDesk {
         await d.isQuiet("written past")
         d.change("call sam dec 11 script", "Dec 11, Sam, script")
         await d.isQuiet("for this page")
-        #expect(!d.refusals.holds(.dates([]), at: d.day.date))
+        #expect(d.refusals.today(d.day.date).isEmpty)
     }
 
     // MARK: - Others on the page
@@ -360,7 +404,7 @@ final class TwiceDesk {
         lens.close()
         d.tv.setSelectedRange(NSRange(location: 2, length: 0))
         await d.offered("after the lens")
-        #expect(d.refusals.holds(try #require(d.ext.offer?.rule), at: d.day.date) == false)
+        #expect(d.refusals.today(d.day.date).isEmpty)
     }
 
     // MARK: - Vim and input methods
@@ -448,6 +492,53 @@ final class TwiceDesk {
         }
         d.tab()
         #expect(d.tv.string.contains("| the customer | \(long.replacingOccurrences(of: "client", with: "customer")) |\n| Tom | the customer |") && d.tv.string.contains("`client` and Client"))
+    }
+
+    /// As on the board: old words left, new ones in the second column, also
+    /// on the lines that say the new ones already.
+    @Test func bothColumnsAreTheSameOnEveryRow() async throws {
+        let d = try TwiceDesk()
+        defer { d.close() }
+        d.changeTwo()
+        await d.offered()
+        d.desk.pump(0.1)
+        #expect(Array(d.ext.drawn.prefix(6)) == ["call priya dec 3 kickoff", "you did this", "Dec 3, Priya, kickoff", "call tom dec 9 access", "you did this", "Dec 9, Tom, access"], "\(d.ext.drawn)")
+        // Selected words are seen as the page has them.
+        d.tv.setSelectedRange((d.tv.string as NSString).range(of: "Dec 3, Priya"))
+        #expect(d.ext.offer != nil && !d.ext.drawn.contains("Dec 3, Priya, kickoff") && d.ext.drawn.contains("Dec 9, Tom, access"))
+    }
+
+    /// In any window it is said that some are left, or out of sight.
+    @Test func theNarrowBarStillSaysWhatIsLeft() throws {
+        _ = NSApp.perform(NSSelectorFromString("setAccessibilityEnhancedUserInterface:"), with: NSNumber(value: true))
+        defer { _ = NSApp.perform(NSSelectorFromString("setAccessibilityEnhancedUserInterface:"), with: NSNumber(value: false)) }
+        let model = TwiceBarModel()
+        (model.question, model.rest, model.button, model.key) = ("You changed two. Do these ten the same way?", "three left for you \u{B7} four out of sight", "Do all ten", "⇥")
+        for width in [900.0, 640, 560, 420, 360] {
+            let host = NSHostingView(rootView: TwiceBar(model: model))
+            host.frame = NSRect(x: 0, y: 0, width: width, height: 120)
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            let found = Self.identifiers(host)
+            #expect(found.isSuperset(of: ["twice.rest", "twice.refuse", "twice.take"]), "\(width): \(found)")
+            #expect(found.contains("twice.question") == (width >= 640), "\(width): \(found)")
+        }
+    }
+
+    private static func identifiers(_ root: NSView) -> Set<String> {
+        var out = Set<String>(), seen = Set<ObjectIdentifier>()
+        func ask(_ object: NSObject, _ name: String) -> Any? {
+            let selector = NSSelectorFromString(name)
+            return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
+        }
+        func walk(_ object: Any) {
+            guard let object = object as? NSObject, seen.insert(ObjectIdentifier(object)).inserted else { return }
+            if let name = ask(object, "accessibilityIdentifier") as? String { out.insert(name) }
+            (ask(object, "accessibilityChildren") as? [Any])?.forEach(walk)
+            (object as? NSView)?.subviews.forEach(walk)
+        }
+        walk(root)
+        return out
     }
 
     /// Scrolled away it is still said how many there are, and nothing is

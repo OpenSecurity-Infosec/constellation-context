@@ -24,13 +24,15 @@ enum TwiceWording {
         case .inCode: "in code"
         case .inLink: "in a link"
         case .inProperties: "in the properties"
+        case .inTable: "in a table"
         case .otherCase: "other capitals"
         case .partOfName: "part of a name"
         case .noSuchDate: "no such date"
-        case .maybeFraction: "a fraction?"
+        case .maybeNoDate: "a date?"
         case .otherYear: "another year"
         case .twoWays: "could be read two ways"
         case .otherShape: "not quite like the others"
+        case .otherKindOfLine: "another kind of line"
         }
     }
 

@@ -55,7 +55,7 @@ public struct TwiceOffer: Equatable, Sendable {
     }
 
     public enum Why: String, Equatable, Sendable {
-        case inCode, inLink, inProperties, otherCase, partOfName, noSuchDate, maybeFraction, otherYear, twoWays, otherShape
+        case inCode, inLink, inProperties, inTable, otherCase, partOfName, noSuchDate, maybeNoDate, otherYear, twoWays, otherShape, otherKindOfLine
     }
 
     public var rule: TwiceRule
@@ -79,23 +79,77 @@ public enum TwiceRule: Hashable, Sendable {
     public enum Marked: Hashable, Sendable {
         case word([UInt16])
         case kind(WordKind)
+        /// Numbers with the same letters in front: `OPS-12`, `OPS-31`.
+        case series([UInt16])
     }
 
     /// Whole lines change, not words in them.
     public var isAboutLines: Bool { if case .lines = self { true } else { false } }
 
-    /// What "Not now" is remembered by. All dates are one pattern: someone who
-    /// doesn't want the others written out doesn't want it said another way.
+    /// The rule in one string. All dates are one pattern: someone who doesn't
+    /// want the others written out doesn't want it said another way.
     public var key: String {
         func text(_ units: [UInt16]) -> String { String(decoding: units, as: UTF16.self) }
         switch self {
         case .words(let old, let new): return "words\u{0}\(text(old))\u{0}\(text(new))"
         case .mark(let open, _, .word(let word)): return "mark\u{0}\(text(open))\u{0}\(text(word))"
         case .mark(let open, _, .kind(let kind)): return "mark\u{0}\(text(open))\u{0}\u{0}\(kind.rawValue)"
+        case .mark(let open, _, .series(let letters)): return "mark\u{0}\(text(open))\u{0}\u{0}\u{0}\(text(letters))"
         case .dates: return "dates"
         case .lines(let rule): return "lines\u{0}\(rule.key)"
         }
     }
+
+    /// Whether the rule gives what the person made of this line, or of words
+    /// in it.
+    func explains(_ change: LineChange) -> Bool {
+        if case .lines(let rule) = self { return rule.answer(change.before) == .text(change.after) }
+        return !WordChanges(change).done(by: self).isEmpty
+    }
+}
+
+/// An offer that was sent away, with the changes it came from. One more
+/// change of the same kind often makes a wider rule, with another name, so
+/// the changes themselves say what is the same. They are words of a note:
+/// for memory only.
+public struct TwiceRefusal: Sendable {
+    public let rule: TwiceRule
+    private let examples: [LineChange]
+
+    public init(_ rule: TwiceRule, after changes: [LineChange]) {
+        self.rule = rule
+        examples = Array(changes.filter(rule.explains).prefix(4))
+    }
+
+    /// Whether this rule, seen in these changes, is the one sent away.
+    public func covers(_ other: TwiceRule, after changes: [LineChange]) -> Bool {
+        if other.key == rule.key { return true }
+        let isSameKind = switch (rule, other) {
+        case (.lines, .lines): true
+        case (.mark(let open, _, _), .mark(let open2, _, _)): open == open2
+        default: false
+        }
+        guard isSameKind else { return false }
+        if examples.contains(where: other.explains) { return true }
+        let new = changes.filter(other.explains).prefix(4)
+        if new.contains(where: rule.explains) { return true }
+        // One old and one new change that have a shape in common are changes
+        // of one kind, also when neither rule is wide enough for both.
+        guard case .lines = rule else { return false }
+        return examples.contains { old in
+            new.contains { LineRule.learn(from: LineChange(start: 0, before: old.before, after: old.after), LineChange(start: 1, before: $0.before, after: $0.after)) != nil }
+        }
+    }
+}
+
+/// What one look at a page may cost, counted in steps and not by a clock.
+/// Used up, or when nobody waits for the answer any more, the look ends and
+/// says nothing.
+final class TwiceEffort {
+    static let most = 1_000_000
+    private(set) var spent = 0
+    func spend(_ steps: Int = 1) { spent += steps }
+    var isOver: Bool { spent > Self.most || Task.isCancelled }
 }
 
 public enum Twice {
@@ -120,7 +174,7 @@ public enum Twice {
         // What says all that was done in both lines comes first, then a new
         // shape for the line, then one of several things done in it.
         for other in theirs { add(mine.rule(with: other, all: true)) }
-        for other in others { LineRule.learn(from: newest, other).map { add(.lines($0)) } }
+        for other in others where !Task.isCancelled { LineRule.learn(from: newest, other).map { add(.lines($0)) } }
         for other in theirs { add(mine.rule(with: other, all: false)) }
         add(mine.ruleWithin())
         return found
@@ -140,7 +194,7 @@ public enum Twice {
         case .words, .mark, .dates: WordFinder(rule: rule, page: page).offer(changes)
         case .lines(let lines): lines.offer(changes, in: page)
         }
-        guard let found, found.done.count >= 2, found.places.count >= fewest, found.places.count <= most else { return nil }
+        guard !page.effort.isOver, let found, found.done.count >= 2, found.places.count >= fewest, found.places.count <= most else { return nil }
         return found
     }
 }

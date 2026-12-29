@@ -158,13 +158,66 @@ public struct DateRule: Hashable, Sendable {
             .filter { TwiceText.name(around: $0, in: units) == $0 }
     }
 
-    /// `1/2 cup` is no date. In front of a line or a cell, or after a word
-    /// such as "on", it is one all the same.
-    static func maybeFraction(_ range: Range<Int>, in units: [UInt16]) -> Bool {
-        guard ["1/2", "1/3", "2/3", "1/4", "3/4", "1/8", "3/8", "5/8", "7/8"].contains(TwiceText.string(units[range])) else { return false }
-        let before = units[..<range.lowerBound]
-        guard let last = before.last(where: { !TwiceText.isSpace($0) }), before.count > TwiceText.head(units), !"|:,;(".utf16.contains(last) else { return false }
-        let word = TwiceText.words(Array(before)).last ?? ""
-        return !["on", "by", "until", "till", "before", "after", "since", "from", "to", "and", "of"].contains(word)
+    /// Two numbers and no year: `3/14`, but also "9/12 passed" and "4/5 stars".
+    static func isTwoNumbers(_ units: ArraySlice<UInt16>) -> Bool { units.count { $0 == 0x2F } == 1 }
+
+    /// "we may 3 times", "they march 12 miles": months that are words too.
+    static func isSmallWord(_ units: ArraySlice<UInt16>) -> Bool {
+        let words = TwiceText.string(units).split(separator: " ")
+        return words.count == 2 && words.contains { $0 == "may" || $0 == "march" }
+    }
+
+    static func hasSmallMonth(_ units: [UInt16]) -> Bool { units.first { (65...90).contains($0) || (97...122).contains($0) }.map { $0 >= 97 } ?? false }
+}
+
+/// Where a date stands in its line. `9/12` is a day of the year or the number
+/// of tests that passed, and only its place can tell.
+enum DateStand: Hashable {
+    case start(isListed: Bool)
+    case cell(table: Int, column: Int)
+    /// Right behind this word.
+    case after(String)
+
+    static func of(_ range: Range<Int>, in units: [UInt16], table: Int?) -> DateStand? {
+        // Bold, or in brackets, it stands where it would without them.
+        var end = range.lowerBound
+        while end > 0, TwiceText.isSpace(units[end - 1]) || "*_(\"\u{201C}".utf16.contains(units[end - 1]) { end -= 1 }
+        if let table, end == 0 || units[end - 1] == 0x7C { return .cell(table: table, column: units[..<end].count { $0 == 0x7C }) }
+        if TwiceText.head(units) >= end { return .start(isListed: TwiceText.headKind(units).isListed) }
+        return TwiceText.isWord(units[end - 1]) ? TwiceText.words(Array(units[..<end])).last.map(DateStand.after) : nil
+    }
+
+    private static let days = Set("monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun".split(separator: " ").map(String.init))
+    /// Behind these a day follows.
+    private static let beforeDates = Set(["on", "due", "until", "till", "since"])
+    /// Numbers that are said for something else at least as often.
+    private static let seldomDates = Set(["1/2", "1/3", "2/3", "1/4", "3/4", "1/8", "3/8", "5/8", "7/8", "4/5", "5/5", "10/10", "24/7"])
+    /// Behind these numbers they count something.
+    private static let counted = Set("""
+    of a an cup cups tsp tbsp teaspoon teaspoons tablespoon tablespoons oz ounce ounces lb lbs pound pounds g kg ml l liter liters litre litres pint pints inch inches mile miles
+    hour hours day days week weeks month months year years page pages point points star stars passed failed done complete completed percent times
+    """.split(whereSeparator: \.isWhitespace).map(String.init))
+
+    /// - Parameters:
+    ///   - stands: where the person's own two stand.
+    ///   - last: where the date before it in this line ends.
+    static func isDate(_ range: Range<Int>, in units: [UInt16], table: Int?, like stands: Set<DateStand>, after last: Int?) -> Bool {
+        let next = TwiceText.words(Array(units[range.upperBound...].prefix(20))).first ?? ""
+        let isNextRight = units[range.upperBound...].prefix { TwiceText.isSpace($0) }.count > 0 && units[range.upperBound...].first { !TwiceText.isSpace($0) }.map(TwiceText.isWord) ?? false
+        if isNextRight, counted.contains(next) { return false }
+        // "3/14 to 3/20", "4/2 or 4/9"
+        if let last, last <= range.lowerBound {
+            let between = TwiceText.string(units[last..<range.lowerBound]).lowercased().split { " ,\u{A0}".contains($0) }
+            if between.count <= 1, ["", "to", "and", "or", "until", "till", "-", "\u{2013}", "\u{2014}", "&"].contains(between.first ?? "") { return true }
+        }
+        guard let stand = of(range, in: units, table: table) else { return false }
+        let isSeldom = seldomDates.contains(TwiceText.string(units[range]))
+        if case .after(let word) = stand, days.contains(word) || beforeDates.contains(word) || word == "by" && !isSeldom { return true }
+        guard stands.contains(stand) else { return false }
+        return switch stand {
+        case .cell: true
+        case .start: !["10/10", "24/7"].contains(TwiceText.string(units[range]))
+        case .after: !isSeldom
+        }
     }
 }

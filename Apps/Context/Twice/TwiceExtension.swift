@@ -8,18 +8,14 @@ import Foundation
 final class TwiceRefusals {
     /// All pages of the app share one, so a second window doesn't ask again.
     static let shared = TwiceRefusals()
-    private var days: [String: Date] = [:]
+    private var all: [(refusal: TwiceRefusal, day: Date)] = []
     private let calendar: Calendar
 
     init(calendar: Calendar = .current) { self.calendar = calendar }
 
-    func refuse(_ rule: TwiceRule, at now: Date) {
-        let today = calendar.startOfDay(for: now)
-        days = days.filter { $0.value == today }
-        days[rule.key] = today
-    }
+    func refuse(_ refusal: TwiceRefusal, at now: Date) { all = all.filter { $0.day == calendar.startOfDay(for: now) } + [(refusal, calendar.startOfDay(for: now))] }
 
-    func holds(_ rule: TwiceRule, at now: Date) -> Bool { days[rule.key] == calendar.startOfDay(for: now) }
+    func today(_ now: Date) -> [TwiceRefusal] { all.filter { $0.day == calendar.startOfDay(for: now) }.map(\.refusal) }
 }
 
 /// What the offer needs from the rest of the app; tests pass their own.
@@ -60,9 +56,11 @@ final class TwiceExtension: EditorExtension {
     /// What is shown now, and the lines it is about.
     private(set) var offer: TwiceOffer? { didSet { if (offer == nil) != (oldValue == nil) { NotificationCenter.default.post(name: PageFoot.changed, object: nil) } } }
     private var lines: [NSRange] = []
+    /// The changes it came from.
+    private var changes: [LineChange] = []
     private var shownAt: TimeInterval = 0
-    /// Rules the person wrote on past, on this page.
-    private var passed: Set<String> = []
+    /// Offers the person wrote on past, on this page.
+    private var passed: [TwiceRefusal] = []
 
     /// The person changed something, and nobody has looked at it yet.
     private var isWaiting = false
@@ -110,14 +108,16 @@ final class TwiceExtension: EditorExtension {
         switch source {
         case .hand:
             // Whoever sees the offer and writes on somewhere else has passed it.
-            if let offer, !edit.changes.allSatisfy({ change in lines.contains { change.at >= $0.location && change.end <= NSMaxRange($0) } }) { passed.insert(offer.rule.key) }
+            if let offer, !edit.changes.allSatisfy({ change in lines.contains { change.at >= $0.location && change.end <= NSMaxRange($0) } }) { passed.append(TwiceRefusal(offer.rule, after: self.changes)) }
             hide()
             arm()
         case .step:
             hide()
             disarm()
         case .other:
-            let wasAt = isWaiting || offer != nil
+            // Also when the page is being looked at: that answer is for the
+            // text before this.
+            let wasAt = isWaiting || offer != nil || looks > 0
             hide()
             if wasAt { arm() }
         }
@@ -133,7 +133,11 @@ final class TwiceExtension: EditorExtension {
     }
 
     func selectionChanged(_ range: NSRange) {
-        if offer != nil { stayOrGo() } else if isWaiting { arm() }
+        if offer != nil {
+            stayOrGo()
+            // The caret is drawn with the words of its line.
+            if offer != nil { canvas?.place() }
+        } else if isWaiting { arm() }
     }
 
     func styling(storage: NSTextStorage, lines: NSRange?) { if offer != nil { stayOrGo() } }
@@ -190,30 +194,43 @@ final class TwiceExtension: EditorExtension {
         guard !changes.isEmpty else { return }
         looking?.cancel()
         looks += 1
+        let refused = refused
         looking = Task { [weak self] in
             defer { self?.looks -= 1 }
-            let rules = await Task.detached { Twice.rules(in: changes) }.value
-            guard !Task.isCancelled, let self, version == mine, !rules.isEmpty, !rules.contains(where: isRefused), let page = textView?.page else { return }
+            let rules = await Self.aside { () -> [TwiceRule] in
+                let rules = Twice.rules(in: changes)
+                return rules.contains { rule in refused.contains { $0.covers(rule, after: changes) } } ? [] : rules
+            }
+            guard !Task.isCancelled, let self, version == mine, !rules.isEmpty, let page = textView?.page else { return }
             // Only now, and seldom, is the page itself read, and not here.
             reads += 1
-            let found = await Task.detached { () -> TwiceOffer? in
+            let found = await Self.aside { () -> TwiceOffer? in
                 // Letters of its own: the page's string may belong to AppKit.
                 let page = TwicePage(String(decoding: Array(page.utf8), as: UTF8.self))
                 return rules.lazy.compactMap { Twice.offer($0, after: changes, in: page) }.first
-            }.value
-            guard !Task.isCancelled, version == mine, let found, !isRefused(found.rule), let view = textView else { return }
+            }
+            guard !Task.isCancelled, version == mine, let found, let view = textView else { return }
+            // Sent away in another window in the meantime.
+            guard self.refused.count == refused.count else { return arm() }
             guard mayOffer(view) else { return isWaiting = true }
-            show(found, in: view)
+            show(found, after: changes, in: view)
         }
     }
 
-    private func isRefused(_ rule: TwiceRule) -> Bool { passed.contains(rule.key) || environment.refusals.holds(rule, at: environment.now()) }
+    /// Work off the main thread that ends when nobody waits for it any more.
+    nonisolated static func aside<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        let task = Task.detached { work() }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    private var refused: [TwiceRefusal] { passed + environment.refusals.today(environment.now()) }
 
     // MARK: - The offer
 
-    private func show(_ found: TwiceOffer, in view: ContextTextView) {
+    private func show(_ found: TwiceOffer, after changes: [LineChange], in view: ContextTextView) {
         guard let scroll, let text = view.textStorage?.mutableString else { return }
         offer = found
+        self.changes = changes
         shownAt = ProcessInfo.processInfo.systemUptime
         // What another part has on its way must not come up beside it.
         for part in view.extensions where part !== self { part.stepAside() }
@@ -248,7 +265,7 @@ final class TwiceExtension: EditorExtension {
         overlay?.removeFromSuperview()
         overlay = nil
         canvas?.show(nil)
-        lines = []
+        (lines, changes) = ([], [])
         offer = nil
     }
 
@@ -289,7 +306,7 @@ final class TwiceExtension: EditorExtension {
     /// "Not now": not again today, on any page.
     func refuse() {
         guard let offer else { return }
-        environment.refusals.refuse(offer.rule, at: environment.now())
+        environment.refusals.refuse(TwiceRefusal(offer.rule, after: changes), at: environment.now())
         hide()
         disarm()
         if let view = textView { view.window?.makeFirstResponder(view) }

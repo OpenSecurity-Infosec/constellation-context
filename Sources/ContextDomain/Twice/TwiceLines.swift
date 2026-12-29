@@ -7,6 +7,9 @@ import Foundation
 /// The shape is what the two lines have in common, word for word, with a slot
 /// where they differ. The new line is made of the slots and of letters both
 /// new lines have. A slot is never left out: its words are the person's.
+///
+/// All of this is about the words of a line. What stands before them, a
+/// bullet, a number, a checkbox, stays each line's own.
 public struct LineRule: Hashable, Sendable {
     enum Part: Hashable, Sendable {
         case text([UInt16])
@@ -31,6 +34,17 @@ public struct LineRule: Hashable, Sendable {
         case slot(Int, Look)
     }
 
+    enum Head: Hashable, Sendable {
+        /// Both lines kept theirs. Other lines keep theirs too, if they are of
+        /// one of these kinds.
+        case kept(Set<TwiceText.HeadKind>)
+        /// Both had the one and got the other. Without the spaces in front.
+        case changed(from: [UInt16], to: [UInt16])
+    }
+
+    let head: Head
+    /// The words of both lines began with a letter or a number.
+    let beginsWithWord: Bool
     /// The old shape.
     let shape: [Part]
     /// The new line. More than one when the two changes don't say which it
@@ -38,7 +52,8 @@ public struct LineRule: Hashable, Sendable {
     let made: [[Piece]]
 
     var key: String {
-        shape.map { part in
+        let start = if case .changed(let from, let to) = head { TwiceText.string(from) + "\u{3}" + TwiceText.string(to) + "\u{3}" } else { "" }
+        return start + shape.map { part in
             switch part {
             case .text(let units): "t" + TwiceText.string(units)
             case .slot: "s"
@@ -59,28 +74,43 @@ public struct LineRule: Hashable, Sendable {
     // MARK: - Learning
 
     static func learn(from one: LineChange, _ two: LineChange) -> LineRule? {
-        guard one.start != two.start, one.before != one.after, two.before != two.after, !one.before.elementsEqual(two.before) else { return nil }
-        let was = TwiceTokens(one.before), was2 = TwiceTokens(two.before), now = TwiceTokens(one.after), now2 = TwiceTokens(two.after)
-        guard [was, was2, now, now2].allSatisfy({ (1...most).contains($0.count) }), !isBlank(one.after), !isBlank(two.after),
+        guard one.start != two.start, one.before != one.after, two.before != two.after, one.before != two.before,
               ![one.before, two.before, one.after, two.after].contains(where: { $0.contains(0x7C) }) else { return nil }
         // Ticking off, or moving a line in or out, is about that line.
-        guard TwiceText.box(one.before) == TwiceText.box(one.after), TwiceText.box(two.before) == TwiceText.box(two.after) || TwiceText.box(two.before) == nil,
+        guard TwiceText.box(one.before) == TwiceText.box(one.after), TwiceText.box(two.before) == TwiceText.box(two.after),
               indent(one.before) == indent(one.after), indent(two.before) == indent(two.after) else { return nil }
+        let (old, old2, new, new2) = (parts(one.before), parts(two.before), parts(one.after), parts(two.after))
+        let head: Head
+        if old.head == new.head, old2.head == new2.head {
+            head = .kept([TwiceText.headKind(one.before), TwiceText.headKind(two.before)])
+        } else if old.head == old2.head, new.head == new2.head {
+            head = .changed(from: old.head, to: new.head)
+        } else {
+            return nil
+        }
+        let was = TwiceTokens(old.words), was2 = TwiceTokens(old2.words), now = TwiceTokens(new.words), now2 = TwiceTokens(new2.words)
+        guard [was, was2, now, now2].allSatisfy({ (1...most).contains($0.count) }), !new.words.allSatisfy(TwiceText.isSpace), !new2.words.allSatisfy(TwiceText.isSpace) else { return nil }
         guard let (shape, values) = shape(was, was2) else { return nil }
         guard var made = Maker(values.map(\.0), values.map(\.1), now.all, now2.all).all, !made.isEmpty else { return nil }
         var parts = shape
         (parts, made) = joined(parts, made)
         parts = widened(parts, made)
-        let rule = LineRule(shape: parts, made: made)
-        guard rule.isTelling(one.before, two.before), rule.isNewShape, !rule.isOnlyMarks(one.before, two.before),
+        let rule = LineRule(head: head, beginsWithWord: TwiceText.isWord(old.words[0]) && TwiceText.isWord(old2.words[0]), shape: parts, made: made)
+        guard rule.isTelling, rule.isNewShape, !rule.isOnlyMarks,
               rule.answer(one.before) == .text(one.after), rule.answer(two.before) == .text(two.after),
               // Made again of its own lines it would never end.
               !rule.fits(one.after), !rule.fits(two.after) else { return nil }
         return rule
     }
 
-    private static func isBlank(_ line: [UInt16]) -> Bool { line.dropFirst(TwiceText.head(line)).allSatisfy(TwiceText.isSpace) }
     private static func indent(_ line: [UInt16]) -> [UInt16] { Array(line.prefix(while: TwiceText.isSpace)) }
+
+    /// What stands before the words, without the spaces it begins with, and
+    /// the words.
+    private static func parts(_ line: [UInt16]) -> (head: [UInt16], words: [UInt16]) {
+        let head = TwiceText.head(line)
+        return (Array(line[min(head, indent(line).count)..<head]), Array(line[head...]))
+    }
 
     /// The longest row of words both lines have, and what is between them.
     /// Nil when one of the lines has nothing where the other has something.
@@ -152,8 +182,6 @@ public struct LineRule: Hashable, Sendable {
             func isSign(_ index: Int, last: Bool) -> Bool {
                 guard shape.indices.contains(index) else { return true }
                 guard case .text(let units) = shape[index] else { return false }
-                // The head of the line is where it begins.
-                if last, index == 0, TwiceText.head(units + [0x61]) == units.count { return true }
                 let words = units.filter { !TwiceText.isSpace($0) }
                 let beyond = last ? index - 1 : index + 1
                 if words.isEmpty, shape.indices.contains(beyond), shape[beyond] == .slot(.number) { return true }
@@ -166,29 +194,21 @@ public struct LineRule: Hashable, Sendable {
     }
 
     /// The letters both lines have must say more than "a line of a list".
-    private func isTelling(_ one: [UInt16], _ two: [UInt16]) -> Bool {
-        let words = anchors(one, two)
-        return words.contains { !TwiceText.isWord($0[0]) || TwiceText.isTelling($0) }
-    }
+    private var isTelling: Bool { anchors.contains { !TwiceText.isWord($0[0]) || TwiceText.isTelling($0) } }
 
-    /// The words and signs of the old shape, without the head of the line.
-    private func anchors(_ one: [UInt16], _ two: [UInt16]) -> [[UInt16]] {
-        var at = 0
-        var words: [[UInt16]] = []
-        for part in shape {
-            guard case .text(var units) = part else { at = .max; continue }
-            if at == 0 { units.removeFirst(min(units.count, min(TwiceText.head(one), TwiceText.head(two)))) }
-            at = .max
-            words += TwiceTokens(units).all.filter { !TwiceText.isSpace($0[0]) }
+    /// The words and signs of the old shape.
+    private var anchors: [[UInt16]] {
+        shape.flatMap { part -> [[UInt16]] in
+            guard case .text(let units) = part else { return [] }
+            return TwiceTokens(units).all.filter { !TwiceText.isSpace($0[0]) }
         }
-        return words
     }
 
     /// Marks round a word that may be any word: "ask **Tom**" and "ask
     /// **Ada**" don't say who else should stand out. A sign in the old shape
     /// does, as in "name: x".
-    private func isOnlyMarks(_ one: [UInt16], _ two: [UInt16]) -> Bool {
-        guard let pieces = made.first, !anchors(one, two).contains(where: { !TwiceText.isWord($0[0]) }) else { return false }
+    private var isOnlyMarks: Bool {
+        guard case .kept = head, let pieces = made.first, !anchors.contains(where: { !TwiceText.isWord($0[0]) }) else { return false }
         let signs = Set("*_`~=".utf16)
         var old: [UInt16] = [], new: [UInt16] = [], slots: [Int] = []
         for case .text(let units) in shape { old += units }
@@ -226,31 +246,63 @@ public struct LineRule: Hashable, Sendable {
         }
         // Struck out, or marked as done: about that line alone.
         guard !changed.contains(where: { $0 == [0x7E] || TwiceText.isState($0) }) else { return false }
+        if case .changed(let from, let to) = head, from.filter({ !TwiceText.isSpace($0) }) != to.filter({ !TwiceText.isSpace($0) }) { return true }
         return hasLook || slots != Array(slots.indices) || changed.contains { !TwiceText.isWord($0[0]) && !TwiceText.isSpace($0[0]) }
     }
 
     // MARK: - Using it
 
-    enum Answer: Equatable { case text([UInt16]), twoWays, isOther }
+    enum Answer: Equatable { case text([UInt16]), unsure(TwiceOffer.Why), isOther }
 
     private func fits(_ line: [UInt16]) -> Bool { answer(line) != .isOther }
 
     /// What the line would become.
-    func answer(_ line: [UInt16]) -> Answer {
+    func answer(_ line: [UInt16], effort: TwiceEffort? = nil) -> Answer {
+        let head = TwiceText.head(line), start = line[..<head], words = Array(line[head...])
+        let newHead: [UInt16]
+        var why: TwiceOffer.Why?
+        switch self.head {
+        case .kept(let kinds):
+            newHead = Array(start)
+            if !kinds.contains(TwiceText.headKind(line)) { why = .otherKindOfLine }
+        case .changed(let from, let to):
+            let indent = start.prefix(while: TwiceText.isSpace)
+            guard start.dropFirst(indent.count).elementsEqual(from) else { return .isOther }
+            newHead = indent + to
+        }
+        guard !words.isEmpty else { return .isOther }
+        let spans = TwicePage.spans(words), (results, cut, isKnown) = read(words, spans, effort)
+        guard isKnown else { return .unsure(why ?? .twoWays) }
+        guard let first = results.first else { return cut.map { .unsure(why ?? $0) } ?? .isOther }
+        // `[ ] call`, `"call"` or `• call`, where the two just had words.
+        if beginsWithWord, !TwiceText.isWord(words[0]), !spans.contains(where: { words.starts(with: $0.words) }) { why = why ?? .otherShape }
+        why = why ?? (results.count == 1 ? nil : .twoWays)
+        return why.map(Answer.unsure) ?? .text(newHead + first)
+    }
+
+    /// The ways to read these words in the old shape, at most two that differ,
+    /// each as the new line. A way that would cut something in two is none;
+    /// `cut` says what it was. Not known when there are too many to try.
+    private func read(_ line: [UInt16], _ spans: [(words: [UInt16], zone: TwicePage.Zone)], _ effort: TwiceEffort?) -> (results: [[UInt16]], cut: TwiceOffer.Why?, isKnown: Bool) {
         let tokens = TwiceTokens(line)
-        guard tokens.count <= Self.most * 2 else { return .isOther }
-        var results: [[UInt16]] = [], budget = 4_000
+        guard tokens.count <= Self.most * 2 else { return ([], nil, true) }
+        var results: [[UInt16]] = [], cut: TwiceOffer.Why?, budget = 4_000, steps = 0
+        defer { effort?.spend(steps) }
         // Signs the new shape brings along: a line with them has it already.
         let marks = marks
         func walk(_ part: Int, _ at: Int, _ values: [Range<Int>]) {
             budget -= 1
+            steps += 1
             guard budget > 0, results.count < 2 else { return }
             guard part < shape.count else {
                 guard at == line.count else { return }
-                for pieces in made {
-                    let new = Self.make(pieces, values.map { Array(line[$0]) })
-                    if !results.contains(new) { results.append(new) }
+                let values = values.map { Array(line[$0]) }, all = made.map { Self.make($0, values) }
+                if !spans.isEmpty { steps += 20 * made.count }
+                if let why = all.lazy.compactMap({ Self.cut(spans, $0) }).first ?? (values.allSatisfy(Self.isWhole) ? nil : .otherShape) {
+                    if cut == nil || cut == .otherShape { cut = why }
+                    return
                 }
+                for new in all where !results.contains(new) { results.append(new) }
                 return
             }
             switch shape[part] {
@@ -260,6 +312,7 @@ public struct LineRule: Hashable, Sendable {
                 guard let first = tokens.ranges.firstIndex(where: { $0.lowerBound == at }), !TwiceText.isSpace(line[at]) else { return }
                 var words = 1
                 for token in tokens.ranges[first...] {
+                    steps += 1
                     let isSpace = TwiceText.isSpace(line[token.lowerBound])
                     if isSpace { words += 1 }
                     if !isSpace, !TwiceText.isWord(line[token.lowerBound]), marks.contains(line[token.lowerBound]) { return }
@@ -274,9 +327,32 @@ public struct LineRule: Hashable, Sendable {
             }
         }
         walk(0, 0, [])
-        guard budget > 0 else { return .twoWays }
-        guard let first = results.first else { return .isOther }
-        return results.count == 1 ? .text(first) : .twoWays
+        return (results, cut, budget > 0)
+    }
+
+    /// Code, a link or an address that would not come out whole.
+    private static func cut(_ old: [(words: [UInt16], zone: TwicePage.Zone)], _ new: [UInt16]) -> TwiceOffer.Why? {
+        guard !old.isEmpty else { return nil }
+        var there = TwicePage.spans(new).map(\.words)
+        for span in old {
+            guard let index = there.firstIndex(of: span.words) else { return span.zone == .code ? .inCode : .inLink }
+            there.remove(at: index)
+        }
+        return nil
+    }
+
+    private static let brackets: [UInt16: UInt16] = [0x29: 0x28, 0x5D: 0x5B, 0x7D: 0x7B, 0x201D: 0x201C]
+    private static let twins = Set("*`~\"".utf16)
+
+    /// Every bracket and mark that opens in these words closes in them.
+    private static func isWhole(_ words: [UInt16]) -> Bool {
+        var open: [UInt16] = [], twins: [UInt16: Int] = [:]
+        for unit in words {
+            if brackets.values.contains(unit) { open.append(unit) } else if let one = brackets[unit] {
+                guard open.popLast() == one else { return false }
+            } else if Self.twins.contains(unit) { twins[unit, default: 0] += 1 }
+        }
+        return open.isEmpty && twins.values.allSatisfy { $0 % 2 == 0 }
     }
 
     private var marks: Set<UInt16> {
@@ -295,17 +371,19 @@ public struct LineRule: Hashable, Sendable {
         }
     }
 
-    /// Both shapes hold these words, in this order, so a line with them was
-    /// meant to be of the same kind.
+    /// It has the words and signs of the old shape, in this order, so it may
+    /// have been meant to be of the same kind.
     private func isNear(_ line: [UInt16]) -> Bool {
-        let tokens = TwiceTokens(line).all
-        let head = TwiceText.head(line)
-        var words: [[UInt16]] = []
-        for case .text(let units) in shape { words += TwiceTokens(units).all.filter { !TwiceText.isSpace($0[0]) } }
-        if case .text(let units)? = shape.first { words.removeFirst(min(words.count, TwiceTokens(Array(units.prefix(TwiceText.head(units + [0x61]))) ).all.count { !TwiceText.isSpace($0[0]) })) }
-        guard !words.isEmpty, line.count > head else { return false }
+        let parts = Self.parts(line), words = anchors
+        switch head {
+        case .kept(let kinds): guard kinds.contains(TwiceText.headKind(line)) else { return false }
+        // It has the new one already.
+        case .changed(_, let to): guard parts.head != to else { return false }
+        }
+        // `---` is no line of words.
+        guard !words.isEmpty, parts.words.contains(where: TwiceText.isWord) else { return false }
         var at = 0
-        for token in tokens where at < words.count && token == words[at] { at += 1 }
+        for token in TwiceTokens(parts.words).all where at < words.count && token == words[at] { at += 1 }
         return at == words.count
     }
 
@@ -326,14 +404,15 @@ public struct LineRule: Hashable, Sendable {
         sections.append(section..<page.lines.count)
         for lines in sections where numbers.contains(where: lines.contains) {
             for number in lines where !numbers.contains(number) && !page.lines[number].isBlank {
+                guard !page.effort.isOver else { return nil }
                 let range = page.lines[number].range, line = Array(page.units[range])
                 guard !line.contains(0x7C) else { continue }
-                switch answer(line) {
+                switch answer(line, effort: page.effort) {
                 case .text(let new):
                     if new != line { places.append(.init(range: NSRange(range), old: TwiceText.string(line), new: TwiceText.string(new))) }
-                case .twoWays: unsure.append(.init(range: NSRange(range), why: .twoWays))
+                case .unsure(let why): unsure.append(.init(range: NSRange(range), why: why))
                 case .isOther:
-                    if isNear(line), !marks.contains(where: line.contains) { unsure.append(.init(range: NSRange(range), why: .otherShape)) }
+                    if isNear(line), !marks.contains(where: Self.parts(line).words.contains) { unsure.append(.init(range: NSRange(range), why: .otherShape)) }
                 }
             }
         }

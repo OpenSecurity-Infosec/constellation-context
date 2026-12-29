@@ -92,7 +92,17 @@ final class TwiceCanvas: NSView {
         var baseline: CGFloat
         var room: NSRect
         var font: NSFont
+        /// What stands in the second column.
         var text: NSAttributedString
+        /// What stands in the first, when that isn't what the page says: the
+        /// old words of a line the person changed.
+        var old: NSAttributedString?
+        /// How far into the second column the caret stands, if it is here.
+        var caret: CGFloat?
+        /// Some of it is selected: then the page's own words are seen.
+        var isSelected = false
+        /// Where the first column ends.
+        var end: CGFloat { old.map { boxes[0].minX + ceil($0.size().width) } ?? boxes[0].maxX }
     }
 
     private static let side: CGFloat = 14
@@ -118,45 +128,68 @@ final class TwiceCanvas: NSView {
             // The line's own size, and not the look of its first word.
             let isTitle = text.character(at: range.location) == 0x23 || range.location == 0 && view.titlesFirstLine
             let font = isTitle ? (storage.attribute(.font, at: at, effectiveRange: nil) as? NSFont) ?? view.look.bodyFont : view.look.bodyFont
-            let shown: NSAttributedString = switch kind {
-            case .place(let new): TwiceWording.drawn((new as NSString).substring(from: Twice.headLength(of: new)), font: font, color: Self.newWords(), look: view.look)
-            case .done(let old): Self.struck(TwiceWording.drawn((old as NSString).substring(from: Twice.headLength(of: old)), font: font, color: ContextTheme.color(.tertiary), look: view.look))
-            case .unsure(let why): NSAttributedString(string: TwiceWording.why(why), attributes: [.font: font, .foregroundColor: ContextTheme.color(.live)])
+            @MainActor func body(_ line: String, _ color: NSColor) -> NSAttributedString { TwiceWording.drawn((line as NSString).substring(from: Twice.headLength(of: line)), font: font, color: color, look: view.look) }
+            var old: NSAttributedString?, caret: CGFloat?
+            let shown: NSAttributedString
+            switch kind {
+            case .place(let new): shown = body(new, Self.newWords())
+            case .done(let was):
+                old = Self.struck(body(was, ContextTheme.color(.tertiary)))
+                shown = body(text.substring(with: range), ContextTheme.color(.text))
+                let place = view.selectedRange().location
+                if view.window?.firstResponder === view, place >= range.location + head, place <= NSMaxRange(range) {
+                    let before = text.substring(with: NSRange(location: range.location + head, length: place - range.location - head))
+                    caret = min(shown.size().width, TwiceWording.drawn(before, font: font, color: .black, look: view.look).size().width)
+                }
+            case .unsure(let why): shown = NSAttributedString(string: TwiceWording.why(why), attributes: [.font: font, .foregroundColor: ContextTheme.color(.live)])
             }
             // The last line of a note has an empty one below it, or no room.
             var room = line.frame
             if font == view.look.bodyFont { room.size.height = CGFloat(boxes.count) * view.look.line + view.look.spacing }
-            return Row(kind: kind, boxes: boxes, baseline: line.baseline, room: room, font: font, text: shown)
+            return Row(kind: kind, boxes: boxes, baseline: line.baseline, room: room, font: font, text: shown, old: old, caret: caret, isSelected: NSIntersectionRange(view.selectedRange(), range).length > 0)
         }
         guard !rows.isEmpty else { return }
         // One long line doesn't take the second column from all the others.
-        let short = rows.filter { $0.boxes.count == 1 && $0.boxes[0].maxX <= left + width * 0.5 }
-        second = max(second, (left + width * 0.31).rounded(), (short.map { $0.boxes[0].maxX }.max() ?? 0).rounded(.up) + 24)
+        let short = rows.filter { $0.boxes.count == 1 && $0.end <= left + width * 0.5 }
+        second = max(second, (left + width * 0.31).rounded(), (short.map(\.end).max() ?? 0).rounded(.up) + 24)
         func fits(_ row: Row) -> Bool {
-            guard row.boxes.count == 1, row.boxes[0].maxX + 16 <= second else { return false }
-            if case .place = row.kind { return second + ceil(row.text.size().width) + 16 + labels <= right }
-            return second + 16 + labels <= right
+            guard row.boxes.count == 1, row.end + 16 <= second else { return false }
+            if case .unsure = row.kind { return second + 16 + labels <= right }
+            return second + ceil(row.text.size().width) + 16 + labels <= right
         }
         let isMostlyShort = rows.count(where: fits) * 2 > rows.count
         for row in rows {
             let room = NSRect(x: left - Self.side, y: row.room.minY, width: width + 2 * Self.side, height: row.room.height)
-            if case .done = row.kind { pieces.append(.fill(room, .good, 0.07, radius: 8)) }
+            let green = Piece.fill(room.insetBy(dx: 0, dy: 1), .good, 0.07, radius: 8)
             guard isMostlyShort, fits(row) else {
-                inPlace(row, left: left, width: width, view: view)
+                if case .done = row.kind { pieces.append(green) }
+                inPlace(row, left: left, width: width, view: view, label: label(row.kind))
                 continue
             }
+            switch row.kind {
+            case .done where row.isSelected: pieces.append(green)
+            case .done:
+                // The page has the new words where the old ones stood. As on
+                // every other row, the old ones are on the left.
+                pieces.append(.fill(NSRect(x: row.boxes[0].minX - 1, y: room.minY, width: right - row.boxes[0].minX + 1, height: room.height), .window, 1, radius: 0))
+                pieces.append(green)
+                if let old = row.old { pieces.append(.letters(old, NSPoint(x: row.boxes[0].minX, y: row.baseline))) }
+                if let caret = row.caret {
+                    pieces.append(.fill(NSRect(x: (second + caret).rounded(), y: row.baseline - ceil(row.font.ascender), width: CanvasTypography.caretWidth, height: ceil(row.font.ascender - row.font.descender)), .accent, 1, radius: 0))
+                }
+            case .place: strike(row.boxes, row.font, row.baseline)
+            case .unsure: pieces.append(.fill(row.boxes[0], .window, 0.4, radius: 0))
+            }
             pieces.append(.fill(NSRect(x: left, y: room.maxY, width: width, height: 1), .lineSoft, 1, radius: 0))
-            if case .place = row.kind { strike(row.boxes, row.font, row.baseline) }
-            let note = label(row.kind), size = note.size()
-            pieces.append(.letters(note, NSPoint(x: right - ceil(size.width), y: row.baseline)))
-            // What the person had there isn't cut in the middle of a word.
-            if case .place = row.kind {} else if second + ceil(row.text.size().width) + 16 + labels > right { continue }
+            let note = label(row.kind)
+            pieces.append(.letters(note, NSPoint(x: right - ceil(note.size().width), y: row.baseline)))
+            if case .done = row.kind, row.isSelected { continue }
             pieces.append(.letters(row.text, NSPoint(x: second, y: row.baseline)))
         }
     }
 
     /// No room beside it: the new line lies over the old one.
-    private func inPlace(_ row: Row, left: CGFloat, width: CGFloat, view: ContextTextView) {
+    private func inPlace(_ row: Row, left: CGFloat, width: CGFloat, view: ContextTextView, label: NSAttributedString) {
         switch row.kind {
         case .done: return
         case .unsure(let why):
@@ -166,7 +199,7 @@ final class TwiceCanvas: NSView {
             // The list's dash stays, and the rows below begin where they did.
             let first = row.boxes[0], edge = row.boxes.map(\.minX).min() ?? left
             let room = NSRect(x: edge, y: row.room.minY, width: left + width - edge, height: row.room.height)
-            pieces.append(.fill(NSRect(x: first.minX, y: room.minY, width: room.maxX - first.minX, height: room.height), .window, 1, radius: 0))
+            pieces.append(.fill(NSRect(x: first.minX, y: room.minY + 1, width: room.maxX - first.minX, height: room.height - 1), .window, 1, radius: 0))
             if first.maxY < room.maxY { pieces.append(.fill(NSRect(x: room.minX, y: first.maxY, width: room.width, height: room.maxY - first.maxY), .window, 1, radius: 0)) }
             pieces.append(.fill(NSRect(x: left - Self.side, y: room.minY + 3, width: 2, height: room.height - 6), .accent, 1, radius: 1))
             let words = NSMutableAttributedString(attributedString: row.text), whole = NSRange(location: 0, length: words.length)
@@ -188,7 +221,23 @@ final class TwiceCanvas: NSView {
                 words.addAttribute(.paragraphStyle, value: style, range: whole)
             }
             pieces.append(.text(words, room))
+            // Behind the last words, when there is room.
+            if let end = Self.end(of: words, in: room.width), end.y <= room.height, end.x + 16 + ceil(label.size().width) <= room.width {
+                pieces.append(.letters(label, NSPoint(x: room.maxX - ceil(label.size().width), y: room.minY + end.y)))
+            }
         }
+    }
+
+    /// Where the last row of these words ends, and its baseline.
+    private static func end(of words: NSAttributedString, in width: CGFloat) -> NSPoint? {
+        let storage = NSTextStorage(attributedString: words), layout = NSLayoutManager(), container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        guard layout.numberOfGlyphs > 0 else { return nil }
+        layout.ensureLayout(for: container)
+        let last = layout.numberOfGlyphs - 1, row = layout.lineFragmentRect(forGlyphAt: last, effectiveRange: nil)
+        return NSPoint(x: layout.lineFragmentUsedRect(forGlyphAt: last, effectiveRange: nil).maxX, y: row.minY + layout.location(forGlyphAt: last).y)
     }
 
     // MARK: - Words in a line

@@ -161,7 +161,7 @@ private func offer(_ page: String, _ changes: (String, String)...) -> (TwiceShee
         let it = try #require(found)
         #expect(it.places.map(\.old) == ["4/2", "12/1", "1/2"])
         #expect(it.places.map(\.new) == ["April 2", "December 1", "January 2"])
-        #expect(it.unsure.map(\.why) == [.noSuchDate, .noSuchDate, .maybeFraction])
+        #expect(it.unsure.map(\.why) == [.noSuchDate, .noSuchDate, .maybeNoDate])
     }
 
     @Test func theDayFirstWhenThePersonHasItFirst() throws {
@@ -216,6 +216,139 @@ private func offer(_ page: String, _ changes: (String, String)...) -> (TwiceShee
         #expect(offer("priya nair\ntom reyes\nbudget talks\nada lin", ("priya nair", "Nair, Priya"), ("tom reyes", "Reyes, Tom")).1 == nil)
     }
 
+    /// "- [ ] call: Tom" stays a task, whatever is done to its words.
+    @Test(arguments: [("- **owner** Priya", "- **due** Friday"), ("- Priya (owner)", "- Friday (due)"), ("- owner, Priya", "- due, Friday")])
+    func whatStandsBeforeTheWordsStays(_ one: String, _ two: String) throws {
+        let others = ["- [ ] call: Tom", "- [x] ask: Ada", "1. first: call", "> said: no", "when: June"]
+        let page = (["- owner: Priya", "- due: Friday"] + others + ["  - where: Oslo", "* what: all of it"]).joined(separator: "\n")
+        let (sheet, found) = offer(page, ("- owner: Priya", one), ("- due: Friday", two))
+        let it = try #require(found)
+        #expect(it.places.map(\.old) == ["  - where: Oslo", "* what: all of it"])
+        #expect(sheet.words(it.unsure.map(\.range)) == others && it.unsure.allSatisfy { $0.why == .otherKindOfLine })
+        #expect(it.places.allSatisfy { $0.new.hasPrefix($0.old.hasPrefix("*") ? "* " : "  - ") })
+        // Two of different kinds say that all such lines of those kinds change.
+        let (_, both) = offer(page, ("- owner: Priya", one), ("when: June", String(two.dropFirst(2)).replacingOccurrences(of: "Friday", with: "June").replacingOccurrences(of: "due", with: "when")))
+        #expect(both?.places.map(\.old) == ["- due: Friday", "  - where: Oslo", "* what: all of it"])
+    }
+
+    @Test func aNewHeadGoesToLinesWithTheOldOne() throws {
+        let (_, found) = offer("* owner: Priya\n* due: Friday\n* who: Tom\n  * when: June\n- where: Oslo\n* [ ] call: Ada", ("* owner: Priya", "- owner – Priya"), ("* due: Friday", "- due – Friday"))
+        #expect(found?.places.map(\.new) == ["- who – Tom", "  - when – June"])
+        // A line that has the new head, or no words at all, is not spoken of.
+        let (_, listed) = offer("Tom - lab\nAda - badge\nSam - script\nJun - report\n---\n\n- Zoe - budget", ("Tom - lab", "- Tom - lab"), ("Ada - badge", "- Ada - badge"))
+        #expect(listed?.places.map(\.new) == ["- Sam - script", "- Jun - report"] && listed?.unsure.isEmpty == true)
+        // No bullet, but a checkbox or another sign in front of the words.
+        let (sheet, plain) = offer("owner: Priya\ndue: Friday\n[ ] call: Tom\n\u{2022} ask: Ada\nwho: Sam\nwhere: Oslo", ("owner: Priya", "**owner** Priya"), ("due: Friday", "**due** Friday"))
+        #expect(plain?.places.map(\.new) == ["**who** Sam", "**where** Oslo"])
+        #expect(sheet.words((plain?.unsure ?? []).map(\.range)) == ["[ ] call: Tom", "\u{2022} ask: Ada"])
+    }
+
+    @Test func aLinkOrCodeIsNeverCutInTwo() throws {
+        let cut = ["- [[Plan: Q3]] next", "- [docs: setup](https://a.example/x) here", "- `port: 80` open", "- ![shot: one](a.png)", "- [a: b][ref] it", "- <a title=\"x: y\">z</a>", "- say (only: once) more", "- the \"big: one\" here"]
+        let page = (["- owner: Priya", "- due: Friday"] + cut + ["- where: see [[Plan: Q3]]", "- run: `make: all` twice", "- `vpn`: soon"]).joined(separator: "\n")
+        let (sheet, found) = offer(page, ("- owner: Priya", "- **owner** Priya"), ("- due: Friday", "- **due** Friday"))
+        let it = try #require(found)
+        #expect(sheet.words(it.unsure.map(\.range)) == cut)
+        #expect(it.unsure.map(\.why) == [.inLink, .inLink, .inCode, .inLink, .inLink, .inCode, .otherShape, .otherShape])
+        // Whole in one part, it goes over as it is.
+        #expect(it.places.map(\.new) == ["- **where** see [[Plan: Q3]]", "- **run** `make: all` twice", "- **`vpn`** soon"])
+    }
+
+    // MARK: - Places that only look right
+
+    /// Counts, ratings and shares are written as days are.
+    @Test func twoNumbersAreADayOnlyWhereADayStands() throws {
+        let page = "# Plan\n- 3/14 kickoff\n- 3/20 access\n- 4/2 retest\n- starts on 5/6\n- due 6/7, or 6/9\n- 7/8 lab\n\n# Report\ntests: 9/12 passed\nrated 4/5 by users\nstep 3/7\n10/10 would do again\nscore 6/10\n- 2/3 of them\nfell by 2/3\n24/7\n| When | How well |\n| --- | --- |\n| 4/9 | 9/10 |"
+        let (sheet, found) = offer(page, ("- 3/14 kickoff", "- March 14 kickoff"), ("- 3/20 access", "- March 20 access"))
+        let it = try #require(found)
+        #expect(it.places.map(\.old) == ["4/2", "5/6", "6/7", "6/9", "7/8"])
+        #expect(sheet.words(it.unsure.map(\.range)) == ["9/12", "4/5", "3/7", "10/10", "6/10", "2/3", "2/3", "24/7", "4/9", "9/10"])
+        #expect(it.unsure.allSatisfy { $0.why == .maybeNoDate || $0.why == .noSuchDate })
+        // In a table it is the column that says it.
+        let (_, cells) = offer("| When | How well |\n| --- | --- |\n| 3/14 | 4/9 |\n| 3/20 | 5/9 |\n| 1/2 | 6/9 |\n| 4/9 | 9/10 |", ("| 3/14 | 4/9 |", "| March 14 | 4/9 |"), ("| 3/20 | 5/9 |", "| March 20 | 5/9 |"))
+        #expect(cells?.places.map(\.old) == ["1/2", "4/9"] && cells?.unsure.count == 4)
+        // The same word in front.
+        let (_, word) = offer("kickoff 3/14\nkickoff 3/20\nthe kickoff 4/9\nkickoff 5/9\npassed 6/9", ("kickoff 3/14", "kickoff March 14"), ("kickoff 3/20", "kickoff March 20"))
+        #expect(word?.places.map(\.old) == ["4/9", "5/9"] && word?.unsure.count == 1)
+    }
+
+    @Test func mayAndMarchAreAlsoWords() throws {
+        let page = "March 14 kickoff\nMay 20 access\nWe may 3 times a day\nthey march 12 miles\nApril 3 retest\nafter June 5 it ends"
+        let (_, found) = offer(page, ("March 14 kickoff", "3/14 kickoff"), ("May 20 access", "5/20 access"))
+        #expect(found?.places.map(\.new) == ["4/3", "6/5"] && found?.unsure.isEmpty == true)
+        let (sheet, small) = offer("march 14 kickoff\napr 20 access\nwe may 3 times a day\nmay 3 lab\nmar 5 end\ndue may 9", ("march 14 kickoff", "3/14 kickoff"), ("apr 20 access", "4/20 access"))
+        #expect(small == nil || sheet.words((small?.places ?? []).map(\.range)).contains("may 3") == false)
+    }
+
+    @Test func aBarInACellIsLeftAlone() throws {
+        let page = "read/write for us\nread/write for them\nread/write for all\nread/write for none\n\n| Who | May |\n| --- | --- |\n| x | read/write |\n| y | read/write |"
+        let (sheet, found) = offer(page, ("read/write for us", "read|write for us"), ("read/write for them", "read|write for them"))
+        let it = try #require(found)
+        #expect(it.places.count == 2 && it.unsure.map(\.why) == [.inTable, .inTable])
+        #expect(sheet.taken(it).hasSuffix("| x | read/write |\n| y | read/write |"))
+    }
+
+    @Test func tagsAndCodeBySpacesAreCode() throws {
+        let page = "the client a\nthe client b\nthe client c\n\n    let client = 2\n    print(client)\n\n<a class=\"client\" href=\"x\">the client</a>\n- one\n\n    more on the client\n"
+        let (sheet, found) = offer(page, ("the client a", "the customer a"), ("the client b", "the customer b"))
+        let it = try #require(found)
+        #expect(it.unsure.map(\.why) == [.inCode, .inCode, .inCode])
+        #expect(sheet.taken(it) == "the customer a\nthe customer b\nthe customer c\n\n    let client = 2\n    print(client)\n\n<a class=\"client\" href=\"x\">the customer</a>\n- one\n\n    more on the customer\n")
+    }
+
+    @Test func numbersNeedTheSameLetters() throws {
+        let page = "see OPS-12 now\nand OPS-13\nthen OPS-14\nin UTF-8 and SHA-256\nCOVID-19\nCVE-2026-1234\nlast OPS-15"
+        let (_, found) = offer(page, ("see OPS-12 now", "see `OPS-12` now"), ("and OPS-13", "and `OPS-13`"))
+        #expect(found?.places.map(\.old) == ["OPS-14", "OPS-15"])
+        #expect(offer(page, ("see OPS-12 now", "see `OPS-12` now"), ("COVID-19", "`COVID-19`")).1 == nil)
+        let (_, cve) = offer("CVE-2026-1 is none\nCVE-2026-1234\nCVE-2026-1235\nCVE-2025-99999\nCVE-2024-1111\nOPS-1", ("CVE-2026-1234", "`CVE-2026-1234`"), ("CVE-2026-1235", "`CVE-2026-1235`"))
+        #expect(cve?.places.count == 2)
+    }
+
+    // MARK: - What a look may cost
+
+    /// Counted in steps, so a slow machine gives the same answer.
+    @Test func aPageThatIsTooMuchIsLeftAlone() throws {
+        let words = (0..<28).map { "w\($0)" }.joined(separator: ", ")
+        var lines = ["- one, two, three, four, five, six!", "- red, blue, green, pink, grey, black!"] + (0..<4_000).map { "- \($0), \(words)" }
+        let before = Array(lines[..<2])
+        for index in 0..<2 { lines[index] = lines[index].replacingOccurrences(of: ",", with: " /") }
+        let changes = [1, 0].map { LineChange(start: $0 == 0 ? 0 : lines[0].utf16.count + 1, before: before[$0], after: lines[$0]) }
+        let rules = Twice.rules(in: changes)
+        #expect(!rules.isEmpty)
+        for rule in rules {
+            let page = TwicePage(lines.joined(separator: "\n"))
+            _ = Twice.offer(rule, after: changes, in: page)
+            #expect(page.effort.spent < TwiceEffort.most + 1_000_000, "it stops soon after the limit")
+        }
+        // A long page of the usual kind is nowhere near it.
+        let usual = (["- **owner** Priya", "- **due** Friday"] + (0..<3_000).map { "- step \($0): call Tom, then write to Ada about the badge" } + (0..<9_000).map { "A line \($0) of words, with nothing to do" }).joined(separator: "\n")
+        let mine = [LineChange(start: 18, before: "- due: Friday", after: "- **due** Friday"), LineChange(start: 0, before: "- owner: Priya", after: "- **owner** Priya")]
+        let page = TwicePage(usual), rule = try #require(Twice.rules(in: mine).first)
+        #expect(Twice.offer(rule, after: mine, in: page)?.places.count == 3_000 && page.effort.spent * 3 < TwiceEffort.most, "\(page.effort.spent)")
+    }
+
+    @Test func nobodyWaitingMeansNoWork() async {
+        let page = (["the customer a", "the customer b"] + (0..<4_000).map { "the client \($0)" }).joined(separator: "\n")
+        let changes = [LineChange(start: 15, before: "the client b", after: "the customer b"), LineChange(start: 0, before: "the client a", after: "the customer a")]
+        let spent = await Task { () -> Int in
+            withUnsafeCurrentTask { $0?.cancel() }
+            let page = TwicePage(page)
+            #expect(Twice.offer(.words(old: Array("client".utf16), new: Array("customer".utf16)), after: changes, in: page) == nil)
+            return page.effort.spent
+        }.value
+        #expect(spent == 0)
+    }
+
+    /// Ticks that never close: every one of them once looked through the rest
+    /// of the line. What counts is what is found, and that it is right.
+    @Test func ticksArePairedAsMarkdownDoes() {
+        func code(_ line: String) -> [String] { TwicePage.spans(Array(line.utf16)).filter { $0.zone == .code }.map { TwiceText.string($0.words) } }
+        #expect(code("a `b` c ``d ` e`` f") == ["`b`", "``d ` e``"])
+        #expect(code("a `b c") == [] && code("`` a ` b") == [] && code("``` a `b` ``") == ["`b`"])
+        #expect(code("`[[a]]` [[b]]") == ["`[[a]]`"] && TwicePage.spans(Array("`[[a]]` [[b]]".utf16)).count == 2)
+    }
+
     // MARK: - The rest
 
     @Test func sameWordsTwiceOnThePageAreTwoPlaces() throws {
@@ -228,5 +361,26 @@ private func offer(_ page: String, _ changes: (String, String)...) -> (TwiceShee
         let a = offer("3/14 a\n3/20 b\n4/2 c\n4/5 d", ("3/14 a", "March 14 a"), ("3/20 b", "March 20 b")).1?.rule
         let b = offer("3/14 a\n3/20 b\n4/2 c\n4/5 d", ("3/14 a", "Mar 14 a"), ("4/2 c", "Apr 2 c")).1?.rule
         #expect(try #require(a).key == #require(b).key)
+    }
+
+    /// One more change by hand often makes a wider rule out of the same wish.
+    @Test func aWiderRuleIsStillTheOneSentAway() throws {
+        let page = "call tom dec 3 kickoff\ncall tom dec 9 access\ncall priya dec 10 retest\ncall ada dec 11 script\ncall tom dec 13 b\ncall tom dec 14 c\n- owner: Priya\n- due: Friday\n- who: Tom\n- where: Oslo"
+        var sheet = TwiceSheet(page)
+        sheet.change("call tom dec 3 kickoff", "Dec 3, Tom, kickoff")
+        sheet.change("call tom dec 9 access", "Dec 9, Tom, access")
+        let first = try #require(sheet.offer?.rule), refusal = TwiceRefusal(first, after: sheet.changes)
+        sheet.change("call priya dec 10 retest", "Dec 10, Priya, retest")
+        let wider = Twice.rules(in: sheet.changes)
+        #expect(!wider.isEmpty && !wider.contains { $0.key == first.key })
+        #expect(wider.contains { refusal.covers($0, after: sheet.changes) })
+        // On another page, where only Priya is called.
+        let (other, there) = offer("call priya dec 1 a\ncall priya dec 2 b\ncall priya dec 4 c\ncall priya dec 5 d", ("call priya dec 1 a", "Dec 1, Priya, a"), ("call priya dec 2 b", "Dec 2, Priya, b"))
+        #expect(refusal.covers(try #require(there?.rule), after: other.changes))
+        // Something else is another question.
+        sheet.change("- owner: Priya", "- **owner** Priya")
+        sheet.change("- due: Friday", "- **due** Friday")
+        let bold = try #require(sheet.offer?.rule)
+        #expect(bold.isAboutLines && !Twice.rules(in: sheet.changes).contains { refusal.covers($0, after: sheet.changes) })
     }
 }

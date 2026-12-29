@@ -8,12 +8,12 @@ public enum WordKind: String, CaseIterable, Sendable {
     case codeName
     /// `10.0.0.12`
     case address
-    /// `CVE-2026-1234`, `OPS-12`
-    case ticket
+    /// `CVE-2026-1234`
+    case cve
 
     private static let patterns: [(WordKind, NSRegularExpression?)] = [
         (.address, regex(#"^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$"#)),
-        (.ticket, regex(#"^(?:CVE-\d{4}-\d{4,7}|[A-Z][A-Z0-9]{1,9}-\d{1,7})$"#)),
+        (.cve, regex(#"^CVE-\d{4}-\d{4,7}$"#)),
         (.codeName, regex(#"^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$"#)),
         (.file, regex(#"^[A-Za-z0-9][A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*\.(?:swift|py|js|ts|tsx|jsx|rb|go|rs|c|h|cpp|java|kt|sh|sql|html|css|json|yaml|yml|toml|xml|csv|tsv|txt|md|pdf|docx?|xlsx?|pptx?|png|jpe?g|gif|svg|zip|tar|gz|log|conf|cfg|ini|env|plist|pem|exe|dll)$"#)),
     ]
@@ -24,6 +24,15 @@ public enum WordKind: String, CaseIterable, Sendable {
         guard units.count > 2, units.count < 100 else { return nil }
         let text = TwiceText.string(units), whole = NSRange(location: 0, length: units.count)
         return patterns.first { $0.1?.firstMatch(in: text, range: whole) != nil }?.0
+    }
+
+    private static let numbered = regex(#"^[A-Z][A-Z0-9]{1,9}-(?=\d{1,7}$)"#)
+
+    /// `OPS-` of `OPS-12`. UTF-8 and SHA-256 look the same, so the letters
+    /// have to be the person's own.
+    static func series(_ units: [UInt16]) -> [UInt16]? {
+        guard units.count > 3, units.count < 20 else { return nil }
+        return numbered?.firstMatch(in: TwiceText.string(units), range: NSRange(location: 0, length: units.count)).map { Array(units.prefix($0.range.length)) }
     }
 }
 
@@ -185,6 +194,7 @@ struct WordChanges {
         case (.words(let old, let new), .words): edit.old == old && edit.new == new && !edit.isValue
         case (.mark(let open, let close, .word(let word)), .mark): edit.old == word && edit.new == open + word + close
         case (.mark(let open, let close, .kind(let kind)), .mark): WordKind.of(edit.old) == kind && edit.new == open + edit.old + close
+        case (.mark(let open, let close, .series(let letters)), .mark): WordKind.series(edit.old) == letters && edit.new == open + edit.old + close
         case (.dates(let rules), .date): rules.allSatisfy { $0.answer(TwiceText.string(edit.old)) == .text(TwiceText.string(edit.new)) }
         default: false
         }
@@ -199,6 +209,7 @@ struct WordChanges {
         case (.mark(let open, let close), .mark(let open2, let close2)):
             guard open == open2, close == close2 else { return nil }
             if one.old == two.old { return TwiceText.isTelling(one.old) ? .mark(open: open, close: close, round: .word(one.old)) : nil }
+            if let letters = WordKind.series(one.old) { return WordKind.series(two.old) == letters ? .mark(open: open, close: close, round: .series(letters)) : nil }
             guard let kind = WordKind.of(one.old), kind == WordKind.of(two.old) else { return nil }
             return .mark(open: open, close: close, round: .kind(kind))
         case (.date(let mine), .date(let theirs)):
@@ -249,8 +260,9 @@ struct WordFinder {
         let (places, unsure): ([TwiceOffer.Place], [TwiceOffer.Unsure]) = switch rule {
         case .words(let old, let new): words(old, new, besides: taken)
         case .mark(let open, let close, .word(let word)): marks(open, close, round: word, besides: taken)
-        case .mark(let open, let close, .kind(let kind)): marks(open, close, round: kind, besides: taken)
-        case .dates(let rules): dates(rules, besides: taken)
+        case .mark(let open, let close, .kind(let kind)): marks(open, close, besides: taken) { WordKind.of($0) == kind }
+        case .mark(let open, let close, .series(let letters)): marks(open, close, besides: taken) { WordKind.series($0) == letters }
+        case .dates(let rules): dates(rules, after: lines)
         case .lines: ([], [])
         }
         return TwiceOffer(rule: rule, done: done, places: places, unsure: unsure)
@@ -285,7 +297,10 @@ struct WordFinder {
         let was = TwiceText.string(old), now = TwiceText.string(new)
         // Where the old words stand in the new ones: "Priya" in "Priya Nair".
         let within = new.count < old.count ? [] : (0...new.count - old.count).filter { new[$0..<$0 + old.count].elementsEqual(old) }
+        let hasBar = (old + new).contains(0x7C)
         for range in find(old) where !isInsideWord(range) && !isTaken(range, taken) {
+            guard !page.effort.isOver else { break }
+            page.effort.spend()
             let isSame = page.units[range].elementsEqual(old)
             if page.units[range].elementsEqual(new) { continue }
             if within.contains(where: { page.says(new, at: NSRange(location: range.lowerBound - $0, length: new.count)) }) { continue }
@@ -293,6 +308,8 @@ struct WordFinder {
             case .code: .inCode
             case .link: .inLink
             case .properties: .inProperties
+            // A bar there is the edge of a cell.
+            case nil where hasBar && page.lines[page.line(at: range.lowerBound)].table != nil: .inTable
             case nil: TwiceText.name(around: range, in: page.units) != range ? .partOfName : isSame ? nil : .otherCase
             }
             if let why { unsure.append(.init(range: NSRange(range), why: why)) } else { places.append(.init(range: NSRange(range), old: was, new: now)) }
@@ -302,7 +319,8 @@ struct WordFinder {
 
     private func marks(_ open: [UInt16], _ close: [UInt16], round word: [UInt16], besides taken: [Range<Int>]) -> ([TwiceOffer.Place], [TwiceOffer.Unsure]) {
         var places: [TwiceOffer.Place] = [], unsure: [TwiceOffer.Unsure] = []
-        for range in find(word) where !isInsideWord(range) && !isTaken(range, taken) && isFree(range, open, close) {
+        for range in find(word) where !page.effort.isOver && !isInsideWord(range) && !isTaken(range, taken) && isFree(range, open, close) {
+            page.effort.spend()
             let old = page.string(range)
             if TwiceText.name(around: range, in: page.units) != range {
                 unsure.append(.init(range: NSRange(range), why: .partOfName))
@@ -315,15 +333,15 @@ struct WordFinder {
         return (places, unsure)
     }
 
-    private func marks(_ open: [UInt16], _ close: [UInt16], round kind: WordKind, besides taken: [Range<Int>]) -> ([TwiceOffer.Place], [TwiceOffer.Unsure]) {
+    private func marks(_ open: [UInt16], _ close: [UInt16], besides taken: [Range<Int>], round isOne: ([UInt16]) -> Bool) -> ([TwiceOffer.Place], [TwiceOffer.Unsure]) {
         var places: [TwiceOffer.Place] = []
-        for line in page.lines where line.isPlain {
+        for line in page.lines where line.isPlain && !page.effort.isOver {
             var at = line.range.lowerBound
             while at < line.range.upperBound {
                 guard TwiceText.isWord(page.units[at]) else { at += 1; continue }
                 let name = TwiceText.name(around: at..<at + 1, in: page.units)
                 at = max(at + 1, name.upperBound)
-                guard WordKind.of(Array(page.units[name])) == kind, !isTaken(name, taken), isFree(name, open, close) else { continue }
+                guard isOne(Array(page.units[name])), !isTaken(name, taken), isFree(name, open, close) else { continue }
                 let old = page.string(name)
                 places.append(.init(range: NSRange(name), old: old, new: TwiceText.string(open) + old + TwiceText.string(close)))
             }
@@ -347,26 +365,44 @@ struct WordFinder {
         return open != close || count % 2 == 0
     }
 
-    private func dates(_ rules: [DateRule], besides taken: [Range<Int>]) -> ([TwiceOffer.Place], [TwiceOffer.Unsure]) {
+    private func dates(_ rules: [DateRule], after changed: [WordChanges]) -> ([TwiceOffer.Place], [TwiceOffer.Unsure]) {
         var places: [TwiceOffer.Place] = [], unsure: [TwiceOffer.Unsure] = []
-        for line in page.lines where line.isPlain {
+        // Where the person's own stand, and whether they write "may" small.
+        var taken: [Range<Int>] = [], stands: Set<DateStand> = [], hasSmall = false
+        for line in changed {
+            let number = page.line(at: line.line.start)
+            for edit in line.done(by: .dates(rules)) {
+                taken.append(line.line.start + edit.place.lowerBound..<line.line.start + edit.place.upperBound)
+                DateStand.of(edit.place, in: line.line.after, table: page.lines[number].table).map { _ = stands.insert($0) }
+                if DateRule.hasSmallMonth(edit.old) { hasSmall = true }
+            }
+        }
+        for line in page.lines where line.isPlain && !page.effort.isOver {
             let units = Array(page.units[line.range])
+            page.effort.spend()
+            /// Where the last date ends that surely is one.
+            var last: Int?
             for found in DateRule.dates(in: units) {
                 let range = line.range.lowerBound + found.lowerBound..<line.range.lowerBound + found.upperBound
-                guard !isTaken(range, taken), page.zone(of: range) == nil else { continue }
+                if isTaken(range, taken) { last = found.upperBound; continue }
+                guard page.zone(of: range) == nil else { continue }
                 let old = TwiceText.string(units[found]), answers = rules.map { $0.answer(old) }
                 // Written another way than the person's two.
                 guard !answers.allSatisfy({ $0 == .isNoDate }) else { continue }
+                let isSmall = DateRule.isSmallWord(units[found])
+                if isSmall, !hasSmall { continue }
+                let isSure = !isSmall && !DateRule.isTwoNumbers(units[found]) || DateStand.isDate(found, in: units, table: line.table, like: stands, after: last)
                 let why: TwiceOffer.Why?
                 if answers.allSatisfy({ $0 == .noSuchDate }) {
                     why = .noSuchDate
                 } else if answers.contains(.otherYear) {
                     why = .otherYear
-                } else if DateRule.maybeFraction(found, in: units) {
-                    why = .maybeFraction
+                } else if !isSure {
+                    why = .maybeNoDate
                 } else {
                     why = answers.allSatisfy { $0 == answers[0] } ? nil : .twoWays
                 }
+                if isSure { last = found.upperBound }
                 if let why {
                     unsure.append(.init(range: NSRange(range), why: why))
                 } else if case .text(let new) = answers[0], !new.utf8.elementsEqual(old.utf8) {

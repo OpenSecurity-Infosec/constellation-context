@@ -103,6 +103,58 @@ struct TwiceDice: RandomNumberGenerator {
         #expect(zip(all, all.dropFirst()).allSatisfy { NSMaxRange($0) <= $1.location })
     }
 
+    /// Lines of every kind between those of the person: tasks, numbers,
+    /// quotes, links, code. A yes gives each line what is written down here,
+    /// or leaves it; what stands before the words, and every link, is as it was.
+    @Test(arguments: 0..<400) func headsAndLinksComeOutWhole(seed: Int) throws {
+        var dice = TwiceDice(seed + 5_000)
+        let heads = ["- ", "- ", "- ", "* ", "", "", "1. ", "12) ", "- [ ] ", "- [x] ", "> ", "> - ", "  - ", "\t- "]
+        let whole = ["[[Plan: Q3]]", "[docs: setup](https://a.example/x)", "`port: 80`", "![shot: one](a.png)", "https://a.example/b:c", "(once: more)"]
+        let shapes: [(String, String) -> String] = [{ "**\($0)** \($1)" }, { "\($1) (\($0))" }, { "\($0) \u{2013} \($1)" }]
+        let shape = shapes[seed % shapes.count], mineHead = seed % 2 == 0 ? "- " : ""
+        struct Row { var head: String, words: String, wanted: String?, link: String? }
+        var rows: [Row] = (0..<Int.random(in: 6...20, using: &dice)).map { _ in
+            let head = heads.randomElement(using: &dice)!, key = Self.word(&dice), name = Self.names.randomElement(using: &dice)!, link = whole.randomElement(using: &dice)!
+            switch Int.random(in: 0..<8, using: &dice) {
+            case 0: return Row(head: head, words: "\(link) \(name)", wanted: nil, link: link)
+            case 1: return Row(head: head, words: "\(key): see \(link)", wanted: shape(key, "see \(link)"), link: link)
+            case 2: return Row(head: head, words: "\(key) \(link)", wanted: nil, link: link)
+            case 3: return Row(head: head, words: "\(key) \(name)", wanted: nil, link: nil)
+            default: return Row(head: head, words: "\(key): \(name)", wanted: shape(key, name), link: nil)
+            }
+        }
+        let two = Self.things.shuffled(using: &dice).prefix(2), who = Self.names.shuffled(using: &dice).prefix(2)
+        for (key, name) in zip(two, who) { rows.insert(Row(head: mineHead, words: "\(key): \(name)", wanted: shape(key, name), link: nil), at: Int.random(in: 0...rows.count, using: &dice)) }
+        let mine = zip(two, who).map { key, name in rows.lastIndex { $0.head == mineHead && $0.words == "\(key): \(name)" }! }
+        var lines = rows.map { $0.head + $0.words }
+        let before = lines
+        for index in mine { lines[index] = rows[index].head + rows[index].wanted! }
+        let page = lines.joined(separator: "\n")
+        let changes = mine.reversed().map { index in LineChange(start: lines[..<index].reduce(0) { $0 + $1.utf16.count + 1 }, before: before[index], after: lines[index]) }
+        guard let offer = Twice.rules(in: changes).lazy.compactMap({ Twice.offer($0, after: changes, in: page) }).first else { return }
+        let text = NSMutableString(string: page)
+        for place in offer.places.reversed() { text.replaceCharacters(in: place.range, with: place.new) }
+        let after = (text as String).components(separatedBy: "\n")
+        #expect(after.count == lines.count)
+        for (index, line) in after.enumerated() where line != lines[index] {
+            let row = rows[index]
+            #expect(line.hasPrefix(row.head) && row.wanted.map { line == row.head + $0 } == true && row.link.map(line.contains) != false, "seed \(seed): \(lines[index]) became \(line)")
+            // A task or a number is not what the person changed.
+            #expect(row.head.contains("[") == false && row.head.first?.isNumber != true && row.head.contains(">") == false && row.head.isEmpty == mineHead.isEmpty, "seed \(seed): \(lines[index])")
+        }
+    }
+
+    @Test func thoseAreSeldomQuietToo() throws {
+        // The test above says nothing when nothing is offered.
+        let page = "- a one: Tom\n- b two: Ada\n- c three: Sam\n- [ ] d four: Jun\n- e five: see [[Plan: Q3]]"
+        for (one, two) in [("- **a one** Tom", "- **b two** Ada"), ("- Tom (a one)", "- Ada (b two)"), ("- a one \u{2013} Tom", "- b two \u{2013} Ada")] {
+            var sheet = TwiceSheet(page)
+            sheet.change("- a one: Tom", one)
+            sheet.change("- b two: Ada", two)
+            #expect(sheet.offer?.places.count == 2)
+        }
+    }
+
     /// The quiet cases above are few: most of the time there is an offer, and
     /// it has every place.
     @Test func itIsSeldomQuiet() throws {

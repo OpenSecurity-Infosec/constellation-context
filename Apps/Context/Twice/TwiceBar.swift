@@ -15,7 +15,8 @@ final class TwiceBarModel {
 }
 
 /// The one line at the foot of the page: what was seen, no, and yes with its
-/// key. In a narrow window it says less.
+/// key. In a narrow window it says less, but never hides that some places are
+/// left to the person or out of sight.
 struct TwiceBar: View {
     @Bindable var model: TwiceBarModel
     /// Room for the shadow, which the view would cut.
@@ -23,43 +24,58 @@ struct TwiceBar: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            pill(hasQuestion: true, hasRest: true)
-            pill(hasQuestion: true, hasRest: false)
-            pill(hasQuestion: false, hasRest: false)
+            pill(hasQuestion: true)
+            pill(hasQuestion: true, isStacked: true)
+            pill(hasQuestion: false)
+            // Narrower than any window of the app at its text size: two rows.
+            pill(hasQuestion: false, isStacked: true)
         }
         .padding(Self.bleed)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(model.question)
     }
 
-    private func pill(hasQuestion: Bool, hasRest: Bool) -> some View {
-        HStack(spacing: 8) {
-            if hasQuestion {
-                Text(model.question).font(.system(size: 15)).foregroundStyle(Color.ctx(.text))
-                    .padding(.trailing, hasRest && !model.rest.isEmpty ? 4 : 14)
-                    .accessibilityIdentifier("twice.question")
+    /// The question and what isn't seen, beside each other or one above the
+    /// other.
+    private func pill(hasQuestion: Bool, isStacked: Bool = false) -> some View {
+        let layout = isStacked ? AnyLayout(VStackLayout(alignment: hasQuestion ? .leading : .center, spacing: hasQuestion ? 0 : 4)) : AnyLayout(HStackLayout(spacing: 12))
+        return HStack(spacing: 8) {
+            if hasQuestion || !model.rest.isEmpty, hasQuestion || !isStacked {
+                layout {
+                    if hasQuestion { Text(model.question).font(.system(size: isStacked ? 14 : 15)).foregroundStyle(Color.ctx(.text)).accessibilityIdentifier("twice.question") }
+                    rest(size: isStacked ? 12 : 14)
+                }
+                .padding(.trailing, 14)
             }
-            if hasRest, !model.rest.isEmpty {
-                Text(model.rest).font(.system(size: 14)).foregroundStyle(Color.ctx(.secondary))
-                    .padding(.trailing, 14)
-                    .accessibilityIdentifier("twice.rest")
+            if hasQuestion || !isStacked { buttons } else {
+                layout {
+                    rest(size: 12)
+                    HStack(spacing: 8) { buttons }
+                }
             }
-            Button("Not now") { model.refuse() }
-                .buttonStyle(.ctxOutline)
-                .help("Leave the rest as it is (Esc)")
-                .accessibilityIdentifier("twice.refuse")
-            Button { model.take() } label: { Text(model.button + (model.key.isEmpty ? "" : " \(model.key)")) }
-                .buttonStyle(.ctxPrimary)
-                .help("Undo takes all of it back at once")
-                .accessibilityLabel(model.button)
-                .accessibilityHint(model.spokenKey)
-                .accessibilityIdentifier("twice.take")
         }
         .lineLimit(1)
         .fixedSize()
-        .padding(.leading, hasQuestion ? 24 : 10).padding(.trailing, 10)
-        .frame(height: CtxMetrics.pillHeight)
+        .padding(.leading, hasQuestion || !isStacked && !model.rest.isEmpty ? 24 : 10).padding(.trailing, 10)
+        .frame(height: isStacked && !hasQuestion && !model.rest.isEmpty ? CtxMetrics.pillHeight + 18 : CtxMetrics.pillHeight)
         .ctxPanel(radius: CtxMetrics.pillHeight / 2)
+    }
+
+    @ViewBuilder private func rest(size: CGFloat) -> some View {
+        if !model.rest.isEmpty { Text(model.rest).font(.system(size: size)).foregroundStyle(Color.ctx(.secondary)).accessibilityIdentifier("twice.rest") }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        Button("Not now") { model.refuse() }
+            .buttonStyle(.ctxOutline)
+            .help("Leave the rest as it is (Esc)")
+            .accessibilityIdentifier("twice.refuse")
+        Button { model.take() } label: { Text(model.button + (model.key.isEmpty ? "" : " \(model.key)")) }
+            .buttonStyle(.ctxPrimary)
+            .help("Undo takes all of it back at once")
+            .accessibilityLabel(model.button)
+            .accessibilityHint(model.spokenKey)
+            .accessibilityIdentifier("twice.take")
     }
 }
 
