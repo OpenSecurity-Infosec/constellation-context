@@ -7,9 +7,9 @@ import SwiftUI
 /// brings back an earlier question, ⇥ asks to switch model.
 @MainActor
 final class PromptTextView: NSTextView {
-    static let maxLines = 5
+    nonisolated static let maxLines = 5
     static let font = NSFont.systemFont(ofSize: 17)
-    static let lineHeight: CGFloat = 26
+    nonisolated static let lineHeight: CGFloat = 26
 
     var onSend: (() -> Void)?
     var onEscape: (() -> Void)?

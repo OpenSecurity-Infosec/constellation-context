@@ -40,6 +40,7 @@ import Testing
             client: { ModelClient(apiKey: "made-up", transport: tap) },
             models: { models.map { ModelConfig(baseURL: URL(string: "https://example.invalid/v1") ?? URL(fileURLWithPath: "/"), model: $0) } },
             copy: { copied?.texts.append($0) },
+            takesHeader: { desk.model.file.isUnderCard = $0 },
             openSettings: { copied?.settingsOpened = true })
     }
 
@@ -651,7 +652,7 @@ import Testing
     // MARK: - What a person would count
 
     /// How many things are in the loop, and how many shapes the model is told of.
-    private func counted(_ shapes: [String], _ loop: Lasso? = nil) async throws -> (told: Int, sent: Int, line: String) {
+    func counted(_ shapes: [String], _ loop: Lasso? = nil) async throws -> (told: Int, sent: Int, line: String) {
         let desk = try desk(Data(SampleBoards.json(shapes).utf8))
         defer { desk.end() }
         let ask = try await circled(desk, AskTap(reply: ""), loop: loop)
@@ -661,7 +662,7 @@ import Testing
         return (region.things, region.inCircle, ask.model.shapeLine)
     }
 
-    private static func arrow(_ id: String, _ x: Int, _ y: Int, _ dx: Int, _ dy: Int) -> String {
+    static func arrow(_ id: String, _ x: Int, _ y: Int, _ dx: Int, _ dy: Int) -> String {
         ##"{"id":"\##(id)","type":"arrow","x":\##(x),"y":\##(y),"width":\##(abs(dx)),"height":\##(abs(dy)),"points":[[0,0],[\##(dx),\##(dy)]],"startArrowhead":null,"endArrowhead":"arrow","startBinding":null,"endBinding":null,"elbowed":false,"seed":7,"version":3,"versionNonce":5,"updated":1,"index":"b\##(id)","isDeleted":false,"strokeColor":"#1e1e1e","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":2,"roughness":1,"opacity":100,"angle":0,"groupIds":[],"boundElements":null}"##
     }
 
@@ -709,7 +710,7 @@ import Testing
     // MARK: - Where the card stands
 
     /// The card without its shadow and what it has to keep off, from the top left.
-    private func stands(_ ask: AskCircle, _ desk: FileDesk) throws -> (card: NSRect, loop: NSRect, window: NSSize) {
+    func stands(_ ask: AskCircle, _ desk: FileDesk) throws -> (card: NSRect, loop: NSRect, window: NSSize) {
         let host = try #require(ask.host), board = try #require(desk.board?.container), lasso = try #require(ask.lasso)
         board.layoutSubtreeIfNeeded()
         let frame = host.convert(host.bounds, to: board).insetBy(dx: AskBarView.bleed, dy: AskBarView.bleed)
@@ -718,7 +719,7 @@ import Testing
     }
 
     /// The window as near to this size as it goes, and the board as big as the window.
-    private func resize(_ desk: FileDesk, _ size: NSSize) async throws {
+    func resize(_ desk: FileDesk, _ size: NSSize) async throws {
         desk.window.setFrame(NSRect(origin: desk.window.frame.origin, size: size), display: true)
         try await desk.until("the board has the window") {
             guard let content = desk.window.contentView, let board = desk.board?.container else { return false }
@@ -728,7 +729,7 @@ import Testing
     }
 
     @Test(arguments: [NSSize(width: 520, height: 360), NSSize(width: 760, height: 520), NSSize(width: 1180, height: 760)])
-    func theCardIsInTheWindowAboveTheBarForACircleAtEveryEdge(_ size: NSSize) async throws {
+    func theCardIsInTheWindowForACircleAtEveryEdge(_ size: NSSize) async throws {
         let desk = try desk()
         defer { desk.end() }
         let view = try await desk.openBoard(Self.path), board = try #require(desk.board)
@@ -743,9 +744,14 @@ import Testing
             ask.circled(try #require(AskCircle.loop(round: Rect2D(x: from.x, y: from.y, width: to.x - from.x, height: to.y - from.y), room: 0)))
             let (card, loop, window) = try stands(ask, desk), what = Comment(rawValue: "\(size) \(x),\(y): \(card) \(loop)")
             #expect(card.minX >= 7.5 && card.maxX <= window.width - 7.5 && card.minY >= 7.5, what)
-            #expect(card.maxY <= window.height - 70 - 11.5, "above the bar. \(what)")
+            if card.maxY > window.height - 70 - 11.5 {
+                // Over the bar only when above it the card would be over what was circled.
+                let held = ask.ground.things(round: try #require(ask.lasso)).circled.filter { $0.width <= loop.width && $0.height <= loop.height }.reduce(loop) { $0.union($1) }
+                #expect(!AskPlaceTests.hasPlace(card.size, off: held.insetBy(dx: -12, dy: -12), in: AskPlaceTests.between(window)), what)
+            }
             #expect(abs(card.width - 460) < 1 && card.height > 190, what)
             if ask.place?.side != .over { #expect(!card.insetBy(dx: 1, dy: 1).intersects(loop), what) }
+            else { #expect(!AskPlaceTests.hasPlace(card.size, off: loop, in: AskPlace.whole(window)), what) }
             if size.height >= 760 { #expect(ask.place?.side != .over, what) }
             ask.close()
         }
@@ -781,7 +787,7 @@ import Testing
 
     /// The board as it is drawn there, without the question beside the arrow,
     /// and the loop of the drawing.
-    private func network(_ size: NSSize, _ look: NSAppearance.Name = .darkAqua, zoom: Bool = false) async throws -> (desk: FileDesk, ask: AskCircle) {
+    func network(_ size: NSSize, _ look: NSAppearance.Name = .darkAqua, zoom: Bool = false) async throws -> (desk: FileDesk, ask: AskCircle) {
         var file = try #require(try JSONSerialization.jsonObject(with: WhiteboardBoardTests.network()) as? [String: Any])
         file["elements"] = (file["elements"] as? [[String: Any]])?.filter { $0["id"] as? String != "s18" }
         let data = try JSONSerialization.data(withJSONObject: file), path = "Larkspur network.excalidraw"

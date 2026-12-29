@@ -21,7 +21,9 @@ struct LibraryHeader: View {
     var body: some View {
         ZStack(alignment: .top) {
             if model.selection != nil { tiles.offset(x: side) }
-            if isFile, !model.file.name.isEmpty {
+            if isFile, model.file.isUnderCard {
+                // The card of an ask has the place.
+            } else if isFile, !model.file.name.isEmpty {
                 let name = Self.name(ofFile: model.file.name, kind: model.file.kind, listed: model.listedFile)
                 title(name.shown, spoken: name.spoken)
             } else if !isFile, let kind = LibraryKindViews.title(for: model.selection, text: model.text) {
@@ -35,6 +37,7 @@ struct LibraryHeader: View {
             (isFile ? Color.clear : Color.ctxEditorBackground)
                 .contentShape(Rectangle())
                 .gesture(WindowDragGesture())
+                .allowsHitTesting(!model.file.isUnderCard)
         }
     }
 
@@ -62,7 +65,7 @@ struct LibraryHeader: View {
     }
 
     private var tiles: some View {
-        let visible = model.reveal.header
+        let visible = model.reveal.header && !model.file.isUnderCard
         return HStack(spacing: CtxMetrics.tileGap) {
             Spacer(minLength: 0)
             if model.selection != nil, !isFile, !model.showsKind {

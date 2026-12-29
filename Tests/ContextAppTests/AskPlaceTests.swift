@@ -13,8 +13,19 @@ import Testing
 
     func choose(_ window: CGSize, _ loop: CGRect, circled: [CGRect] = [], others: [CGRect] = [], card: CGSize = card) -> AskPlace {
         AskPlace.choose(card: card, loop: loop, circled: circled, others: others,
-                        room: AskPlace.room(in: window, for: card, head: Self.head, foot: Self.foot))
+                        room: AskPlace.room(in: window, for: card, head: Self.head, foot: Self.foot), whole: AskPlace.whole(window))
     }
+
+    /// Whether a card of this size has a place in `room` clear of `loop`,
+    /// looked for with no regard to how `AskPlace` does it.
+    static func hasPlace(_ card: CGSize, off loop: CGRect, in room: CGRect) -> Bool {
+        guard card.width <= room.width, card.height <= room.height else { return false }
+        return room.maxY - loop.maxY >= card.height || loop.minY - room.minY >= card.height
+            || room.maxX - loop.maxX >= card.width || loop.minX - room.minX >= card.width
+    }
+
+    /// Below the tiles and above the bar.
+    static func between(_ window: CGSize) -> CGRect { rect(8, head + 8, window.width - 16, window.height - 82 - head - 8) }
 
     /// The numbers of board 15: the circle, the two shapes in it, and the boxes,
     /// the words and the line round it.
@@ -80,15 +91,89 @@ import Testing
                             let what = Comment(rawValue: "\(window) \(loop) \(height) \(place)")
                             #expect(place.card.minX >= 8 && place.card.maxX <= window.width - 8, what)
                             #expect(place.card.minY >= 8 && place.card.maxY <= window.height - 8, what)
-                            // Only a card too tall for the rest of the window goes over the bar.
-                            if card.height <= window.height - 82 - 8 { #expect(place.card.maxY <= window.height - 82, what) }
-                            if place.side == .over { continue }
-                            #expect(!place.card.intersects(loop), what)
+                            // Over the bar only when there is nowhere above it, or it would be over the circle.
+                            if place.card.maxY > window.height - 82, card.height <= window.height - 82 - 8 {
+                                #expect(!Self.hasPlace(card, off: loop.insetBy(dx: -12, dy: -12), in: Self.between(window)), what)
+                            }
+                            // Over the circle only when all of the window has no other place.
+                            if place.side == .over { #expect(!Self.hasPlace(card, off: loop, in: AskPlace.whole(window)), what) } else {
+                                #expect(!place.card.intersects(loop), what)
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    /// One box circled in a small window, as it was found: the card stood on
+    /// it, though the bar or the tiles were all there was in the way.
+    @Test func overTheBarOrTheTilesIsBetterThanOverTheCircle() {
+        let window = CGSize(width: 640, height: 480), loops = stride(from: 82, through: 272, by: 10).map { Self.rect(242, $0, 166, 86) }
+        #expect(choose(window, loops[4]) == AskPlace(side: .below, card: Self.rect(150, 220, 460, 196)))
+        for loop in loops {
+            let place = choose(window, loop), covered = place.card.intersection(loop)
+            #expect((place.side == .over) == !Self.hasPlace(Self.card, off: loop, in: AskPlace.whole(window)), "\(loop) \(place)")
+            // Two of these leave no place, by a hair. That is all that is covered.
+            #expect(covered.isNull || covered.height <= 2.01, "\(loop) \(place)")
+        }
+        #expect(loops.count { choose(window, $0).side == .over } == 2)
+        // Clear with less than the usual gap is still clear.
+        let close = choose(window, Self.rect(242, 180, 166, 90))
+        #expect(close == AskPlace(side: .below, card: Self.rect(150, 276, 460, 196)))
+        // And under the tiles when there is less room at the foot.
+        let under = choose(window, Self.rect(242, 220, 166, 86))
+        #expect(under == AskPlace(side: .above, card: Self.rect(150, 12, 460, 196)))
+        // A circle past the window's edge is in nobody's way.
+        #expect(choose(window, Self.rect(-400, 20, 200, 440)).side != .over)
+    }
+
+    /// An answer makes it higher: over the bar at the same place, then to a
+    /// side that is clear, and on the circle only when there is none.
+    @Test func aCardMadeHigherKeepsOffTheCircleToo() throws {
+        let window = CGSize(width: 1180, height: 760), loop = Self.rect(408, 134, 620, 264), whole = AskPlace.whole(window)
+        var place = choose(window, loop)
+        for height in stride(from: CGFloat(196), through: 744, by: 4) {
+            let size = CGSize(width: 460, height: height), room = AskPlace.room(in: window, for: size, head: Self.head, foot: Self.foot)
+            place = place.resized(to: size, room: room, whole: whole) ?? choose(window, loop, card: size)
+            let what = Comment(rawValue: "\(height) \(place)")
+            #expect(whole.contains(place.card), what)
+            #expect((place.side == .over) == !Self.hasPlace(size, off: loop, in: whole), what)
+            #expect(place.side == .over || !place.card.intersects(loop), what)
+            if height <= 342 { #expect(place.card.origin == CGPoint(x: 690, y: 410), what) }
+        }
+    }
+
+    // MARK: - The rooms in the card
+
+    /// The card's height with these rooms, for an answer that would like all it can get.
+    private func height(_ rooms: AskRooms, part: CGFloat, field: CGFloat, hasReply: Bool, isDrawn: Bool) -> CGFloat {
+        let partRoom = rooms.showsPart ? AskRooms.overPart + part + (hasReply ? AskRooms.partLine : 0) : 0
+        return AskRooms.frame + partRoom + min(field, rooms.field) + (hasReply ? AskRooms.reply + rooms.answer + (isDrawn ? AskRooms.drawn : 0) : 0)
+    }
+
+    @Test func theCardFitsInEveryWindow() {
+        #expect(height(AskRooms(), part: 46, field: 26, hasReply: false, isDrawn: false) == 196, "the card of the board")
+        for window in stride(from: CGFloat(320), through: 1100, by: 5) {
+            for part: CGFloat in [46, 66, 106, 126] {
+                for lines in 1...5 {
+                    for (hasReply, isDrawn) in [(false, false), (true, false), (true, true)] {
+                        let field = CGFloat(lines) * AskRooms.line
+                        let rooms = AskRooms.fitted(in: window - 16, part: part, field: field, hasReply: hasReply, isDrawn: isDrawn)
+                        let what = Comment(rawValue: "\(window) \(part) \(lines) \(hasReply) \(isDrawn) \(rooms)")
+                        #expect(height(rooms, part: part, field: field, hasReply: hasReply, isDrawn: isDrawn) <= window - 16, what)
+                        #expect(rooms.field >= AskRooms.line && rooms.answer >= AskRooms.line, what)
+                        #expect(hasReply || rooms.showsPart, "it is seen before it is sent. \(what)")
+                        // A usual window gives everything its room.
+                        if window >= 760 { #expect(rooms == AskRooms(), what) }
+                    }
+                }
+            }
+        }
+        // What gives way first: the answer, then the picture, then the question.
+        #expect(AskRooms.fitted(in: 504, part: 46, field: 130, hasReply: true) == AskRooms(field: 130, answer: 99, showsPart: true))
+        #expect(AskRooms.fitted(in: 404, part: 46, field: 130, hasReply: true) == AskRooms(field: 130, answer: 77, showsPart: false))
+        #expect(AskRooms.fitted(in: 344, part: 46, field: 130, hasReply: true) == AskRooms(field: 52, answer: 95, showsPart: false))
     }
 
     @Test func aCardThatGrowsStaysWhereItIsWhileThereIsRoom() throws {

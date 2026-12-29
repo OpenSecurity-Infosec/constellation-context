@@ -13,10 +13,8 @@ final class AskBarModel: ObservableObject {
     }
 
     static let width: CGFloat = 460
-    /// The most an answer takes before it scrolls, and what the rest of the
-    /// reply takes: a line, the space round it, and its buttons.
-    static let answerHeight: CGFloat = 220
-    static let replyRoom: CGFloat = 1 + 20 + 12 + CtxMetrics.button.height + 20 + 1 + 17
+    /// The most an answer takes before it scrolls.
+    static let answerHeight = AskRooms().answer
     static let placeholder = "Ask about this part"
 
     @Published var stage: Stage = .asking
@@ -36,7 +34,16 @@ final class AskBarModel: ObservableObject {
     @Published var fieldHeight: CGFloat = PromptTextView.lineHeight
     /// Less than the usual in a window with no room for that.
     @Published var width = AskBarModel.width
-    @Published var mostAnswer = AskBarModel.answerHeight
+    @Published var rooms = AskRooms()
+    var mostAnswer: CGFloat { rooms.answer }
+    /// What of the question shows.
+    var fieldShown: CGFloat { min(fieldHeight, rooms.field) }
+    var hasReply: Bool {
+        switch stage {
+        case .answer, .failed: true
+        case .asking, .working: false
+        }
+    }
 
     let field = PromptTextView()
 
@@ -156,16 +163,18 @@ struct AskBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             AskFieldView(model: model)
-                .frame(height: model.fieldHeight)
+                .frame(height: model.fieldShown)
                 .opacity(model.isWorking ? 0.6 : 1)
                 // 16 and 18 on the board. AppKit puts all the spare height of
                 // a line above its words, a browser half of it.
                 .padding(.top, 13).padding(.bottom, 21)
             rule
-            part.padding(.top, 11)
+            if model.rooms.showsPart {
+                part.padding(.top, AskRooms.overPart)
+                if model.hasReply { rule.padding(.top, 20) }
+            }
             switch model.stage {
             case .answer, .failed:
-                rule.padding(.top, 20)
                 AskReplyView(model: model, mostHeight: model.mostAnswer).padding(.vertical, 20)
                 rule.padding(.bottom, 20)
             case .asking, .working:
@@ -224,7 +233,7 @@ struct AskBarView: View {
             Spacer(minLength: 0)
         }
         // As high as the picture when there are fewer words.
-        .frame(minHeight: 46, alignment: .top)
+        .frame(minHeight: AskRooms.leastPart, alignment: .top)
         .accessibilityElement(children: .contain)
     }
 
@@ -276,7 +285,15 @@ struct AskReplyView: View {
     var body: some View {
         switch model.stage {
         case .answer(let text, let streaming): answer(text, streaming: streaming)
-        case .failed(let sentence, let needsSettings): failure(sentence, needsSettings: needsSettings)
+        case .failed(let sentence, let needsSettings):
+            if let mostHeight {
+                // In the place of an answer and its buttons.
+                ScrollView { failure(sentence, needsSettings: needsSettings) }
+                    .frame(maxHeight: mostHeight + AskRooms.buttons)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                failure(sentence, needsSettings: needsSettings)
+            }
         case .asking, .working: EmptyView()
         }
     }

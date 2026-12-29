@@ -17,10 +17,12 @@ struct AskPlace: Equatable {
     /// How far the card is moved along to uncover something: a point further
     /// away from the middle has to uncover this many square points.
     private static let pull: CGFloat = 8
+    /// What adding and taking away can be out by.
+    private static let slack: CGFloat = 0.01
 
-    /// The part of the window a card may stand in: below the header's tiles and
-    /// above the bar. A card too tall for that goes over them, not out of the
-    /// window. `head` and `foot` are what those two take.
+    /// The part of the window a card stands in when it can: below the header's
+    /// tiles and above the bar. A card too tall for that goes over them, not out
+    /// of the window. `head` and `foot` are what those two take.
     static func room(in size: CGSize, for card: CGSize, head: CGFloat, foot: CGFloat) -> CGRect {
         let side = max(0, min(margin, (size.width - card.width) / 2))
         var top = head + leastMargin, bottom = size.height - (foot > 0 ? foot + gap : leastMargin)
@@ -29,21 +31,61 @@ struct AskPlace: Equatable {
         return CGRect(x: side, y: top, width: max(size.width - 2 * side, 0), height: max(bottom - top, 0))
     }
 
+    /// All of the window, the tiles and the bar too: over those is better than
+    /// over the circle.
+    static func whole(_ size: CGSize) -> CGRect {
+        CGRect(x: leastMargin, y: leastMargin, width: max(size.width - 2 * leastMargin, 0), height: max(size.height - 2 * leastMargin, 0))
+    }
+
     /// Below the circle; above it when there is no room below; else beside it.
-    /// Under a circle as big as the window there is no such place, and the card
-    /// stands at the foot. Below and above it moves along, no further than to
-    /// the circle's left edge, to where it covers the least of the others.
-    static func choose(card: CGSize, loop: CGRect, circled: [CGRect] = [], others: [CGRect] = [], room: CGRect) -> AskPlace {
+    /// Without such a place in `room` the same sides are tried in all of the
+    /// window, there also with less than the usual gap. Only when the circle
+    /// leaves no place at all does the card stand over it, and then over as
+    /// little of it as it can. Below and above it moves along, no further than
+    /// to the circle's left edge, to where it covers the least of the others.
+    static func choose(card: CGSize, loop: CGRect, circled: [CGRect] = [], others: [CGRect] = [], room: CGRect, whole: CGRect) -> AskPlace {
         // A circled shape can reach out of the circle. One that is bigger than
         // the circle is the ground it was drawn on, not in the way.
         let held = circled.filter { $0.width <= loop.width && $0.height <= loop.height }.reduce(loop) { $0.union($1) }
-        for (around, sides) in [(held, [Side.below, .above, .right, .left]), (loop, [.below, .above])] {
-            for side in sides {
-                if let place = stand(side, of: around, card: card, loop: loop, others: others, room: room) { return place }
+        // Below and above it stays as far from the window's sides as ever.
+        let high = CGRect(x: room.minX, y: whole.minY, width: room.width, height: whole.height)
+        for around in [held, loop] {
+            for (upright, beside, least) in [(room, Self.wide(room, whole), gap), (high, whole, 0)] {
+                for side in [Side.below, .above, .right, .left] {
+                    let within = side == .below || side == .above ? upright : beside
+                    if let place = stand(side, of: around, card: card, loop: loop, others: others, room: within, least: least) { return place }
+                }
             }
         }
-        let top = max(room.minY, room.maxY - card.height)
-        return AskPlace(side: .over, card: CGRect(origin: CGPoint(x: slid(card, top: top, loop: loop, others: others + circled, room: room), y: top), size: card))
+        // At the foot, above the bar; at another edge of the window when more of
+        // the circle can be seen then.
+        func covers(_ at: CGPoint) -> CGFloat {
+            let hit = CGRect(origin: at, size: card).intersection(loop)
+            return hit.isNull ? 0 : hit.width * hit.height
+        }
+        func spot(_ top: CGFloat, _ x: CGFloat? = nil) -> CGPoint {
+            let top = max(top, whole.minY)
+            return CGPoint(x: x ?? slid(card, top: top, loop: loop, others: others + circled, room: room), y: top)
+        }
+        var best = spot(room.maxY - card.height)
+        for top in [whole.maxY - card.height, whole.minY] {
+            for x in [nil, room.maxX - card.width, room.minX] {
+                let next = spot(top, x)
+                if covers(next) < covers(best) - 1 { best = next }
+            }
+        }
+        return AskPlace(side: .over, card: CGRect(origin: best, size: card))
+    }
+
+    /// Beside the circle there is no other way to go, so there the card may
+    /// stand nearer to the window's sides.
+    private static func wide(_ room: CGRect, _ whole: CGRect) -> CGRect {
+        CGRect(x: whole.minX, y: room.minY, width: whole.width, height: room.height)
+    }
+
+    /// `resized` in `room` or, without place there, over the tiles and the bar.
+    func resized(to size: CGSize, room: CGRect, whole: CGRect) -> AskPlace? {
+        resized(to: size, room: Self.wide(room, whole)) ?? resized(to: size, room: whole)
     }
 
     /// The same place with a card that has grown or shrunk, so that it doesn't
@@ -59,22 +101,30 @@ struct AskPlace: Equatable {
         return Self.fits(next, room) ? AskPlace(side: side, card: next) : nil
     }
 
-    private static func stand(_ side: Side, of around: CGRect, card: CGSize, loop: CGRect, others: [CGRect], room: CGRect) -> AskPlace? {
+    /// Nil when there is less than `least` between the two on this side.
+    private static func stand(_ side: Side, of around: CGRect, card: CGSize, loop: CGRect, others: [CGRect], room: CGRect, least: CGFloat) -> AskPlace? {
+        guard card.width <= room.width + slack, card.height <= room.height + slack else { return nil }
+        let lastX = max(room.minX, room.maxX - card.width), lastY = max(room.minY, room.maxY - card.height)
         var at = CGRect(origin: .zero, size: card)
         switch side {
         case .below:
-            at.origin.y = max(around.maxY + gap, room.minY)
-            guard at.maxY <= room.maxY else { return nil }
+            at.origin.y = min(max(around.maxY + gap, room.minY), lastY)
+            guard at.minY >= around.maxY + least - slack else { return nil }
         case .above:
-            at.origin.y = min(around.minY - gap, room.maxY) - card.height
-            guard at.minY >= room.minY else { return nil }
-        case .right, .left:
-            at.origin.x = side == .right ? around.maxX + gap : around.minX - gap - card.width
-            at.origin.y = max(room.minY, min(around.minY, room.maxY - card.height))
-            return fits(at, room) ? AskPlace(side: side, card: at) : nil
+            at.origin.y = max(min(around.minY - gap - card.height, lastY), room.minY)
+            guard at.maxY <= around.minY - least + slack else { return nil }
+        case .right:
+            at.origin.x = min(max(around.maxX + gap, room.minX), lastX)
+            guard at.minX >= around.maxX + least - slack else { return nil }
+        case .left:
+            at.origin.x = max(min(around.minX - gap - card.width, lastX), room.minX)
+            guard at.maxX <= around.minX - least + slack else { return nil }
         case .over: return nil
         }
-        at.origin.x = slid(card, top: at.minY, loop: loop, others: others, room: room)
+        switch side {
+        case .right, .left: at.origin.y = max(room.minY, min(around.minY, lastY))
+        default: at.origin.x = slid(card, top: at.minY, loop: loop, others: others, room: room)
+        }
         return AskPlace(side: side, card: at)
     }
 
@@ -101,6 +151,6 @@ struct AskPlace: Equatable {
     }
 
     private static func fits(_ card: CGRect, _ room: CGRect) -> Bool {
-        card.minX >= room.minX && card.maxX <= room.maxX && card.minY >= room.minY && card.maxY <= room.maxY
+        card.minX >= room.minX - slack && card.maxX <= room.maxX + slack && card.minY >= room.minY - slack && card.maxY <= room.maxY + slack
     }
 }

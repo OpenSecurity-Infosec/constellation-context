@@ -290,6 +290,9 @@ final class FileHost {
     private(set) var isGettingReady = false
 
     private(set) var isOpen = false
+    /// The card of an ask reaches up into the window's header, which gives way
+    /// to it until it goes.
+    var isUnderCard = false
     /// The open file has a watch on it that is not being replaced. A change
     /// in between is only found by looking.
     var isListening: Bool { file?.watch != nil && !isRenewing }

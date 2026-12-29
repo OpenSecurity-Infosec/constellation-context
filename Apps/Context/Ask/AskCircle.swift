@@ -18,6 +18,8 @@ struct AskEnvironment {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
+    /// The card reaches up into the window's header, or does so no longer.
+    var takesHeader: (Bool) -> Void = { _ in }
     var openSettings: () -> Void = { SettingsWindowController.shared.show(settingID: "aiModel") }
 }
 
@@ -47,9 +49,12 @@ final class AskCircle {
     /// Where the card stands, without its shadow, and what that was chosen for.
     private(set) var place: AskPlace?
     private var placedIn: Seen?
+    private var hasHeader = false {
+        didSet { if hasHeader != oldValue { env.takesHeader(hasHeader) } }
+    }
     private struct Seen: Equatable { let loop: NSRect, bounds: NSSize, foot: CGFloat }
-    /// Of the card before there is an answer.
-    private var askingHeight: CGFloat = 0
+    /// What the picture of the part, and what is said beside it, take of the card.
+    private var partHeight = AskRooms.leastPart
     private var watch: [AnyCancellable] = []
     /// What goes besides the picture, without what it costs.
     private var line = ""
@@ -216,19 +221,28 @@ final class AskCircle {
         let bounds = container.bounds.size
         let width = max(min(AskBarModel.width, bounds.width - 2 * AskPlace.leastMargin), 240)
         if model.width != width { model.width = width }
-        // The answer scrolls sooner in a low window, so that Ask stays in it.
-        let most = min(AskBarModel.answerHeight, max(44, bounds.height - 2 * AskPlace.leastMargin - askingHeight - AskBarModel.replyRoom))
-        if model.mostAnswer != most { model.mostAnswer = most }
-        let size = CGSize(width: width, height: max(host.fittingSize.height - 2 * Self.bleed, 150))
-        if model.stage == .asking { askingHeight = size.height }
+        let whole = AskPlace.whole(bounds)
+        var size = CGSize(width: width, height: 0)
+        // Twice at the most: the part is measured while there is no answer, and
+        // a long sentence in it leaves less for a long question.
+        for _ in 0..<2 {
+            let rooms = AskRooms.fitted(in: whole.height, part: partHeight, field: model.fieldHeight, hasReply: model.hasReply, isDrawn: model.isDrawn)
+            if model.rooms != rooms { model.rooms = rooms }
+            size.height = max(host.fittingSize.height - 2 * Self.bleed, 150)
+            guard !model.hasReply else { break }
+            let part = max(AskRooms.leastPart, size.height - model.fieldShown - AskRooms.frame - AskRooms.overPart)
+            if part == partHeight { break }
+            partHeight = part
+        }
         let loop = ground.frame(of: lasso), seen = Seen(loop: loop, bounds: bounds, foot: ground.foot)
         let room = AskPlace.room(in: bounds, for: size, head: ground.head, foot: ground.foot)
         let next: AskPlace
-        if let place, seen == placedIn, let same = place.resized(to: size, room: room) { next = same } else {
+        if let place, seen == placedIn, let same = place.resized(to: size, room: room, whole: whole) { next = same } else {
             let things = ground.things(round: lasso)
-            next = AskPlace.choose(card: size, loop: loop, circled: things.circled, others: things.others, room: room)
+            next = AskPlace.choose(card: size, loop: loop, circled: things.circled, others: things.others, room: room, whole: whole)
         }
         (place, placedIn) = (next, seen)
+        hasHeader = next.card.minY < ground.head
         NSLayoutConstraint.deactivate(constraints)
         // Measured from the top, whichever way up the container is.
         constraints = [
@@ -298,6 +312,7 @@ final class AskCircle {
         overlay?.removeFromSuperview()
         host = nil
         overlay = nil
+        hasHeader = false
         ground.close()
         onClose()
     }
@@ -314,6 +329,13 @@ final class AskHostingView: NSHostingView<AskBarView> {
     private var isSaying = false
 
     override var acceptsFirstResponder: Bool { true }
+
+    /// The room round the card is only for its shadow. What lies under that
+    /// gets the clicks.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let card = bounds.insetBy(dx: AskBarView.bleed, dy: AskBarView.bleed)
+        return card.contains(convert(point, from: superview)) ? super.hitTest(point) : nil
+    }
 
     override func invalidateIntrinsicContentSize() {
         super.invalidateIntrinsicContentSize()
