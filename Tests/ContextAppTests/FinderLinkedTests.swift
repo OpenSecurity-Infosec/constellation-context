@@ -579,9 +579,9 @@ private func finder(_ vaults: ToldVaults, _ base: @escaping (String) async throw
                 return url.path
             }, connect: { Connectors.make($0, secrets: MemorySecretStore()) })
         var heard: [String] = []
-        // Again and again, as when somebody types.
-        for _ in 0..<3 { _ = await sources.ask("her") }
         let asking = Task {
+            // Again and again, as when somebody types.
+            for _ in 0..<3 { _ = await sources.ask("her") }
             for await event in await sources.ask("heron").events {
                 switch event {
                 case .answered(let id, let answer, _): heard.append("\(id) \(answer.hits.count)")
