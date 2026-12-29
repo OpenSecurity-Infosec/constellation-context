@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// An Obsidian vault folder, linked in place (ADR-0002). Notes are the
 /// vault's `.md` files, addressed by path relative to the vault root.
@@ -11,18 +12,34 @@ public struct ObsidianConnector: VaultConnector {
     private let index = ListingIndex()
     public let id: String
     public let displayName: String
-    public let root: URL
+    /// Links resolved, once somebody needs it: making a connector asks no disk,
+    /// because one that is gone can take minutes to say so.
+    public var root: URL { place.root }
+    private let place: Place
     public var kind: VaultKind { .obsidian }
 
     public init(id: String, displayName: String, root: URL) {
         self.id = id
         self.displayName = displayName
-        self.root = root.standardizedFileURL.resolvingSymlinksInPath()
+        place = Place(root)
+    }
+
+    private final class Place: Sendable {
+        private let given: URL
+        private let known = OSAllocatedUnfairLock<URL?>(initialState: nil)
+
+        init(_ url: URL) { given = url }
+
+        var root: URL {
+            if let root = known.withLock({ $0 }) { return root }
+            let root = given.standardizedFileURL.resolvingSymlinksInPath()
+            known.withLock { $0 = root }
+            return root
+        }
     }
 
     public func list() async throws -> [VaultNoteSummary] {
-        try ensureRoot()
-        return try await index.entries(self).map(\.summary)
+        try await index.entries(self).map(\.summary)
     }
 
     public func search(_ query: String) async throws -> [VaultNoteSummary] {
@@ -45,8 +62,12 @@ public struct ObsidianConnector: VaultConnector {
     }
 
     /// Memory-only, rebuildable index. Metadata is checked on every request so
-    /// external additions, edits, renames and removals remain visible.
+    /// external additions, edits, renames and removals remain visible. On a
+    /// thread of its own, because a note can be slow to give its text.
     private actor ListingIndex {
+        private let queue = DispatchSerialQueue(label: "context.vault.listing", qos: .userInitiated)
+        nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
         struct Entry {
             let summary: VaultNoteSummary
             let title: Data
