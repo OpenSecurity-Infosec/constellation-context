@@ -54,7 +54,7 @@ struct ContextEditorRoot: View {
                         // Above the line that says which mode Vim is in.
                         aiCard.padding(.bottom, vim.mode != nil && liveCount <= 1 ? VimLine.height - 10 : 0)
                     } else {
-                        HeldRow(page: editor.held).padding(.bottom, vim.mode != nil ? VimLine.height - (liveCount <= 1 ? 10 : 0) : 0)
+                        HeldRow(page: editor.held, beneath: vim.mode == nil ? 40 : 0).padding(.bottom, vim.mode != nil ? VimLine.height - (liveCount <= 1 ? 10 : 0) : 0)
                     }
                     CanvasFooter(footerVisible: chrome.footer, positionFlash: chrome.positionFlash, liveCount: liveCount, noteIndex: noteIndex)
                 }

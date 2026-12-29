@@ -30,6 +30,8 @@ final class HeldChip: NSView {
     /// Never beside the old words, however short.
     var staysBelow = false
     var isChosen = false { didSet { if isChosen != oldValue { needsDisplay = true } } }
+    /// The pointer is on it, which shows on a filled in line.
+    var isPointed = false { didSet { if isPointed != oldValue { needsDisplay = true } } }
     /// The AI is writing here right now.
     var isAtCaret = false { didSet { if isAtCaret != oldValue { needsDisplay = true } } }
     /// The last change of its turn, so it has the AI's name.
@@ -39,11 +41,17 @@ final class HeldChip: NSView {
     var isPlaced = false
     private(set) var isBelow = false { didSet { if isBelow != oldValue { needsDisplay = true } } }
     var flag: HeldFlag?
+    /// For a line that is filled in: gray words like the page's own, with a
+    /// glass in the margin that leads to where they are from.
+    let filled: FilledText?
+    /// A click on a filled in line.
+    var pressed: (() -> Void)?
     var decide: ((_ keep: Bool) -> Void)?
     var font = ContextTheme.bodyFont {
         didSet {
             guard font != oldValue else { return }
             (heights, knownWordsWidth) = ([:], nil)
+            filled?.font = font
             needsDisplay = true
         }
     }
@@ -67,7 +75,9 @@ final class HeldChip: NSView {
     init(_ mark: HeldMark) {
         self.mark = mark
         words = Self.shown(mark.new)
+        filled = mark.isFillIn ? FilledText(words, from: mark.from) : nil
         super.init(frame: .zero)
+        filled?.font = font
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityIdentifier("held.change")
@@ -100,6 +110,7 @@ final class HeldChip: NSView {
 
     private var spoken: String {
         func said(_ text: String) -> String { "“\(CleanText.line(text, limit: 300))”" }
+        if let filled { return "Added below by \(mark.agent): \(words)" + filled.spokenSources }
         let what: String
         switch (mark.oldText.isEmpty, mark.new.isEmpty) {
         case (true, _): what = "add \(said(mark.new))"
@@ -110,7 +121,11 @@ final class HeldChip: NSView {
     }
 
     override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { filled != nil && !isHidden && frame.contains(point) ? self : nil }
+    override func mouseDown(with event: NSEvent) { pressed?() }
+    override func resetCursorRects() { if filled != nil { addCursorRect(bounds, cursor: .arrow) } }
+    /// It takes no keyboard from the page.
+    override var acceptsFirstResponder: Bool { false }
 
     // MARK: Measures
 
@@ -119,7 +134,7 @@ final class HeldChip: NSView {
     }
 
     private lazy var nameSize = HeldFlag.size(mark.agent, open: false, isSmall: true)
-    private lazy var flagSizes = [false, true].map { HeldFlag.size(mark.agent, open: $0) }
+    private lazy var flagSizes = [false, true].map { HeldFlag.size(mark.agent, open: $0, isPlain: filled != nil) }
     func flagSize(open isOpen: Bool) -> NSSize { flagSizes[isOpen ? 1 : 0] }
 
     private var wordsWidth: CGFloat {
@@ -149,6 +164,11 @@ final class HeldChip: NSView {
 
     func height(below width: CGFloat) -> CGFloat {
         if let known = heights[width] { return known }
+        if let filled {
+            let height = filled.height(width) + FilledText.above
+            heights[width] = height
+            return height
+        }
         let line = (font.ascender - font.descender).rounded(.up)
         let height = words.isEmpty ? line : styledWords.boundingRect(with: blockSize(width), options: [.usesLineFragmentOrigin]).height.rounded(.up)
         heights[width] = height + 4
@@ -180,6 +200,14 @@ final class HeldChip: NSView {
         move(to: frame)
     }
 
+    /// `text` is where its words begin, in the page.
+    func putFilled(_ frame: NSRect, text: NSPoint, width: CGFloat) {
+        letter = nil
+        isBelow = true
+        filled?.place(NSPoint(x: text.x - frame.minX, y: text.y - frame.minY), width: width)
+        move(to: frame)
+    }
+
     private func move(to next: NSRect) {
         guard frame != next else { return }
         frame = next
@@ -189,6 +217,7 @@ final class HeldChip: NSView {
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
+        if let filled { return filled.draw(in: bounds, isOutlined: isChosen || isPointed) }
         if let letter {
             letter.draw(with: NSRect(x: bounds.width - letter.size().width, y: baseline, width: 0, height: 0), options: [])
         }
@@ -234,11 +263,14 @@ final class HeldFlag: NSView {
     var decide: ((_ keep: Bool) -> Void)?
 
     private let agent: String
+    /// On a line that is filled in: in the colors of the page and without a
+    /// name, which the row at the bottom has.
+    private let isPlain: Bool
     private let undo = NSButton(title: "Undo", target: nil, action: nil)
     private let keep = NSButton(title: "Keep", target: nil, action: nil)
 
-    init(_ agent: String) {
-        self.agent = agent
+    init(_ agent: String, isPlain: Bool = false) {
+        (self.agent, self.isPlain) = (agent, isPlain)
         super.init(frame: .zero)
         for (button, id) in [(undo, "held.undo"), (keep, "held.keep")] {
             button.isBordered = false
@@ -256,8 +288,8 @@ final class HeldFlag: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    private static func text(_ words: String, isSmall: Bool = false) -> NSAttributedString {
-        NSAttributedString(string: words, attributes: [.font: NSFont.systemFont(ofSize: isSmall ? 11 : 12, weight: .semibold), .foregroundColor: ContextTheme.color(.deep)])
+    private static func text(_ words: String, isSmall: Bool = false, _ color: ThemeToken = .deep) -> NSAttributedString {
+        NSAttributedString(string: words, attributes: [.font: NSFont.systemFont(ofSize: isSmall ? 11 : 12, weight: .semibold), .foregroundColor: ContextTheme.color(color)])
     }
 
     private static func name(_ agent: String, isSmall: Bool) -> NSAttributedString { text(CleanText.line(agent, limit: 24), isSmall: isSmall) }
@@ -265,7 +297,8 @@ final class HeldFlag: NSView {
     private static let buttons: CGFloat = ["Undo", "Keep"].reduce(0) { $0 + buttonWidth($1) }
     private static func buttonWidth(_ title: String) -> CGFloat { text(title).size().width.rounded(.up) + 14 }
 
-    static func size(_ agent: String, open isOpen: Bool, isSmall: Bool = false) -> NSSize {
+    static func size(_ agent: String, open isOpen: Bool, isSmall: Bool = false, isPlain: Bool = false) -> NSSize {
+        if isPlain { return NSSize(width: buttons + 8, height: 22) }
         let words = name(agent, isSmall: isSmall).size()
         return NSSize(width: words.width.rounded(.up) + 2 * (isSmall ? smallPad : pad) + (isOpen ? buttons : 0), height: isSmall ? 17 : 21)
     }
@@ -290,11 +323,19 @@ final class HeldFlag: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        for button in [undo, keep] { button.attributedTitle = Self.text(button.title) }
-        Self.drawName(agent, in: bounds, isSmall: false)
+        for button in [undo, keep] { button.attributedTitle = Self.text(button.title, isPlain ? .text : .deep) }
+        if isPlain {
+            let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+            ContextTheme.color(.panel).setFill()
+            box.fill()
+            ContextTheme.color(.faint).setStroke()
+            box.stroke()
+        } else {
+            Self.drawName(agent, in: bounds, isSmall: false)
+        }
         guard isOpen else { return }
-        ContextTheme.color(.deep).withAlphaComponent(0.25).setFill()
-        for button in [undo, keep] { NSRect(x: button.frame.minX - 0.5, y: 5, width: 1, height: bounds.height - 10).fill() }
+        (isPlain ? ContextTheme.color(.faint) : ContextTheme.color(.deep).withAlphaComponent(0.25)).setFill()
+        for button in isPlain ? [keep] : [undo, keep] { NSRect(x: button.frame.minX - 0.5, y: 5, width: 1, height: bounds.height - 10).fill() }
     }
 
     /// Closed, a click on it goes to the page.

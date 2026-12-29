@@ -30,7 +30,7 @@ final class HeldTurns {
         var fresh: [Fresh] = []
         /// Notes an AI's words may be shown for. Private and missing ones aren't here.
         var open: Set<String> = []
-        /// Every note some turn has touched.
+        /// Every note some turn has touched, and those that waiting words are from.
         var paths: Set<String> = []
         var states: [HeldKey: AgentChange.State] = [:]
     }
@@ -141,7 +141,10 @@ final class HeldTurns {
             for change in turn.changes {
                 let key = HeldKey(turn: turn.id, change: change.id)
                 out.states[key] = change.state
-                if change.state == .waiting { _ = isOpen(change.path) }
+                if change.state == .waiting {
+                    _ = isOpen(change.path)
+                    out.paths.formUnion((change.from ?? []).compactMap(\.note))
+                }
                 if change.state == .kept, let known, known[key] == nil, isOpen(change.path) { fresh.insert(change.id) }
             }
             if !turn.waiting.isEmpty { out.waiting.append(turn) }

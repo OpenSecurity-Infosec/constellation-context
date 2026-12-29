@@ -188,6 +188,14 @@ public enum PartsPlanner {
         return reading.sources.filter { $0.kind == .page && gate.isLearnedFrom($0) && gate.refusal(of: $0) == nil }
     }
 
+    /// What may be read for this page to take a fact from: nothing hidden,
+    /// nothing with a tag in "Never from", nothing of another client. Who wrote
+    /// it doesn't matter for that, because the fact is shown with its source.
+    public static func readable(_ reading: PartsReading, rules: PartsRules) -> [PartsSource] {
+        let gate = Gate(reading, rules: rules)
+        return reading.sources.filter { gate.closed($0) == nil }
+    }
+
     /// Whether a text names one of the clients.
     public static func namesClient(_ text: String, clients: [String]) -> Bool { !ClientNames(clients).found(in: text).isEmpty }
 
@@ -264,6 +272,17 @@ public enum PartsPlanner {
 
         /// Why it never goes, whoever asked for it. Nil when it may.
         func refusal(of source: PartsSource) -> String? {
+            if let closed = closed(source) { return closed }
+            // The note on how the person writes is kept by an AI, for them.
+            guard source.kind != .skill, source.kind != .voice else { return nil }
+            if source.madeBy != nil { return "an AI made it" }
+            let share = source.read.aiShare
+            guard share > PartsRules.mostAIShare else { return nil }
+            return share > 0.5 ? "an AI wrote most of it" : "an AI wrote \(Int((share * 100).rounded()))% of it"
+        }
+
+        /// Why no AI may read it for this page, not even for a fact.
+        func closed(_ source: PartsSource) -> String? {
             if let blocked = source.blocked { return blocked }
             let tags = Self.tags(source.tags, source.type)
             if let tag = never.first(where: { PartsPlanner.has($0, in: tags) }) { return "it’s tagged #\(tag)" }
@@ -272,12 +291,7 @@ public enum PartsPlanner {
             if let other = clients.filter({ !own.contains(names.id($0)) && !names.id($0).isEmpty }).sorted().first {
                 return "it’s about \(other)"
             }
-            // The note on how the person writes is kept by an AI, for them.
-            guard source.kind != .skill, source.kind != .voice else { return nil }
-            if source.madeBy != nil { return "an AI made it" }
-            let share = source.read.aiShare
-            guard share > PartsRules.mostAIShare else { return nil }
-            return share > 0.5 ? "an AI wrote most of it" : "an AI wrote \(Int((share * 100).rounded()))% of it"
+            return nil
         }
 
         /// Pages are learned from only when they have one of the tags in "Learn

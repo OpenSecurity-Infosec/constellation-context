@@ -195,7 +195,8 @@ public enum LensGuard {
 
     static func amounts(_ text: String) -> [String] { found(text).map(\.value) }
 
-    private static func found(_ text: String) -> [(range: NSRange, value: String)] {
+    /// The amounts, and where each stands.
+    static func found(_ text: String) -> [(range: NSRange, value: String)] {
         // The hyphen that never breaks is one like any other.
         let ns = text.replacingOccurrences(of: "\u{2011}", with: "-") as NSString
         return (amount?.matches(in: ns as String, range: NSRange(location: 0, length: ns.length)) ?? []).compactMap { match in
@@ -246,6 +247,8 @@ public enum LensGuard {
     }
 
     // MARK: - Months and days
+
+    static func isMonth(_ name: String) -> Bool { months.contains(name) }
 
     private static let months: Set<String> = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
 

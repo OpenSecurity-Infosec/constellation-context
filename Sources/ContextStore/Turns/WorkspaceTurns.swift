@@ -160,12 +160,12 @@ extension Workspace {
             if let i = ranges.firstIndex(where: { $0.overlaps(placed.range) }) {
                 throw AgentEditError.alreadyWaiting(change: i, waiting: placed.changes[0])
             }
-            if !placed.conflicts { turn.move(placed, to: key) }
+            if !placed.conflicts { turn.move(placed, to: key, in: note.bytes) }
         }
         let first = (turn.changes.map(\.id).max() ?? -1) + 1
         for (i, change) in request.changes.enumerated() {
             turn.changes.append(AgentChange(
-                id: first + i, path: note.path, find: change.find, replace: change.replace, why: change.why,
+                id: first + i, path: note.path, find: change.find, replace: change.replace, why: change.why, from: change.from,
                 state: .waiting, spot: TextSpot(text: key, start: ranges[i].lowerBound, length: ranges[i].count)
             ))
         }
@@ -238,7 +238,7 @@ extension Workspace {
             turn.saves.removeAll { $0 == plan.save }
             turn.set(.waiting, Set(plan.save.changes))
             let key = turn.remember(plan.bytes)
-            for place in plan.places { turn.move(place, to: key) }
+            for place in plan.places { turn.move(place, to: key, in: plan.bytes) }
             if (try? files.save(turn)) == nil { turn = before }
             report.notes.append(.init(path: path, outcome: .saved(version: NoteVersion.of(plan.bytes)), stillWaiting: turn.waiting(at: path)))
         }
@@ -397,7 +397,7 @@ extension Workspace {
             let shift = plan.filter { $0.range.upperBound <= rest.range.lowerBound }
                 .reduce(0) { $0 + $1.replacement.count - $1.range.count }
             rest.range = (rest.range.lowerBound + shift)..<(rest.range.upperBound + shift)
-            turn.move(rest, to: key)
+            turn.move(rest, to: key, in: after)
         }
         // The record goes first: a crash in between then leaves a save that
         // `recovered` sees through, never a change that can't be taken back.
@@ -536,10 +536,13 @@ extension Workspace {
         let bytes = Array(text.utf8)
         return turns.flatMap { turn in
             turn.placeWaiting(at: path, in: bytes, joined: false).map { placed in
-                AgentMark(
+                let change = turn.changes.first { $0.id == placed.changes[0] }, length = change?.find.utf8.count ?? placed.range.count
+                let isWider = !placed.conflicts && placed.range.count > length
+                return AgentMark(
                     turn: turn.id, agent: turn.agent, change: placed.changes[0],
-                    why: turn.changes.first { $0.id == placed.changes[0] }?.why ?? "",
+                    why: change?.why ?? "", from: change?.from ?? [],
                     range: utf16Range(placed.range, in: text),
+                    named: utf16Range(isWider ? placed.range.lowerBound..<(placed.range.lowerBound + length) : placed.range, in: text),
                     replacement: String(decoding: placed.replacement, as: UTF8.self),
                     isConflicted: placed.conflicts
                 )
@@ -599,8 +602,11 @@ extension AgentTurn {
         for i in changes.indices where ids.contains(changes[i].id) { changes[i].state = state }
     }
 
-    fileprivate mutating func move(_ placed: ByteEdit, to key: String) {
-        for i in changes.indices where placed.changes.contains(changes[i].id) {
+    /// A change that adds lines below a line someone went on writing covers
+    /// more than its own words now. It goes on waiting where it was, because
+    /// a change always waits on the words it named.
+    fileprivate mutating func move(_ placed: ByteEdit, to key: String, in bytes: [UInt8]) {
+        for i in changes.indices where placed.changes.contains(changes[i].id) && bytes[placed.range].elementsEqual(changes[i].find.utf8) {
             changes[i].spot = TextSpot(text: key, start: placed.range.lowerBound, length: placed.range.count)
         }
     }

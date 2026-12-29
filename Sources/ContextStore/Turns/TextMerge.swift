@@ -35,8 +35,14 @@ enum TextMerge {
     /// nowhere else. When the person already made the very same edit there is
     /// no clash. Edits that met the same hand edit come back as one, unless
     /// `joined` is false.
+    ///
+    /// One that only adds lines below a line stays below it when the person
+    /// goes on writing that line: it is widened to the end of the line, with
+    /// their words in it.
     static func rebase(_ edits: [ByteEdit], from old: [UInt8], to new: [UInt8], joined: Bool = true) -> [ByteEdit] {
         guard old != new else { return edits }
+        /// Those that were widened, and as they were.
+        var narrow: [Int: ByteEdit] = [:]
         let hunks = ByteDiff.hunks(from: old, to: new)
         let oldText = String(decoding: old, as: UTF8.self), newText = String(decoding: new, as: UTF8.self)
         var out: [ByteEdit] = []
@@ -55,6 +61,13 @@ enum TextMerge {
                 moved.conflicts = [\Range<Int>.lowerBound, \.upperBound].contains {
                     isCharacterBoundary(edit.range[keyPath: $0], in: oldText)
                         && !isCharacterBoundary(moved.range[keyPath: $0], in: newText)
+                }
+                if !moved.conflicts, let added = linesBelow(edit, in: old), !endsLine(moved.range.upperBound, in: new) {
+                    narrow[out.count] = moved
+                    var end = new[moved.range.upperBound...].firstIndex(of: 0x0A) ?? new.count
+                    if new[end - 1] == 0x0D { end -= 1 }
+                    moved.range = moved.range.lowerBound..<end
+                    moved.replacement = Array(new[moved.range] + added)
                 }
                 out.append(moved)
                 continue
@@ -84,7 +97,25 @@ enum TextMerge {
                 conflicts: !new[theirs].elementsEqual(ours)
             ))
         }
+        // Two lines were joined, and each has something to go below it.
+        for (i, plain) in narrow where out.indices.contains(where: { $0 != i && out[$0].range.overlaps(out[i].range) }) {
+            out[i] = plain
+            out[i].conflicts = true
+        }
         return out
+    }
+
+    /// What an edit adds below a line it leaves as it is, or nil when it does
+    /// anything else.
+    static func linesBelow(_ edit: ByteEdit, in text: [UInt8]) -> ArraySlice<UInt8>? {
+        let added = edit.replacement.dropFirst(edit.range.count)
+        guard !edit.range.isEmpty, added.first == 0x0A || added.starts(with: [0x0D, 0x0A]), text[edit.range.upperBound - 1] != 0x0A,
+              endsLine(edit.range.upperBound, in: text), edit.replacement.starts(with: text[edit.range]) else { return nil }
+        return added
+    }
+
+    private static func endsLine(_ offset: Int, in text: [UInt8]) -> Bool {
+        offset == text.count || text[offset] == 0x0A || text[offset...].starts(with: [0x0D, 0x0A])
     }
 
     /// Whether the person's edit reached the words of ours. Typing right

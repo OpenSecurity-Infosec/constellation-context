@@ -17,6 +17,10 @@ struct PromptEnvironment {
     /// place. The box would lie over its buttons.
     var hasPage: () -> Bool = { true }
     var client: () -> ModelClient
+    /// For work with a job of its own in Settings → Models.
+    var jobClient: (ModelJob) -> ModelClient = { AIConfig.client(for: $0) }
+    /// What the features do for a few exact words.
+    var commands: () -> [PromptCommand] = { [] }
     /// The models that are set up, the first being the one in use.
     var models: () -> [ModelConfig] = { [AIConfig.model] }
     /// Writes what is on the page to its file.
@@ -26,6 +30,20 @@ struct PromptEnvironment {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
+}
+
+/// Something a feature does with the open note. The box starts it when just
+/// these words are sent; anything else is asked as always.
+struct PromptCommand {
+    /// In small letters, without a full stop.
+    var words: Set<String>
+    var run: @MainActor (PromptBox) -> Void
+}
+
+/// Why work in the box ended with nothing done, in words for the person.
+struct PromptRefusal: Error, Equatable {
+    var message: String
+    init(_ message: String) { self.message = message }
 }
 
 /// The prompt box: hidden until asked for, then one line under the page. It
@@ -49,10 +67,13 @@ final class PromptBox: ObservableObject {
     /// Empty room the box's view keeps around it. Clicks there go to the page.
     static let bleed: CGFloat = 24
     static let placeholderText = "Ask, or say what to change"
+    static let workingText = "Working…"
 
     @Published private(set) var phase: Phase = .hidden
     @Published var words = ""
     @Published private(set) var outcome: Outcome = .idle
+    /// What it says it is doing while it works.
+    @Published private(set) var workingLine = PromptBox.workingText
     @Published private(set) var subjectLine = ""
     @Published private(set) var alongLine: String?
     @Published var alongOn = true
@@ -249,7 +270,7 @@ final class PromptBox: ObservableObject {
         let column = max(240, page.column)
         var lift: CGFloat = Self.bottomMargin
         if view?.vimStatus.mode != nil { lift = VimLine.height + 8 }
-        if let rows = env?.editor.held.rows, rows > 0 { lift += HeldRow.room(rows) + 8 }
+        if let held = env?.editor.held, held.rows > 0 { lift += held.room + 8 }
         if columnWidth != column { columnWidth = column }
         if width.constant != column + 2 * Self.bleed { width.constant = column + 2 * Self.bleed }
         let x = frame.midX
@@ -300,11 +321,15 @@ final class PromptBox: ObservableObject {
         field.isEditable = true
         exchange = []
         closedByEscape = true
-        if let view = env?.editor.view, let window = view.window, isFocused || window.firstResponder === field {
-            window.makeFirstResponder(view)
-            view.setSelectedRange(clamped(savedSelection, in: view))
-        }
+        givePageTheKeyboard()
         settle()
+    }
+
+    /// With the selection it had.
+    private func givePageTheKeyboard() {
+        guard let view = env?.editor.view, let window = view.window, isFocused || window.firstResponder === field else { return }
+        window.makeFirstResponder(view)
+        view.setSelectedRange(clamped(savedSelection, in: view))
     }
 
     func stop() {
@@ -542,6 +567,14 @@ final class PromptBox: ObservableObject {
         guard let env, !isWorking else { return }
         let question = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
+        let plain = question.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!… "))
+        if let command = env.commands().first(where: { $0.words.contains(plain) }) {
+            if history.last != question { history.append(question) }
+            historyIndex = nil
+            clearWords()
+            givePageTheKeyboard()
+            return command.run(self)
+        }
         guard let target = env.note() else { return fail("Ask works on notes in your Context pads for now.") }
         env.editor.commitComposition()
         env.flush()
@@ -574,10 +607,7 @@ final class PromptBox: ObservableObject {
         }
         if history.last != question { history.append(question) }
         historyIndex = nil
-        outcome = .working
-        field.isEditable = false
-        heldFade?.cancel()
-        settle()
+        begin(Self.workingText)
         let askWindow = LargeJobWindowBox(window)
         let relay: @Sendable (String) -> Void = { [weak self] text in
             Task { @MainActor in self?.streamed(text) }
@@ -594,19 +624,53 @@ final class PromptBox: ObservableObject {
                     let result = try await asker.ask(request, noteID: target.id, refusal: refusal, onAnswer: relay)
                     guard !Task.isCancelled, let self else { return }
                     self.finish(result, question: question, target: target)
-                } catch is CancellationError {
-                    return
-                } catch let error as ModelError {
-                    guard !Task.isCancelled else { return }
-                    if case .missingKey = error { self?.fail(error.message, needsSettings: true) } else { self?.fail(error.message) }
-                } catch let error as AIActionError {
-                    guard !Task.isCancelled else { return }
-                    self?.fail(error.message)
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    self?.fail("The AI request failed. Nothing was changed.")
-                }
+                } catch { self?.failed(error) }
             }
+        }
+    }
+
+    private func begin(_ line: String) {
+        workingLine = line
+        outcome = .working
+        field.isEditable = false
+        heldFade?.cancel()
+        settle()
+    }
+
+    /// Runs a feature's work on the open note: the box says `line`, has the
+    /// Stop, and says what went wrong. It doesn't take the keyboard. What comes
+    /// of it is held in the page, so there is nothing to say when it is done.
+    func run(_ line: String, _ work: @escaping @MainActor (PromptEnvironment) async throws -> Void) {
+        guard let env, !isWorking else { return NSSound.beep() }
+        exchange = []
+        answerTarget = nil
+        begin(line)
+        let askWindow = LargeJobWindowBox(window)
+        task = Task { @MainActor [weak self] in
+            await LargeJobWindow.$current.withValue(askWindow) {
+                do {
+                    try await work(env)
+                    if !Task.isCancelled { self?.finished() }
+                } catch { self?.failed(error) }
+            }
+        }
+    }
+
+    private func finished() {
+        task = nil
+        outcome = .idle
+        field.isEditable = true
+        settle()
+    }
+
+    private func failed(_ error: any Error) {
+        guard !(error is CancellationError), !Task.isCancelled else { return }
+        switch error {
+        case ModelError.missingKey: fail(ModelError.missingKey.message, needsSettings: true)
+        case let error as ModelError: fail(error.message)
+        case let error as AIActionError: fail(error.message)
+        case let error as PromptRefusal: fail(error.message)
+        default: fail("The AI request failed. Nothing was changed.")
         }
     }
 

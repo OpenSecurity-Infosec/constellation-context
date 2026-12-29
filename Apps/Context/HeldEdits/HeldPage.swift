@@ -9,14 +9,22 @@ struct HeldMark: Equatable, Sendable {
     var key: HeldKey
     var agent: String
     var why: String
+    /// Where what it adds is from, sentence by sentence. Such a change only adds
+    /// a line below one of the person's (`isFillIn`).
+    var from: [AgentSource] = []
     /// The words the AI named. Once the person edits any of them the change is
     /// out of date.
     var whole: NSRange
-    /// Those of them that would go; may be empty.
+    /// Those of them that would go. Empty when it only adds something, which can
+    /// be behind words the person has added to the line since.
     var old: NSRange
     var oldText: String
     /// What would come right after `old`.
     var new: String
+
+    /// It leaves the line as it is and adds one below it, with where that is
+    /// from.
+    var isFillIn: Bool { !from.isEmpty && old.length == 0 && new.hasPrefix("\n") }
 
     /// Only what differs, by whole words, and from the first difference to the
     /// last in one piece, so that it reads.
@@ -24,8 +32,10 @@ struct HeldMark: Equatable, Sendable {
         key = HeldKey(turn: mark.turn, change: mark.change)
         self.agent = agent
         why = CleanText.line(mark.why, limit: 240)
-        whole = mark.range
-        let find = text.substring(with: mark.range), replace = LineEndings.plain(mark.replacement)
+        from = mark.from
+        let whole = mark.range
+        self.whole = mark.named
+        let find = text.substring(with: whole), replace = LineEndings.plain(mark.replacement)
         (old, oldText, new) = (whole, find, replace)
         let edit = TextEdit.between(find, replace, wholeWords: true)
         guard let part = edit.whole(in: replace as NSString) else { return }
@@ -71,6 +81,8 @@ final class HeldPage {
         var isElsewhere = false
         /// The AI is at it still, so there is a Stop.
         var isWriting = false
+        /// All it would do is add lines below the person's, on this page.
+        var isFillIn = false
     }
 
     /// An AI that is at it still, and that no other pill is about.
@@ -93,11 +105,17 @@ final class HeldPage {
     private(set) var said: String?
     /// How many pills `HeldRow` shows now.
     var rows: Int { [waiting != nil, savedBy != nil, said != nil].count { $0 } + writers.count }
+    /// What they need at the foot of the page.
+    var room: CGFloat { HeldRow.room(rows, isPlain: waiting.map(HeldRow.isPlain) == true) }
     /// Told each time the row is worked out, for what lies above it.
     @ObservationIgnored var rowsChanged: (() -> Void)?
 
     @ObservationIgnored private unowned let editor: OpenEditor
     @ObservationIgnored private var placed: [HeldMark] = []
+    /// Lines that were to go below one that the person has changed or taken
+    /// out since. The page shows nothing of them, so they go with the rest of
+    /// their turn.
+    @ObservationIgnored private var outdated: Set<HeldKey> = []
     /// The change the keys are on.
     @ObservationIgnored private(set) var chosen: HeldKey?
     @ObservationIgnored private var path: String?
@@ -141,7 +159,9 @@ final class HeldPage {
 
     /// The last change of each turn here: where the AI's name goes.
     func newest(_ marks: [HeldMark]) -> Set<HeldKey> {
-        Set(Dictionary(grouping: marks.map(\.key), by: \.turn).values.compactMap { $0.max { $0.change < $1.change } })
+        // Lines that are filled in have the row at the bottom to say whose
+        // they are.
+        Set(Dictionary(grouping: marks.filter { !$0.isFillIn }.map(\.key), by: \.turn).values.compactMap { $0.max { $0.change < $1.change } })
     }
 
     /// Whether the AI is writing, and this is the last it wrote anywhere.
@@ -200,6 +220,7 @@ final class HeldPage {
     private struct Found: Sendable {
         var path: String?
         var marks: [HeldMark] = []
+        var outdated: Set<HeldKey> = []
         var saved: [NSRange] = []
         /// The notes in rows here that something was saved in.
         var rows: Set<String> = []
@@ -213,6 +234,7 @@ final class HeldPage {
         guard let note = editor.note, let url = editor.notes.url(of: note), !waiting.isEmpty || !unfinished.isEmpty || !saved.isEmpty else {
             isLooking = false
             path = nil
+            outdated = []
             return show([], saved: [])
         }
         isLooking = true
@@ -223,6 +245,7 @@ final class HeldPage {
             guard TextEdit.same(text, editor.text) else { return textChanged() }
             isLooking = false
             path = found.path
+            outdated = found.outdated
             let here = found.rows.union([found.path].compactMap(\.self))
             let others = self.saved.filter { here.isDisjoint(with: $0.turn.paths) }, until = timing.now().addingTimeInterval(Self.savedTime)
             self.saved.removeAll { here.isDisjoint(with: $0.turn.paths) }
@@ -241,13 +264,29 @@ final class HeldPage {
         guard let path = workspace.turnPath(of: url), open.contains(path) || workspace.noteSight(path) == .open, !NotePrivacy.isPrivate(text: text) else { return Found() }
         let here = waiting.filter { $0.paths.contains(path) }
         let names = Dictionary(here.map { ($0.id, HeldAgent.name($0)) }) { first, _ in first }
-        let page = text as NSString
+        let page = text as NSString, all = here.isEmpty ? [] : Workspace.agentMarks(for: path, in: text, turns: here)
         return Found(
             path: path,
-            marks: here.isEmpty ? [] : Workspace.agentMarks(for: path, in: text, turns: here).filter { !$0.isConflicted }
-                .map { HeldMark($0, agent: names[$0.turn] ?? "", in: page) },
+            marks: all.filter { !$0.isConflicted }.map { shown($0, workspace) }.map { HeldMark($0, agent: names[$0.turn] ?? "", in: page) },
+            outdated: Set(all.filter { $0.isConflicted && !$0.from.isEmpty }.map { HeldKey(turn: $0.turn, change: $0.change) }),
             saved: saved.flatMap { Workspace.savedMarks(of: $0.changes, for: path, in: text, turn: $0.turn) },
             rows: rows.intersection(saved.flatMap(\.turn.paths)).filter { workspace.noteSight($0) == .open })
+    }
+
+    /// Without the words of another note that has been hidden since.
+    private nonisolated static func shown(_ mark: AgentMark, _ workspace: Workspace) -> AgentMark {
+        var mark = mark
+        for i in mark.from.indices {
+            guard let note = mark.from[i].note else { continue }
+            // One that was moved can't be asked whether it is still open.
+            switch workspace.noteSight(note) {
+            case .open: continue
+            case .hidden: mark.from[i].title = "A note that is hidden now"
+            case .gone: mark.from[i].title = "A note that was moved, renamed or deleted since"
+            }
+            mark.from[i].words = ""
+        }
+        return mark
     }
 
     private func show(_ marks: [HeldMark], saved: [NSRange]) {
@@ -314,7 +353,8 @@ final class HeldPage {
             let agent = HeldAgent.name(turn)
             next = Waiting(
                 agent: agent, changes: own + others.count, notes: (isHere ? 1 : 0) + otherNotes,
-                isElsewhere: !isHere && !others.isEmpty, isWriting: atIt.contains(agent))
+                isElsewhere: !isHere && !others.isEmpty, isWriting: atIt.contains(agent),
+                isFillIn: own > 0 && others.isEmpty && marks.allSatisfy { $0.key.turn != id || $0.isFillIn })
         }
         if next?.changes == 0, next?.isWriting == false { next = nil }
         let last = path == nil ? nil : saved.last?.turn, by = last.map(HeldAgent.name)
@@ -330,7 +370,7 @@ final class HeldPage {
         var rest: [Writer] = []
         for agent in atIt where agent != next?.agent && agent != by && !rest.contains(where: { $0.agent == agent }) { rest.append(Writer(agent: agent)) }
         if writers != rest { writers = rest }
-        let room = HeldRow.room(rows)
+        let room = room
         // What lies on the page makes way for the pills (`NoteTableExtension`).
         if let view = editor.view, view.enclosingScrollView?.contentInsets.bottom != room { view.needsLayout = true }
         editor.view?.leaveRoom(below: room)
@@ -364,7 +404,8 @@ final class HeldPage {
         editor.view?.scrollRangeToVisible(marks[next].old)
     }
 
-    private func choose(_ key: HeldKey?) {
+    /// A click on it does so, or the keys.
+    func choose(_ key: HeldKey?) {
         guard chosen != key else { return }
         chosen = key
         editor.view?.held?.choose(key)
@@ -385,6 +426,9 @@ final class HeldPage {
         // nothing in a private note.
         let ids = key.map { [$0.change] } ?? Set(marks.filter { $0.key.turn == id }.map(\.key.change) + turns.waiting(in: id, outside: path).map(\.id))
         guard !ids.isEmpty else { return }
+        // When all of the turn is decided, what no longer fits its line is not
+        // to wait on where nobody sees it.
+        let old = key == nil && !isLooking ? outdated.filter { $0.turn == id && turns.isWaiting($0) } : []
         let here = keep ? Set(turn.changes.filter { ids.contains($0.id) && $0.path == path }.map { HeldKey(turn: id, change: $0.id) }) : []
         let outcome = keeping(here) { turns.run(keep ? .keep(turn: id, changes: ids) : .drop(turn: id, changes: ids), on: turn) }
         if keep, outcome.isPlain {
@@ -397,6 +441,7 @@ final class HeldPage {
                 }
             }
         }
+        if outcome.isPlain, !old.isEmpty { _ = turns.run(.drop(turn: id, changes: Set(old.map(\.change))), on: turn) }
         finish(outcome, turn: id)
     }
 

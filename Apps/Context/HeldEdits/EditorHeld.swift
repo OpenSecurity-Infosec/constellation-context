@@ -23,6 +23,11 @@ import ContextStore
 /// The AI's name stands above the last change of its turn (`HeldFlag`). Where
 /// it would cover words it is in the line instead, behind the new ones.
 ///
+/// A line that is filled in below one of the person's (`HeldMark.isFillIn`) is
+/// drawn as gray words of the page (`FilledText`), with no bar and no name. The
+/// pointer on a sentence, or the keys on the change, show what it is from on a
+/// card (`FilledCard`).
+///
 /// The page's delegate is `QuietMarks`, which asks here first. A page with
 /// nothing held has no `EditorHeld`.
 ///
@@ -45,6 +50,10 @@ final class EditorHeld: NSObject {
     /// The change under the pointer, and where each one's old words are.
     private(set) var pointed: HeldKey?
     private var oldFrames: [HeldKey: [NSRect]] = [:]
+    /// The sentence of a filled in line that the pointer is on. Nil in its
+    /// margin, which stands for all of them.
+    private var pointedSentence: Int?
+    private(set) var card: FilledCard?
     private let pointer = HeldPointer()
     private var pointerArea: NSTrackingArea?
     private var hadMargin = false
@@ -107,6 +116,7 @@ final class EditorHeld: NSObject {
         reasons.values.forEach { $0.removeFromSuperview() }
         margin?.show([], from: .page)
         bars.forEach { $0.removeFromSuperview() }
+        card?.removeFromSuperview()
         view.heightForChips = 0
         roomFor = [:]
     }
@@ -136,7 +146,7 @@ final class EditorHeld: NSObject {
         saved = nextSaved
         var kept: [HeldKey: HeldChip] = [:], nameless: [NSRange] = []
         for mark in next {
-            let chip = chips[mark.key].flatMap { $0.mark.new == mark.new && $0.mark.agent == mark.agent ? $0 : nil } ?? makeChip(mark)
+            let chip = chips[mark.key].flatMap { $0.mark.new == mark.new && $0.mark.agent == mark.agent && $0.mark.from == mark.from ? $0 : nil } ?? makeChip(mark)
             let isBeingWritten = Self.isBeingWritten(mark.old, caret: caret, line: line)
             if chip.superview == nil, isBeingWritten { chip.staysBelow = true }
             chip.mark = mark
@@ -198,8 +208,9 @@ final class EditorHeld: NSObject {
             return ([chip.touch, flag].compactMap { $0 } + (oldFrames[key] ?? [])).contains { $0.contains(place) }
         }
         let next = pointed.flatMap { isOver($0) ? $0 : nil } ?? marks.map(\.key).first(where: isOver)
-        guard next != pointed else { return }
-        pointed = next
+        let sentence = next.flatMap { chips[$0] }.flatMap { chip in place.flatMap { chip.filled?.sentence(at: chip.convert($0, from: view)) } }
+        guard next != pointed || sentence != pointedSentence else { return }
+        (pointed, pointedSentence) = (next, sentence)
         placeFlags()
     }
 
@@ -214,6 +225,13 @@ final class EditorHeld: NSObject {
         func shift(_ range: NSRange) -> Int {
             edit.changes.reduce(0) { $1.end <= range.location ? $0 + $1.growth : $0 }
         }
+        // The end of the line that a place is in, in the text as it is now.
+        lazy var page = view.page as NSString
+        func lineEnd(_ index: Int) -> Int {
+            guard index < page.length else { return page.length }
+            let end = page.range(of: "\n", options: .literal, range: NSRange(location: index, length: page.length - index)).location
+            return end == NSNotFound ? page.length : end
+        }
         marks = marks.compactMap { mark in
             var mark = mark
             guard !edit.touches(mark.whole) else {
@@ -223,9 +241,14 @@ final class EditorHeld: NSObject {
             }
             // Typing right behind it goes on without the chip in between.
             if edit.changes.contains(where: { $0.at == NSMaxRange(mark.old) && !$0.new.isEmpty }) { chips[mark.key]?.staysBelow = true }
-            let shift = shift(mark.whole)
+            let shift = shift(mark.whole), goesOn = mark.old.length == 0 && mark.old.location > NSMaxRange(mark.whole)
             mark.whole.location += shift
             mark.old.location += shift
+            if goesOn, case let end = lineEnd(NSMaxRange(mark.whole)), end != mark.old.location {
+                // It goes below the line, and the line ends elsewhere now.
+                mark.old.location = end
+                gone.append(mark.old)
+            }
             chips[mark.key]?.mark = mark
             return mark
         }
@@ -337,7 +360,7 @@ final class EditorHeld: NSObject {
                 isBeside = chip.width <= free ?? (lineWidth - lineEnd())
                 free = 0
             }
-            return .init(key: mark.key, isBeside: isBeside, height: isBeside ? 0 : chip.height(below: lineWidth) + HeldChip.gap, reason: reason)
+            return .init(key: mark.key, isBeside: isBeside, height: isBeside ? 0 : chip.height(below: lineWidth - filledIndent(mark)) + HeldChip.gap, reason: reason)
         }
     }
 
@@ -374,7 +397,18 @@ final class EditorHeld: NSObject {
     private func makeChip(_ mark: HeldMark) -> HeldChip {
         let chip = HeldChip(mark)
         chip.decide = decide(mark.key)
+        chip.pressed = { [weak view, key = mark.key] in view?.heldPage?.choose(key) }
         return chip
+    }
+
+    /// How far in the words of its line begin: behind the dash of a list. The
+    /// spaces it will have in the note say how many letters that is.
+    private func filledIndent(_ mark: HeldMark) -> CGFloat {
+        guard mark.isFillIn, let storage = view.textStorage, let old = find(mark.old), old.location > 0, old.location <= storage.length else { return 0 }
+        let line = (storage.string as NSString).lineRange(for: NSRange(location: old.location - 1, length: 0))
+        let lead = mark.new.dropFirst().prefix { $0 == " " || $0 == "\t" }.utf16.count
+        guard lead > 0, line.location + lead <= old.location else { return 0 }
+        return min(storage.attributedSubstring(from: NSRange(location: line.location, length: lead)).size().width.rounded(), lineWidth / 2)
     }
 
     private func decide(_ key: HeldKey) -> (_ keep: Bool) -> Void {
@@ -418,7 +452,7 @@ final class EditorHeld: NSObject {
         }
         if theme != ContextTheme.current {
             theme = ContextTheme.current
-            for part in chips.values.flatMap({ [$0, $0.flag].compactMap { $0 } }) + Array(reasons.values) { part.needsDisplay = true }
+            for part in chips.values.flatMap({ [$0, $0.flag].compactMap { $0 } }) + Array(reasons.values) + [card].compactMap({ $0 }) { part.needsDisplay = true }
         }
         let origin = view.textContainerOrigin, padding = view.textContainer?.lineFragmentPadding ?? 0
         let shown = layout.textViewportLayoutController.viewportRange.map { range in
@@ -511,7 +545,15 @@ final class EditorHeld: NSObject {
                     chip.putBeside(NSRect(x: frame.minX + line.maxX + origin.x, y: frame.minY + line.minY + origin.y, width: chip.width, height: line.height), baseline: last.glyphOrigin.y, letter: nil)
                 } else {
                     let above = fragment.chips[own...].reduce(0) { $0 + $1.height + $1.reason }
-                    chip.putBelow(NSRect(x: origin.x + padding, y: frame.maxY - above + origin.y + HeldChip.gap / 2, width: lineWidth, height: fragment.chips[own].height - HeldChip.gap))
+                    if let filled = chip.filled {
+                        let indent = filledIndent(mark), width = lineWidth - indent
+                        // Right below its line, and the space after the line below both.
+                        let top = fragment.chips.count == 1 ? frame.minY + last.typographicBounds.maxY + FilledText.above : frame.maxY - above + FilledText.above
+                        let text = NSPoint(x: origin.x + padding + indent, y: top + origin.y)
+                        chip.putFilled(filled.frame(text, width: width), text: text, width: width)
+                    } else {
+                        chip.putBelow(NSRect(x: origin.x + padding, y: frame.maxY - above + origin.y + HeldChip.gap / 2, width: lineWidth, height: fragment.chips[own].height - HeldChip.gap))
+                    }
                     lowest = max(lowest, chip.frame.maxY)
                 }
                 if !hasMargin, let top = fragment.reasonTop(mark.key) {
@@ -531,6 +573,7 @@ final class EditorHeld: NSObject {
             }
             chip.isHidden = false
             oldFrames[mark.key] = frames
+            if chip.filled != nil { continue }
             frames.append(chip.frame)
             // Where the AI is writing right now its caret and name say so. The
             // bar is for what it has written.
@@ -580,8 +623,10 @@ final class EditorHeld: NSObject {
     // MARK: Names
 
     private func placeFlags() {
+        defer { placeCard() }
         for (key, chip) in chips {
-            let isOpen = key == chosen || key == pointed
+            chip.isPointed = key == pointed
+            let isOpen = key == chosen || key == pointed && chip.filled == nil
             // Words may have come above it since, and it covers none.
             let name = !chip.isHidden && chip.isNewest && !chip.isBelow && !chip.hasNameInLine ? nameFrame(chip) : nil
             guard !chip.isHidden, isOpen || name != nil else {
@@ -589,13 +634,13 @@ final class EditorHeld: NSObject {
                 chip.flag?.isHidden = true
                 continue
             }
-            let flag = chip.flag ?? HeldFlag(chip.mark.agent)
+            let flag = chip.flag ?? HeldFlag(chip.mark.agent, isPlain: chip.filled != nil)
             if chip.flag == nil {
                 flag.decide = decide(key)
                 chip.flag = flag
             }
             // Above the chips and tables that came since.
-            if flag.superview == nil || isOpen && view.subviews.last !== flag && !flag.isOpen { view.addSubview(flag) }
+            if flag.superview == nil || isOpen && !flag.isOpen && !isOnTop(flag) { view.addSubview(flag) }
             flag.isOpen = isOpen
             flag.isHidden = false
             var frame = name ?? flagFrame(chip, open: isOpen)
@@ -612,6 +657,46 @@ final class EditorHeld: NSObject {
         }
     }
 
+    /// What a filled in sentence is from, below it, or above it where the page
+    /// ends. Over the page's words, and gone with the pointer.
+    private func placeCard() {
+        let key = pointed.flatMap { chips[$0]?.filled != nil ? $0 : nil } ?? chosen
+        guard let key, let chip = chips[key], let filled = chip.filled, !chip.isHidden, case let sources = filled.sources(of: key == pointed ? pointedSentence : nil), !sources.isEmpty else {
+            card?.removeFromSuperview()
+            card = nil
+            return
+        }
+        let card = card.flatMap { $0.sources == sources ? $0 : nil } ?? FilledCard(sources)
+        let left = chip.frame.minX + filled.start.x + 20, width = min(520, view.bounds.width - left - 12)
+        let height = card.height(width), seen = view.visibleRect, bottom = seen.maxY - (view.enclosingScrollView?.contentInsets.bottom ?? 0)
+        var top = chip.frame.maxY + 8
+        if top + height > bottom { top = chip.frame.minY - 8 - height }
+        // All of it can be read, if it has to lie on the line itself for that.
+        top = max(seen.minY + 4, min(top, bottom - 4 - height))
+        let frame = NSRect(x: left, y: top, width: width, height: height).insetBy(dx: -FilledCard.shade, dy: -FilledCard.shade)
+        if self.card !== card {
+            self.card?.removeFromSuperview()
+            self.card = card
+        }
+        if !isOnTop(card, butFor: chip.flag) {
+            view.addSubview(card)
+            // Undo and Keep stay in sight where the card reaches them.
+            if let flag = chip.flag, flag.superview === view { view.addSubview(flag) }
+        }
+        if card.frame != frame {
+            card.frame = frame
+            card.needsDisplay = true
+        }
+    }
+
+    /// Whether nothing of ours lies above it. AppKit's caret is a view of the
+    /// page too, and it comes back on top each time one is added: to go above
+    /// that would lay the page out without end.
+    private func isOnTop(_ part: NSView, butFor other: NSView? = nil) -> Bool {
+        guard let at = view.subviews.lastIndex(of: part) else { return false }
+        return !view.subviews[(at + 1)...].contains { $0 !== other && ($0 is HeldChip || $0 is HeldFlag || $0 is HeldBar || $0 is HeldReason || $0 is PageLayer) }
+    }
+
     /// Where a closed name stands: free, up and to the right of the AI's
     /// caret, or closer to it where only that covers no words. Nil when both would.
     private func nameFrame(_ chip: HeldChip) -> NSRect? {
@@ -621,6 +706,12 @@ final class EditorHeld: NSObject {
     /// On the end of the new words, where the AI's caret is, or free of it.
     private func flagFrame(_ chip: HeldChip, open isOpen: Bool, isFree: Bool = false) -> NSRect {
         let size = chip.flagSize(open: isOpen)
+        if let filled = chip.filled {
+            // In the outline, or on its edge when the words reach that far.
+            let x = max(2, min(chip.frame.maxX, view.bounds.width - 8) - size.width - 5)
+            let isFree = chip.frame.minX + filled.end + 12 < x
+            return NSRect(x: x, y: isFree ? (chip.frame.maxY - (size.height + 32) / 2).rounded() : chip.frame.minY - size.height + 5, width: size.width, height: size.height)
+        }
         let x = max(2, min(chip.frame.minX + chip.end + (isFree ? 30 : 0), view.bounds.width - size.width - 8))
         var y = chip.isBelow ? chip.frame.maxY - size.height : chip.frame.minY + (isFree ? -1 : 4) - size.height
         if isOpen, y < view.visibleRect.minY { y = chip.frame.maxY - 2 }

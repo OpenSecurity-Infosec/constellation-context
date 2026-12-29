@@ -83,7 +83,7 @@ struct SkillPage: View {
     }
 
     private func heldRow(show: (() -> Void)? = nil) -> some View {
-        HeldRow(page: library.editor.held, show: show).padding(.bottom, library.status == nil ? 14 : 44)
+        HeldRow(page: library.editor.held, show: show, beneath: 44).padding(.bottom, library.status == nil ? 14 : 44)
     }
 
     // MARK: - What it says

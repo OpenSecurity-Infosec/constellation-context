@@ -8,7 +8,7 @@ enum FeatureRegistry {
         // First, so that it lies below what the others draw on a page.
         WritingFocusFeature.self,
         WriterFeature.self, CodeFeature.self, NotesTableFeature.self, SkillFeature.self,
-        PackFeature.self, AskFeature.self, MapFeature.self, StretchFeature.self,
+        PackFeature.self, AskFeature.self, FillInFeature.self, MapFeature.self, StretchFeature.self,
         LensFeature.self, DropFeature.self, CopyFeature.self, WalkthroughFeature.self,
         CoworkFeature.self, PDFAskFeature.self, WritingTabFeature.self, RefreshFeature.self, TwiceFeature.self,
     ]

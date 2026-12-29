@@ -20,16 +20,51 @@ public enum NoteVersion {
     }
 }
 
+/// Where one sentence that a change adds is from.
+public struct AgentSource: Codable, Equatable, Sendable {
+    /// The added sentence it is about, as it stands in `replace`.
+    public var about: String
+    /// What to call it: `Tom, 14 minutes in`.
+    public var title: String
+    /// Its own words.
+    public var words: String
+    /// Path of the note they are in. Nil is the note that is changed.
+    public var note: String?
+
+    public init(about: String, title: String, words: String, note: String? = nil) {
+        self.about = about
+        self.title = title
+        self.words = words
+        self.note = note
+    }
+}
+
 /// One replacement an AI asks for. `find` must occur exactly once.
 public struct AgentReplacement: Codable, Equatable, Sendable {
     public var find: String
     public var replace: String
     public var why: String
+    /// Only Context gives the two below, after it has looked them up itself:
+    /// an AI outside can say neither where words are from nor which of two
+    /// equal lines it means.
+    ///
+    /// Where the added words are from. Nil when nobody looked.
+    public var from: [AgentSource]?
+    /// The byte in the note of version `base` at which `find` starts, for
+    /// words that stand there more than once.
+    public var at: Int?
 
-    public init(find: String, replace: String, why: String = "") {
+    public init(find: String, replace: String, why: String = "", from: [AgentSource]? = nil, at: Int? = nil) {
         self.find = find
         self.replace = replace
         self.why = why
+        self.from = from
+        self.at = at
+    }
+
+    var length: Int {
+        // Scalars, because one Character can hold any number of accents.
+        ([find, replace, why] + (from ?? []).flatMap { [$0.about, $0.title, $0.words, $0.note ?? ""] }).reduce(0) { $0 + $1.unicodeScalars.count }
     }
 }
 
@@ -165,6 +200,8 @@ public struct AgentChange: Codable, Equatable, Sendable, Identifiable {
     public let find: String
     public let replace: String
     public let why: String
+    /// Nil when it doesn't say, and in records written before the field existed.
+    public var from: [AgentSource]?
     public internal(set) var state: State
     /// Where `find` is, in one of the turn's texts.
     var spot: TextSpot
