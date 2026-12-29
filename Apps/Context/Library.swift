@@ -215,6 +215,7 @@ final class LibraryModel {
     @ObservationIgnored let editor: OpenEditor
     /// Linked notes as their connector last gave them.
     private var loadedLinked: [VaultNoteRef: VaultNote] = [:]
+    @ObservationIgnored private var linkedPlaces: [VaultNoteRef: OpenNotes.Place] = [:]
     /// Work with connectors runs one after another, so each save sees the
     /// previous write.
     private var linkedWork: Task<Void, Never>?
@@ -244,6 +245,7 @@ final class LibraryModel {
         notes.vaultName = { [weak self] id in self?.linked.first { $0.id == id }?.name }
         notes.saveLinked = { [weak self] in self?.saveLinked($0) }
         notes.readLinked = { [weak self] in self?.readLinked($0) }
+        notes.linkedPlace = { [weak self] in self?.linkedPlaces[$0] ?? .unknown }
         file.onChanged = { [weak self] in
             self?.listSoon()
             self?.ai.look()
@@ -884,6 +886,8 @@ final class LibraryModel {
     private func readLinked(_ id: LibraryItemID) {
         linked(id) { [self] ref, connector in
             let note = try await connector.read(ref)
+            // Before its words are on the page.
+            linkedPlaces[ref] = await Self.place(of: ref, in: connector)
             guard selection == id || notes.unsavedText(of: id) != nil else { return }
             if selection == id, notes.unsavedText(of: id) == nil, let url = Self.boardURL(note, connector) {
                 editor.show(nil)
@@ -893,6 +897,11 @@ final class LibraryModel {
             loadedLinked[ref] = note
             notes.linkedRead(note.document.text, for: id)
         }
+    }
+
+    /// Away from the main thread, because it asks the disk.
+    nonisolated static func place(of ref: VaultNoteRef, in connector: any VaultConnector) async -> OpenNotes.Place {
+        connector.file(of: ref).map(OpenNotes.Place.file) ?? (connector.folder == nil ? .nowhere : .unknown)
     }
 
     /// A board in a linked Obsidian vault, by the recognizer's rule. As text
