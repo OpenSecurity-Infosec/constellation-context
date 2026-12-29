@@ -60,6 +60,55 @@ import Testing
         for line in ["4417 people came", "in 2027.", "Room 4418.", "port 8443, please", "12345\n00:00:05.000 --> 00:00:08.000", "it costs $4000.", "ticket #4418", "44.170"] { #expect(!hides(line), "\(line)") }
     }
 
+    /// In a sentence too, when it counts nothing.
+    @Test func aCodeInTheMiddleOfASentence() {
+        func hides(_ line: String) -> Bool { BlackOut.coverTogether("What is the PIN?\none second\nsure\nlet me look\n\(line)").page.contains(BlackOut.mark) }
+        for line in ["Use 4417 for the card.", "then 482913 and the hash key", "enter 4417 before you open", "Le 4417 puis la cloche."] { #expect(hides(line), "\(line)") }
+        for line in ["4500 seats today", "4000 per month", "from 3400 to 5000 people", "4000 a day", "in 2027 for the first time"] { #expect(!hides(line), "\(line)") }
+    }
+
+    @Test func aShortOneOfLettersAndDigits() {
+        for word in ["ab12x", "k9m2"] {
+            #expect(BlackOut.coverTogether("the password?\nlater\n\(word) for guests").page.hasSuffix("\(BlackOut.mark) for guests"))
+            #expect(BlackOut.coverTogether("the key?\nlater\n\(word) for guests").page.hasSuffix("\(word) for guests"))
+        }
+        for word in ["Q3", "10pm", "250ms", "v2.1", "week3", "iOS18"] { #expect(!BlackOut.coverTogether("the password?\n\(word) for guests").page.contains(BlackOut.mark), "\(word)") }
+    }
+
+    /// Much is called a key or a code. Then a budget or a rent stays.
+    @Test(arguments: ["You are a key account for us.", "You get the keys on March 1st.", "I finished the code review.", "The post code is wrong.", "Did you change the code, Tom?", "Ask on the wifi", "Can you pin it to the top?"])
+    func aBareKeyOrCodeHidesNoPlainNumber(line: String) {
+        let page = line + "\nlater\nThe budget is 85000.\nThe rent is 1450 and the deposit is 4350.\nin Q3, Larkspur!77 or 4417 for all"
+        #expect(BlackOut.coverTogether(page).page == page.replacingOccurrences(of: "Larkspur!77", with: BlackOut.mark))
+    }
+
+    @Test(arguments: ["What's the code?", "What is the door code?", "The code is 4417."]) func aCodeSomebodyAsksForIsANumber(line: String) {
+        #expect(BlackOut.coverTogether("\(line)\nlater\nit's 7391.").page.hasSuffix("it's \(BlackOut.mark)."))
+    }
+
+    /// Whatever is spoken of.
+    @Test func lettersDigitsAndASignAreAlwaysOne() {
+        #expect(BlackOut.coverTogether("Portal\ntom, then Zebra!94kk.").page == "Portal\ntom, then \(BlackOut.mark).")
+        for word in ["halden@larkspur27.example", "issue#1234", "Larkspur-77", "Wait!What", "$20,000", "C#12", "Sommer2027"] { #expect(BlackOut.coverTogether("Portal\n\(word)").page == "Portal\n\(word)") }
+    }
+
+    // MARK: - Who speaks of one
+
+    @Test(arguments: [
+        "What's the wifi password?", "Is that the PIN?", "And the pin?", "my SIM PIN", "the code for the gate", "the gate code", "What's the code for the safe?", "What's the combination for the lock in the cellar?", "the lock's combination", "a six digit code",
+        "a 6-digit code", "I've just sent you a code", "The code is 4417.", "alarm: code 4417 is it", "What's the code?", "What was the code again?", "you type 4417 on the pad", "then enter 7 3 9 1", "press 7-3-9-1", "Dial in, then 482913 and the hash key", "there's a keypad at the side",
+        "your memorable word", "the security code on the back", "the backup codes", "What's the API key?", "an access token", "the seed phrase", "recovery phrase", "Türcode", "Wie war nochmal der Code?", "der Code für die Haustür", "das WLAN-Passwort", "der WLAN-Schlüssel",
+        "c’est quoi le code ?", "le digicode", "le mot de passe", "le code de la porte", "la contraseña", "la clave del wifi", "el código de la puerta", "パスワードは？", "暗証番号は？", "MY_API_KEY", "Give me the login, please.", "The login is tom and sunflower", "send me the credentials", "the key account password",
+    ])
+    func thisSpeaksOfASecret(line: String) { #expect(BlackOut.speaksOfSecret(line)) }
+
+    @Test(arguments: [
+        "a key account for us", "I finished the code review for PR 4412", "The post code is 8004.", "the key point", "You get the keys on March 1st", "our key metric went from 1200 to 3400", "the token", "I need the key", "the source code for the door app", "pin it to the board",
+        "who pins the versions", "Can you pin the message to the top?", "Did you push the code?", "What's wrong with the code?", "the error code is 5021", "the login page is slow", "What happens on the login screen?", "press 1 for sales", "enter 5000 rows", "we enter 2027 with a plan",
+        "thread-safe code", "Die Postleitzahl ist 8004", "el punto clave es otro", "palabra clave", "a combination of safe defaults", "The code is in git", "one time we went there", "the budget is 85000", "keyboard and monkeys", "the booking code comes by mail", "",
+    ])
+    func thisDoesNot(line: String) { #expect(!BlackOut.speaksOfSecret(line)) }
+
     /// Another note that speaks of one is only about itself.
     @Test func eachNoteSpeaksForItself() {
         let others = [["The password?", "later", "it was Larkspur-77"], ["Halden-88 is a street"]]
