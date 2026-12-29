@@ -487,6 +487,20 @@ private let readsOnly = "This AI (helper) may read notes but not change them. No
         #expect(try await ai.call("read_note", ["path": .string("Scratch/Note.md")])["text"]?.contains("41x") == false)
     }
 
+    /// The same for "the wifi password is sunflower".
+    @Test func aPasswordInPlainWordsStaysHiddenAndAsItIs() async throws {
+        let b = try Bench(), ai = await b.ai("helper")
+        try b.allow(["helper": "writes"])
+        let page = "# Shop\n\nThe wifi password is sunflower.\nTom has sunflower too.\nThe printer is new.\n"
+        try b.put(page)
+        let wrong = try await ai.edit([("the wifi password is rose", "x")])
+        for guess in ["sunflower", "password is sunflower", "has sunflower", "flower too"] { #expect(try await ai.edit([(guess, "x")]) == wrong, "\(guess)") }
+        // "The wifi word is sunflower" would show it to the next AI.
+        for (find, replace) in [("password", "word"), ("wifi password is", "wall says")] { #expect(try await ai.edit([(find, replace)]).text == AgentEditError.wouldShowSecret.message) }
+        #expect(try await !ai.edit([("The printer is new.", "The printer is old.")]).failed)
+        #expect(try b.text() == page.replacingOccurrences(of: "new", with: "old"))
+    }
+
     /// The AI wrote the label, the person the password.
     @Test func undoDoesNotShowAPasswordEither() async throws {
         let b = try Bench(), ai = await b.ai("helper")

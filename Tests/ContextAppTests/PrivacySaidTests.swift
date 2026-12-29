@@ -1,0 +1,158 @@
+@testable import ContextAI
+@testable import ContextApp
+@testable import ContextAutomation
+import ContextDocuments
+import ContextDomain
+import ContextStore
+import ContextVault
+import Foundation
+import Testing
+
+/// A password in plain words, on every way from a note to a model, with the rules
+/// the app brings. It doesn't go, and nothing puts "[blacked out]" into a note.
+@Suite struct PrivacySaidTests {
+    private struct Tap: ModelTransport {
+        final class Seen: @unchecked Sendable {
+            private let lock = NSLock()
+            private var all: [String] = []
+            func add(_ text: String) { lock.withLock { all.append(text) } }
+            var text: String { lock.withLock { all.joined(separator: "\n") } }
+        }
+        let seen = Seen(), reply: String
+
+        func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
+            let json = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+            for message in json?["messages"] as? [[String: Any]] ?? [] {
+                if let text = message["content"] as? String { seen.add(text) }
+                for part in message["content"] as? [[String: Any]] ?? [] { seen.add(part["text"] as? String ?? "") }
+            }
+            return (200, try JSONSerialization.data(withJSONObject: ["model": "m", "choices": [["message": ["content": reply], "finish_reason": "stop"]]]))
+        }
+    }
+
+    private static let says = "The wifi password is sunflower"
+    /// Said in the first line, asked and answered below, said again at the end.
+    private static let note = "# Halden office\n\n\(says).\n\nThe printer is on floor two.\n\nWhat's the alarm code?\n4417\n\nTry Sunflower in the cellar too.\n"
+    private static let hidden = "# Halden office\n\nThe wifi password is [blacked out].\n\nThe printer is on floor two.\n\nWhat's the alarm code?\n[blacked out]\n\nTry [blacked out] in the cellar too.\n"
+
+    private func rules() async -> TextGuard {
+        await ContextWindowController.textGuard(BaseVault(root: FileManager.default.temporaryDirectory.appendingPathComponent("ctx-said-\(UUID().uuidString)")))
+    }
+
+    private func client(_ tap: Tap) -> ModelClient { ModelClient(apiKey: "made-up", transport: tap) }
+
+    private func expectHidden(_ tap: Tap, _ place: SourceLocation = #_sourceLocation) {
+        let text = tap.seen.text
+        #expect(text.contains(BlackOut.mark) && !text.lowercased().contains("sunflower") && !text.contains("4417"), "\(text)", sourceLocation: place)
+    }
+
+    private func json(_ object: Any) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self) }
+
+    // MARK: - What writes the text back
+
+    @Test(arguments: [AIAction.summarize, .tidy, .compact, .extract(project: "Halden")]) func anActionSendsNoneAndTakesNoMark(_ action: AIAction) async throws {
+        let rules = await rules(), good = Tap(reply: "All is well."), bad = Tap(reply: Self.hidden)
+        let proposal = try await AIActions(client: client(good), textGuard: rules).propose(action, note: Self.note, projectContext: "Tom has sunflower too.")
+        #expect(good.seen.text.contains(Self.hidden.trimmingCharacters(in: .newlines)))
+        expectHidden(good)
+        // The person's own words are still there.
+        if case .extract = action { #expect(proposal.original == "Tom has sunflower too.") } else { #expect(proposal.original == Self.note) }
+        if action == .summarize { #expect(proposal.proposed.hasPrefix(Self.note)) }
+        #expect(!proposal.proposed.contains(BlackOut.mark))
+        await #expect(throws: AIActionError.blackedOutReply) { try await AIActions(client: client(bad), textGuard: rules).propose(action, note: Self.note, projectContext: "x") }
+    }
+
+    @Test func askSendsNoneAndAChangeLeavesItAlone() async throws {
+        let rules = await rules(), tap = Tap(reply: "CHANGE\n" + (try json(["changes": [["find": "The printer is on floor two.", "replace": "The printer is on floor three."]]])))
+        let request = AskRequest(
+            question: "is sunflower right?", subject: AskSubject(kind: .note, text: Self.note), along: [AskAlong(title: "Cellar", text: "sunflower works here")],
+            earlier: [AskTurn(question: "and sunflower?", answer: "it's there")])
+        let reply = try await NoteAsker(client: client(tap), textGuard: rules).ask(request).reply
+        expectHidden(tap)
+        #expect(reply == .change(summary: "", changes: [AskChange(find: "The printer is on floor two.", replace: "The printer is on floor three.")]))
+        for text in ["ANSWER\nIt's [blacked out].", "CHANGE\n" + (try json(["changes": [["find": "The wifi password is [blacked out].", "replace": "It is [blacked out]."]]]))] {
+            await #expect(throws: AIActionError.blackedOutReply) { try await NoteAsker(client: client(Tap(reply: text)), textGuard: rules).ask(request) }
+        }
+    }
+
+    @Test func aStretchedParagraphHasNoneAndTheMarkNeverBecomesText() async throws {
+        let rules = await rules(), good = Tap(reply: try json(["one_line": "It works.", "key_points": "It works."]))
+        let asks = Stretcher(client: client(good), textGuard: rules)
+        _ = try await asks.versions(of: StretchRequest(text: "\(Self.says). It works in the hall and in the cellar."))
+        expectHidden(good)
+        // The line above names it.
+        let page = "What's the wifi password?\n\nsunflower\n", range = (page as NSString).range(of: "sunflower")
+        #expect(await StretchExtension.covered(range, of: page, page: page, original: "sunflower") == BlackOut.mark)
+        let bad = Tap(reply: try json(["one_line": "The wifi password is [blacked out].", "key_points": "It works."]))
+        await #expect(throws: AIActionError.blackedOutReply) { try await Stretcher(client: client(bad), textGuard: rules).versions(of: StretchRequest(text: Self.says + ". It works.")) }
+    }
+
+    @Test func theLensKeepsThePagesWords() async throws {
+        let rules = await rules(), text = "# Halden\n\n\(Self.says) in the hall.\n\nWhat's the alarm code?\n4417\n", passages = LensPage.read(text).passages
+        let tap = Tap(reply: #"{"items":[{"id":1,"text":"Anyone gets in with [blacked out]."}]}"#)
+        #expect(try await LensAsker(client: client(tap), textGuard: rules).read([passages[1]], through: .client) == [.differs])
+        expectHidden(tap)
+        // In the app such a line isn't asked about at all.
+        let ground = LensGround.full(text, titlesFirstLine: false, file: nil, workspace: nil)
+        #expect(ground.secrets.count == 2 && ground.secrets.contains(1))
+    }
+
+    @Test func aDropSortsLinesWithoutIt() async throws {
+        let rules = await rules(), tap = Tap(reply: try json(["rows": [["lines": [4], "name": "Door code"], ["lines": [2], "name": BlackOut.mark]]]))
+        let request = RowSortRequest(noun: "x", lines: ["Guest wifi password:", "sunflower", "Door code:", "4417", "Printer on floor two"], columns: [])
+        let rows = try await RowSorter(client: client(tap), textGuard: rules, coverLines: PhotoRows.covered).rows(of: request)
+        expectHidden(tap)
+        // What the model couldn't read keeps the words of its line.
+        #expect(rows.map(\.name) == ["4417", "sunflower"])
+    }
+
+    @Test func aFixLeavesItInTheFile() async throws {
+        let rules = await rules(), file = "# the wifi password is sunflower\nprnt('sunflower')\n"
+        let good = Tap(reply: try json(["summary": "A typo.", "changes": [["find": "prnt(", "replace": "print("]]])), bad = Tap(reply: try json(["summary": "x", "changes": [["find": "prnt('[blacked out]')", "replace": "print('[blacked out]')"]]]))
+        let request = FixRequest(fileName: "a.py", file: file, error: "line 2: prnt('sunflower') is not defined")
+        #expect(try await Fixer(client: client(good), textGuard: rules).fix(for: request).fixed == file.replacingOccurrences(of: "prnt", with: "print"))
+        expectHidden(good)
+        await #expect(throws: AIActionError.blackedOutReply) { try await Fixer(client: client(bad), textGuard: rules).fix(for: request) }
+    }
+
+    @Test func aCopyIsMadeWithoutIt() async throws {
+        let rules = await rules(), good = Tap(reply: "# Halden office\n\nAll of it, shorter.\n"), bad = Tap(reply: Self.hidden), request = CopyRequest(text: Self.note, idea: .half)
+        #expect(try await CopyAsker(client: client(good), textGuard: rules).copy(for: request).text.contains("shorter"))
+        expectHidden(good)
+        await #expect(throws: AIActionError.blackedOutReply) { try await CopyAsker(client: client(bad), textGuard: rules).copy(for: request) }
+    }
+
+    // MARK: - What only reads
+
+    @Test func theWritersRequestHasNoneThoughOnlyThePageNamesIt() async throws {
+        let tap = Tap(reply: "ok")
+        _ = try await ModelClient(apiKey: "made-up", transport: CoveringTransport(base: tap)).complete(job: .ask, system: "A note of Tom: sunflower opens it.", user: Self.note)
+        expectHidden(tap)
+        #expect(tap.seen.text == "A note of Tom: [blacked out] opens it.\n" + Self.hidden)
+    }
+
+    @Test func aPackAndItsQuestionShareWhatTheyName() async {
+        let rules = await rules()
+        let items = [Self.note, "Sunflower opens the cellar."].enumerated().map { index, text in
+            PackItemResult(index: index, item: .note(path: "a.md"), label: "a", detail: "", tokens: 1, state: .included, pieces: [.text(text)], markedOut: 0, notes: 1, wordsOnlySaving: nil)
+        }
+        let texts = PackAsker.parts(PackResult(name: "Halden", clientData: false, allowedAIs: [], items: items, budget: 1_000), question: "is sunflower old?", cover: rules.coverAll).compactMap { part -> String? in
+            if case .text(let text) = part { text } else { nil }
+        }
+        #expect(texts == [Self.hidden, "[blacked out] opens the cellar.", "The person's question: is [blacked out] old?"])
+    }
+
+    @Test func thePersonSeesWhatAnAIGets() async {
+        #expect(AIGets(text: Self.note, textGuard: await rules()).text == Self.hidden)
+    }
+
+    /// What a job tells the model is the same as before: no word of it is one.
+    @Test func whatTheJobsSayStaysAsItIs() {
+        let subject = AskSubject(kind: .note, text: "x"), passage = LensPassage(row: ["a", "b"], columns: ["A", "B"])
+        let all = [AIAction.summarize, .tidy, .compact, .extract(project: "Halden")].map(\.system)
+            + [AskRequest(question: "q", subject: subject).system, StretchRequest(text: "a").system, CopyRequest(text: "a", idea: .half).system, PackAsker.system]
+            + [Lens.client, .risky].map { LensRequest(lens: $0, passages: [passage], known: []).system }
+            + [RowSortRequest(noun: "x", lines: ["a"], columns: []).system, FixRequest(fileName: "a", file: "a", error: "a").system]
+        for text in all { #expect(BlackOut.cover(text).text == text) }
+    }
+}

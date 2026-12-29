@@ -250,6 +250,30 @@ private func leaks(_ text: String) -> [String] {
         #expect(reply.structuredContent?.objectValue?["blacked_out"] == nil)
     }
 
+    /// "The wifi password is sunflower", and no label beside it.
+    @Test func aPasswordInPlainWordsIsHiddenToo() async throws {
+        let vault = try Vault(), text = "# Halden\nThe wifi password is sunflower.\nTom typed Sunflower and it worked.\nThe password is changed monthly.\n"
+        try vault.put(text, "Scratch/sunflower.md")
+        try vault.put(text, "Files/halden.txt")
+        let note = try await vault.api.call("read_note", arguments: ["path": .string("Scratch/sunflower.md")]), fields = try #require(note.structuredContent?.objectValue)
+        #expect(fields["text"] == .string("# Halden\nThe wifi password is [blacked out].\nTom typed [blacked out] and it worked.\nThe password is changed monthly.\n"))
+        // Where the note is stays readable, or nobody could open it.
+        #expect(fields["path"] == .string("Scratch/sunflower.md"))
+        #expect(note.content.last == .text("1 password or key was blacked out."))
+        let file = String(describing: try await vault.api.call("read_file", arguments: ["path": .string("Files/halden.txt")]))
+        #expect(file.contains("password is [blacked out]") && !file.lowercased().contains("sunflower"))
+        #expect(try String(contentsOf: vault.root.appendingPathComponent("Scratch/sunflower.md"), encoding: .utf8) == text)
+    }
+
+    /// Two answers in one: what the first calls a password is one in the second.
+    @Test func whatOneTextNamesIsHiddenInAll() async {
+        let reply = ToolReply(content: [.text("The wifi password is sunflower."), .text("Tom has sunflower.")], structuredContent: .object(["text": .string("sunflower works"), "sunflower": .string("x"), "path": .string("Notes/sunflower.md")]))
+        let checked = await CheckedReply.make(failure: "x") { reply }
+        #expect(checked.content.prefix(2) == [.text("The wifi password is [blacked out]."), .text("Tom has [blacked out].")])
+        let fields = checked.structuredContent?.objectValue
+        #expect(fields?["text"] == .string("[blacked out] works") && fields?["sunflower"] == .string("x") && fields?["path"] == .string("Notes/sunflower.md"))
+    }
+
     @Test func theMarkIsNotWrittenBack() async throws {
         let vault = try Vault()
         let before = try FileManager.default.contentsOfDirectory(atPath: vault.root.appendingPathComponent("Scratch").path).sorted()

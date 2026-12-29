@@ -253,6 +253,17 @@ private func file(_ original: String = copyNote, _ reply: String = attackReply, 
         #expect(try #require(CopyTaking(note: more, file: copied).taking(0, at: .own)).text.contains(secret))
     }
 
+    /// The same in plain words, and where the name of it is in the line above.
+    @Test func aPasswordInPlainWordsStaysToo() throws {
+        let said = "The wifi password is sunflower.", asked = "What's the alarm code?\n4417"
+        let note = "# Halden lab\n\n## Access\nThe box is in the rack by the door\n\(said)\n\n## Alarm\nIt is loud\n\(asked)\n\n## What to fix\nThe guest network\n"
+        let copied = try file(note, "## Access\nIn the rack by the door\n\n## Alarm\nVery loud\n\n## What to fix\nThe guest network first\n")
+        let one = try #require(CopyTaking(note: note, file: copied).taking(0, at: .own))
+        #expect(one.keptHidden && one.text.contains("In the rack by the door\n\n\(said)\n") && one.text.contains(asked))
+        let all = try #require(CopyTaking(note: note, file: copied).takingAll())
+        #expect(all.keptHidden && all.text.contains(said) && all.text.contains("4417") && all.text.contains("The guest network first") && !all.text.contains(BlackOut.mark))
+    }
+
     /// A later copy is made from the note with the person's words in it.
     @Test func whatWasWrittenBetweenTwoCopiesStays() throws {
         let first = try file()

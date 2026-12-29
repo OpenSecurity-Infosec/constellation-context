@@ -437,8 +437,8 @@ func linkedVault() throws -> ObsidianConnector {
         let texts = kept.texts + [context.text, try String(contentsOf: p.output, encoding: .utf8)]
         #expect(texts.count == 4)
         #expect(context.sources == ["Live context", "[blacked out]", "[blacked out]"])
-        // A password alone in a sentence, with no label, can't be known.
-        for text in texts { #expect(!text.contains("a8Kd") && !text.contains("Password: Zebra") && !text.contains("password: Zebra")) }
+        // Also where it stands alone in a sentence: another line names it.
+        for text in texts { #expect(!text.contains("a8Kd") && !text.contains("Zebra")) }
         #expect(try String(contentsOf: p.contextFile, encoding: .utf8) == live, "the person's own file is untouched")
         // The same text again writes nothing, although the mark stands in it.
         #expect(try !delivery.writeFile(await ContextAssembler().assemble(p), for: p))
