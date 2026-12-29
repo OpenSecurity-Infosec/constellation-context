@@ -47,8 +47,10 @@ final class PageLayer: NSView {
         guard let storage = textView?.textStorage, storage.length > 0 else { return }
         let line = (storage.string as NSString).lineRange(for: NSRange(location: min(index, storage.length - 1), length: 0))
         let current = storage.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle ?? .default
-        // What is there is either ours, to be taken off, or a plain style.
-        let base = reserved[line.location].flatMap { $0.applied === current ? $0.base : nil } ?? current
+        // What is there is either ours, to be taken off, or a plain style. Ours
+        // may come back as another object: the storage keeps one of those that
+        // are equal, and a line above may have had as much room.
+        let base = reserved[line.location].flatMap { $0.applied.isEqual(current) ? $0.base : nil } ?? current
         guard height > 0 || base !== current else { reserved[line.location] = nil; return }
         let next = base.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
         next.paragraphSpacing = base.paragraphSpacing + max(0, height)

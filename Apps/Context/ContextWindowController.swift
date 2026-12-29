@@ -22,7 +22,7 @@ final class ContextWindowController {
     let projects = ProjectContextService()
     /// Cached `ProjectInfo` for the current pad; renders run 4× a second.
     var projectInfoCache: (pad: Pad, info: ProjectInfo?)?
-    var aiState: AIState = .idle
+    var aiState: AIState = .idle { didSet { editor.hasCard = aiState != .idle } }
     var aiTask: Task<Void, Never>?
     /// Where AI actions are sent. Tests have a fake.
     var aiClient: () -> ModelClient = { AIConfig.client }

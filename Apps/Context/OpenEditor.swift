@@ -16,6 +16,8 @@ final class OpenEditor {
     private(set) lazy var held = HeldPage(self)
     /// The window this is in. When it gets the keyboard the files are checked.
     weak var window: NSWindow?
+    /// The card of an AI action is at the foot of the page.
+    var hasCard = false { didSet { if hasCard != oldValue { NotificationCenter.default.post(name: PageFoot.changed, object: nil) } } }
 
     /// The page's text changed, whoever changed it.
     var onText: ((String) -> Void)?

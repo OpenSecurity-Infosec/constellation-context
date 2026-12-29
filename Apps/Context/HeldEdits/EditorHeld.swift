@@ -501,6 +501,13 @@ final class EditorHeld: NSObject {
                 }
             }
         }
+        let faded = view.extensions.lazy.compactMap { $0 as? WriterExtension }.first?.below
+        /// How much lower what is below a paragraph goes, for the writer's
+        /// words behind it: from its last line, and from the end of its room.
+        func lower(_ fragment: NSTextLayoutFragment) -> (fromLine: CGFloat, fromRoom: CGFloat) {
+            guard let faded, layout.offset(from: layout.documentRange.location, to: fragment.rangeInElement.location) == faded.line else { return (0, 0) }
+            return (faded.height, max(0, faded.height - faded.made))
+        }
         func addBar(_ rects: [NSRect], _ color: ThemeToken) {
             guard let first = rects.first else { return }
             let all = rects.dropFirst().reduce(first) { $0.union($1) }
@@ -537,7 +544,7 @@ final class EditorHeld: NSObject {
                 letter.removeAttribute(.paragraphStyle, range: NSRange(location: 0, length: 1))
                 chip.putBeside(gap.frame, baseline: gap.baseline, letter: letter)
                 if !mark.why.isEmpty, !hasMargin, let start = location(index), let fragment = layout.textLayoutFragment(for: start) as? HeldFragment, let top = fragment.reasonTop(mark.key) {
-                    putReason(mark, at: NSRect(x: origin.x + padding, y: top + origin.y, width: lineWidth, height: chip.reasonHeight(lineWidth)), &lowest)
+                    putReason(mark, at: NSRect(x: origin.x + padding, y: top + origin.y + lower(fragment).fromRoom, width: lineWidth, height: chip.reasonHeight(lineWidth)), &lowest)
                 }
             } else {
                 // The last character's paragraph; behind the last line break
@@ -548,7 +555,7 @@ final class EditorHeld: NSObject {
                     chip.isHidden = true
                     continue
                 }
-                let frame = fragment.layoutFragmentFrame
+                let frame = fragment.layoutFragmentFrame, down = lower(fragment)
                 if fragment.chips[own].isBeside {
                     let line = last.typographicBounds
                     chip.putBeside(NSRect(x: frame.minX + line.maxX + origin.x, y: frame.minY + line.minY + origin.y, width: chip.width, height: line.height), baseline: last.glyphOrigin.y, letter: nil)
@@ -557,16 +564,16 @@ final class EditorHeld: NSObject {
                     if let filled = chip.filled {
                         let indent = filledIndent(mark), width = lineWidth - indent
                         // Right below its line, and the space after the line below both.
-                        let top = fragment.chips.count == 1 ? frame.minY + last.typographicBounds.maxY + FilledText.above : frame.maxY - above + FilledText.above
+                        let top = fragment.chips.count == 1 ? frame.minY + last.typographicBounds.maxY + down.fromLine + FilledText.above : frame.maxY - above + down.fromRoom + FilledText.above
                         let text = NSPoint(x: origin.x + padding + indent, y: top + origin.y)
                         chip.putFilled(filled.frame(text, width: width), text: text, width: width)
                     } else {
-                        chip.putBelow(NSRect(x: origin.x + padding, y: frame.maxY - above + origin.y + HeldChip.gap / 2, width: lineWidth, height: fragment.chips[own].height - HeldChip.gap))
+                        chip.putBelow(NSRect(x: origin.x + padding, y: frame.maxY - above + down.fromRoom + origin.y + HeldChip.gap / 2, width: lineWidth, height: fragment.chips[own].height - HeldChip.gap))
                     }
                     lowest = max(lowest, chip.frame.maxY)
                 }
                 if !hasMargin, let top = fragment.reasonTop(mark.key) {
-                    putReason(mark, at: NSRect(x: origin.x + padding, y: top + origin.y, width: lineWidth, height: chip.reasonHeight(lineWidth)), &lowest)
+                    putReason(mark, at: NSRect(x: origin.x + padding, y: top + down.fromRoom + origin.y, width: lineWidth, height: chip.reasonHeight(lineWidth)), &lowest)
                 }
             }
             // The name goes in the line only when it can't stand above it, and
