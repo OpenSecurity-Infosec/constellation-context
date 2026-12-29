@@ -26,6 +26,19 @@ import Testing
         #expect(try await c.search("needle").isEmpty)
     }
 
+    /// The Library makes one for each linked folder on the main thread, and a
+    /// drive that is gone can take minutes to say where a folder is.
+    @Test func makingOneAsksNoDisk() async throws {
+        let (_, root) = try fixture()
+        let link = root.appendingPathComponent("link")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let connector = ObsidianConnector(id: "obs", displayName: "Notes", root: link)
+        // It is only looked for now.
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("Projects"))
+        #expect(connector.folder == root.appendingPathComponent("Projects").resolvingSymlinksInPath())
+        #expect(try await connector.list().map(\.ref.noteID) == ["Alpha/Plan.md"])
+    }
+
     /// A small Obsidian-style vault: config, nested notes, attachments,
     /// frontmatter with comments and wikilinks, and Obsidian's trash.
     func fixture() throws -> (ObsidianConnector, URL) {

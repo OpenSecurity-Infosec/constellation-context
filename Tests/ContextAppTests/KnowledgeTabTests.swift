@@ -151,6 +151,37 @@ func listedNote(_ vault: String, _ id: String, _ title: String? = nil, daysAgo: 
         #expect(try bench.registry.read() == [Self.team])
     }
 
+    /// Nothing is there twice, and the old link is the one that stays, because
+    /// projects know their notes by it.
+    @Test func linkedAgainAndThenUndone() async throws {
+        var first = Self.main
+        first.tags = ["#client"]
+        let bench = try Bench([first, Self.team]), model = bench.model
+        model.reload()
+        bench.step { model.unlink(first) }
+        // What the button does with the folder that was chosen.
+        let again = try bench.registry.linkObsidian(folder: URL(fileURLWithPath: "/nowhere/Main"))
+        model.reload()
+        bench.undo.undo()
+        #expect(try bench.registry.read() == [Self.team, first])
+        #expect(model.vaults == [Self.team, first] && Set(model.health.keys) == ["team", "main"])
+        bench.undo.redo()
+        #expect(try bench.registry.read() == [Self.team, again], "as it was before ⌘Z")
+        bench.undo.undo()
+        #expect(try bench.registry.read() == [Self.team, first])
+
+        bench.step { model.unlink(Self.team) }
+        model.link(space: AnytypeSpace(id: "s", name: "Team"))
+        #expect(model.vaults.count == 2)
+        bench.undo.undo()
+        #expect(try bench.registry.read() == [first, Self.team])
+        // Another space is another vault.
+        bench.step { model.unlink(Self.team) }
+        model.link(space: AnytypeSpace(id: "other", name: "Team"))
+        bench.undo.undo()
+        #expect(model.vaults.count == 3)
+    }
+
     @Test func aListThatCantBeReadIsSaidAndNotOverwritten() async throws {
         let bench = try Bench([Self.main])
         bench.model.reload()

@@ -31,6 +31,11 @@ public struct LinkedVault: Codable, Equatable, Identifiable, Sendable {
         self.onlyForTags = onlyForTags
         self.isPaused = isPaused
     }
+
+    /// Two links to one folder or one space.
+    public func isSamePlace(as other: LinkedVault) -> Bool {
+        kind == other.kind && (kind == .anytype ? spaceID != nil && spaceID == other.spaceID : path != nil && path == other.path)
+    }
 }
 
 /// The list of linked vaults, saved as JSON beside the app settings.

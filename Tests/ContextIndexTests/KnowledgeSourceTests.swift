@@ -44,6 +44,25 @@ private func card(_ id: String = "main", tags: [String] = [], only: Bool = false
         }
     }
 
+    /// As people write them. In quotes it is the text, as in the other searches.
+    @Test func aTagIsSeenInAnyWriting() {
+        let deals = card(tags: ["#client", "#c++", "#Ärzte"], only: true)
+        let ways: [(String, String, [String])] = [
+            ("(#client) larkspur", "larkspur", ["client"]), ("“#client” larkspur", "larkspur", ["client"]), ("‘#Client’, larkspur", "larkspur", ["client"]),
+            ("#client's larkspur", "larkspur", ["client"]), ("#client’s larkspur", "larkspur", ["client"]), ("larkspur [#client].", "larkspur", ["client"]),
+            ("(tag:client larkspur)", "larkspur)", ["client"]), ("(#client/larkspur)", "larkspur", ["client/larkspur"]), ("(#c++) x", "x", ["c++"]),
+            ("#A\u{308}rzte x", "x", ["ärzte"]), ("\"#client\" larkspur", "\"#client\" larkspur", []), ("\"tag:client\" x", "\"tag:client\" x", []),
+            ("(#clients) x", "(#clients) x", []), ("-#client x", "-#client x", []), ("(client) x", "(client) x", []),
+        ]
+        for (text, words, tags) in ways {
+            let question = deals.question(text)
+            #expect(question.words == words && question.tags == tags, "\(text): \(question)")
+            #expect((deals.skip(text) == nil) == !tags.isEmpty, "\(text)")
+        }
+        // One that is called so is meant first.
+        #expect(card(tags: ["#client", "#client's"]).question("#client's x").tags == ["client's"])
+    }
+
     /// Where a folder really is, is asked of the disk, by the vault itself.
     @Test func aLinkedFolderInTheContextVaultIsNotAskedTwice() async throws {
         let vault = try TempVault()
@@ -160,6 +179,16 @@ private struct Told: KnowledgeSource {
         #expect(try await eventually { gate.isWaitedFor && time.isWaitedFor })
         listening.cancel()
         #expect(try await eventually { gate.stopped == 2 && time.stopped == 2 })
+    }
+
+    /// Whatever holds up what is less urgent, a late one is named in time.
+    @Test func theTimeLimitIsUrgent() async {
+        let gate = Gate(), urgency = OSAllocatedUnfairLock(initialState: TaskPriority?.none)
+        let asker = SourceAsker(wait: { _ in urgency.withLock { $0 = Task.currentPriority } })
+        var events = asker.ask("x", [Self.source("a", gate)]).makeAsyncIterator()
+        #expect(await events.next() == .late("a"))
+        #expect(urgency.withLock { $0 } ?? .background >= .userInitiated)
+        gate.open()
     }
 
     @Test func anUnknownErrorSaysNothingOfItsInside() async {
@@ -357,6 +386,19 @@ private func everything(in root: URL) throws -> [String: String] {
         chmod(room, 0o700)
         let all = try await source.find("heron")
         #expect(Set(all.hits.map(\.path)) == ["open.md", "closed.md", "Room/inside.md"] && all.unread == 0)
+    }
+
+    /// It would be so at every question, and nothing went wrong.
+    @Test func aNoteThatIsTooLongIsFoundByItsNameAndNotReported() async throws {
+        let linked = Linked()
+        try linked.main.write("a.md", "heron")
+        try linked.main.write("Drawing.excalidraw.md", "---\nexcalidraw-plugin: parsed\n---\n" + String(repeating: "abcdefgh ", count: 700_000))
+        try linked.main.write("Long drawing.md", String(repeating: "abcdefgh ", count: 700_000))
+        let source = linked.source()
+        for _ in 0..<2 { #expect(try await source.find("heron") == source.find("heron")) }
+        let found = try await source.find("heron")
+        #expect(found.hits.map(\.path) == ["a.md"] && found.unread == 0)
+        #expect(try await Set(source.find("drawing").hits.map(\.path)) == ["Drawing.excalidraw.md", "Long drawing.md"])
     }
 
     @Test func theLockIsByTheListOfTheContextVault() async throws {

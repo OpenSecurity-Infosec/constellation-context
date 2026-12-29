@@ -51,6 +51,9 @@ struct VaultFolder: Sendable {
     struct File: Sendable {
         let path: String
         let stamp: FileStamp
+        /// Only its name is on this Mac. Reading it fetches all of it from
+        /// iCloud or another service, and waits for that.
+        var isAway = false
     }
 
     struct Listing: Sendable {
@@ -123,7 +126,7 @@ struct VaultFolder: Sendable {
                 }
                 switch info.st_mode & S_IFMT {
                 case S_IFDIR: folders.append(path)
-                case S_IFREG: out.files.append(File(path: path, stamp: FileStamp(info)))
+                case S_IFREG: out.files.append(File(path: path, stamp: FileStamp(info), isAway: info.st_flags & UInt32(SF_DATALESS) != 0))
                 default: break
                 }
             }

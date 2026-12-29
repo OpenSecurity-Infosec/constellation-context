@@ -230,10 +230,22 @@ final class LinkedVaultsModel {
 
     private func linkAgain(_ vault: LinkedVault, at place: Int) {
         save { registry in
+            var all = try registry.read()
+            // The same folder or space was linked again since. This one takes its
+            // place, because projects know their notes by it.
+            if let now = all.firstIndex(where: { $0.id != vault.id && $0.isSamePlace(as: vault) }) {
+                let other = all[now]
+                all[now] = vault
+                try registry.save(all)
+                undo?.registerUndo(withTarget: self) { model in MainActor.assumeIsolated { model.linkAgain(other, at: now) } }
+                undo?.setActionName("Disconnect \(vault.name)")
+                return
+            }
             try registry.put(vault, at: place)
             undo?.registerUndo(withTarget: self) { model in MainActor.assumeIsolated { model.unlink(vault) } }
             undo?.setActionName("Disconnect \(vault.name)")
         }
+        health = health.filter { id, _ in vaults.contains { $0.id == id } }
         if let now = vaults.first(where: { $0.id == vault.id }) { check(now) }
     }
 

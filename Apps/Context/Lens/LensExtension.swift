@@ -604,7 +604,7 @@ final class LensExtension: EditorExtension {
         guard !wanted.isEmpty else { return }
         guard environment.hasKey() else { return failure = ModelError.missingKey.message }
         guard mayAsk() else { return failure = AIActionError.privateNote.message }
-        let note = note, file = file, vault = workspace.vault
+        let note = note, file = note.flatMap { textView?.heldPage?.openEditor.notes.place(of: $0).file }, vault = workspace.vault
         let notes = Array(paths), asked = version, sent = lines, places = tables
         let refusal: @Sendable () async -> AIActionError? = { [weak self] in
             guard await self?.mayAsk(about: note) == true else { return .privateNote }

@@ -358,6 +358,28 @@ private struct HiddenForPerson {
     }
 }
 
+/// How `NoteFiles` comes by notes. Tests have a disk that hangs.
+struct NoteDisk: Sendable {
+    var list: @Sendable (VaultFolder.Root) throws -> VaultFolder.Listing = { try VaultFolder.list("", in: $0) }
+    var isAway: @Sendable (VaultFolder.File) -> Bool = { $0.isAway }
+    var read: @Sendable (_ path: String, _ url: URL) async throws -> IndexExtractor.Result = { [extractor = IndexExtractor(registry: .standard)] in
+        try await extractor.read($0, at: $1)
+    }
+}
+
+/// A thread for work that asks the disk. A drive that is gone can hold it for
+/// minutes, and the threads everything else shares go on.
+final class OwnThread: TaskExecutor {
+    private let queue: DispatchQueue
+
+    init(_ label: String) { queue = DispatchQueue(label: label, qos: .userInitiated) }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+}
+
 /// The same search without an index, for as long as there is none: it reads
 /// the notes themselves. Other files are not looked at. A note is read once
 /// and again when it changes.
@@ -365,9 +387,15 @@ public actor NoteFiles {
     private let folder: VaultFolder
     /// Whose list says what no AI sees: the Context vault's, for a linked one too.
     private let vault: BaseVault
-    private let extractor = IndexExtractor(registry: .standard)
+    private let disk: NoteDisk
+    /// Only reading is done here, so a note that never gives its bytes holds
+    /// this one thread, and the folder can still be listed.
+    private let reading = OwnThread("context.index.files.read")
     private var notes: [String: IndexRecord] = [:]
     private let isLinked: Bool
+    /// One look at a time: while one waits for the disk, no other starts.
+    private var isLooking = false
+    private var waiting: [(id: UUID, next: CheckedContinuation<Void, any Error>)] = []
 
     private let queue = DispatchSerialQueue(label: "context.index.files", qos: .userInitiated)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
@@ -376,18 +404,45 @@ public actor NoteFiles {
         folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL)
         vault = BaseVault(root: vaultRoot, hiddenList: hiddenList)
         isLinked = false
+        disk = NoteDisk()
     }
 
     /// For the notes of a linked vault, which has no index. They go by the
     /// names of their files, as in the Library and in Obsidian.
-    init(linked: URL, base: BaseVault) {
+    init(linked: URL, base: BaseVault, disk: NoteDisk = NoteDisk()) {
         isLinked = true
+        self.disk = disk
         folder = VaultFolder(url: linked, databaseURL: base.state.appendingPathComponent("none"), leavingOut: base.root)
         vault = base
     }
 
-    /// For tests.
+    /// Whose texts are in memory.
     var held: Set<String> { Set(notes.keys) }
+
+    /// Lets go of the texts.
+    func forget() { notes = [:] }
+
+    private func takeTurn() async throws {
+        guard isLooking else { return isLooking = true }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled { next.resume(throwing: CancellationError()) } else { waiting.append((id, next)) }
+            }
+        } onCancel: {
+            // Another question took its place.
+            Task(priority: .userInitiated) { await self.giveUp(id) }
+        }
+    }
+
+    private func giveUp(_ id: UUID) {
+        guard let at = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: at).next.resume(throwing: CancellationError())
+    }
+
+    private func passTurn() {
+        if waiting.isEmpty { isLooking = false } else { waiting.removeFirst().next.resume() }
+    }
 
     public func find(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil) async throws -> PersonAnswer {
         try await look(text, inProject: project, aiKinds: aiKinds).answer
@@ -417,8 +472,14 @@ public actor NoteFiles {
     /// The notes by name and date only; none is opened. `unread` counts the
     /// folders that couldn't be looked into.
     func list() throws -> (notes: [(path: String, modified: Date)], unread: Int) {
-        let listing = try VaultFolder.list("", in: folder.root())
+        let listing = try disk.list(folder.root())
         return (Self.notes(in: listing).map { ($0.path, Date(timeIntervalSince1970: $0.stamp.modified)) }, listing.unlisted.count)
+    }
+
+    private static func unread(_ file: VaultFolder.File) -> IndexRecord {
+        var record = IndexRecord(path: file.path, kind: DocumentKind.note.rawValue, title: IndexRecord.plainName(file.path), stamp: file.stamp)
+        (record.wasRead, record.isHiddenFromAI) = (false, true)
+        return record
     }
 
     private static func notes(in listing: VaultFolder.Listing) -> [VaultFolder.File] {
@@ -429,8 +490,11 @@ public actor NoteFiles {
     /// looked for may be in one of them.
     /// - Parameter tagged: notes with one of these tags come before the others.
     func look(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil, tagged: [String] = []) async throws -> (answer: PersonAnswer, unread: Int) {
+        try await takeTurn()
+        defer { passTurn() }
+        try Task.checkCancellation()
         let root = try folder.root(), hidden = HiddenForPerson(vault, root)
-        let listing = try VaultFolder.list("", in: root)
+        let listing = try disk.list(root)
         let files = Self.notes(in: listing)
         // Nothing of a note that is gone stays in memory.
         let listed = Set(files.map(\.path))
@@ -439,7 +503,12 @@ public actor NoteFiles {
         for file in files {
             try Task.checkCancellation()
             if notes[file.path]?.stamp != file.stamp || notes[file.path]?.wasRead == false {
-                switch try await extractor.read(file.path, at: root.url(file.path)) {
+                let url = root.url(file.path)
+                // A search doesn't fetch a whole vault from iCloud. Its name counts.
+                let read = isLinked && disk.isAway(file) ? .record(Self.unread(file))
+                    : try await withTaskExecutorPreference(reading) { [disk] in try await disk.read(file.path, url) }
+                try Task.checkCancellation()
+                switch read {
                 case .record(var record):
                     if isLinked { record.title = IndexRecord.plainName(file.path) }
                     notes[file.path] = record
@@ -449,7 +518,8 @@ public actor NoteFiles {
             }
             if let note = notes[file.path], !note.isCompanion { found.append(note) }
         }
-        let unread = listing.unlisted.count + found.count { $0.hash.isEmpty }
+        // Not one that is too long or no text: it would be so at every question.
+        let unread = listing.unlisted.count + found.count { !$0.wasRead }
         let query = IndexQuery.forPerson(text) { key in found.contains { $0.props.contains { $0.key == key } } }
         let matcher = TextMatcher(forPerson: query.terms)
         var answer = PersonAnswer(terms: query.terms)

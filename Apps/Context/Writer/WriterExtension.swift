@@ -594,11 +594,12 @@ final class WriterExtension: EditorExtension {
 
     static func privacy(for view: ContextTextView) -> WriterPrivacy {
         func editor() -> OpenEditor? { view.heldPage?.openEditor }
+        func place() -> OpenNotes.Place? { editor().flatMap { e in e.note.map(e.notes.place) } }
         return WriterPrivacy(.init(
             text: { [weak view] in view?.textStorage?.string },
-            file: { editor().flatMap { e in e.note.flatMap { e.notes.url(of: $0) } } },
+            file: { place()?.file },
             vault: { editor()?.notes.workspace().vault },
-            hasNote: { editor()?.note != nil }))
+            hasNote: { place().map { $0 != .unknown } ?? false }))
     }
 }
 

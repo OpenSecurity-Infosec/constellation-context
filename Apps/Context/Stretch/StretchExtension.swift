@@ -554,7 +554,7 @@ final class StretchExtension: EditorExtension {
         asking?.task.cancel()
         self.session?.message = nil
         guard let vault else { return }
-        let editor = view.heldPage?.openEditor, file = session.note.flatMap { editor?.notes.url(of: $0) }, note = session.note
+        let editor = view.heldPage?.openEditor, file = session.note.flatMap { editor?.notes.place(of: $0).file }, note = session.note
         let sent = Self.covered(session.range, of: view.string, page: session.page, original: session.original)
         let refusal: @Sendable () async -> AIActionError? = { [weak self] in
             guard await self?.mayAsk(about: note) == true else { return .privateNote }

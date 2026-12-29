@@ -106,6 +106,8 @@ final class OpenNotes: NSObject {
     var saveLinked: ((LibraryItemID) -> Void)?
     /// Starts reading a linked note again through its connector.
     var readLinked: ((LibraryItemID) -> Void)?
+    /// Where a linked note's file is.
+    var linkedPlace: ((VaultNoteRef) -> Place)?
     /// What a linked vault is called.
     var vaultName: ((String) -> String?)?
 
@@ -461,7 +463,24 @@ final class OpenNotes: NSObject {
         if case .linked(let ref) = id { ref.vaultID == Workspace.baseSourceID } else { true }
     }
 
-    /// Nil for a linked note.
+    /// Where a note is, for the question whether an AI may have it.
+    enum Place: Equatable {
+        case file(URL)
+        /// Its vault has no files, or it has none yet.
+        case nowhere
+        /// Nobody can say, so no AI gets it.
+        case unknown
+
+        var file: URL? { if case .file(let url) = self { url } else { nil } }
+    }
+
+    /// Of a linked note too, which may be in a folder no AI sees.
+    func place(of id: LibraryItemID) -> Place {
+        if case .linked(let ref) = id, !Self.isLocal(id) { return linkedPlace?(ref) ?? .unknown }
+        return url(of: id).map(Place.file) ?? .nowhere
+    }
+
+    /// Nil for a linked note: `place` knows.
     func url(of id: LibraryItemID) -> URL? {
         switch id {
         case .note(let pad, let note): workspace().store(for: pad).file(id: note)?.url

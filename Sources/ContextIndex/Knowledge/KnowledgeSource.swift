@@ -68,14 +68,15 @@ public struct SourceCard: Identifiable, Equatable, Sendable {
     /// What this source is asked. Its own tags say whom to ask, and are not
     /// words to look for: a vault about clients need not write `#client` in
     /// every note. `#client` is typed as `#client`, `#client/acme` or
-    /// `tag:client`, and of `#client/acme` the word `acme` is looked for.
+    /// `tag:client`, also in brackets, and of `#client/acme` the word `acme` is
+    /// looked for. In quotes it is a word like any other.
     func question(_ text: String) -> (words: String, tags: [String]) {
         let own = tags.map(Self.plain).filter { !$0.isEmpty }
         var words: [String] = [], typed: [String] = []
         for token in IndexQuery.tokenize(text) where !token.text.isEmpty {
-            let isTag = token.text.hasPrefix("#"), isFilter = token.text.lowercased().hasPrefix("tag:")
-            let tag = Self.plain(isFilter ? String(token.text.dropFirst("tag:".count)) : token.text)
-            guard isTag || isFilter, let known = own.filter({ tag == $0 || tag.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }) else {
+            let text = token.text.drop { "([{<“„‘'«".contains($0) }
+            let isTag = text.hasPrefix("#"), isFilter = text.lowercased().hasPrefix("tag:")
+            guard !token.isQuoted, isTag || isFilter, let (tag, known) = Self.typed(String(isFilter ? text.dropFirst("tag:".count) : text), among: own) else {
                 words.append(IndexQuery.typed(token))
                 continue
             }
@@ -85,10 +86,18 @@ public struct SourceCard: Identifiable, Equatable, Sendable {
         return (words.joined(separator: " "), typed)
     }
 
+    /// The tag, and the one of its own that it is or is under.
+    private static func typed(_ text: String, among own: [String]) -> (tag: String, own: String)? {
+        let tag = plain(text)
+        // "#client's" too, unless there is a tag like that.
+        let ways = [tag] + ["'s", "’s"].filter(tag.hasSuffix).map { String(tag.dropLast($0.count)) }
+        return ways.lazy.compactMap { way in own.filter { way == $0 || way.hasPrefix($0 + "/") }.max { $0.count < $1.count }.map { (way, $0) } }.first
+    }
+
     private static func plain(_ tag: String) -> String {
         let name = IndexQuery.fold(tag).drop { $0 == "#" }
         // What a sentence puts behind a tag.
-        return String(name.reversed().drop { ",.;:!?/".contains($0) }.reversed())
+        return String(name.reversed().drop { ",.;:!?/)]}>”“’'»…".contains($0) }.reversed())
     }
 }
 
@@ -177,26 +186,38 @@ public struct SourceAsker: Sendable {
     /// stops them all, and nothing comes any more.
     public func ask(_ text: String, _ sources: [any KnowledgeSource]) -> AsyncStream<Event> {
         AsyncStream { stream in
+            // The clocks don't wait for the asking: whatever holds it up, it is
+            // said in time.
+            let asked = sources.map { source in
+                let isDone = OSAllocatedUnfairLock(initialState: false)
+                let clock = Task(priority: .userInitiated) {
+                    guard (try? await wait(limit)) != nil else { return }
+                    isDone.withLock { if !$0 { stream.yield(.late(source.card.id)) } }
+                }
+                return (source: source, isDone: isDone, clock: clock)
+            }
             // Behind the search of the Context vault, which nobody waits longer
             // for because of these.
             let work = Task(priority: .utility) {
                 await withTaskGroup(of: Void.self) { group in
-                    for source in sources { group.addTask { await one(source, text, stream) } }
+                    for (source, isDone, clock) in asked {
+                        group.addTask {
+                            await one(source, text, isDone, stream)
+                            clock.cancel()
+                        }
+                    }
                 }
                 stream.finish()
             }
-            stream.onTermination = { _ in work.cancel() }
+            stream.onTermination = { _ in
+                work.cancel()
+                asked.forEach { $0.clock.cancel() }
+            }
         }
     }
 
-    private func one(_ source: any KnowledgeSource, _ text: String, _ stream: AsyncStream<Event>.Continuation) async {
+    private func one(_ source: any KnowledgeSource, _ text: String, _ isDone: OSAllocatedUnfairLock<Bool>, _ stream: AsyncStream<Event>.Continuation) async {
         let id = source.card.id, began = now()
-        let isDone = OSAllocatedUnfairLock(initialState: false)
-        let clock = Task {
-            guard (try? await wait(limit)) != nil else { return }
-            isDone.withLock { if !$0 { stream.yield(.late(id)) } }
-        }
-        defer { clock.cancel() }
         let answer: Event
         do { answer = .answered(id, try await source.find(text), took: now() - began) } catch {
             answer = .failed(id, SourceTrouble.words(for: error))

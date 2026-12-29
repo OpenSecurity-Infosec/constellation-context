@@ -6,14 +6,20 @@ import Foundation
 /// any other is asked through its own search. Nothing is written anywhere: the
 /// text of a folder's notes is only in memory, until `forget()`.
 ///
-/// Everything that asks the disk is done on a queue of its own. A drive that is
-/// gone can hold a thread for minutes, and then it holds only this one.
+/// Everything that asks the disk is done on threads of its own: one for where
+/// the folder is, one for what is in it, one for its notes and one for showing
+/// a note. A drive that is gone can hold a thread for minutes, and then it holds
+/// one of these, however often the vault is asked.
 public actor LinkedVaultSource: KnowledgeSource {
     public nonisolated let card: SourceCard
     private let base: BaseVault
     private let connect: @Sendable () -> (any VaultConnector)?
     private let resolve: @Sendable (URL) -> String?
-    private var notes: NoteFiles?
+    private let disk: NoteDisk
+    /// Kept as long as the source: a new one for a folder that hangs would hold
+    /// one more thread each time.
+    private var notes: (folder: URL, files: NoteFiles)?
+    private let showing = OwnThread("context.knowledge.show")
 
     private let queue = DispatchSerialQueue(label: "context.knowledge.linked", qos: .userInitiated)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
@@ -24,12 +30,28 @@ public actor LinkedVaultSource: KnowledgeSource {
     ///   can change. It may read the Keychain, so never on the main thread.
     ///   `resolve` gives the real path of a folder; tests have their own.
     public init(_ card: SourceCard, base: BaseVault, resolve: (@Sendable (URL) -> String?)? = nil, connect: @escaping @Sendable () -> (any VaultConnector)?) {
-        (self.card, self.base, self.connect) = (card, base, connect)
+        self.init(card, base: base, resolve: resolve, disk: NoteDisk(), connect: connect)
+    }
+
+    init(_ card: SourceCard, base: BaseVault, resolve: (@Sendable (URL) -> String?)? = nil, disk: NoteDisk, connect: @escaping @Sendable () -> (any VaultConnector)?) {
+        (self.card, self.base, self.disk, self.connect) = (card, base, disk, connect)
         self.resolve = resolve ?? { VaultFolder.realPath($0) }
     }
 
-    /// For reading one of its notes.
-    public func vault() -> (any VaultConnector)? { connect() }
+    /// For reading one of its notes, on a thread of the vault's own.
+    public nonisolated func read<Answer: Sendable>(_ work: @Sendable ((any VaultConnector)?) async -> Answer) async -> Answer {
+        let vault = await vault()
+        return await withTaskExecutorPreference(showing) { await work(vault) }
+    }
+
+    private func vault() -> (any VaultConnector)? { connect() }
+
+    private func files(in folder: URL) -> NoteFiles {
+        if let notes, notes.folder == folder { return notes.files }
+        let files = NoteFiles(linked: folder, base: base, disk: disk)
+        notes = (folder, files)
+        return files
+    }
 
     /// Links followed: is its folder in the Context vault?
     public func isInContext() -> Bool {
@@ -50,7 +72,7 @@ public actor LinkedVaultSource: KnowledgeSource {
             let notes = try await vault.list()
             return SourceStanding(count: notes.count, newest: notes.compactMap(\.modified).max())
         }
-        let files = notes ?? NoteFiles(linked: folder, base: base)
+        let files = files(in: folder)
         let (paths, unread) = try await Self.found { try await files.list() }
         let own = paths.filter { vault.file(of: VaultNoteRef(vaultID: card.id, noteID: $0.path)) != nil }
         return SourceStanding(count: own.count, newest: own.map(\.modified).max(), unread: unread)
@@ -65,10 +87,10 @@ public actor LinkedVaultSource: KnowledgeSource {
     }
 
     /// Lets go of the notes that were read.
-    public func forget() { notes = nil }
+    public func forget() async { await notes?.files.forget() }
 
     /// For tests.
-    var isHolding: Bool { notes != nil }
+    var isHolding: Bool { get async { await notes?.files.held.isEmpty == false } }
 
     public func find(_ text: String) async throws -> SourceAnswer {
         guard let vault = connect() else { throw Self.unknown }
@@ -97,8 +119,7 @@ public actor LinkedVaultSource: KnowledgeSource {
     }
 
     private func find(_ text: String, _ tags: [String], in folder: URL, of vault: any VaultConnector) async throws -> SourceAnswer {
-        let files = notes ?? NoteFiles(linked: folder, base: base)
-        notes = files
+        let files = files(in: folder)
         let (answer, unread) = try await Self.found { try await files.look(text, tagged: tags) }
         // Without words it is a list of the newest, which can be longer.
         let hits = answer.hits.filter { vault.file(of: VaultNoteRef(vaultID: card.id, noteID: $0.path)) != nil }.prefix(tags.isEmpty ? answer.hits.count : Self.mostHits).map { hit in

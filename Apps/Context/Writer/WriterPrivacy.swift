@@ -18,7 +18,8 @@ final class WriterPrivacy {
         var text: () -> String?
         var file: () -> URL?
         var vault: () -> BaseVault?
-        /// False when the page shows no note of the vault.
+        /// False when the page shows no note, or one that nobody knows the
+        /// place of.
         var hasNote: () -> Bool
     }
 
@@ -62,6 +63,7 @@ final class WriterPrivacy {
     /// may have made it private a moment ago, and the page doesn't show that
     /// yet. True for a page that has no file so far.
     func mayReadFile() async -> Bool {
+        guard source.hasNote() else { return false }
         guard let file = source.file(), let vault = source.vault() else { return true }
         return await Task.detached(priority: .userInitiated) {
             guard FileManager.default.fileExists(atPath: file.path) else { return true }
