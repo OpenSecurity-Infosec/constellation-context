@@ -591,26 +591,32 @@ extension AgentTurn {
         var out: [ByteEdit] = []
         for (key, group) in Dictionary(grouping: here, by: \.spot.text).sorted(by: { $0.key < $1.key }) {
             var edits = group.map(edit).sorted { $0.range.lowerBound < $1.range.lowerBound }
-            let base = text(key)
+            let base = text(key), isSame = base == bytes
             // A line that is filled in goes along with the line it is for when
             // that was moved, also when it was written on in there.
             let filled = Set(group.filter { $0.from?.isEmpty == false }.map(\.id))
             var moved: [ByteEdit] = []
-            if !filled.isEmpty, base != bytes {
-                let lost = Set(TextMerge.rebase(edits, from: base, to: bytes, joined: false).filter(\.conflicts).flatMap(\.changes)).intersection(filled)
+            func isBelowAnother(_ there: ByteEdit) -> Bool {
+                !there.conflicts && !filled.isDisjoint(with: there.changes)
+                    && group.contains { there.changes == [$0.id] && TextMerge.isBelowAnother(edit($0), at: there, from: base, to: bytes) }
+            }
+            if !filled.isEmpty, !isSame {
+                let lost = Set(TextMerge.rebase(edits, from: base, to: bytes, joined: false).filter { $0.conflicts || isBelowAnother($0) }.flatMap(\.changes)).intersection(filled)
                 moved = edits.filter { lost.isSuperset(of: $0.changes) }.compactMap { TextMerge.atMovedLine($0, from: base, to: bytes) }
-                // Written on in there it goes to the end of the line. Where that
-                // meets another edit, two lines were made one, and it clashes.
-                let wider = Set(moved.filter { one in edits.contains { $0.changes == one.changes && $0.range.count < one.range.count } }.flatMap(\.changes))
-                if !wider.isEmpty {
+                // It goes to the end of the line there. Where that meets another
+                // edit, two lines were made one, and it clashes.
+                if !moved.isEmpty, edits.count > 1 {
                     let all = moved, moving = Set(all.flatMap(\.changes))
-                    let others = all + TextMerge.rebase(edits.filter { moving.isDisjoint(with: $0.changes) }, from: base, to: bytes, joined: false).filter { !$0.conflicts }
-                    moved.removeAll { one in !wider.isDisjoint(with: one.changes) && others.contains { $0.changes != one.changes && meets($0.range, one.range) } }
+                    let others = all + TextMerge.rebase(edits.filter { moving.isDisjoint(with: $0.changes) }, from: base, to: bytes, joined: false).filter { !$0.conflicts && !isBelowAnother($0) }
+                    moved.removeAll { one in others.contains { $0.changes != one.changes && meets($0.range, one.range) } }
                 }
                 let found = Set(moved.flatMap(\.changes))
                 edits.removeAll { found.isSuperset(of: $0.changes) }
             }
-            for edit in TextMerge.rebase(edits, from: base, to: bytes, joined: joined) + moved where !joined || !out.contains(where: { meets($0.range, edit.range) }) { out.append(edit) }
+            for var edit in TextMerge.rebase(edits, from: base, to: bytes, joined: joined) + moved where !joined || !out.contains(where: { meets($0.range, edit.range) }) {
+                if !isSame, isBelowAnother(edit) { edit.conflicts = true }
+                out.append(edit)
+            }
         }
         return out.sorted { $0.range.lowerBound < $1.range.lowerBound }
     }

@@ -317,6 +317,31 @@ import Testing
         }
     }
 
+    /// "ask Tom" stands in another line too, and that one is there as it was.
+    @Test func whatIsBelowALineIsNeverBelowAnother() throws {
+        let b = TurnBench(), now = "no Friday: 40\nprice\nwho owns the box? ask Tom\nask Tom, ok"
+        try b.put("no Friday\nwho owns the box? ask Tom\nprice\nask Tom")
+        try add([("ask Tom", "On call.", 42)], b)
+        try b.put(now)
+        let marks = Workspace.agentMarks(for: path, in: now, turns: [try #require(try b.ws.agentTurn("t-1"))])
+        #expect(marks.filter { !$0.isConflicted }.map { (now as NSString).substring(with: $0.range) } == ["ask Tom, ok"])
+        try b.run(.keep(turn: "t-1"))
+        #expect(try b.text() == now + "\nOn call.")
+    }
+
+    /// One line went to the end of another that was written in, and both have
+    /// something below. What the page shows can be kept.
+    @Test func thePageShowsWhatKeepTakes() throws {
+        let b = TurnBench(), now = "Call\nso start Jan 11 who owns the box? ask Tom\nweb app\nmore\n"
+        try b.put("Call\nstart Jan 11\nweb app\nwho owns the box? ask Tom\nmore\n")
+        try add([("start Jan 11", "Two weeks.", nil), ("who owns the box? ask Tom", "Tom does.", nil)], b)
+        try b.put(now)
+        let shown = Workspace.agentMarks(for: path, in: now, turns: [try #require(try b.ws.agentTurn("t-1"))]).filter { !$0.isConflicted }.map(\.change)
+        #expect(shown == [0])
+        #expect(try b.run(.keep(turn: "t-1", changes: Set(shown))).conflicts.isEmpty)
+        #expect(try b.text() == now.replacingOccurrences(of: "ask Tom", with: "ask Tom\nTwo weeks."))
+    }
+
     /// Two lines made one far from where either was: nobody knows which goes first.
     @Test func twoMovedLinesMadeOneAsk() throws {
         let b = TurnBench()

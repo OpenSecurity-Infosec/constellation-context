@@ -352,6 +352,17 @@ enum TextMerge {
         text.split(separator: 0x0A, omittingEmptySubsequences: false).filter { ($0.last == 0x0D ? $0.dropLast() : $0).elementsEqual(line) }.map(\.startIndex)
     }
 
+    /// Whether an edit that adds lines below a line was put (`there`) below another
+    /// line of the old text, which has its words too and is there as it was: "Tom"
+    /// was moved or changed, and "ask Tom" is what it is below now.
+    static func isBelowAnother(_ edit: ByteEdit, at there: ByteEdit, from old: [UInt8], to new: [UInt8]) -> Bool {
+        guard linesBelow(edit, in: old) != nil else { return false }
+        let line = new[lineStart(there.range.lowerBound, in: new)..<there.range.upperBound]
+        guard !line.elementsEqual(old[lineStart(edit.range.lowerBound, in: old)..<edit.range.upperBound]) else { return false }
+        let was = places(ofLine: line, in: old).count
+        return was > 0 && places(ofLine: line, in: new).count <= was
+    }
+
     /// Enough words, or letters, that no other line says them by chance.
     private static func isLong(_ words: [UInt8]) -> Bool {
         let text = String(decoding: words, as: UTF8.self)
