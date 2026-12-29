@@ -686,6 +686,12 @@ import Testing
         // One that comes in from outside goes along, but isn't in it.
         found = try await counted(boxes + [Self.arrow("x", 200, 60, 125, 100)])
         #expect(found.told == 2 && found.sent == 3)
+        // With words on it, it is still one, all of it in the circle or only its middle.
+        let label = SampleBoards.words("l", "who else?", 540, 180, order: "a9").replacingOccurrences(of: ##""containerId":null"##, with: ##""containerId":"x""##)
+        found = try await counted([Self.arrow("x", 485, 165, 130, 0), label])
+        #expect(found == (1, 2, "Plus the 1 shape in it, so it can draw back"))
+        found = try await counted([Self.arrow("x", 200, 190, 1000, 0), label])
+        #expect(found == (1, 2, "Plus the 1 shape in it, so it can draw back"))
         // Never "No shapes in it" while something goes.
         found = try await counted([Self.arrow("x", 200, 60, 125, 100)])
         #expect(found.told == 1 && found.sent == 1)
