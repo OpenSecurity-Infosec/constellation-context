@@ -247,14 +247,18 @@ final class NoteTableModel {
         }
         waitingRows.removeAll { new in found.contains { $0.path == new.row.path } || new.since < Date().addingTimeInterval(-30) }
         gone = gone.filter { path, since in since > Date().addingTimeInterval(-30) && found.contains { $0.path == path } }
-        var rows = found.filter { gone[$0.path] == nil }
+        // A new row waits here as it was made, so what was done in it since
+        // has to go on it as well.
+        var rows = found.filter { gone[$0.path] == nil } + waitingRows.map(\.row)
+        let changed = Dictionary(grouping: waiting, by: \.key.path)
         for index in rows.indices {
-            for column in rows[index].values.keys {
-                if let change = waiting[Cell(path: rows[index].path, column: column)] { rows[index].values[column] = change.values }
-            }
+            for (cell, change) in changed[rows[index].path] ?? [] { rows[index].values[cell.column] = change.values }
         }
-        return rows + waitingRows.map(\.row)
+        return rows
     }
+
+    /// The index hasn't read that new note yet.
+    func isWaitingForIndex(_ path: String) -> Bool { waitingRows.contains { $0.row.path == path } }
 
     /// More of a long table.
     var hidden: Int {

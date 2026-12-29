@@ -319,6 +319,49 @@ final class JoinedPage {
         }
     }
 
+    /// The same for a row that was dropped a moment ago, and that the index
+    /// hasn't heard of at all when the table asks again.
+    @Test(arguments: ["kept", "typed", "guesses kept"]) func aNewRowStaysAsItIsWhenTheIndexIsBehind(how: String) async throws {
+        // On a busy machine the index may be there first: then once more.
+        for _ in 0..<4 {
+            let p = try await JoinedPage()
+            defer { p.close() }
+            p.letGo(await p.holdPhoto())
+            let cell = try p.cell(Self.door), status = try p.shown(Self.door, "status")
+            #expect(try p.shown(Self.door) == "High?" && status == "Open?")
+            switch how {
+            case "kept":
+                try Data(p.drop.table.read(cell.path).replacingOccurrences(of: "severity: High", with: "severity: Low").utf8).write(to: p.desk.vault.url(forRelativePath: cell.path))
+                p.model.kept(cell, ["Low"])
+            case "typed": #expect(p.model.set("Low", cell))
+            default: p.model.keepGuesses(of: cell.path)
+            }
+            let expected = how == "guesses kept" ? "High" : "Low"
+            #expect(try p.shown(Self.door) == expected)
+            p.model.load()
+            #expect(await p.drop.until { !p.model.isLoading })
+            #expect(try p.shown(Self.door) == expected)
+            if p.model.isWaitingForIndex(cell.path) { return }
+        }
+        Issue.record("the index was always there first, so this proves nothing")
+    }
+
+    /// And for a word typed in a cell that was empty in the new row.
+    @Test func anEmptyCellOfANewRowKeepsWhatIsTyped() async throws {
+        for turn in 1...4 {
+            let p = try await JoinedPage()
+            defer { p.close() }
+            #expect(p.model.add("Guest network"))
+            let cell = try p.cell("Guest network")
+            #expect(try p.shown("Guest network").isEmpty && p.model.set("Low", cell), "\(turn)")
+            p.model.load()
+            #expect(await p.drop.until { !p.model.isLoading })
+            #expect(try p.shown("Guest network") == "Low")
+            if p.model.isWaitingForIndex(cell.path) { return }
+        }
+        Issue.record("the index was always there first, so this proves nothing")
+    }
+
     /// A trusted AI wrote in a dropped row: ⌘Z must not take its words away.
     @Test func aRowAnAIHasSavedInIsNotTakenBack() async throws {
         let p = try await JoinedPage(), ai = try await ToolAI(p.desk.vault.root, may: "writes")
