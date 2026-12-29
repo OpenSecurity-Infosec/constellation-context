@@ -35,8 +35,9 @@ public struct FillInPassage: Equatable, Sendable {
 /// A note as it is read before anything is added: the person's rough lines,
 /// what was said on a call when that stands in the note, and the rest.
 ///
-/// Only lines with times on them are taken for a transcript, and only several
-/// of them. Every other line counts as the person's own words.
+/// Only what says so itself is taken for a transcript: lines with a time and
+/// who said it, lines as the apps for calls write them, or what stands below a
+/// heading that calls it one. Every other line counts as the person's own words.
 public struct FillInPage: Equatable, Sendable {
     public private(set) var rough: [FillInLine] = []
     public private(set) var spoken: [FillInPassage] = []
@@ -170,7 +171,8 @@ public struct FillInPage: Equatable, Sendable {
 
 /// What was said on a call, as the apps that write it down hand it over:
 /// `[00:14:05] Tom: …`, `14:32 Tom: …`, `Tom (14:32): …`, `Tom  14:05` with the
-/// words below, and the two files that captions come in.
+/// words below, and the two files that captions come in. Below a heading that
+/// says "Transcript", `Tom: …` will do.
 enum Transcript {
     struct Found: Equatable {
         var passages: [FillInPassage] = []
@@ -180,12 +182,15 @@ enum Transcript {
 
     struct Stamp: Equatable {
         var speaker: String?
-        /// As it is written, without a fraction.
+        /// As it is written, without a fraction. Empty when it has none.
         var time: String
         var seconds: Int
         /// It has hours, minutes and seconds.
         var isLong: Bool
         var words: String
+        /// In brackets, with seconds, or as captions have it. Nobody types a
+        /// time like that by hand.
+        var isMarked = false
     }
 
     private struct Turn {
@@ -196,13 +201,19 @@ enum Transcript {
 
     /// `lines` are the note's, without their marks.
     static func find(_ lines: [String], kinds: [FillInPage.Kind], in note: String? = nil, path: String? = nil) -> Found {
-        var found = Found(), run: [Turn] = [], isNamed = false, takesMore = false, cues: [Int] = []
+        var found = Found(), run: [Turn] = [], isNamed = false, isTitle = false, takesMore = false, cues: [Int] = []
 
         func close() {
             defer { run = []; takesMore = false }
-            // An agenda has times too. That is the person's.
-            guard isNamed && !run.isEmpty || run.count >= 3 || run.count == 2 && run.allSatisfy({ $0.stamp.speaker != nil }), let first = run.first?.stamp else { return }
-            let isCounted = first.isLong ? first.seconds < 3600 && first.time.hasPrefix("0") : first.seconds < 60
+            // An agenda has times too, and so has what someone wrote down while
+            // the call went on. That is the person's.
+            let named = run.count { $0.stamp.speaker != nil }, marked = run.count { $0.stamp.isMarked }
+            guard isNamed && !run.isEmpty || named >= 2 && named * 3 >= run.count * 2 || marked >= 3 && marked * 3 >= run.count * 2 else { return }
+            // Below a title a list of "Scope: …" may be meant. In a call
+            // someone speaks again.
+            if isTitle, run.allSatisfy(\.stamp.time.isEmpty), Set(run.compactMap(\.stamp.speaker)).count == run.count { return }
+            let first = run.first { !$0.stamp.time.isEmpty }?.stamp
+            let isCounted = first.map { $0.isLong ? $0.seconds < 3600 && $0.time.hasPrefix("0") : $0.seconds < 60 } ?? false
             for turn in run {
                 found.lines.formUnion(turn.lines)
                 guard turn.words.contains(where: \.isLetter) else { continue }
@@ -215,6 +226,7 @@ enum Transcript {
             case .title, .heading:
                 close()
                 isNamed = line.range(of: "transcript|transkript|mitschrift", options: [.regularExpression, .caseInsensitive]) != nil
+                isTitle = kinds[i] == .title
                 cues = []
                 continue
             case .nothing:
@@ -235,6 +247,9 @@ enum Transcript {
                 if let last = run.last, stamp.seconds < last.stamp.seconds { close() }
                 run.append(Turn(stamp: stamp, lines: cues + [i], words: stamp.words))
                 takesMore = stamp.words.isEmpty || isNamed
+            } else if isNamed, run.last?.stamp.time.isEmpty != false, let (name, words) = named(line.replacing(/^[-*+][ \t]+/, with: "")) {
+                run.append(Turn(stamp: Stamp(speaker: name, time: "", seconds: run.last?.stamp.seconds ?? 0, isLong: false, words: words), lines: cues + [i], words: words))
+                takesMore = true
             } else if takesMore, var turn = run.last {
                 // Captions have the name with the words.
                 if turn.words.isEmpty, turn.stamp.speaker == nil, let (name, words) = named(line) {
@@ -255,6 +270,7 @@ enum Transcript {
     }
 
     private static func title(_ stamp: Stamp, isCounted: Bool) -> String {
+        guard !stamp.time.isEmpty else { return stamp.speaker ?? "The transcript" }
         guard isCounted else { return stamp.speaker.map { "\($0) at \(stamp.time)" } ?? "At \(stamp.time)" }
         let minutes = stamp.seconds / 60, hours = minutes / 60
         func count(_ number: Int, _ word: String) -> String { "\(number) \(word)\(number == 1 ? "" : "s")" }
@@ -268,14 +284,14 @@ enum Transcript {
         let line = line.trimmingCharacters(in: .whitespaces)
         guard line.contains(":"), line.contains(where: \.isNumber) else { return nil }
         let item = line.prefixMatch(of: /[-*+][ \t]+/).map { String(line[$0.range.upperBound...]) } ?? line
-        if let match = item.wholeMatch(of: /([0-9]{1,2}(?::[0-9]{2}){1,2})(?:[.,][0-9]{1,3})?[ \t]*-->[ \t]*[0-9:.,]+.*/) { return stamp(String(match.1), nil, "") }
+        if let match = item.wholeMatch(of: /([0-9]{1,2}(?::[0-9]{2}){1,2})(?:[.,][0-9]{1,3})?[ \t]*-->[ \t]*[0-9:.,]+.*/) { return stamp(String(match.1), nil, "", isMarked: true) }
         if let match = item.wholeMatch(of: /[\[(]?([0-9]{1,2}(?::[0-9]{2}){1,2})(?:\.[0-9]{1,3})?(?:[ \t]?([AaPp][Mm])(?![\p{L}]))?[\])]?[ \t]*(?:[-–—][ \t]+)?(.*)/) {
             let rest = String(match.3)
             // "10:00-12:00" is a span, and "8:30ish" is no stamp.
             guard rest.isEmpty || rest.first?.isLetter == true && !item.hasPrefix(String(match.1) + String(rest.prefix(1))) || "\"“‘'(…".contains(rest.first ?? " ") else { return nil }
-            let half = match.2.map(String.init)
-            if let (name, words) = named(rest) { return stamp(String(match.1), half, words, name) }
-            return stamp(String(match.1), half, rest)
+            let half = match.2.map(String.init), isMarked = item.hasPrefix("[") || item.hasPrefix("(") || match.1.count { $0 == ":" } == 2
+            if let (name, words) = named(rest) { return stamp(String(match.1), half, words, name, isMarked: isMarked) }
+            return stamp(String(match.1), half, rest, isMarked: isMarked)
         }
         if let match = item.wholeMatch(of: /(\p{L}[\p{L}.'’ \-]{0,40}?)[ \t]*[\[(]([0-9]{1,2}(?::[0-9]{2}){1,2})(?:[ \t]?([AaPp][Mm]))?[\])][ \t]*:?[ \t]*(.*)/), isName(String(match.1)) {
             return stamp(String(match.2), match.3.map(String.init), String(match.4), String(match.1))
@@ -286,14 +302,14 @@ enum Transcript {
         return nil
     }
 
-    private static func stamp(_ time: String, _ half: String?, _ words: String, _ speaker: String? = nil) -> Stamp? {
+    private static func stamp(_ time: String, _ half: String?, _ words: String, _ speaker: String? = nil, isMarked: Bool = false) -> Stamp? {
         var parts = time.split(separator: ":").compactMap { Int($0) }
         guard parts.count >= 2, parts.dropFirst().allSatisfy({ $0 < 60 }) else { return nil }
         let isLong = parts.count == 3
         if let half = half?.lowercased() { parts[0] = parts[0] % 12 + (half == "pm" ? 12 : 0) }
         // With am or pm the first number is an hour, however short it is.
         let seconds = isLong ? parts[0] * 3600 + parts[1] * 60 + parts[2] : (parts[0] * 60 + parts[1]) * (half == nil ? 1 : 60)
-        return Stamp(speaker: speaker?.trimmingCharacters(in: .whitespaces), time: time + (half.map { " " + $0.lowercased() } ?? ""), seconds: seconds, isLong: isLong, words: words.trimmingCharacters(in: .whitespaces))
+        return Stamp(speaker: speaker?.trimmingCharacters(in: .whitespaces), time: time + (half.map { " " + $0.lowercased() } ?? ""), seconds: seconds, isLong: isLong, words: words.trimmingCharacters(in: .whitespaces), isMarked: isMarked)
     }
 
     /// `Tom: Nothing before eight.`

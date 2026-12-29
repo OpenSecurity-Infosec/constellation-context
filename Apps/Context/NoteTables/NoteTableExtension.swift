@@ -827,7 +827,7 @@ final class NoteTableExtension: EditorExtension {
     /// scrolled on by as much as they need, and there it is.
     private func makeWay() {
         guard !linked.isHidden, let clip = textView?.enclosingScrollView?.contentView else { return }
-        let room = textView?.heldPage.map { HeldRow.room($0.rows) } ?? 0, bottom = clip.bounds.maxY
+        let room = textView?.heldPage?.room ?? 0, bottom = clip.bounds.maxY
         let isUnder = room > 0 && linked.frame.maxY > bottom - room + 0.5 && linked.frame.minY < bottom
         guard isUnder != isUnderPills else { return }
         isUnderPills = isUnder

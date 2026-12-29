@@ -5,7 +5,11 @@ enum FillInFeature: Feature {
     static let menuID = "fillIn.start"
 
     static func install(_ host: FeatureHost) {
-        host.addNoteMenuItem(FeatureMenuItem(id: menuID, title: "Fill In My Lines") { FillIn.start(in: $0.promptInUse) })
+        host.addNoteMenuItem(FeatureMenuItem(id: menuID, title: "Fill In My Lines") { controller in
+            // Never on a note that nobody sees.
+            controller.showForPrompt()
+            FillIn.start(in: controller.promptInUse)
+        })
         host.addPromptCommand(PromptCommand(words: FillIn.words) { FillIn.start(in: $0) })
     }
 }

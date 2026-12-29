@@ -13,7 +13,7 @@ public enum FillInError: Error, Equatable, Sendable {
     public var message: String {
         switch self {
         case .noLines: "There are no lines here to fill in. Type a few first, each on its own line."
-        case .noSources: "There is nothing to fill your lines in from. Paste the call’s transcript into this note, or link a note that knows more."
+        case .noSources: "There is nothing to fill your lines in from. Paste the call’s transcript into this note, with a time or a name on each line, or link a note that knows more."
         case .tooLong: "This note is too long for one run. In Settings → Models you can give “Write in a note” more tokens."
         case .unusable: "The AI’s answer couldn’t be used. Your note is as it was."
         case .nothingMissing: "Nothing to add: what the AI may see says no more than your lines."
@@ -143,7 +143,8 @@ public struct NoteFiller: Sendable {
         // below it, for what goes there would be about the password.
         let covered = textGuard.cover(note), page = FillInPage(covered)
         let numbers = Self.numbers(of: page.rough, in: note, isInStep: FillInPage.lines(covered).count == FillInPage.lines(note).count)
-        let lines = page.rough.filter { numbers[$0.number] != nil && !added.contains($0.text.trimmingCharacters(in: .whitespaces)) }.prefix(Self.mostLines)
+        let labels = labels(note, covered)
+        let lines = page.rough.filter { numbers[$0.number] != nil && !labels.contains($0.number) && !added.contains($0.text.trimmingCharacters(in: .whitespaces)) }.prefix(Self.mostLines)
         guard !lines.isEmpty else { throw FillInError.noLines }
         let others = passages.filter { !textGuard.isPrivate($0.words) }
         guard !page.spoken.isEmpty || !others.isEmpty else { throw FillInError.noSources }
@@ -178,6 +179,26 @@ public struct NoteFiller: Sendable {
         return FillInReply(additions: additions.compactMap { addition in
             numbers[addition.line].map { FillInAddition(line: $0, sentences: addition.sentences) }
         }, model: reply.model)
+    }
+
+    /// The lines of the covered text that say of the next one that it is a
+    /// password. Nothing may come in between, or it is one no more.
+    private func labels(_ note: String, _ covered: String) -> Set<Int> {
+        guard covered != note else { return [] }
+        let now = FillInPage.lines(covered).map(\.text), own = FillInPage.lines(note).map(\.text)
+        func isEmpty(_ line: String) -> Bool { line.allSatisfy(\.isWhitespace) }
+        guard now.count == own.count else {
+            // A key over several lines. The app looks at each addition once
+            // more, so only what is plain is left out here.
+            return Set(now.indices.dropLast().filter { !textGuard.holdsMark(now[$0]) && textGuard.holdsMark(now[$0 + 1]) })
+        }
+        var out: Set<Int> = [], above: Int?
+        for i in now.indices where !isEmpty(own[i]) {
+            // Hidden only for what stands above it.
+            if let above, now[i] != own[i], textGuard.cover(own[i]) == own[i] { out.insert(above) }
+            above = i
+        }
+        return out
     }
 
     /// Which line of the note each of these is, by its number in the covered

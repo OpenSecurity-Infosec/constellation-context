@@ -98,7 +98,7 @@ final class FillDesk {
 
 @MainActor
 @Suite(.serialized) struct FillInTests {
-    private let filled = fillInNote
+    let filled = fillInNote
         .replacingOccurrences(of: "two weeks\n", with: "two weeks\nEnds Jan 22. Priya wants a first look at findings by Jan 15.\n")
         .replacingOccurrences(of: "**not** payroll\n", with: "**not** payroll\nPayroll runs at another company, so it is out of scope.\n")
         .replacingOccurrences(of: "8pm only\n", with: "8pm only\nThe call center is live until 8. Tom will be on call both weeks.\n")

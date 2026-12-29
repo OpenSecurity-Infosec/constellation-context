@@ -33,6 +33,11 @@ extension ContextWindowController {
         if !window.isKeyWindow { show() }
         prompt.open()
     }
+
+    /// Has the note of `promptInUse` on the screen.
+    func showForPrompt() {
+        if library.window?.isKeyWindow != true, !window.isKeyWindow { show() }
+    }
 }
 
 extension PromptEnvironment {

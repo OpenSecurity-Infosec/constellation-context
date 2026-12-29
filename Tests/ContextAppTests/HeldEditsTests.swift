@@ -197,7 +197,7 @@ import Testing
     @Test func whatDiffersIsShownInOnePiece() {
         func mark(_ text: String, _ find: String, _ replace: String) -> HeldMark {
             let text = text as NSString
-            return HeldMark(AgentMark(turn: "t", agent: "a", change: 0, why: "", range: text.range(of: find), replacement: replace, isConflicted: false), agent: "a", in: text)
+            return HeldMark(AgentMark(turn: "t", agent: "a", change: 0, why: "", range: text.range(of: find), named: text.range(of: find), replacement: replace, isConflicted: false), agent: "a", in: text)
         }
         let same = mark("one two three four", "one two three four", "one 2 three 4")
         #expect((same.oldText, same.new) == ("two three four", "2 three 4"))

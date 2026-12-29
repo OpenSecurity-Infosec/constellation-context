@@ -96,6 +96,30 @@ who owns the jump box? ask Tom
         #expect(rough("Day\n10:00-12:00 workshop\n13:00-14:00 lunch\n15:00-16:00 more").count == 3)
     }
 
+    /// Written while the call went on, with the time in front of each line.
+    @Test func whatThePersonTimedIsTheirs() {
+        let lines = ["14:02 Tom joins", "14:10 no tests before 8pm", "14:20 ask who owns the jump box", "14:31 next call Monday"]
+        #expect(rough("Larkspur call\n" + lines.joined(separator: "\n")) == lines)
+        #expect(FillInPage("Larkspur call\n" + lines.joined(separator: "\n")).spoken.isEmpty)
+        #expect(rough("Day\n9:00 stand-up\n10:30 call Tom\n14:00 review scope").count == 3)
+        // One of them with a name in front is no call yet.
+        #expect(rough("Day\n9:00 stand-up\n10:30 Tom: call back\n14:00 review scope").count == 3)
+        // A heading says what they are, and so do brackets and seconds.
+        for text in ["Call\n## Transcript\n" + lines.joined(separator: "\n"), "Call\n[0:01] hello\n[0:04] nothing before eight\n[0:09] fine", "Call\n00:00:01 hello\n00:00:04 nothing before eight\n00:00:09 fine"] {
+            #expect(FillInPage(text).rough.isEmpty && FillInPage(text).spoken.count >= 3, "\(text)")
+        }
+    }
+
+    @Test func aCallWithoutTimes() {
+        let page = FillInPage("Kickoff\nask Tom\n\n## Transcript\nTom: Nothing before eight.\nReally.\n\n**Ada:** Fine.\n- Tom: Bye.\n\n## Next\nScope: the lab")
+        #expect(page.rough.map(\.text) == ["ask Tom", "Scope: the lab"])
+        #expect(page.spoken.map { "\($0.title): \($0.words)" } == ["Tom: Nothing before eight. Really.", "Ada: Fine.", "Tom: Bye."])
+        // Only a heading says so, and a title only when someone speaks twice.
+        #expect(rough("Kickoff\nScope: web app\nTests: after eight\nOwner: Tom").count == 3)
+        #expect(rough("Notes on the transcript\nScope: web app\nTests: after eight").count == 2)
+        #expect(rough("Transcript\nTom: One.\nAda: Two.\nTom: Three.").isEmpty)
+    }
+
     @Test func otherWaysToWriteACallDown() {
         func said(_ text: String) -> [String] { FillInPage(text).spoken.map { "\($0.title): \($0.words)" } }
         #expect(said("Call\n**Tom** 14:05\nNothing before eight.\nReally.\n\n**Ada** 14:06\nFine.") == ["Tom at 14:05: Nothing before eight. Really.", "Ada at 14:06: Fine."])
@@ -203,6 +227,31 @@ who owns the jump box? ask Tom
         #expect(check([(2, text, [(1, "we finish on the twenty-second")])]).isEmpty)
     }
 
+    /// The same digits say another amount.
+    @Test func aNumberIsBackedOnlyByWhatItIsANumberOf() {
+        func holds(_ line: Int, _ text: String, _ from: [Int]) -> Bool { !check([(line, text, from.map { ($0, "") })]).isEmpty }
+        #expect(!holds(4, "Tests run for 8 weeks.", [5]))
+        #expect(!holds(4, "Tests run for 8 weeks.", [4, 5]))
+        #expect(!holds(4, "Tom will be on call for 8 weeks.", [5]))
+        #expect(!holds(2, "Ends in 11 weeks.", [1]))
+        #expect(!holds(2, "Ends Jan 11 at 22.", [1]))
+        #expect(!holds(4, "The call center is live until 8am.", [4]))
+        #expect(holds(4, "The call center is live until 8pm.", [4]) && holds(4, "The call center is live until 8 o'clock.", [4]) && holds(4, "The call center takes calls until 8:00.", [4]))
+        #expect(holds(2, "It runs for 2 weeks from January 11.", [1]))
+    }
+
+    @Test(arguments: [
+        ("It takes two or three weeks.", "Takes 2 to 3 weeks.", true), ("It takes two, maybe three weeks.", "Takes 2 weeks.", true), ("It takes two, maybe three weeks.", "Takes 2 days.", false),
+        ("The portal has 40 users.", "The portal has forty users.", true), ("The portal has 40 users.", "The portal has 40% of them.", false), ("How many users? Forty.", "There are 40 users.", true),
+        ("Leave port 443 open.", "Port 443 stays open.", true), ("It costs $400.", "It costs 400 dollars.", true), ("It costs $400.", "It takes 400 hours.", false),
+        ("We finish on the twenty-second.", "Ends on the 22.", true), ("Room 22 is ours on March 3.", "Meet in room 3.", false), ("Due by March 3, 2027.", "Due on 3 March 2027.", true),
+        ("Due by March 3 and not in April.", "Due by April 3.", false), ("It takes a week.", "Takes a month.", false), ("The risk is low.", "The risk is high.", false),
+        ("Um 20 Uhr geht es los.", "Beginn um 20 Uhr.", true), ("Es dauert zwei Wochen.", "Dauert 2 Tage.", false),
+    ])
+    func amountsInOtherWords(given: String, text: String, isBacked: Bool) {
+        #expect(FillInAmount.areBacked(text, by: given) == isBacked, "\(FillInAmount.all(in: text)) by \(FillInAmount.all(in: given))")
+    }
+
     @Test func aSentenceWithoutASourceIsLeftOut() {
         #expect(check([(2, "Ends Jan 22.", [])]).isEmpty)
         #expect(check([(2, "Ends Jan 22.", [(99, "we finish")])]).isEmpty)
@@ -257,6 +306,20 @@ who owns the jump box? ask Tom
         await #expect(throws: FillInError.nothingMissing) { try await filler(fake).fill(note) }
         let sent = String(describing: fake.seen.bodies)
         #expect(!sent.contains("hunter2") && sent.contains("[blacked out]"))
+    }
+
+    @Test func nothingComesBetweenAPasswordAndItsLabel() async throws {
+        let fake = FillFake(text: answer)
+        var filler = filler(fake)
+        // Only the line above says that it is one.
+        filler.textGuard = TextGuard(isPrivate: { _ in false }, cover: { $0.replacing(/(?m)^code:\n+[a-z]+$/, with: { "code:" + $0.output.dropFirst(5).filter { $0 == "\n" } + "[blacked out]" }) }, holdsMark: { $0.contains("[blacked out]") })
+        for gap in ["\n", "\n\n"] {
+            _ = try? await filler.fill(kickoff.replacingOccurrences(of: "tests after 8pm only", with: "code:" + gap + "swordfish"))
+            let sent = try #require((fake.seen.bodies.last?["messages"] as? [[String: Any]])?.last?["content"] as? String)
+            #expect(!sent.contains("swordfish") && sent.contains("code:"))
+            // Four lines are left to ask about.
+            #expect(sent.contains(#""line":4"#) && !sent.contains(#""line":5"#))
+        }
     }
 
     @Test func nothingPrivateGoes() async throws {

@@ -68,7 +68,7 @@ final class FilledText {
     func frame(_ text: NSPoint, width: CGFloat) -> NSRect {
         let height = height(width), left = max(2, text.x - Self.margin)
         let used = layout.usedRect(for: container).width.rounded(.up)
-        return NSRect(x: left, y: text.y - Self.pad, width: text.x + max(width - 92, min(used + 10, width + 6)) - left, height: height + 2 * Self.pad)
+        return NSRect(x: left, y: text.y - Self.pad, width: text.x + max(width - 48, min(used + 10, width + 6)) - left, height: height + 2 * Self.pad)
     }
 
     func place(_ start: NSPoint, width: CGFloat) {

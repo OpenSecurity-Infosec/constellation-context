@@ -134,7 +134,7 @@ final class HeldChip: NSView {
     }
 
     private lazy var nameSize = HeldFlag.size(mark.agent, open: false, isSmall: true)
-    private lazy var flagSizes = [false, true].map { HeldFlag.size(mark.agent, open: $0) }
+    private lazy var flagSizes = [false, true].map { HeldFlag.size(mark.agent, open: $0, isPlain: filled != nil) }
     func flagSize(open isOpen: Bool) -> NSSize { flagSizes[isOpen ? 1 : 0] }
 
     private var wordsWidth: CGFloat {
@@ -263,11 +263,14 @@ final class HeldFlag: NSView {
     var decide: ((_ keep: Bool) -> Void)?
 
     private let agent: String
+    /// On a line that is filled in: in the colors of the page and without a
+    /// name, which the row at the bottom has.
+    private let isPlain: Bool
     private let undo = NSButton(title: "Undo", target: nil, action: nil)
     private let keep = NSButton(title: "Keep", target: nil, action: nil)
 
-    init(_ agent: String) {
-        self.agent = agent
+    init(_ agent: String, isPlain: Bool = false) {
+        (self.agent, self.isPlain) = (agent, isPlain)
         super.init(frame: .zero)
         for (button, id) in [(undo, "held.undo"), (keep, "held.keep")] {
             button.isBordered = false
@@ -285,8 +288,8 @@ final class HeldFlag: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    private static func text(_ words: String, isSmall: Bool = false) -> NSAttributedString {
-        NSAttributedString(string: words, attributes: [.font: NSFont.systemFont(ofSize: isSmall ? 11 : 12, weight: .semibold), .foregroundColor: ContextTheme.color(.deep)])
+    private static func text(_ words: String, isSmall: Bool = false, _ color: ThemeToken = .deep) -> NSAttributedString {
+        NSAttributedString(string: words, attributes: [.font: NSFont.systemFont(ofSize: isSmall ? 11 : 12, weight: .semibold), .foregroundColor: ContextTheme.color(color)])
     }
 
     private static func name(_ agent: String, isSmall: Bool) -> NSAttributedString { text(CleanText.line(agent, limit: 24), isSmall: isSmall) }
@@ -294,7 +297,8 @@ final class HeldFlag: NSView {
     private static let buttons: CGFloat = ["Undo", "Keep"].reduce(0) { $0 + buttonWidth($1) }
     private static func buttonWidth(_ title: String) -> CGFloat { text(title).size().width.rounded(.up) + 14 }
 
-    static func size(_ agent: String, open isOpen: Bool, isSmall: Bool = false) -> NSSize {
+    static func size(_ agent: String, open isOpen: Bool, isSmall: Bool = false, isPlain: Bool = false) -> NSSize {
+        if isPlain { return NSSize(width: buttons + 8, height: 22) }
         let words = name(agent, isSmall: isSmall).size()
         return NSSize(width: words.width.rounded(.up) + 2 * (isSmall ? smallPad : pad) + (isOpen ? buttons : 0), height: isSmall ? 17 : 21)
     }
@@ -319,11 +323,19 @@ final class HeldFlag: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        for button in [undo, keep] { button.attributedTitle = Self.text(button.title) }
-        Self.drawName(agent, in: bounds, isSmall: false)
+        for button in [undo, keep] { button.attributedTitle = Self.text(button.title, isPlain ? .text : .deep) }
+        if isPlain {
+            let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+            ContextTheme.color(.panel).setFill()
+            box.fill()
+            ContextTheme.color(.faint).setStroke()
+            box.stroke()
+        } else {
+            Self.drawName(agent, in: bounds, isSmall: false)
+        }
         guard isOpen else { return }
-        ContextTheme.color(.deep).withAlphaComponent(0.25).setFill()
-        for button in [undo, keep] { NSRect(x: button.frame.minX - 0.5, y: 5, width: 1, height: bounds.height - 10).fill() }
+        (isPlain ? ContextTheme.color(.faint) : ContextTheme.color(.deep).withAlphaComponent(0.25)).setFill()
+        for button in isPlain ? [keep] : [undo, keep] { NSRect(x: button.frame.minX - 0.5, y: 5, width: 1, height: bounds.height - 10).fill() }
     }
 
     /// Closed, a click on it goes to the page.

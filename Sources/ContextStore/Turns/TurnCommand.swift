@@ -212,6 +212,9 @@ public struct AgentMark: Equatable, Sendable {
     public var from: [AgentSource] = []
     /// UTF-16 range the change would replace, as NSTextView counts.
     public var range: NSRange
+    /// Those of them that it named. `range` goes on to the end of the line when
+    /// it only adds lines below and the person has written on behind them.
+    public var named: NSRange
     public var replacement: String
     /// The person has edited these words since, so keeping will ask. Then
     /// `range` covers what they have there now.

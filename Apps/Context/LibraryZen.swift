@@ -336,7 +336,7 @@ struct LibraryCanvas: View {
     }
 
     private func heldRow(show: (() -> Void)? = nil) -> some View {
-        HeldRow(page: model.editor.held, show: show).padding(.bottom, model.status == nil ? 14 : 44)
+        HeldRow(page: model.editor.held, show: show, beneath: 44).padding(.bottom, model.status == nil ? 14 : 44)
     }
 
     /// A board stays until it is saved, whatever is selected by then.

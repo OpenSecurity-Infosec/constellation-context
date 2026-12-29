@@ -54,7 +54,7 @@ enum FillIn {
             try Task.checkCancellation()
             if let now = env.note(), now.pad == target.pad, now.id == target.id { env.flush() }
             guard let file = page.file else { throw PromptRefusal("The note is gone, so nothing was added.") }
-            let (changes, version) = try await changes(reply.additions, sent: sent, in: file, workspace)
+            let (changes, version, old) = try await changes(reply.additions, sent: sent, in: file, workspace)
             try Task.checkCancellation()
             let lines = changes.count == 1 ? "1 line" : "\(changes.count) lines"
             let request = AgentEditRequest(
@@ -70,6 +70,8 @@ enum FillIn {
             } catch {
                 throw PromptRefusal("The additions could not be held. Nothing was changed.")
             }
+            // These take the place of what no longer fitted its line.
+            for (turn, ids) in old { _ = try? workspace.apply(.turn(.drop(turn: turn, changes: ids))) }
             return env.editor.notes.held.refresh()
         }
         throw PromptRefusal("The note kept changing, so nothing was added. Ask again.")
@@ -77,8 +79,10 @@ enum FillIn {
 
     private nonisolated static func answer(_ page: Page, _ places: WriterPlaces, _ filler: NoteFiller, _ rules: PartsRules) async throws -> (sent: String, reply: FillInReply) {
         if let why = await ContextWindowController.whyKept(page.pad, page.id, in: page.workspace) { throw why }
-        guard let text = await page.file.flatMap({ try? Data(contentsOf: $0.url) }).flatMap(plain)?.text else { throw PromptRefusal("This note can’t be read.") }
+        guard let file = await page.file, let data = try? Data(contentsOf: file.url), let text = plain(data)?.text else { throw PromptRefusal("This note can’t be read.") }
         guard PackManifest.mayOpen(text, ai: nil) else { throw AIActionError.clientData }
+        // Before anything is paid for.
+        _ = try outdated(in: file.path, data, page.workspace)
         let sources = await FillInSources.find(places, text: text, rules: rules), isBack = Flag()
         let reply: FillInReply
         do {
@@ -107,11 +111,47 @@ enum FillIn {
         })
     }
 
-    /// The additions as changes to the file as it is now.
-    private nonisolated static func changes(_ additions: [FillInAddition], sent: String, in file: (url: URL, path: String), _ workspace: Workspace) async throws -> ([AgentReplacement], version: String) {
-        // Asked for in the other window at the same time, and that one was first.
-        guard !workspace.agentTurns().turns.contains(where: { $0.waiting.contains { $0.path == file.path && $0.from?.isEmpty == false } }) else { throw PromptRefusal(waits) }
+    /// What waits here from before and no longer fits its line, by turn. The
+    /// page shows none of it, so it stands in nobody's way. Refuses when
+    /// something waits that can be kept: from the other window, say, where the
+    /// same was asked for and which was first.
+    private nonisolated static func outdated(in path: String, _ data: Data, _ workspace: Workspace) throws -> [String: Set<Int>] {
+        let turns = workspace.agentTurns().turns.filter { $0.waiting.contains { $0.path == path && $0.from?.isEmpty == false } }
+        guard !turns.isEmpty else { return [:] }
+        let marks = Workspace.agentMarks(for: path, in: String(decoding: data, as: UTF8.self), turns: turns).filter { !$0.from.isEmpty }
+        guard marks.allSatisfy(\.isConflicted) else { throw PromptRefusal(waits) }
+        return Dictionary(grouping: marks, by: \.turn).mapValues { Set($0.map(\.change)) }
+    }
+
+    /// Without those that would have a password show: one is known by the line
+    /// above it, so nothing can come in between.
+    private nonisolated static func hidingAll(_ changes: [AgentReplacement], in text: String, from start: Int) -> [AgentReplacement] {
+        let bytes = Array(text.utf8)
+        func words(_ bytes: [UInt8]) -> [[UInt8]] { BlackOut.cover(String(decoding: bytes, as: UTF8.self)).spots.map { Array(bytes[$0.source]) } }
+        let secrets = words(bytes)
+        guard !secrets.isEmpty else { return changes }
+        func hides(_ some: [AgentReplacement]) -> Bool {
+            var after = bytes
+            for change in some.sorted(by: { ($0.at ?? 0) > ($1.at ?? 0) }) {
+                guard let at = change.at.map({ $0 - start }) else { return false }
+                after.replaceSubrange(at..<(at + change.find.utf8.count), with: change.replace.utf8)
+            }
+            var left = Dictionary(grouping: words(after)) { $0 }.mapValues(\.count)
+            return secrets.allSatisfy { secret in
+                left[secret, default: 0] -= 1
+                return left[secret, default: 0] >= 0
+            }
+        }
+        return hides(changes) ? changes : changes.filter { hides([$0]) }
+    }
+
+    /// The additions as changes to the file as it is now, and what they take
+    /// the place of.
+    private nonisolated static func changes(
+        _ additions: [FillInAddition], sent: String, in file: (url: URL, path: String), _ workspace: Workspace
+    ) async throws -> ([AgentReplacement], version: String, old: [String: Set<Int>]) {
         guard let data = try? Data(contentsOf: file.url), let (text, start) = plain(data) else { throw PromptRefusal("The note is gone or can’t be read, so nothing was added.") }
+        let old = try outdated(in: file.path, data, workspace)
         let places = FillInPage.place(additions.map(\.line), from: sent, to: text)
         let changes = additions.compactMap { addition -> AgentReplacement? in
             guard let line = places[addition.line] else { return nil }
@@ -122,7 +162,9 @@ enum FillIn {
                 }, at: start + line.range.lowerBound)
         }
         guard !changes.isEmpty else { throw PromptRefusal("You changed those lines in the meantime, so nothing was added. Ask again.") }
-        return (changes, NoteVersion.of(data))
+        let some = hidingAll(changes, in: text, from: start)
+        guard !some.isEmpty else { throw PromptRefusal("What the AI added would have shown a hidden password, so nothing was added.") }
+        return (some, NoteVersion.of(data), old)
     }
 
     /// The text of a file, and how many bytes stand in front of it.

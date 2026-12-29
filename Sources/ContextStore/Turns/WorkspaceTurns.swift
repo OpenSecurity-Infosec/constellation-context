@@ -536,11 +536,13 @@ extension Workspace {
         let bytes = Array(text.utf8)
         return turns.flatMap { turn in
             turn.placeWaiting(at: path, in: bytes, joined: false).map { placed in
-                let change = turn.changes.first { $0.id == placed.changes[0] }
+                let change = turn.changes.first { $0.id == placed.changes[0] }, length = change?.find.utf8.count ?? placed.range.count
+                let isWider = !placed.conflicts && placed.range.count > length
                 return AgentMark(
                     turn: turn.id, agent: turn.agent, change: placed.changes[0],
                     why: change?.why ?? "", from: change?.from ?? [],
                     range: utf16Range(placed.range, in: text),
+                    named: utf16Range(isWider ? placed.range.lowerBound..<(placed.range.lowerBound + length) : placed.range, in: text),
                     replacement: String(decoding: placed.replacement, as: UTF8.self),
                     isConflicted: placed.conflicts
                 )

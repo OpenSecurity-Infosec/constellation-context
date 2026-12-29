@@ -12,7 +12,13 @@ struct HeldRow: View {
     /// Of one pill, with the space above it, and the space below the last.
     private static let height: CGFloat = 60, below: CGFloat = 26
     /// What so many pills need at the foot of a page.
-    static func room(_ rows: Int) -> CGFloat { rows == 0 ? 0 : CGFloat(rows) * height + below }
+    static func room(_ rows: Int, isPlain: Bool = false) -> CGFloat { rows == 0 ? 0 : CGFloat(rows) * height + below + (isPlain ? lift + over : 0) }
+    /// The plain line stands higher than a pill, and goes on past the text at
+    /// the right, where there is room for it.
+    private static let lift: CGFloat = 16
+    /// What the plain line hides of the page above its buttons.
+    private static let over: CGFloat = 12
+    private static let beyond: CGFloat = 44
 
     /// As wide as a pill gets, and the space beside and in it.
     private static let width: CGFloat = 520, beside: CGFloat = 12, pad: CGFloat = 16
@@ -20,6 +26,9 @@ struct HeldRow: View {
     let page: HeldPage
     /// For a page that is only read: leads to where the changes show.
     var show: (() -> Void)?
+    /// From here to the bottom of the page, where words would show again below
+    /// the plain line.
+    var beneath: CGFloat = 0
     /// What there is for the row. It is measured once for a window size, not by
     /// trying what fits: that was done again with each key typed on the page.
     @State private var room: CGFloat = Self.width + 2 * Self.beside
@@ -58,7 +67,7 @@ struct HeldRow: View {
                     }
                     .help(writer.agent)
                 }
-                if let waiting = page.waiting, waiting.isFillIn, !waiting.isWriting, show == nil {
+                if let waiting = page.waiting, Self.isPlain(waiting), show == nil {
                     filledIn(waiting)
                 } else if let waiting = page.waiting {
                     pill(Self.count(waiting), (waiting.isWriting ? ["Stop"] : []) + (waiting.changes == 0 ? [] : waiting.isElsewhere || show != nil ? ["Show"] : ["Undo", "Keep"])) { isSmall, isShort in
@@ -89,10 +98,12 @@ struct HeldRow: View {
         }
     }
 
-    /// As wide as the page's text, which the window centers as it does this.
+    static func isPlain(_ waiting: HeldPage.Waiting) -> Bool { waiting.isFillIn && !waiting.isWriting }
+
+    /// From where the page's text begins, which the window centers.
     private func filledIn(_ waiting: HeldPage.Waiting) -> some View {
         let size = ContextSettings.shared.fontSize, ratio = page.openEditor.view?.look.columnRatio ?? CanvasTypography.columnWidthRatio
-        let column = min(ratio * size, room - 2 * Self.beside), whole = Self.whose(isDark: scheme == .dark)
+        let text = min(ratio * size, room - 2 * Self.beside), beyond = max(0, min(Self.beyond, (room - text) / 2 - Self.beside)), column = text + beyond, whole = Self.whose(isDark: scheme == .dark)
         func fits(_ words: String) -> Bool { ceil((words as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14)]).width) + 72 * 2 + 3 * 8 <= column }
         return HStack(spacing: 8) {
             // The shorter one says as much beside the page itself.
@@ -110,7 +121,9 @@ struct HeldRow: View {
         }
         .frame(width: max(0, column), height: CtxMetrics.pillHeight)
         // Words that scroll below it don't mix with it, nor what is in the margin.
-        .background(Color.ctx(.window).padding(.top, -6).padding(.bottom, -Self.below).padding(.horizontal, -FilledText.margin - 4))
+        .background(Color.ctx(.window).padding(.top, -6).padding(.bottom, -Self.below - Self.lift - beneath).padding(.horizontal, -FilledText.margin - 4))
+        .padding(.leading, beyond)
+        .padding(.bottom, Self.lift)
         .help(waiting.agent)
         .accessibilityElement(children: .contain)
     }

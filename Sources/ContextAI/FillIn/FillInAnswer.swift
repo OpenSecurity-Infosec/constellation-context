@@ -63,21 +63,13 @@ enum FillInAnswer {
         let given = passages.map { [$0.heading, $0.speaker.map { $0 + "." }, $0.words].compactMap(\.self).joined(separator: "\n") }.joined(separator: "\n") + "\n" + LensText.plain(line)
         let names = Set(LensGuard.words(given).filter { !$0.isTerm }.map(\.text))
         let want = LensGuard.facts(text, known: known.union(names)), have = LensGuard.facts(given, known: known.union(names))
-        // "8" may stand for "8pm" or "eight o'clock", which are other amounts
-        // to the guard. The number itself has to be there.
-        func numbers(_ amounts: [String]) -> Set<String> { Set(amounts.compactMap { $0.split(separator: " ").first.map(String.init) }.map(bare)) }
-        func units(_ amounts: [String]) -> Set<String> { Set(amounts.flatMap { $0.split(separator: " ").dropFirst().map(String.init) }).subtracting(["am", "pm", "o'clock", "uhr", "th", "st", "nd", "rd"]) }
-        let small = given.lowercased()
-        guard numbers(want.amounts).isSubset(of: numbers(have.amounts)), units(want.amounts).allSatisfy({ units(have.amounts).contains($0) || small.contains($0) }),
+        guard FillInAmount.areBacked(text, by: given),
               Set(want.dates).isSubset(of: have.dates), want.names.allSatisfy({ name in openers.contains(name) && text.hasPrefix(name + " ") || isName(name, in: given, names) }), Set(want.marks).isSubset(of: have.marks),
               Set(LensGuard.technical(text).paths).isSubset(of: LensGuard.technical(given).paths) else { return false }
         // And it has to be about the same thing at all.
         let words = content(text), source = content(given)
         return words.isEmpty || words.contains { word in source.contains { $0 == word || word.count > 4 && $0.count > 4 && $0.prefix(5) == word.prefix(5) } }
     }
-
-    /// "8:00" is "8".
-    private static func bare(_ number: String) -> String { number.hasSuffix(":00") ? String(number.dropLast(3)) : number }
 
     private static func isName(_ name: String, in given: String, _ names: Set<String>) -> Bool {
         names.contains(name) || given.range(of: "(?<![\\p{L}\\p{N}])\(NSRegularExpression.escapedPattern(for: name))(?![\\p{L}\\p{N}])", options: [.regularExpression, .caseInsensitive]) != nil

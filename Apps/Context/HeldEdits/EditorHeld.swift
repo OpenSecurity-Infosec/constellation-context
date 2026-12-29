@@ -146,7 +146,7 @@ final class EditorHeld: NSObject {
         saved = nextSaved
         var kept: [HeldKey: HeldChip] = [:], nameless: [NSRange] = []
         for mark in next {
-            let chip = chips[mark.key].flatMap { $0.mark.new == mark.new && $0.mark.agent == mark.agent ? $0 : nil } ?? makeChip(mark)
+            let chip = chips[mark.key].flatMap { $0.mark.new == mark.new && $0.mark.agent == mark.agent && $0.mark.from == mark.from ? $0 : nil } ?? makeChip(mark)
             let isBeingWritten = Self.isBeingWritten(mark.old, caret: caret, line: line)
             if chip.superview == nil, isBeingWritten { chip.staysBelow = true }
             chip.mark = mark
@@ -225,6 +225,13 @@ final class EditorHeld: NSObject {
         func shift(_ range: NSRange) -> Int {
             edit.changes.reduce(0) { $1.end <= range.location ? $0 + $1.growth : $0 }
         }
+        // The end of the line that a place is in, in the text as it is now.
+        lazy var page = view.page as NSString
+        func lineEnd(_ index: Int) -> Int {
+            guard index < page.length else { return page.length }
+            let end = page.range(of: "\n", options: .literal, range: NSRange(location: index, length: page.length - index)).location
+            return end == NSNotFound ? page.length : end
+        }
         marks = marks.compactMap { mark in
             var mark = mark
             guard !edit.touches(mark.whole) else {
@@ -234,9 +241,14 @@ final class EditorHeld: NSObject {
             }
             // Typing right behind it goes on without the chip in between.
             if edit.changes.contains(where: { $0.at == NSMaxRange(mark.old) && !$0.new.isEmpty }) { chips[mark.key]?.staysBelow = true }
-            let shift = shift(mark.whole)
+            let shift = shift(mark.whole), goesOn = mark.old.length == 0 && mark.old.location > NSMaxRange(mark.whole)
             mark.whole.location += shift
             mark.old.location += shift
+            if goesOn, case let end = lineEnd(NSMaxRange(mark.whole)), end != mark.old.location {
+                // It goes below the line, and the line ends elsewhere now.
+                mark.old.location = end
+                gone.append(mark.old)
+            }
             chips[mark.key]?.mark = mark
             return mark
         }
@@ -622,13 +634,13 @@ final class EditorHeld: NSObject {
                 chip.flag?.isHidden = true
                 continue
             }
-            let flag = chip.flag ?? HeldFlag(chip.mark.agent)
+            let flag = chip.flag ?? HeldFlag(chip.mark.agent, isPlain: chip.filled != nil)
             if chip.flag == nil {
                 flag.decide = decide(key)
                 chip.flag = flag
             }
             // Above the chips and tables that came since.
-            if flag.superview == nil || isOpen && view.subviews.last !== flag && !flag.isOpen { view.addSubview(flag) }
+            if flag.superview == nil || isOpen && !flag.isOpen && !isOnTop(flag) { view.addSubview(flag) }
             flag.isOpen = isOpen
             flag.isHidden = false
             var frame = name ?? flagFrame(chip, open: isOpen)
@@ -658,17 +670,31 @@ final class EditorHeld: NSObject {
         let left = chip.frame.minX + filled.start.x + 20, width = min(520, view.bounds.width - left - 12)
         let height = card.height(width), seen = view.visibleRect, bottom = seen.maxY - (view.enclosingScrollView?.contentInsets.bottom ?? 0)
         var top = chip.frame.maxY + 8
-        if top + height > bottom, chip.frame.minY - 8 - height >= seen.minY { top = chip.frame.minY - 8 - height }
+        if top + height > bottom { top = chip.frame.minY - 8 - height }
+        // All of it can be read, if it has to lie on the line itself for that.
+        top = max(seen.minY + 4, min(top, bottom - 4 - height))
         let frame = NSRect(x: left, y: top, width: width, height: height).insetBy(dx: -FilledCard.shade, dy: -FilledCard.shade)
         if self.card !== card {
             self.card?.removeFromSuperview()
             self.card = card
         }
-        if view.subviews.last !== card { view.addSubview(card) }
+        if !isOnTop(card, butFor: chip.flag) {
+            view.addSubview(card)
+            // Undo and Keep stay in sight where the card reaches them.
+            if let flag = chip.flag, flag.superview === view { view.addSubview(flag) }
+        }
         if card.frame != frame {
             card.frame = frame
             card.needsDisplay = true
         }
+    }
+
+    /// Whether nothing of ours lies above it. AppKit's caret is a view of the
+    /// page too, and it comes back on top each time one is added: to go above
+    /// that would lay the page out without end.
+    private func isOnTop(_ part: NSView, butFor other: NSView? = nil) -> Bool {
+        guard let at = view.subviews.lastIndex(of: part) else { return false }
+        return !view.subviews[(at + 1)...].contains { $0 !== other && ($0 is HeldChip || $0 is HeldFlag || $0 is HeldBar || $0 is HeldReason || $0 is PageLayer) }
     }
 
     /// Where a closed name stands: free, up and to the right of the AI's
