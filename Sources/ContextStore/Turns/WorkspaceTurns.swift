@@ -155,12 +155,16 @@ extension Workspace {
         let key = turn.remember(note.bytes)
 
         // Move what already waits here onto the same text, so the new
-        // changes can be checked against it and kept together with it.
-        for placed in turn.placeWaiting(at: note.path, in: note.bytes) {
+        // changes can be checked against it and kept together with it. Every
+        // one of them counts, also one that another lies on: it may already be
+        // on this text, and a record with two on the same words is none.
+        let waiting = turn.placeWaiting(at: note.path, in: note.bytes, joined: false)
+        for (n, placed) in waiting.enumerated() {
             if let i = ranges.firstIndex(where: { $0.overlaps(placed.range) }) {
                 throw AgentEditError.alreadyWaiting(change: i, waiting: placed.changes[0])
             }
-            if !placed.conflicts { turn.move(placed, to: key, in: note.bytes) }
+            let isAlone = !waiting.enumerated().contains { $0.offset != n && $0.element.range.overlaps(placed.range) }
+            if !placed.conflicts, isAlone { turn.move(placed, to: key, in: note.bytes) }
         }
         let first = (turn.changes.map(\.id).max() ?? -1) + 1
         for (i, change) in request.changes.enumerated() {

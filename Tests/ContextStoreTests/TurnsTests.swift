@@ -502,6 +502,23 @@ The last paragraph has no newline
         #expect(try b.text().contains("about tokens."))
     }
 
+    /// A change that is out of date hides none that waits right beside it:
+    /// two on the same words would make a record that nobody can read.
+    /// Which of the two comes first hangs on their texts, so a few are tried.
+    @Test(arguments: ["one", "Larkspur", "Halden", "a", "b", "c", "d", "e"])
+    func whatWaitsBesideSomethingOutOfDateCountsToo(first: String) throws {
+        let b = TurnBench()
+        try b.put("\(first)\ntwo\nthree\nfour\n")
+        try b.edit([("two", "2")])
+        try b.put("\(first)\nthree\nfour\n")
+        try b.edit([("three", "three\nand a half")])
+        #expect(b.refusal { try b.edit([("three\n", "")]) } == .alreadyWaiting(change: 0, waiting: 1))
+        #expect(try b.ws.agentTurn("t-1")?.waiting.count == 2)
+        try b.edit([("four", "4")])
+        try b.run(.keep(turn: "t-1", changes: [1, 2]))
+        #expect(try b.text() == "\(first)\nthree\nand a half\n4\n")
+    }
+
     @Test func aDamagedOrHostileRecordIsRefusedAndLeftAlone() throws {
         let b = TurnBench()
         try b.put(page)
