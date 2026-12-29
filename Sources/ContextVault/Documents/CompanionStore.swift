@@ -355,18 +355,18 @@ public struct CompanionStore: Sendable {
         if error == ENOTSUP || error == EINVAL {
             // Some network and USB disks can't swap.
             guard (try? Data(contentsOf: url)) == old, rename(draft.path, url.path) == 0 else {
-                unlink(draft.path)
+                VaultFile.drop(draft)
                 throw CompanionError.conflict
             }
             return
         }
         guard error == 0 else {
-            unlink(draft.path)
+            VaultFile.drop(draft)
             throw error == ENOENT ? CompanionError.conflict : CompanionError.notSaved
         }
         guard var there = try? Data(contentsOf: draft) else { throw CompanionError.notSaved }
         if there == old {
-            unlink(draft.path)
+            VaultFile.drop(draft)
             return
         }
         // Another program's version came out: back it goes. Should yet another
@@ -374,7 +374,7 @@ public struct CompanionStore: Sendable {
         for _ in 0..<50 {
             guard swap(draft, url) == 0, let out = try? Data(contentsOf: draft) else { throw CompanionError.conflict }
             if out == new || out == there {
-                unlink(draft.path)
+                VaultFile.drop(draft)
                 break
             }
             there = out

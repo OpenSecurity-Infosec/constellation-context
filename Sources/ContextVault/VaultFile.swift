@@ -96,6 +96,14 @@ public enum VaultFile {
         return url
     }
 
+    /// Takes a draft away, also one that got an access list from its file that
+    /// says it can't be deleted.
+    public static func drop(_ draft: URL) {
+        guard unlink(draft.path) != 0, errno != ENOENT, let none = acl_init(0) else { return }
+        defer { acl_free(UnsafeMutableRawPointer(none)) }
+        if acl_set_link_np(draft.path, ACL_TYPE_EXTENDED, none) == 0 { unlink(draft.path) }
+    }
+
     /// Puts the draft in the file's place and the file in the draft's, in one
     /// step: whatever was there, however new, is in the draft's place then.
     /// Returns 0 or an error number, as `renamex_np` leaves it.

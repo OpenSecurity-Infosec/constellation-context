@@ -42,6 +42,8 @@ final class OpenNotes: NSObject {
         var identity: FileIdentity?
         /// A linked note that is typed in and isn't there to read yet.
         var isEarly = false
+        /// A save of it is on its way to its vault, with other words maybe.
+        var isOnItsWay = false
         /// See `NoteStore.Doubt`.
         var doubt: (data: Data, written: Date?, since: Date, isSettled: Bool)?
 
@@ -449,7 +451,7 @@ final class OpenNotes: NSObject {
             }
         }
         let open = Set(openIDs)
-        pages = pages.filter { open.contains($0.key) || $0.value.isDirty }
+        pages = pages.filter { open.contains($0.key) || $0.value.isDirty || $0.value.isOnItsWay }
         for editor in editors {
             guard let id = editor.note, locked.contains(id) != self.locked.contains(id) else { continue }
             editor.onLocked?(locked.contains(id))
@@ -637,14 +639,19 @@ final class OpenNotes: NSObject {
         pages[id]?.isEarly = true
     }
 
-    func linkedSaved(_ text: String, for id: LibraryItemID) { pages[id]?.settle(text) }
+    func linkedLeaves(_ id: LibraryItemID, _ isOnItsWay: Bool) { pages[id]?.isOnItsWay = isOnItsWay }
+
+    func linkedSaved(_ text: String, for id: LibraryItemID) {
+        pages[id]?.settle(text)
+        if pages[id]?.isDirty == true { scheduleSave() }
+    }
 
     func unsavedText(of id: LibraryItemID) -> String? {
         pages[id].flatMap { $0.isDirty ? $0.output : nil }
     }
 
     /// The linked notes with typing that isn't in their vault.
-    var unsavedLinked: [LibraryItemID] { pages.compactMap { !Self.isLocal($0.key) && $0.value.isDirty ? $0.key : nil } }
+    var unsavedLinked: [LibraryItemID] { pages.compactMap { !Self.isLocal($0.key) && ($0.value.isDirty || $0.value.isOnItsWay) ? $0.key : nil } }
 
     /// What is typed in linked notes and can't wait for their vaults: each
     /// becomes a note in Scratch that says where it is from, and a page that
@@ -687,7 +694,7 @@ final class OpenNotes: NSObject {
         case .doc(let project, let file):
             new = addDocument(project, text: page.output, name: (file as NSString).deletingPathExtension)
         case .linked:
-            new = create(.scratch, text: outOfHiding(id, saying(whence: id, page.text)), name: name(of: id))
+            new = create(.scratch, text: page.isEarly ? NoteMerge.outOfHiddenFolder(saying(whence: id, page.text)) : outOfHiding(id, saying(whence: id, page.text)), name: name(of: id))
         }
         guard let new else { return }
         pages[id] = nil

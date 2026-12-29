@@ -188,15 +188,15 @@ public struct ObsidianConnector: VaultConnector {
             // Some network and USB disks can't.
             let isSame = (try? Data(contentsOf: url)) == old
             if isSame, rename(draft.path, url.path) == 0 { return }
-            unlink(draft.path)
+            VaultFile.drop(draft)
             throw isSame ? failed : VaultError.conflict
         case let error:
-            unlink(draft.path)
+            VaultFile.drop(draft)
             throw error == ENOENT ? try gone() : failed
         }
         var found = out(), put: Data? = new
         if found == old {
-            unlink(draft.path)
+            VaultFile.drop(draft)
             return
         }
         // Should yet another version come out by that, the latest has to be
@@ -208,7 +208,7 @@ public struct ObsidianConnector: VaultConnector {
             }
             guard let next = out() else { break }
             if next == put {
-                unlink(draft.path)
+                VaultFile.drop(draft)
                 break
             }
             (put, found) = (found, next)

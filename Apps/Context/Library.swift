@@ -920,11 +920,12 @@ final class LibraryModel {
     /// Or in Scratch, when a vault refuses it or doesn't answer in time. Wait
     /// for this before the vault changes or Context quits.
     func settleLinked() async {
+        let end = notes.timing.now().addingTimeInterval(linkedPatience)
         // Twice, for what was typed during the first save.
         for _ in 0..<2 {
             notes.save()
             guard linkedMustSettle else { return }
-            guard await linkedWorkEnds() else { break }
+            guard await linkedWorkEnds(by: end) else { break }
         }
         let left = notes.unsavedLinked
         guard !left.isEmpty else { return }
@@ -935,10 +936,12 @@ final class LibraryModel {
     private static let keptInScratch = "The linked vault didn’t take your text, so it is in a note in Scratch."
 
     /// False when it takes too long. The work goes on.
-    private func linkedWorkEnds() async -> Bool {
+    private func linkedWorkEnds(by date: Date) async -> Bool {
         let vaults = Set(notes.unsavedLinked.compactMap { if case .linked(let ref) = $0 { ref.vaultID } else { nil } })
         let work = vaults.compactMap { linkedWork[$0]?.task }, (answers, end) = AsyncStream.makeStream(of: Bool.self)
-        let stop = notes.timing.after(linkedPatience) { end.yield(false) }
+        // Never longer than that, should the clock be set back meanwhile.
+        let patience = min(linkedPatience, max(0, date.timeIntervalSince(notes.timing.now())))
+        let stop = notes.timing.after(patience) { end.yield(false) }
         let watch = Task {
             for one in work { await one.value }
             end.yield(true)
@@ -1044,6 +1047,8 @@ final class LibraryModel {
                     // Typed before it was there to read.
                     guard var note = loadedLinked[ref] else { throw VaultError.conflict }
                     note.document = MarkdownDocument(parsing: text)
+                    notes.linkedLeaves(id, true)
+                    defer { notes.linkedLeaves(id, false) }
                     let written = try await connector.write(note)
                     await look(at: ref, in: connector)
                     loadedLinked[ref] = written
