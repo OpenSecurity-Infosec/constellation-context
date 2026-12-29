@@ -23,7 +23,10 @@ public enum WordKind: String, CaseIterable, Sendable {
     static func of(_ units: [UInt16]) -> WordKind? {
         guard units.count > 2, units.count < 100 else { return nil }
         let text = TwiceText.string(units), whole = NSRange(location: 0, length: units.count)
-        return patterns.first { $0.1?.firstMatch(in: text, range: whole) != nil }?.0
+        guard let kind = patterns.first(where: { $0.1?.firstMatch(in: text, range: whole) != nil })?.0 else { return nil }
+        // "Node.js" is a product, and "2.c" a part of a text.
+        if kind == .file, units.first.map({ (65...90).contains($0) }) == true && text.hasSuffix(".js") || text.prefix(while: { $0 != "." }).allSatisfy(\.isNumber) && text.split(separator: ".").last?.count == 1 { return nil }
+        return kind
     }
 
     private static let numbered = regex(#"^[A-Z][A-Z0-9]{1,9}-(?=\d{1,7}$)"#)
@@ -46,7 +49,7 @@ struct WordChanges {
         var place: Range<Int>
         /// Which of the line's pieces it is made of.
         var pieces: Range<Int>
-        /// All there is in a cell, or behind a colon: news, and no new name.
+        /// All there is in a cell, in brackets or behind a colon: news, and no new name.
         var isValue = false
     }
 
@@ -105,7 +108,7 @@ struct WordChanges {
         let before = line.before, head = TwiceText.head(before)
         let left = before[min(head, range.lowerBound)..<range.lowerBound].last { !TwiceText.isSpace($0) }
         let right = before[range.upperBound...].first { !TwiceText.isSpace($0) }
-        return (left == nil || "|:=".utf16.contains(left ?? 0)) && (right == nil || right == 0x7C)
+        return (left == nil || "|:=".utf16.contains(left ?? 0)) && (right == nil || right == 0x7C) || left == 0x28 && right == 0x29
     }
 
     private static let pairs: [(open: String, close: String)] = [("**", "**"), ("__", "__"), ("*", "*"), ("_", "_"), ("`", "`"), ("==", "=="), ("[[", "]]"), ("\"", "\""), ("\u{201C}", "\u{201D}")]
@@ -204,7 +207,7 @@ struct WordChanges {
         switch (one.kind, two.kind) {
         case (.words, .words):
             guard one.old == two.old, one.new == two.new, !one.isValue, !two.isValue, TwiceText.isTelling(one.old), !TwiceText.isState(one.new),
-                  !isOtherEnding(one.old, one.new) else { return nil }
+                  !TwiceText.isOtherValue(one.old, one.new), !TwiceText.isOtherEnding(one.old, one.new) else { return nil }
             return .words(old: one.old, new: one.new)
         case (.mark(let open, let close), .mark(let open2, let close2)):
             guard open == open2, close == close2 else { return nil }
@@ -217,14 +220,6 @@ struct WordChanges {
             return rules.isEmpty ? nil : .dates(rules)
         default: return nil
         }
-    }
-
-    /// "client" and "clients", "call" and "called": right in one sentence and
-    /// wrong in the next.
-    private static func isOtherEnding(_ one: [UInt16], _ two: [UInt16]) -> Bool {
-        let (short, long) = one.count < two.count ? (one, two) : (two, one)
-        return long.count > short.count && long.count - short.count <= 3 && long.starts(with: short)
-            && long[short.count...].allSatisfy { TwiceText.isWord($0) && !TwiceText.isDigit($0) || $0 == 0x27 || $0 == 0x2019 }
     }
 }
 
@@ -260,8 +255,8 @@ struct WordFinder {
         let (places, unsure): ([TwiceOffer.Place], [TwiceOffer.Unsure]) = switch rule {
         case .words(let old, let new): words(old, new, besides: taken)
         case .mark(let open, let close, .word(let word)): marks(open, close, round: word, besides: taken)
-        case .mark(let open, let close, .kind(let kind)): marks(open, close, besides: taken) { WordKind.of($0) == kind }
-        case .mark(let open, let close, .series(let letters)): marks(open, close, besides: taken) { WordKind.series($0) == letters }
+        case .mark(let open, let close, .kind(let kind)): marks(open, close, besides: taken) { WordKind.of(Array(page.units[$0])) == kind && !(kind == .address && isVersion($0)) }
+        case .mark(let open, let close, .series(let letters)): marks(open, close, besides: taken) { WordKind.series(Array(page.units[$0])) == letters }
         case .dates(let rules): dates(rules, after: lines)
         case .lines: ([], [])
         }
@@ -297,7 +292,7 @@ struct WordFinder {
         let was = TwiceText.string(old), now = TwiceText.string(new)
         // Where the old words stand in the new ones: "Priya" in "Priya Nair".
         let within = new.count < old.count ? [] : (0...new.count - old.count).filter { new[$0..<$0 + old.count].elementsEqual(old) }
-        let hasBar = (old + new).contains(0x7C)
+        let hasBar = (old + new).contains(0x7C), hasLink = new.contains(0x5B)
         for range in find(old) where !isInsideWord(range) && !isTaken(range, taken) {
             guard !page.effort.isOver else { break }
             page.effort.spend()
@@ -309,12 +304,30 @@ struct WordFinder {
             case .link: .inLink
             case .properties: .inProperties
             // A bar there is the edge of a cell.
+            case nil where hasLink && page.isInLink(range): .inLink
             case nil where hasBar && page.lines[page.line(at: range.lowerBound)].table != nil: .inTable
-            case nil: TwiceText.name(around: range, in: page.units) != range ? .partOfName : isSame ? nil : .otherCase
+            case nil: TwiceText.name(around: range, in: page.units) != range ? .partOfName : !isSame ? .otherCase : isBeside(new, range, taken) ? .twoWays : nil
             }
             if let why { unsure.append(.init(range: NSRange(range), why: why)) } else { places.append(.init(range: NSRange(range), old: was, new: now)) }
         }
         return (places, unsure)
+    }
+
+    /// "We go from the old to the new": both are meant there.
+    private func isBeside(_ new: [UInt16], _ range: Range<Int>, _ taken: [Range<Int>]) -> Bool {
+        let line = page.lines[page.line(at: range.lowerBound)].range, needle = TwiceText.string(new)
+        guard needle.lowercased() != page.string(range).lowercased() else { return false }
+        var from = line.lowerBound
+        while from < line.upperBound {
+            let found = page.text.range(of: needle, options: .literal, range: NSRange(from..<line.upperBound))
+            guard found.location != NSNotFound, found.length > 0 else { return false }
+            let other = found.location..<NSMaxRange(found)
+            from = other.upperBound
+            guard !isTaken(other, taken), !isInsideWord(other), !other.overlaps(range) else { continue }
+            let between = other.lowerBound < range.lowerBound ? other.upperBound..<range.lowerBound : range.upperBound..<other.lowerBound
+            if TwiceText.words(Array(page.units[between])).count < 4 { return true }
+        }
+        return false
     }
 
     private func marks(_ open: [UInt16], _ close: [UInt16], round word: [UInt16], besides taken: [Range<Int>]) -> ([TwiceOffer.Place], [TwiceOffer.Unsure]) {
@@ -333,7 +346,7 @@ struct WordFinder {
         return (places, unsure)
     }
 
-    private func marks(_ open: [UInt16], _ close: [UInt16], besides taken: [Range<Int>], round isOne: ([UInt16]) -> Bool) -> ([TwiceOffer.Place], [TwiceOffer.Unsure]) {
+    private func marks(_ open: [UInt16], _ close: [UInt16], besides taken: [Range<Int>], round isOne: (Range<Int>) -> Bool) -> ([TwiceOffer.Place], [TwiceOffer.Unsure]) {
         var places: [TwiceOffer.Place] = []
         for line in page.lines where line.isPlain && !page.effort.isOver {
             var at = line.range.lowerBound
@@ -341,7 +354,7 @@ struct WordFinder {
                 guard TwiceText.isWord(page.units[at]) else { at += 1; continue }
                 let name = TwiceText.name(around: at..<at + 1, in: page.units)
                 at = max(at + 1, name.upperBound)
-                guard isOne(Array(page.units[name])), !isTaken(name, taken), isFree(name, open, close) else { continue }
+                guard isOne(name), !isTaken(name, taken), isFree(name, open, close) else { continue }
                 let old = page.string(name)
                 places.append(.init(range: NSRange(name), old: old, new: TwiceText.string(open) + old + TwiceText.string(close)))
             }
@@ -349,9 +362,15 @@ struct WordFinder {
         return (places, [])
     }
 
+    /// "version 2.4.1.0"
+    private func isVersion(_ range: Range<Int>) -> Bool {
+        let line = page.lines[page.line(at: range.lowerBound)].range
+        return TwiceText.words(Array(page.units[line.lowerBound..<range.lowerBound])).last.map(["version", "release", "build", "firmware"].contains) ?? false
+    }
+
     /// Plain words, that such marks are not around yet.
     private func isFree(_ range: Range<Int>, _ open: [UInt16], _ close: [UInt16]) -> Bool {
-        guard page.zone(of: range) == nil else { return false }
+        guard page.zone(of: range) == nil, !page.isInLink(range, onlyPictures: open.first != 0x5B) else { return false }
         let line = page.lines[page.line(at: range.lowerBound)].range, units = page.units
         // Beside a mark of any kind it would make another one: `*` and `**`.
         let marks = Set("*_`=[]\"\u{201C}\u{201D}~".utf16)
@@ -382,7 +401,8 @@ struct WordFinder {
             page.effort.spend()
             /// Where the last date ends that surely is one.
             var last: Int?
-            for found in DateRule.dates(in: units) {
+            let dates = DateRule.dates(in: units)
+            for found in dates {
                 let range = line.range.lowerBound + found.lowerBound..<line.range.lowerBound + found.upperBound
                 if isTaken(range, taken) { last = found.upperBound; continue }
                 guard page.zone(of: range) == nil else { continue }
@@ -399,6 +419,8 @@ struct WordFinder {
                     why = .otherYear
                 } else if !isSure {
                     why = .maybeNoDate
+                } else if DateStand.isPart(found, in: units, besides: dates) {
+                    why = .otherShape
                 } else {
                     why = answers.allSatisfy { $0 == answers[0] } ? nil : .twoWays
                 }

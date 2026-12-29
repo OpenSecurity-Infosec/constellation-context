@@ -124,6 +124,11 @@ public struct TwiceRefusal: Sendable {
     /// Whether this rule, seen in these changes, is the one sent away.
     public func covers(_ other: TwiceRule, after changes: [LineChange]) -> Bool {
         if other.key == rule.key { return true }
+        // The same words at the start of a sentence.
+        if case .words(let old, let new) = rule, case .words(let old2, let new2) = other {
+            func low(_ units: [UInt16]) -> String { TwiceText.string(units).lowercased() }
+            return low(old) == low(old2) && low(new) == low(new2) && low(old) != low(new)
+        }
         let isSameKind = switch (rule, other) {
         case (.lines, .lines): true
         case (.mark(let open, _, _), .mark(let open2, _, _)): open == open2
