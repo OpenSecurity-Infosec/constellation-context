@@ -60,8 +60,33 @@ final class PageLayer: NSView {
         reserved[line.location] = height > 0 ? (base, next) : nil
     }
 
-    /// The page was restyled: its paragraphs are plain again.
-    func forgetReserved() { reserved = [:] }
+    /// `lines` of the page were styled again, nil for all of it, and those
+    /// paragraphs are plain. The room below any other is still there, maybe in
+    /// another place by now. Says where each of those was, and where it is.
+    @discardableResult func forgetReserved(in lines: NSRange?) -> [Int: Int] {
+        let had = reserved
+        reserved = [:]
+        guard lines != nil, !had.isEmpty, let storage = textView?.textStorage, storage.length > 0 else { return [:] }
+        let text = storage.mutableString
+        func hasRoom(_ place: Int, _ made: NSParagraphStyle) -> Bool {
+            place < storage.length && made.isEqual(storage.attribute(.paragraphStyle, at: place, effectiveRange: nil))
+        }
+        var moved: [Int: Int] = [:]
+        for (line, made) in had {
+            var place = hasRoom(line, made.applied) && text.lineRange(for: NSRange(location: line, length: 0)).location == line ? line : nil
+            if place == nil {
+                storage.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: storage.length)) { style, range, stop in
+                    guard made.applied.isEqual(style) else { return }
+                    place = text.lineRange(for: NSRange(location: range.location, length: 0)).location
+                    stop.pointee = true
+                }
+            }
+            guard let place else { continue }
+            reserved[place] = made
+            moved[line] = place
+        }
+        return moved
+    }
 }
 
 extension ContextTextView {

@@ -380,6 +380,43 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         #expect(w.tv.string == page)
     }
 
+    /// Another program writes on in the same note. The room below the faded
+    /// words is made once, however often the lines around it change, and all of
+    /// it goes with them.
+    @Test(arguments: [
+        [("And go on", "And go on again")], [("And go on", "And go on again"), ("Last line", "Last line of all")], [("Kickoff", "Kickoff\nnew line")],
+        [("Kickoff", "Kickoff\nnew line"), ("And go on", "And go on again")], [("We start", "We begin")], [("Then we rest\n", "")],
+    ])
+    func theRoomBelowIsMadeOnceWhenOtherLinesChange(changes: [(String, String)]) async throws {
+        let w = try WriterDesk("Kickoff\nWe start on Monday with \nThen we rest\nAnd go on\nLast line") { transport, _ in
+            transport.reply = { _, _ in "a sentence that goes on for as long as it takes to need more than one row of this page, and then once more for good measure, and once again so that nobody can say that it was short" }
+        }
+        defer { w.close() }
+        /// The space below the line the words stand in.
+        func room() -> CGFloat? {
+            let at = (w.tv.string as NSString).range(of: "on Monday").location
+            return (w.tv.textStorage?.attribute(.paragraphStyle, at: at, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing
+        }
+        let plain = try #require(room())
+        w.tv.setSelectedRange(NSRange(location: NSMaxRange((w.tv.string as NSString).range(of: "Monday with ")), length: 0))
+        w.desk.type("u", into: w.tv)
+        w.desk.pump(0.05)
+        w.tv.keyDown(with: w.key(42, "\\", flags: .option))
+        await w.until("the writer") { w.shown != nil }
+        w.desk.pump(0.1)
+        let made = try #require(room())
+        try #require(made > plain + 10)
+        for (old, new) in changes {
+            w.tv.show(w.tv.string.replacingOccurrences(of: old, with: new), asStep: false)
+            w.desk.pump(0.1)
+            #expect(room() == (w.shown == nil ? plain : made), "\(new)")
+        }
+        w.tv.keyDown(with: w.key(53, "\u{1B}"))
+        w.tv.setSelectedRange(NSRange(location: 1, length: 0))
+        w.desk.pump(0.1)
+        #expect(w.shown == nil && room() == plain)
+    }
+
     /// The words and the model row stay at the caret when the page is styled
     /// again or gets another width, with and without text below them.
     @Test(arguments: [true, false]) func theSuggestionStaysAtTheCaretWhenThePageIsRestyled(isLast: Bool) async throws {
