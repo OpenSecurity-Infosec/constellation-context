@@ -136,7 +136,10 @@ final class TwiceExtension: EditorExtension {
         if offer != nil {
             stayOrGo()
             // The caret is drawn with the words of its line.
-            if offer != nil { canvas?.place() }
+            if offer != nil {
+                canvas?.place()
+                showKey()
+            }
         } else if isWaiting { arm() }
     }
 
@@ -235,11 +238,9 @@ final class TwiceExtension: EditorExtension {
         // What another part has on its way must not come up beside it.
         for part in view.extensions where part !== self { part.stepAside() }
         lines = (found.done.map(\.range) + found.places.map(\.range) + found.unsure.map(\.range)).map { text.lineRange(for: $0) }
-        let key = environment.takeKey()
         model.question = TwiceWording.question(found)
         model.button = TwiceWording.button(found)
-        model.key = key.display
-        model.spokenKey = key.spoken
+        showKey()
         let overlay = TwiceOverlay(frame: scroll.bounds, model: model)
         self.overlay = overlay
         scroll.addSubview(overlay, positioned: .above, relativeTo: nil)
@@ -254,7 +255,7 @@ final class TwiceExtension: EditorExtension {
             MainActor.assumeIsolated { if !window.isVisible { self?.stepAside() } }
         }
         let rest = TwiceWording.rest(unsure: found.unsure.count, outOfSight: 0)
-        say([model.question, rest.isEmpty ? nil : rest + ".", "\(key.spoken) does it, Escape leaves it."].compactMap { $0 }.joined(separator: " "))
+        say([model.question, rest.isEmpty ? nil : rest + ".", model.spokenKey.isEmpty ? "The button does it, Escape leaves it." : "\(model.spokenKey) does it, Escape leaves it."].compactMap { $0 }.joined(separator: " "))
     }
 
     /// Everything goes; the page is as it always was.
@@ -330,8 +331,28 @@ final class TwiceExtension: EditorExtension {
         isWaiting = true
     }
 
+    /// ⇥ goes to the next cell of a table, and moves a line of a list in.
+    /// Whoever is there and has just changed two of them means that, and not a
+    /// yes; the button is still there. On a line the offer is about ⇥ takes it.
+    private var isKeyThePages: Bool {
+        guard let view = textView, let text = view.textStorage?.mutableString, environment.takeKey() == KeyChord(key: "tab"), view.vim.map({ $0.engine.mode == .insert }) ?? true else { return false }
+        let caret = view.selectedRange()
+        guard caret.length == 0 else { return false }
+        if view.quiet.tables.cell(from: caret.location, forward: true) != nil { return true }
+        let line = text.lineRange(for: caret)
+        return !lines.contains { $0.location == line.location } && ContextTextView.isListLine(text.substring(with: line))
+    }
+
+    /// The button names the key only where the key does it.
+    private func showKey() {
+        let key = isKeyThePages ? nil : environment.takeKey()
+        guard model.key != key?.display ?? "" || model.spokenKey != key?.spoken ?? "" else { return }
+        (model.key, model.spokenKey) = (key?.display ?? "", key?.spoken ?? "")
+        overlay?.needsLayout = true
+    }
+
     func keyDown(_ event: NSEvent) -> Bool {
-        guard offer != nil, !event.isARepeat, KeyChord(event: event) == environment.takeKey(), event.timestamp - shownAt >= environment.grace else { return false }
+        guard offer != nil, !event.isARepeat, KeyChord(event: event) == environment.takeKey(), !isKeyThePages, event.timestamp - shownAt >= environment.grace else { return false }
         take()
         return true
     }

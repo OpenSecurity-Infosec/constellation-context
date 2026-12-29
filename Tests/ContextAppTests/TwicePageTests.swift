@@ -407,6 +407,95 @@ final class TwiceDesk {
         #expect(d.refusals.today(d.day.date).isEmpty)
     }
 
+    // MARK: - The key and the page
+
+    private static let table = "Plan\n\n| Who | What |\n| --- | --- |\n| client one | asks |\n| client two | waits |\n| client three | pays |\n| client four | calls |\n\nEnd"
+
+    /// Tab goes from cell to cell. Whoever changed two of them and goes on
+    /// with Tab wants the next cell.
+    @Test func tabInATableGoesToTheNextCell() async throws {
+        let d = try TwiceDesk(Self.table)
+        defer { d.close() }
+        d.change("client one", "customer one")
+        d.change("client two", "customer two")
+        let before = d.tv.string, caret = d.tv.selectedRange().location
+        #expect(d.tv.quiet.tables.cell(from: caret, forward: true) != nil, "the caret is in a cell")
+        await d.offered()
+        // The button doesn't name a key that does something else.
+        #expect(d.ext.model.key.isEmpty && d.ext.model.spokenKey.isEmpty)
+        d.tab()
+        #expect(d.tv.string == before, "the rest of the page was changed: \(d.tv.string.debugDescription)")
+        #expect(d.tv.selectedRange().location > caret)
+        // It waits, and out of the table the key takes it.
+        #expect(d.ext.offer != nil)
+        d.tv.setSelectedRange(NSRange(location: 0, length: 0))
+        #expect(d.ext.model.key == "⇥")
+        d.tab()
+        #expect(d.ext.offer == nil && !d.tv.string.contains("client"))
+    }
+
+    /// The same, and only the last of a few Tabs comes after the offer.
+    @Test func tabbingThroughCellsIsNoYes() async throws {
+        let d = try TwiceDesk(Self.table)
+        defer { d.close() }
+        d.change("client one", "customer one")
+        d.tab()
+        d.tab()
+        d.change("client two", "customer two")
+        d.tab()
+        let before = d.tv.string
+        #expect(before.contains("client three"))
+        await d.offered()
+        d.tab()
+        #expect(d.tv.string == before, "\(d.tv.string.debugDescription)")
+    }
+
+    /// A list line that has nothing to do with the offer is indented.
+    @Test func tabOnAnotherListLineIndentsIt() async throws {
+        let d = try TwiceDesk("ask the client\ntell the client\nthe client pays\na client\n\n- one\n- two")
+        defer { d.close() }
+        d.change("ask the client", "ask the customer")
+        d.change("tell the client", "tell the customer")
+        d.tv.setSelectedRange(NSRange(location: (d.tv.string as NSString).length, length: 0))
+        await d.offered()
+        #expect(d.ext.model.key.isEmpty)
+        d.tab()
+        #expect(d.tv.string.hasSuffix("- one\n  - two") && d.tv.string.contains("the client pays"), "\(d.tv.string.debugDescription)")
+    }
+
+    @Test func codeInAListItemStaysCode() async throws {
+        let d = try TwiceDesk("ask the client\ntell the client\nthe client pays\na client\n- install\n    ```sh\n    npm run client\n    ```\nsee [our page][client] and more[^client]\n\n[client]: https://a.example\n[^client]: x")
+        defer { d.close() }
+        d.change("ask the client", "ask the customer")
+        d.change("tell the client", "tell the customer")
+        await d.offered()
+        d.tab()
+        #expect(d.tv.string.contains("the customer pays\na customer") && d.tv.string.contains("npm run client"))
+        #expect(d.tv.string.contains("[our page][client]"))
+        #expect(d.tv.string.contains("more[^client]"))
+    }
+
+    /// Another key than ⇥ is nobody else's, and Vim has no cells to go to.
+    @Test func anotherKeyTakesItAnywhere() async throws {
+        let d = try TwiceDesk(Self.table)
+        defer { d.close() }
+        d.tv.setVim(on: true)
+        d.key(53, "\u{1B}")
+        d.change("client one", "customer one")
+        d.change("client two", "customer two")
+        await d.offered()
+        #expect(d.tv.vim?.engine.mode == .normal && d.ext.model.key == "⇥")
+        d.tab()
+        #expect(d.ext.offer == nil && !d.tv.string.contains("client"))
+        let e = try Desk(Self.table), view = try e.overlayView(), ext = TwiceExtension(TwiceEnvironment(refusals: TwiceRefusals(), takeKey: { KeyChord(option: true, key: "tab") }, rest: .milliseconds(5), grace: -.infinity))
+        defer { e.close() }
+        view.install([ext], scroll: try #require(view.enclosingScrollView))
+        d.change("client one", "customer one", in: view)
+        d.change("client two", "customer two", in: view)
+        await d.until("the other key") { ext.offer != nil }
+        #expect(ext.model.key == KeyChord(option: true, key: "tab").display)
+    }
+
     // MARK: - Vim and input methods
 
     @Test func vimsChangesCountAndItsKeysStayItsOwn() async throws {
