@@ -21,6 +21,10 @@ struct HeldMark: Equatable, Sendable {
     var oldText: String
     /// What would come right after `old`.
     var new: String
+    /// The words of `whole`, when all it does is add lines below their line. It
+    /// stays for as long as they stand there (`Workspace.places`). Nil for every
+    /// other change.
+    private(set) var line: String?
 
     /// It leaves the line as it is and adds one below it, with where that is
     /// from.
@@ -59,6 +63,9 @@ struct HeldMark: Equatable, Sendable {
         old = place
         oldText = text.substring(with: place)
         new = words
+        if old.length == 0, new.hasPrefix("\n"), old.location >= NSMaxRange(self.whole), old.location == text.length || text.character(at: old.location) == 0x0A {
+            line = text.substring(with: self.whole)
+        }
     }
 }
 

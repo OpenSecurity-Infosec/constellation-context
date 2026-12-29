@@ -155,12 +155,16 @@ extension Workspace {
         let key = turn.remember(note.bytes)
 
         // Move what already waits here onto the same text, so the new
-        // changes can be checked against it and kept together with it.
-        for placed in turn.placeWaiting(at: note.path, in: note.bytes) {
+        // changes can be checked against it and kept together with it. Every
+        // one of them counts, also one that another lies on: it may already be
+        // on this text, and a record with two on the same words is none.
+        let waiting = turn.placeWaiting(at: note.path, in: note.bytes, joined: false)
+        for (n, placed) in waiting.enumerated() {
             if let i = ranges.firstIndex(where: { $0.overlaps(placed.range) }) {
                 throw AgentEditError.alreadyWaiting(change: i, waiting: placed.changes[0])
             }
-            if !placed.conflicts { turn.move(placed, to: key, in: note.bytes) }
+            let isAlone = !waiting.enumerated().contains { $0.offset != n && $0.element.range.overlaps(placed.range) }
+            if !placed.conflicts, isAlone { turn.move(placed, to: key, in: note.bytes) }
         }
         let first = (turn.changes.map(\.id).max() ?? -1) + 1
         for (i, change) in request.changes.enumerated() {
@@ -557,9 +561,15 @@ extension Workspace {
         }.sorted { $0.range.location < $1.range.location }
     }
 
-    /// Whether `line` still says `words`, for a change that adds lines below
-    /// them. The page asks at every key, so that it agrees with `agentMarks`.
-    public static func goesOn(_ words: String, in line: String) -> Bool { TextMerge.goesOn(words, in: line) }
+    /// Whether `line` still is the one that said `words`, for a change that adds
+    /// lines below it.
+    public static func goesOn(_ words: String, in line: String) -> Bool { !TextMerge.places(of: words, in: line).isEmpty }
+
+    /// Where those words are in it, in UTF-16. The page asks at every key, and
+    /// `agentMarks` and Keep ask the same (`TextMerge.places`).
+    public static func places(of words: String, in line: String) -> [Int] {
+        TextMerge.places(of: words, in: line).map { line.utf16.distance(from: line.startIndex, to: line.utf8.index(line.startIndex, offsetBy: $0)) }
+    }
 }
 
 public enum NoteSight: Sendable {
@@ -583,12 +593,20 @@ extension AgentTurn {
             var edits = group.map(edit).sorted { $0.range.lowerBound < $1.range.lowerBound }
             let base = text(key)
             // A line that is filled in goes along with the line it is for when
-            // that was only moved.
+            // that was moved, also when it was written on in there.
             let filled = Set(group.filter { $0.from?.isEmpty == false }.map(\.id))
             var moved: [ByteEdit] = []
             if !filled.isEmpty, base != bytes {
                 let lost = Set(TextMerge.rebase(edits, from: base, to: bytes, joined: false).filter(\.conflicts).flatMap(\.changes)).intersection(filled)
                 moved = edits.filter { lost.isSuperset(of: $0.changes) }.compactMap { TextMerge.atMovedLine($0, from: base, to: bytes) }
+                // Written on in there it goes to the end of the line. Where that
+                // meets another edit, two lines were made one, and it clashes.
+                let wider = Set(moved.filter { one in edits.contains { $0.changes == one.changes && $0.range.count < one.range.count } }.flatMap(\.changes))
+                if !wider.isEmpty {
+                    let all = moved, moving = Set(all.flatMap(\.changes))
+                    let others = all + TextMerge.rebase(edits.filter { moving.isDisjoint(with: $0.changes) }, from: base, to: bytes, joined: false).filter { !$0.conflicts }
+                    moved.removeAll { one in !wider.isDisjoint(with: one.changes) && others.contains { $0.changes != one.changes && meets($0.range, one.range) } }
+                }
                 let found = Set(moved.flatMap(\.changes))
                 edits.removeAll { found.isSuperset(of: $0.changes) }
             }

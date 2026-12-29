@@ -163,6 +163,45 @@ who owns the jump box? ask Tom
         #expect(rough("Call\n[00:01] Tom: One.\n[00:02] Ada: Two.\nask about the lab") == ["ask about the lab"])
     }
 
+    /// "Speaker 1 00:12", with the words below, and no heading.
+    @Test func aSpeakerMayBeANumber() {
+        let page = FillInPage("Call\nask Tom\n\nSpeaker 1 00:12\nWe decide on Monday.\n\nSpeaker 2 00:20\nWhen is it?\n\nSpeaker 1 00:24\nOn the third of March.")
+        #expect(page.rough.map(\.text) == ["ask Tom"])
+        #expect(page.spoken.map { "\($0.speaker ?? "–"): \($0.words)" } == ["Speaker 1: We decide on Monday.", "Speaker 2: When is it?", "Speaker 1: On the third of March."])
+        #expect(FillInPage("Call\nSpeaker 1 (00:12): One.\nSpeaker 2 (00:20): Two.").rough.isEmpty)
+        // No name, and no call.
+        #expect(rough("Day\nRoom 4 10:00\nRoom 5 12:00") == ["Room 4 10:00", "Room 5 12:00"])
+    }
+
+    @Test func captionsSayWhoSpeaksInTheirOwnWay() {
+        let call = "WEBVTT\n\n1\n00:00:03.000 --> 00:00:06.000\n<v Tom>We only test the portal.</v>\n\n00:00:07.000 --> 00:00:09.000\n<v.loud Ada Lee>Not the <i>mail</i> server.\n<v Tom>Right."
+        for heading in ["", "## Transcript\n\n"] {
+            let page = FillInPage("Call\nask Tom\n\n" + heading + call)
+            #expect(page.rough.map(\.text) == ["ask Tom"])
+            #expect(page.spoken.first.map { [$0.speaker, $0.words] } == ["Tom", "We only test the portal."])
+            #expect(page.spoken.dropFirst().map(\.words).joined(separator: " ").contains("Not the mail server."))
+        }
+        #expect(FillInPassage.read("Box\n\n" + call, title: "Box", path: "Box.md").first { $0.speaker == "Tom" }?.words == "We only test the portal.")
+        // The times are never a line of the person's, also when nobody speaks.
+        #expect(rough("Call\nask Tom\n00:00:03.000 --> 00:00:06.000\ncall Ada") == ["ask Tom", "call Ada"])
+        #expect(rough("Call\nfrom a --> b").count == 1)
+    }
+
+    /// A heading is what looks like one, too. It is only one when a call follows.
+    @Test(arguments: ["**Transcript (Teams)**", "**Transcript**:", "__Larkspur transcript__", "Transcript", "Transcript:", "Call transcript", "transcript (Zoom)", "Transkript"])
+    func aLineThatOnlySaysTranscript(line: String) {
+        let page = FillInPage("Call\nask Tom\n\n\(line)\n\nTom Miller: We charge 400 a day.\nPriya Rao: And who signs?\nTom Miller: Ada in legal.\n\n## Next\nScope: the lab")
+        #expect(page.rough.map(\.text) == ["ask Tom", "Scope: the lab"] && page.spoken.map(\.words) == ["We charge 400 a day.", "And who signs?", "Ada in legal."])
+        // A list of the person's is none.
+        #expect(rough("Call\n\(line)\nScope: web app\nTests: after eight\nOwner: Tom") == [line, "Scope: web app", "Tests: after eight", "Owner: Tom"])
+        #expect(rough("Call\n\(line)\nask Ada") == [line, "ask Ada"])
+    }
+
+    @Test(arguments: ["send the transcript", "Transcript of the Larkspur call", "**Questions about the transcript**", "Tom has the transcript"])
+    func aLineThatSpeaksOfATranscriptIsTheirs(line: String) {
+        #expect(rough("Call\n\(line)\nTom: One.\nAda: Two.\nTom: Three.").count == 4)
+    }
+
     @Test func anotherNoteInPieces() {
         let passages = FillInPassage.read("# Scope\n\nThe portal is in.\nThe lab is out.\n\n## People\n- Tom owns it\n- [ ] ask Ada\n\n| who | what |\n|---|---|\n| Ada | keys |", title: "Scope", path: "Projects/L/docs/Scope.md")
         #expect(passages.map(\.words) == ["The portal is in. The lab is out.", "Tom owns it", "ask Ada", "who | what", "Ada | keys"])
@@ -381,6 +420,121 @@ who owns the jump box? ask Tom
         #expect(!sent.contains("sw0rdfish") && !sent.contains("4417") && !sent.contains("hunter22"))
         // Nothing else is lost, and another note is not about it.
         #expect(sent.contains("What is the password?") && sent.contains("Wait.") && sent.contains("Nothing before eight") && sent.contains("bench 12b"))
+    }
+
+    /// What was found is hidden in all that goes, with the rule the app brings,
+    /// and the answer is held against what went and nothing else.
+    @Test func whatIsHiddenInOnePlaceIsHiddenInAll() async throws {
+        let fake = FillFake(text: #"{"items": [{"line": 1, "add": [{"text": "The box takes it until Friday.", "from": [{"id": 1, "words": "The box takes hunter2 until Friday."}]}]}]}"#)
+        var filler = filler(fake)
+        filler.textGuard.coverTogether = { page, others, values in
+            func one(_ text: String) -> String { (values + ["hunter2", "swordfish"]).reduce(text) { $0.replacingOccurrences(of: $1, with: "[blacked out]") } }
+            return (one(page), others.map { $0.map(one) })
+        }
+        let note = "# Kickoff swordfish\nask Tom\nit is swordfish\n\n## Transcript\n[00:01] Tom: The box takes hunter2 until Friday.\n[00:02] Ada: So swordfish."
+        let reply = try await filler.fill(note, passages: [FillInPassage(title: "Box swordfish", words: "swordfish again", note: "Box.md", heading: "On swordfish"), FillInPassage(title: "Lab", words: "bench 12b", note: "Lab.md")])
+        let sent = try #require((fake.seen.bodies.last?["messages"] as? [[String: Any]])?.last?["content"] as? String)
+        #expect(!sent.contains("swordfish") && !sent.contains("hunter2") && sent.contains("On [blacked out]") && sent.contains("bench 12b"))
+        // One line is left to ask about, and the card shows what went.
+        #expect(sent.contains(#""line":1"#) && !sent.contains(#""line":2"#))
+        #expect(reply.additions.map(\.line) == [1] && reply.additions.first?.sentences.first?.sources.map(\.quote) == ["The box takes [blacked out] until Friday."])
+        // The line above is no label: it stays one that something may go below.
+        #expect(sent.contains("ask Tom"))
+    }
+
+    // MARK: - What stands near a password
+
+    /// Only a word that says so. What it is worth is for the app's own rules.
+    private func gapFiller(_ fake: FillFake) -> NoteFiller {
+        var out = filler(fake)
+        out.textGuard.speaksOfSecret = { $0.lowercased().contains("password") }
+        return out
+    }
+
+    /// The numbers of what went, and all of the text.
+    private func sent(_ note: String, _ passages: [FillInPassage] = []) async throws -> (turns: [Int], lines: [String], all: String) {
+        let fake = FillFake()
+        await #expect(throws: FillInError.nothingMissing) { try await gapFiller(fake).fill(note, passages: passages) }
+        let messages = try #require(fake.seen.bodies.last?["messages"] as? [[String: Any]]).compactMap { $0["content"] as? String }
+        let json = try #require(try JSONSerialization.jsonObject(with: Data((messages.last ?? "").utf8)) as? [String: Any])
+        let words = (json["passages"] as? [[String: Any]] ?? []).compactMap { $0["words"] as? String }
+        return (words.compactMap { $0.hasPrefix("turn ") ? Int($0.dropFirst(5)) : nil }, (json["note"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }, messages.joined(separator: "\n"))
+    }
+
+    private func call(_ count: Int, _ mentions: Set<Int>) -> String {
+        "\n\n## Transcript\n" + (1...count).map { "[\(String(format: "%02d:%02d:%02d", $0 / 3600, $0 / 60 % 60, $0 % 60))] \($0 % 2 == 0 ? "Tom" : "Ada"): " + (mentions.contains($0) ? "the password?" : "turn \($0)") }.joined(separator: "\n")
+    }
+
+    /// Two turns before, eight after, and each mention begins the run again.
+    @Test(arguments: [([], []), ([1], Array(1...9)), ([50], Array(48...58)), ([50, 55], Array(48...63)), ([20, 80], Array(18...28) + Array(78...88)), ([100], Array(98...100))] as [(Set<Int>, [Int])])
+    func thePartOfACallAroundAPasswordIsNotSent(mentions: Set<Int>, gone: [Int]) async throws {
+        let went = try await sent("Call\nask Tom" + call(100, mentions))
+        #expect(went.turns == (1...100).filter { !gone.contains($0) })
+        // The model hears that something isn't there, and not how much.
+        #expect(!went.all.contains("the password?") && went.all.contains("is not given to you") == !gone.isEmpty)
+        #expect(!went.all.contains("\(gone.count) turns"))
+    }
+
+    /// What follows in the same few lines is its name or itself. A longer line
+    /// is something else.
+    @Test(arguments: [
+        ("wifi password\nHalden Guest\nsunflower\nask Ada about the lab and the portal", 3), ("wifi password is sunflower\n\nask Ada about the lab and the portal", 1), ("wifi password\n\nsunflower\n\nask Ada about the lab and the portal", 2),
+        ("It is sunflower.\nThat is the password\n\nask Ada about the lab and the portal", 2), ("4417\npassword of the pad\n\nask Ada about the lab and the portal", 1), ("password\n1. lantern\n2. orbit\n3. velvet\n4. gravel\n5. piano\n6. sunset\n7. walnut\n8. copper\n9. ribbon\n10. meadow\n\nask Ada about the lab and the portal", 11),
+        ("password\nlantern orbit velvet gravel\npiano sunset walnut copper\n\nask Ada about the lab and the portal", 3), ("## Passwords\nsunflower for everybody who comes as a guest\n\nand moonlight for those who work here\n\n## Plan\nask Ada about the lab and the portal", 3), ("> the password\nsunflower\n\nask Ada about the lab and the portal", 1),
+        // It was found right below, and what comes then is something else.
+        ("password:\n[blacked out]\nHalden\n\nask Ada about the lab and the portal", 3), ("passwords:\n[blacked out]\nand moonlight\n\nask Ada about the lab and the portal", 3),
+        ("What is the password?\nI will look for it.\nOne moment.\nIt is sunflower.\n\nask Ada about the lab and the portal", 4),
+    ])
+    func theLinesOfTheirsAroundOneAreNotSent(lines: String, count: Int) async throws {
+        for note in ["Call\nwho decides about the budget and when\n\n" + lines, "Call\nwho decides about the budget and when\n\n" + lines.replacingOccurrences(of: "\n", with: "\r\n")] {
+            let went = try await sent(note, [FillInPassage(title: "Lab", words: "The lab opens on Monday", note: "Lab.md")])
+            #expect(went.lines.filter { $0 != "## Plan" } == ["Call", "who decides about the budget and when", "ask Ada about the lab and the portal"])
+            for word in ["sunflower", "moonlight", "lantern", "meadow", "piano", "Halden", "4417", "password?"] { #expect(!went.all.contains(word), "\(word)") }
+            // Two lines are left that something may go below.
+            #expect(went.all.contains(#""line":2"#) && !went.all.contains(#""line":3"#) && FillInPage(note).rough.count == count + 2 - (lines.hasPrefix("##") ? 1 : 0))
+        }
+    }
+
+    @Test func theLinesOfAnotherNoteAroundOneAreNotSent() async throws {
+        let office = "# Office\n\nThe printer is on the second floor.\n\nThe password:\n\n- sunflower\n- moonlight for staff\n\nThe door is green and the stairs are at the back\n\n## Desks\n\n| Who | Password |\n|---|---|\n| Ada | lantern |\n\n## Lunch\n\nLunch is at noon."
+        let passages = FillInPassage.read(office, title: "Office", path: "Office.md") + FillInPassage.read("# Lab\n\nThe lab opens on Monday.", title: "Lab", path: "Lab.md") + FillInPassage.read("# Our passwords\n\nEverybody takes walnut", title: "Our passwords", path: "P.md")
+        let went = try await sent("Call\nask Tom", passages)
+        for word in ["printer", "green", "Lunch is at noon", "lab opens"] { #expect(went.all.contains(word), "\(word)") }
+        for word in ["sunflower", "moonlight", "lantern", "walnut", "The password", "Who | Password", "Our passwords"] { #expect(!went.all.contains(word), "\(word)") }
+    }
+
+    /// What was found in there is hidden wherever else it is said.
+    @Test func whatWasFoundThereIsHiddenEverywhereElse() async throws {
+        let fake = FillFake()
+        var filler = gapFiller(fake)
+        filler.textGuard.coverTogether = { page, others, values in
+            // Digits are a secret below a line that speaks of one, as in the app.
+            func one(_ text: String) -> String { (values + (text.hasPrefix("the password?\n4417") ? ["4417"] : [])).reduce(text) { $0.replacingOccurrences(of: $1, with: "[blacked out]") } }
+            return (one(page), others.map { $0.map(one) })
+        }
+        let note = "Call\nask Tom" + call(20, [3]).replacingOccurrences(of: "turn 5\n", with: "Use 4417 for it\n").replacingOccurrences(of: "turn 6\n", with: "The password is sunflower.\n").replacingOccurrences(of: "turn 18\n", with: "So 4417 and sunflower\n")
+        _ = try? await filler.fill(note, passages: [FillInPassage(title: "Lab", words: "The lab has 4417 on the door", note: "Lab.md")])
+        let sent = String(describing: fake.seen.bodies)
+        #expect(!sent.contains("4417") && !sent.contains("sunflower") && sent.contains("So [blacked out] and [blacked out]") && sent.contains("The lab has [blacked out] on"))
+    }
+
+    @Test func whenAllOfItIsNearAPasswordThatIsSaid() async throws {
+        let fake = FillFake(), filler = gapFiller(fake), seen = fake.seen
+        await #expect(throws: FillInError.onlyNearPassword) { try await filler.fill("Call\nask Tom" + self.call(5, [2])) }
+        await #expect(throws: FillInError.onlyNearPassword) { try await filler.fill("Call\nthe password" + self.call(30, [])) }
+        #expect(seen.bodies.isEmpty && FillInError.onlyNearPassword.message.contains("password"))
+        let reply = try await gapFiller(FillFake(text: #"{"items": [{"line": 1, "add": [{"text": "Tom has turn 14.", "from": [{"id": 3, "words": "turn 14"}]}]}]}"#)).fill("Call\nask Tom" + call(20, [3]))
+        #expect(reply.hasGap && reply.additions.first?.sentences.first?.sources.first?.passage.words == "turn 14")
+    }
+
+    /// Only side by side do two pieces show it, right before they go. Then no
+    /// answer can be from there.
+    @Test func whatWasHiddenAtTheVeryLastIsNoSource() async throws {
+        let fake = FillFake(text: #"{"items": [{"line": 1, "add": [{"text": "The box opens on Friday.", "from": [{"id": 1, "words": "opens on Friday"}]}, {"text": "The lab opens on Monday.", "from": [{"id": 2, "words": "opens on Monday"}]}]}]}"#)
+        var filler = filler(fake)
+        filler.textGuard.cover = { $0.contains(#""passages""#) ? $0.replacingOccurrences(of: "opens on Friday", with: "[blacked out]") : $0 }
+        let reply = try await filler.fill("# Kickoff\nask Tom", passages: [FillInPassage(title: "Box", words: "The box opens on Friday", note: "Box.md"), FillInPassage(title: "Lab", words: "The lab opens on Monday", note: "Lab.md")])
+        #expect(reply.additions.flatMap(\.sentences).map(\.text) == ["The lab opens on Monday."])
     }
 
     @Test func nothingPrivateGoes() async throws {

@@ -85,6 +85,9 @@ enum FillInAnswer {
         "der", "die", "das", "und", "ist", "sind", "war", "wird", "werden", "nicht", "mit", "von", "für", "auf", "ein", "eine", "den", "dem", "des", "sie", "wir", "ihr", "aber", "oder", "auch", "bei", "zum", "zur",
     ]
 
+    /// A word that only holds others together.
+    static func isSmall(_ word: String) -> Bool { word.count < 3 || small.contains(word) }
+
     static func content(_ text: String) -> Set<String> {
         Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { ($0.count > 2 || $0.contains(where: \.isNumber)) && !small.contains($0) })
     }

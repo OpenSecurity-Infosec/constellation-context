@@ -26,6 +26,11 @@ public struct FillInPassage: Equatable, Sendable {
     public var speaker: String?
     /// The heading it stands under.
     public var heading: String?
+    /// Counts the blocks of its note: paragraphs and lists without an empty
+    /// line in them.
+    var block = 0
+    /// On a call.
+    var isSpoken = false
 
     public init(title: String, words: String, note: String? = nil, speaker: String? = nil, heading: String? = nil) {
         (self.title, self.words, self.note, self.speaker, self.heading) = (title, words, note, speaker, heading)
@@ -44,20 +49,24 @@ public struct FillInPage: Equatable, Sendable {
     /// The title, headings and longer text, which say what the lines are about.
     /// By the number of their line.
     public private(set) var rest: [Int: String] = [:]
+    /// The line each of `spoken` begins on, and every line of a call.
+    private(set) var spokenLines: [Int] = [], callLines: Set<Int> = []
 
     /// A line longer than this is no rough note any more.
     static let longest = 240
 
     /// Takes one pass over the note, with a few looks at each line.
     public init(_ text: String) {
-        let lines = Self.lines(text), plain = lines.map { LensText.plain($0.text) }
-        let kinds = Self.kinds(lines.map(\.text))
-        let calls = Transcript.find(plain, kinds: kinds)
-        spoken = calls.passages
+        let lines = Self.lines(text), written = lines.map(\.text), plain = written.map { LensText.plain(Transcript.voiced($0)) }
+        let kinds = Self.kinds(written)
+        let calls = Transcript.find(plain, kinds: kinds, written: written)
+        (spoken, spokenLines, callLines) = (calls.passages, calls.starts, calls.lines)
         for (i, line) in lines.enumerated() where !calls.lines.contains(i) {
             switch kinds[i] {
             case .title, .heading, .long: rest[i] = plain[i]
             case .words:
+                // The times of a caption are nobody's words, whatever is below.
+                guard !Transcript.isCaptionTime(line.text) else { continue }
                 let body = line.text.drop { $0 == " " || $0 == "\t" }, lead = line.text.utf8.count - body.utf8.count
                 rough.append(FillInLine(
                     number: i, text: String(body), range: (line.start + lead)..<(line.start + line.text.utf8.count),
@@ -65,6 +74,16 @@ public struct FillInPage: Equatable, Sendable {
             case .nothing, .other, .cue: break
             }
         }
+    }
+
+    /// Without these lines of the person's and these passages of the call.
+    func without(lines: Set<Int>, spoken gone: Set<Int>) -> FillInPage {
+        var out = self
+        out.rough.removeAll { lines.contains($0.number) }
+        out.rest = rest.filter { !lines.contains($0.key) }
+        out.spoken = spoken.indices.filter { !gone.contains($0) }.map { spoken[$0] }
+        out.spokenLines = spokenLines.indices.filter { !gone.contains($0) }.map { spokenLines[$0] }
+        return out
     }
 
     // MARK: - Lines
@@ -146,6 +165,8 @@ public struct FillInPage: Equatable, Sendable {
                 }
                 if "=-*_".contains(first), !words.contains(where: { !"=-*_ \t".contains($0) }), words.wholeMatch(of: /(?:=+|(?:[-*_][ \t]*){3,})/) != nil { return .other }
                 if first == "W" || first == "N" || first.isNumber, words.wholeMatch(of: /(?:(?:WEBVTT|NOTE)(?:[ \t].*)?|[0-9]{1,6})/) != nil { return .cue }
+                // Who speaks in a caption, below its times.
+                if first == "<", Transcript.voiced(words) != words, lines[..<i].last(where: { !$0.allSatisfy(\.isWhitespace) }).map({ Transcript.isCaptionTime($0) || Transcript.voiced($0) != $0 }) == true { return .words }
                 if "|>$<".contains(first) || words.hasPrefix("::") || words.hasPrefix("[^") { return .other }
                 if line.hasPrefix("    ") || line.hasPrefix("\t"), lines[..<i].last(where: { !$0.allSatisfy(\.isWhitespace) }).map({ !isListLine($0) && !$0.hasPrefix(" ") && !$0.hasPrefix("\t") }) == true,
                    i > 0, lines[i - 1].allSatisfy(\.isWhitespace) { return .other }
@@ -176,6 +197,8 @@ public struct FillInPage: Equatable, Sendable {
 enum Transcript {
     struct Found: Equatable {
         var passages: [FillInPassage] = []
+        /// The first line of each.
+        var starts: [Int] = []
         /// Every line that belongs to one.
         var lines: Set<Int> = []
     }
@@ -201,8 +224,8 @@ enum Transcript {
         var words: String
     }
 
-    /// `lines` are the note's, without their marks.
-    static func find(_ lines: [String], kinds: [FillInPage.Kind], in note: String? = nil, path: String? = nil) -> Found {
+    /// `lines` are the note's, without their marks, and `written` as they are.
+    static func find(_ lines: [String], kinds: [FillInPage.Kind], written: [String], in note: String? = nil, path: String? = nil) -> Found {
         var found = Found(), run: [Turn] = [], isNamed = false, isTitle = false, takesMore = false, cues: [Int] = []
         let stamps = zip(lines, kinds).map { line, kind in kind == .words || kind == .long ? stamp(line) : nil }
         // Whether someone speaks again further down, before anything else begins.
@@ -216,6 +239,9 @@ enum Transcript {
         /// Below this heading: who spoke, whether with times, and whether the
         /// person's own words have followed.
         var heard: Set<String> = [], isTimed = false, isOver = false
+        /// A line that is no heading and says "Transcript". It is one when a call
+        /// follows, and else the person's.
+        var above: Int?
 
         func close() {
             defer { run = []; takesMore = false; isSpaced = false }
@@ -224,10 +250,14 @@ enum Transcript {
             // someone speaks again.
             if isTitle, run.allSatisfy(\.stamp.time.isEmpty), Set(run.compactMap(\.stamp.speaker)).count == run.count { return }
             let isCounted = isCounted(run)
+            if let above { found.lines.insert(above) }
             for turn in run {
                 found.lines.formUnion(turn.lines)
                 guard turn.words.contains(where: \.isLetter) else { continue }
-                found.passages.append(FillInPassage(title: title(turn.stamp, isCounted: isCounted) + (note.map { ", in \($0)" } ?? ""), words: turn.words, note: path, speaker: turn.stamp.speaker))
+                found.starts.append(turn.lines.min() ?? 0)
+                var passage = FillInPassage(title: title(turn.stamp, isCounted: isCounted) + (note.map { ", in \($0)" } ?? ""), words: turn.words, note: path, speaker: turn.stamp.speaker)
+                passage.isSpoken = true
+                found.passages.append(passage)
             }
         }
         /// "Tom: …" without a time. Behind an empty line where there was none
@@ -252,6 +282,11 @@ enum Transcript {
                 close()
                 isNamed = isHeading(line)
                 isTitle = kinds[i] == .title
+                (heard, isTimed, isOver, isApart, cues, above) = ([], false, false, false, [], nil)
+                continue
+            case .words where saysTranscript(line, written[i]):
+                close()
+                (isNamed, isTitle, above) = (true, true, i)
                 (heard, isTimed, isOver, isApart, cues) = ([], false, false, false, [])
                 continue
             case .nothing:
@@ -320,11 +355,33 @@ enum Transcript {
         run.first { !$0.stamp.time.isEmpty }.map(\.stamp).map { $0.isLong ? $0.seconds < 3600 && $0.time.hasPrefix("0") : $0.seconds < 60 } ?? false
     }
 
+    /// "Transcript" or "Call transcript" on a line of its own, or any of the
+    /// headings below in bold. A whole line, and nothing else in it.
+    private static func saysTranscript(_ line: String, _ written: String) -> Bool {
+        guard line.count < 80, isHeading(line) else { return false }
+        let raw = written.trimmingCharacters(in: .whitespaces)
+        if raw.wholeMatch(of: /(?:\*\*[^*]+\*\*|__[^_]+__):?/) != nil { return true }
+        let words = line.split { !$0.isLetter && !$0.isNumber }.map { $0.lowercased() }
+        return words.allSatisfy { ofCalls.contains($0) || transcripts.contains($0) }
+    }
+
+    /// `<v Tom>We only test the portal.</v>`, as captions say who speaks, in the
+    /// way everybody else does: `Tom: We only test the portal.`
+    static func voiced(_ line: String) -> String {
+        guard line.contains("<v"), let match = line.trimmingCharacters(in: .whitespaces).wholeMatch(of: /(?:-[ \t]*)?<v(?:\.[^ \t>]*)?[ \t]+([^>]+)>(.*)/) else { return line }
+        return match.1.trimmingCharacters(in: .whitespaces) + ": " + String(match.2).replacing(/<\/?[a-z][^>]*>/, with: "").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// `00:14:05.000 --> 00:14:08.000`
+    static func isCaptionTime(_ line: String) -> Bool {
+        line.contains("-->") && line.trimmingCharacters(in: .whitespaces).prefixMatch(of: /(?:[0-9]{1,2}:)?[0-9]{1,2}:[0-9]{2}(?:[.,][0-9]{1,3})?[ \t]*-->/) != nil
+    }
+
     /// "Transcript", "Call transcript", "Transcript of the Larkspur call", and
     /// no heading that only speaks of one: "To do with the transcript".
     private static func isHeading(_ line: String) -> Bool {
         let words = line.split { !$0.isLetter && !$0.isNumber }
-        guard let at = words.firstIndex(where: { $0.lowercased().wholeMatch(of: /.*(?:transcripts?|transcription|transkript|transkription|mitschrift)/) != nil }) else { return false }
+        guard let at = words.firstIndex(where: { word in transcripts.contains { word.lowercased().hasSuffix($0) } }) else { return false }
         func isPlain(_ word: Substring) -> Bool {
             let small = word.lowercased()
             return ofCalls.contains(small) || word.first?.isNumber == true || word.first?.isUppercase == true && !doings.contains(small)
@@ -336,6 +393,7 @@ enum Transcript {
         return isPlain(next) || ["of", "from", "vom", "von", "des", "der"].contains(next.lowercased()) || between.contains { !$0.isWhitespace }
     }
 
+    private static let transcripts = ["transcript", "transcripts", "transcription", "transkript", "transkription", "mitschrift"]
     private static let ofCalls: Set<String> = [
         "the", "a", "our", "full", "whole", "raw", "rough", "automatic", "live", "call", "calls", "phone", "meeting", "kickoff", "interview", "session", "audio", "video", "voice", "recording", "zoom", "teams", "meet", "das", "die", "volles", "ganzes",
     ]
@@ -369,10 +427,10 @@ enum Transcript {
             if let (name, words) = named(rest) { return stamp(String(match.1), half, words, name, isMarked: isMarked) }
             return stamp(String(match.1), half, rest, isMarked: isMarked)
         }
-        if let match = item.wholeMatch(of: /(\p{L}[\p{L}.'’ \-]{0,40}?)[ \t]*[\[(]([0-9]{1,2}(?::[0-9]{2}){1,2})(?:[ \t]?([AaPp][Mm]))?[\])][ \t]*:?[ \t]*(.*)/), isName(String(match.1)) {
+        if let match = item.wholeMatch(of: /(\p{L}[\p{L}\p{N}.'’ \-]{0,40}?)[ \t]*[\[(]([0-9]{1,2}(?::[0-9]{2}){1,2})(?:[ \t]?([AaPp][Mm]))?[\])][ \t]*:?[ \t]*(.*)/), isName(String(match.1)) {
             return stamp(String(match.2), match.3.map(String.init), String(match.4), String(match.1))
         }
-        if let match = item.wholeMatch(of: /(\p{L}[\p{L}.'’ \-]{0,40}?):?[ \t]+([0-9]{1,2}(?::[0-9]{2}){1,2})(?:[ \t]?([AaPp][Mm]))?[ \t]*:?/), isName(String(match.1)) {
+        if let match = item.wholeMatch(of: /(\p{L}[\p{L}\p{N}.'’ \-]{0,40}?):?[ \t]+([0-9]{1,2}(?::[0-9]{2}){1,2})(?:[ \t]?([AaPp][Mm]))?[ \t]*:?/), isName(String(match.1)) {
             return stamp(String(match.2), match.3.map(String.init), "", String(match.1))
         }
         return nil
@@ -405,14 +463,18 @@ extension FillInPassage {
     /// The passages of another note: what was said in it, and else each of its
     /// paragraphs, list items and rows. `text` has no front matter.
     public static func read(_ text: String, title: String, path: String) -> [FillInPassage] {
-        let lines = FillInPage.lines(text).map(\.text), plain = lines.map { LensText.plain($0) }, kinds = FillInPage.kinds(lines)
-        let calls = Transcript.find(plain, kinds: kinds, in: title, path: path)
-        var out = calls.passages, heading: String?, open: [String] = []
+        let lines = FillInPage.lines(text).map(\.text), plain = lines.map { LensText.plain(Transcript.voiced($0)) }, kinds = FillInPage.kinds(lines)
+        let calls = Transcript.find(plain, kinds: kinds, written: lines, in: title, path: path)
+        var out = calls.passages, heading: String?, open: [String] = [], block = 0
         func close() {
             let words = open.joined(separator: " ")
             open = []
             guard words.count(where: \.isLetter) > 2 else { return }
-            for part in pieces(words) { out.append(FillInPassage(title: title, words: part, note: path, heading: heading)) }
+            for part in pieces(words) {
+                var passage = FillInPassage(title: title, words: part, note: path, heading: heading)
+                passage.block = block
+                out.append(passage)
+            }
         }
         for (i, line) in lines.enumerated() where !calls.lines.contains(i) {
             switch kinds[i] {
@@ -421,6 +483,7 @@ extension FillInPassage {
                 let words = plain[i].drop { $0 == "#" || $0 == " " }
                 // A note that starts with a plain line may have nothing else.
                 if kinds[i] == .title, !line.hasPrefix("#"), words.count > title.count + 20 { open = [String(words)]; close() } else if String(words) != title { heading = String(words) }
+            case .words where Transcript.isCaptionTime(line): close()
             case .words, .long:
                 if line.prefixMatch(of: /[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]/) != nil { close() }
                 open.append(plain[i].replacing(/^(?:[-*+]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/, with: ""))
@@ -434,7 +497,10 @@ extension FillInPassage {
                     open = [LensText.plain(String(cells.drop { $0 == ">" || $0 == " " }))]
                     close()
                 }
-            case .nothing, .cue: close()
+            case .cue: close()
+            case .nothing:
+                close()
+                block += 1
             }
         }
         close()

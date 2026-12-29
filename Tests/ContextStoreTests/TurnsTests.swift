@@ -502,6 +502,60 @@ The last paragraph has no newline
         #expect(try b.text().contains("about tokens."))
     }
 
+    /// A change that is out of date hides none that waits right beside it:
+    /// two on the same words would make a record that nobody can read.
+    /// Which of the two comes first hangs on their texts, so a few are tried.
+    @Test(arguments: ["one", "Larkspur", "Halden", "a", "b", "c", "d", "e"])
+    func whatWaitsBesideSomethingOutOfDateCountsToo(first: String) throws {
+        let b = TurnBench()
+        try b.put("\(first)\ntwo\nthree\nfour\n")
+        try b.edit([("two", "2")])
+        try b.put("\(first)\nthree\nfour\n")
+        try b.edit([("three", "three\nand a half")])
+        #expect(b.refusal { try b.edit([("three\n", "")]) } == .alreadyWaiting(change: 0, waiting: 1))
+        #expect(try b.ws.agentTurn("t-1")?.waiting.count == 2)
+        try b.edit([("four", "4")])
+        try b.run(.keep(turn: "t-1", changes: [1, 2]))
+        #expect(try b.text() == "\(first)\nthree\nand a half\n4\n")
+    }
+
+    /// Gone from its place, but the words stand in another. That is not done,
+    /// so the person is asked, and either answer does what it says.
+    @Test(arguments: [("one\ntwo\nthree\nfour\n", "one\nthree\ntwo\nfour\n", "one\nthree\nfour\n"), ("one\ntwo\nthree\n", "onetwo\nthree\n", "one\nthree\n")])
+    func wordsThatWereOnlyMovedAreNotGone(text: String, moved: String, without: String) throws {
+        for takes in [false, true] {
+            let b = TurnBench()
+            try b.put(text)
+            try b.edit([("two\n", "")])
+            try b.put(moved)
+            let conflict = try #require(try b.run(.keep(turn: "t-1")).conflicts.first)
+            #expect(try b.text() == moved && conflict.other == without)
+            try b.run(.settle(conflict, takes ? .other : .current))
+            #expect(try b.text() == (takes ? without : moved))
+        }
+        // The AI's own line, moved by the person and then taken back.
+        let b = TurnBench(), before = text.replacingOccurrences(of: "two\n", with: "")
+        try b.put(before)
+        try b.edit([("one\n", "one\ntwo\n")], saving: .rightAway)
+        try b.put(moved)
+        #expect(b.refusal { try b.run(.unkeep(turn: "t-1", changes: [0])) } == .somethingNew)
+        #expect(try b.run(.undo(turn: "t-1")).conflicts.first?.other == without)
+        #expect(try b.text() == moved)
+    }
+
+    /// Done is done: gone from everywhere, or there as often as the rest of the
+    /// note always had it.
+    @Test func wordsThatAreGoneAreNotAskedAbout() throws {
+        for (text, now) in [("one\ntwo\nthree\n", "one\nthree\n"), ("two\none\ntwo 2\nthree\n", "one\ntwo 2\nthree\n")] {
+            let b = TurnBench()
+            try b.put(text)
+            try b.edit([(text.hasPrefix("two") ? "two\none" : "one\ntwo", "one")])
+            try b.put(now)
+            #expect(try b.run(.keep(turn: "t-1")).conflicts.isEmpty)
+            #expect(try b.text() == now)
+        }
+    }
+
     @Test func aDamagedOrHostileRecordIsRefusedAndLeftAlone() throws {
         let b = TurnBench()
         try b.put(page)

@@ -84,14 +84,30 @@ public struct TextGuard: Sendable {
     public var cover: @Sendable (String) -> String
     /// Whether a reply holds what stands for a blacked out password.
     public var holdsMark: @Sendable (String) -> Bool
+    /// The same as `cover` for texts that go together, a page and the pieces of
+    /// other notes: what is blacked out in one place is so in all of them, and
+    /// where one speaks of a password every word that looks like one is. The
+    /// last are secrets found by somebody else.
+    public var coverTogether: @Sendable (_ page: String, _ others: [[String]], _ values: [String]) -> (page: String, others: [[String]])
+    /// Whether words speak of a password, a PIN or the like, so that what is
+    /// said around them is better not sent at all.
+    public var speaksOfSecret: @Sendable (String) -> Bool
 
     public init(
         isPrivate: @escaping @Sendable (String) -> Bool, cover: @escaping @Sendable (String) -> String,
-        holdsMark: @escaping @Sendable (String) -> Bool
+        holdsMark: @escaping @Sendable (String) -> Bool,
+        coverTogether: (@Sendable (_ page: String, _ others: [[String]], _ values: [String]) -> (page: String, others: [[String]]))? = nil,
+        speaksOfSecret: @escaping @Sendable (String) -> Bool = { _ in false }
     ) {
+        self.speaksOfSecret = speaksOfSecret
         self.isPrivate = isPrivate
         self.cover = cover
         self.holdsMark = holdsMark
+        self.coverTogether = coverTogether ?? { page, others, values in
+            // Without a rule of its own, each by itself and the values as they are.
+            func one(_ text: String) -> String { values.reduce(cover(text)) { $0.replacingOccurrences(of: $1, with: "[blacked out]") } }
+            return (one(page), others.map { $0.map(one) })
+        }
     }
 }
 

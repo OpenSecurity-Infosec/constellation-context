@@ -127,7 +127,83 @@ import Testing
         #expect(try b.text() == typed)
     }
 
+    /// The same in front of them, and on both sides.
+    @Test(arguments: ["a", "re", "é", "に", "“", "(", "1", "🙂", "👨‍👩‍👧", "load ", "- ", "**", "ask", "ask ", "ask Tom", "no\n"], ["", "s", "…", " ask Tom"])
+    func whatIsTypedRightInFrontTakesNothingAway(head: String, tail: String) throws {
+        let b = TurnBench()
+        try b.put("start\nask Tom\nnext\n")
+        try add([("ask Tom", "He does.", nil)], b)
+        let typed = "start\n\(head)ask Tom\(tail)\nnext\n", turn = try #require(try b.ws.agentTurn("t-1"))
+        let mark = try #require(Workspace.agentMarks(for: path, in: typed, turns: [turn]).first)
+        #expect(!mark.isConflicted && (typed as NSString).substring(with: mark.named) == "ask Tom")
+        try b.put(typed)
+        try b.run(.keep(turn: "t-1"))
+        #expect(try b.text() == "start\n\(head)ask Tom\(tail)\nHe does.\nnext\n")
+        try b.run(.undo(turn: "t-1"))
+        #expect(try b.text() == typed)
+    }
+
+    /// The line was taken out. That the next one has the same words in it makes
+    /// it no line of theirs.
+    @Test(arguments: ["please ask Tom now", "please ask Tom", "don’t ask Tom"])
+    func theWordsOfAnotherLineAreNotTheLine(next: String) throws {
+        let b = TurnBench()
+        try b.put("start\nask Tom\n\(next)\nend\n")
+        try add([("ask Tom", "He does.", 6)], b)
+        let turn = try #require(try b.ws.agentTurn("t-1"))
+        for now in ["start\n\(next)\nend\n", "start\n\(next), I say\nend\n"] {
+            #expect(Workspace.agentMarks(for: path, in: now, turns: [turn]).allSatisfy { $0.isConflicted }, "\(now)")
+        }
+    }
+
+    /// A few letters at a time, in any script, in front of the lines, behind
+    /// them and into them. The test knows each line by its number and looks for
+    /// its words by itself: an addition waits for exactly as long as they stand
+    /// there in one piece, at the end of that line.
+    @Test(arguments: [1, 22, 333, 4_444, 55_555, 666_666])
+    func anAdditionWaitsForAsLongAsTheWordsOfItsLineStandThere(seed: UInt64) throws {
+        var random = Dice(state: seed), broken = 0, seen = 0
+        let own = ["tests after 8", "7 people come", "ask Tom", "電話する", "8", "naïve café", "٨ أيام", "payroll"], letters = ["a", "t", " ", "8", "1", "é", "\u{301}", "に", "話", "٣", "🙂", "-", ".", "“", "ask ", "Tom"]
+        func stands(_ words: String, in line: String) -> Bool {
+            let line = Array(line), words = Array(words)
+            guard line.count >= words.count else { return false }
+            return (0...(line.count - words.count)).contains { i in
+                zip(line[i...], words).allSatisfy { Array(String($0).utf8) == Array(String($1).utf8) }
+                    && !(words[0].isNumber && i > 0 && line[i - 1].isNumber) && !(words[words.count - 1].isNumber && i + words.count < line.count && line[i + words.count].isNumber)
+            }
+        }
+        for round in 0..<20 {
+            let b = TurnBench()
+            var lines = own.shuffled(using: &random)
+            let first = lines
+            try b.put((["Call"] + lines + ["end"]).joined(separator: "\n"))
+            var at = 5
+            try add(lines.map { line in defer { at += line.utf8.count + 1 }; return (line, "Below \(line).", at) }, b)
+            let turn = try #require(try b.ws.agentTurn("t-1"))
+            for step in 0..<12 {
+                let i = Int.random(in: lines.indices, using: &random), count = lines[i].count
+                let place = [0, count, Int.random(in: 0...count, using: &random)].randomElement(using: &random) ?? 0
+                let index = lines[i].index(lines[i].startIndex, offsetBy: place)
+                if Int.random(in: 0..<4, using: &random) == 0, place < count { lines[i].remove(at: index) } else { lines[i].insert(contentsOf: letters.randomElement(using: &random) ?? "", at: index) }
+                let text = (["Call"] + lines + ["end"]).joined(separator: "\n"), marks = Workspace.agentMarks(for: path, in: text, turns: [turn])
+                for (n, line) in lines.enumerated() {
+                    let mark = try #require(marks.first { $0.change == n }), isThere = stands(first[n], in: line)
+                    #expect(mark.isConflicted == !isThere, "seed \(seed), round \(round), step \(step): “\(first[n])” in “\(line)”")
+                    seen += 1
+                    guard isThere, !mark.isConflicted else { broken += 1; continue }
+                    #expect((text as NSString).substring(with: mark.named) == first[n] && line.hasSuffix((text as NSString).substring(with: mark.range)))
+                    let end = lines[...n].reduce(4) { $0 + 1 + ($1 as NSString).length }
+                    #expect(NSMaxRange(mark.range) == end, "seed \(seed), round \(round), step \(step)")
+                }
+            }
+        }
+        #expect(broken > 50 && broken < seen / 2)
+    }
+
     @Test func aLineGoesOnUnlessItSaysAnother() {
+        for (words, line) in [("8pm", "at 8pm"), ("8pm", "1 8pm"), ("ask Tom", "taskask Tom"), ("ask", "ta ask")] { #expect(Workspace.goesOn(words, in: line), "\(line)") }
+        for (words, line) in [("8pm", "18pm"), ("٨", "٣٨"), ("ask Tom", "ask  Tom")] { #expect(!Workspace.goesOn(words, in: line), "\(line)") }
+        #expect(Workspace.places(of: "8", in: "é 80 8, 8") == [5, 8])
         for (words, line) in [("at 8", "at 8pm"), ("at 8", "at 8.30"), ("at 8", "at 8…"), ("ask Tom", "ask Tom’s boss"), ("ask Tom", "ask Tom")] { #expect(Workspace.goesOn(words, in: line), "\(line)") }
         for (words, line) in [("at 8", "at 80"), ("ask Tom", "ask To"), ("ask Tom", "ask Tom\u{301}"), ("ask Tom", "Ask Tom"), ("ok 👍", "ok 👍\u{1F3FD}")] { #expect(!Workspace.goesOn(words, in: line), "\(line)") }
     }
@@ -150,6 +226,45 @@ import Testing
         #expect(try b.text() == all)
         try b.run(.undo(turn: "t-1"))
         #expect(try b.text() == moved)
+    }
+
+    /// And when it is written on in there, in front, behind and on both sides.
+    @Test(arguments: ["", "- ", "re", "に", "“"], ["", " and not on Friday", "x", "…", "に"])
+    func aMovedLineMayBeWrittenOnIn(head: String, tail: String) throws {
+        for ending in ["\n", "\r\n"] { try moveAndWrite(head, tail, ending) }
+    }
+
+    private func moveAndWrite(_ head: String, _ tail: String, _ ending: String) throws {
+        let b = TurnBench(), lines = ["Call", "start Jan 11", "web app", "tests after 8pm", "who owns it", ""], own = "tests after 8pm"
+        try b.put(lines.joined(separator: ending))
+        try b.ask(.edit(AgentEditRequest(
+            path: path, base: NoteVersion.of(try b.bytes()),
+            changes: [(own, "Until eight."), ("web app", "Not payroll.")].map {
+                AgentReplacement(find: $0.0, replace: $0.0 + ending + $0.1, from: [AgentSource(about: $0.1, title: "Tom", words: "Nothing before eight.")])
+            }, turn: "t-1", agent: "sample-ai"), saving: .hold))
+        for order in [["Call", own, "start Jan 11", "web app", "who owns it", ""], ["Call", "start Jan 11", "web app", "who owns it", own, ""], ["Call", "start Jan 11", "web app", "who owns it", own]] {
+            let typed = order.map { $0 == own ? head + own + tail : $0 }, text = typed.joined(separator: ending), turn = try #require(try b.ws.agentTurn("t-1"))
+            let marks = Workspace.agentMarks(for: path, in: text, turns: [turn])
+            #expect(marks.count == 2 && marks.allSatisfy { !$0.isConflicted }, "\(text)")
+            #expect(marks.contains { (text as NSString).substring(with: $0.named) == own && (text as NSString).substring(with: $0.range) == own + tail })
+            try b.put(text)
+            try b.run(.keep(turn: "t-1"))
+            let all = typed.flatMap { $0 == head + own + tail ? [$0, "Until eight."] : $0 == "web app" ? [$0, "Not payroll."] : [$0] }
+            let after = try b.text()
+            #expect(after.utf8.elementsEqual(all.joined(separator: ending).utf8), "\(after)")
+            try b.run(.unkeep(turn: "t-1", changes: [0, 1]))
+            #expect(try b.text().utf8.elementsEqual(text.utf8))
+        }
+    }
+
+    /// Two lines made one far from where either was: nobody knows which goes first.
+    @Test func twoMovedLinesMadeOneAsk() throws {
+        let b = TurnBench()
+        try b.put("Call\ntests after 8pm only\nweb app and portal\nwho owns it\nmore\n")
+        try add([("tests after 8pm only", "Until eight.", nil), ("web app and portal", "Not payroll.", nil)], b)
+        try b.put("Call\nwho owns it\nmore\ntests after 8pm only web app and portal\n")
+        #expect(try b.run(.keep(turn: "t-1")).conflicts.count == 1)
+        #expect(try b.text() == "Call\nwho owns it\nmore\ntests after 8pm only web app and portal\n")
     }
 
     /// Twice there, or only as a part of another line, nobody knows.

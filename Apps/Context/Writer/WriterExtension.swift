@@ -170,9 +170,12 @@ final class WriterExtension: EditorExtension {
     func selectionChanged(_ range: NSRange) { sync() }
 
     func styling(storage: NSTextStorage, lines: NSRange?) {
-        layer?.forgetReserved()
-        reserved = nil
-        roomLost = true
+        // Another line was styled again, and the room below this one is there.
+        let kept = layer?.forgetReserved(in: lines)
+        if let was = reserved, let line = kept?[was.line] { reserved?.line = line } else {
+            reserved = nil
+            roomLost = true
+        }
         render()
     }
 
