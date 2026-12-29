@@ -370,8 +370,8 @@ final class WriterFrom {
     /// The request to show: the last one that left while it still starts the
     /// way the next one will, else the next one.
     func shown(next: (system: String, page: String)?) -> WriterRequest? {
-        let start = BlackOut.cover(plan.parts.systemText).text
-        if let sent, sent.system == start { return sent }
-        return next.map { WriterRequest(system: BlackOut.cover($0.system).text, page: BlackOut.cover($0.page).text, model: nil) }
+        let both = next.map { BlackOut.cover([$0.system, $0.page]).map(\.text) }
+        if let sent, sent.system == both?[0] || sent.system == BlackOut.cover(plan.parts.systemText).text { return sent }
+        return both.map { WriterRequest(system: $0[0], page: $0[1], model: nil) }
     }
 }

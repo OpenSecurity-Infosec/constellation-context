@@ -104,11 +104,20 @@ public struct CheckedReply: Sendable, Equatable {
     }
 
     private init(_ reply: ToolReply, _ tally: BlackOutTally) {
+        // Together: a password that one text names is hidden in all of them.
+        var texts = reply.content.compactMap { block in if case .text(let text) = block { text } else { nil } }
+        if let value = reply.structuredContent { Self.strings(in: value, &texts) }
+        let covered = Dictionary(zip(texts, BlackOut.cover(texts)), uniquingKeysWith: { first, _ in first })
+        func blackedOut(_ text: String) -> String {
+            guard let one = covered[text] else { return ContextAutomation.blackedOut(text, tally) }
+            tally.add(one.secrets)
+            return one.text
+        }
         var content = reply.content.map { block -> ToolReply.ContentBlock in
             guard case .text(let text) = block else { return block }
-            return .text(blackedOut(text, tally))
+            return .text(blackedOut(text))
         }
-        var structured = reply.structuredContent.map { Self.cover($0, label: nil, tally) }
+        var structured = reply.structuredContent.map { Self.cover($0, label: nil, tally, blackedOut) }
         if let line = BlackOut.line(tally.count) {
             content.append(.text(line))
             // An app may show the model only this.
@@ -123,22 +132,33 @@ public struct CheckedReply: Sendable, Equatable {
         isError = reply.isError
     }
 
+    private static func strings(in value: JSONValue, _ out: inout [String]) {
+        switch value {
+        case .string(let text): out.append(text)
+        case .array(let items): for item in items { strings(in: item, &out) }
+        // Where a file is and what a field is called go by themselves: hidden
+        // for a word on some page, nobody could open the one or read the other.
+        case .object(let object): for (key, item) in object where key != "path" { strings(in: item, &out) }
+        default: break
+        }
+    }
+
     /// Every string in it, the keys too. A value under a key such as
     /// `password` is judged as if they stood on one line.
-    private static func cover(_ value: JSONValue, label: String?, _ tally: BlackOutTally) -> JSONValue {
+    private static func cover(_ value: JSONValue, label: String?, _ tally: BlackOutTally, _ blackedOut: (String) -> String) -> JSONValue {
         func labelled(_ text: String) -> JSONValue? {
             guard let label, let covered = BlackOut.cover(value: text, label: label) else { return nil }
             tally.add(covered.secrets)
             return .string(covered.text)
         }
         switch value {
-        case .string(let text): return labelled(text) ?? .string(blackedOut(text, tally))
+        case .string(let text): return labelled(text) ?? .string(label == "path" ? ContextAutomation.blackedOut(text, tally) : blackedOut(text))
         case .integer(let number): return labelled(String(number)) ?? value
         case .number(let number): return labelled(Int64(exactly: number).map(String.init) ?? String(number)) ?? value
-        case .array(let items): return .array(items.map { cover($0, label: label, tally) })
+        case .array(let items): return .array(items.map { cover($0, label: label, tally, blackedOut) })
         case .object(let object):
             // `"pin": {"value": 4821}`
-            return .object(Dictionary(object.map { (blackedOut($0, tally), cover($1, label: $0.lowercased() == "value" ? label ?? $0 : $0, tally)) }, uniquingKeysWith: { first, _ in first }))
+            return .object(Dictionary(object.map { (ContextAutomation.blackedOut($0, tally), cover($1, label: $0.lowercased() == "value" ? label ?? $0 : $0, tally, blackedOut)) }, uniquingKeysWith: { first, _ in first }))
         default: return value
         }
     }

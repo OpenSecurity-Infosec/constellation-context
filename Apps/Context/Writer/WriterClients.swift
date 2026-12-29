@@ -13,24 +13,30 @@ struct CoveringTransport: ModelTransport {
     func post(_ url: URL, headers: [String: String], body: Data) async throws -> (status: Int, data: Data) {
         guard var json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let messages = json["messages"] as? [[String: Any]] else { throw ModelError.unreachable(host: "") }
-        var covered: [[String: Any]] = []
-        for var message in messages {
+        // All of them together: what the page calls a password is one in the
+        // sources too.
+        var texts: [String] = []
+        for message in messages {
             switch message["content"] {
-            case let text as String:
-                message["content"] = BlackOut.cover(text).text
-            case let parts as [[String: Any]]:
+            case let text as String: texts.append(text)
+            case let parts as [[String: Any]]: texts += parts.compactMap { $0["text"] as? String }
+            default: throw ModelError.unreachable(host: "")
+            }
+        }
+        var safe = BlackOut.cover(texts).map(\.text)[...]
+        let covered = messages.map { message -> [String: Any] in
+            var message = message
+            if message["content"] is String { message["content"] = safe.removeFirst() } else if let parts = message["content"] as? [[String: Any]] {
                 message["content"] = parts.map { part -> [String: Any] in
                     var part = part
-                    if let text = part["text"] as? String { part["text"] = BlackOut.cover(text).text }
+                    if part["text"] is String { part["text"] = safe.removeFirst() }
                     return part
                 }
-            default:
-                throw ModelError.unreachable(host: "")
             }
-            covered.append(message)
+            return message
         }
         json["messages"] = covered
-        guard let safe = try? JSONSerialization.data(withJSONObject: json) else { throw ModelError.unreachable(host: "") }
+        guard let body = try? JSONSerialization.data(withJSONObject: json) else { throw ModelError.unreachable(host: "") }
         if let sent {
             func text(_ role: String) -> String {
                 covered.filter { $0["role"] as? String == role }.map { message in
@@ -39,7 +45,7 @@ struct CoveringTransport: ModelTransport {
             }
             sent(WriterRequest(system: text("system"), page: text("user"), model: json["model"] as? String))
         }
-        return try await base.post(url, headers: headers, body: safe)
+        return try await base.post(url, headers: headers, body: body)
     }
 }
 

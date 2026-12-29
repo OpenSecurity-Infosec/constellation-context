@@ -49,16 +49,19 @@ struct PackAsker: Sendable {
         return result
     }
 
-    static func parts(_ pack: PackResult, question: String, cover: (String) -> String) -> [ModelPart] {
-        var parts: [ModelPart] = []
-        for piece in pack.items.filter(\.isIncluded).flatMap(\.pieces) {
+    /// A password that one item or the question names is hidden in all of them.
+    static func parts(_ pack: PackResult, question: String, cover: ([String]) -> [String]) -> [ModelPart] {
+        let pieces = pack.items.filter(\.isIncluded).flatMap(\.pieces)
+        let texts = cover(pieces.map { piece in
             switch piece {
-            case .text(let text): parts.append(.text(cover(text)))
-            case .picture(let picture): parts.append(.image(picture.data, mime: picture.mimeType, label: cover(picture.label)))
-            case .data(let data): parts.append(.text(cover(String(decoding: data, as: UTF8.self))))
+            case .text(let text): text
+            case .picture(let picture): picture.label
+            case .data(let data): String(decoding: data, as: UTF8.self)
             }
-        }
-        return parts + [.text("The person's question: " + cover(question))]
+        } + [question])
+        return zip(pieces, texts).map { piece, text in
+            if case .picture(let picture) = piece { .image(picture.data, mime: picture.mimeType, label: text) } else { .text(text) }
+        } + [.text("The person's question: " + texts[pieces.count])]
     }
 
     func ask(_ question: String, of path: String, in context: ToolContext, onAnswer: @escaping @Sendable (String) -> Void = { _ in }) async throws -> String {
@@ -81,7 +84,7 @@ struct PackAsker: Sendable {
         }
         var text = ""
         let stream = client.completeStreaming(
-            job: .ask, system: Self.system, parts: Self.parts(pack, question: question, cover: textGuard.cover), imageTokens: pictures,
+            job: .ask, system: Self.system, parts: Self.parts(pack, question: question, cover: textGuard.coverAll), imageTokens: pictures,
             maxOutputTokens: Self.maxOutputTokens)
         for try await event in stream {
             switch event {
