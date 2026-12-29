@@ -772,7 +772,8 @@ import Testing
         self.ask("What would break?", ask)
         try await untilAnswered(ask, desk)
         try await desk.until("the card with its answer") { (try? stands(ask, desk).card.height).map { $0 > 400 } ?? false }
-        #expect(try isInside())
+        // It grows first and is placed a turn of the run loop later.
+        try await desk.until("it is inside with its answer") { (try? isInside()) ?? false }
         for size in [NSSize(width: 760, height: 520), NSSize(width: 520, height: 360)] {
             try await resize(desk, size)
             do { try await desk.until("it is inside at \(size)") { (try? isInside()) ?? false } } catch {
