@@ -378,6 +378,34 @@ extension FillInTests {
         #expect(try d.file().contains("Password:\nTr0ub4dor&3x\nstart Jan 11, two weeks\nEnds Jan 22."))
     }
 
+    /// Nobody says "password" beside it, the way people talk. What goes is looked
+    /// at, with the app's own rule, and what the card shows of a source.
+    @Test(arguments: [
+        "[00:14:05] Ada: What's the wifi password?\n[00:14:09] Tom: One second.\n[00:14:12] Ada: Sure.\n[00:14:15] Tom: Let me look.\n[00:14:20] Tom: The badge desk takes SECRET until Friday.",
+        "[00:14:05] Tom: The badge desk takes SECRET until Friday.\n[00:14:09] Ada: Is that the password?\n[00:14:12] Tom: Yes.",
+        "[00:14:05] Ada: What is the password for the portal?\n[00:14:09] Tom: It's SECRET.\n[00:14:12] Ada: Too fast, sorry.\n[00:14:15] Tom: Okay.\n[00:44:18] Tom: The badge desk takes secret until Friday.",
+        "Ada: And the passcode?\nTom: Wait.\nAda: Sure.\nTom: Now.\nTom: The badge desk takes SECRET until Friday.",
+        "Speaker 1 00:12\nWhat is the password?\n\nSpeaker 2 00:20\nThe badge desk takes SECRET until Friday.\n\nSpeaker 1 00:24\nSo SECRET.",
+    ])
+    func aPasswordSaidOnTheCallIsNowhere(call: String) async throws {
+        for (secret, again) in [("Tr0ub4dor&3x", "TR0UB4DOR & 3X"), ("Larkspur-77", "larkspur 77")] {
+            let said = call.replacingOccurrences(of: "SECRET", with: secret).replacingOccurrences(of: "takes secret", with: "takes \(again)")
+            // The person has it on a line of their own too, and in another note.
+            let note = "Larkspur kickoff\nask about [[Badges]]\n\(secret) for the portal\n\n## Transcript\n" + said
+            let reply = #"{"items": [{"line": 1, "add": [\#((1...8).map { #"{"text": "The badge desk takes it until Friday.", "from": [{"id": \#($0), "words": "The badge desk takes \#(secret) until Friday."}]}"# }.joined(separator: ","))]}]}"#
+            let d = try await FillDesk(note, reply: reply, files: ["Scratch/Badges.md": "# Badges\n\nThe portal had \(secret) in May."])
+            defer { d.close() }
+            try await d.fill()
+            let sent = d.tap.sent.joined().lowercased()
+            #expect(sent.contains("badge desk") && sent.contains("in may") && sent.contains("[blacked out]"))
+            for word in ["tr0ub4dor", "larkspur-77", "larkspur 77"] { #expect(!sent.contains(word), "\(word)") }
+            // The source that the card shows is what went.
+            let sources = d.held.marks.flatMap(\.from)
+            #expect(d.failure == nil && sources.contains { $0.words.contains("[blacked out]") } && sources.allSatisfy { !$0.words.contains(secret) && !$0.words.contains(again) })
+            #expect(try d.file() == note)
+        }
+    }
+
     /// The label became one while the AI was at work.
     @Test func oneAdditionThatWouldShowAPasswordIsLeftOutAlone() async throws {
         let d = try await FillDesk(fillInNote.replacingOccurrences(of: "ask Tom\n", with: "password:\n\n"), reply: fillInReply)

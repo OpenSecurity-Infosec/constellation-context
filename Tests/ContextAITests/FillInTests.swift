@@ -422,6 +422,36 @@ who owns the jump box? ask Tom
         #expect(sent.contains("What is the password?") && sent.contains("Wait.") && sent.contains("Nothing before eight") && sent.contains("bench 12b"))
     }
 
+    /// What was found is hidden in all that goes, with the rule the app brings,
+    /// and the answer is held against what went and nothing else.
+    @Test func whatIsHiddenInOnePlaceIsHiddenInAll() async throws {
+        let fake = FillFake(text: #"{"items": [{"line": 1, "add": [{"text": "The box takes it until Friday.", "from": [{"id": 1, "words": "The box takes hunter2 until Friday."}]}]}]}"#)
+        var filler = filler(fake)
+        filler.textGuard.coverTogether = { page, others, values in
+            func one(_ text: String) -> String { (values + ["hunter2", "swordfish"]).reduce(text) { $0.replacingOccurrences(of: $1, with: "[blacked out]") } }
+            return (one(page), others.map { $0.map(one) })
+        }
+        let note = "# Kickoff swordfish\nask Tom\nit is swordfish\n\n## Transcript\n[00:01] Tom: The box takes hunter2 until Friday.\n[00:02] Ada: So swordfish."
+        let reply = try await filler.fill(note, passages: [FillInPassage(title: "Box swordfish", words: "swordfish again", note: "Box.md", heading: "On swordfish"), FillInPassage(title: "Lab", words: "bench 12b", note: "Lab.md")])
+        let sent = try #require((fake.seen.bodies.last?["messages"] as? [[String: Any]])?.last?["content"] as? String)
+        #expect(!sent.contains("swordfish") && !sent.contains("hunter2") && sent.contains("On [blacked out]") && sent.contains("bench 12b"))
+        // One line is left to ask about, and the card shows what went.
+        #expect(sent.contains(#""line":1"#) && !sent.contains(#""line":2"#))
+        #expect(reply.additions.map(\.line) == [1] && reply.additions.first?.sentences.first?.sources.map(\.quote) == ["The box takes [blacked out] until Friday."])
+        // The line above is no label: it stays one that something may go below.
+        #expect(sent.contains("ask Tom"))
+    }
+
+    /// Only side by side do two pieces show it, right before they go. Then no
+    /// answer can be from there.
+    @Test func whatWasHiddenAtTheVeryLastIsNoSource() async throws {
+        let fake = FillFake(text: #"{"items": [{"line": 1, "add": [{"text": "The box opens on Friday.", "from": [{"id": 1, "words": "opens on Friday"}]}, {"text": "The lab opens on Monday.", "from": [{"id": 2, "words": "opens on Monday"}]}]}]}"#)
+        var filler = filler(fake)
+        filler.textGuard.cover = { $0.contains(#""passages""#) ? $0.replacingOccurrences(of: "opens on Friday", with: "[blacked out]") : $0 }
+        let reply = try await filler.fill("# Kickoff\nask Tom", passages: [FillInPassage(title: "Box", words: "The box opens on Friday", note: "Box.md"), FillInPassage(title: "Lab", words: "The lab opens on Monday", note: "Lab.md")])
+        #expect(reply.additions.flatMap(\.sentences).map(\.text) == ["The lab opens on Monday."])
+    }
+
     @Test func nothingPrivateGoes() async throws {
         let fake = FillFake(text: answer), filler = filler(fake), seen = fake.seen
         await #expect(throws: AIActionError.privateNote) { try await filler.fill(kickoff + "\n#private") }

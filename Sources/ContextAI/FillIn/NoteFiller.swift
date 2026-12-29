@@ -76,6 +76,19 @@ struct FillInRequest {
         return data.map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
+    /// The passages as they went out in `user`. One in which more was blacked
+    /// out at the very last has no words that an answer could be from.
+    func asSent(in user: String) -> [FillInPassage] {
+        guard user != self.user else { return passages }
+        func isThere(_ words: String) -> Bool {
+            let data = try? JSONSerialization.data(withJSONObject: [words], options: .withoutEscapingSlashes)
+            return data.map { user.contains(String(decoding: $0, as: UTF8.self).dropFirst().dropLast()) } ?? false
+        }
+        return passages.map { passage in
+            [passage.words, passage.title, passage.heading ?? passage.title].allSatisfy(isThere) ? passage : FillInPassage(title: "A passage", words: "", note: passage.note)
+        }
+    }
+
     // MARK: - Fitting
 
     /// With as many passages as there is room for, those that have most to do
@@ -139,17 +152,17 @@ public struct NoteFiller: Sendable {
     ) async throws -> FillInReply {
         guard !textGuard.isPrivate(note) else { throw AIActionError.privateNote }
         // Whole, before it is cut into lines: a password may stand on another
-        // line than its label. One that has a hidden word in it gets nothing
-        // below it, for what goes there would be about the password.
-        let covered = textGuard.cover(note), page = FillInPage(covered)
+        // line than its label, and be said again in every other. One that has a
+        // hidden word in it gets nothing below it, for what goes there would be
+        // about the password.
+        let (covered, page, others) = hiding(note, passages.filter { !textGuard.isPrivate($0.words) })
         let numbers = Self.numbers(of: page.rough, in: note, isInStep: FillInPage.lines(covered).count == FillInPage.lines(note).count)
-        let labels = labels(note, covered)
+        let labels = labels(note, textGuard.cover(note))
         let lines = page.rough.filter { numbers[$0.number] != nil && !labels.contains($0.number) && !added.contains($0.text.trimmingCharacters(in: .whitespaces)) }.prefix(Self.mostLines)
         guard !lines.isEmpty else { throw FillInError.noLines }
-        let others = passages.filter { !textGuard.isPrivate($0.words) }
         guard !page.spoken.isEmpty || !others.isEmpty else { throw FillInError.noSources }
 
-        var request = FillInRequest(page: page, lines: Array(lines), passages: hidingAnswers(page.spoken + others)), most = request.wantedOutput
+        var request = FillInRequest(page: page, lines: Array(lines), passages: page.spoken + others), most = request.wantedOutput
         if let maxTokens {
             var bare = request
             bare.passages = []
@@ -160,8 +173,10 @@ public struct NoteFiller: Sendable {
         } else {
             request = request.fitting(60_000)
         }
-        // Again as it is sent, for what only shows side by side.
+        // Again as it is sent, for what only shows side by side. The answer is
+        // held against what was sent, and so is what a card shows of a source.
         let system = textGuard.cover(request.system), user = textGuard.cover(request.user)
+        let given = request.asSent(in: user)
         var client = client
         client.gate = { [gate = client.gate] job, model, tokens, call in
             let release = try await gate?(job, model, tokens, call)
@@ -174,38 +189,69 @@ public struct NoteFiller: Sendable {
         let reply = try await client.complete(job: .fillIn, system: system, user: user, maxOutputTokens: most, timeout: Self.timeout, noteID: noteID)
         try Task.checkCancellation()
         if let reason = await refusal() { throw reason }
-        guard let additions = FillInAnswer.check(reply.text, lines: request.lines, passages: request.passages, page: page, known: known, holdsMark: textGuard.holdsMark) else { throw FillInError.unusable }
+        guard let additions = FillInAnswer.check(reply.text, lines: request.lines, passages: given, page: page, known: known, holdsMark: textGuard.holdsMark) else { throw FillInError.unusable }
         guard !additions.isEmpty else { throw FillInError.nothingMissing }
         return FillInReply(additions: additions.compactMap { addition in
             numbers[addition.line].map { FillInAddition(line: $0, sentences: addition.sentences) }
         }, model: reply.model)
     }
 
+    /// The note and the passages of others without a secret in any of them.
+    private func hiding(_ note: String, _ passages: [FillInPassage]) -> (note: String, page: FillInPage, passages: [FillInPassage]) {
+        // The pieces of one note go together, with what stands above them.
+        var notes: [Range<Int>] = []
+        for i in passages.indices {
+            if i > 0, passages[i].note == passages[i - 1].note { notes[notes.count - 1] = notes[notes.count - 1].lowerBound..<(i + 1) } else { notes.append(i..<(i + 1)) }
+        }
+        let texts = notes.map { $0.flatMap { [passages[$0].title, passages[$0].heading ?? "", passages[$0].words] } }
+        func cover(_ values: [String]) -> (note: String, page: FillInPage, passages: [FillInPassage]) {
+            let (page, others) = textGuard.coverTogether(note, texts, values)
+            var out = passages
+            for (range, pieces) in zip(notes, others) where pieces.count == range.count * 3 {
+                for (n, i) in range.enumerated() {
+                    (out[i].title, out[i].words) = (pieces[n * 3], pieces[n * 3 + 2])
+                    if out[i].heading != nil { out[i].heading = pieces[n * 3 + 1] }
+                }
+            }
+            return (page, FillInPage(page), out)
+        }
+        let first = cover([]), page = first.page
+        // The person's own lines may ask and answer as well.
+        let own = page.rough.map { ($0.number, $0.text) } + page.rest.map { ($0.key, $0.value) }
+        let answers = answers(in: own.sorted { $0.0 < $1.0 }.map { FillInPassage(title: "", words: $0.1) }) + answers(in: page.spoken + first.passages)
+        return answers.isEmpty ? first : cover(answers)
+    }
+
     /// "What is the password?" says one, and the other says it. No line calls it
-    /// a password then, so where somebody speaks of one, whatever could be it is
-    /// covered: there and in the two passages that follow.
-    private func hidingAnswers(_ passages: [FillInPassage]) -> [FillInPassage] {
-        var out = passages, known: [String: Bool] = [:], names: [String] = [], left = 0
+    /// a password then. What looks like one is found anywhere. Here, in what
+    /// speaks of one and in the two passages that follow, it is whatever could
+    /// be one, "4417" too.
+    private func answers(in passages: [FillInPassage]) -> [String] {
+        var out: [String] = [], known: [String: Bool] = [:], names: [String] = [], left = 0
         func isName(_ word: String) -> Bool {
             if let isOne = known[word] { return isOne }
             let isOne = ["Tr0ub4dor&3x", "4417"].contains { textGuard.cover("the \(word) is \($0)") != "the \(word) is \($0)" }
             known[word] = isOne
             return isOne
         }
-        for i in out.indices {
-            if i > 0, out[i].note != out[i - 1].note { left = 0 }
-            let words = out[i].words.lowercased().split { !$0.isLetter }.map(String.init)
+        for (i, passage) in passages.enumerated() {
+            if i > 0, passage.note != passages[i - 1].note { left = 0 }
+            let words = passage.words.lowercased().split { !$0.isLetter }.map(String.init)
             let here = Set(words + zip(words, words.dropFirst()).map { $0 + " " + $1 }).filter(isName)
             if !here.isEmpty { (names, left) = (here.sorted(), 3) }
             guard left > 0 else { continue }
             left -= 1
-            out[i].words = out[i].words.split(separator: " ", omittingEmptySubsequences: false).map { word in
-                for name in names where !word.isEmpty {
+            for word in passage.words.split(separator: " ").map(String.init) {
+                for name in names {
                     let start = "the \(name) is ", covered = textGuard.cover(start + word)
-                    if covered != start + word, covered.hasPrefix(start) { return String(covered.dropFirst(start.count)) }
+                    guard covered != start + word, covered.hasPrefix(start) else { continue }
+                    // Without the sign or the quotes around it.
+                    let rest = covered.dropFirst(start.count), head = zip(word, rest).prefix { $0 == $1 }.count
+                    let tail = zip(word.dropFirst(head).reversed(), rest.dropFirst(head).reversed()).prefix { $0 == $1 }.count
+                    out.append(String(word.dropFirst(head).dropLast(tail)))
+                    break
                 }
-                return String(word)
-            }.joined(separator: " ")
+            }
         }
         return out
     }

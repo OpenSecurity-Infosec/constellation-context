@@ -30,7 +30,8 @@ extension ContextWindowController {
         TextGuard(
             isPrivate: { !mayRead($0, of: nil, in: vault) },
             cover: { BlackOut.cover($0).text },
-            holdsMark: { BlackOut.holdsMark($0) })
+            holdsMark: { BlackOut.holdsMark($0) },
+            coverTogether: { BlackOut.coverTogether($0, $1, hiding: $2) })
     }
 
     /// Whether Context's own model may get this text of a note, right now: by its
