@@ -158,7 +158,8 @@ extension Workspace {
         // changes can be checked against it and kept together with it. Every
         // one of them counts, also one that another lies on: it may already be
         // on this text, and a record with two on the same words is none.
-        let waiting = turn.placeWaiting(at: note.path, in: note.bytes, joined: false)
+        let known = turn.placed(at: note.path, in: note.bytes), waiting = turn.placeWaiting(at: note.path, in: note.bytes, known, joined: false)
+        turn.rememberLines(known, as: key)
         for (n, placed) in waiting.enumerated() {
             if let i = ranges.firstIndex(where: { $0.overlaps(placed.range) }) {
                 throw AgentEditError.alreadyWaiting(change: i, waiting: placed.changes[0])
@@ -209,7 +210,7 @@ extension Workspace {
     private func unkeep(_ id: String, _ changes: Set<Int>, _ files: TurnFiles) throws -> TurnReport {
         var turn = try existing(id, files)
         guard !changes.isEmpty else { throw AgentEditError.nothingChosen }
-        var plans: [(note: TurnNote, save: TurnSave, bytes: [UInt8], places: [ByteEdit])] = [], report = TurnReport(turn: id)
+        var plans: [(note: TurnNote, save: TurnSave, bytes: [UInt8], places: [ByteEdit], known: AgentTurn.Placed)] = [], report = TurnReport(turn: id)
         for path in turn.paths(of: changes) {
             let ids = Set(turn.changes.filter { $0.path == path && changes.contains($0.id) }.map(\.id))
             // The note has its old text already, as after ⌘Z on its own page, and
@@ -229,13 +230,13 @@ extension Workspace {
             // the text it was made for, as it did before.
             var before = turn
             before.set(.waiting, ids)
-            let again = Set(before.placeWaiting(at: path, in: bytes, only: ids).filter { !$0.conflicts }.flatMap(\.changes))
+            let known = before.placed(at: path, in: bytes), again = Set(before.placeWaiting(at: path, in: bytes, known, only: ids, joined: false).filter { !$0.conflicts }.flatMap(\.changes))
             guard !plan.contains(where: \.conflicts), Set(places.flatMap(\.changes)) == ids, places.allSatisfy({ place in
                 place.changes.count == 1 && turn.changes.contains {
                     $0.id == place.changes[0] && (bytes[place.range].elementsEqual($0.find.utf8) || again.contains($0.id) && $0.addsBelow && bytes[place.range].starts(with: $0.find.utf8))
                 }
             }) else { throw AgentEditError.somethingNew }
-            plans.append((note, save, bytes, places))
+            plans.append((note, save, bytes, places, known))
         }
         if !report.notes.isEmpty { try files.save(turn) }
         for plan in plans {
@@ -249,6 +250,7 @@ extension Workspace {
             turn.saves.removeAll { $0 == plan.save }
             turn.set(.waiting, Set(plan.save.changes))
             let key = turn.remember(plan.bytes)
+            turn.rememberLines(plan.known, as: key)
             for place in plan.places { turn.move(place, to: key, in: plan.bytes) }
             if (try? files.save(turn)) == nil { turn = before }
             report.notes.append(.init(path: path, outcome: .saved(version: NoteVersion.of(plan.bytes)), stillWaiting: turn.waiting(at: path)))
@@ -380,8 +382,9 @@ extension Workspace {
     ) -> TurnOutcome {
         guard let note = turnNote(path) else { return .missing }
         if note.isReadOnly { return .readOnly }
-        let all = turn.placeWaiting(at: path, in: note.bytes)
-        let plan = turn.placeWaiting(at: path, in: note.bytes, only: ids)
+        let known = turn.placed(at: path, in: note.bytes)
+        let all = turn.placeWaiting(at: path, in: note.bytes, known)
+        let plan = turn.placeWaiting(at: path, in: note.bytes, known, only: ids)
         let (after, inverse) = TextMerge.apply(plan, to: note.bytes)
         let done = Set(inverse.flatMap(\.changes))
         if plan.contains(where: \.conflicts) || done != ids {
@@ -391,6 +394,7 @@ extension Workspace {
 
         let before = turn
         let key = turn.remember(after)
+        turn.rememberLines(known, as: key, plan)
         turn.saves.append(TurnSave(
             path: path, changes: done.sorted(),
             before: NoteVersion.fullHash(note.bytes), beforeSize: note.bytes.count,
@@ -547,7 +551,9 @@ extension Workspace {
         let bytes = Array(text.utf8)
         return turns.flatMap { turn in
             turn.placeWaiting(at: path, in: bytes, joined: false).map { placed in
-                let change = turn.changes.first { $0.id == placed.changes[0] }, length = change?.find.utf8.count ?? placed.range.count
+                let change = turn.changes.first { $0.id == placed.changes[0] }
+                // The page may have other line ends than the words were named with.
+                let words = Array((change?.find ?? "").utf8), length = bytes[placed.range].starts(with: words) ? words.count : LineEndings.split(words).plain.count
                 let isWider = !placed.conflicts && placed.range.count > length
                 return AgentMark(
                     turn: turn.id, agent: turn.agent, change: placed.changes[0],
@@ -583,36 +589,111 @@ public enum NoteSight: Sendable {
 // MARK: - Turn bookkeeping
 
 extension AgentTurn {
-    /// Where the waiting changes to a note belong in its current text. Any
-    /// that can't go in beside the others are left out. `joined: false` gives
-    /// every change by itself, even when two met the same edit.
-    func placeWaiting(at path: String, in bytes: [UInt8], only ids: Set<Int>? = nil, joined: Bool = true) -> [ByteEdit] {
-        let here = waiting.filter { $0.path == path && ids?.contains($0.id) != false }
+    /// Where the waiting changes to a note belong in its current text. The page
+    /// (`joined: false`) gets every change by itself, even when two met the same
+    /// edit. Keep of some of them (`ids`) puts each where the page shows it, or
+    /// else at least one of them clashes.
+    ///
+    /// Where a change goes doesn't depend on which others still wait or are
+    /// asked about: what was filled in beside it is placed along with it, also
+    /// when it was kept or dropped, so its line stays its own.
+    /// `known` is what `placed` says of the same, for who asks more than once.
+    func placeWaiting(at path: String, in bytes: [UInt8], _ known: Placed? = nil, only ids: Set<Int>? = nil, joined: Bool = true) -> [ByteEdit] {
+        // `hasPlace`: a record from before may lack the text one was made for.
+        let all = waiting.filter { $0.path == path && hasPlace($0) }, chosen = all.filter { ids?.contains($0.id) != false }
+        guard !chosen.isEmpty else { return [] }
+        let texts = Dictionary(grouping: all, by: \.spot.text).mapValues { Set($0.map(\.id)) }, places = known ?? placed(at: path, in: bytes)
+        var shown = texts.keys.sorted().flatMap { key in (places[key] ?? []).filter { texts[key]?.isSuperset(of: $0.changes) == true } }
+            .sorted { $0.range.lowerBound < $1.range.lowerBound }
+        if texts.count > 1 {
+            // Below one line from two texts: nobody knows which goes first.
+            let filled = Set(all.filter(\.isFilledIn).map(\.id)), sure = shown.filter { !$0.conflicts && filled.isSuperset(of: $0.changes) }
+            let met = Set(zip(sure, sure.dropFirst()).filter { meets($0.range, $1.range) }.flatMap { $0.changes + $1.changes })
+            for i in shown.indices where !met.isDisjoint(with: shown[i].changes) { shown[i].conflicts = true }
+        }
+        let wanted = Set(chosen.map(\.id))
+        shown.removeAll { !wanted.isSuperset(of: $0.changes) }
+        let plain = shown.filter { !$0.conflicts }
+        if !joined || plain.count == chosen.count && !zip(plain, plain.dropFirst()).contains(where: { meets($0.range, $1.range) }) { return shown }
+
+        // The person is asked, with those that met the same edit in one piece.
         var out: [ByteEdit] = []
-        for (key, group) in Dictionary(grouping: here, by: \.spot.text).sorted(by: { $0.key < $1.key }) {
-            var edits = group.map(edit).sorted { $0.range.lowerBound < $1.range.lowerBound }
-            let base = text(key)
-            // A line that is filled in goes along with the line it is for when
-            // that was moved, also when it was written on in there.
-            let filled = Set(group.filter { $0.from?.isEmpty == false }.map(\.id))
-            var moved: [ByteEdit] = []
-            if !filled.isEmpty, base != bytes {
-                let lost = Set(TextMerge.rebase(edits, from: base, to: bytes, joined: false).filter(\.conflicts).flatMap(\.changes)).intersection(filled)
-                moved = edits.filter { lost.isSuperset(of: $0.changes) }.compactMap { TextMerge.atMovedLine($0, from: base, to: bytes) }
-                // Written on in there it goes to the end of the line. Where that
-                // meets another edit, two lines were made one, and it clashes.
-                let wider = Set(moved.filter { one in edits.contains { $0.changes == one.changes && $0.range.count < one.range.count } }.flatMap(\.changes))
-                if !wider.isEmpty {
-                    let all = moved, moving = Set(all.flatMap(\.changes))
-                    let others = all + TextMerge.rebase(edits.filter { moving.isDisjoint(with: $0.changes) }, from: base, to: bytes, joined: false).filter { !$0.conflicts }
-                    moved.removeAll { one in !wider.isDisjoint(with: one.changes) && others.contains { $0.changes != one.changes && meets($0.range, one.range) } }
-                }
-                let found = Set(moved.flatMap(\.changes))
-                edits.removeAll { found.isSuperset(of: $0.changes) }
+        for (key, group) in Dictionary(grouping: chosen, by: \.spot.text).sorted(by: { $0.key < $1.key }) {
+            for var edit in place(group.map(edit), filled: Set(group.filter(\.isFilledIn).map(\.id)), from: text(key), to: bytes, joined: true) where !out.contains(where: { meets($0.range, edit.range) }) {
+                // Nothing is written where the page doesn't show it.
+                if !edit.conflicts, edit.made == nil, !plain.contains(edit) { edit.conflicts = true }
+                out.append(edit)
             }
-            for edit in TextMerge.rebase(edits, from: base, to: bytes, joined: joined) + moved where !joined || !out.contains(where: { meets($0.range, edit.range) }) { out.append(edit) }
         }
         return out.sorted { $0.range.lowerBound < $1.range.lowerBound }
+    }
+
+    /// By the text they wait on.
+    typealias Placed = [String: [ByteEdit]]
+
+    fileprivate func placed(at path: String, in note: [UInt8]) -> Placed {
+        let keys = Set(waiting.filter { $0.path == path && hasPlace($0) }.map(\.spot.text))
+        return Dictionary(uniqueKeysWithValues: keys.map { ($0, placed(on: $0, at: path, in: note)) })
+    }
+
+    /// Every change that waits on one of the turn's texts, where it is in the
+    /// note, and the line of each other one that was filled in there.
+    private func placed(on key: String, at path: String, in note: [UInt8]) -> [ByteEdit] {
+        let here = changes.filter { $0.path == path }, base = text(key)
+        let group = here.filter { $0.state == .waiting && $0.spot.text == key && hasPlace($0) }
+        var edits = group.map(edit)
+        for change in here where change.isFilledIn && !(change.state == .waiting && change.spot.text == key) {
+            // Only its line counts, not what it adds.
+            guard let line = ([change.spot] + (change.lines ?? [])).first(where: { $0.text == key }), fits(line), !edits.contains(where: { $0.range.overlaps(line.range) }) else { continue }
+            edits.append(ByteEdit(range: line.range, replacement: base[line.range] + Array("\n-".utf8), changes: [change.id]))
+        }
+        // What was kept is left out of both texts, except where a line of the
+        // person's says the same.
+        var added = here.filter { $0.state == .kept && $0.isFilledIn }.map { Array(ComparedText.lines(of: Array($0.replace.utf8.dropFirst($0.find.utf8.count))[...]).dropFirst()) }
+        let same = ComparedText.places(of: added, in: base).filter { place in edits.contains { $0.range.overlaps(place.range) } }
+        for i in Set(same.map(\.added)).sorted(by: >) { added.remove(at: i) }
+        // An outside AI may change a line end, so there each counts as it is.
+        let isPlain = group.allSatisfy(\.isFilledIn), ends = isPlain ? [] : base
+        let old = ComparedText(base, like: ends, without: added), new = ComparedText(note, like: ends, without: added, since: base)
+        var adds: [[Int]: ArraySlice<UInt8>] = [:]
+        for i in edits.indices {
+            adds[edits[i].changes] = TextMerge.linesBelow(edits[i], in: base)
+            edits[i].range = old.range(edits[i].range)
+            if isPlain { edits[i].replacement = LineEndings.split(edits[i].replacement).plain }
+        }
+        return place(edits, filled: Set(here.filter(\.isFilledIn).map(\.id)), from: old.bytes, to: new.bytes, joined: false).map { new.inNote($0, adds: adds[$0.changes]) }
+    }
+
+    /// Changes made for `base` in `bytes`. Of two that can't go in beside each
+    /// other both may be given.
+    private func place(_ edits: [ByteEdit], filled: Set<Int>, from base: [UInt8], to bytes: [UInt8], joined: Bool) -> [ByteEdit] {
+        let all = edits.sorted { $0.range.lowerBound < $1.range.lowerBound }
+        var edits = all, moved: [ByteEdit] = []
+        guard base != bytes else { return edits }
+        // A line that is filled in goes along with the line it is for when
+        // that was moved, also when it was written on in there.
+        func isBelowAnother(_ there: ByteEdit) -> Bool {
+            !there.conflicts && !filled.isDisjoint(with: there.changes)
+                && all.contains { there.changes == $0.changes && TextMerge.isBelowAnother($0, at: there, from: base, to: bytes) }
+        }
+        if !filled.isEmpty {
+            let lost = Set(TextMerge.rebase(edits, from: base, to: bytes, joined: false).filter { $0.conflicts || isBelowAnother($0) }.flatMap(\.changes)).intersection(filled)
+            moved = edits.filter { lost.isSuperset(of: $0.changes) }.compactMap { TextMerge.atMovedLine($0, from: base, to: bytes) }
+            // It goes to the end of the line there. Where that meets another
+            // edit, two lines were made one, and it clashes.
+            if !moved.isEmpty, edits.count > 1 {
+                let found = moved, moving = Set(found.flatMap(\.changes))
+                let others = found + TextMerge.rebase(edits.filter { moving.isDisjoint(with: $0.changes) }, from: base, to: bytes, joined: false).filter { !$0.conflicts && !isBelowAnother($0) }
+                moved.removeAll { one in others.contains { $0.changes != one.changes && meets($0.range, one.range) } }
+            }
+            let found = Set(moved.flatMap(\.changes))
+            edits.removeAll { found.isSuperset(of: $0.changes) }
+        }
+        return (TextMerge.rebase(edits, from: base, to: bytes, joined: joined) + moved).map { edit in
+            var edit = edit
+            if isBelowAnother(edit) { edit.conflicts = true }
+            return edit
+        }
     }
 
     private func meets(_ a: Range<Int>, _ b: Range<Int>) -> Bool {
@@ -641,11 +722,29 @@ extension AgentTurn {
         for i in changes.indices where ids.contains(changes[i].id) { changes[i].state = state }
     }
 
+    /// Writes down where the line of everything that was filled in is in `text`,
+    /// which `plan` makes of the note they were placed in, so that it stays its
+    /// own there.
+    fileprivate mutating func rememberLines(_ places: Placed, as text: String, _ plan: [ByteEdit] = []) {
+        var found: [Int: Range<Int>] = [:], unsure: Set<Int> = []
+        for line in places.values.joined() where !line.conflicts {
+            if let other = found[line.changes[0]], other != line.range { unsure.insert(line.changes[0]) }
+            found[line.changes[0]] = line.range
+        }
+        for i in changes.indices where changes[i].isFilledIn && !unsure.contains(changes[i].id) {
+            guard let line = found[changes[i].id] else { continue }
+            let shift = plan.filter { $0.range.upperBound <= line.lowerBound }.reduce(0) { $0 + $1.replacement.count - $1.range.count }
+            changes[i].lines = (changes[i].lines ?? []).filter { $0.text != text } + [TextSpot(text: text, start: line.lowerBound + shift, length: line.count)]
+        }
+    }
+
     /// A change that adds lines below a line someone went on writing covers
     /// more than its own words now. It goes on waiting where it was, because
     /// a change always waits on the words it named.
     fileprivate mutating func move(_ placed: ByteEdit, to key: String, in bytes: [UInt8]) {
         for i in changes.indices where placed.changes.contains(changes[i].id) && bytes[placed.range].elementsEqual(changes[i].find.utf8) {
+            // Its line in the text it waited on is still its own.
+            if changes[i].isFilledIn { changes[i].lines = (changes[i].lines ?? []).filter { $0.text != key } + [changes[i].spot] }
             changes[i].spot = TextSpot(text: key, start: placed.range.lowerBound, length: placed.range.count)
         }
     }

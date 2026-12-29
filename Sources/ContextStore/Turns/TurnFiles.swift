@@ -118,6 +118,10 @@ extension AgentTurn {
             for change in changes where entry.changes.contains(change.id) { used.insert(change.spot.text) }
         }
         texts = texts.filter { used.contains($0.key) }
+        for i in changes.indices where changes[i].lines != nil {
+            changes[i].lines?.removeAll { !used.contains($0.text) }
+            if changes[i].lines?.isEmpty == true { changes[i].lines = nil }
+        }
     }
 
     /// The last save to each note: the one a crash can have cut short.
@@ -140,13 +144,13 @@ extension AgentTurn {
         }
     }
 
-    private func fits(_ spot: TextSpot) -> Bool {
+    func fits(_ spot: TextSpot) -> Bool {
         guard let text = texts[spot.text], spot.start >= 0, spot.length >= 0 else { return false }
         return spot.start <= text.count && spot.length <= text.count - spot.start
     }
 
     /// The words it is about are where it says.
-    private func hasPlace(_ change: AgentChange) -> Bool {
+    func hasPlace(_ change: AgentChange) -> Bool {
         let words = Array(change.find.utf8)
         guard !words.isEmpty, change.spot.length == words.count, fits(change.spot) else { return false }
         return Array(text(change.spot.text)[change.spot.range]) == words

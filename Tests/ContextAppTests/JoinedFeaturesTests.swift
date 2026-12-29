@@ -166,11 +166,17 @@ final class JoinedPage {
     func shown(_ name: String, _ key: String = "severity") throws -> String { model.shownText(try row(name), try column(key)) }
     func cell(_ name: String, _ key: String = "severity") throws -> NoteTableModel.Cell { .init(path: try row(name).path, column: key) }
 
-    /// What the page keeps of its places is what measuring now gives.
-    func placesAreTrue(_ why: String) throws {
+    /// What the page keeps of its places is what measuring now gives. The page
+    /// makes room a turn after the rows changed, and the index may be late with
+    /// them, so that is waited for.
+    func placesAreTrue(_ why: String) async throws {
         let metrics = try metrics, kept = model.places(metrics), now = NoteTablePlaces(model, metrics)
         #expect(kept.widths == now.widths && kept.rows == now.rows && kept.tops == now.tops && kept.reasonsHeight == now.reasonsHeight, "\(why)")
-        #expect(try abs(host.frame.height - metrics.height(model)) <= 1, "\(why): the table has the room it needs")
+        let hasRoom = await waitInTurns("room for the table", pump: { desk.pump(0.002) }) {
+            guard let host = try? self.host, let metrics = try? self.metrics else { return false }
+            return abs(host.frame.height - metrics.height(model)) <= 1
+        }
+        #expect(hasRoom, "\(why): the table has the room it needs")
     }
 
     func press(_ code: UInt16, _ characters: String, flags: NSEvent.ModifierFlags = []) throws {
@@ -192,24 +198,24 @@ final class JoinedPage {
     @Test(arguments: [1180.0, 700]) func thePlacesFollowGuessesNewRowsAndHeldChanges(width: Double) async throws {
         let p = try await JoinedPage(size: NSSize(width: width, height: 900)), ai = try await ToolAI(p.desk.vault.root)
         defer { p.close() }
-        try p.placesAreTrue("at first")
+        try await p.placesAreTrue("at first")
         p.letGo(await p.holdPhoto())
         await p.drop.table.settle()
         #expect(try p.shown(Self.door) == "High?" && p.model.total == 7)
-        try p.placesAreTrue("new rows")
+        try await p.placesAreTrue("new rows")
         let path = try p.row(Self.door).path
         try await p.suggest(ai, path, "severity: High\nstatus: Open", "severity: Critical\nstatus: Open", why: "Anybody who walks by can read it, and it opens the server room.")
         #expect(try p.model.held[p.cell(Self.door)]?.new == ["Critical"])
-        try p.placesAreTrue("a held change on a guess")
+        try await p.placesAreTrue("a held change on a guess")
         p.model.keepGuesses(of: path)
         await p.drop.table.settle()
         #expect(try p.shown(Self.door) == "High" && p.model.held.count == 1)
-        try p.placesAreTrue("a guess kept under a held change")
+        try await p.placesAreTrue("a guess kept under a held change")
         p.model.decide?(try #require(p.model.held.values.first?.key), true)
         await p.desk.settleHeld()
         await p.drop.table.settle()
         #expect(try p.shown(Self.door) == "Critical")
-        try p.placesAreTrue("the change kept")
+        try await p.placesAreTrue("the change kept")
     }
 
     // MARK: - A held change on a guess, and ⌘Z
@@ -398,7 +404,7 @@ final class JoinedPage {
         await p.drop.table.settle()
         #expect(p.model.total == 7 && p.model.held.count == 2 && p.drop.ext.ghost.isHidden)
         #expect(p.tv.heldPage?.waiting.map(HeldRow.count) == "2 changes, still writing")
-        try p.placesAreTrue("let go")
+        try await p.placesAreTrue("let go")
         p.tv.undo(nil)
         #expect(await p.drop.until { p.model.total == 4 })
         #expect(p.model.held.count == 2)

@@ -97,6 +97,80 @@ extension FillInTests {
         #expect(d.held.marks.count == 3)
     }
 
+    /// Moved to the top and then written in, a line of a word or two keeps what goes
+    /// below it, at each letter and after each pause.
+    @Test(arguments: ["budget", "ask Tom", "電話は八時"], [("", ", ok"), ("- [ ] ", ""), ("- ", " and more")])
+    func aShortLineMovedAndWrittenOnInKeepsItsAddition(line: String, typed: (head: String, tail: String)) async throws {
+        for ending in ["\n", "\r\n"] {
+            let d = try await FillDesk(fillInNote.replacingOccurrences(of: "tests after 8pm only", with: line).replacingOccurrences(of: "\n", with: ending))
+            defer { d.close() }
+            try await d.fill()
+            #expect(d.held.marks.count == 4)
+            d.view.insertText("", replacementRange: place(d, line + "\n"))
+            await d.desk.settleHeld()
+            d.view.insertText(line + "\n", replacementRange: NSRange(location: place(d, "start Jan").location, length: 0))
+            await d.desk.settleHeld()
+            #expect(d.held.marks.count == 4)
+            let first = place(d, line).location
+            for (n, letter) in typed.head.enumerated() {
+                d.view.insertText(String(letter), replacementRange: NSRange(location: first + n, length: 0))
+                #expect(d.held.marks.count == 4)
+                await d.desk.settleHeld()
+                #expect(d.held.marks.count == 4, "“\(typed.head.prefix(n + 1))”, after the pause")
+            }
+            let last = NSMaxRange(place(d, line))
+            for (n, letter) in typed.tail.enumerated() {
+                d.view.insertText(String(letter), replacementRange: NSRange(location: last + n, length: 0))
+                #expect(d.held.marks.count == 4)
+                await d.desk.settleHeld()
+                #expect(d.held.marks.count == 4, "“\(typed.tail.prefix(n + 1))”, after the pause")
+            }
+            let now = typed.head + line + typed.tail
+            #expect(d.view.string.contains(now + "\nstart Jan"))
+            d.held.keepTurn()
+            await d.desk.settleHeld()
+            #expect(try d.file().contains([now, "The call center is live until 8. Tom will be on call both weeks.", "start Jan"].joined(separator: ending)))
+        }
+    }
+
+    /// A short line is moved above another one that has its words too, and both are
+    /// written in. What is kept of it alone, or after the other's, goes where the
+    /// page shows it.
+    @Test(arguments: [("Tom", "- ask Tom"), ("ask Tom", "who owns the jump box? ask Tom"), ("予算", "予算の話"), ("budget", "- the budget")], [("waits", false), ("is kept", false), ("is undone", false), ("waits", true), ("is kept", true), ("is undone", true)])
+    func whatIsKeptAloneGoesWhereThePageShowsIt(lines: (short: String, other: String), how: (theOther: String, windows: Bool)) async throws {
+        let (theOther, windows) = how, short = lines.short, other = lines.other, both = fillInNote.replacingOccurrences(of: "tests after 8pm only\nwho owns the jump box? ask Tom", with: other + "\n" + short)
+        let d = try await FillDesk(windows ? both.replacingOccurrences(of: "\n", with: "\r\n") : both, size: NSSize(width: 1180, height: 1000))
+        defer { d.close() }
+        try await d.fill()
+        try #require(d.held.marks.count == 4)
+        func put(_ words: String, _ start: Int, _ length: Int = 0) async {
+            let range = NSRange(location: start, length: length)
+            d.view.setSelectedRange(range)
+            d.view.insertText(words, replacementRange: range)
+            await d.desk.settleHeld()
+        }
+        func mark(_ words: String) -> HeldMark? { d.held.marks.first { $0.new.contains(words) } }
+        func isShownAtItsLine(_ when: String) {
+            let at = mark("Tom does.").map { place in (d.view.string as NSString).lineRange(for: place.whole) }
+            #expect(at.map { (d.view.string as NSString).substring(with: $0) } == short + "?!\n", "\(when)")
+        }
+        await put(" later", NSMaxRange(place(d, other + "\n")) - 1)
+        await put("", place(d, "\n" + short + "\n").location + 1, short.utf16.count + 1)
+        await put(short + "\n", place(d, other + " later").location)
+        await put("?", NSMaxRange(place(d, "\n" + short + "\n")) - 1)
+        await put("!", NSMaxRange(place(d, "\n" + short + "?\n")) - 1)
+        isShownAtItsLine("typed")
+        if theOther != "waits", let key = mark("The call center")?.key {
+            if theOther == "is kept" { d.held.keep(key) } else { d.held.undo(key) }
+            await d.desk.settleHeld()
+            isShownAtItsLine("the other \(theOther)")
+        }
+        d.held.keep(try #require(mark("Tom does.")).key)
+        await d.desk.settleHeld()
+        let ending = windows ? "\r\n" : "\n"
+        #expect(try d.file().contains([short + "?!", "Tom does. He sends access by Jan 8.", other + " later"].joined(separator: ending)))
+    }
+
     /// The page and the pause after typing say the same of what is typed right
     /// behind the last word or in front of the first, letter by letter, and
     /// nothing below it moves.

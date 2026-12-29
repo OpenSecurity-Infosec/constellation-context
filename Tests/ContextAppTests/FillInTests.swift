@@ -52,9 +52,6 @@ final class FillDesk {
 
     init(_ text: String = fillInNote, reply: String = fillInReply, files: [String: String] = [:], size: NSSize? = nil) async throws {
         desk = try Desk(text, named: "Larkspur kickoff")
-        // It is held back from the app, so these tests put it in themselves.
-        let features = desk.controller.features
-        if !features.noteMenuItems.contains(where: { $0.id == FillInFeature.menuID }) { FillInFeature.install(features) }
         let tap = AskTap(reply: reply)
         self.tap = tap
         desk.controller.jobClient = { _ in ModelClient(apiKey: "made-up", transport: tap) }

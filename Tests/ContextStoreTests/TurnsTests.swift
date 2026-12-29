@@ -655,11 +655,13 @@ The last paragraph has no newline
     }
 
     /// Whatever the person did, an untouched change moves to the same words,
-    /// and the forced version is valid text.
+    /// and the forced version is valid text. The changes keep their order, but
+    /// for one whose words were moved: it clashes where they are now.
     @Test func rebasedEditsStillCoverTheirWords() {
         let words = ["one", "two", "red", " ", " ", "\n", "."]
-        for _ in 0..<500 {
-            var tokens = (0..<30).map { _ in words.randomElement() ?? "" }
+        for seed in UInt64(0)..<4_000 {
+            var dice = Dice(state: seed &* 0x9E37_79B9_7F4A_7C15 | 1)
+            var tokens = (0..<30).map { _ in words.randomElement(using: &dice) ?? "" }
             let old = Array(tokens.joined().utf8)
             var offset = 0
             var edits: [ByteEdit] = []
@@ -667,16 +669,26 @@ The last paragraph has no newline
                 if i % 5 == 2 { edits.append(ByteEdit(range: offset..<(offset + token.utf8.count), replacement: [], changes: [i])) }
                 offset += token.utf8.count
             }
-            for _ in 0..<4 { tokens[Int.random(in: 0..<tokens.count)] = ["", "new", "one two"].randomElement() ?? "" }
+            for _ in 0..<4 { tokens[Int.random(in: 0..<tokens.count, using: &dice)] = ["", "new", "one two"].randomElement(using: &dice) ?? "" }
             let new = Array(tokens.joined().utf8)
             let moved = TextMerge.rebase(edits, from: old, to: new)
-            #expect(moved.flatMap(\.changes) == edits.flatMap(\.changes))
+            #expect(moved.flatMap(\.changes).sorted() == edits.flatMap(\.changes), "seed \(seed)")
+            let sure = moved.filter { !$0.conflicts }.flatMap(\.changes)
+            #expect(sure == sure.sorted(), "seed \(seed)")
             #expect(zip(moved, moved.dropFirst()).allSatisfy { $0.range.upperBound <= $1.range.lowerBound })
             for edit in moved where edit.changes.count == 1 && !edit.conflicts && !edit.range.isEmpty {
                 guard let first = edits.first(where: { $0.changes == edit.changes }), edit.replacement.isEmpty else { continue }
                 #expect(old[first.range].elementsEqual(new[edit.range]))
             }
             _ = TextMerge.apply(moved, to: new)
+        }
+    }
+
+    private struct Dice: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state ^= state << 13; state ^= state >> 7; state ^= state << 17
+            return state
         }
     }
 

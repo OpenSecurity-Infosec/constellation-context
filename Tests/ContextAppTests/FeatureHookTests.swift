@@ -47,12 +47,6 @@ private enum TestFeature: Feature {
         #expect(host.headerTiles.isEmpty && host.editorExtensions.isEmpty)
     }
 
-    /// Built and tested, and not in the app yet.
-    @Test func fillInIsHeldBack() {
-        let host = FeatureRegistry.makeHost()
-        #expect(!host.noteMenuItems.contains { $0.id == FillInFeature.menuID } && host.promptCommands.isEmpty)
-    }
-
     @Test func aStubFeatureAddsAWindowItemWhichIsFound() throws {
         let delegate = ContextAppDelegate()
         let menu = delegate.buildMenu()

@@ -303,14 +303,13 @@ enum TextMerge {
     /// back, and moved again.
     ///
     /// A few letters may be in a line that never was this one: "web app" in "the
-    /// web app". Those have to be the whole line, as they were.
+    /// web app". Those have to begin the line (`isFirst`), as no part of a longer
+    /// word (`isInWord`), and no other line of the person's may have become it
+    /// (`mayBeAnother`).
     static func atMovedLine(_ edit: ByteEdit, from old: [UInt8], to new: [UInt8]) -> ByteEdit? {
         guard let added = linesBelow(edit, in: old) else { return nil }
         let start = lineStart(edit.range.lowerBound, in: old), words = Array(old[edit.range])
         let line = old[start..<edit.range.upperBound]
-        func same(_ text: [UInt8]) -> [Int] {
-            text.split(separator: 0x0A, omittingEmptySubsequences: false).filter { ($0.last == 0x0D ? $0.dropLast() : $0).elementsEqual(line) }.map(\.startIndex)
-        }
         /// From the words to the end of the line, for each line that says them.
         func saying(_ text: [UInt8]) -> [Range<Int>] {
             var out: [Range<Int>] = [], last = -1
@@ -325,24 +324,127 @@ enum TextMerge {
             return out
         }
         var moved = edit
-        let there = same(new)
-        if there.count == 1, same(old).count == 1 {
+        let there = places(ofLine: line, in: new)
+        if there.count == 1, places(ofLine: line, in: old).count == 1 {
             let from = there[0] + edit.range.lowerBound - start
             moved.range = from..<(from + edit.range.count)
             return moved
         }
-        guard there.isEmpty, isLong(words), saying(old).count == 1 else { return nil }
-        let now = saying(new)
-        guard now.count == 1 else { return nil }
+        guard there.isEmpty else { return nil }
+        var was = saying(old), now = saying(new)
+        let isShort = !isLong(words)
+        if isShort {
+            was.removeAll { !isFirst($0, in: old) }
+            now.removeAll { !isFirst($0, in: new) }
+            // "web apps" may be it as well, when it is new.
+            guard now.count <= was.count else { return nil }
+            was.removeAll { isInWord(words, $0, in: old) }
+            now.removeAll { isInWord(words, $0, in: new) }
+        }
+        guard was.count == 1, now.count == 1 else { return nil }
+        if isShort, was[0].lowerBound != edit.range.lowerBound || mayBeAnother(lineStart(now[0].lowerBound, in: new)..<now[0].upperBound, than: line, old, new) { return nil }
         moved.range = now[0]
         moved.replacement = Array(new[now[0]] + added)
         return moved
+    }
+
+    private static func places(ofLine line: ArraySlice<UInt8>, in text: [UInt8]) -> [Int] {
+        text.split(separator: 0x0A, omittingEmptySubsequences: false).filter { ($0.last == 0x0D ? $0.dropLast() : $0).elementsEqual(line) }.map(\.startIndex)
+    }
+
+    /// Whether an edit that adds lines below a line was put (`there`) below another
+    /// line of the old text, which has its words too and is there as it was: "Tom"
+    /// was moved or changed, and "ask Tom" is what it is below now.
+    static func isBelowAnother(_ edit: ByteEdit, at there: ByteEdit, from old: [UInt8], to new: [UInt8]) -> Bool {
+        guard linesBelow(edit, in: old) != nil else { return false }
+        let line = new[lineStart(there.range.lowerBound, in: new)..<there.range.upperBound]
+        guard !line.elementsEqual(old[lineStart(edit.range.lowerBound, in: old)..<edit.range.upperBound]) else { return false }
+        let was = places(ofLine: line, in: old).count
+        return was > 0 && places(ofLine: line, in: new).count <= was
     }
 
     /// Enough words, or letters, that no other line says them by chance.
     private static func isLong(_ words: [UInt8]) -> Bool {
         let text = String(decoding: words, as: UTF8.self)
         return text.count > 9 || text.split(whereSeparator: \.isWhitespace).count > 2
+    }
+
+    /// Whether nothing but a mark stands in front of what goes from here to the
+    /// end of a line.
+    private static func isFirst(_ place: Range<Int>, in text: [UInt8]) -> Bool {
+        let start = lineStart(place.lowerBound, in: text)
+        return markLength(text[start..<place.upperBound]) >= place.lowerBound - start
+    }
+
+    /// Whether a longer word begins with the last of the `words` that stand there:
+    /// "web apps" isn't "web app".
+    private static func isInWord(_ words: [UInt8], _ place: Range<Int>, in text: [UInt8]) -> Bool {
+        let own = String(decoding: words, as: UTF8.self)
+        func isOfWord(_ sign: Character) -> Bool { sign.isLetter || sign.isNumber }
+        guard let last = own.last, isOfWord(last), let next = String(decoding: text[(place.lowerBound + words.count)..<place.upperBound].prefix(64), as: UTF8.self).first, isOfWord(next) else { return false }
+        // Japanese and Chinese have no space between two words. A run of
+        // katakana is one word, and one or two signs may be a part of one.
+        func isIn(_ ranges: [ClosedRange<UInt32>], _ sign: Character) -> Bool { sign.unicodeScalars.first.map { one in ranges.contains { $0.contains(one.value) } } ?? false }
+        let katakana: [ClosedRange<UInt32>] = [0x30A0...0x30FF], all = [0x3040...0x309F, 0x3400...0x9FFF] + katakana
+        return !isIn(all, last) || !isIn(all, next) || last.isNumber || isIn(katakana, last) && isIn(katakana, next) || own.count(where: isOfWord) < 3
+    }
+
+    /// How much of a line is spaces and the mark of a list, a task, a heading or
+    /// a quote. Also one that is only half typed: "- [".
+    private static func markLength(_ line: ArraySlice<UInt8>) -> Int {
+        func skipSpaces(_ rest: ArraySlice<UInt8>) -> ArraySlice<UInt8> { rest.drop { $0 == 0x20 || $0 == 0x09 } }
+        var rest = skipSpaces(line)
+        let digits = rest.prefix { (0x30...0x39).contains($0) }.count
+        if digits > 0 {
+            let behind = rest.dropFirst(digits)
+            guard behind.first == 0x2E || behind.first == 0x29, let space = behind.dropFirst().first, space == 0x20 || space == 0x09 else { return line.count - rest.count }
+            rest = behind.dropFirst()
+        } else if let sign = rest.first, "-*+>#".utf8.contains(sign) {
+            rest = rest.drop { $0 == sign }
+        } else if rest.starts(with: "•".utf8) {
+            rest = rest.dropFirst(3)
+        }
+        rest = skipSpaces(rest)
+        if rest.first == 0x5B {
+            rest = rest.dropFirst()
+            if let sign = rest.first, " xX".utf8.contains(sign) && (sign == 0x20 || rest.dropFirst().first == 0x5D) { rest = rest.dropFirst() }
+            if rest.first == 0x5D { rest = skipSpaces(rest.dropFirst()) }
+        }
+        return line.count - rest.count
+    }
+
+    /// Whether the line at `there` may be one that stood elsewhere and was
+    /// written over, and not the short one that was `own`: "web" became "web
+    /// app, later" when "web app" was deleted. For every other line that is gone,
+    /// what is most like it now has to be another line than this. One with the
+    /// same words in it has to be found again.
+    private static func mayBeAnother(_ there: Range<Int>, than own: ArraySlice<UInt8>, _ old: [UInt8], _ new: [UInt8]) -> Bool {
+        func lines(_ text: [UInt8], without start: Int) -> [ArraySlice<UInt8>] {
+            text.split(separator: 0x0A).filter { $0.startIndex != start }.map { line in
+                let line = line.last == 0x0D ? line.dropLast() : line
+                return line.dropFirst(markLength(line))
+            }.filter { !$0.isEmpty }
+        }
+        /// The lines of the one that the other hasn't.
+        func only(_ some: [ArraySlice<UInt8>], not others: [ArraySlice<UInt8>]) -> [ArraySlice<UInt8>] {
+            var left = Dictionary(grouping: others) { $0 }.mapValues(\.count)
+            return some.filter { line in
+                guard let count = left[line], count > 0 else { return true }
+                left[line] = count - 1
+                return false
+            }
+        }
+        let was = lines(old, without: own.startIndex), now = lines(new, without: there.lowerBound)
+        let gone = only(was, not: now)
+        guard !gone.isEmpty else { return false }
+        // So much is new that nobody can tell.
+        guard gone.count <= 20 else { return true }
+        let line = String(decoding: new[there], as: UTF8.self), words = Array(own.dropFirst(markLength(own)))
+        let text = ([line] + only(now, not: was).map { String(decoding: $0, as: UTF8.self) }).joined(separator: "\n")
+        return gone.contains { one in
+            guard let like = TextSearch.nearest(to: String(decoding: one, as: UTF8.self), in: text) else { return !places(of: words, in: Array(one)).isEmpty }
+            return like.hasPrefix(line) || line.contains(like)
+        }
     }
 
     /// What an edit adds below a line it leaves as it is, or nil when it does
