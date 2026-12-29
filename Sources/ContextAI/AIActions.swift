@@ -82,6 +82,12 @@ public struct TextGuard: Sendable {
     public var isPrivate: @Sendable (String) -> Bool
     /// The text with its passwords and keys blacked out.
     public var cover: @Sendable (String) -> String
+    /// The same for texts that go together: a password that one of them names is
+    /// hidden in all of them.
+    public var coverAll: @Sendable ([String]) -> [String]
+    /// The same as `cover` without what a sentence says is one: "the password is" makes a
+    /// secret of any word, and that is no answer to what the word looks like.
+    public var coverShapes: @Sendable (String) -> String
     /// Whether a reply holds what stands for a blacked out password.
     public var holdsMark: @Sendable (String) -> Bool
     /// The same as `cover` for texts that go together, a page and the pieces of
@@ -97,12 +103,16 @@ public struct TextGuard: Sendable {
     public init(
         isPrivate: @escaping @Sendable (String) -> Bool, cover: @escaping @Sendable (String) -> String,
         holdsMark: @escaping @Sendable (String) -> Bool,
+        coverAll: (@Sendable ([String]) -> [String])? = nil,
+        coverShapes: (@Sendable (String) -> String)? = nil,
         coverTogether: (@Sendable (_ page: String, _ others: [[String]], _ values: [String]) -> (page: String, others: [[String]]))? = nil,
         speaksOfSecret: @escaping @Sendable ([String]) -> (speak: [Bool], values: [String]) = { ($0.map { _ in false }, []) }
     ) {
         self.speaksOfSecret = speaksOfSecret
         self.isPrivate = isPrivate
         self.cover = cover
+        self.coverAll = coverAll ?? { $0.map(cover) }
+        self.coverShapes = coverShapes ?? cover
         self.holdsMark = holdsMark
         self.coverTogether = coverTogether ?? { page, others, values in
             // Without a rule of its own, each by itself and the values as they are.

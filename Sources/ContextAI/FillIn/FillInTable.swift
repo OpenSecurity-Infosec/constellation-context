@@ -45,7 +45,7 @@ enum FillInTable {
     /// no secrets.
     private static func values(_ cell: String, _ rules: TextGuard) -> [String] {
         let first = cell.split { "(,;/".contains($0) }.first.map { $0.trimmingCharacters(in: .whitespaces) } ?? "", start = "password: "
-        guard let word = first.split(separator: " ").first, rules.cover(start + word) != start + word else { return [] }
+        guard let word = first.split(separator: " ").first, rules.coverShapes(start + word) != start + word else { return [] }
         return first == cell ? [cell] : [cell, first]
     }
 

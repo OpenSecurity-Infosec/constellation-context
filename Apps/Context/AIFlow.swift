@@ -31,6 +31,8 @@ extension ContextWindowController {
             isPrivate: { !mayRead($0, of: nil, in: vault) },
             cover: { BlackOut.cover($0).text },
             holdsMark: { BlackOut.holdsMark($0) },
+            coverAll: { BlackOut.cover($0).map(\.text) },
+            coverShapes: { BlackOut.coverShapes($0).text },
             coverTogether: { BlackOut.coverTogether($0, $1, hiding: $2) },
             speaksOfSecret: { BlackOut.speaksOfSecret($0) })
     }

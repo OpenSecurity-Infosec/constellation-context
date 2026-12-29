@@ -2,6 +2,9 @@
 extension SecretTalk {
     private static func set(_ list: String) -> Set<String> { SecretWords.set(list) }
 
+    /// Whether these words name a password or a code.
+    static func namesOne(_ words: [String]) -> Bool { SecretWords.firstTerm(words) { !unsure.contains($0) } != nil || words.contains { codes.contains($0) || logins.contains($0) || alone.contains($0) || networks.contains($0) } }
+
     static let numberWords = set("number nummer numéro número zahl")
     static let cards = set("card karte carte tarjeta")
     static let logins = set("login logins zugang zugänge accès accesos usuario username")
@@ -20,7 +23,7 @@ extension SecretTalk {
     static let digits = set("digit digits chiffres dígitos ziffern stellen")
     static let codes = set("code codes authenticator combination combinations combo kode zahlencode kombination zahlenkombination combinaison código códigos codigo combinación")
     static let networks = set("wifi wlan router hotspot network netzwerk réseau")
-    static let locks = set("barrier barrière schranke locked verschlossen abgeschlossen verrouillé alarme alarms lock locks locker lockers padlock lockbox vault safe keypad alarm schloss zahlenschloss spind tresor tresors alarmanlage cadenas coffre casier candado caja taquilla alarma")
+    static let locks = set("barrier barrière schranke locked verschlossen abgeschlossen verrouillé alarme alarms lock locks locker lockers padlock lockbox vault safe keypad alarm schloss zahlenschloss spind tresor tresors schlüsselkasten schlüsselbox alarmanlage cadenas coffre casier candado caja taquilla alarma")
     /// "The door is closed" is about its lock too.
     static let closed = set("closed shut zu geschlossen fermé fermée cerrada cerrado")
     /// A code beside one of these is a secret, in whatever order.

@@ -178,7 +178,7 @@ public struct NoteFiller: Sendable {
         let away = FillInPassage.leftOut(first.passages, textGuard), others = all.indices.filter { !away.contains($0) }.map { all[$0] }
         let hasGap = !gone.lines.isEmpty || !gone.spoken.isEmpty || !away.isEmpty || tables.passages.count < read.count
         let numbers = Self.numbers(of: page.rough, in: note, isInStep: FillInPage.lines(covered).count == FillInPage.lines(note).count)
-        let labels = labels(note, textGuard.cover(note))
+        let labels = labels(note, textGuard.coverShapes(note))
         let lines = page.rough.filter { numbers[$0.number] != nil && !labels.contains($0.number) && !added.contains($0.text.trimmingCharacters(in: .whitespaces)) }.prefix(Self.mostLines)
         guard !lines.isEmpty else { throw gone.lines.isEmpty ? FillInError.noLines : .onlyNearPassword }
         guard !page.spoken.isEmpty || !others.isEmpty else { throw whole.spoken.isEmpty && read.isEmpty ? FillInError.noSources : .onlyNearPassword }
@@ -258,7 +258,7 @@ public struct NoteFiller: Sendable {
         var out: [String] = [], known: [String: Bool] = [:], names: [String] = [], left = 0
         func isName(_ word: String) -> Bool {
             if let isOne = known[word] { return isOne }
-            let isOne = ["Tr0ub4dor&3x", "4417"].contains { textGuard.cover("the \(word) is \($0)") != "the \(word) is \($0)" }
+            let isOne = ["Tr0ub4dor&3x", "4417"].contains { textGuard.coverShapes("the \(word) is \($0)") != "the \(word) is \($0)" }
             known[word] = isOne
             return isOne
         }
@@ -273,7 +273,7 @@ public struct NoteFiller: Sendable {
             left -= 1
             for word in passage.words.split(separator: " ").map(String.init) {
                 for name in names {
-                    let start = "the \(name) is ", covered = textGuard.cover(start + word)
+                    let start = "the \(name) is ", covered = textGuard.coverShapes(start + word)
                     guard covered != start + word, covered.hasPrefix(start) else { continue }
                     // Without the sign or the quotes around it.
                     let rest = covered.dropFirst(start.count), head = zip(word, rest).prefix { $0 == $1 }.count
@@ -357,7 +357,7 @@ public struct NoteFiller: Sendable {
         var out: Set<Int> = [], above: Int?
         for i in now.indices where !isEmpty(own[i]) {
             // Hidden only for what stands above it.
-            if let above, now[i] != own[i], textGuard.cover(own[i]) == own[i] { out.insert(above) }
+            if let above, now[i] != own[i], textGuard.coverShapes(own[i]) == own[i] { out.insert(above) }
             above = i
         }
         return out

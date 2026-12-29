@@ -2,8 +2,13 @@ import Foundation
 
 /// Blacks out passwords, keys and tokens in words on their way to an AI.
 ///
-/// It knows common shapes only, so it is a safety net and not a promise. It is
-/// never used on the person's own screen, on ⌘C or on anything in the vault.
+/// It knows common shapes, and the value where a sentence says plainly which
+/// word it is: "the wifi password is sunflower". So it is a safety net and not a
+/// promise. It is never used on the person's own screen, on ⌘C or on anything in
+/// the vault.
+///
+/// Most texts have to come back whole, a note to tidy say. So only the value
+/// goes, no line does, and what is not clear stays: "the password is ready".
 ///
 /// Call it on a whole text, before the text is cut into pages: half a key
 /// looks like nothing.
@@ -11,25 +16,68 @@ public enum BlackOut {
     /// The same for every secret, so it tells nothing about any of them.
     public static let mark = "[blacked out]"
 
-    public static func cover(_ text: String) -> Covered {
+    public static func cover(_ text: String) -> Covered { cover([text])[0] }
+
+    /// For texts that go to an AI together, such as what it is told and the page:
+    /// a value that one of them names is hidden in all of them.
+    public static func cover(_ texts: [String]) -> [Covered] {
+        let looks = texts.map(Look.init), values = looks.flatMap(\.values)
+        return looks.map { $0.covered(with: values) }
+    }
+
+    /// Without what sentences say, for a rule that asks about a single word:
+    /// "the password is" makes a secret of any.
+    public static func coverShapes(_ text: String) -> Covered {
         var copy = text
-        let found = copy.withUTF8 { SecretScanner.scan($0) }
-        guard !found.isEmpty else { return Covered(text: text, spots: []) }
-        return copy.withUTF8 { bytes in
-            var out: [UInt8] = []
-            out.reserveCapacity(bytes.count)
-            var spots: [Covered.Spot] = []
-            var at = 0
-            for range in found {
-                out.append(contentsOf: bytes[at..<range.lowerBound])
-                let start = out.count
-                out.append(contentsOf: mark.utf8)
-                spots.append(Covered.Spot(source: range, covered: start..<out.count, secret: number(of: bytes[range])))
-                at = range.upperBound
-            }
-            out.append(contentsOf: bytes[at...])
-            return Covered(text: String(decoding: out, as: UTF8.self), spots: spots)
+        let bytes = Array(text.utf8)
+        return cover(bytes, copy.withUTF8 { SecretScanner.scan($0) }, text)
+    }
+
+    /// One text and what was found in it.
+    private struct Look {
+        let text: String, bytes: [UInt8]
+        /// What is a secret where it stands.
+        let own: [Range<Int>]
+        /// And what is one wherever it stands.
+        let values: [String]
+
+        init(_ text: String) {
+            var copy = text
+            let shapes = copy.withUTF8 { SecretScanner.scan($0) }
+            (self.text, bytes) = (text, Array(text.utf8))
+            let said = SecretSaid(in: bytes, shapes: shapes)
+            own = said.places.isEmpty ? shapes : said.places + shapes
+            values = said.values + SecretSaid.labelled(shapes, bytes)
         }
+
+        func covered(with values: [String]) -> Covered {
+            guard !values.isEmpty else { return cover(bytes, own, text) }
+            let found = SecretValues(values).found(in: text), counts = Dictionary(found.map { ($0.letters, 1) }, uniquingKeysWith: +)
+            // A word that a text is full of is hidden beside its name only.
+            let more = found.filter { one in counts[one.letters, default: 0] < 10 || !one.letters.allSatisfy { $0 > 57 } }.map(\.place)
+            return cover(bytes, own + more, text)
+        }
+    }
+
+    private static func cover(_ bytes: [UInt8], _ found: [Range<Int>], _ text: String) -> Covered {
+        guard !found.isEmpty else { return Covered(text: text, spots: []) }
+        var places: [Range<Int>] = []
+        for range in found.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = places.last, range.lowerBound < last.upperBound { places[places.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound) } else { places.append(range) }
+        }
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var spots: [Covered.Spot] = []
+        var at = 0
+        for range in places {
+            out.append(contentsOf: bytes[at..<range.lowerBound])
+            let start = out.count
+            out.append(contentsOf: mark.utf8)
+            spots.append(Covered.Spot(source: range, covered: start..<out.count, secret: number(of: bytes[range])))
+            at = range.upperBound
+        }
+        out.append(contentsOf: bytes[at...])
+        return Covered(text: String(decoding: out, as: UTF8.self), spots: spots)
     }
 
     /// A value whose label stands apart from it, such as a column's name.
@@ -40,9 +88,10 @@ public enum BlackOut {
         return Covered(text: mark, spots: [Covered.Spot(source: 0..<bytes.count, covered: 0..<mark.utf8.count, secret: number(of: bytes[...]))])
     }
 
+    /// "Sunflower" and "sunflower" are one.
     private static func number(of secret: some Sequence<UInt8>) -> Int {
         var hasher = Hasher()
-        for byte in secret { hasher.combine(byte) }
+        for byte in secret { hasher.combine((65...90).contains(byte) ? byte | 0x20 : byte) }
         return hasher.finalize()
     }
 

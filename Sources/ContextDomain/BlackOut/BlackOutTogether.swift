@@ -21,7 +21,7 @@ extension BlackOut {
         var texts = ([[page]] + others).map(Pieces.init)
         var secrets = SecretValues(values), open = SecretWords.Sort.sure
         for i in texts.indices {
-            texts[i].hide(cover(texts[i].text).spots.map(\.source))
+            texts[i].hide(coverShapes(texts[i].text).spots.map(\.source))
             let sort = max(open, texts[i].hidden.isEmpty ? SecretWords.sort(in: texts[i].text) : .numbers)
             if i == 0 { open = sort }
             texts[i].hide(SecretWords.find(in: texts[i].text, sort))
@@ -86,29 +86,32 @@ extension BlackOut {
 
 /// Secrets by their letters and digits alone, so that "Tr0ub4dor & 3X" is
 /// "tr0ub4dor&3x" and "4-4-1-7" is "4417".
-private struct SecretValues {
+struct SecretValues {
     private var known: Set<[UInt32]> = []
-    /// By their first three letters, so that one walk finds all of them.
-    private var byStart: [[UInt32]: [[UInt32]]] = [:]
+    /// How long they are, by their first three letters: one walk finds all.
+    private var byStart: [[UInt32]: Set<Int>] = [:]
 
     init(_ values: [String]) { for value in values { add(value) } }
 
     mutating func add(_ value: String) {
         let letters = Self.letters(of: value).map(\.letter)
         guard letters.count > 2, known.insert(letters).inserted else { return }
-        byStart[Array(letters.prefix(3)), default: []].append(letters)
+        byStart[Array(letters.prefix(3)), default: []].insert(letters.count)
     }
 
-    func places(in text: String) -> [Range<Int>] {
+    func places(in text: String) -> [Range<Int>] { found(in: text).map(\.place) }
+
+    /// Each place with the letters that stand there.
+    func found(in text: String) -> [(place: Range<Int>, letters: [UInt32])] {
         guard !byStart.isEmpty else { return [] }
         let all = Self.letters(of: text), bytes = Array(text.utf8)
-        var out: [Range<Int>] = []
+        var out: [(place: Range<Int>, letters: [UInt32])] = []
         for i in all.indices.dropLast(2) {
-            guard let some = byStart[[all[i].letter, all[i + 1].letter, all[i + 2].letter]] else { continue }
-            for value in some where i + value.count <= all.count {
-                let end = i + value.count - 1
-                guard (0..<value.count).allSatisfy({ all[i + $0].letter == value[$0] }), let place = place(of: value, i...end, all, bytes) else { continue }
-                out.append(place)
+            guard let counts = byStart[[all[i].letter, all[i + 1].letter, all[i + 2].letter]] else { continue }
+            for count in counts where i + count <= all.count {
+                let value = all[i..<(i + count)].map(\.letter)
+                guard known.contains(value), let place = place(of: value, i...(i + count - 1), all, bytes) else { continue }
+                out.append((place, value))
             }
         }
         return out
@@ -126,8 +129,12 @@ private struct SecretValues {
         func joins(_ a: Int, _ b: Int) -> Bool { all.indices.contains(a) && all.indices.contains(b) && all[a].end == all[b].start }
         if value.contains(where: isDigit), !isNumber {
             // Letters and digits stand for themselves, also inside a longer word.
-            while joins(first - 1, first) { first -= 1 }
-            while joins(last, last + 1) { last += 1 }
+            // Chinese, Japanese and Korean have no gaps, so there a word ends
+            // where the letters change: "密码是Kofu88tt".
+            func isGapless(_ letter: UInt32) -> Bool { (0x3040...0xD7AF).contains(letter) }
+            let mayBeGapless = value.contains(where: isGapless)
+            while joins(first - 1, first), mayBeGapless || !isGapless(all[first - 1].letter) { first -= 1 }
+            while joins(last, last + 1), mayBeGapless || !isGapless(all[last + 1].letter) { last += 1 }
         } else {
             // A plain word or number is another one in a longer one.
             guard !joins(first - 1, first), !joins(last, last + 1) else { return nil }
@@ -463,7 +470,7 @@ enum SecretWords {
     }
 
     /// A site, a mail address, a path or the name of a file.
-    private static func isAddress(_ word: String) -> Bool {
+    static func isAddress(_ word: String) -> Bool {
         if word.contains("://") || word.contains(":\\") || word.hasPrefix("www.") || word.hasPrefix("mailto:") { return true }
         // A pattern for each word would take longer than all the rest.
         if word.contains("@"), word.wholeMatch(of: /[\p{L}\p{N}._%+\-]+@[\p{L}\p{N}\-]+(\.[\p{L}\p{N}\-]+)*\.\p{L}{2,}/) != nil { return true }
@@ -488,7 +495,7 @@ enum SecretWords {
 
     /// Letters and digits that mean something: times, dates, amounts, versions,
     /// numbers of tickets, and words put together.
-    private static func isPlain(_ word: String) -> Bool {
+    static func isPlain(_ word: String) -> Bool {
         if word.wholeMatch(of: /[A-Z][A-Z0-9]{1,9}(?:-[0-9]{1,6}){1,3}/) != nil { return true }
         // "2027-01-11T10:00Z", "14:05:11.250Z"
         if word.wholeMatch(of: /(?:[0-9]{4}-[0-9]{2}-[0-9]{2})?T?[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[.,][0-9]+)?(?:Z|[+\-][0-9:]+|[AaPp]\.?[Mm]\.?|h|ish)?/) != nil { return true }
@@ -520,6 +527,14 @@ enum SecretWords {
         guard rest.allSatisfy(\.isNumber) else { return false }
         return products.contains(name) || counted.contains(name) || months.contains(String(name.prefix(3))) && name.count <= 9 && rest.count <= 2
     }
+
+    /// "Issue#1234"
+    static func isNumbered(_ word: String) -> Bool { counted.contains(word) || numbered.contains(word) }
+
+    /// "Four" is "4".
+    static let digits: [String: String] = Dictionary([
+        "zero one two three four five six seven eight nine", "null eins zwei drei vier fünf sechs sieben acht neun", "zéro un deux trois quatre cinq six sept huit neuf", "cero uno dos tres cuatro cinco seis siete ocho nueve", "oh _ zwo",
+    ].flatMap { $0.split(separator: " ").enumerated().map { (String($1), String($0)) } }) { first, _ in first }
 
     static func set(_ list: String) -> Set<String> { Set(list.split(whereSeparator: \.isWhitespace).map(String.init)) }
 
