@@ -7,6 +7,8 @@ public final class TwicePage {
         /// Without its line break.
         var range: Range<Int>
         var isFenced = false, isProperty = false
+        /// Code in an item of a list: the list goes on behind it.
+        var isInItem = false
         /// Code by its four spaces, after an empty line and outside a list.
         var isIndented = false
         var isHeading = false, isBlank = false
@@ -55,31 +57,80 @@ public final class TwicePage {
         return known.first { $0.range.overlaps(range) }?.zone
     }
 
+    /// Whether a place is in the words of a link, or only of a picture's: one
+    /// link in another is no link any more, and a picture's words are plain.
+    func isInLink(_ range: Range<Int>, onlyPictures: Bool = false) -> Bool {
+        let line = lines[line(at: range.lowerBound)].range, words = Array(units[line])
+        guard words.contains(0x5B) else { return false }
+        return (Self.zones(words, links: Self.wholeLinks).map(\.range) + named(in: words)).contains { link in
+            (line.lowerBound + link.lowerBound..<line.lowerBound + link.upperBound).overlaps(range) && (!onlyPictures || words[link.lowerBound] == 0x21)
+        }
+    }
+
+    /// The names `[name]: address` gives an address to.
+    private lazy var names: Set<String> = lines.reduce(into: []) { names, line in
+        guard line.isPlain, units[line.range].first(where: { !TwiceText.isSpace($0) && $0 != 0x3E }) == 0x5B else { return }
+        let words = string(line.range)
+        guard let found = Self.definition?.firstMatch(in: words, range: NSRange(location: 0, length: line.range.count)) else { return }
+        names.insert(Self.name((words as NSString).substring(with: found.range(at: 1))))
+    }
+
+    private static func name(_ words: String) -> String { words.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+
+    /// `[name]` by itself is a link when the page says where it goes.
+    private func named(in line: [UInt16]) -> [Range<Int>] {
+        guard line.contains(0x5B), !names.isEmpty else { return [] }
+        let words = TwiceText.string(line)
+        return (Self.shortLink?.matches(in: words, range: NSRange(location: 0, length: line.count)) ?? []).compactMap {
+            names.contains(Self.name((words as NSString).substring(with: $0.range(at: 1)))) ? $0.range.location..<NSMaxRange($0.range) : nil
+        }
+    }
+
     private static func regex(_ pattern: String) -> NSRegularExpression? { try? NSRegularExpression(pattern: pattern) }
-    private static let links = [#"!?\[\[[^\[\]\n]*+\]\]"#, #"\]\([^()\n]*+(?:\([^()\n]*+\)[^()\n]*+)*+\)"#, #"[A-Za-z][A-Za-z0-9+.\-]{0,20}+://[^\s<>"]+"#, #"^ {0,3}\[[^\]\n]+\]:.*"#].map(regex)
+    /// Its own name, at the end of a block, and a note's number: other places
+    /// find it by that name.
+    private static let ends = [#"\[\^[^\[\]\s]+\]"#, #"(?:(?<=\s)|^)\^[A-Za-z0-9\-]+(?=\s*$)"#, #"^[ \t>]*\[[^\]\n]+\]:.*"#]
+    private static let links = ([#"!?\[\[[^\[\]\n]*+\]\]"#, #"\]\([^()\n]*+(?:\([^()\n]*+\)[^()\n]*+)*+\)"#, #"\]\[[^\[\]\n]*+\]"#, #"[A-Za-z][A-Za-z0-9+.\-]{0,20}+://[^\s<>"]+"#] + ends).map(regex)
+    private static let definition = regex(#"^[ \t>]*\[([^\]\n]+)\]:"#), shortLink = regex(#"(?<!\])\[([^\[\]\n]++)\](?:\[\])?(?![\[(])"#)
 
     private static let tag = regex(#"</?[A-Za-z][A-Za-z0-9\-]*+(?:\s[^<>\n]*+)?/?>"#)
+    private static let math = regex(#"\$\$[^$\n]++\$\$|(?<![\\$])\$(?=[^\s$])[^$\n]*+(?<=\S)\$(?![\d$])"#)
+    /// `client:: Halden` is a field with a name, and `📅 2026-04-01` a task's
+    /// day: other apps read them by these letters.
+    private static let field = regex(#"(?:^[ \t>]*(?:[-*+][ \t]+)?(?:\[.\][ \t]+)?|[\[(])\w[\w \-]*+::(?:[ \t]*\d{4}-\d{2}-\d{2})?"#)
+    private static let taskDay = regex(#"[\x{1F4C5}\x{1F6EB}\x{23F3}\x{2705}\x{274C}\x{2795}]\x{FE0F}?\s*\d{4}-\d{2}-\d{2}"#)
     /// A link with the words that are read, and not only its address.
-    private static let wholeLinks = [#"!?\[\[[^\[\]\n]*+\]\]"#, #"!?\[[^\[\]\n]*+\](?:\([^()\n]*+(?:\([^()\n]*+\)[^()\n]*+)*+\)|\[[^\[\]\n]*+\])"#, #"[A-Za-z][A-Za-z0-9+.\-]{0,20}+://[^\s<>"]+"#].map(regex)
+    private static let wholeLinks = ([#"!?\[\[[^\[\]\n]*+\]\]"#, #"!?\[[^\[\]\n]*+\](?:\([^()\n]*+(?:\([^()\n]*+\)[^()\n]*+)*+\)|\[[^\[\]\n]*+\])"#, #"[A-Za-z][A-Za-z0-9+.\-]{0,20}+://[^\s<>"]+"#] + ends).map(regex)
 
     private func inside(_ line: Range<Int>) -> [(range: Range<Int>, zone: Zone)] {
-        Self.zones(Array(units[line]), links: Self.links).map { (line.lowerBound + $0.range.lowerBound..<line.lowerBound + $0.range.upperBound, $0.zone) }
+        let words = Array(units[line])
+        return (Self.zones(words, links: Self.links) + Self.others(words) + named(in: words).map { ($0, .link) }).map { (line.lowerBound + $0.range.lowerBound..<line.lowerBound + $0.range.upperBound, $0.zone) }
     }
 
     private static func zones(_ line: [UInt16], links: [NSRegularExpression?]) -> [(range: Range<Int>, zone: Zone)] {
-        let words = TwiceText.string(line), whole = NSRange(location: 0, length: line.count)
-        func found(_ pattern: NSRegularExpression?, _ zone: Zone) -> [(Range<Int>, Zone)] {
-            pattern?.matches(in: words, range: whole).map { ($0.range.location..<NSMaxRange($0.range), zone) } ?? []
-        }
+        let words = TwiceText.string(line)
+        func found(_ pattern: NSRegularExpression?, _ zone: Zone) -> [(Range<Int>, Zone)] { all(pattern, words, line.count).map { ($0, zone) } }
         // Most lines have neither a link nor an address.
-        let links = line.contains(0x5B) || line.contains(0x5D) || line.contains(0x2F) ? links : []
+        let links = line.contains(0x5B) || line.contains(0x5D) || line.contains(0x2F) || line.contains(0x5E) ? links : []
         return (line.contains(0x60) ? codeSpans(line).map { ($0, .code) } : []) + (line.contains(0x3C) ? found(tag, .code) : []) + links.flatMap { found($0, .link) }
+    }
+
+    private static func all(_ pattern: NSRegularExpression?, _ words: String, _ length: Int) -> [Range<Int>] {
+        pattern?.matches(in: words, range: NSRange(location: 0, length: length)).map { $0.range.location..<NSMaxRange($0.range) } ?? []
+    }
+
+    /// Math, and what other apps read by its letters.
+    private static func others(_ line: [UInt16]) -> [(range: Range<Int>, zone: Zone)] {
+        let hasMath = line.contains(0x24), hasField = zip(line, line.dropFirst()).contains { $0 == 0x3A && $1 == 0x3A }, hasDay = line.contains(0x2D) && line.contains { $0 > 0x2000 }
+        guard hasMath || hasField || hasDay else { return [] }
+        let words = TwiceText.string(line)
+        return (hasMath ? all(math, words, line.count).map { ($0, .code) } : []) + (hasField ? all(field, words, line.count).map { ($0, .properties) } : []) + (hasDay ? all(taskDay, words, line.count).map { ($0, .properties) } : [])
     }
 
     /// Code, links, addresses and tags of one line, whole and in order. What
     /// looks like a link in code is code.
     static func spans(_ line: [UInt16]) -> [(words: [UInt16], zone: Zone)] {
-        let all = zones(line, links: wholeLinks), code = all.filter { $0.zone == .code }.map(\.range)
+        let all = zones(line, links: wholeLinks) + others(line), code = all.filter { $0.zone == .code }.map(\.range)
         return all.filter { one in one.zone == .code || !code.contains { $0.overlaps(one.range) } }.map { (Array(line[$0.range]), $0.zone) }
     }
 
@@ -111,7 +162,7 @@ public final class TwicePage {
 
     private static func lines(_ units: [UInt16], properties: Int) -> [Line] {
         var out: [Line] = [], at = 0
-        var fence: (mark: UInt16, length: Int)?
+        var fence: Fence?
         /// The lines in a row that have a "|", up to here.
         var row: (first: Int, isTable: Bool)?
         // Whether four spaces make code here: not right below words, where
@@ -126,23 +177,28 @@ public final class TwicePage {
             var line = Line(range: at..<(end > at && units[end - 1] == 0x0D ? end - 1 : end))
             line.isProperty = at < properties
             if !line.isProperty {
-                let mark = fenceMark(units, line.range)
-                if let open = fence {
+                if let open = fence, case let (start, quotes) = behindQuotes(units, line.range, atMost: open.quotes), quotes == open.quotes {
                     line.isFenced = true
-                    if let mark, mark.mark == open.mark, mark.length >= open.length, mark.isBare { fence = nil }
-                } else if let mark, mark.mark == 0x7E || !mark.hasTick {
-                    line.isFenced = true
-                    fence = (mark.mark, mark.length)
+                    if open.isClosed(by: units, start..<line.range.upperBound) { fence = nil }
+                } else {
+                    // A quote that ends takes its code with it.
+                    fence = Fence(units, line.range, mayIndent: isInList || isBelowWords)
+                    line.isFenced = fence != nil
+                    if let fence { isInList = fence.isListed || isInList && fence.column > 0 }
                 }
+                line.isInItem = line.isFenced && isInList
             }
             line.isBlank = line.range.allSatisfy { TwiceText.isSpace(units[$0]) }
             line.isHeading = line.isPlain && TwiceText.isHeading(units[line.range])
-            if !line.isPlain || line.isHeading {
+            let inQuote = units[behindQuotes(units, line.range).start..<line.range.upperBound]
+            if line.isFenced {
+                isBelowWords = false
+            } else if !line.isPlain || line.isHeading {
                 (isBelowWords, isInList) = (false, false)
-            } else if line.isBlank {
+            } else if inQuote.allSatisfy(TwiceText.isSpace) {
                 isBelowWords = false
             } else {
-                let words = Array(units[line.range]), start = words.prefix(while: TwiceText.isSpace)
+                let words = Array(units[line.range]), start = inQuote.prefix(while: TwiceText.isSpace)
                 if !isBelowWords, !isInList, start.contains(0x09) || start.count >= 4 {
                     line.isIndented = true
                 } else {
@@ -172,15 +228,77 @@ public final class TwicePage {
     /// The line under a table's head: `--- | :--:`
     private static func isDelimiter(_ line: ArraySlice<UInt16>) -> Bool { line.contains(0x2D) && line.allSatisfy { "|-: \t".utf16.contains($0) } }
 
-    private static func fenceMark(_ units: [UInt16], _ line: Range<Int>) -> (mark: UInt16, length: Int, isBare: Bool, hasTick: Bool)? {
-        var at = line.lowerBound
-        while at < line.upperBound, at - line.lowerBound < 3, units[at] == 0x20 { at += 1 }
-        guard at < line.upperBound, units[at] == 0x60 || units[at] == 0x7E else { return nil }
-        let mark = units[at], start = at
-        while at < line.upperBound, units[at] == mark { at += 1 }
-        guard at - start >= 3 else { return nil }
-        let rest = units[at..<line.upperBound]
-        return (mark, at - start, rest.allSatisfy(TwiceText.isSpace), rest.contains(0x60))
+    /// Where a line goes on behind its quote marks, and one space.
+    private static func behindQuotes(_ units: [UInt16], _ line: Range<Int>, atMost most: Int = .max) -> (start: Int, quotes: Int) {
+        var at = line.lowerBound, quotes = 0
+        while quotes < most {
+            var next = at
+            while next < line.upperBound, TwiceText.isSpace(units[next]) { next += 1 }
+            guard next < line.upperBound, units[next] == 0x3E else { break }
+            (at, quotes) = (next + 1, quotes + 1)
+            if at < line.upperBound, units[at] == 0x20 { at += 1 }
+        }
+        return (at, quotes)
+    }
+
+    /// The line that begins a block of code: at the edge, in an item of a
+    /// list, however far in, or in a quote.
+    private struct Fence {
+        var mark: UInt16, length: Int
+        /// How many quote marks are before it. The code goes on as long as
+        /// the lines have them too.
+        var quotes = 0
+        /// How far in it is, behind the quote marks.
+        var column = 0
+        /// It is on the line of a bullet or a number.
+        var isListed = false
+
+        /// - Parameter mayIndent: in a list, or right below words. Anywhere
+        ///   else four spaces make code of the line itself.
+        init?(_ units: [UInt16], _ line: Range<Int>, mayIndent: Bool) {
+            var at = line.lowerBound, mayIndent = mayIndent, indent = 0
+            while true {
+                indent = TwicePage.skipSpaces(units, &at, line.upperBound)
+                guard at < line.upperBound, indent < 4 || mayIndent else { return nil }
+                if units[at] == 0x3E {
+                    (quotes, column, at) = (quotes + 1, 0, at + 1)
+                    if at < line.upperBound, units[at] == 0x20 { at += 1 }
+                    continue
+                }
+                column += indent
+                let digits = units[at..<line.upperBound].prefix(while: TwiceText.isDigit).count
+                let next = "-*+".utf16.contains(units[at]) ? at + 1 : (1...9).contains(digits) && at + digits < line.upperBound && ".)".utf16.contains(units[at + digits]) ? at + digits + 1 : at
+                guard next > at, next < line.upperBound, TwiceText.isSpace(units[next]) else { break }
+                (column, at, isListed, mayIndent) = (column + next - at, next, true, true)
+            }
+            guard let run = Fence.run(units, at..<line.upperBound), run.mark == 0x7E || !run.rest.contains(0x60) else { return nil }
+            (mark, length) = (run.mark, run.length)
+        }
+
+        private static func run(_ units: [UInt16], _ part: Range<Int>) -> (mark: UInt16, length: Int, rest: ArraySlice<UInt16>)? {
+            guard let mark = units[part].first, mark == 0x60 || mark == 0x7E else { return nil }
+            let length = units[part].prefix { $0 == mark }.count
+            return length >= 3 ? (mark, length, units[part].dropFirst(length)) : nil
+        }
+
+        /// As many marks or more, nothing behind them, and not so far in that
+        /// they are part of the code.
+        func isClosed(by units: [UInt16], _ part: Range<Int>) -> Bool {
+            var at = part.lowerBound
+            let indent = TwicePage.skipSpaces(units, &at, part.upperBound)
+            guard indent < column + 4, let run = Fence.run(units, at..<part.upperBound) else { return false }
+            return run.mark == mark && run.length >= length && run.rest.allSatisfy(TwiceText.isSpace)
+        }
+    }
+
+    /// How far in the next letter is. A tab goes on to the next fourth place.
+    private static func skipSpaces(_ units: [UInt16], _ at: inout Int, _ end: Int) -> Int {
+        var column = 0
+        while at < end, TwiceText.isSpace(units[at]) {
+            column += units[at] == 0x09 ? 4 - column % 4 : 1
+            at += 1
+        }
+        return column
     }
 }
 

@@ -20,6 +20,9 @@ public struct LineRule: Hashable, Sendable {
     enum Slot: Hashable, Sendable {
         case number
         case word
+        /// Both of the person's own were one: "monday" and "friday", or "dec"
+        /// and "jan".
+        case day, month
         /// Anything without a space.
         case run
         /// Words, at most so many. Nil at the edge of the line, where all the
@@ -50,6 +53,9 @@ public struct LineRule: Hashable, Sendable {
     /// The new line. More than one when the two changes don't say which it
     /// is: then all of them have to agree.
     let made: [[Piece]]
+    /// Slots that change places with another, or get another look. What goes
+    /// in there has to be a word of that kind and not any part of a sentence.
+    let moved: Set<Int>
 
     var key: String {
         let start = if case .changed(let from, let to) = head { TwiceText.string(from) + "\u{3}" + TwiceText.string(to) + "\u{3}" } else { "" }
@@ -92,10 +98,11 @@ public struct LineRule: Hashable, Sendable {
         guard [was, was2, now, now2].allSatisfy({ (1...most).contains($0.count) }), !new.words.allSatisfy(TwiceText.isSpace), !new2.words.allSatisfy(TwiceText.isSpace) else { return nil }
         guard let (shape, values) = shape(was, was2) else { return nil }
         guard var made = Maker(values.map(\.0), values.map(\.1), now.all, now2.all).all, !made.isEmpty else { return nil }
-        var parts = shape
-        (parts, made) = joined(parts, made)
-        parts = widened(parts, made)
-        let rule = LineRule(head: head, beginsWithWord: TwiceText.isWord(old.words[0]) && TwiceText.isWord(old2.words[0]), shape: parts, made: made)
+        var parts = kinds(shape, moved: moved(made)), sizes = values.map { max(size($0.0), size($0.1)) }
+        (parts, made, sizes) = joined(parts, made, sizes)
+        let moved = moved(made)
+        parts = widened(parts, made, moved: moved, sizes)
+        let rule = LineRule(head: head, beginsWithWord: TwiceText.isWord(old.words[0]) && TwiceText.isWord(old2.words[0]), shape: parts, made: made, moved: moved)
         guard rule.isTelling, rule.isNewShape, !rule.isOnlyMarks,
               rule.answer(one.before) == .text(one.after), rule.answer(two.before) == .text(two.after),
               // Made again of its own lines it would never end.
@@ -142,20 +149,49 @@ public struct LineRule: Hashable, Sendable {
         func hasEdge(_ words: [[UInt16]]) -> Bool { words.first.map { $0.allSatisfy(TwiceText.isSpace) } ?? true || words.last.map { $0.allSatisfy(TwiceText.isSpace) } ?? true }
         guard !hasEdge(one), !hasEdge(two) else { return nil }
         if one.count == 1, two.count == 1, TwiceText.isWord(one[0][0]), TwiceText.isWord(two[0][0]) {
-            return one[0].allSatisfy(TwiceText.isDigit) && two[0].allSatisfy(TwiceText.isDigit) ? .number : .word
+            if one[0].allSatisfy(TwiceText.isDigit), two[0].allSatisfy(TwiceText.isDigit) { return .number }
+            return [Slot.day, .month].first { $0.isOne(one[0]) && $0.isOne(two[0]) } ?? .word
         }
         if !(one + two).contains(where: { TwiceText.isSpace($0[0]) }) { return .run }
         return .words(most: mostWords)
     }
 
+    private static func size(_ words: [[UInt16]]) -> Int { words.count { TwiceText.isSpace($0[0]) } + 1 }
+
+    private static func moved(_ made: [[Piece]]) -> Set<Int> {
+        var out = Set<Int>()
+        for pieces in made {
+            var seen: [Int] = []
+            for case .slot(let slot, let look) in pieces {
+                if look != .same { out.insert(slot) }
+                let later = seen.filter { $0 > slot }
+                if !later.isEmpty { out.formUnion(later + [slot]) }
+                seen.append(slot)
+            }
+        }
+        return out
+    }
+
+    /// A day that stays where it is may be any word elsewhere: "due: Friday"
+    /// and "where: Oslo" are lines of one kind.
+    private static func kinds(_ shape: [Part], moved: Set<Int>) -> [Part] {
+        var number = -1
+        return shape.map { part in
+            guard case .slot(let slot) = part else { return part }
+            number += 1
+            return slot == .day || slot == .month ? .slot(moved.contains(number) ? slot : .word) : part
+        }
+    }
+
     /// Two slots that stand side by side in both shapes, and go over as they
     /// are, are one: "Priya Nair" after a colon is a name and not two words.
-    private static func joined(_ shape: [Part], _ made: [[Piece]]) -> ([Part], [[Piece]]) {
-        var shape = shape, made = made
+    private static func joined(_ shape: [Part], _ made: [[Piece]], _ sizes: [Int]) -> ([Part], [[Piece]], [Int]) {
+        var shape = shape, made = made, sizes = sizes
         func number(_ index: Int) -> Int { shape[..<index].count { if case .slot = $0 { true } else { false } } }
         var at = 0
         while at + 2 < shape.count {
-            guard case .slot = shape[at], case .text([TwiceText.space]) = shape[at + 1], case .slot = shape[at + 2] else { at += 1; continue }
+            guard case .slot(let one) = shape[at], case .text([TwiceText.space]) = shape[at + 1], case .slot(let two) = shape[at + 2],
+                  ![one, two].contains(where: { $0 == .day || $0 == .month }) else { at += 1; continue }
             let first = number(at)
             let all = made.map { pieces -> [Piece]? in
                 guard let place = pieces.firstIndex(of: .slot(first, .same)), place + 2 < pieces.count, pieces[place + 1] == .text([TwiceText.space]), pieces[place + 2] == .slot(first + 1, .same),
@@ -165,20 +201,23 @@ public struct LineRule: Hashable, Sendable {
             guard !all.contains(nil) else { at += 1; continue }
             made = all.compactMap { $0 }
             shape.replaceSubrange(at...at + 2, with: [.slot(.words(most: mostWords))])
+            sizes.replaceSubrange(first...first + 1, with: [sizes[first] + sizes[first + 1]])
         }
-        return (shape, made)
+        return (shape, made, sizes)
     }
 
     /// A slot that goes over as it is may be longer elsewhere, when it is
     /// clear where it ends: at a sign, beside a number or at the edge of the
-    /// line.
-    private static func widened(_ shape: [Part], _ made: [[Piece]]) -> [Part] {
+    /// line. One that changes places with another gets only a little longer
+    /// than the person's own: a comma stands in any sentence.
+    private static func widened(_ shape: [Part], _ made: [[Piece]], moved: Set<Int>, _ sizes: [Int]) -> [Part] {
         var shape = shape, number = -1
+        let hasColon = hasColon(shape)
         for (at, part) in shape.enumerated() {
-            guard case .slot = part else { continue }
+            guard case .slot(let slot) = part else { continue }
             number += 1
             let mine = number
-            guard made.allSatisfy({ pieces in pieces.contains(.slot(mine, .same)) && !pieces.contains { if case .slot(mine, let look) = $0 { look != .same } else { false } } }) else { continue }
+            guard slot != .day, slot != .month, made.allSatisfy({ pieces in pieces.contains(.slot(mine, .same)) && !pieces.contains { if case .slot(mine, let look) = $0 { look != .same } else { false } } }) else { continue }
             func isSign(_ index: Int, last: Bool) -> Bool {
                 guard shape.indices.contains(index) else { return true }
                 guard case .text(let units) = shape[index] else { return false }
@@ -188,9 +227,24 @@ public struct LineRule: Hashable, Sendable {
                 return (last ? words.last : words.first).map { !TwiceText.isWord($0) } ?? false
             }
             guard isSign(at - 1, last: true), isSign(at + 1, last: false) else { continue }
+            if moved.contains(mine) {
+                shape[at] = .slot(.words(most: max(sizes[mine], min(mostWords, sizes[mine] + (hasColon ? 2 : 1)))))
+                continue
+            }
             shape[at] = .slot(.words(most: at == shape.count - 1 && made.allSatisfy { $0.last == .slot(mine, .same) } ? nil : mostWords))
         }
         return shape
+    }
+
+    /// Before a colon is a label, whatever word it is.
+    private static func hasColon(_ shape: [Part]) -> Bool { shape.contains { if case .text(let units) = $0 { units.contains(0x3A) } else { false } } }
+
+    /// "but later" is no name, and in "call back" nobody is called Back.
+    private static func isPartOfSentence(_ value: [UInt16], hasColon: Bool) -> Bool {
+        let words = TwiceText.words(value)
+        guard let first = words.first, first.count > 1 || first == "i" && words.count > 1 else { return false }
+        if words.count > 1 { return TwiceText.openers.contains(first) }
+        return !hasColon && [TwiceText.openers, TwiceText.common, TwiceText.nobody].contains { $0.contains(first) }
     }
 
     /// The letters both lines have must say more than "a line of a list".
@@ -226,7 +280,7 @@ public struct LineRule: Hashable, Sendable {
     /// Slots changed places, or got another look, or signs came or went. The
     /// same line with another word in it is news, and no shape.
     private var isNewShape: Bool {
-        guard let pieces = made.first else { return false }
+        guard let pieces = made.first, !isNote(pieces) else { return false }
         var slots: [Int] = [], old: [[UInt16]] = [], new: [[UInt16]] = [], hasLook = false
         for case .text(let units) in shape { old += TwiceTokens(units).all }
         for piece in pieces {
@@ -244,10 +298,39 @@ public struct LineRule: Hashable, Sendable {
             case .insert(_, let units, _), .remove(_, let units, _): changed.append(units)
             }
         }
-        // Struck out, or marked as done: about that line alone.
-        guard !changed.contains(where: { $0 == [0x7E] || TwiceText.isState($0) }) else { return false }
+        // Struck out, or marked as done: about that line alone. The same
+        // word in another place, or with a capital, says nothing new. A dot
+        // that goes when a bullet comes was a bullet.
+        let hasNewHead = if case .changed = head { true } else { false }
+        func news(_ all: [[UInt16]]) -> [String] {
+            all.filter { $0 == [0x7E] || TwiceText.isState($0) || TwiceText.isStateSign($0) }.map { TwiceText.string($0).lowercased() }.sorted()
+        }
+        let was = news(old).filter { !hasNewHead || !$0.unicodeScalars.allSatisfy(TwiceText.isShape) }
+        guard was == news(new) else { return false }
+        // The same for a tag, or somebody's name with an @.
+        func tags(_ units: [[UInt16]]) -> Int { zip(units, units.dropFirst()).count { ($0 == [0x23] || $0 == [0x40]) && TwiceText.isWord($1[0]) } }
+        guard tags(old) == tags(new) else { return false }
         if case .changed(let from, let to) = head, from.filter({ !TwiceText.isSpace($0) }) != to.filter({ !TwiceText.isSpace($0) }) { return true }
         return hasLook || slots != Array(slots.indices) || changed.contains { !TwiceText.isWord($0[0]) && !TwiceText.isSpace($0[0]) }
+    }
+
+    /// Something was only added in one place, "(no answer)" or "!!": a note on
+    /// that line. A full stop or a comma at the end is none.
+    private func isNote(_ pieces: [Piece]) -> Bool {
+        guard case .kept = head else { return false }
+        func tokens(_ units: [UInt16]) -> [Piece] { TwiceTokens(units).all.map(Piece.text) }
+        var number = -1
+        let old = shape.flatMap { part -> [Piece] in
+            if case .text(let units) = part { return tokens(units) }
+            number += 1
+            return [.slot(number, .same)]
+        }
+        let new = pieces.flatMap { piece in if case .text(let units) = piece { tokens(units) } else { [piece] } }
+        guard new.count > old.count else { return false }
+        let start = zip(old, new).prefix { $0 == $1 }.count, end = zip(old[start...].reversed(), new[start...].reversed()).prefix { $0 == $1 }.count
+        guard start + end == old.count else { return false }
+        let added = new[start..<new.count - end].flatMap { piece in if case .text(let units) = piece { units } else { [] as [UInt16] } }
+        return added.contains { TwiceText.isWord($0) && !TwiceText.isDigit($0) } || end == 0 && !added.allSatisfy { TwiceText.isSpace($0) || ".,;:".utf16.contains($0) }
     }
 
     // MARK: - Using it
@@ -289,7 +372,7 @@ public struct LineRule: Hashable, Sendable {
         var results: [[UInt16]] = [], cut: TwiceOffer.Why?, budget = 4_000, steps = 0
         defer { effort?.spend(steps) }
         // Signs the new shape brings along: a line with them has it already.
-        let marks = marks
+        let marks = marks, hasColon = Self.hasColon(shape)
         func walk(_ part: Int, _ at: Int, _ values: [Range<Int>]) {
             budget -= 1
             steps += 1
@@ -298,7 +381,7 @@ public struct LineRule: Hashable, Sendable {
                 guard at == line.count else { return }
                 let values = values.map { Array(line[$0]) }, all = made.map { Self.make($0, values) }
                 if !spans.isEmpty { steps += 20 * made.count }
-                if let why = all.lazy.compactMap({ Self.cut(spans, $0) }).first ?? (values.allSatisfy(Self.isWhole) ? nil : .otherShape) {
+                if let why = all.lazy.compactMap({ Self.cut(spans, $0) }).first ?? (values.allSatisfy(Self.isWhole) && !moved.contains { Self.isPartOfSentence(values[$0], hasColon: hasColon) } ? nil : .otherShape) {
                     if cut == nil || cut == .otherShape { cut = why }
                     return
                 }
@@ -318,6 +401,7 @@ public struct LineRule: Hashable, Sendable {
                     if !isSpace, !TwiceText.isWord(line[token.lowerBound]), marks.contains(line[token.lowerBound]) { return }
                     switch slot {
                     case .number: guard token.lowerBound == at, line[token].allSatisfy(TwiceText.isDigit) else { return }
+                    case .day, .month: guard token.lowerBound == at, slot.isOne(Array(line[token])) else { return }
                     case .word: guard token.lowerBound == at, TwiceText.isWord(line[token.lowerBound]) else { return }
                     case .run: guard !isSpace else { return }
                     case .words(let most): if let most, words > most { return }
@@ -335,7 +419,13 @@ public struct LineRule: Hashable, Sendable {
         guard !old.isEmpty else { return nil }
         var there = TwicePage.spans(new).map(\.words)
         for span in old {
-            guard let index = there.firstIndex(of: span.words) else { return span.zone == .code ? .inCode : .inLink }
+            guard let index = there.firstIndex(of: span.words) else {
+                return switch span.zone {
+                case .code: .inCode
+                case .link: .inLink
+                case .properties: .inProperties
+                }
+            }
             there.remove(at: index)
         }
         return nil
@@ -394,7 +484,7 @@ public struct LineRule: Hashable, Sendable {
         guard mine.first == changes.first else { return nil }
         let numbers = Set(mine.map { page.line(at: $0.start) })
         var places: [TwiceOffer.Place] = [], unsure: [TwiceOffer.Unsure] = []
-        func isEdge(_ number: Int) -> Bool { page.lines[number].isHeading || !page.lines[number].isPlain }
+        func isEdge(_ number: Int) -> Bool { page.lines[number].isHeading || !page.lines[number].isPlain && !page.lines[number].isInItem }
         var section = 0
         var sections: [Range<Int>] = []
         for number in page.lines.indices where isEdge(number) {
@@ -403,7 +493,7 @@ public struct LineRule: Hashable, Sendable {
         }
         sections.append(section..<page.lines.count)
         for lines in sections where numbers.contains(where: lines.contains) {
-            for number in lines where !numbers.contains(number) && !page.lines[number].isBlank {
+            for number in lines where !numbers.contains(number) && page.lines[number].isPlain && !page.lines[number].isBlank {
                 guard !page.effort.isOver else { return nil }
                 let range = page.lines[number].range, line = Array(page.units[range])
                 guard !line.contains(0x7C) else { continue }
@@ -418,6 +508,17 @@ public struct LineRule: Hashable, Sendable {
         }
         return TwiceOffer(
             rule: .lines(self), done: mine.sorted { $0.start < $1.start }.map { .init(range: $0.range, old: TwiceText.string($0.before)) }, places: places, unsure: unsure)
+    }
+}
+
+extension LineRule.Slot {
+    func isOne(_ word: [UInt16]) -> Bool {
+        let word = TwiceText.string(word).lowercased()
+        return switch self {
+        case .day: TwiceText.days.contains(word) || ["today", "tomorrow", "tonight", "yesterday"].contains(word)
+        case .month: TwiceText.months.contains(word)
+        default: false
+        }
     }
 }
 

@@ -187,7 +187,6 @@ enum DateStand: Hashable {
         return TwiceText.isWord(units[end - 1]) ? TwiceText.words(Array(units[..<end])).last.map(DateStand.after) : nil
     }
 
-    private static let days = Set("monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun".split(separator: " ").map(String.init))
     /// Behind these a day follows.
     private static let beforeDates = Set(["on", "due", "until", "till", "since"])
     /// Numbers that are said for something else at least as often.
@@ -198,13 +197,45 @@ enum DateStand: Hashable {
     hour hours day days week weeks month months year years page pages point points star stars passed failed done complete completed percent times
     """.split(whereSeparator: \.isWhitespace).map(String.init))
 
+    /// What was done to the things that were counted: "7/9 hosts scanned".
+    private static let outcomes = Set("""
+    pass passes passing passed fail fails failing failed done scanned patched fixed finished tested covered left remaining missing open closed ok green red ready down up
+    """.split(whereSeparator: \.isWhitespace).map(String.init))
+
+    /// These have a number of their own: "Room 5 March meeting".
+    private static let numbered = Set("""
+    room page item step no number version chapter section part team group phase week day level floor gate suite bay table lot unit building line route bus box question task ticket sprint
+    """.split(whereSeparator: \.isWhitespace).map(String.init))
+
+    private static let before = try? NSRegularExpression(pattern: #"(?<![\w/.:\-])(\d{1,2})(?:st|nd|rd|th)?(?:\s*[-\x{2013}\x{2014},&/+]\s*(?:and\s+|or\s+)?|\s+(?:to|and|or|until|till)\s+)$"#, options: [.caseInsensitive])
+    private static let behind = try? NSRegularExpression(pattern: #"^(?:\s*[-\x{2013}\x{2014},&/+]\s*(?:and\s+|or\s+)?|\s+(?:to|and|or|until|till)\s+)(\d{1,2})(?:st|nd|rd|th)?(?![\w/:]|[.\-]\w)"#, options: [.caseInsensitive])
+    private static let year = try? NSRegularExpression(pattern: #"^,?\s*(?:\d{4}|['\x{2019}]\d{2})(?!\d)"#)
+
+    /// More belongs to it than was found: the other days of "14–16 March", or
+    /// a year that is written in another way. Changed alone it would be cut
+    /// off from them.
+    static func isPart(_ range: Range<Int>, in units: [UInt16], besides dates: [Range<Int>]) -> Bool {
+        func number(_ pattern: NSRegularExpression?, _ part: Range<Int>) -> Bool {
+            guard let found = pattern?.firstMatch(in: TwiceText.string(units[part]), range: NSRange(location: 0, length: part.count)) else { return false }
+            guard found.numberOfRanges > 1 else { return true }
+            let place = part.lowerBound + found.range(at: 1).location
+            return !dates.contains { $0.contains(place) }
+        }
+        if number(before, 0..<range.lowerBound) || number(behind, range.upperBound..<units.count) || number(year, range.upperBound..<units.count) { return true }
+        guard TwiceText.isDigit(units[range.lowerBound]), units[range].contains(0x20), units[..<range.lowerBound].last.map(TwiceText.isSpace) == true else { return false }
+        return TwiceText.words(Array(units[..<range.lowerBound])).last.map(numbered.contains) ?? false
+    }
+
     /// - Parameters:
     ///   - stands: where the person's own two stand.
     ///   - last: where the date before it in this line ends.
     static func isDate(_ range: Range<Int>, in units: [UInt16], table: Int?, like stands: Set<DateStand>, after last: Int?) -> Bool {
-        let next = TwiceText.words(Array(units[range.upperBound...].prefix(20))).first ?? ""
+        let words = TwiceText.words(Array(units[range.upperBound...].prefix(60))), next = words.first ?? ""
         let isNextRight = units[range.upperBound...].prefix { TwiceText.isSpace($0) }.count > 0 && units[range.upperBound...].first { !TwiceText.isSpace($0) }.map(TwiceText.isWord) ?? false
-        if isNextRight, counted.contains(next) { return false }
+        if isNextRight {
+            if counted.contains(next) || ["scanned", "patched", "fixed", "tested", "covered"].contains(next) { return false }
+            if words.count > 1, next.hasSuffix("s"), !next.hasSuffix("ss"), outcomes.contains(words[1]) || words[1].count > 4 && words[1].hasSuffix("ed") { return false }
+        }
         // "3/14 to 3/20", "4/2 or 4/9"
         if let last, last <= range.lowerBound {
             let between = TwiceText.string(units[last..<range.lowerBound]).lowercased().split { " ,\u{A0}".contains($0) }
@@ -212,7 +243,7 @@ enum DateStand: Hashable {
         }
         guard let stand = of(range, in: units, table: table) else { return false }
         let isSeldom = seldomDates.contains(TwiceText.string(units[range]))
-        if case .after(let word) = stand, days.contains(word) || beforeDates.contains(word) || word == "by" && !isSeldom { return true }
+        if case .after(let word) = stand, TwiceText.days.contains(word) || beforeDates.contains(word) || word == "by" && !isSeldom { return true }
         guard stands.contains(stand) else { return false }
         return switch stand {
         case .cell: true
