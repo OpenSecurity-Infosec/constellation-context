@@ -163,6 +163,45 @@ who owns the jump box? ask Tom
         #expect(rough("Call\n[00:01] Tom: One.\n[00:02] Ada: Two.\nask about the lab") == ["ask about the lab"])
     }
 
+    /// "Speaker 1 00:12", with the words below, and no heading.
+    @Test func aSpeakerMayBeANumber() {
+        let page = FillInPage("Call\nask Tom\n\nSpeaker 1 00:12\nWe decide on Monday.\n\nSpeaker 2 00:20\nWhen is it?\n\nSpeaker 1 00:24\nOn the third of March.")
+        #expect(page.rough.map(\.text) == ["ask Tom"])
+        #expect(page.spoken.map { "\($0.speaker ?? "–"): \($0.words)" } == ["Speaker 1: We decide on Monday.", "Speaker 2: When is it?", "Speaker 1: On the third of March."])
+        #expect(FillInPage("Call\nSpeaker 1 (00:12): One.\nSpeaker 2 (00:20): Two.").rough.isEmpty)
+        // No name, and no call.
+        #expect(rough("Day\nRoom 4 10:00\nRoom 5 12:00") == ["Room 4 10:00", "Room 5 12:00"])
+    }
+
+    @Test func captionsSayWhoSpeaksInTheirOwnWay() {
+        let call = "WEBVTT\n\n1\n00:00:03.000 --> 00:00:06.000\n<v Tom>We only test the portal.</v>\n\n00:00:07.000 --> 00:00:09.000\n<v.loud Ada Lee>Not the <i>mail</i> server.\n<v Tom>Right."
+        for heading in ["", "## Transcript\n\n"] {
+            let page = FillInPage("Call\nask Tom\n\n" + heading + call)
+            #expect(page.rough.map(\.text) == ["ask Tom"])
+            #expect(page.spoken.first.map { [$0.speaker, $0.words] } == ["Tom", "We only test the portal."])
+            #expect(page.spoken.dropFirst().map(\.words).joined(separator: " ").contains("Not the mail server."))
+        }
+        #expect(FillInPassage.read("Box\n\n" + call, title: "Box", path: "Box.md").first { $0.speaker == "Tom" }?.words == "We only test the portal.")
+        // The times are never a line of the person's, also when nobody speaks.
+        #expect(rough("Call\nask Tom\n00:00:03.000 --> 00:00:06.000\ncall Ada") == ["ask Tom", "call Ada"])
+        #expect(rough("Call\nfrom a --> b").count == 1)
+    }
+
+    /// A heading is what looks like one, too. It is only one when a call follows.
+    @Test(arguments: ["**Transcript (Teams)**", "**Transcript**:", "__Larkspur transcript__", "Transcript", "Transcript:", "Call transcript", "transcript (Zoom)", "Transkript"])
+    func aLineThatOnlySaysTranscript(line: String) {
+        let page = FillInPage("Call\nask Tom\n\n\(line)\n\nTom Miller: We charge 400 a day.\nPriya Rao: And who signs?\nTom Miller: Ada in legal.\n\n## Next\nScope: the lab")
+        #expect(page.rough.map(\.text) == ["ask Tom", "Scope: the lab"] && page.spoken.map(\.words) == ["We charge 400 a day.", "And who signs?", "Ada in legal."])
+        // A list of the person's is none.
+        #expect(rough("Call\n\(line)\nScope: web app\nTests: after eight\nOwner: Tom") == [line, "Scope: web app", "Tests: after eight", "Owner: Tom"])
+        #expect(rough("Call\n\(line)\nask Ada") == [line, "ask Ada"])
+    }
+
+    @Test(arguments: ["send the transcript", "Transcript of the Larkspur call", "**Questions about the transcript**", "Tom has the transcript"])
+    func aLineThatSpeaksOfATranscriptIsTheirs(line: String) {
+        #expect(rough("Call\n\(line)\nTom: One.\nAda: Two.\nTom: Three.").count == 4)
+    }
+
     @Test func anotherNoteInPieces() {
         let passages = FillInPassage.read("# Scope\n\nThe portal is in.\nThe lab is out.\n\n## People\n- Tom owns it\n- [ ] ask Ada\n\n| who | what |\n|---|---|\n| Ada | keys |", title: "Scope", path: "Projects/L/docs/Scope.md")
         #expect(passages.map(\.words) == ["The portal is in. The lab is out.", "Tom owns it", "ask Ada", "who | what", "Ada | keys"])
