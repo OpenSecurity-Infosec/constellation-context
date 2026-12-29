@@ -37,7 +37,7 @@ private enum TestFeature: Feature {
     }
 
     @Test func theFeaturesAddOnlyWhatIsKnown() {
-        #expect(FeatureRegistry.all.count == 19)
+        #expect(FeatureRegistry.all.count == 18)
         let host = FeatureRegistry.makeHost()
         // Ask, the live map and the lens each put one item in the Window menu.
         #expect(host.windowMenuItems.map(\.id).filter { ![AskFeature.menuID, MapFeature.menuID, LensFeature.menuID].contains($0) }.isEmpty)
