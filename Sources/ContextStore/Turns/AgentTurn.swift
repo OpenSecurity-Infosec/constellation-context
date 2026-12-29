@@ -206,6 +206,12 @@ public struct AgentChange: Codable, Equatable, Sendable, Identifiable {
     /// Where `find` is, in one of the turn's texts.
     var spot: TextSpot
 
+    /// It leaves its words as they are and adds lines below them.
+    var addsBelow: Bool {
+        let added = replace.utf8.dropFirst(find.utf8.count)
+        return replace.utf8.starts(with: find.utf8) && (added.first == 0x0A || added.starts(with: [0x0D, 0x0A]))
+    }
+
     var onlyAddsTags: Bool {
         func parts(_ text: String) -> (words: [Substring], tags: [Substring]) {
             let all = text.split(whereSeparator: \.isWhitespace)

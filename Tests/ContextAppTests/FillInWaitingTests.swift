@@ -97,6 +97,73 @@ extension FillInTests {
         #expect(d.held.marks.count == 3)
     }
 
+    /// The page and the pause after typing say the same of a letter or a sign
+    /// right behind the last word, and nothing below it moves.
+    @Test(arguments: ["…", "’s boss", "s", " s", "に", "?", "”", "–"])
+    func whatIsTypedRightBehindTheLastWordMovesNothing(tail: String) async throws {
+        let d = try await FillDesk(size: NSSize(width: 1180, height: 760))
+        defer { d.close() }
+        try await d.fill()
+        func y() -> CGFloat? { d.desk.pump(0.02); return chips(d).first { $0.mark.new.contains("Tom does") }?.frame.minY }
+        let before = try #require(y())
+        d.view.setSelectedRange(NSRange(location: NSMaxRange(place(d, "8pm only")), length: 0))
+        d.view.insertText(tail, replacementRange: d.view.selectedRange())
+        #expect(d.held.marks.count == 4 && y() == before)
+        await d.desk.settleHeld()
+        #expect(d.held.marks.count == 4 && y() == before)
+        d.held.keepTurn()
+        await d.desk.settleHeld()
+        #expect(try d.file() == filled.replacingOccurrences(of: "8pm only", with: "8pm only\(tail)"))
+    }
+
+    /// "8" that became "80" is another number, at the key and after the pause.
+    @Test func anotherNumberIsSeenAtOnce() async throws {
+        let d = try await FillDesk(fillInNote.replacingOccurrences(of: "8pm only", with: "8"))
+        defer { d.close() }
+        try await d.fill()
+        try #require(d.held.marks.count == 4)
+        let end = NSMaxRange(place(d, "tests after 8"))
+        d.view.insertText("0", replacementRange: NSRange(location: end, length: 0))
+        #expect(d.held.marks.count == 3)
+        await d.desk.settleHeld()
+        #expect(d.held.marks.count == 3)
+        d.view.insertText("", replacementRange: NSRange(location: end, length: 1))
+        await d.desk.settleHeld()
+        #expect(d.held.marks.count == 4)
+    }
+
+    @Test func aLineThatIsMovedTakesItsAdditionAlong() async throws {
+        let d = try await FillDesk()
+        defer { d.close() }
+        try await d.fill()
+        let line = "tests after 8pm only\n"
+        d.view.insertText("", replacementRange: place(d, line))
+        await d.desk.settleHeld()
+        d.view.insertText(line, replacementRange: NSRange(location: place(d, "start Jan 11").location, length: 0))
+        await d.desk.settleHeld()
+        #expect(d.added.count == 4)
+        d.held.keepTurn()
+        await d.desk.settleHeld()
+        let both = line + "The call center is live until 8. Tom will be on call both weeks.\n"
+        #expect(try d.file() == filled.replacingOccurrences(of: both, with: "").replacingOccurrences(of: "start Jan 11,", with: both + "start Jan 11,"))
+    }
+
+    /// ⌘Z after Keep, with a line from another program in between.
+    @Test func aKeepTakenBackAfterAnOutsideSaveWaitsAgain() async throws {
+        let d = try await FillDesk()
+        defer { d.close() }
+        try await d.fill()
+        d.held.keepTurn()
+        await d.desk.settleHeld()
+        let outside = "Larkspur kickoff\nfrom outside\n"
+        try d.desk.saveOutside(try d.file().replacingOccurrences(of: "Larkspur kickoff\n", with: outside))
+        d.desk.controller.openNotes.noteFilesChanged(paths: [])
+        await d.desk.settleHeld()
+        for _ in 0..<3 where d.view.string.contains("Tom does.") { d.view.undoManager?.undo(); await d.desk.settleHeld() }
+        #expect(!d.view.string.contains("Tom does.") && d.held.marks.count == 4)
+        #expect(d.desk.workspace.agentTurns().turns.first?.waiting.count == 4)
+    }
+
     /// Letters come and go behind the lines at random, and the page is looked
     /// at after each, before the pause. The lines are followed in a list that
     /// knows nothing of the page.

@@ -12,12 +12,13 @@ struct ByteEdit: Equatable {
 }
 
 enum TextMerge {
-    /// The text with the edits made, and the edits that reverse them.
+    /// The text with the edits made, and the edits that reverse them. One that
+    /// begins inside the one before it is not made, and has none.
     static func apply(_ edits: [ByteEdit], to text: [UInt8]) -> (text: [UInt8], inverse: [ByteEdit]) {
         var out: [UInt8] = []
         var inverse: [ByteEdit] = []
         var position = 0
-        for edit in edits {
+        for edit in edits where edit.range.lowerBound >= position {
             out += text[position..<edit.range.lowerBound]
             let start = out.count
             out += edit.replacement
@@ -33,41 +34,69 @@ enum TextMerge {
     /// words were touched comes back marked `conflicts`, widened to cover the
     /// person's edit, with a replacement that would discard it there and
     /// nowhere else. When the person already made the very same edit there is
-    /// no clash. Edits that met the same hand edit come back as one, unless
-    /// `joined` is false.
+    /// no clash, and it covers what it would have put there. Edits that clash
+    /// with the same hand edit come back as one, unless `joined` is false.
     ///
     /// One that only adds lines below a line stays below it when the person
     /// goes on writing that line: it is widened to the end of the line, with
-    /// their words in it.
+    /// their words in it. Where it then meets another edit, because two lines
+    /// were joined, nobody knows which goes first, and it clashes.
     static func rebase(_ edits: [ByteEdit], from old: [UInt8], to new: [UInt8], joined: Bool = true) -> [ByteEdit] {
         guard old != new else { return edits }
-        /// Those that were widened, and as they were.
-        var narrow: [Int: ByteEdit] = [:]
-        let hunks = ByteDiff.hunks(from: old, to: new)
-        let oldText = String(decoding: old, as: UTF8.self), newText = String(decoding: new, as: UTF8.self)
-        var out: [ByteEdit] = []
-        /// The group of clashing edits being built, always `out.last`.
-        var group: (hunks: ClosedRange<Int>, old: Range<Int>, edits: [ByteEdit])?
+        let texts = Texts(old: old, new: new)
+        var clashing: Set<Int> = []
+        while true {
+            let (out, below) = rebase(edits, texts, clashing: clashing, joined: joined)
+            let met = below.filter { edit, place in
+                let mine = out[place].range
+                return out.indices.contains { i in
+                    let other = out[i].range
+                    if i < place { return other.upperBound > mine.lowerBound }
+                    return i > place && (other.lowerBound < mine.upperBound || other.isEmpty && other.lowerBound == mine.upperBound)
+                }
+            }
+            if met.isEmpty { return out }
+            clashing.formUnion(met.map(\.edit))
+        }
+    }
 
-        for edit in edits {
+    private struct Texts {
+        var old: [UInt8], new: [UInt8], hunks: [ByteDiff.Hunk], oldText: String, newText: String
+
+        init(old: [UInt8], new: [UInt8]) {
+            (self.old, self.new) = (old, new)
+            hunks = ByteDiff.hunks(from: old, to: new)
+            (oldText, newText) = (String(decoding: old, as: UTF8.self), String(decoding: new, as: UTF8.self))
+        }
+    }
+
+    /// `below` are the edits that were widened to the end of a line that goes
+    /// on, and their places in `out`. Those in `clashing` are not.
+    private static func rebase(
+        _ edits: [ByteEdit], _ texts: Texts, clashing: Set<Int>, joined: Bool
+    ) -> (out: [ByteEdit], below: [(edit: Int, place: Int)]) {
+        let old = texts.old, new = texts.new, hunks = texts.hunks
+        var out: [ByteEdit] = [], below: [(edit: Int, place: Int)] = []
+        /// The group of edits that met the same hand edit, always the last
+        /// `made` of `out`.
+        var group: (hunks: ClosedRange<Int>, old: Range<Int>, edits: [ByteEdit], made: Int)?
+
+        for (i, edit) in edits.enumerated() {
+            if !clashing.contains(i), let widened = goingOn(edit, texts) {
+                group = nil
+                below.append((i, out.count))
+                out.append(widened)
+                continue
+            }
             let hit = hunks.indices.filter { touches(edit.range, hunks[$0].old) }
             guard let first = hit.first, let last = hit.last else {
                 group = nil
-                let shift = hunks.last { $0.old.upperBound <= edit.range.lowerBound }
-                    .map { $0.new.upperBound - $0.old.upperBound } ?? 0
                 var moved = edit
-                moved.range = (edit.range.lowerBound + shift)..<(edit.range.upperBound + shift)
+                moved.range = shifted(edit.range, hunks)
                 // An accent typed right after the words belongs to them.
-                moved.conflicts = [\Range<Int>.lowerBound, \.upperBound].contains {
-                    isCharacterBoundary(edit.range[keyPath: $0], in: oldText)
-                        && !isCharacterBoundary(moved.range[keyPath: $0], in: newText)
-                }
-                if !moved.conflicts, let added = linesBelow(edit, in: old), !endsLine(moved.range.upperBound, in: new) {
-                    narrow[out.count] = moved
-                    var end = new[moved.range.upperBound...].firstIndex(of: 0x0A) ?? new.count
-                    if new[end - 1] == 0x0D { end -= 1 }
-                    moved.range = moved.range.lowerBound..<end
-                    moved.replacement = Array(new[moved.range] + added)
+                moved.conflicts = clashing.contains(i) || [\Range<Int>.lowerBound, \.upperBound].contains {
+                    isCharacterBoundary(edit.range[keyPath: $0], in: texts.oldText)
+                        && !isCharacterBoundary(moved.range[keyPath: $0], in: texts.newText)
                 }
                 out.append(moved)
                 continue
@@ -80,9 +109,8 @@ enum TextMerge {
                 span = open.hunks.lowerBound...max(last, open.hunks.upperBound)
                 region = open.old.lowerBound..<max(region.upperBound, open.old.upperBound)
                 members = open.edits + members
-                out.removeLast()
+                out.removeLast(open.made)
             }
-            group = (span, region, members)
             let start = hunks[span.lowerBound], end = hunks[span.upperBound]
             let local = members.map { member in
                 var local = member
@@ -91,18 +119,78 @@ enum TextMerge {
             }
             let theirs = (start.new.lowerBound - (start.old.lowerBound - region.lowerBound))
                 ..< (end.new.upperBound + (region.upperBound - end.old.upperBound))
-            let ours = apply(local, to: Array(old[region])).text
-            out.append(ByteEdit(
-                range: theirs, replacement: ours, changes: members.flatMap(\.changes),
-                conflicts: !new[theirs].elementsEqual(ours)
-            ))
+            let ours = apply(local, to: Array(old[region]))
+            if new[theirs].elementsEqual(ours.text) {
+                for (member, place) in zip(members, ours.inverse) {
+                    var made = member
+                    made.range = (theirs.lowerBound + place.range.lowerBound)..<(theirs.lowerBound + place.range.upperBound)
+                    out.append(made)
+                }
+                group = (span, region, members, members.count)
+            } else {
+                out.append(ByteEdit(range: theirs, replacement: ours.text, changes: members.flatMap(\.changes), conflicts: true))
+                group = (span, region, members, 1)
+            }
         }
-        // Two lines were joined, and each has something to go below it.
-        for (i, plain) in narrow where out.indices.contains(where: { $0 != i && out[$0].range.overlaps(out[i].range) }) {
-            out[i] = plain
-            out[i].conflicts = true
+        return (out, below)
+    }
+
+    private static func shifted(_ range: Range<Int>, _ hunks: [ByteDiff.Hunk]) -> Range<Int> {
+        let shift = hunks.last { $0.old.upperBound <= range.lowerBound }.map { $0.new.upperBound - $0.old.upperBound } ?? 0
+        return (range.lowerBound + shift)..<(range.upperBound + shift)
+    }
+
+    /// An edit that only adds lines below a line, whose words stand there still
+    /// and go on: up to the end of that line. Nil for every other edit.
+    private static func goingOn(_ edit: ByteEdit, _ texts: Texts) -> ByteEdit? {
+        let old = texts.old, new = texts.new
+        guard let added = linesBelow(edit, in: old) else { return nil }
+        var moved = edit
+        let hit = texts.hunks.filter { touches(edit.range, $0.old) }
+        if let hunk = hit.first {
+            // A last word with something right behind it is another word to
+            // `ByteDiff`: "Tom…", or any two in Japanese.
+            guard hit.count == 1, edit.range.upperBound <= hunk.old.upperBound,
+                  new[hunk.new].starts(with: old[hunk.old.lowerBound..<edit.range.upperBound]) else { return nil }
+            let shift = hunk.new.lowerBound - hunk.old.lowerBound
+            moved.range = (edit.range.lowerBound + shift)..<(edit.range.upperBound + shift)
+        } else {
+            moved.range = shifted(edit.range, texts.hunks)
         }
-        return out
+        var end = new[moved.range.upperBound...].firstIndex(of: 0x0A) ?? new.count
+        if end > moved.range.upperBound, new[end - 1] == 0x0D { end -= 1 }
+        guard end > moved.range.upperBound || !hit.isEmpty, isCharacterBoundary(moved.range.lowerBound, in: texts.newText),
+              goesOn(String(decoding: new[moved.range], as: UTF8.self), in: String(decoding: new[moved.range.lowerBound..<end], as: UTF8.self)) else { return nil }
+        moved.range = moved.range.lowerBound..<end
+        moved.replacement = Array(new[moved.range] + added)
+        return moved
+    }
+
+    /// Whether a line that began as `words` still says them, whatever stands
+    /// behind them now. A digit right behind a digit makes another number:
+    /// "8" is not "80".
+    static func goesOn(_ words: String, in line: String) -> Bool {
+        guard line.utf8.starts(with: words.utf8), isCharacterBoundary(words.utf8.count, in: line) else { return false }
+        guard let last = words.last, last.isNumber else { return true }
+        return line.dropFirst(words.count).first?.isNumber != true
+    }
+
+    /// An edit that adds lines below a whole line, put where that line is now
+    /// when it was only moved: it stands in both texts once, as it was.
+    static func atMovedLine(_ edit: ByteEdit, from old: [UInt8], to new: [UInt8]) -> ByteEdit? {
+        guard linesBelow(edit, in: old) != nil else { return nil }
+        let start = old[..<edit.range.lowerBound].lastIndex(of: 0x0A).map { $0 + 1 } ?? 0
+        guard old[start..<edit.range.lowerBound].allSatisfy({ $0 == 0x20 || $0 == 0x09 }) else { return nil }
+        let line = old[start..<edit.range.upperBound]
+        func places(_ text: [UInt8]) -> [Int] {
+            text.split(separator: 0x0A, omittingEmptySubsequences: false).filter { ($0.last == 0x0D ? $0.dropLast() : $0).elementsEqual(line) }.map(\.startIndex)
+        }
+        let there = places(new)
+        guard there.count == 1, places(old).count == 1 else { return nil }
+        var moved = edit
+        let from = there[0] + edit.range.lowerBound - start
+        moved.range = from..<(from + edit.range.count)
+        return moved
     }
 
     /// What an edit adds below a line it leaves as it is, or nil when it does
