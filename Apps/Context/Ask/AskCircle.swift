@@ -18,6 +18,8 @@ struct AskEnvironment {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
+    /// The card reaches up into the window's header, or does so no longer.
+    var takesHeader: (Bool) -> Void = { _ in }
     var openSettings: () -> Void = { SettingsWindowController.shared.show(settingID: "aiModel") }
 }
 
@@ -44,6 +46,15 @@ final class AskCircle {
     /// Nil until the part is ready.
     private(set) var part: AskPart?
     private var constraints: [NSLayoutConstraint] = []
+    /// Where the card stands, without its shadow, and what that was chosen for.
+    private(set) var place: AskPlace?
+    private var placedIn: Seen?
+    private var hasHeader = false {
+        didSet { if hasHeader != oldValue { env.takesHeader(hasHeader) } }
+    }
+    private struct Seen: Equatable { let loop: NSRect, bounds: NSSize, foot: CGFloat }
+    /// What the picture of the part, and what is said beside it, take of the card.
+    private var partHeight = AskRooms.leastPart
     private var watch: [AnyCancellable] = []
     /// What goes besides the picture, without what it costs.
     private var line = ""
@@ -125,6 +136,7 @@ final class AskCircle {
     func circled(_ lasso: Lasso) {
         self.lasso = lasso
         part = nil
+        place = nil
         model.canDraw = ground.canDraw
         model.stage = .asking
         ground.prepare(lasso) { [weak self] part, line in
@@ -147,6 +159,8 @@ final class AskCircle {
                     self?.reposition()
                 }
             },
+            NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: container)
+                .receive(on: DispatchQueue.main).sink { [weak self] _ in MainActor.assumeIsolated { self?.reposition() } },
             model.$words.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in MainActor.assumeIsolated { self?.sayWhatGoes() } },
         ]
     }
@@ -171,9 +185,13 @@ final class AskCircle {
     private func showCard() {
         let hosting = AskHostingView(rootView: AskBarView(model: model))
         hosting.onEscape = { [weak self] in self?.escape() }
+        hosting.onSize = { [weak self] in self?.reposition() }
         hosting.sizingOptions = [.intrinsicContentSize]
+        // Under the title bar the card would move down in its own view, and be higher.
+        hosting.safeAreaRegions = []
         hosting.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(hosting, positioned: .above, relativeTo: overlay)
+        // Over the bar too: a card with an answer can need all of a low window.
+        container.addSubview(hosting, positioned: .above, relativeTo: nil)
         host = hosting
         reposition()
         container.layoutSubtreeIfNeeded()
@@ -196,26 +214,41 @@ final class AskCircle {
     /// Room round the card for its shadow, which the view would cut.
     private static let bleed = AskBarView.bleed
 
-    /// Under the loop where there is room, else over it, else at the foot.
+    /// Where `AskPlace` says. A card that has only grown stays where it is, if
+    /// there is room for it.
     func reposition() {
         guard let host, let lasso else { return }
-        NSLayoutConstraint.deactivate(constraints)
-        let bounds = container.bounds
-        let width = AskBarModel.width + 2 * Self.bleed
-        let height = max(host.fittingSize.height, 200)
-        let loop = ground.frame(of: lasso)
-        let x = min(max(loop.minX - Self.bleed, 8 - Self.bleed), max(bounds.width - width - 8 + Self.bleed, 0))
-        // Measured from the top, whichever way up the container is.
-        var top = loop.maxY + 12 - Self.bleed
-        if top + height > bounds.height {
-            let above = loop.minY - 12 + Self.bleed - height
-            top = above >= 0 ? above : bounds.height - height - 8 + Self.bleed
+        let bounds = container.bounds.size
+        let width = max(min(AskBarModel.width, bounds.width - 2 * AskPlace.leastMargin), 240)
+        if model.width != width { model.width = width }
+        let whole = AskPlace.whole(bounds)
+        var size = CGSize(width: width, height: 0)
+        // Twice at the most: the part is measured while there is no answer, and
+        // a long sentence in it leaves less for a long question.
+        for _ in 0..<2 {
+            let rooms = AskRooms.fitted(in: whole.height, part: partHeight, field: model.fieldHeight, hasReply: model.hasReply, isDrawn: model.isDrawn)
+            if model.rooms != rooms { model.rooms = rooms }
+            size.height = max(host.fittingSize.height - 2 * Self.bleed, 150)
+            guard !model.hasReply else { break }
+            let part = max(AskRooms.leastPart, size.height - model.fieldShown - AskRooms.frame - AskRooms.overPart)
+            if part == partHeight { break }
+            partHeight = part
         }
-        top = max(top, -Self.bleed + 8)
+        let loop = ground.frame(of: lasso), seen = Seen(loop: loop, bounds: bounds, foot: ground.foot)
+        let room = AskPlace.room(in: bounds, for: size, head: ground.head, foot: ground.foot)
+        let next: AskPlace
+        if let place, seen == placedIn, let same = place.resized(to: size, room: room, whole: whole) { next = same } else {
+            let things = ground.things(round: lasso)
+            next = AskPlace.choose(card: size, loop: loop, circled: things.circled, others: things.others, room: room, whole: whole)
+        }
+        (place, placedIn) = (next, seen)
+        hasHeader = next.card.minY < ground.head
+        NSLayoutConstraint.deactivate(constraints)
+        // Measured from the top, whichever way up the container is.
         constraints = [
-            host.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: x),
-            host.topAnchor.constraint(equalTo: container.topAnchor, constant: top),
-            host.widthAnchor.constraint(equalToConstant: width),
+            host.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: next.card.minX - Self.bleed),
+            host.topAnchor.constraint(equalTo: container.topAnchor, constant: next.card.minY - Self.bleed),
+            host.widthAnchor.constraint(equalToConstant: width + 2 * Self.bleed),
         ]
         NSLayoutConstraint.activate(constraints)
     }
@@ -279,6 +312,7 @@ final class AskCircle {
         overlay?.removeFromSuperview()
         host = nil
         overlay = nil
+        hasHeader = false
         ground.close()
         onClose()
     }
@@ -289,8 +323,31 @@ final class AskCircle {
 /// selected, or a button was pressed).
 final class AskHostingView: NSHostingView<AskBarView> {
     var onEscape: () -> Void = {}
+    /// Its content is higher or lower than it was: an answer, a longer
+    /// question, a line on what was covered. Said once the views are built.
+    var onSize: () -> Void = {}
+    private var isSaying = false
 
     override var acceptsFirstResponder: Bool { true }
+
+    /// The room round the card is only for its shadow. What lies under that
+    /// gets the clicks.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let card = bounds.insetBy(dx: AskBarView.bleed, dy: AskBarView.bleed)
+        return card.contains(convert(point, from: superview)) ? super.hitTest(point) : nil
+    }
+
+    override func invalidateIntrinsicContentSize() {
+        super.invalidateIntrinsicContentSize()
+        guard !isSaying else { return }
+        isSaying = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.isSaying = false
+                self?.onSize()
+            }
+        }
+    }
 
     override func cancelOperation(_ sender: Any?) { onEscape() }
 

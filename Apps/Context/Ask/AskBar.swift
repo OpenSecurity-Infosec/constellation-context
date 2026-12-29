@@ -13,6 +13,8 @@ final class AskBarModel: ObservableObject {
     }
 
     static let width: CGFloat = 460
+    /// The most an answer takes before it scrolls.
+    static let answerHeight = AskRooms().answer
     static let placeholder = "Ask about this part"
 
     @Published var stage: Stage = .asking
@@ -30,6 +32,18 @@ final class AskBarModel: ObservableObject {
     @Published var canDraw = false
     @Published var isDrawn = false
     @Published var fieldHeight: CGFloat = PromptTextView.lineHeight
+    /// Less than the usual in a window with no room for that.
+    @Published var width = AskBarModel.width
+    @Published var rooms = AskRooms()
+    var mostAnswer: CGFloat { rooms.answer }
+    /// What of the question shows.
+    var fieldShown: CGFloat { min(fieldHeight, rooms.field) }
+    var hasReply: Bool {
+        switch stage {
+        case .answer, .failed: true
+        case .asking, .working: false
+        }
+    }
 
     let field = PromptTextView()
 
@@ -140,7 +154,7 @@ struct AskFieldView: NSViewRepresentable {
     }
 }
 
-/// The card of board 15: the question, the part as a picture with the shapes
+/// The card of board 15, 460 by 196 as drawn there: the question, the part as a picture with the shapes
 /// it goes along with, who is asked, and Ask. The answer comes below, and
 /// does nothing to the board until it is drawn there.
 struct AskBarView: View {
@@ -149,22 +163,27 @@ struct AskBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             AskFieldView(model: model)
-                .frame(height: model.fieldHeight)
+                .frame(height: model.fieldShown)
                 .opacity(model.isWorking ? 0.6 : 1)
-                .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
+                // 16 and 18 on the board. AppKit puts all the spare height of
+                // a line above its words, a browser half of it.
+                .padding(.top, 13).padding(.bottom, 21)
             rule
-            part.padding(.horizontal, 20).padding(.vertical, 12)
+            if model.rooms.showsPart {
+                part.padding(.top, AskRooms.overPart)
+                if model.hasReply { rule.padding(.top, 20) }
+            }
             switch model.stage {
             case .answer, .failed:
-                rule
-                AskReplyView(model: model).padding(20)
+                AskReplyView(model: model, mostHeight: model.mostAnswer).padding(.vertical, 20)
+                rule.padding(.bottom, 20)
             case .asking, .working:
-                EmptyView()
+                Color.clear.frame(height: 23)
             }
-            rule
-            footer.padding(.horizontal, 20).padding(.vertical, 12)
+            footer
         }
-        .frame(width: Self.width)
+        .padding(.horizontal, 20).padding(.bottom, 21)
+        .frame(width: model.width)
         .ctxPanel(radius: CtxMetrics.popoverRadius, popover: true)
         // Room for the shadow, which the view would cut.
         .padding(Self.bleed)
@@ -173,13 +192,12 @@ struct AskBarView: View {
         .accessibilityIdentifier("ask.card")
     }
 
-    static var width: CGFloat { AskBarModel.width }
     static let bleed: CGFloat = 24
 
-    private var rule: some View { Rectangle().fill(Color.ctx(.faint)).frame(height: 1) }
+    private var rule: some View { Rectangle().fill(Color.ctx(.line)).frame(height: 1) }
 
     private var part: some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .top, spacing: 14) {
             Group {
                 if let picture = model.picture {
                     Image(nsImage: picture).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
@@ -189,38 +207,48 @@ struct AskBarView: View {
                         .accessibilityHidden(true)
                 }
             }
+            .padding(2)
             .frame(width: 66, height: 44)
+            // The picture's own ground, so that it has no edge in the frame.
             .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.ctx(.deep)))
-            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.ctx(.faint), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.ctx(.line), lineWidth: 1))
             .accessibilityIdentifier("ask.picture")
-            VStack(alignment: .leading, spacing: 2) {
+            .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 1) {
                 Text(model.partTitle)
-                    .foregroundStyle(Color.ctx(.text))
-                if !model.shapeLine.isEmpty {
-                    Text(model.shapeLine).foregroundStyle(Color.ctx(.secondary)).accessibilityIdentifier("ask.shapes")
+                    .font(.system(size: 15)).foregroundStyle(Color.ctx(.text))
+                    .frame(minHeight: 22)
+                Group {
+                    if !model.shapeLine.isEmpty {
+                        Text(model.shapeLine).accessibilityIdentifier("ask.shapes")
+                    }
+                    if let told = model.told {
+                        Text(told).accessibilityIdentifier("ask.told")
+                    }
                 }
-                if let told = model.told {
-                    Text(told).foregroundStyle(Color.ctx(.secondary)).accessibilityIdentifier("ask.told")
-                }
+                .font(.system(size: 13)).foregroundStyle(Color.ctx(.secondary))
+                .frame(minHeight: 20)
             }
-            .font(.system(size: 13))
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
+        // As high as the picture when there are fewer words.
+        .frame(minHeight: AskRooms.leastPart, alignment: .top)
         .accessibilityElement(children: .contain)
     }
 
     private var footer: some View {
         HStack(spacing: 10) {
             if !model.modelName.isEmpty {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     Text(String(model.modelName.first.map { String($0).uppercased() } ?? ""))
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.ctx(.deep))
-                        .frame(width: 22, height: 22).background(Circle().fill(Color.ctx(.warn)))
+                        .frame(width: 24, height: 24).background(Circle().fill(Color.ctx(.accent)))
                         .accessibilityHidden(true)
-                    Text(model.modelName).font(.system(size: 14)).foregroundStyle(Color.ctx(.text)).lineLimit(1).truncationMode(.middle)
+                    Text(model.modelName).font(.system(size: 15)).foregroundStyle(Color.ctx(.text)).lineLimit(1).truncationMode(.middle)
                     if model.canSwitch {
-                        Text("⇥ to switch").font(.system(size: 13)).foregroundStyle(Color.ctx(.secondary))
+                        Text("⇥ to switch").font(.system(size: 13)).foregroundStyle(Color.ctx(.secondary)).lineLimit(1).fixedSize()
+                            .padding(.leading, 7)
                     }
                 }
                 .accessibilityElement(children: .ignore)
@@ -230,12 +258,12 @@ struct AskBarView: View {
             Spacer(minLength: 0)
             if model.isWorking {
                 Text("Working…").font(.system(size: 13)).foregroundStyle(Color.ctx(.secondary))
-                Button("Stop") { model.onStop() }
+                Button { model.onStop() } label: { Text("Stop").frame(minWidth: Self.buttonWords) }
                     .buttonStyle(.ctxOutline)
                     .accessibilityLabel("Stop asking").accessibilityHint("Escape also stops")
                     .accessibilityIdentifier("ask.stop")
             } else {
-                Button("Ask ↵") { model.onSend() }
+                Button { model.onSend() } label: { Text("Ask ↵").frame(minWidth: Self.buttonWords) }
                     .buttonStyle(.ctxPrimary)
                     .disabled(model.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityLabel("Ask").accessibilityHint("Return does the same")
@@ -243,6 +271,9 @@ struct AskBarView: View {
             }
         }
     }
+
+    /// 90 with the style's own room at the sides.
+    private static let buttonWords: CGFloat = 58
 }
 
 /// What came back: the answer with what can be done with it, or why there is
@@ -254,7 +285,15 @@ struct AskReplyView: View {
     var body: some View {
         switch model.stage {
         case .answer(let text, let streaming): answer(text, streaming: streaming)
-        case .failed(let sentence, let needsSettings): failure(sentence, needsSettings: needsSettings)
+        case .failed(let sentence, let needsSettings):
+            if let mostHeight {
+                // In the place of an answer and its buttons.
+                ScrollView { failure(sentence, needsSettings: needsSettings) }
+                    .frame(maxHeight: mostHeight + AskRooms.buttons)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                failure(sentence, needsSettings: needsSettings)
+            }
         case .asking, .working: EmptyView()
         }
     }

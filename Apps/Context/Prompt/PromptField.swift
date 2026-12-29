@@ -1,4 +1,5 @@
 import AppKit
+import ContextDomain
 import SwiftUI
 
 /// The prompt box's one text field: one line that grows to five. Return sends,
@@ -6,9 +7,9 @@ import SwiftUI
 /// brings back an earlier question, ⇥ asks to switch model.
 @MainActor
 final class PromptTextView: NSTextView {
-    static let maxLines = 5
+    nonisolated static let maxLines = 5
     static let font = NSFont.systemFont(ofSize: 17)
-    static let lineHeight: CGFloat = 26
+    nonisolated static let lineHeight: CGFloat = 26
 
     var onSend: (() -> Void)?
     var onEscape: (() -> Void)?
@@ -115,6 +116,29 @@ final class PromptTextView: NSTextView {
             .font: font ?? Self.font, .foregroundColor: ContextTheme.color(.tertiary), .paragraphStyle: defaultParagraphStyle ?? NSParagraphStyle.default,
         ]
         (placeholder as NSString).draw(at: NSPoint(x: inset.width + padding, y: inset.height), withAttributes: attributes)
+    }
+
+    /// As high as the words, which stand at the foot of their line, and two
+    /// points wide.
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        super.drawInsertionPoint(in: Self.caret(in: rect), color: color, turnedOn: flag)
+    }
+
+    static func caret(in line: NSRect) -> NSRect {
+        let height = min(line.height, 20)
+        return NSRect(x: line.minX, y: line.maxY - height, width: CanvasTypography.caretWidth, height: height)
+    }
+
+    /// AppKit asks for the caret's place as one point wide when it blinks or
+    /// moves. Only so much of it would be drawn then, and the rest of an old
+    /// one would stay.
+    override func setNeedsDisplay(_ rect: NSRect, avoidAdditionalLayout flag: Bool) {
+        super.setNeedsDisplay(Self.withCaret(rect), avoidAdditionalLayout: flag)
+    }
+
+    static func withCaret(_ rect: NSRect) -> NSRect {
+        guard rect.width > 0, rect.width < CanvasTypography.caretWidth else { return rect }
+        return NSRect(x: rect.minX, y: rect.minY, width: CanvasTypography.caretWidth, height: rect.height)
     }
 
     /// Lines the words take at the current width, at least one.

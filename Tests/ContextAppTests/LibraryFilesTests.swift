@@ -71,6 +71,11 @@ final class FileDesk {
         try await until("the list") { !model.listing.files.isEmpty && model.items.contains { $0.kind != nil } }
     }
 
+    /// What the header shows for the open file, and what VoiceOver says.
+    var title: (shown: String, spoken: String) {
+        LibraryHeader.name(ofFile: model.file.name, kind: model.file.kind, listed: model.listedFile)
+    }
+
     func item(_ path: String) -> ContextApp.LibraryItem? { model.items.first { $0.id.filePath == path } }
 
     /// Opens it and waits for its pane or sentence.
@@ -197,6 +202,67 @@ enum SampleFiles {
 @Suite(.serialized) struct LibraryFilesTests {
     func pumpRunLoop(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
+    // MARK: - The title
+
+    @Test func theTitleOfABoardHasNoEndingAndTheOthersKeepTheirs() {
+        #expect(LibraryHeader.name(ofFile: "Larkspur network.excalidraw", kind: .board) == ("Larkspur network", "Board Larkspur network"))
+        #expect(LibraryHeader.name(ofFile: "Plan.excalidraw.md", kind: .board) == ("Plan", "Board Plan"))
+        for file in ["Statement of work.pdf", "check-hosts.ts", "hosts.sqlite", "hosts.csv", "VPN portal.png"] {
+            #expect(LibraryHeader.name(ofFile: file, kind: .other) == (file, "File \(file)"))
+        }
+        // The rest of the name is still shown for what it is.
+        #expect(LibraryHeader.name(ofFile: "a\nb.excalidraw", kind: .board).shown == "a b")
+    }
+
+    /// What the file is counts, not what it is called, in the header as in the list.
+    @Test func aFileThatIsOnlyCalledABoardKeepsItsEnding() async throws {
+        let desk = try FileDesk { root in
+            try SampleFiles.write(Data([0, 1, 2, 3, 255]), "Work/x.excalidraw", in: root)
+            try SampleFiles.write(SampleFiles.board, "Work/y.excalidraw", in: root)
+        }
+        defer { desk.end() }
+        try await desk.showAll()
+        for (path, title, spoken) in [("Work/x.excalidraw", "x.excalidraw", "File x.excalidraw"), ("Work/y.excalidraw", "y", "Board y")] {
+            #expect(desk.item(path)?.title == title)
+            desk.model.selection = .file(path)
+            try await desk.until(path) { desk.model.file.kind != nil || desk.model.file.message != nil }
+            #expect(desk.title == (title, spoken))
+        }
+        // The header by itself, before the list is there.
+        #expect(LibraryHeader.name(ofFile: "x.excalidraw", kind: .other) == ("x.excalidraw", "File x.excalidraw"))
+        #expect(LibraryHeader.name(ofFile: "y.excalidraw", kind: nil) == ("y", "Board y"))
+    }
+
+    /// A drawing kept in both of Obsidian's forms: nobody could tell the two
+    /// apart without their endings.
+    @Test func twoBoardsOfOneNameInAFolderShowTheirWholeNames() async throws {
+        let desk = try FileDesk { root in
+            for path in ["Work/Plan.excalidraw", "Work/Net.excalidraw", "Other/Plan.excalidraw", "Plan.excalidraw"] {
+                try SampleFiles.write(SampleFiles.board, path, in: root)
+            }
+            try SampleFiles.write(SampleFiles.boardNote, "Work/Plan.excalidraw.md", in: root)
+            // What Context keeps about a board is no other board.
+            try SampleFiles.write(Data("---\nsource: Net.excalidraw\nsource_hash: \(String(repeating: "a", count: 64))\n---\nMine.\n".utf8), "Work/Net.excalidraw.md", in: root)
+        }
+        defer { desk.end() }
+        try await desk.showAll()
+        for (path, title) in [
+            ("Work/Plan.excalidraw", "Plan.excalidraw"), ("Work/Plan.excalidraw.md", "Plan.excalidraw.md"),
+            ("Work/Net.excalidraw", "Net"), ("Other/Plan.excalidraw", "Plan"), ("Plan.excalidraw", "Plan"),
+        ] {
+            #expect(desk.item(path)?.title == title, "\(path)")
+            #expect(desk.item(path)?.spokenFile?.hasPrefix(title + ", Board, ") == true, "\(path)")
+            try await desk.open(path)
+            #expect(desk.title == (title, "Board " + title), "\(path)")
+        }
+        // With one of them gone the other is alone, and its name short again.
+        desk.model.selection = nil
+        try FileManager.default.removeItem(at: desk.url("Work/Plan.excalidraw.md"))
+        desk.model.reloadSources()
+        try await desk.until("the new list") { desk.item("Work/Plan.excalidraw.md") == nil }
+        #expect(desk.item("Work/Plan.excalidraw")?.title == "Plan")
+    }
+
     // MARK: - The list
 
     @Test func listsFilesThatAreNotNotes() async throws {
@@ -225,6 +291,10 @@ enum SampleFiles {
         #expect(Set(desk.model.items.map(\.id)).count == desk.model.items.count)
         #expect(desk.model.folders[Workspace.baseSourceID]?.contains("Work") == true)
         #expect(desk.item("Work/hosts.csv")?.spokenFile?.hasPrefix("hosts.csv, Table, ") == true)
+        // A board goes without its ending; the others keep theirs.
+        #expect(desk.item("Work/Network.excalidraw")?.title == "Network" && desk.item("Work/Plan.excalidraw.md")?.title == "Plan")
+        #expect(desk.item("Work/Network.excalidraw")?.spokenFile?.hasPrefix("Network, Board, ") == true)
+        #expect(desk.item("Work/Scope.pdf")?.title == "Scope.pdf" && desk.item("Work/hosts.sqlite")?.title == "hosts.sqlite")
 
         // A project's text files still open as its documents.
         desk.model.source = .pad(.project("Larkspur"))

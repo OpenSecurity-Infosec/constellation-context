@@ -26,7 +26,7 @@ struct PackChoice: Identifiable, Equatable {
             let known = Set(found.compactMap(\.0.item.path))
             found += files.filter { !known.contains($0.path) && $0.path != path }.map { file in
                 let item = PackModel.item(at: file.path, kind: file.kind)
-                return (PackChoice(item: item, title: PackReader.title(item, in: vault), place: file.folder), file.modified)
+                return (PackChoice(item: item, title: file.kind == .board ? file.shownName : PackReader.title(item, in: vault), place: file.folder), file.modified)
             }
             return found.sorted { $0.1 > $1.1 }.map(\.0)
         }.value

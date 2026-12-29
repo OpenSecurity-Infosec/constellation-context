@@ -396,6 +396,20 @@ import Testing
         #expect(desk.pack.total == 0)
     }
 
+    /// Two boards that would show the same keep their endings here too, but not
+    /// a board with only Context's own page about it beside it.
+    @Test func boardsOfOneNameInAFolderShowTheirWholeNames() throws {
+        let desk = try PackDesk()
+        defer { desk.end() }
+        try desk.put(SampleBoards.plain, "Boards/Plan.excalidraw")
+        try desk.put(SampleBoards.obsidian, "Boards/Plan.excalidraw.md")
+        try desk.put(SampleBoards.plain, "Boards/Net.excalidraw")
+        try desk.put("---\nsource: Net.excalidraw\nsource_hash: \(String(repeating: "a", count: 64))\n---\nMine.\n", "Boards/Net.excalidraw.md")
+        for (path, title) in [("Plan.excalidraw", "Plan.excalidraw"), ("Plan.excalidraw.md", "Plan.excalidraw.md"), ("Net.excalidraw", "Net")] {
+            #expect(PackReader.title(.board(path: "Boards/" + path, region: nil), in: desk.files.vault) == title)
+        }
+    }
+
     @Test func thingsAreAddedOnceAndByDropping() async throws {
         let desk = try PackDesk()
         defer { desk.end() }

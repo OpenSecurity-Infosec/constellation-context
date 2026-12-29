@@ -15,15 +15,30 @@ struct VaultFileItem: Equatable, Sendable {
     let size: Int64
     let name: String
     let folder: String
-    /// The name without characters that would show it as something else.
-    let shownName: String
+    /// The name without characters that would show it as something else, and
+    /// for a board without its ending: the sign beside it says that. Two
+    /// boards of a folder that would show the same keep theirs.
+    private(set) var shownName: String
 
     /// Made off the main thread, because there can be many.
     init(path: String, kind: DocumentKind, modified: Date, size: Int64) {
         (self.path, self.kind, self.modified, self.size) = (path, kind, modified, size)
         name = (path as NSString).lastPathComponent
         folder = (path as NSString).deletingLastPathComponent
-        shownName = TableNames.shown(name)
+        shownName = Self.shown(name, kind)
+    }
+
+    static func shown(_ name: String, _ kind: DocumentKind) -> String {
+        TableNames.shown(kind == .board ? FileNames.shown(name) : name)
+    }
+
+    /// Whole names for the boards nobody could tell apart.
+    static func tellApart(_ files: inout [VaultFileItem]) {
+        var seen: [String: [Int]] = [:]
+        for (at, file) in files.enumerated() where file.kind == .board { seen[file.folder + "/" + file.shownName, default: []].append(at) }
+        for same in seen.values where same.count > 1 {
+            for at in same { files[at].shownName = TableNames.shown(files[at].name) }
+        }
     }
 
     static func kindName(_ kind: DocumentKind) -> String {
@@ -166,6 +181,7 @@ actor VaultFileLister {
             }
         }
         known = next
+        VaultFileItem.tellApart(&listing.files)
         listing.files.sort { $0.modified == $1.modified ? $0.path < $1.path : $0.modified > $1.modified }
         return listing
     }

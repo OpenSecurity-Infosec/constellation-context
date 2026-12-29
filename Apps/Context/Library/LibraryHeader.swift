@@ -21,8 +21,11 @@ struct LibraryHeader: View {
     var body: some View {
         ZStack(alignment: .top) {
             if model.selection != nil { tiles.offset(x: side) }
-            if isFile, !model.file.name.isEmpty {
-                title(TableNames.shown(model.file.name), spoken: "File \(TableNames.shown(model.file.name))")
+            if isFile, model.file.isUnderCard {
+                // The card of an ask has the place.
+            } else if isFile, !model.file.name.isEmpty {
+                let name = Self.name(ofFile: model.file.name, kind: model.file.kind, listed: model.listedFile)
+                title(name.shown, spoken: name.spoken)
             } else if !isFile, let kind = LibraryKindViews.title(for: model.selection, text: model.text) {
                 title(kind, spoken: kind)
             }
@@ -34,7 +37,18 @@ struct LibraryHeader: View {
             (isFile ? Color.clear : Color.ctxEditorBackground)
                 .contentShape(Rectangle())
                 .gesture(WindowDragGesture())
+                .allowsHitTesting(!model.file.isUnderCard)
         }
+    }
+
+    /// The name the list has for it. A board's goes without its ending, so
+    /// VoiceOver says that it is one. `kind` is what the file is, whatever it
+    /// is called; until it has been looked at, its name has to do.
+    static func name(ofFile file: String, kind: DocumentKind?, listed: VaultFileItem? = nil) -> (shown: String, spoken: String) {
+        let kind = kind ?? listed?.kind ?? (FileNames.isBoard(file) ? .board : .other)
+        let same = listed.flatMap { $0.name == file && $0.kind == kind ? $0 : nil }
+        let shown = same?.shownName ?? VaultFileItem.shown(file, kind)
+        return (shown, "\(kind == .board ? "Board" : "File") \(shown)")
     }
 
     private func title(_ name: String, spoken: String) -> some View {
@@ -51,7 +65,7 @@ struct LibraryHeader: View {
     }
 
     private var tiles: some View {
-        let visible = model.reveal.header
+        let visible = model.reveal.header && !model.file.isUnderCard
         return HStack(spacing: CtxMetrics.tileGap) {
             Spacer(minLength: 0)
             if model.selection != nil, !isFile, !model.showsKind {

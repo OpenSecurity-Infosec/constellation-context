@@ -262,8 +262,8 @@ struct SaidReader {
         // "Tom, sunflower", "tom / sunflower", "tom and sunflower"
         let isPair = start + 2 < words.count && words[start].next != .end && (SecretTalk.joining.contains(words[start + 1].text) || words[start + 1].text == "/")
         let last = isPair ? start + 2 : start + 1
-        // "Credentials: PhD, Stanford" is no login, "tom, sunflower" is one.
-        guard isPair || kind == .login && last + 1 == words.count && words[start].next == .comma && !words[start].isCapital, isClear(last), isEnd(last) else { return kind == .login ? [] : one() }
+        // "Credentials: PhD, Stanford" is no login, "Tom, sunflower" is one.
+        guard isPair || kind == .login && last + 1 == words.count && words[start].next == .comma && !(words[start].isCapital && words[last].isCapital), isClear(last), isEnd(last) else { return kind == .login ? [] : one() }
         guard kind == .login else { return isClear(start) ? [start..<(start + 1), last..<(last + 1)] : [] }
         // "Login: Google / Apple"
         return SaidWords.mayBeUser(words[start].text) && !(SaidWords.signIns.contains(words[start].text) && SaidWords.signIns.contains(words[last].text)) ? [last..<(last + 1)] : []

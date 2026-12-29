@@ -21,7 +21,8 @@ extension ContextWindowController {
         return AskEnvironment(
             workspace: { [weak self] in self?.workspace ?? first },
             client: { [weak self] in self?.aiClient() ?? AIConfig.client },
-            models: { AskEnvironment.models(settings: ContextSettings.shared) })
+            models: { AskEnvironment.models(settings: ContextSettings.shared) },
+            takesHeader: { [weak self] in self?.library.model?.file.isUnderCard = $0 })
     }
 
     /// Starts an ask about what the person is looking at. Returns what it did.

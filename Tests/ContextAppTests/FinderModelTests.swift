@@ -137,6 +137,17 @@ private func fixed(_ hits: @escaping (String, String?, Bool) -> [SearchHit]) -> 
         #expect(items[4].snippet == "Planning the jump box" && items[4].found == [NSRange(location: 13, length: 8)])
     }
 
+    /// Two boards that would show the same keep their endings, by day and by words.
+    @Test func boardsOfOneNameInAFolderShowTheirWholeNames() async throws {
+        let hits = [finderHit("a/Plan.excalidraw", kind: .board), finderHit("a/Plan.excalidraw.md", kind: .board), finderHit("b/Plan.excalidraw", kind: .board)]
+        for terms in [[], ["plan"]] {
+            let answer = PersonAnswer(hits: hits, terms: terms, twins: ["a/Plan.excalidraw", "a/Plan.excalidraw.md"])
+            let items = await FinderModel.rows(for: answer).compactMap(\.item)
+            #expect(items.map(\.name).sorted() == ["Plan", "Plan.excalidraw", "Plan.excalidraw.md"])
+            for item in items { #expect(item.spoken.hasPrefix(item.name + ", Board, "), "\(item.spoken)") }
+        }
+    }
+
     @Test func aSkillSaysWhatBringsItAlongOnlyAmongTheThingsForAIs() async throws {
         var skill = finderHit("Skills/s/SKILL.md", title: "s", snippet: "the jump box", aiKind: .skill)
         skill.comesWith = ["#report", "Clients/"]

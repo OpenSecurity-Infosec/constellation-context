@@ -550,10 +550,10 @@ final class FinderModel {
     nonisolated static func rows(for answer: PersonAnswer, forMyAIs: Bool = false, apps: [String: Int] = [:], calendar: Calendar = .current, now: Date = Date()) async -> [FinderRow] {
         let days = DayNames(calendar: calendar, now: now)
         // Without words it is a list by day; with them, the best comes first.
-        guard answer.terms.isEmpty else { return answer.hits.map { .item(item($0, days, isUnderDay: false, forMyAIs, apps)) } }
+        guard answer.terms.isEmpty else { return answer.hits.map { .item(item($0, days, isUnderDay: false, forMyAIs, apps, answer.twins)) } }
         let hits = Dictionary(answer.hits.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         return RecentSection.byDay(answer.hits.map(\.item), date: \.lastTouched, calendar: calendar, now: now).flatMap { section in
-            [.day(section.name)] + section.items.map { .item(item(hits[$0.path] ?? SearchHit(item: $0), days, isUnderDay: true, forMyAIs, apps)) }
+            [.day(section.name)] + section.items.map { .item(item(hits[$0.path] ?? SearchHit(item: $0), days, isUnderDay: true, forMyAIs, apps, answer.twins)) }
         }
     }
 
@@ -572,7 +572,7 @@ final class FinderModel {
         }
     }
 
-    private nonisolated static func item(_ hit: SearchHit, _ days: DayNames, isUnderDay: Bool, _ forMyAIs: Bool, _ apps: [String: Int]) -> FinderItem {
+    private nonisolated static func item(_ hit: SearchHit, _ days: DayNames, isUnderDay: Bool, _ forMyAIs: Bool, _ apps: [String: Int], _ twins: Set<String> = []) -> FinderItem {
         let kind = DocumentKind(rawValue: hit.item.kind) ?? .other
         let (short, spoken) = days.name(of: hit.item.lastTouched, isUnderDay: isUnderDay)
         var snippet = hit.snippet, matches = hit.matches
@@ -589,7 +589,7 @@ final class FinderModel {
         let isNote = kind == .note
         return FinderItem(
             path: hit.path, kind: kind,
-            name: isNote ? (hit.title.isEmpty ? "Untitled" : hit.title) : Self.name(ofFile: hit.path, kind),
+            name: isNote ? (hit.title.isEmpty ? "Untitled" : hit.title) : Self.name(ofFile: hit.path, kind, hasTwin: twins.contains(hit.path)),
             day: short, spokenDay: spoken, snippet: snippet, found: found,
             // Every file of an unknown kind is kept from an AI. Nobody chose that.
             isPrivate: hit.item.isHiddenFromAI && kind != .other,
@@ -597,10 +597,10 @@ final class FinderModel {
     }
 
     /// With its ending, but for a whiteboard: the sign beside it says that.
-    private nonisolated static func name(ofFile path: String, _ kind: DocumentKind) -> String {
+    /// One of two that would show the same keeps it.
+    private nonisolated static func name(ofFile path: String, _ kind: DocumentKind, hasTwin: Bool) -> String {
         let name = (path as NSString).lastPathComponent
-        guard kind == .board, let ending = [".excalidraw.md", ".excalidraw"].first(where: { name.lowercased().hasSuffix($0) }), name.count > ending.count else { return name }
-        return String(name.dropLast(ending.count))
+        return kind == .board && !hasTwin ? FileNames.shown(name) : name
     }
 }
 

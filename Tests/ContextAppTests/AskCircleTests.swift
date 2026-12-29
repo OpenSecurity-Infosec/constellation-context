@@ -40,6 +40,7 @@ import Testing
             client: { ModelClient(apiKey: "made-up", transport: tap) },
             models: { models.map { ModelConfig(baseURL: URL(string: "https://example.invalid/v1") ?? URL(fileURLWithPath: "/"), model: $0) } },
             copy: { copied?.texts.append($0) },
+            takesHeader: { desk.model.file.isUnderCard = $0 },
             openSettings: { copied?.settingsOpened = true })
     }
 
@@ -170,7 +171,7 @@ import Testing
 
     @Test func aPictureThatCannotBePaintedIsNeverSent() throws {
         let lasso = try #require(Self.loop)
-        #expect(AskRegion.paint(Data("not a picture".utf8), part: LassoBox(minX: 300, minY: 100, maxX: 900, maxY: 300), lasso: lasso, black: []) == nil)
+        #expect(AskRegion.paint(Data("not a picture".utf8), part: LassoBox(minX: 300, minY: 100, maxX: 900, maxY: 300), lasso: lasso, black: [], outside: .white) == nil)
     }
 
     // MARK: - Proof: a private board refuses
@@ -342,7 +343,8 @@ import Testing
         let region = try #require(ask.region)
         // The portal box and its words, the jump box and its words, the secret.
         #expect(region.inCircle == 5)
-        #expect(ask.model.shapeLine == "Plus the 5 shapes in it, so it can draw back")
+        // For a person: two boxes, and the words that stand by themselves.
+        #expect(ask.model.shapeLine == "Plus the 3 shapes in it, so it can draw back")
         #expect(region.shapes.prefix(5).allSatisfy { $0.id != "f" && $0.id != "g" }, "payroll is not in the circle")
     }
 
@@ -647,28 +649,160 @@ import Testing
         #expect(ask.model.stage != .answer("late", streaming: false))
     }
 
+    // MARK: - What a person would count
+
+    /// How many things are in the loop, and how many shapes the model is told of.
+    func counted(_ shapes: [String], _ loop: Lasso? = nil) async throws -> (told: Int, sent: Int, line: String) {
+        let desk = try desk(Data(SampleBoards.json(shapes).utf8))
+        defer { desk.end() }
+        let ask = try await circled(desk, AskTap(reply: ""), loop: loop)
+        defer { ask.close() }
+        let region = try #require(ask.region)
+        #expect(ask.part?.inCircle == region.inCircle && region.shapes.count == region.inCircle, "all of it still goes")
+        return (region.things, region.inCircle, ask.model.shapeLine)
+    }
+
+    static func arrow(_ id: String, _ x: Int, _ y: Int, _ dx: Int, _ dy: Int) -> String {
+        ##"{"id":"\##(id)","type":"arrow","x":\##(x),"y":\##(y),"width":\##(abs(dx)),"height":\##(abs(dy)),"points":[[0,0],[\##(dx),\##(dy)]],"startArrowhead":null,"endArrowhead":"arrow","startBinding":null,"endBinding":null,"elbowed":false,"seed":7,"version":3,"versionNonce":5,"updated":1,"index":"b\##(id)","isDeleted":false,"strokeColor":"#1e1e1e","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":2,"roughness":1,"opacity":100,"angle":0,"groupIds":[],"boundElements":null}"##
+    }
+
+    @Test func wordsInABoxAreNotAThingOfTheirOwn() async throws {
+        let box = SampleBoards.box("a", 330, 130, order: "a1"), words = SampleBoards.words("b", "VPN portal", 345, 140, order: "a2")
+        let more = SampleBoards.words("c", "9.1.4, old build", 345, 170, order: "a3")
+        var found = try await counted([box, words, more])
+        #expect(found == (1, 3, "Plus the 1 shape in it, so it can draw back"))
+        // Tied to its box, as Excalidraw does it, wherever it says it is.
+        let tied = SampleBoards.words("b", "VPN portal", 700, 240, order: "a2").replacingOccurrences(of: ##""containerId":null"##, with: ##""containerId":"a""##)
+        found = try await counted([box, tied])
+        #expect(found.told == 1 && found.sent == 2)
+        // By itself it is one.
+        found = try await counted([box, SampleBoards.words("b", "who owns this?", 700, 240, order: "a2")])
+        #expect(found.told == 2 && found.sent == 2)
+    }
+
+    @Test func anArrowIsOneWhenAllOfItIsInTheCircle() async throws {
+        let boxes = [SampleBoards.box("a", 330, 130, order: "a1"), SampleBoards.box("c", 620, 130, order: "a3")]
+        var found = try await counted(boxes + [Self.arrow("x", 485, 165, 130, 0)])
+        #expect(found.told == 3 && found.sent == 3)
+        // One that comes in from outside goes along, but isn't in it.
+        found = try await counted(boxes + [Self.arrow("x", 200, 60, 125, 100)])
+        #expect(found.told == 2 && found.sent == 3)
+        // With words on it, it is still one, all of it in the circle or only its middle.
+        let label = SampleBoards.words("l", "who else?", 540, 180, order: "a9").replacingOccurrences(of: ##""containerId":null"##, with: ##""containerId":"x""##)
+        found = try await counted([Self.arrow("x", 485, 165, 130, 0), label])
+        #expect(found == (1, 2, "Plus the 1 shape in it, so it can draw back"))
+        found = try await counted([Self.arrow("x", 200, 190, 1000, 0), label])
+        #expect(found == (1, 2, "Plus the 1 shape in it, so it can draw back"))
+        // Never "No shapes in it" while something goes.
+        found = try await counted([Self.arrow("x", 200, 60, 125, 100)])
+        #expect(found.told == 1 && found.sent == 1)
+    }
+
+    @Test func theGroundTheCircleIsDrawnOnIsNotCounted() async throws {
+        let ground = SampleBoards.box("z", 100, 20, order: "a0").replacingOccurrences(of: ##""width":150,"height":70"##, with: ##""width":1400,"height":600"##)
+        let notes = [SampleBoards.words("b", "first", 345, 140, order: "a2"), SampleBoards.words("c", "second", 600, 240, order: "a3")]
+        var found = try await counted([ground] + notes)
+        #expect(found.told == 2 && found.sent == 3)
+        found = try await counted([ground])
+        #expect(found.told == 1 && found.sent == 1)
+    }
+
+    // MARK: - Where the card stands
+
+    /// The card without its shadow and what it has to keep off, from the top left.
+    func stands(_ ask: AskCircle, _ desk: FileDesk) throws -> (card: NSRect, loop: NSRect, window: NSSize) {
+        let host = try #require(ask.host), board = try #require(desk.board?.container), lasso = try #require(ask.lasso)
+        board.layoutSubtreeIfNeeded()
+        let frame = host.convert(host.bounds, to: board).insetBy(dx: AskBarView.bleed, dy: AskBarView.bleed)
+        let card = board.isFlipped ? frame : NSRect(x: frame.minX, y: board.bounds.height - frame.maxY, width: frame.width, height: frame.height)
+        return (card, ask.ground.frame(of: lasso), board.bounds.size)
+    }
+
+    /// The window as near to this size as it goes, and the board as big as the window.
+    func resize(_ desk: FileDesk, _ size: NSSize) async throws {
+        desk.window.setFrame(NSRect(origin: desk.window.frame.origin, size: size), display: true)
+        try await desk.until("the board has the window") {
+            guard let content = desk.window.contentView, let board = desk.board?.container else { return false }
+            content.layoutSubtreeIfNeeded()
+            return board.bounds.size == content.bounds.size && abs(content.bounds.width - size.width) < 60 && abs(content.bounds.height - size.height) < 60
+        }
+    }
+
+    @Test(arguments: [NSSize(width: 520, height: 360), NSSize(width: 760, height: 520), NSSize(width: 1180, height: 760)])
+    func theCardIsInTheWindowForACircleAtEveryEdge(_ size: NSSize) async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let view = try await desk.openBoard(Self.path), board = try #require(desk.board)
+        try await resize(desk, size)
+        let size = board.container.bounds.size
+        for (x, y) in [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (0.0, 0.5), (1.0, 0.5), (0.0, 1.0), (0.5, 1.0), (1.0, 1.0)] {
+            let ask = AskCircle(board: board, environment: environment(desk, AskTap(reply: "")))
+            ask.begin()
+            // A small circle in points of the view, put in the board's own.
+            let place = NSPoint(x: 2 + x * (size.width - 124), y: 2 + y * (size.height - 84))
+            let from = view.boardPoint(from: place), to = view.boardPoint(from: NSPoint(x: place.x + 120, y: place.y + 80))
+            ask.circled(try #require(AskCircle.loop(round: Rect2D(x: from.x, y: from.y, width: to.x - from.x, height: to.y - from.y), room: 0)))
+            let (card, loop, window) = try stands(ask, desk), what = Comment(rawValue: "\(size) \(x),\(y): \(card) \(loop)")
+            #expect(card.minX >= 7.5 && card.maxX <= window.width - 7.5 && card.minY >= 7.5, what)
+            if card.maxY > window.height - 70 - 11.5 {
+                // Over the bar only when above it the card would be over what was circled.
+                let held = ask.ground.things(round: try #require(ask.lasso)).circled.filter { $0.width <= loop.width && $0.height <= loop.height }.reduce(loop) { $0.union($1) }
+                #expect(!AskPlaceTests.hasPlace(card.size, off: held.insetBy(dx: -12, dy: -12), in: AskPlaceTests.between(window)), what)
+            }
+            #expect(abs(card.width - 460) < 1 && card.height > 190, what)
+            if ask.place?.side != .over { #expect(!card.insetBy(dx: 1, dy: 1).intersects(loop), what) }
+            else { #expect(!AskPlaceTests.hasPlace(card.size, off: loop, in: AskPlace.whole(window)), what) }
+            if size.height >= 760 { #expect(ask.place?.side != .over, what) }
+            ask.close()
+        }
+    }
+
+    /// The answer makes the card higher, in the lowest window and in a usual
+    /// one, and a window made smaller takes the card along.
+    @Test func theCardStaysInTheWindowWithAnAnswerAndWhenTheWindowShrinks() async throws {
+        let long = String(repeating: "The jump box would lose its only way in. ", count: 60)
+        let desk = try desk()
+        defer { desk.end() }
+        let ask = try await circled(desk, AskTap(reply: "ANSWER\n" + long))
+        defer { ask.close() }
+        func isInside() throws -> Bool {
+            let (card, _, window) = try stands(ask, desk)
+            return card.minX >= 7.5 && card.maxX <= window.width - 7.5 && card.minY >= 7.5 && card.maxY <= window.height - 7.5
+        }
+        self.ask("What would break?", ask)
+        try await untilAnswered(ask, desk)
+        try await desk.until("the card with its answer") { (try? stands(ask, desk).card.height).map { $0 > 400 } ?? false }
+        #expect(try isInside())
+        for size in [NSSize(width: 760, height: 520), NSSize(width: 520, height: 360)] {
+            try await resize(desk, size)
+            do { try await desk.until("it is inside at \(size)") { (try? isInside()) ?? false } } catch {
+                Issue.record("\(try stands(ask, desk)) \(String(describing: ask.place)) \(ask.model.mostAnswer)")
+                throw error
+            }
+        }
+        #expect(ask.model.mostAnswer < AskBarModel.answerHeight)
+    }
+
     // MARK: - Board 15
 
-    @Test(.enabled(if: boardPicturesEnabled)) func board15() async throws {
-        let saved = ContextSettings.shared.colorTheme
-        defer { ContextSettings.shared.colorTheme = saved; ContextTheme.themeChanged() }
-        ContextSettings.shared.colorTheme = .navy
-        ContextTheme.themeChanged()
-        // The board as it is drawn there, without the question beside the arrow.
+    /// The board as it is drawn there, without the question beside the arrow,
+    /// and the loop of the drawing.
+    func network(_ size: NSSize, _ look: NSAppearance.Name = .darkAqua, zoom: Bool = false) async throws -> (desk: FileDesk, ask: AskCircle) {
         var file = try #require(try JSONSerialization.jsonObject(with: WhiteboardBoardTests.network()) as? [String: Any])
         file["elements"] = (file["elements"] as? [[String: Any]])?.filter { $0["id"] as? String != "s18" }
         let data = try JSONSerialization.data(withJSONObject: file), path = "Larkspur network.excalidraw"
         let desk = try FileDesk { root in try SampleFiles.write(data, path, in: root) }
-        defer { desk.end() }
-        desk.window.appearance = NSAppearance(named: .darkAqua)
-        desk.window.setFrame(NSRect(origin: NSPoint(x: 60, y: 60), size: boardWindowSize), display: true)
+        desk.window.appearance = NSAppearance(named: look)
+        desk.window.setFrame(NSRect(origin: NSPoint(x: 60, y: 60), size: size), display: true)
         desk.window.makeKeyAndOrderFront(nil)
-        try await desk.showAll()
-        _ = try await desk.openBoard(path)
+        let view = try await desk.openBoard(path)
+        // Near the top edge, where the header shows.
+        desk.model.reveal.pointer(CGPoint(x: size.width / 2, y: 10), hasNote: true)
+        try await resize(desk, size)
+        if zoom { view.send(.key(.zoomFit)) }
         let ask = AskCircle(board: try #require(desk.board), environment: environment(desk, AskTap(reply: "ANSWER\nNothing."), models: ["Servitor", "gpt-6.1-terra"]))
         ask.begin()
-        defer { ask.close() }
-        // The loop of the drawing, corner by corner.
+        // Corner by corner.
         let corners: [[Double]] = [[424, 150, 500, 128, 930, 132, 1010, 214], [1010, 214, 1052, 300, 1016, 400, 930, 398], [930, 398, 800, 400, 640, 330, 470, 308], [470, 308, 404, 286, 396, 176, 424, 150]]
         let points = corners.flatMap { c in
             (0..<24).map { step -> LassoPoint in
@@ -682,11 +816,63 @@ import Testing
         ask.circled(loop)
         ask.model.words = "What would break if we moved the jump box here?"
         ask.model.field.string = ask.model.words
+        return (desk, ask)
+    }
+
+    /// Board 15 in numbers: the card's place and size, and what it says.
+    @Test func theCardStandsAndCountsAsOnTheBoard() async throws {
+        let (desk, ask) = try await network(boardWindowSize)
+        defer { desk.end() }
+        defer { ask.close() }
+        let (card, loop, _) = try stands(ask, desk)
+        #expect(abs(card.minX - 690) < 1 && abs(card.minY - 410) < 2, "\(card) \(loop)")
+        #expect(abs(card.width - 460) < 1 && abs(card.height - 196) < 1, "\(card)")
+        // Two boxes and the arrow between them, not their words, not the arrow
+        // that comes in from the left. The model is told of all seven as before.
+        #expect(ask.model.shapeLine == "Plus the 3 shapes in it, so it can draw back")
+        #expect(ask.region?.inCircle == 7 && ask.region?.shapes.count == 7)
+        #expect(LibraryHeader.name(ofFile: desk.model.file.name, kind: desk.model.file.kind, listed: desk.model.listedFile).shown == "Larkspur network")
+    }
+
+    @Test(.enabled(if: boardPicturesEnabled)) func board15() async throws {
+        let saved = ContextSettings.shared.colorTheme
+        defer { ContextSettings.shared.colorTheme = saved; ContextTheme.themeChanged() }
+        ContextSettings.shared.colorTheme = .navy
+        ContextTheme.themeChanged()
+        let (desk, ask) = try await network(boardWindowSize)
+        defer { desk.end() }
+        defer { ask.close() }
         try await desk.until("the part") { ask.model.picture != nil }
-        desk.model.reveal.pointer(CGPoint(x: 600, y: 10), hasNote: true)
         try await Task.sleep(for: .seconds(1))
         try boardPicture(desk.window, 15)
-        desk.window.appearance = nil
+    }
+
+    /// The same in the light theme, in a small window, and with an answer in
+    /// one. No board has these; they are to look at.
+    @Test(.enabled(if: boardPicturesEnabled)) func board15InLightAndInASmallWindow() async throws {
+        let saved = ContextSettings.shared.colorTheme, look = NSApp.appearance
+        defer { ContextSettings.shared.colorTheme = saved; ContextTheme.themeChanged(); NSApp.appearance = look }
+        let folder = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["CONTEXT_BOARD_DIR"]), isDirectory: true)
+        for (name, theme, size, answers) in [
+            ("ask-light", ColorTheme.paper, boardWindowSize, false), ("ask-light-small", .paper, NSSize(width: 640, height: 480), false),
+            ("ask-small", .navy, NSSize(width: 520, height: 360), false), ("ask-answer", .navy, boardWindowSize, true), ("ask-answer-small", .paper, NSSize(width: 640, height: 480), true),
+        ] {
+            ContextSettings.shared.colorTheme = theme
+            ContextTheme.themeChanged()
+            // As on a Mac in light mode: all of the app, not only this window.
+            NSApp.appearance = NSAppearance(named: theme == .navy ? .darkAqua : .aqua)
+            let (desk, ask) = try await network(size, theme == .navy ? .darkAqua : .aqua, zoom: size != boardWindowSize)
+            defer { desk.end() }
+            defer { ask.close() }
+            if answers {
+                ask.send()
+                try await untilAnswered(ask, desk)
+            }
+            try await Task.sleep(for: .seconds(1))
+            let png = try #require(try windowPicture(desk.window).representation(using: .png, properties: [:]))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try png.write(to: folder.appendingPathComponent(name + ".png"))
+        }
     }
 
     // MARK: - Helpers

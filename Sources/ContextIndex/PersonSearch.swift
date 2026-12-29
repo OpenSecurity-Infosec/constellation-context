@@ -13,9 +13,12 @@ public struct PersonAnswer: Sendable {
     public var terms: [String]
     /// `status “opne”`, when nothing at all has that value.
     public var unknownFilter: String?
+    /// The boards among the hits with another board beside them, found or not,
+    /// that would show the same name (`FileNames.twins`).
+    public var twins: Set<String>
 
-    public init(hits: [SearchHit] = [], terms: [String] = [], unknownFilter: String? = nil) {
-        (self.hits, self.terms, self.unknownFilter) = (hits, terms, unknownFilter)
+    public init(hits: [SearchHit] = [], terms: [String] = [], unknownFilter: String? = nil, twins: Set<String> = []) {
+        (self.hits, self.terms, self.unknownFilter, self.twins) = (hits, terms, unknownFilter, twins)
     }
 }
 
@@ -322,6 +325,14 @@ extension IndexReader {
                     (hit.snippet, hit.matches) = (isWhole ? words : someWords).snippet(of: body, title: item.title, places: places)
                 }
                 answer.hits.append(hit)
+                if item.kind == DocumentKind.board.rawValue {
+                    // Every name that goes on after a dot: "/" is the sign after ".".
+                    let name = (item.path as NSString).lastPathComponent, start = String(item.path.dropLast(name.count)) + FileNames.shown(name)
+                    let beside = try db.query(
+                        "SELECT path FROM item WHERE (path = ? OR (path >= ? AND path < ?)) AND kind = ? AND companion = 0",
+                        bindings: [start, start + ".", start + "/", item.kind].map(SQLiteValue.text)).compactMap { $0.text(at: 0) }
+                    if !FileNames.twins(of: name, among: beside.map { ($0 as NSString).lastPathComponent }).isEmpty { answer.twins.insert(item.path) }
+                }
             }
             if answer.hits.isEmpty {
                 answer.unknownFilter = try query.filters.first {

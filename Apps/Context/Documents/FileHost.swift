@@ -274,6 +274,8 @@ actor FileFinder {
 @Observable
 final class FileHost {
     private(set) var name = ""
+    /// Nil until the open file has been looked at.
+    private(set) var kind: ContextDomain.DocumentKind?
     private(set) var pane: FilePane?
     /// Changes with each new pane.
     private(set) var shown = 0
@@ -288,6 +290,9 @@ final class FileHost {
     private(set) var isGettingReady = false
 
     private(set) var isOpen = false
+    /// The card of an ask reaches up into the window's header, which gives way
+    /// to it until it goes.
+    var isUnderCard = false
     /// The open file has a watch on it that is not being replaced. A change
     /// in between is only found by looking.
     var isListening: Bool { file?.watch != nil && !isRenewing }
@@ -349,7 +354,7 @@ final class FileHost {
     @ObservationIgnored private var isRenewing = false
     @ObservationIgnored private var needsRenewing = false
     @ObservationIgnored private var place: Place? { didSet { isOpen = place != nil } }
-    @ObservationIgnored private var file: FoundFile?
+    @ObservationIgnored private var file: FoundFile? { didSet { if kind != file?.format.kind { kind = file?.format.kind } } }
     /// The log of a database, where other programs write first.
     @ObservationIgnored private var log: FileWatch?
     @ObservationIgnored private var number = 0

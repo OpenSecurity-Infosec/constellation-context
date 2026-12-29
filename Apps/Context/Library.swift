@@ -389,6 +389,9 @@ final class LibraryModel {
         return listing.file(path).map(itemID) ?? .file(path)
     }
 
+    /// The open file as the list has it.
+    var listedFile: VaultFileItem? { selection.flatMap(basePath).flatMap(listing.file) }
+
     private static func isNoteName(_ path: String) -> Bool { path.lowercased().hasSuffix(".md") }
 
     private static func folder(of pad: Pad) -> String {

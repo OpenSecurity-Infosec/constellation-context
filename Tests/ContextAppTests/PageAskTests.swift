@@ -770,6 +770,14 @@ enum SamplePDF {
         try await Task.sleep(for: .seconds(3))
         if let folder = ProcessInfo.processInfo.environment["CONTEXT_BOARD_DIR"] {
             try windowPicture(desk.window).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent("pdf-small.png"))
+            // The caret in the panel's question, before words and after them.
+            desk.window.makeKeyAndOrderFront(nil)
+            desk.window.makeFirstResponder(model.field)
+            for (name, words) in [("pdf-caret-empty", ""), ("pdf-caret", "And low ones?")] {
+                model.field.insertText(words, replacementRange: NSRange(location: 0, length: 0))
+                try await Task.sleep(for: .seconds(1))
+                try windowPicture(desk.window).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
+            }
         }
         desk.window.appearance = nil
     }

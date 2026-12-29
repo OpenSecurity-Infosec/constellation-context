@@ -28,6 +28,7 @@ enum BlackOutSaidExamples {
         "密码是⟦Kofu88tt⟧", "パスワードは⟦Kofu88tt⟧です", "비밀번호는 ⟦Kofu88tt⟧입니다",
         // A login: only the second half is one.
         "Credentials: tom / ⟦sunflower⟧", "Credentials from Kari: tom / ⟦sunflower⟧", "The login is tom and ⟦sunflower⟧.", "Credentials: tom, ⟦sunflower⟧",
+        "Login: Tom, ⟦marigold⟧", "Credentials: Tom, ⟦marigold⟧", "Wifi login: Guest, ⟦marigold⟧", "Login: Kari@example.com, ⟦marigold⟧",
         // Asked, and answered below.
         "What's the wifi password?\n⟦sunflower⟧\n\nThe printer is on floor two.",
         "[00:01:02] Dana: What's the wifi password?\n[00:01:05] Kari: Hm, one second.\n[00:01:09] Kari: It's ⟦sunflower⟧.\n[00:01:12] Dana: ⟦Sunflower⟧, got it.",

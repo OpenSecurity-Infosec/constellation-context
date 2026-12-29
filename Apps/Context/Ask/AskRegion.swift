@@ -13,7 +13,10 @@ struct AskRegion {
     var rect: Rect2D
     var picture: RegionPicture?
     var shapes: [AskShape]
+    /// What the model is told: each text and each arrow is one.
     var inCircle: Int
+    /// What the person is told, counted as they would (`BoardThings`).
+    var things: Int
     /// Notes to the model about what it did not get.
     var notes: [String]
     /// What the person is told: pictures left out, passwords covered. Nil for none.
@@ -86,6 +89,12 @@ struct AskRegion {
         }
     }
 
+    @MainActor
+    static func box(of element: CanvasElement, in editor: BoardEditor) -> LassoBox {
+        let bounds = editor.bounds(of: element.id) ?? Rect2D(x: element.x, y: element.y, width: element.width, height: element.height)
+        return LassoBox(minX: bounds.minX, minY: bounds.minY, maxX: bounds.maxX, maxY: bounds.maxY)
+    }
+
     /// Reads the part of the board. Everything that can hold words goes
     /// through the one black-out; a picture on the board is painted over; if
     /// the picture can't be painted, none goes.
@@ -94,10 +103,7 @@ struct AskRegion {
         let rect = Rect2D(x: lasso.box.minX, y: lasso.box.minY, width: lasso.box.width, height: lasso.box.height)
         let part = view.region(rect, longestSide: longestSide)
         let editor = view.editor
-        func box(_ element: CanvasElement) -> LassoBox {
-            let bounds = editor.bounds(of: element.id) ?? Rect2D(x: element.x, y: element.y, width: element.width, height: element.height)
-            return LassoBox(minX: bounds.minX, minY: bounds.minY, maxX: bounds.maxX, maxY: bounds.maxY)
-        }
+        func box(_ element: CanvasElement) -> LassoBox { Self.box(of: element, in: editor) }
         let elements = part.shapes.filter { !$0.isDeleted }
         let all = elements.compactMap { element in words(of: element).map { (id: element.id, text: $0) } }, secret = secretShapes(all)
         let inside = elements.filter { lasso.touches(box($0)) }
@@ -129,7 +135,7 @@ struct AskRegion {
             told.append(leftOut == 1 ? "1 picture on the board was left out: Context can't check it for passwords yet." : "\(leftOut) pictures on the board were left out: Context can't check them for passwords yet.")
         }
         var picture: RegionPicture?
-        if let data = part.picture, let painted = paint(data, part: LassoBox(minX: rect.minX, minY: rect.minY, maxX: rect.maxX, maxY: rect.maxY), lasso: lasso, black: black) {
+        if let data = part.picture, let painted = paint(data, part: LassoBox(minX: rect.minX, minY: rect.minY, maxX: rect.maxX, maxY: rect.maxY), lasso: lasso, black: black, outside: view.painter.token(.deep)) {
             picture = painted
         } else if part.picture != nil {
             // It could not be made safe, so none goes.
@@ -137,14 +143,17 @@ struct AskRegion {
             told.append("The picture could not be made, so only the shapes go along.")
         }
         return AskRegion(
-            rect: rect, picture: picture, shapes: shapes, inCircle: inside.count, notes: notes,
+            rect: rect, picture: picture, shapes: shapes, inCircle: inside.count,
+            things: BoardThings.count(inside, in: lasso, box: box, path: { editor.path(of: $0.id) }), notes: notes,
             told: told.isEmpty ? nil : told.joined(separator: " "), covered: secret.count, leftOut: leftOut,
             unsent: secret.isEmpty ? nil : all.map(\.text).joined(separator: "\n"))
     }
 
-    /// Paints over the boxes and, outside the circle, the page's own color.
+    /// Paints over the boxes and, outside the circle, the page's own color as
+    /// it is in the appearance the page is seen in: a token alone would take
+    /// that of whatever is being drawn.
     /// Nil when the picture can't be read or drawn: never the picture as it was.
-    static func paint(_ png: Data, part: LassoBox, lasso: Lasso, black: [LassoBox], outside page: NSColor = ContextTheme.color(.deep)) -> RegionPicture? {
+    static func paint(_ png: Data, part: LassoBox, lasso: Lasso, black: [LassoBox], outside page: NSColor) -> RegionPicture? {
         guard let source = NSBitmapImageRep(data: png)?.cgImage, source.width > 0, source.height > 0,
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
