@@ -232,28 +232,46 @@ final class EditorHeld: NSObject {
             let end = page.range(of: "\n", options: .literal, range: NSRange(location: index, length: page.length - index)).location
             return end == NSNotFound ? page.length : end
         }
-        /// Typed right behind the last word, which it can make another one:
-        /// "8" and "80". `Workspace.agentMarks` finds the same after the pause.
-        func saysAnother(_ mark: HeldMark) -> Bool {
-            let end = NSMaxRange(mark.whole)
-            guard mark.old.length == 0, mark.old.location >= end, mark.new.hasPrefix("\n"), edit.changes.contains(where: { $0.at <= end && $0.end >= end }) else { return false }
-            let start = mark.whole.location + shift(mark.whole), now = start + mark.whole.length
-            guard now <= page.length else { return true }
-            return !Workspace.goesOn(page.substring(with: NSRange(location: start, length: mark.whole.length)), in: page.substring(with: NSRange(location: start, length: lineEnd(now) - start)))
+        /// Where the words of a line now are that something goes below. Written
+        /// in, in front of or behind, it is that line for as long as they stand
+        /// there, and `Workspace.agentMarks` says the same after the pause.
+        func place(of words: String, _ mark: HeldMark) -> Int? {
+            let near = mark.whole.location + shift(mark.whole)
+            // What took the place of the words and of what was right beside them.
+            var from = mark.whole.location, to = NSMaxRange(mark.whole), start: Int?, growth = 0
+            var end = to
+            for change in edit.changes {
+                if change.end >= mark.whole.location, change.at <= NSMaxRange(mark.whole) {
+                    from = min(from, change.at)
+                    start = start ?? from + growth
+                    to = max(to, change.end)
+                    end = to + growth + change.growth
+                }
+                growth += change.growth
+            }
+            guard let start else { return near }
+            guard end - start >= mark.whole.length, end <= page.length else { return nil }
+            let above = page.range(of: "\n", options: [.literal, .backwards], range: NSRange(location: 0, length: start)), first = above.location == NSNotFound ? 0 : NSMaxRange(above)
+            let lines = page.substring(with: NSRange(location: first, length: lineEnd(end) - first))
+            return Workspace.places(of: words, in: lines).map { $0 + first }.filter { $0 >= start && $0 + mark.whole.length <= end }.min { abs($0 - near) < abs($1 - near) }
+        }
+        func leave(_ mark: HeldMark, _ place: Int) {
+            chips.removeValue(forKey: mark.key).map(remove)
+            gone.append(NSRange(location: place, length: 0))
         }
         marks = marks.compactMap { mark in
             var mark = mark
-            guard !edit.touches(mark.whole), !saysAnother(mark) else {
-                chips.removeValue(forKey: mark.key).map(remove)
-                gone.append(NSRange(location: edit.place(of: mark.old.location, lineStart: false), length: 0))
+            let start = mark.line.map { place(of: $0, mark) } ?? (edit.touches(mark.whole) ? nil : mark.whole.location + shift(mark.whole))
+            guard let start else {
+                leave(mark, edit.place(of: mark.old.location, lineStart: false))
                 return nil
             }
             // Typing right behind it goes on without the chip in between.
             if edit.changes.contains(where: { $0.at == NSMaxRange(mark.old) && !$0.new.isEmpty }) { chips[mark.key]?.staysBelow = true }
-            let shift = shift(mark.whole), goesOn = mark.old.length == 0 && mark.old.location > NSMaxRange(mark.whole)
+            let shift = start - mark.whole.location
             mark.whole.location += shift
             mark.old.location += shift
-            if goesOn, case let end = lineEnd(NSMaxRange(mark.whole)), end != mark.old.location {
+            if mark.line != nil, edit.changes.contains(where: { $0.end >= start - shift && $0.at <= mark.old.location - shift }), case let end = lineEnd(NSMaxRange(mark.whole)), end != mark.old.location {
                 // It goes below the line, and the line ends elsewhere now.
                 mark.old.location = end
                 gone.append(mark.old)
@@ -261,6 +279,10 @@ final class EditorHeld: NSObject {
             chips[mark.key]?.mark = mark
             return mark
         }
+        // Two lines made one: nobody knows which of the two goes first below it.
+        let ends = Dictionary(grouping: marks.filter { $0.line != nil }) { "\($0.old.location) \($0.key.turn)" }.values.filter { $0.count > 1 }.joined()
+        for mark in ends { leave(mark, mark.old.location) }
+        marks.removeAll { mark in ends.contains { $0.key == mark.key } }
         saved = saved.compactMap { edit.touches($0) ? nil : NSRange(location: $0.location + shift($0), length: $0.length) }
         waits = waits.map { NSRange(location: edit.place(of: $0.location, lineStart: false), length: 0) }
         redraw(gone)
@@ -302,7 +324,10 @@ final class EditorHeld: NSObject {
     /// those.
     private func find(_ range: NSRange, saying words: String? = nil) -> NSRange? {
         let text = text, ahead = text.length - pageLength
-        for shift in ahead == 0 ? [0] : [0, ahead] {
+        // What is being composed says itself which way it moved a bare place,
+        // which has no words to be known by.
+        let isBare = words?.isEmpty == true && ahead != 0 && view.hasMarkedText()
+        for shift in ahead == 0 ? [0] : isBare ? [view.markedRange().location <= range.location ? ahead : 0] : [0, ahead] {
             let there = NSRange(location: range.location + shift, length: range.length)
             guard there.location >= 0, NSMaxRange(there) <= text.length else { continue }
             guard let words else { return there }

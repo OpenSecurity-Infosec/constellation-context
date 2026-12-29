@@ -561,9 +561,15 @@ extension Workspace {
         }.sorted { $0.range.location < $1.range.location }
     }
 
-    /// Whether `line` still says `words`, for a change that adds lines below
-    /// them. The page asks at every key, so that it agrees with `agentMarks`.
-    public static func goesOn(_ words: String, in line: String) -> Bool { TextMerge.goesOn(words, in: line) }
+    /// Whether `line` still is the one that said `words`, for a change that adds
+    /// lines below it.
+    public static func goesOn(_ words: String, in line: String) -> Bool { !TextMerge.places(of: words, in: line).isEmpty }
+
+    /// Where those words are in it, in UTF-16. The page asks at every key, and
+    /// `agentMarks` and Keep ask the same (`TextMerge.places`).
+    public static func places(of words: String, in line: String) -> [Int] {
+        TextMerge.places(of: words, in: line).map { line.utf16.distance(from: line.startIndex, to: line.utf8.index(line.startIndex, offsetBy: $0)) }
+    }
 }
 
 public enum NoteSight: Sendable {

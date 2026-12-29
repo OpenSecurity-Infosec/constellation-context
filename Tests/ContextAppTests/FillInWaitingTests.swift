@@ -97,23 +97,60 @@ extension FillInTests {
         #expect(d.held.marks.count == 3)
     }
 
-    /// The page and the pause after typing say the same of a letter or a sign
-    /// right behind the last word, and nothing below it moves.
-    @Test(arguments: ["…", "’s boss", "s", " s", "に", "?", "”", "–"])
-    func whatIsTypedRightBehindTheLastWordMovesNothing(tail: String) async throws {
+    /// The page and the pause after typing say the same of what is typed right
+    /// behind the last word or in front of the first, letter by letter, and
+    /// nothing below it moves.
+    @Test(arguments: [
+        ("", "…"), ("", "’s boss"), ("", "s"), ("", " s"), ("", "に"), ("", "?"), ("", "”"), ("", "–"),
+        ("a", ""), ("re", ""), ("é", ""), ("に", ""), ("“", ""), ("1", ""), ("(", ""), ("x ", ""), ("load ", ""), ("- ", ""), ("1. ", ""), ("🙂", ""),
+        ("load", "s"), ("“", "”"), ("に", "に"), ("no ", " now"),
+    ])
+    func whatIsTypedRightBesideTheWordsMovesNothing(head: String, tail: String) async throws {
         let d = try await FillDesk(size: NSSize(width: 1180, height: 760))
         defer { d.close() }
         try await d.fill()
         func y() -> CGFloat? { d.desk.pump(0.02); return chips(d).first { $0.mark.new.contains("Tom does") }?.frame.minY }
-        let before = try #require(y())
-        d.view.setSelectedRange(NSRange(location: NSMaxRange(place(d, "8pm only")), length: 0))
-        d.view.insertText(tail, replacementRange: d.view.selectedRange())
-        #expect(d.held.marks.count == 4 && y() == before)
+        let before = try #require(y()), first = place(d, "tests after").location
+        for (n, letter) in head.enumerated() {
+            d.view.setSelectedRange(NSRange(location: first + String(head.prefix(n)).utf16.count, length: 0))
+            d.view.insertText(String(letter), replacementRange: d.view.selectedRange())
+            #expect(d.held.marks.count == 4 && y() == before, "“\(head.prefix(n + 1))”")
+            // Someone who types slowly pauses at every letter.
+            await d.desk.settleHeld()
+            #expect(d.held.marks.count == 4 && y() == before, "“\(head.prefix(n + 1))”, after the pause")
+        }
+        let last = NSMaxRange(place(d, "8pm only"))
+        for (n, letter) in tail.enumerated() {
+            d.view.setSelectedRange(NSRange(location: last + String(tail.prefix(n)).utf16.count, length: 0))
+            d.view.insertText(String(letter), replacementRange: d.view.selectedRange())
+            #expect(d.held.marks.count == 4 && y() == before, "“\(tail.prefix(n + 1))”")
+        }
         await d.desk.settleHeld()
         #expect(d.held.marks.count == 4 && y() == before)
         d.held.keepTurn()
         await d.desk.settleHeld()
-        #expect(try d.file() == filled.replacingOccurrences(of: "8pm only", with: "8pm only\(tail)"))
+        #expect(try d.file() == filled.replacingOccurrences(of: "tests after 8pm only", with: "\(head)tests after 8pm only\(tail)"))
+    }
+
+    /// An input method shows letters before they are the person's.
+    @Test(arguments: [true, false]) func composingMovesNothing(inFront: Bool) async throws {
+        let d = try await FillDesk(size: NSSize(width: 1180, height: 760))
+        defer { d.close() }
+        try await d.fill()
+        func y() -> CGFloat? { d.desk.pump(0.02); return chips(d).first { $0.mark.new.contains("Tom does") }?.frame.minY }
+        let before = try #require(y()), words = place(d, "tests after 8pm only"), start = inFront ? words.location : NSMaxRange(words)
+        d.view.setSelectedRange(NSRange(location: start, length: 0))
+        for part in ["で", "でん", "でんわ"] {
+            d.view.setMarkedText(part, selectedRange: NSRange(location: part.utf16.count, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+            #expect(d.view.hasMarkedText() && d.held.marks.count == 4 && y() == before, "\(part)")
+        }
+        d.view.insertText("電話", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(!d.view.hasMarkedText() && d.held.marks.count == 4 && y() == before)
+        await d.desk.settleHeld()
+        #expect(d.held.marks.count == 4 && y() == before)
+        d.held.keepTurn()
+        await d.desk.settleHeld()
+        #expect(try d.file() == filled.replacingOccurrences(of: "tests after 8pm only", with: inFront ? "電話tests after 8pm only" : "tests after 8pm only電話"))
     }
 
     /// "8" that became "80" is another number, at the key and after the pause.
@@ -164,70 +201,124 @@ extension FillInTests {
         #expect(d.desk.workspace.agentTurns().turns.first?.waiting.count == 4)
     }
 
-    /// Letters come and go behind the lines at random, and the page is looked
-    /// at after each, before the pause. The lines are followed in a list that
-    /// knows nothing of the page.
-    @Test(arguments: [8, 60, 512, 4_040])
+    /// Letters come and go in front of the lines, behind them and in them at
+    /// random, some of them by an input method. The page is looked at after each
+    /// key, and again after the pause. The lines are followed in a list that
+    /// knows nothing of the page: an addition is there for as long as its line's
+    /// own words stand in one piece. Broken, it goes at the key, and it is back
+    /// after the pause when they are whole again.
+    @Test(arguments: [8, 60, 512, 4_040, 77_077, 900_001])
     func theAdditionsStandBelowTheirLineWithEveryKey(seed: UInt64) async throws {
-        struct Line { var own: String, tail = "", below: String?; var text: String { own + tail } }
+        struct Line { var text: String, own = "", below: String? = nil, isGone = false }
         var state = seed
         func dice(_ sides: Int) -> Int {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             return Int((state >> 33) % UInt64(sides))
         }
-        let d = try await FillDesk(size: NSSize(width: 1180, height: 1000))
+        func stands(_ line: Line) -> Bool {
+            var from = line.text.startIndex
+            while let there = line.text.range(of: line.own, options: .literal, range: from..<line.text.endIndex) {
+                let isLonger = line.own.last?.isNumber == true && there.upperBound < line.text.endIndex && line.text[there.upperBound].isNumber
+                    || line.own.first?.isNumber == true && there.lowerBound > line.text.startIndex && line.text[line.text.index(before: there.lowerBound)].isNumber
+                if !isLonger { return true }
+                from = line.text.index(after: there.lowerBound)
+            }
+            return false
+        }
+        // One of the lines ends in a digit, one begins with one.
+        let note = fillInNote.replacingOccurrences(of: "8pm only", with: "8").replacingOccurrences(of: "start Jan 11, two weeks", with: "11 Jan start, two weeks")
+        let d = try await FillDesk(note, size: NSSize(width: 1180, height: 1000))
         defer { d.close() }
         try await d.fill()
-        let starts = ["start Jan 11": 0, "web app": 1, "tests after": 2, "who owns": 3], added = d.added
+        let starts = ["11 Jan": 0, "web app": 1, "tests after": 2, "who owns": 3], added = d.added
         try #require(added.count == 4)
-        var lines = fillInNote.components(separatedBy: "\n").map { line in Line(own: line, below: starts.first { line.hasPrefix($0.key) }.map { added[$0.value] }) }
+        var lines = note.components(separatedBy: "\n").map { line in Line(text: line, own: line, below: starts.first { line.hasPrefix($0.key) }.map { added[$0.value] }) }
         func text() -> String { lines.map(\.text).joined(separator: "\n") }
-        func start(_ i: Int) -> Int { lines[..<i].reduce(0) { $0 + ($1.text as NSString).length + 1 } }
-        var looked = 0
-        for step in 0..<40 {
-            let i = lines.indices.filter { lines[$0].below != nil }[dice(4)], length = (lines[i].tail as NSString).length, end = start(i) + (lines[i].own as NSString).length
-            let letter = String(UnicodeScalar(UInt8(97 + dice(26))))
-            switch dice(8) {
-            case 0, 1, 2, 3:
-                // A word of its own behind the line, or on in it.
-                let new = length == 0 ? [" ", ", "][dice(2)] + letter : letter
-                d.view.insertText(new, replacementRange: NSRange(location: end + length, length: 0))
-                lines[i].tail += new
-            case 4, 5:
-                guard length > 0 else { continue }
-                d.view.setSelectedRange(NSRange(location: end + length, length: 0))
-                d.view.deleteBackward(nil)
-                lines[i].tail.removeLast()
-            case 6:
-                guard length > 2 else { continue }
-                let at = 1 + dice(length - 1)
-                d.view.insertText("é", replacementRange: NSRange(location: end + at, length: 0))
-                lines[i].tail.insert("é", at: lines[i].tail.index(lines[i].tail.startIndex, offsetBy: at))
-            default:
-                let at = dice(length + 1), tail = lines[i].tail, cut = tail.index(tail.startIndex, offsetBy: at)
-                d.view.insertText("\n", replacementRange: NSRange(location: end + at, length: 0))
-                lines[i].tail = String(tail[..<cut])
-                lines.insert(Line(own: "", tail: String(tail[cut...]), below: nil), at: i + 1)
-            }
-            #expect(d.view.string == text(), "seed \(seed), step \(step)")
+        func start(_ i: Int) -> Int { lines[..<i].reduce(0) { $0 + $1.text.utf16.count + 1 } }
+        var looked = 0, broken = 0
+        func look(_ step: String) {
+            #expect(d.view.string == text(), "\(step)")
             d.desk.pump(0.01)
-            #expect(d.held.marks.count == 4, "seed \(seed), step \(step)")
+            #expect(d.held.marks.count == lines.count { $0.below != nil && !$0.isGone }, "\(step): \(lines.filter { $0.below != nil }.map { ($0.text, $0.isGone) })")
             for i in lines.indices {
-                guard let below = lines[i].below else { continue }
+                guard let below = lines[i].below, !lines[i].isGone else { continue }
                 let own = frame(start(i), d), next = frame(start(i + 1), d), seen = d.view.visibleRect
                 // One out of sight is not drawn.
                 guard own.minY > seen.minY, next.maxY < seen.maxY else { continue }
                 looked += 1
-                guard let chip = chips(d).first(where: { $0.mark.new.contains(below) }) else { Issue.record("seed \(seed), step \(step): \(below) is gone"); return }
-                #expect(chip.frame.minY > own.midY && chip.frame.maxY < next.midY, "seed \(seed), step \(step): \(below) at \(chip.frame), its line at \(own), the next at \(next)")
+                guard let chip = chips(d).first(where: { $0.mark.new.contains(below) }) else { Issue.record("\(step): \(below) is gone"); return }
+                #expect(chip.frame.minY > own.midY && chip.frame.maxY < next.midY, "\(step): \(below) at \(chip.frame), its line at \(own), the next at \(next)")
             }
-            if dice(3) == 0 { await d.desk.settleHeld() }
         }
-        #expect(looked > 60)
-        await d.desk.settleHeld()
+        func settle(_ step: String) async {
+            await d.desk.settleHeld()
+            for i in lines.indices { lines[i].isGone = lines[i].below != nil && !stands(lines[i]) }
+            look(step + ", after the pause")
+        }
+        /// Writes `new` for `length` letters of a line, with its list in step.
+        func write(_ new: String, _ i: Int, _ at: Int, _ length: Int = 0, composed: String? = nil) {
+            let from = lines[i].text.index(lines[i].text.startIndex, offsetBy: at), to = lines[i].text.index(from, offsetBy: length)
+            let there = NSRange(location: start(i) + lines[i].text[..<from].utf16.count, length: lines[i].text[from..<to].utf16.count)
+            if let composed {
+                d.view.setSelectedRange(there)
+                d.view.setMarkedText(composed, selectedRange: NSRange(location: composed.utf16.count, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+                let before = lines
+                lines[i].text.replaceSubrange(from..<to, with: composed)
+                // Letters of its own in between are no words of the line's yet.
+                if stands(lines[i]) || lines[i].isGone { look("seed \(seed), composing") }
+                lines = before
+                d.view.insertText(new, replacementRange: NSRange(location: NSNotFound, length: 0))
+            } else {
+                d.view.setSelectedRange(there)
+                d.view.insertText(new, replacementRange: there)
+            }
+            guard new == "\n" else {
+                lines[i].text.replaceSubrange(from..<to, with: new)
+                if lines[i].below != nil, !stands(lines[i]) { lines[i].isGone = true }
+                return
+            }
+            // The words take what belongs to them along.
+            let head = String(lines[i].text[..<from]), tail = String(lines[i].text[to...])
+            var above = lines[i], below = lines[i]
+            (above.text, below.text) = (head, tail)
+            if stands(above) { below = Line(text: tail) } else if stands(below) { above = Line(text: head) } else { below = Line(text: tail); above.isGone = true }
+            lines.replaceSubrange(i...i, with: [above, below])
+        }
+        let letters = ["a", "t", "8", "1", " ", "é", "に", "“", "(", ".", "-", "🙂", ", s", "re"]
+        for step in 0..<40 {
+            let name = "seed \(seed), step \(step)"
+            let i = lines.indices.filter { lines[$0].below != nil }[dice(4)], line = lines[i], count = line.text.count
+            // How many letters stand in front of its own words, and behind them.
+            let there = line.text.range(of: line.own, options: .literal), head = there.map { line.text.distance(from: line.text.startIndex, to: $0.lowerBound) } ?? 0, tail = there.map { line.text.distance(from: $0.upperBound, to: line.text.endIndex) } ?? 0
+            let letter = letters[dice(letters.count)], inFront = dice(2) == 0
+            switch dice(9) {
+            case 0, 1: write(letter, i, inFront ? head : count - tail)
+            case 2: write(letter, i, inFront ? 0 : count)
+            case 3: write("電話", i, inFront ? head : count - tail, composed: "でんわ")
+            case 4, 5:
+                // One letter less, in front or behind.
+                guard inFront ? head > 0 : tail > 0 else { continue }
+                write("", i, inFront ? head - 1 : count - tail, 1)
+            case 6: write("\n", i, inFront ? head : count - tail + dice(tail + 1))
+            default:
+                // Into its own words, and out again.
+                let at = head + 1 + dice(line.own.count - 1)
+                write("x", i, at)
+                broken += 1
+                look(name + ", broken")
+                if dice(2) == 0 { await settle(name + ", broken") }
+                write("", i, at, 1)
+                look(name + ", whole")
+                await settle(name + ", whole")
+            }
+            look(name)
+            if dice(3) == 0 { await settle(name) }
+        }
+        #expect(looked > 60 && broken > 2)
+        await settle("seed \(seed), at the end")
         d.held.keepTurn()
         await d.desk.settleHeld()
-        #expect(try d.file() == lines.flatMap { [$0.text] + ($0.below.map { [$0] } ?? []) }.joined(separator: "\n"), "seed \(seed)")
+        #expect(try d.file() == lines.flatMap { [$0.text] + ($0.isGone ? [] : $0.below.map { [$0] } ?? []) }.joined(separator: "\n"), "seed \(seed)")
         d.view.undoManager?.undo()
         #expect(try d.file() == text(), "seed \(seed)")
     }

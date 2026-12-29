@@ -127,7 +127,83 @@ import Testing
         #expect(try b.text() == typed)
     }
 
+    /// The same in front of them, and on both sides.
+    @Test(arguments: ["a", "re", "é", "に", "“", "(", "1", "🙂", "👨‍👩‍👧", "load ", "- ", "**", "ask", "ask ", "ask Tom", "no\n"], ["", "s", "…", " ask Tom"])
+    func whatIsTypedRightInFrontTakesNothingAway(head: String, tail: String) throws {
+        let b = TurnBench()
+        try b.put("start\nask Tom\nnext\n")
+        try add([("ask Tom", "He does.", nil)], b)
+        let typed = "start\n\(head)ask Tom\(tail)\nnext\n", turn = try #require(try b.ws.agentTurn("t-1"))
+        let mark = try #require(Workspace.agentMarks(for: path, in: typed, turns: [turn]).first)
+        #expect(!mark.isConflicted && (typed as NSString).substring(with: mark.named) == "ask Tom")
+        try b.put(typed)
+        try b.run(.keep(turn: "t-1"))
+        #expect(try b.text() == "start\n\(head)ask Tom\(tail)\nHe does.\nnext\n")
+        try b.run(.undo(turn: "t-1"))
+        #expect(try b.text() == typed)
+    }
+
+    /// The line was taken out. That the next one has the same words in it makes
+    /// it no line of theirs.
+    @Test(arguments: ["please ask Tom now", "please ask Tom", "don’t ask Tom"])
+    func theWordsOfAnotherLineAreNotTheLine(next: String) throws {
+        let b = TurnBench()
+        try b.put("start\nask Tom\n\(next)\nend\n")
+        try add([("ask Tom", "He does.", 6)], b)
+        let turn = try #require(try b.ws.agentTurn("t-1"))
+        for now in ["start\n\(next)\nend\n", "start\n\(next), I say\nend\n"] {
+            #expect(Workspace.agentMarks(for: path, in: now, turns: [turn]).allSatisfy { $0.isConflicted }, "\(now)")
+        }
+    }
+
+    /// A few letters at a time, in any script, in front of the lines, behind
+    /// them and into them. The test knows each line by its number and looks for
+    /// its words by itself: an addition waits for exactly as long as they stand
+    /// there in one piece, at the end of that line.
+    @Test(arguments: [1, 22, 333, 4_444, 55_555, 666_666])
+    func anAdditionWaitsForAsLongAsTheWordsOfItsLineStandThere(seed: UInt64) throws {
+        var random = Dice(state: seed), broken = 0, seen = 0
+        let own = ["tests after 8", "7 people come", "ask Tom", "電話する", "8", "naïve café", "٨ أيام", "payroll"], letters = ["a", "t", " ", "8", "1", "é", "\u{301}", "に", "話", "٣", "🙂", "-", ".", "“", "ask ", "Tom"]
+        func stands(_ words: String, in line: String) -> Bool {
+            let line = Array(line), words = Array(words)
+            guard line.count >= words.count else { return false }
+            return (0...(line.count - words.count)).contains { i in
+                zip(line[i...], words).allSatisfy { Array(String($0).utf8) == Array(String($1).utf8) }
+                    && !(words[0].isNumber && i > 0 && line[i - 1].isNumber) && !(words[words.count - 1].isNumber && i + words.count < line.count && line[i + words.count].isNumber)
+            }
+        }
+        for round in 0..<20 {
+            let b = TurnBench()
+            var lines = own.shuffled(using: &random)
+            let first = lines
+            try b.put((["Call"] + lines + ["end"]).joined(separator: "\n"))
+            var at = 5
+            try add(lines.map { line in defer { at += line.utf8.count + 1 }; return (line, "Below \(line).", at) }, b)
+            let turn = try #require(try b.ws.agentTurn("t-1"))
+            for step in 0..<12 {
+                let i = Int.random(in: lines.indices, using: &random), count = lines[i].count
+                let place = [0, count, Int.random(in: 0...count, using: &random)].randomElement(using: &random) ?? 0
+                let index = lines[i].index(lines[i].startIndex, offsetBy: place)
+                if Int.random(in: 0..<4, using: &random) == 0, place < count { lines[i].remove(at: index) } else { lines[i].insert(contentsOf: letters.randomElement(using: &random) ?? "", at: index) }
+                let text = (["Call"] + lines + ["end"]).joined(separator: "\n"), marks = Workspace.agentMarks(for: path, in: text, turns: [turn])
+                for (n, line) in lines.enumerated() {
+                    let mark = try #require(marks.first { $0.change == n }), isThere = stands(first[n], in: line)
+                    #expect(mark.isConflicted == !isThere, "seed \(seed), round \(round), step \(step): “\(first[n])” in “\(line)”")
+                    seen += 1
+                    guard isThere, !mark.isConflicted else { broken += 1; continue }
+                    #expect((text as NSString).substring(with: mark.named) == first[n] && line.hasSuffix((text as NSString).substring(with: mark.range)))
+                    let end = lines[...n].reduce(4) { $0 + 1 + ($1 as NSString).length }
+                    #expect(NSMaxRange(mark.range) == end, "seed \(seed), round \(round), step \(step)")
+                }
+            }
+        }
+        #expect(broken > 50 && broken < seen / 2)
+    }
+
     @Test func aLineGoesOnUnlessItSaysAnother() {
+        for (words, line) in [("8pm", "at 8pm"), ("8pm", "1 8pm"), ("ask Tom", "taskask Tom"), ("ask", "ta ask")] { #expect(Workspace.goesOn(words, in: line), "\(line)") }
+        for (words, line) in [("8pm", "18pm"), ("٨", "٣٨"), ("ask Tom", "ask  Tom")] { #expect(!Workspace.goesOn(words, in: line), "\(line)") }
+        #expect(Workspace.places(of: "8", in: "é 80 8, 8") == [5, 8])
         for (words, line) in [("at 8", "at 8pm"), ("at 8", "at 8.30"), ("at 8", "at 8…"), ("ask Tom", "ask Tom’s boss"), ("ask Tom", "ask Tom")] { #expect(Workspace.goesOn(words, in: line), "\(line)") }
         for (words, line) in [("at 8", "at 80"), ("ask Tom", "ask To"), ("ask Tom", "ask Tom\u{301}"), ("ask Tom", "Ask Tom"), ("ok 👍", "ok 👍\u{1F3FD}")] { #expect(!Workspace.goesOn(words, in: line), "\(line)") }
     }
