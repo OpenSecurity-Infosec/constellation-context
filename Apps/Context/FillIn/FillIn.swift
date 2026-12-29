@@ -59,7 +59,7 @@ enum FillIn {
             let lines = changes.count == 1 ? "1 line" : "\(changes.count) lines"
             let request = AgentEditRequest(
                 path: file.path, base: version, changes: changes, turn: "fill-" + UUID().uuidString, agent: AgentName.clean(reply.model) ?? "AI",
-                asked: asked, did: "Added what was missing below \(lines)")
+                asked: asked, did: "Added what was missing below \(lines)" + (reply.hasGap ? ". What stands near a password wasn’t sent" : ""))
             do {
                 _ = try workspace.apply(.agent(.edit(request, saving: .hold)))
             } catch AgentEditError.stale {

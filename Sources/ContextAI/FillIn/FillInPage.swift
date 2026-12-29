@@ -26,6 +26,11 @@ public struct FillInPassage: Equatable, Sendable {
     public var speaker: String?
     /// The heading it stands under.
     public var heading: String?
+    /// Counts the blocks of its note: paragraphs and lists without an empty
+    /// line in them.
+    var block = 0
+    /// On a call.
+    var isSpoken = false
 
     public init(title: String, words: String, note: String? = nil, speaker: String? = nil, heading: String? = nil) {
         (self.title, self.words, self.note, self.speaker, self.heading) = (title, words, note, speaker, heading)
@@ -44,6 +49,8 @@ public struct FillInPage: Equatable, Sendable {
     /// The title, headings and longer text, which say what the lines are about.
     /// By the number of their line.
     public private(set) var rest: [Int: String] = [:]
+    /// The line each of `spoken` begins on, and every line of a call.
+    private(set) var spokenLines: [Int] = [], callLines: Set<Int> = []
 
     /// A line longer than this is no rough note any more.
     static let longest = 240
@@ -53,7 +60,7 @@ public struct FillInPage: Equatable, Sendable {
         let lines = Self.lines(text), written = lines.map(\.text), plain = written.map { LensText.plain(Transcript.voiced($0)) }
         let kinds = Self.kinds(written)
         let calls = Transcript.find(plain, kinds: kinds, written: written)
-        spoken = calls.passages
+        (spoken, spokenLines, callLines) = (calls.passages, calls.starts, calls.lines)
         for (i, line) in lines.enumerated() where !calls.lines.contains(i) {
             switch kinds[i] {
             case .title, .heading, .long: rest[i] = plain[i]
@@ -67,6 +74,16 @@ public struct FillInPage: Equatable, Sendable {
             case .nothing, .other, .cue: break
             }
         }
+    }
+
+    /// Without these lines of the person's and these passages of the call.
+    func without(lines: Set<Int>, spoken gone: Set<Int>) -> FillInPage {
+        var out = self
+        out.rough.removeAll { lines.contains($0.number) }
+        out.rest = rest.filter { !lines.contains($0.key) }
+        out.spoken = spoken.indices.filter { !gone.contains($0) }.map { spoken[$0] }
+        out.spokenLines = spokenLines.indices.filter { !gone.contains($0) }.map { spokenLines[$0] }
+        return out
     }
 
     // MARK: - Lines
@@ -180,6 +197,8 @@ public struct FillInPage: Equatable, Sendable {
 enum Transcript {
     struct Found: Equatable {
         var passages: [FillInPassage] = []
+        /// The first line of each.
+        var starts: [Int] = []
         /// Every line that belongs to one.
         var lines: Set<Int> = []
     }
@@ -235,7 +254,10 @@ enum Transcript {
             for turn in run {
                 found.lines.formUnion(turn.lines)
                 guard turn.words.contains(where: \.isLetter) else { continue }
-                found.passages.append(FillInPassage(title: title(turn.stamp, isCounted: isCounted) + (note.map { ", in \($0)" } ?? ""), words: turn.words, note: path, speaker: turn.stamp.speaker))
+                found.starts.append(turn.lines.min() ?? 0)
+                var passage = FillInPassage(title: title(turn.stamp, isCounted: isCounted) + (note.map { ", in \($0)" } ?? ""), words: turn.words, note: path, speaker: turn.stamp.speaker)
+                passage.isSpoken = true
+                found.passages.append(passage)
             }
         }
         /// "Tom: …" without a time. Behind an empty line where there was none
@@ -443,12 +465,16 @@ extension FillInPassage {
     public static func read(_ text: String, title: String, path: String) -> [FillInPassage] {
         let lines = FillInPage.lines(text).map(\.text), plain = lines.map { LensText.plain(Transcript.voiced($0)) }, kinds = FillInPage.kinds(lines)
         let calls = Transcript.find(plain, kinds: kinds, written: lines, in: title, path: path)
-        var out = calls.passages, heading: String?, open: [String] = []
+        var out = calls.passages, heading: String?, open: [String] = [], block = 0
         func close() {
             let words = open.joined(separator: " ")
             open = []
             guard words.count(where: \.isLetter) > 2 else { return }
-            for part in pieces(words) { out.append(FillInPassage(title: title, words: part, note: path, heading: heading)) }
+            for part in pieces(words) {
+                var passage = FillInPassage(title: title, words: part, note: path, heading: heading)
+                passage.block = block
+                out.append(passage)
+            }
         }
         for (i, line) in lines.enumerated() where !calls.lines.contains(i) {
             switch kinds[i] {
@@ -471,7 +497,10 @@ extension FillInPassage {
                     open = [LensText.plain(String(cells.drop { $0 == ">" || $0 == " " }))]
                     close()
                 }
-            case .nothing, .cue: close()
+            case .cue: close()
+            case .nothing:
+                close()
+                block += 1
             }
         }
         close()

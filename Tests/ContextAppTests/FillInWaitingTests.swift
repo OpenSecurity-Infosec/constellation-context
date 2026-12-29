@@ -425,8 +425,10 @@ extension FillInTests {
         #expect(try d.file().contains("Password:\nTr0ub4dor&3x\nstart Jan 11, two weeks\nEnds Jan 22."))
     }
 
-    /// Nobody says "password" beside it, the way people talk. What goes is looked
-    /// at, with the app's own rule, and what the card shows of a source.
+    /// Nobody says "password" beside it, the way people talk. The part around it
+    /// isn't sent, and when they say it again long after, it is hidden there. What
+    /// goes is looked at, with the app's own rule, and what the card shows of a
+    /// source.
     @Test(arguments: [
         "[00:14:05] Ada: What's the wifi password?\n[00:14:09] Tom: One second.\n[00:14:12] Ada: Sure.\n[00:14:15] Tom: Let me look.\n[00:14:20] Tom: The badge desk takes SECRET until Friday.",
         "[00:14:05] Tom: The badge desk takes SECRET until Friday.\n[00:14:09] Ada: Is that the password?\n[00:14:12] Tom: Yes.",
@@ -436,7 +438,11 @@ extension FillInTests {
     ])
     func aPasswordSaidOnTheCallIsNowhere(call: String) async throws {
         for (secret, again) in [("Tr0ub4dor&3x", "TR0UB4DOR & 3X"), ("Larkspur-77", "larkspur 77")] {
-            let said = call.replacingOccurrences(of: "SECRET", with: secret).replacingOccurrences(of: "takes secret", with: "takes \(again)")
+            let later = ["Good.", "Next one.", "Who writes it down?", "I do.", "Fine.", "When is lunch?", "At noon.", "The usual place?", "Yes.", "Good.", "The badge desk takes SECRET until Friday.", "The badge desk takes secret until Friday."]
+            let more = later.enumerated().map { n, words in
+                call.hasPrefix("[") ? "\n[00:45:\(n + 10)] Tom: \(words)" : call.hasPrefix("Speaker") ? "\n\nSpeaker 2 45:\(n + 10)\n\(words)" : "\nTom: \(words)"
+            }.joined()
+            let said = (call + more).replacingOccurrences(of: "SECRET", with: secret).replacingOccurrences(of: "takes secret", with: "takes \(again)")
             // The person has it on a line of their own too, and in another note.
             let note = "Larkspur kickoff\nask about [[Badges]]\n\(secret) for the portal\n\n## Transcript\n" + said
             let reply = #"{"items": [{"line": 1, "add": [\#((1...8).map { #"{"text": "The badge desk takes it until Friday.", "from": [{"id": \#($0), "words": "The badge desk takes \#(secret) until Friday."}]}"# }.joined(separator: ","))]}]}"#
@@ -446,6 +452,8 @@ extension FillInTests {
             let sent = d.tap.sent.joined().lowercased()
             #expect(sent.contains("badge desk") && sent.contains("in may") && sent.contains("[blacked out]"))
             for word in ["tr0ub4dor", "larkspur-77", "larkspur 77"] { #expect(!sent.contains(word), "\(word)") }
+            // Not a word of the part around it.
+            for word in ["one second", "too fast", "is that", "wait.", "so [bl", "the password?", "the passcode?", "for the portal?"] { #expect(!sent.contains(word), "\(word)") }
             // The source that the card shows is what went.
             let sources = d.held.marks.flatMap(\.from)
             #expect(d.failure == nil && sources.contains { $0.words.contains("[blacked out]") } && sources.allSatisfy { !$0.words.contains(secret) && !$0.words.contains(again) })

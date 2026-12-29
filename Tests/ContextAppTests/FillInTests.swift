@@ -338,11 +338,18 @@ final class FillDesk {
         try await d.fill()
         #expect(!(d.tap.sent.last ?? "Tr0ub4dor").contains("Tr0ub4dor"))
         #expect(try d.file().contains("Tr0ub4dor&3x"))
-        let said = try await FillDesk(fillInNote + "[00:22:05] Ada: What is the password?\n[00:22:09] Tom: Tr0ub4dor&3x\n")
+        // On the call: that part of it isn't sent, and the rest is.
+        let said = try await FillDesk(fillInNote + "[00:22:01] Ada: Good.\n[00:22:03] Tom: One more thing.\n[00:22:05] Ada: What is the password?\n[00:22:09] Tom: Tr0ub4dor&3x\n[00:22:14] Tom: And sunflower for guests.\n")
         defer { said.close() }
         try await said.fill()
         let sent = try #require(said.tap.sent.last)
-        #expect(sent.contains("What is the password?") && !sent.contains("Tr0ub4dor") && said.added.count == 4)
+        #expect(!sent.contains("What is the password?") && !sent.contains("Tr0ub4dor") && !sent.contains("sunflower") && sent.contains("The jump box is mine") && said.added.count == 4)
+        #expect(said.desk.workspace.agentTurns().turns.first?.did == "Added what was missing below 4 lines. What stands near a password wasn’t sent")
+        // Only the line itself, and what is written about it.
+        let own = try await FillDesk(fillInNote.replacingOccurrences(of: "\n## Transcript", with: "wifi password is sunflower\n\n## Transcript"))
+        defer { own.close() }
+        try await own.fill()
+        #expect(own.tap.sent.last?.contains("sunflower") == false && own.tap.sent.last?.contains("is not given to you") == true && own.added.count == 4)
     }
 
     // MARK: - Asking

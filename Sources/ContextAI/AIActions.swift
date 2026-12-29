@@ -89,12 +89,17 @@ public struct TextGuard: Sendable {
     /// where one speaks of a password every word that looks like one is. The
     /// last are secrets found by somebody else.
     public var coverTogether: @Sendable (_ page: String, _ others: [[String]], _ values: [String]) -> (page: String, others: [[String]])
+    /// Whether words speak of a password, a PIN or the like, so that what is
+    /// said around them is better not sent at all.
+    public var speaksOfSecret: @Sendable (String) -> Bool
 
     public init(
         isPrivate: @escaping @Sendable (String) -> Bool, cover: @escaping @Sendable (String) -> String,
         holdsMark: @escaping @Sendable (String) -> Bool,
-        coverTogether: (@Sendable (_ page: String, _ others: [[String]], _ values: [String]) -> (page: String, others: [[String]]))? = nil
+        coverTogether: (@Sendable (_ page: String, _ others: [[String]], _ values: [String]) -> (page: String, others: [[String]]))? = nil,
+        speaksOfSecret: @escaping @Sendable (String) -> Bool = { _ in false }
     ) {
+        self.speaksOfSecret = speaksOfSecret
         self.isPrivate = isPrivate
         self.cover = cover
         self.holdsMark = holdsMark
