@@ -56,7 +56,7 @@ struct PackReader: Sendable {
     /// made goes by its first line.
     private static func name(of path: String, in vault: BaseVault) -> String {
         let name = (path as NSString).lastPathComponent
-        for end in [".excalidraw.md", ".excalidraw"] where name.lowercased().hasSuffix(end) { return String(name.dropLast(end.count)) }
+        if FileNames.isBoard(name) { return FileNames.shown(name) }
         guard name.lowercased().hasSuffix(".md") else { return name }
         let stem = String(name.dropLast(3))
         guard stem.range(of: #"^\d{4}-\d{2}-\d{2} \d{6}( \d+)?$"#, options: .regularExpression) != nil,

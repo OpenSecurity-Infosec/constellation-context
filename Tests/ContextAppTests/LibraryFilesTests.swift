@@ -197,6 +197,18 @@ enum SampleFiles {
 @Suite(.serialized) struct LibraryFilesTests {
     func pumpRunLoop(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
+    // MARK: - The title
+
+    @Test func theTitleOfABoardHasNoEndingAndTheOthersKeepTheirs() {
+        #expect(LibraryHeader.name(ofFile: "Larkspur network.excalidraw") == ("Larkspur network", "Board Larkspur network"))
+        #expect(LibraryHeader.name(ofFile: "Plan.excalidraw.md") == ("Plan", "Board Plan"))
+        for file in ["Statement of work.pdf", "check-hosts.ts", "hosts.sqlite", "hosts.csv", "VPN portal.png"] {
+            #expect(LibraryHeader.name(ofFile: file) == (file, "File \(file)"))
+        }
+        // The rest of the name is still shown for what it is.
+        #expect(LibraryHeader.name(ofFile: "a\nb.excalidraw").shown == "a b")
+    }
+
     // MARK: - The list
 
     @Test func listsFilesThatAreNotNotes() async throws {
@@ -225,6 +237,10 @@ enum SampleFiles {
         #expect(Set(desk.model.items.map(\.id)).count == desk.model.items.count)
         #expect(desk.model.folders[Workspace.baseSourceID]?.contains("Work") == true)
         #expect(desk.item("Work/hosts.csv")?.spokenFile?.hasPrefix("hosts.csv, Table, ") == true)
+        // A board goes without its ending; the others keep theirs.
+        #expect(desk.item("Work/Network.excalidraw")?.title == "Network" && desk.item("Work/Plan.excalidraw.md")?.title == "Plan")
+        #expect(desk.item("Work/Network.excalidraw")?.spokenFile?.hasPrefix("Network, Board, ") == true)
+        #expect(desk.item("Work/Scope.pdf")?.title == "Scope.pdf" && desk.item("Work/hosts.sqlite")?.title == "hosts.sqlite")
 
         // A project's text files still open as its documents.
         desk.model.source = .pad(.project("Larkspur"))

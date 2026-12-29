@@ -68,7 +68,7 @@ Typography is display only: it is attributes on the text view, and the Markdown 
 
 ## Header
 
-At rest nothing shows but the traffic lights. When the pointer is near the top edge, or a keyboard user focuses a header control, three square tiles fade in at the top right, 34 points each, 6 apart, 18 from the top and the right edge: an eye (what the AI gets), share, and more (⋯). On Clipboard and projects the pad name also shows, small and in `tertiary`, centred in the window; it opens the pad list. Scratch never shows its name.
+At rest nothing shows but the traffic lights. When the pointer is near the top edge, or a keyboard user focuses a header control, three square tiles fade in at the top right, 34 points each, 6 apart, 18 from the top and the right edge: an eye (what the AI gets), share, and more (⋯). On Clipboard and projects the pad name also shows, small and in `tertiary`, centred in the window; it opens the pad list. Scratch never shows its name. In the Library a file's name shows there with its ending (`Statement of work.pdf`, `hosts.sqlite`, `check-hosts.ts`), but a whiteboard's without it, there and in every list: Context draws a board as a page, and the ending is only how it is kept (`FileNames`).
 
 - There is no plus tile and no find tile. New Note (⌘N) and Find (⌘K) stay on their keys, in the Note menu, in the canvas's right-click menu and in ⋯.
 - Hidden, the header draws nothing at all, yet its controls stay in the accessibility tree and keep their labels (never `opacity(0)`); hit testing keeps the mouse out.

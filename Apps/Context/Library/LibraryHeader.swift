@@ -22,7 +22,8 @@ struct LibraryHeader: View {
         ZStack(alignment: .top) {
             if model.selection != nil { tiles.offset(x: side) }
             if isFile, !model.file.name.isEmpty {
-                title(TableNames.shown(model.file.name), spoken: "File \(TableNames.shown(model.file.name))")
+                let name = Self.name(ofFile: model.file.name)
+                title(name.shown, spoken: name.spoken)
             } else if !isFile, let kind = LibraryKindViews.title(for: model.selection, text: model.text) {
                 title(kind, spoken: kind)
             }
@@ -35,6 +36,12 @@ struct LibraryHeader: View {
                 .contentShape(Rectangle())
                 .gesture(WindowDragGesture())
         }
+    }
+
+    /// A board's goes without its ending, so VoiceOver says that it is one.
+    static func name(ofFile file: String) -> (shown: String, spoken: String) {
+        let shown = TableNames.shown(FileNames.shown(file))
+        return (shown, "\(FileNames.isBoard(file) ? "Board" : "File") \(shown)")
     }
 
     private func title(_ name: String, spoken: String) -> some View {

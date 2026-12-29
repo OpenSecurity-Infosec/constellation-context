@@ -15,7 +15,8 @@ struct VaultFileItem: Equatable, Sendable {
     let size: Int64
     let name: String
     let folder: String
-    /// The name without characters that would show it as something else.
+    /// The name without characters that would show it as something else, and
+    /// for a board without its ending: the sign beside it says that.
     let shownName: String
 
     /// Made off the main thread, because there can be many.
@@ -23,7 +24,7 @@ struct VaultFileItem: Equatable, Sendable {
         (self.path, self.kind, self.modified, self.size) = (path, kind, modified, size)
         name = (path as NSString).lastPathComponent
         folder = (path as NSString).deletingLastPathComponent
-        shownName = TableNames.shown(name)
+        shownName = TableNames.shown(kind == .board ? FileNames.shown(name) : name)
     }
 
     static func kindName(_ kind: DocumentKind) -> String {

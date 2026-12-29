@@ -599,8 +599,7 @@ final class FinderModel {
     /// With its ending, but for a whiteboard: the sign beside it says that.
     private nonisolated static func name(ofFile path: String, _ kind: DocumentKind) -> String {
         let name = (path as NSString).lastPathComponent
-        guard kind == .board, let ending = [".excalidraw.md", ".excalidraw"].first(where: { name.lowercased().hasSuffix($0) }), name.count > ending.count else { return name }
-        return String(name.dropLast(ending.count))
+        return kind == .board ? FileNames.shown(name) : name
     }
 }
 
