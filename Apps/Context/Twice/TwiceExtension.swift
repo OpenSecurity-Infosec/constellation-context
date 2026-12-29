@@ -69,6 +69,7 @@ final class TwiceExtension: EditorExtension {
     private var looking: Task<Void, Never>?
     private var scrolling: NSObjectProtocol?
     private var windowWatch: NSKeyValueObservation?
+    private var footWatch: NSObjectProtocol?
     /// How often the page was read, for the tests.
     private(set) var reads = 0
     /// A look at the page is due or under way.
@@ -80,7 +81,7 @@ final class TwiceExtension: EditorExtension {
     isolated deinit {
         resting?.cancel()
         looking?.cancel()
-        if let scrolling { NotificationCenter.default.removeObserver(scrolling) }
+        for watch in [scrolling, footWatch].compactMap({ $0 }) { NotificationCenter.default.removeObserver(watch) }
     }
 
     func install(textView: ContextTextView, scroll: NSScrollView) {
@@ -91,6 +92,9 @@ final class TwiceExtension: EditorExtension {
         canvas.isCovered = { [weak self] in self?.isCovered($0) ?? false }
         model.take = { [weak self] in self?.take() }
         model.refuse = { [weak self] in self?.refuse() }
+        footWatch = NotificationCenter.default.addObserver(forName: PageFoot.changed, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.footChanged() }
+        }
     }
 
     // MARK: - What the page tells it
@@ -179,7 +183,12 @@ final class TwiceExtension: EditorExtension {
         return mayStay(view) && !view.isMouseBusy && view.vim?.isMidCommand != true && !WriterExtension.isOnToken(in: text, caret: view.selectedRange().location)
     }
 
-    private func mayStay(_ view: ContextTextView) -> Bool { !view.hasMarkedText() && view.held == nil && !view.isPromptWaiting && !view.hasOffer(besides: self) }
+    private func mayStay(_ view: ContextTextView) -> Bool { !view.hasMarkedText() && view.held == nil && !view.isPromptWaiting && view.heldPage?.openEditor.hasCard != true && !view.hasOffer(besides: self) }
+
+    /// Something else came to the foot of the page, or went from it.
+    private func footChanged() {
+        if offer != nil { stayOrGo() } else if isWaiting { arm() }
+    }
 
     private func stayOrGo() {
         guard let view = textView, !mayStay(view) else { return }
@@ -275,7 +284,8 @@ final class TwiceExtension: EditorExtension {
         canvas?.place()
         let rest = TwiceWording.rest(unsure: offer.unsure.count, outOfSight: canvas?.outOfSight ?? 0)
         if model.rest != rest { model.rest = rest; overlay?.needsLayout = true }
-        overlay?.lift = scroll.contentInsets.bottom + (view.vimStatus.mode == nil ? PromptBox.bottomMargin : VimLine.height + 8)
+        // With Vim on the page ends above its line, and the bar with it.
+        overlay?.lift = scroll.contentInsets.bottom + (view.vimStatus.mode == nil ? PromptBox.bottomMargin : 8)
     }
 
     /// The new words that are drawn over the page, for the tests.
