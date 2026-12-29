@@ -71,7 +71,7 @@ public enum LineEndings {
     }
 
     /// The bytes with LF only, and for each line end whether it was CRLF.
-    private static func split(_ bytes: [UInt8]) -> (plain: [UInt8], returns: [Bool]) {
+    static func split(_ bytes: [UInt8]) -> (plain: [UInt8], returns: [Bool]) {
         var plain: [UInt8] = [], returns: [Bool] = []
         plain.reserveCapacity(bytes.count)
         for (i, byte) in bytes.enumerated() {

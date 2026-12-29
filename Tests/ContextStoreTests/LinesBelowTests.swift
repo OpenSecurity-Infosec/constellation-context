@@ -342,6 +342,178 @@ import Testing
         #expect(try b.text() == now.replacingOccurrences(of: "ask Tom", with: "ask Tom\nTwo weeks."))
     }
 
+    // MARK: - One of several
+
+    /// Adds "Tom does 0.", "Tom does 1." … below lines of the note, each named by
+    /// its place.
+    private func fill(_ lines: [String], _ chosen: [Int], _ ending: String, _ b: TurnBench) throws {
+        try b.put(lines.joined(separator: ending))
+        try b.ask(.edit(AgentEditRequest(
+            path: path, base: NoteVersion.of(try b.bytes()),
+            changes: chosen.map { i in
+                AgentReplacement(
+                    find: lines[i], replace: lines[i] + ending + "Tom does \(i).", from: [AgentSource(about: "Tom does \(i).", title: "Tom", words: "Yes.")],
+                    at: lines[..<i].reduce(0) { $0 + $1.utf8.count + ending.utf8.count })
+            }, turn: "t-1", agent: "sample-ai"), saving: .hold))
+    }
+
+    /// The line each addition is shown at, by its change. The page has \n only,
+    /// whatever the file has.
+    private func shown(_ b: TurnBench) throws -> [Int: Int] {
+        let page = LineEndings.plain(try b.text()), turn = try #require(try b.ws.agentTurn("t-1"))
+        return Dictionary(uniqueKeysWithValues: Workspace.agentMarks(for: path, in: page, turns: [turn]).filter { !$0.isConflicted }.map { mark in
+            (mark.change, (page as NSString).substring(to: NSMaxRange(mark.range)).count { $0 == "\n" })
+        })
+    }
+
+    private func lines(_ b: TurnBench) throws -> [String] { LineEndings.plain(try b.text()).components(separatedBy: "\n") }
+
+    enum Other: CaseIterable { case waits, isKept, isKeptAndTypedIn, isDropped, isTakenBack }
+
+    /// The words of the short line are in the other one too, and both were moved
+    /// and typed in. What is decided about the other one changes nothing.
+    @Test(arguments: [("- ask Tom", "Tom"), ("who owns the box? ask Tom", "ask Tom"), ("- the budget", "budget"), ("予算の話", "予算")], Other.allCases)
+    func anAdditionIsKeptWhereThePageShowsIt(pair: (other: String, short: String), other: Other) throws {
+        for ending in ["\n", "\r\n"] {
+            for isShortFirst in [false, true] {
+                let b = TurnBench(), was = isShortFirst ? ["Call", pair.short, pair.other, "end"] : ["Call", pair.other, pair.short, "end"]
+                try fill(was, [1, 2], ending, b)
+                let short = isShortFirst ? 0 : 1, long = 1 - short, mine = pair.short + "?!", theirs = pair.other + " later"
+                try b.put((isShortFirst ? ["Call", theirs, mine, "end"] : ["Call", mine, theirs, "end"]).joined(separator: ending))
+                func isAtItsLine(_ when: String) throws {
+                    let at = try shown(b)[short]
+                    #expect(try at.map { try lines(b)[$0] } == mine, "\(when), \(ending.debugDescription)")
+                }
+                try isAtItsLine("at first")
+                // Nothing more is known about the other one when it isn't shown.
+                if try shown(b)[long] != nil {
+                    switch other {
+                    case .waits: break
+                    case .isDropped: try b.run(.drop(turn: "t-1", changes: [long]))
+                    case .isKept, .isKeptAndTypedIn, .isTakenBack:
+                        try b.run(.keep(turn: "t-1", changes: [long]))
+                        #expect(try lines(b).joined(separator: "\n").contains("\(theirs)\nTom does \(long + 1)."))
+                        if other == .isKeptAndTypedIn { try b.hand("Tom does \(long + 1).", "Tom does it \(long + 1).") }
+                        if other == .isTakenBack { try b.run(.unkeep(turn: "t-1", changes: [long])) }
+                    }
+                    try isAtItsLine("\(other)")
+                }
+                let before = try lines(b), report = try b.run(.keep(turn: "t-1", changes: [short]))
+                #expect(report.conflicts.isEmpty)
+                let i = try #require(before.firstIndex(of: mine))
+                #expect(try b.text().utf8.elementsEqual((before[...i] + ["Tom does \(short + 1)."] + before[(i + 1)...]).joined(separator: ending).utf8), "\(other), \(ending.debugDescription)")
+            }
+        }
+    }
+
+    /// The short line is gone, and its words stand in the other one. The page shows
+    /// nothing for it, so Keep asks, also when only this one is asked about.
+    @Test(arguments: ["\n", "\r\n"], [false, true]) func whatThePageLeavesOutIsAskedAbout(ending: String, isOtherKept: Bool) throws {
+        let b = TurnBench()
+        try fill(["- ask Tom", "Tom", "end"], [0, 1], ending, b)
+        try b.put(["Tim?!", isOtherKept ? "- ask Tom" : "- ask Tom later", "end"].joined(separator: ending))
+        if isOtherKept {
+            #expect(try shown(b) == [0: 1])
+            try b.run(.keep(turn: "t-1", changes: [0]))
+        }
+        #expect(try shown(b).isEmpty)
+        let before = try b.bytes()
+        #expect(try b.run(.keep(turn: "t-1", changes: [1])).conflicts.count == 1)
+        #expect(try b.bytes() == before)
+    }
+
+    /// The file got other line ends than the text the additions were made for.
+    @Test(arguments: [("\n", "\r\n"), ("\r\n", "\n")]) func anAdditionHasTheLineEndsOfTheNote(ends: (was: String, now: String)) throws {
+        let b = TurnBench()
+        try fill(["Call", "ask Tom", "budget", "end"], [1, 2], ends.was, b)
+        let now = ["Call", "budget, ok", "ask Tom", "end"]
+        try b.put(now.joined(separator: ends.now))
+        #expect(try shown(b) == [1: 1, 0: 2])
+        try b.run(.keep(turn: "t-1"))
+        #expect(try b.text().utf8.elementsEqual(["Call", "budget, ok", "Tom does 2.", "ask Tom", "Tom does 1.", "end"].joined(separator: ends.now).utf8))
+        try b.run(.undo(turn: "t-1"))
+        #expect(try b.text().utf8.elementsEqual(now.joined(separator: ends.now).utf8))
+    }
+
+    /// The page has no mark at the start and one kind of line end, the file has
+    /// both and keeps them.
+    @Test func aMarkAtTheStartAndMixedLineEndsStay() throws {
+        let b = TurnBench(), now = "\u{FEFF}budget, ok\nask Tom\r\nend\n"
+        try b.put("\u{FEFF}ask Tom\r\nbudget\nend\n")
+        try b.ask(.edit(AgentEditRequest(
+            path: path, base: NoteVersion.of(try b.bytes()),
+            changes: [("ask Tom", "\r\nTom does."), ("budget", "\n40.")].map { AgentReplacement(find: $0.0, replace: $0.0 + $0.1, from: [AgentSource(about: "x", title: "Tom", words: "Yes.")]) },
+            turn: "t-1", agent: "sample-ai"), saving: .hold))
+        try b.put(now)
+        let page = "budget, ok\nask Tom\nend\n", marks = Workspace.agentMarks(for: path, in: page, turns: [try #require(try b.ws.agentTurn("t-1"))])
+        #expect(marks.map { $0.isConflicted ? "asks" : (page as NSString).substring(with: $0.range) } == ["budget, ok", "ask Tom"])
+        try b.run(.keep(turn: "t-1"))
+        #expect(try lines(b) == ["\u{FEFF}budget, ok", "40.", "ask Tom", "Tom does.", "end", ""])
+        try b.run(.undo(turn: "t-1"))
+        #expect(try b.text().utf8.elementsEqual(now.utf8))
+    }
+
+    /// Lines with the same few words come, go, move and grow, and one addition
+    /// after the other is kept, dropped or taken back. Keep writes each right
+    /// below the line the page shows it at, or asks and writes nothing, and the
+    /// others stay at theirs.
+    @Test(arguments: [5, 58, 581, 5_813, 58_132, 581_321])
+    func whateverIsDecidedTheOthersStayWhereTheyAre(seed: UInt64) throws {
+        var random = Dice(state: seed), kept = 0, alone = 0
+        func pick(_ some: [String]) -> String { some.randomElement(using: &random) ?? "" }
+        let words = ["ask Tom", "Tom", "- ask Tom", "budget", "the budget", "budget plan", "price", "- [ ] price", "8", "tests at 8", "予算", "予算の話", "web", "web app", "no Friday"]
+        for round in 0..<40 {
+            let b = TurnBench(), ending = pick(["\n", "\r\n"]), note = Array(words.shuffled(using: &random).prefix(Int.random(in: 2...7, using: &random)))
+            let chosen = note.indices.filter { _ in Bool.random(using: &random) }
+            try fill(note, chosen.isEmpty ? [0] : chosen, ending, b)
+            for step in 0..<4 {
+                var now = try lines(b)
+                for _ in 0..<Int.random(in: 1...3, using: &random) {
+                    // Of what was kept they move and change nothing, but may type in it.
+                    let i = Int.random(in: now.indices, using: &random), isAdded = now[i].hasPrefix("Tom does")
+                    switch Int.random(in: 0..<4, using: &random) {
+                    case 0, 1: if !isAdded { let line = now.remove(at: i); now.insert(line, at: Int.random(in: 0...now.count, using: &random)) }
+                    case 2: now[i] += pick([", ok", " later", "?", " with Tom", "は"])
+                    default: if !isAdded { now[i] = pick(["- ", "so ", "1. "]) + now[i] }
+                    }
+                }
+                try b.put(now.joined(separator: ending))
+                let marks = try shown(b), why: Comment = "seed \(seed), round \(round), step \(step)"
+                guard let one = marks.keys.sorted().randomElement(using: &random), let at = marks[one] else { continue }
+                alone += 1
+                let isKept = Bool.random(using: &random), added = try #require(b.ws.agentTurn("t-1")?.changes.first { $0.id == one }).replace.components(separatedBy: ending).last ?? ""
+                if isKept {
+                    let conflicts = try b.run(.keep(turn: "t-1", changes: [one])).conflicts
+                    #expect(conflicts.isEmpty, why)
+                    if conflicts.isEmpty { now.insert(added, at: at + 1); kept += 1 }
+                } else {
+                    try b.run(.drop(turn: "t-1", changes: [one]))
+                }
+                #expect(try b.text().utf8.elementsEqual(now.joined(separator: ending).utf8), why)
+                let after = try shown(b)
+                for (other, line) in marks where other != one { #expect(after[other] == (isKept && line > at ? line + 1 : line), why) }
+            }
+        }
+        #expect(kept > 20 && alone > kept)
+    }
+
+    /// Nothing is read outside a text, whatever a record says about what is decided.
+    @Test func aDamagedPlaceOfADecidedChangeIsNoPlace() throws {
+        let b = TurnBench()
+        try fill(["- ask Tom", "Tom", "end"], [0, 1], "\n", b)
+        try b.run(.drop(turn: "t-1", changes: [0]))
+        var record = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: b.record)) as? [String: Any])
+        var changes = try #require(record["changes"] as? [[String: Any]]), spot = try #require(changes[0]["spot"] as? [String: Any])
+        for (start, length) in [(-4, 9), (2, 90_000), (90_000, 3), (3, -1)] {
+            (spot["start"], spot["length"]) = (start, length)
+            (changes[0]["spot"], changes[0]["lines"]) = (spot, [spot])
+            record["changes"] = changes
+            try JSONSerialization.data(withJSONObject: record).write(to: b.record)
+            try b.put("start\n- ask Tom\nTom?!\nend")
+            #expect(try shown(b) == [1: 2])
+        }
+    }
+
     /// Two lines made one far from where either was: nobody knows which goes first.
     @Test func twoMovedLinesMadeOneAsk() throws {
         let b = TurnBench()

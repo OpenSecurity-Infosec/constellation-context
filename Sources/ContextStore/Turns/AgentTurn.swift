@@ -205,12 +205,20 @@ public struct AgentChange: Codable, Equatable, Sendable, Identifiable {
     public internal(set) var state: State
     /// Where `find` is, in one of the turn's texts.
     var spot: TextSpot
+    /// Where its line is in others of them, up to its end there, for what waits
+    /// there. Nil when it is in none, and in records written before the field
+    /// existed.
+    var lines: [TextSpot]?
 
     /// It leaves its words as they are and adds lines below them.
     var addsBelow: Bool {
         let added = replace.utf8.dropFirst(find.utf8.count)
         return replace.utf8.starts(with: find.utf8) && (added.first == 0x0A || added.starts(with: [0x0D, 0x0A]))
     }
+
+    /// Something Context found that belongs below a line of the person's. It goes
+    /// along with that line.
+    var isFilledIn: Bool { from?.isEmpty == false && addsBelow }
 
     var onlyAddsTags: Bool {
         func parts(_ text: String) -> (words: [Substring], tags: [Substring]) {
