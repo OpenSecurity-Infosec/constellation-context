@@ -10,8 +10,9 @@ extension BlackOut {
     ///   with other capitals, or with signs or spaces between its letters.
     /// - Once anything in `page` speaks of a password, a PIN, a key or a token,
     ///   every word that looks like one is blacked out, wherever it stands.
-    ///   Another note that speaks of one is only about itself. A bare "key" or
-    ///   "code" is not enough for plain numbers: a budget is none.
+    ///   Another note that speaks of one is only about itself. A bare "key",
+    ///   "secret" or "token" is not enough for plain numbers: a budget is none.
+    ///   A bare "code" is, for what stands on its line and the three below.
     /// - `Fjord!2027` looks like nothing else, whatever anybody speaks of.
     /// - `values` are secrets that somebody else found in there.
     ///
@@ -24,6 +25,7 @@ extension BlackOut {
             let sort = max(open, texts[i].hidden.isEmpty ? SecretWords.sort(in: texts[i].text) : .numbers)
             if i == 0 { open = sort }
             texts[i].hide(SecretWords.find(in: texts[i].text, sort))
+            if sort < .numbers { texts[i].hide(SecretWords.numbersNearACode(in: texts[i].text)) }
             for range in texts[i].hidden { secrets.add(String(decoding: texts[i].bytes[range], as: UTF8.self)) }
         }
         let all = texts.map { text in
@@ -181,9 +183,29 @@ enum SecretWords {
 
     /// By what is spoken of in there.
     static func sort(in text: String) -> Sort {
-        let talk = SecretTalk(text)
-        if talk.hasTerm() || talk.isOfSecret || talk.isOfCode { return .numbers }
+        let lines = text.split(whereSeparator: \.isNewline).lazy.map { SecretTalk(String($0)) }
+        if lines.contains(where: { $0.namesACode || SecretTalk.listen(to: [$0]).speak[0] }) { return .numbers }
         return speak(of: Array(text.utf8)) ? .words : .sure
+    }
+
+    /// "Did you change the code?" "To 4417, yes." Nobody can tell what code it is,
+    /// so the number beside it is hidden, and not those in the rest of the text.
+    static func numbersNearACode(in text: String) -> [Range<Int>] {
+        guard text.utf8.contains(where: isDigit) else { return [] }
+        var out: [Range<Int>] = [], start = 0, left = 0, isCounted = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            defer { start += line.utf8.count + 1 }
+            guard line.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
+            let talk = SecretTalk(String(line))
+            if talk.mentions.contains(.code) { left = 4 }
+            // "How many lines?" "4400."
+            defer { isCounted = talk.asksHowMuch }
+            guard left > 0 else { continue }
+            left -= 1
+            guard !isCounted else { continue }
+            out += find(in: String(line), .numbers).filter { range in Array(line.utf8)[range].allSatisfy(isDigit) }.map { (start + $0.lowerBound)..<(start + $0.upperBound) }
+        }
+        return out
     }
 
     /// Whether anybody speaks of a password, a PIN, a key, a token or the like,
@@ -192,7 +214,16 @@ enum SecretWords {
 
     /// Whether one of the words of `SecretShapes` is in there, of the kinds that
     /// are asked for, or one of `others`.
-    static func hasTerm(_ text: [UInt8], and others: Set<String> = [], _ isWanted: (SecretShapes.Kind) -> Bool) -> Bool {
+    static func hasTerm(_ text: [UInt8], and others: Set<String> = [], _ isWanted: (SecretShapes.Kind) -> Bool) -> Bool { firstTerm(text, and: others, isWanted) != nil }
+
+    /// Which of `words` it is, or ends with.
+    static func firstTerm(_ words: [String], _ isWanted: (SecretShapes.Kind) -> Bool) -> Int? {
+        let text = Array(words.joined(separator: " ").utf8)
+        return firstTerm(text, and: [], isWanted).map { text[..<$0].count { $0 == 0x20 } }
+    }
+
+    /// Where it ends.
+    private static func firstTerm(_ text: [UInt8], and others: Set<String>, _ isWanted: (SecretShapes.Kind) -> Bool) -> Int? {
         let bytes = Array(String(decoding: text, as: UTF8.self).lowercased().utf8)
         var word: [UInt8] = [], starts: [Bool] = [], isStart = true
         /// `end` is right behind a word.
@@ -216,16 +247,16 @@ enum SecretWords {
             starts.append(isStart)
             isStart = false
             let isEnd = i + 1 == bytes.count || !isPlain(bytes[i + 1])
-            if names(isEnd) { return true }
+            if names(isEnd) { return i }
             guard isEnd else { continue }
             if !others.isEmpty {
                 let begin = starts.lastIndex(of: true) ?? 0
-                if others.contains(String(decoding: word[begin...], as: UTF8.self)) || word[begin...].elementsEqual("fi".utf8) && word[..<begin].suffix(2).elementsEqual("wi".utf8) { return true }
+                if others.contains(String(decoding: word[begin...], as: UTF8.self)) || word[begin...].elementsEqual("fi".utf8) && word[..<begin].suffix(2).elementsEqual("wi".utf8) { return i }
             }
             // No word for a secret is longer.
             if word.count > 96 { word.removeFirst(word.count - 48); starts.removeFirst(starts.count - 48) }
         }
-        return false
+        return nil
     }
 
     /// These are ordinary words too, and no labels. Here they are enough.
@@ -327,6 +358,9 @@ enum SecretWords {
         var word = start
         while word > 0, isLetter(bytes[word - 1]) || bytes[word - 1] == 46 { word -= 1 }
         if numbered.contains(String(decoding: bytes[word..<start], as: UTF8.self).lowercased().filter { $0 != "." }) { return false }
+        // "The rent is 1450": the last few words say what is counted.
+        let sentence = bytes[..<start].suffix(60).split { [10, 13, 33, 46, 63].contains($0) }.last.map { String(decoding: $0, as: UTF8.self).lowercased() } ?? ""
+        if start > 0, ![10, 13, 33, 46, 63].contains(bytes[start - 1]), sentence.split(whereSeparator: { !$0.isLetter }).suffix(3).contains(where: { money.contains(String($0)) }) { return false }
         // The number of a caption stands alone above its time.
         if start == 0 || bytes[start - 1] == 10 {
             var line = end
@@ -337,14 +371,65 @@ enum SecretWords {
         return true
     }
 
+    /// The end of a number of four to eight digits that begins at word `i`,
+    /// together or apart: "4417", "4 4 1 7", "31, 7, 22". Nil where it counts
+    /// something or is a year, a date, an amount, a phone or the number of a
+    /// thing. `isLast` is for one that somebody answers with: then any word may
+    /// follow that is nothing to count.
+    static func number(_ i: Int, _ words: [String], isLast: Bool = false, least: Int = 4) -> Int? {
+        guard let end = digits(i, words, least: least) else { return nil }
+        guard end < words.count, words[end] != "," else { return end }
+        let next = words[end]
+        if goesOnBehindCode(next) { return end }
+        guard isLast, next.contains(where: \.isLetter), !amounts.contains(next), !money.contains(next), !SecretShapes.units.contains(next), !more.contains(next), !people.contains(next), !(next.count > 3 && next.hasSuffix("s")) else { return nil }
+        return end
+    }
+
+    /// The same, whatever stands behind it.
+    static func digits(_ i: Int, _ words: [String], least: Int = 4) -> Int? {
+        func isNumber(_ at: Int) -> Bool { words.indices.contains(at) && words[at].utf8.allSatisfy(isDigit) }
+        guard isNumber(i), !isNumber(i - 1), i == 0 || !numbered.contains(words[i - 1]) && !["$", "€", "£", "¥"].contains(words[i - 1]) && !counts.contains(words[i - 1]) else { return nil }
+        var parts = [words[i].count], end = i + 1
+        while true {
+            if isNumber(end) { parts.append(words[end].count); end += 1 } else if end < words.count, words[end] == ",", isNumber(end + 1), max(words[end + 1].count, parts[parts.count - 1]) < 3 { parts.append(words[end + 1].count); end += 2 } else { break }
+        }
+        guard (least...8).contains(parts.reduce(0, +)), parts != [4, 2, 2], parts != [3, 4], !(parts == [4] && (1950..<2040).contains(Int(words[i]) ?? 0)) else { return nil }
+        return end
+    }
+
+    /// "Four four one seven", in digits or as they are said.
+    static func saidDigits(_ i: Int, _ words: [String]) -> String? {
+        guard digitWords.contains(words[i]), i == 0 || !digitWords.contains(words[i - 1]) else { return nil }
+        let run = words[i...].prefix { digitWords.contains($0) || $0 == "," }.filter { $0 != "," }
+        return run.count > 3 ? run.joined(separator: " ") : nil
+    }
+
     /// "4417 for the card", "4417 and then the hash", and not "4417 people".
     static func goesOnBehindCode(_ word: String) -> Bool { (SecretShapes.functionWords.contains(word) || behind.contains(word)) && !amounts.contains(word) }
-    private static let behind = set("here there again please hash pound star button raute sternchen dann danach puis ensuite luego después now jetzt right okay ok hit press")
-    private static let amounts = set("a an of von per each every least most more less than un une ein eine")
+    private static let behind = set("here there again please hash pound star button raute sternchen dann danach puis ensuite y luego después now jetzt right okay ok hit press opens works gets says said works öffnet geht marche ouvre abre funciona")
+    private static let amounts = set("a an of von per pro par por each every least most more less than un une ein eine")
+
+    /// "Around 4500", "from 1200 to 3400"
+    private static let counts = set("from about around over under than nearly almost roughly plus minus up etwa ungefähr fast rund über ca knapp environ presque casi unos unas sobre")
+    private static let people = set("people leute personen personnes personas gäste stück mal kilo kilometer meter")
+    /// Where one of these is said, a number is an amount.
+    static let money = set("""
+        price prices cost costs rent budget deposit salary fee fees pay pays paid total sales sold sell revenue spend charge charges worth offer offers quote quotes invoice euro euros eur dollar dollars usd pound pounds quid franc francs chf gbp \
+        preis preise kostet kosten miete kaution gehalt zahlen zahle zahlt bezahlt umsatz verkauft angebot angebote rechnung budgets prix coûte coûtent loyer caution salaire payer paie payé vendu ventes devis offre offres facture \
+        precio cuesta cuestan alquiler fianza presupuesto sueldo pagar paga pago vendió ventas vendido oferta ofertas factura
+        """)
+    /// What somebody asks about who wants an amount, or the number of a thing.
+    static let paid = money.union(set("much many expensive viel viele teuer combien cher cuánto cuántos cuántas cuánta")), countedOrPaid = paid.union(numbered)
+    /// "A six digit code", "it wants four digits"
+    static let digitCounts = set("3 4 5 6 7 8 three four five six seven eight drei vier fünf sechs sieben acht trois quatre cinq sept huit tres cuatro cinco seis siete ocho")
+    private static let digitWords = set("""
+        zero oh one two three four five six seven eight nine double null eins zwei zwo drei vier fünf sechs sieben acht neun \
+        zéro un deux trois quatre cinq sept huit neuf cero uno dos tres cuatro cinco seis siete ocho nueve
+        """)
 
     /// What has a number and is no secret: "room 4418", "port 8443".
     private static let numbered = Set("""
-        room raum zimmer sala salle port ports ticket tickets issue issues invoice rechnung factura facture order bestellung auftrag page seite line zeile ext extension \
+        room raum zimmer sala salle port ports ticket tickets issue issues invoice inv rechnung factura facture order bestellung auftrag commande pedido page seite line zeile ext extension \
         durchwahl floor building house bus train flight flug zug build version commit pr rfc iso din error fehler status year jahr since seit until bis about around \
         über ca über approx roughly almost nearly zip plz postcode chapter section kapitel eur usd euro dollars chf gbp
         """.split(whereSeparator: \.isWhitespace).map(String.init))
@@ -436,7 +521,7 @@ enum SecretWords {
         return products.contains(name) || counted.contains(name) || months.contains(String(name.prefix(3))) && name.count <= 9 && rest.count <= 2
     }
 
-    private static func set(_ list: String) -> Set<String> { Set(list.split(whereSeparator: \.isWhitespace).map(String.init)) }
+    static func set(_ list: String) -> Set<String> { Set(list.split(whereSeparator: \.isWhitespace).map(String.init)) }
 
     /// Units that `SecretShapes` has no use for.
     private static let more = set("am pm uhr k m mio mrd bn bio g kg t km cm mm mi ft in lb oz l ml eur usd gbp chf euro euros dollar dollars w kw kwh mw v a mah hz khz mhz ghz fps dpi rpm ppm tb pb gib mib kib gbit mbit kbit mbps gbps px pt em rem vh vw µs us ns ish er ers en fach mal nights night")

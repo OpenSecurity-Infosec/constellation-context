@@ -57,7 +57,7 @@ import Testing
     }
 
     /// All that goes, or nil when nothing does.
-    private func sent(_ sample: Sample, windows: Bool = false) async throws -> String? {
+    func sent(_ sample: Sample, windows: Bool = false) async throws -> String? {
         let tap = Tap(), root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-secrets-\(UUID().uuidString)")
         let rules = await ContextWindowController.textGuard(BaseVault(root: root))
         let filler = NoteFiller(client: ModelClient(apiKey: "made-up", transport: tap), textGuard: rules)
@@ -65,7 +65,7 @@ import Testing
         return tap.seen.text
     }
 
-    private func turns(_ text: String) -> Int { text.components(separatedBy: #""words":"#).count - text.components(separatedBy: #""words": "#).count }
+    func turns(_ text: String) -> Int { text.components(separatedBy: #""words":"#).count - text.components(separatedBy: #""words": "#).count }
 
     @Test(arguments: Sample.all(said) + Sample.all(written)) func noPasswordGoes(sample: Sample) async throws {
         for one in [sample, sample.longer] {

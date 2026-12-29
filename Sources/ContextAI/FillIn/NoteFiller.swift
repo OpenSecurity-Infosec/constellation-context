@@ -169,16 +169,19 @@ public struct NoteFiller: Sendable {
         // line than its label, and be said again in every other. One that has a
         // hidden word in it gets nothing below it, for what goes there would be
         // about the password.
-        let (covered, whole, all) = hiding(note, passages.filter { !textGuard.isPrivate($0.words) })
-        // Then what stands near one is taken out, whatever was hidden in it.
-        let gone = whole.leftOut(of: covered, textGuard.speaksOfSecret), page = whole.without(lines: gone.lines, spoken: gone.spoken)
-        let away = FillInPassage.leftOut(all, textGuard.speaksOfSecret), others = all.indices.filter { !away.contains($0) }.map { all[$0] }
-        let hasGap = !gone.lines.isEmpty || !gone.spoken.isEmpty || !away.isEmpty
+        let read = passages.filter { !textGuard.isPrivate($0.words) }, tables = FillInTable.withoutSecrets(read, textGuard)
+        let (first, last) = hiding(note, tables.passages, tables.values + FillInTable.values(in: note, textGuard))
+        // Then what stands near one is taken out. That is looked for where less
+        // is hidden, for "it's sunflower" says more than "it's [blacked out]".
+        let covered = last.note, whole = last.page, all = last.passages
+        let gone = first.page.leftOut(of: first.note, textGuard), page = whole.without(lines: gone.lines, spoken: gone.spoken)
+        let away = FillInPassage.leftOut(first.passages, textGuard), others = all.indices.filter { !away.contains($0) }.map { all[$0] }
+        let hasGap = !gone.lines.isEmpty || !gone.spoken.isEmpty || !away.isEmpty || tables.passages.count < read.count
         let numbers = Self.numbers(of: page.rough, in: note, isInStep: FillInPage.lines(covered).count == FillInPage.lines(note).count)
         let labels = labels(note, textGuard.cover(note))
         let lines = page.rough.filter { numbers[$0.number] != nil && !labels.contains($0.number) && !added.contains($0.text.trimmingCharacters(in: .whitespaces)) }.prefix(Self.mostLines)
         guard !lines.isEmpty else { throw gone.lines.isEmpty ? FillInError.noLines : .onlyNearPassword }
-        guard !page.spoken.isEmpty || !others.isEmpty else { throw whole.spoken.isEmpty && all.isEmpty ? FillInError.noSources : .onlyNearPassword }
+        guard !page.spoken.isEmpty || !others.isEmpty else { throw whole.spoken.isEmpty && read.isEmpty ? FillInError.noSources : .onlyNearPassword }
 
         var request = FillInRequest(page: page, lines: Array(lines), passages: page.spoken + others, hasGap: hasGap), most = request.wantedOutput
         if let maxTokens {
@@ -214,15 +217,19 @@ public struct NoteFiller: Sendable {
         }, model: reply.model, hasGap: hasGap)
     }
 
-    /// The note and the passages of others without a secret in any of them.
-    private func hiding(_ note: String, _ passages: [FillInPassage]) -> (note: String, page: FillInPage, passages: [FillInPassage]) {
+    private typealias Hidden = (note: String, page: FillInPage, passages: [FillInPassage])
+
+    /// The note and the passages of others without `found`, the secrets from
+    /// tables, and those that show by themselves, and then without any. Both
+    /// have the same lines and passages.
+    private func hiding(_ note: String, _ passages: [FillInPassage], _ found: [String]) -> (first: Hidden, last: Hidden) {
         // The pieces of one note go together, with what stands above them.
         var notes: [Range<Int>] = []
         for i in passages.indices {
             if i > 0, passages[i].note == passages[i - 1].note { notes[notes.count - 1] = notes[notes.count - 1].lowerBound..<(i + 1) } else { notes.append(i..<(i + 1)) }
         }
         let texts = notes.map { $0.flatMap { [passages[$0].title, passages[$0].heading ?? "", passages[$0].words] } }
-        func cover(_ values: [String]) -> (note: String, page: FillInPage, passages: [FillInPassage]) {
+        func cover(_ values: [String]) -> Hidden {
             let (page, others) = textGuard.coverTogether(note, texts, values)
             var out = passages
             for (range, pieces) in zip(notes, others) where pieces.count == range.count * 3 {
@@ -233,12 +240,14 @@ public struct NoteFiller: Sendable {
             }
             return (page, FillInPage(page), out)
         }
-        let first = cover([]), page = first.page
+        // Whose name is hidden speaks no more. "Kari" is a login in many tables.
+        let names = found.isEmpty ? [] : Set((FillInPage(note).spoken + passages).compactMap { $0.speaker?.lowercased() }), found = found.filter { !names.contains($0.lowercased()) }
+        let first = cover(found), page = first.page
         // The person's own lines may ask and answer as well.
         let own = page.rough.map { ($0.number, $0.text) } + page.rest.map { ($0.key, $0.value) }
         let lines = own.sorted { $0.0 < $1.0 }.map { FillInPassage(title: "", words: $0.1) }
         let answers = answers(in: lines) + answers(in: page.spoken + first.passages) + near(lines) + near(page.spoken + first.passages)
-        return answers.isEmpty ? first : cover(answers)
+        return (first, answers.isEmpty ? first : cover(found + answers))
     }
 
     /// "What is the password?" says one, and the other says it. No line calls it
@@ -256,7 +265,9 @@ public struct NoteFiller: Sendable {
         for (i, passage) in passages.enumerated() {
             if i > 0, passage.note != passages[i - 1].note { left = 0 }
             let words = passage.words.lowercased().split { !$0.isLetter }.map(String.init)
-            let here = Set(words + zip(words, words.dropFirst()).map { $0 + " " + $1 }).filter(isName)
+            // "Pin the list to the board": to do something.
+            let named = words.indices.filter { !["it", "the", "this", "that", "them"].contains($0 + 1 < words.count ? words[$0 + 1] : "") }
+            let here = Set(named.map { words[$0] } + named.dropFirst(named.first == 0 ? 1 : 0).map { words[$0 - 1] + " " + words[$0] }).filter(isName)
             if !here.isEmpty { (names, left) = (here.sorted(), 3) }
             guard left > 0 else { continue }
             left -= 1
@@ -280,7 +291,10 @@ public struct NoteFiller: Sendable {
     /// in any place of a sentence, short ones too, the word in "the password is
     /// sunflower", and a run of plain words.
     private func near(_ passages: [FillInPassage]) -> [String] {
-        let speaks = passages.map { textGuard.speaksOfSecret($0.words) || textGuard.speaksOfSecret($0.title) }
+        var (speaks, alone, out) = textGuard.listen(to: passages)
+        for i in passages.indices where speaks[i] && !passages[i].isSpoken {
+            for line in passages[(i + 1)...].prefix(FillInLeftOut.after) where line.note == passages[i].note && !line.isSpoken { out += textGuard.values(in: line.words, below: passages[i].words) }
+        }
         func isOne(_ word: String) -> Bool {
             let line = "the password?\n" + word
             return textGuard.coverTogether(line, [], []).page != line
@@ -298,8 +312,7 @@ public struct NoteFiller: Sendable {
             known[word] = kind
             return kind
         }
-        var out: [String] = []
-        for i in FillInLeftOut.turns(speaks).sorted() {
+        for i in FillInLeftOut.turns(speaks).union(alone.indices.filter { alone[$0] }).sorted() {
             let words = passages[i].words
             // "4 4 1 7", "7-3-9-1", and no date.
             var digits = "", plain: [Substring] = []

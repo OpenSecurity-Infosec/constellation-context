@@ -31,6 +31,18 @@ public struct FillInPassage: Equatable, Sendable {
     var block = 0
     /// On a call.
     var isSpoken = false
+    /// The line of its note it begins on, and how far in that is.
+    var line = 0, indent = 0
+    /// Every heading it stands under, down from the highest.
+    var headings: [Heading] = []
+    /// The row of a table, cell by cell, and the names of the columns.
+    var cells: [String] = [], columns: [String] = []
+
+    struct Heading: Equatable, Sendable {
+        var words: String, line: Int
+        /// 1 for "#". The first of a note is its title and has 0.
+        var level: Int
+    }
 
     public init(title: String, words: String, note: String? = nil, speaker: String? = nil, heading: String? = nil) {
         (self.title, self.words, self.note, self.speaker, self.heading) = (title, words, note, speaker, heading)
@@ -106,6 +118,15 @@ public struct FillInPage: Equatable, Sendable {
             start = end + 1
         }
         return out
+    }
+
+    /// How far in a line stands, by its spaces. A tab is four.
+    static func depth(_ line: String) -> Int { line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) } }
+
+    /// 1 for "#", and for a line with "===" below it.
+    static func level(_ i: Int, _ lines: [String]) -> Int {
+        let marks = lines[i].trimmingCharacters(in: .whitespaces).prefix { $0 == "#" }.count
+        return marks > 0 ? marks : lines.indices.contains(i + 1) && lines[i + 1].contains("=") ? 1 : 2
     }
 
     private static func indent(_ line: String) -> String {
@@ -253,7 +274,7 @@ enum Transcript {
             if let above { found.lines.insert(above) }
             for turn in run {
                 found.lines.formUnion(turn.lines)
-                guard turn.words.contains(where: \.isLetter) else { continue }
+                guard turn.words.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
                 found.starts.append(turn.lines.min() ?? 0)
                 var passage = FillInPassage(title: title(turn.stamp, isCounted: isCounted) + (note.map { ", in \($0)" } ?? ""), words: turn.words, note: path, speaker: turn.stamp.speaker)
                 passage.isSpoken = true
@@ -379,7 +400,7 @@ enum Transcript {
 
     /// "Transcript", "Call transcript", "Transcript of the Larkspur call", and
     /// no heading that only speaks of one: "To do with the transcript".
-    private static func isHeading(_ line: String) -> Bool {
+    static func isHeading(_ line: String) -> Bool {
         let words = line.split { !$0.isLetter && !$0.isNumber }
         guard let at = words.firstIndex(where: { word in transcripts.contains { word.lowercased().hasSuffix($0) } }) else { return false }
         func isPlain(_ word: Substring) -> Bool {
@@ -465,36 +486,48 @@ extension FillInPassage {
     public static func read(_ text: String, title: String, path: String) -> [FillInPassage] {
         let lines = FillInPage.lines(text).map(\.text), plain = lines.map { LensText.plain(Transcript.voiced($0)) }, kinds = FillInPage.kinds(lines)
         let calls = Transcript.find(plain, kinds: kinds, written: lines, in: title, path: path)
-        var out = calls.passages, heading: String?, open: [String] = [], block = 0
+        var out = calls.passages, heading: String?, headings: [Heading] = [], open: [String] = [], begin = 0, block = 0, cells: [String] = [], columns: [String] = []
+        let starts = Dictionary(calls.starts.enumerated().map { ($1, $0) }) { first, _ in first }
         func close() {
             let words = open.joined(separator: " ")
-            open = []
+            defer { (open, cells) = ([], []) }
             guard words.count(where: \.isLetter) > 2 else { return }
             for part in pieces(words) {
                 var passage = FillInPassage(title: title, words: part, note: path, heading: heading)
-                passage.block = block
+                (passage.block, passage.line, passage.indent, passage.headings, passage.cells, passage.columns) = (block, begin, FillInPage.depth(lines[begin]), headings, cells, cells.isEmpty ? [] : columns)
                 out.append(passage)
             }
         }
-        for (i, line) in lines.enumerated() where !calls.lines.contains(i) {
+        for (i, line) in lines.enumerated() {
+            if let turn = starts[i] { (out[turn].line, out[turn].headings) = (i, headings) }
+            guard !calls.lines.contains(i) else { continue }
+            if open.isEmpty { begin = i }
+            let isRow = kinds[i] == .other && line.trimmingCharacters(in: .whitespaces).hasPrefix("|")
+            if !isRow { columns = [] }
             switch kinds[i] {
             case .heading, .title:
                 close()
+                begin = i
+                let level = kinds[i] == .title ? 0 : FillInPage.level(i, lines)
+                headings = headings.filter { $0.level < level } + [Heading(words: plain[i], line: i, level: level)]
                 let words = plain[i].drop { $0 == "#" || $0 == " " }
                 // A note that starts with a plain line may have nothing else.
                 if kinds[i] == .title, !line.hasPrefix("#"), words.count > title.count + 20 { open = [String(words)]; close() } else if String(words) != title { heading = String(words) }
             case .words where Transcript.isCaptionTime(line): close()
             case .words, .long:
-                if line.prefixMatch(of: /[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]/) != nil { close() }
+                if line.prefixMatch(of: /[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]/) != nil { close(); begin = i }
                 open.append(plain[i].replacing(/^(?:[-*+]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/, with: ""))
             case .other:
                 close()
-                let cells = line.trimmingCharacters(in: .whitespaces)
-                if cells.hasPrefix("|"), cells.contains(where: \.isLetter) {
-                    open = [cells.split(separator: "|").map { LensText.plain(String($0)) }.filter { !$0.isEmpty }.joined(separator: " | ")]
+                begin = i
+                let row = line.trimmingCharacters(in: .whitespaces)
+                if isRow, row.contains(where: { $0.isLetter || $0.isNumber }) {
+                    cells = FillInTable.cells(row)
+                    if columns.isEmpty { columns = cells }
+                    open = [cells.filter { !$0.isEmpty }.joined(separator: " | ")]
                     close()
-                } else if cells.hasPrefix(">") {
-                    open = [LensText.plain(String(cells.drop { $0 == ">" || $0 == " " }))]
+                } else if row.hasPrefix(">") {
+                    open = [LensText.plain(String(row.drop { $0 == ">" || $0 == " " }))]
                     close()
                 }
             case .cue: close()
