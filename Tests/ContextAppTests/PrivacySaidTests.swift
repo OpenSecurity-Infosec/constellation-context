@@ -122,6 +122,38 @@ import Testing
         await #expect(throws: AIActionError.blackedOutReply) { try await CopyAsker(client: client(bad), textGuard: rules).copy(for: request) }
     }
 
+    /// Said in the middle of a sentence, or noted down short: on every way the same.
+    @Test(arguments: [
+        "The password for Kari's laptop is marigold.", "Kari says that the password is marigold.", "The password has been changed to marigold.", "The password is marigold but it changes soon.",
+        "Wifi password - marigold", "Wifi password – marigold", "pass: marigold", "The password is elephant.",
+    ]) func noWordingGoesOnAnyWay(_ line: String) async throws {
+        let rules = await rules(), note = "# Halden office\n\nthe printer is on floor two\n\n\(line)\n\nKari orders paper.\n"
+        func expectNone(_ way: String, _ tap: Tap, _ place: SourceLocation = #_sourceLocation) {
+            let text = tap.seen.text
+            #expect(text.contains(BlackOut.mark) && !text.contains("marigold") && !text.contains("elephant"), "\(way): \(text)", sourceLocation: place)
+        }
+        for action in [AIAction.tidy, .compact, .summarize, .extract(project: "Halden")] {
+            let tap = Tap(reply: "All is well.")
+            #expect(!(try await AIActions(client: client(tap), textGuard: rules).propose(action, note: note, projectContext: "x")).proposed.contains(BlackOut.mark))
+            expectNone("\(action)", tap)
+        }
+        let ask = Tap(reply: "ANSWER\nYes.")
+        _ = try await NoteAsker(client: client(ask), textGuard: rules).ask(AskRequest(question: "where is the printer?", subject: AskSubject(kind: .note, text: note), along: [], earlier: []))
+        expectNone("ask", ask)
+        let copy = Tap(reply: "# Halden office\n\nPrinter on floor two.")
+        _ = try? await CopyAsker(client: client(copy), textGuard: rules).copy(for: CopyRequest(text: note, idea: .half))
+        expectNone("copy", copy)
+        let writer = Tap(reply: "ok")
+        _ = try await ModelClient(apiKey: "made-up", transport: CoveringTransport(base: writer)).complete(job: .ask, system: "s", user: note)
+        expectNone("writer", writer)
+        let vault = BaseVault(root: FileManager.default.temporaryDirectory.appendingPathComponent("ctx-said-\(UUID().uuidString)"))
+        defer { try? FileManager.default.removeItem(at: vault.root) }
+        try FileManager.default.createDirectory(at: vault.root.appendingPathComponent("Scratch"), withIntermediateDirectories: true)
+        try note.write(to: vault.root.appendingPathComponent("Scratch/Office.md"), atomically: true, encoding: .utf8)
+        let read = String(describing: try await Automation(vault: vault).call("read_note", arguments: ["path": .string("Scratch/Office.md")]))
+        #expect(read.contains(BlackOut.mark) && !read.contains("marigold") && !read.contains("elephant"), "\(read)")
+    }
+
     // MARK: - What only reads
 
     @Test func aPartDrawnRoundSendsNoneInItsWordsNorOnThePicture() async throws {
@@ -149,6 +181,10 @@ import Testing
         _ = try await ModelClient(apiKey: "made-up", transport: CoveringTransport(base: tap)).complete(job: .ask, system: "A note of Tom: sunflower opens it.", user: Self.note)
         expectHidden(tap)
         #expect(tap.seen.text == "A note of Tom: [blacked out] opens it.\n" + Self.hidden)
+        // A source came covered: nothing in the request says any more what it named.
+        let other = Tap(reply: "ok")
+        _ = try await ModelClient(apiKey: "made-up", transport: CoveringTransport(base: other, unsent: { ["sunflower"] })).complete(job: .ask, system: "The wifi password is [blacked out].", user: "Try Sunflower first.")
+        #expect(other.seen.text == "The wifi password is [blacked out].\nTry [blacked out] first.")
     }
 
     @Test func aPackAndItsQuestionShareWhatTheyName() async {
@@ -160,6 +196,10 @@ import Testing
             if case .text(let text) = part { text } else { nil }
         }
         #expect(texts == [Self.hidden, "[blacked out] opens the cellar.", "The person's question: is [blacked out] old?"])
+        // The assembler covers its items, and knows what they named.
+        let pack = PackResult(name: "Halden", clientData: false, allowedAIs: [], items: [], budget: 1_000, unsent: ["sunflower"])
+        guard case .text(let question)? = PackAsker.parts(pack, question: "is sunflower old?", cover: rules.coverAll).last else { Issue.record("no question"); return }
+        #expect(question == "The person's question: is [blacked out] old?")
     }
 
     @Test func thePersonSeesWhatAnAIGets() async {
@@ -174,5 +214,8 @@ import Testing
             + [Lens.client, .risky].map { LensRequest(lens: $0, passages: [passage], known: []).system }
             + [RowSortRequest(noun: "x", lines: ["a"], columns: []).system, FixRequest(fileName: "a", file: "a", error: "a").system]
         for text in all { #expect(BlackOut.cover(text).text == text) }
+        // The model gets words and no picture, so it is told of the mark.
+        let ask = AskRequest(question: "q", subject: subject).system
+        #expect(ask.contains("The mark \(BlackOut.mark)") && !ask.lowercased().contains("black square"))
     }
 }
