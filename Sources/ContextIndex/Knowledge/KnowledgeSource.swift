@@ -186,26 +186,38 @@ public struct SourceAsker: Sendable {
     /// stops them all, and nothing comes any more.
     public func ask(_ text: String, _ sources: [any KnowledgeSource]) -> AsyncStream<Event> {
         AsyncStream { stream in
+            // The clocks don't wait for the asking: whatever holds it up, it is
+            // said in time.
+            let asked = sources.map { source in
+                let isDone = OSAllocatedUnfairLock(initialState: false)
+                let clock = Task(priority: .userInitiated) {
+                    guard (try? await wait(limit)) != nil else { return }
+                    isDone.withLock { if !$0 { stream.yield(.late(source.card.id)) } }
+                }
+                return (source: source, isDone: isDone, clock: clock)
+            }
             // Behind the search of the Context vault, which nobody waits longer
             // for because of these.
             let work = Task(priority: .utility) {
                 await withTaskGroup(of: Void.self) { group in
-                    for source in sources { group.addTask { await one(source, text, stream) } }
+                    for (source, isDone, clock) in asked {
+                        group.addTask {
+                            await one(source, text, isDone, stream)
+                            clock.cancel()
+                        }
+                    }
                 }
                 stream.finish()
             }
-            stream.onTermination = { _ in work.cancel() }
+            stream.onTermination = { _ in
+                work.cancel()
+                asked.forEach { $0.clock.cancel() }
+            }
         }
     }
 
-    private func one(_ source: any KnowledgeSource, _ text: String, _ stream: AsyncStream<Event>.Continuation) async {
+    private func one(_ source: any KnowledgeSource, _ text: String, _ isDone: OSAllocatedUnfairLock<Bool>, _ stream: AsyncStream<Event>.Continuation) async {
         let id = source.card.id, began = now()
-        let isDone = OSAllocatedUnfairLock(initialState: false)
-        let clock = Task {
-            guard (try? await wait(limit)) != nil else { return }
-            isDone.withLock { if !$0 { stream.yield(.late(id)) } }
-        }
-        defer { clock.cancel() }
         let answer: Event
         do { answer = .answered(id, try await source.find(text), took: now() - began) } catch {
             answer = .failed(id, SourceTrouble.words(for: error))

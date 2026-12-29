@@ -111,9 +111,11 @@ final class LinkedSources {
         return (others.map(\.card) + asked, asker.ask(text, others + asked.compactMap { sources[$0.id]?.source }))
     }
 
-    /// For reading one of its notes. The key to it may be in the Keychain.
-    func vault(_ id: String) async -> (any VaultConnector)? {
-        await sources[id]?.source.vault()
+    /// For reading one of its notes, away from what everything else needs. The
+    /// key to it may be in the Keychain. No vault: it isn't linked anymore.
+    func read<Answer: Sendable>(_ id: String, _ work: @Sendable ((any VaultConnector)?) async -> Answer) async -> Answer {
+        guard let source = sources[id]?.source else { return await work(nil) }
+        return await source.read(work)
     }
 
     func folder(_ id: String) -> URL? {

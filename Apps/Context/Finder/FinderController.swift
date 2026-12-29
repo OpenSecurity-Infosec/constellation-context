@@ -46,9 +46,9 @@ final class FinderController: NSObject, NSWindowDelegate {
                 return try await index.find($0, inProject: $1, forMyAIs: $2)
             },
             load: { [weak index] item, terms in
-                if let source = item.source {
-                    let vault = await linked?.vault(source.id)
-                    return await FinderPreview.load(item, from: vault, source, registry: index?.registry ?? .standard, terms: terms)
+                if let source = item.source, let linked {
+                    let registry = index?.registry ?? .standard
+                    return await linked.read(source.id) { await FinderPreview.load(item, from: $0, source, registry: registry, terms: terms) }
                 }
                 guard let index, let root = index.vaultRoot else {
                     return FinderPreview(path: item.path, title: item.name, detail: item.spokenDay, body: .facts(""))
