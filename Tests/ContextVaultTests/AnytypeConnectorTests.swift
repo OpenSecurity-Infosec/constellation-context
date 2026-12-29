@@ -30,7 +30,43 @@ import Testing
     }
 
     @Test func passesConnectorConformance() async throws {
-        try await checkConnectorConformance(connector(FakeAnytype()))
+        let fake = FakeAnytype()
+        try await checkConnectorConformance(connector(fake), app: SourceApp(
+            write: { ref, body, date in fake.change(ref.noteID) { ($0.markdown, $0.modified) = (body, date) } },
+            delete: { fake.remove($0.noteID) }))
+    }
+
+    /// The page still has the old value, and would send it back.
+    @Test func aPropertyChangedInAnytypeIsAConflictToo() async throws {
+        let fake = FakeAnytype(), c = connector(fake), ref = VaultNoteRef(vaultID: "anytype-test", noteID: "obj-rich")
+        fake.add(richObject())
+        var note = try await c.read(ref)
+        note.document.body += "Typed.\n"
+        func finish(_ object: inout FakeAnytype.Object) { object.properties[0].value = object.properties[0].options[1] }
+        fake.change("obj-rich", finish)
+        await #expect(throws: VaultError.conflict) { try await c.write(note) }
+        #expect(fake.requests.allSatisfy { $0.method != "PATCH" })
+
+        // In the moment before a change arrives nobody can tell, but the next write does.
+        note = try await c.read(ref)
+        note.document.body += "Typed.\n"
+        fake.beforeNextPatch = { $0.properties[4].value = 5.0 }
+        note = try await c.write(note)
+        #expect(fake.object("obj-rich")?.markdown.hasSuffix("Typed.\n") == true)
+        note.document.body += "More.\n"
+        note.document.setValue("3", for: "estimate")
+        await #expect(throws: VaultError.conflict) { try await c.write(note) }
+        #expect(fake.object("obj-rich")?.properties[4].value as? Double == 5)
+    }
+
+    @Test func anArchivedObjectIsNotWrittenTo() async throws {
+        let fake = FakeAnytype(), c = connector(fake)
+        fake.add(richObject())
+        var note = try await c.read(VaultNoteRef(vaultID: "anytype-test", noteID: "obj-rich"))
+        note.document.body += "Typed.\n"
+        fake.change("obj-rich") { $0.archived = true }
+        await #expect(throws: VaultError.notFound) { try await c.write(note) }
+        #expect(fake.requests.allSatisfy { $0.method != "PATCH" })
     }
 
     @Test func linkingTradesTheCodeForAKey() async throws {

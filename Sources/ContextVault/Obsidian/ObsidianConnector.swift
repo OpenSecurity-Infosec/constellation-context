@@ -6,8 +6,8 @@ import os
 ///
 /// Rules: hidden folders (`.obsidian/`, `.trash/`, `.git/`) are never
 /// listed or written; an unchanged note is never rewritten; a write
-/// whose file changed on disk since it was read is refused as a
-/// conflict; paths that escape the vault are refused.
+/// whose file no longer holds what was read is refused as a conflict,
+/// whatever its date says; paths that escape the vault are refused.
 public struct ObsidianConnector: VaultConnector {
     private let index = ListingIndex()
     public let id: String
@@ -16,6 +16,8 @@ public struct ObsidianConnector: VaultConnector {
     /// because one that is gone can take minutes to say so.
     public var root: URL { place.root }
     private let place: Place
+    /// Tests come in between here.
+    var swap: @Sendable (URL, URL) -> Int32 = VaultFile.swap
     public var kind: VaultKind { .obsidian }
 
     public init(id: String, displayName: String, root: URL) {
@@ -123,35 +125,95 @@ public struct ObsidianConnector: VaultConnector {
     public func file(of ref: VaultNoteRef) -> URL? { try? fileURL(for: ref.noteID) }
 
     public func read(_ ref: VaultNoteRef) async throws -> VaultNote {
-        let url: URL, text: String
-        do {
-            url = try fileURL(for: ref.noteID)
-            text = try String(contentsOf: url, encoding: .utf8)
-        } catch VaultError.notFound, CocoaError.fileReadNoSuchFile {
-            // On a disk that is not there now, no note is known to be gone.
-            try ensureRoot()
-            throw VaultError.notFound
-        } catch {
-            throw VaultError.unavailable("Could not read that note. Check the vault folder's permissions.")
-        }
-        return VaultNote(
-            ref: VaultNoteRef(vaultID: id, noteID: ref.noteID),
-            document: MarkdownDocument(parsing: text),
-            modified: Self.modificationDate(url),
-            name: url.deletingPathExtension().lastPathComponent
-        )
+        let url: URL
+        do { url = try fileURL(for: ref.noteID) } catch { throw try gone() }
+        let data = try data(at: url)
+        guard let text = String(validating: data, as: UTF8.self) else { throw Self.unreadable }
+        let document = MarkdownDocument(parsing: data.starts(with: Self.mark) ? String(text.unicodeScalars.dropFirst()) : text)
+        return note(ref, document, data, at: url)
     }
 
     @discardableResult
     public func write(_ note: VaultNote) async throws -> VaultNote {
-        let url = try fileURL(for: note.ref.noteID)
-        guard let disk = try? String(contentsOf: url, encoding: .utf8) else { throw VaultError.notFound }
-        if disk == note.document.text { return try await read(note.ref) }
-        if let readAt = note.modified, let now = Self.modificationDate(url), now > readAt.addingTimeInterval(0.001) {
-            throw VaultError.conflict
+        let url: URL
+        do { url = try fileURL(for: note.ref.noteID) } catch { throw try gone() }
+        // Behind a link is another note, or a place where nothing is written.
+        guard relativePath(url)?.split(separator: "/").contains(where: { $0.hasPrefix(".") }) == false else { throw VaultError.notFound }
+        guard (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) == nil else { throw Self.isLink }
+        let disk = try data(at: url)
+        let new = (disk.starts(with: Self.mark) ? Data(Self.mark) : Data()) + Data(note.document.text.utf8)
+        if disk != new {
+            guard note.version == VaultNote.version(disk) else { throw VaultError.conflict }
+            try replace(disk, with: new, at: url)
         }
-        try write(note.document.text, to: url)
-        return try await read(note.ref)
+        return self.note(note.ref, note.document, new, at: url)
+    }
+
+    /// The byte order mark some editors put first. It is no part of the text,
+    /// and a file that has one keeps it.
+    private static let mark: [UInt8] = [0xEF, 0xBB, 0xBF]
+    private static let unreadable = VaultError.unavailable("Could not read that note. Check the vault folder's permissions.")
+    private static let isLink = VaultError.unsupported("This note’s file is a link to another one now, so Context doesn’t save to it.")
+
+    private func note(_ ref: VaultNoteRef, _ document: MarkdownDocument, _ data: Data, at url: URL) -> VaultNote {
+        VaultNote(
+            ref: VaultNoteRef(vaultID: id, noteID: ref.noteID), document: document, modified: Self.modificationDate(url),
+            name: url.deletingPathExtension().lastPathComponent, version: VaultNote.version(data))
+    }
+
+    /// On a disk that is not there now, no note is known to be gone.
+    private func gone() throws -> VaultError {
+        try ensureRoot()
+        return .notFound
+    }
+
+    private func data(at url: URL) throws -> Data {
+        do { return try Data(contentsOf: url) } catch CocoaError.fileReadNoSuchFile { throw try gone() } catch { throw Self.unreadable }
+    }
+
+    /// Puts `new` in the place of `old`, and only of `old`: the two files change
+    /// places, and what comes out is looked at. Anything else goes back, so a
+    /// save of another program in this very moment stays too. (One that writes
+    /// into the file it has open, and not a new one, can still come too late.)
+    private func replace(_ old: Data, with new: Data, at url: URL) throws {
+        let failed = VaultError.unavailable("Could not write \(url.lastPathComponent). Check the vault folder's permissions.")
+        guard let draft = try? VaultFile.draft(
+            new, for: url.deletingPathExtension().lastPathComponent, in: url.deletingLastPathComponent(),
+            like: url, version: String(VaultNote.version(old).prefix(16))
+        ) else { throw failed }
+        func out() -> Data? { try? Data(contentsOf: draft) }
+        switch swap(draft, url) {
+        case 0: break
+        case ENOTSUP, EINVAL:
+            // Some network and USB disks can't.
+            let isSame = (try? Data(contentsOf: url)) == old
+            if isSame, rename(draft.path, url.path) == 0 { return }
+            unlink(draft.path)
+            throw isSame ? failed : VaultError.conflict
+        case let error:
+            unlink(draft.path)
+            throw error == ENOENT ? try gone() : failed
+        }
+        var found = out(), put: Data? = new
+        if found == old {
+            unlink(draft.path)
+            return
+        }
+        // Should yet another version come out by that, the latest has to be
+        // there in the end.
+        for _ in 0..<50 {
+            guard swap(draft, url) == 0 else {
+                try? VaultFile.move(draft, to: url)
+                break
+            }
+            guard let next = out() else { break }
+            if next == put {
+                unlink(draft.path)
+                break
+            }
+            (put, found) = (found, next)
+        }
+        throw VaultError.conflict
     }
 
     public func create(title: String, body: String) async throws -> VaultNote {
@@ -230,14 +292,6 @@ public struct ObsidianConnector: VaultConnector {
             out.append(url)
         }
         return out
-    }
-
-    private func write(_ text: String, to url: URL) throws {
-        do {
-            try text.write(to: url, atomically: true, encoding: .utf8)
-        } catch {
-            throw VaultError.unavailable("Could not write \(url.lastPathComponent). Check the vault folder's permissions.")
-        }
     }
 
     static func modificationDate(_ url: URL) -> Date? {
