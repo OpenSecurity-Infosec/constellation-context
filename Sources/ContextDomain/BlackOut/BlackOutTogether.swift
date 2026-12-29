@@ -214,7 +214,16 @@ enum SecretWords {
 
     /// Whether one of the words of `SecretShapes` is in there, of the kinds that
     /// are asked for, or one of `others`.
-    static func hasTerm(_ text: [UInt8], and others: Set<String> = [], _ isWanted: (SecretShapes.Kind) -> Bool) -> Bool {
+    static func hasTerm(_ text: [UInt8], and others: Set<String> = [], _ isWanted: (SecretShapes.Kind) -> Bool) -> Bool { firstTerm(text, and: others, isWanted) != nil }
+
+    /// Which of `words` it is, or ends with.
+    static func firstTerm(_ words: [String], _ isWanted: (SecretShapes.Kind) -> Bool) -> Int? {
+        let text = Array(words.joined(separator: " ").utf8)
+        return firstTerm(text, and: [], isWanted).map { text[..<$0].count { $0 == 0x20 } }
+    }
+
+    /// Where it ends.
+    private static func firstTerm(_ text: [UInt8], and others: Set<String>, _ isWanted: (SecretShapes.Kind) -> Bool) -> Int? {
         let bytes = Array(String(decoding: text, as: UTF8.self).lowercased().utf8)
         var word: [UInt8] = [], starts: [Bool] = [], isStart = true
         /// `end` is right behind a word.
@@ -238,16 +247,16 @@ enum SecretWords {
             starts.append(isStart)
             isStart = false
             let isEnd = i + 1 == bytes.count || !isPlain(bytes[i + 1])
-            if names(isEnd) { return true }
+            if names(isEnd) { return i }
             guard isEnd else { continue }
             if !others.isEmpty {
                 let begin = starts.lastIndex(of: true) ?? 0
-                if others.contains(String(decoding: word[begin...], as: UTF8.self)) || word[begin...].elementsEqual("fi".utf8) && word[..<begin].suffix(2).elementsEqual("wi".utf8) { return true }
+                if others.contains(String(decoding: word[begin...], as: UTF8.self)) || word[begin...].elementsEqual("fi".utf8) && word[..<begin].suffix(2).elementsEqual("wi".utf8) { return i }
             }
             // No word for a secret is longer.
             if word.count > 96 { word.removeFirst(word.count - 48); starts.removeFirst(starts.count - 48) }
         }
-        return false
+        return nil
     }
 
     /// These are ordinary words too, and no labels. Here they are enough.
@@ -420,7 +429,7 @@ enum SecretWords {
 
     /// What has a number and is no secret: "room 4418", "port 8443".
     private static let numbered = Set("""
-        room raum zimmer sala salle port ports ticket tickets issue issues invoice rechnung factura facture order bestellung auftrag page seite line zeile ext extension \
+        room raum zimmer sala salle port ports ticket tickets issue issues invoice inv rechnung factura facture order bestellung auftrag commande pedido page seite line zeile ext extension \
         durchwahl floor building house bus train flight flug zug build version commit pr rfc iso din error fehler status year jahr since seit until bis about around \
         über ca über approx roughly almost nearly zip plz postcode chapter section kapitel eur usd euro dollars chf gbp
         """.split(whereSeparator: \.isWhitespace).map(String.init))

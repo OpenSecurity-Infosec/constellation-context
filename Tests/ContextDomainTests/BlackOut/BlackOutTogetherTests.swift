@@ -152,6 +152,30 @@ import Testing
         #expect(speak("Did they send the code?", "No.", "Fine.", "Next point.", "The hall.", "4417.") == Array(repeating: false, count: 6))
     }
 
+    /// Where nobody asks for a password and nobody says one, it is only talk, and
+    /// nothing of that is hidden.
+    @Test(arguments: ["I forgot my password.", "The password policy changes in May.", "J'ai oublié mon mot de passe.", "He olvidado la contraseña.", "Die Passwortrichtlinie ist neu.", "Someone pasted a password into the chat."])
+    func withoutAValueItIsOnlyTalk(line: String) {
+        let talk = BlackOut.speaksOfSecret([line, "Again?", "Check spam.", "It is changing in May.", "Encore, otra vez, schon wieder."])
+        #expect(!talk.speak.contains(true) && talk.values.isEmpty, "\(talk.values)")
+        let said = BlackOut.speaksOfSecret([line, "Again?", "It's foxglove now."])
+        #expect(said.speak[0] && said.values == ["foxglove"], "\(said.values)")
+    }
+
+    @Test func aTokenSomebodyWantsOrHasIsNamedByItsNumber() {
+        func values(_ turns: String...) -> [String] { BlackOut.speaksOfSecret(turns).values }
+        for line in ["Read me the token.", "Here's the token.", "I need the secret.", "The token refreshed."] { #expect(values(line, "Sure, 482913.") == ["482913"], "\(line)") }
+        #expect(values("The token refresh is slow.", "We have 3400 on the list.").isEmpty)
+    }
+
+    /// Somebody who never comes to a full stop: what stands beside each other is
+    /// read all the same, wherever it is cut.
+    @Test(arguments: [0, 150, 176, 188, 199, 200, 377]) func aSentenceWithoutAnEnd(before: Int) {
+        let talk = Array(repeating: "and", count: before).joined(separator: " "), more = Array(repeating: "so", count: 300).joined(separator: " ")
+        #expect(BlackOut.speaksOfSecret(["\(talk) the password is foxglove \(more)", "Right."]).values.contains("foxglove"))
+        #expect(BlackOut.speaksOfSecret(["\(talk) the gate code is 4417 \(more)", "Right."]).values.contains("4417"))
+    }
+
     /// Nobody can tell what code it is: then only the number beside it is hidden.
     @Test func aBareCodeHidesTheNumberBesideIt() {
         let page = "Did you change the code, Tom?\nTo 4417, yes.\nThe rent is 1450.\n\nFine.\nlater\nlater\nTake 5528 then."
