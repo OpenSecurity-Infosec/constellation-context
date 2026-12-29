@@ -92,9 +92,9 @@ read or add, and change nothing that is there.
   most 64 characters). Any program the person runs could use another AI's name,
   or write the files itself. An AI without a name only reads. The first name of
   a connection counts until it ends.
-- **Passwords.** `read_note` shows `[blacked out]`, and an edit holding that
-  mark is refused. Words that reach into a password are "not in the note",
-  so it can't be guessed letter by letter, and it can't be changed. An edit that
+- **Passwords.** `read_note` shows `[blacked out]`, also for a plain word where the
+  note says that it is one, and an edit holding that mark is refused. Words that
+  reach into a password are "not in the note", so it can't be guessed letter by letter, and it can't be changed. An edit that
   would make Context stop recognizing one, by changing "Password:" beside it,
   is refused, and an undo that would do it is left to the person. This is
   checked when the AI asks. It isn't checked again when the person keeps a waiting edit.
