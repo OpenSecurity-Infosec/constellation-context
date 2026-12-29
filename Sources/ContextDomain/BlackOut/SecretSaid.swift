@@ -188,8 +188,12 @@ struct SecretSaid {
         var range: Range<Int>
         /// What parts it from the next one.
         var next = Break.none
+        /// And that is a dash: "password - sunflower".
+        var isBeforeDash = false
         var asks = false
         var isCapital = false
+        /// "PIN", "TLS"
+        var isShortName = false
         /// Not a word of Context's own mark.
         var isMark = false
         /// The word behind a mark, where the text has it still: with it "four four
@@ -243,7 +247,7 @@ struct SecretSaid {
         }
         if out.speaker == nil, let colon = words.prefix(4).firstIndex(where: { $0.next != .none }), words[colon].next == .colon, words.count > colon + 1,
            words[...colon].allSatisfy({ !$0.text.contains(where: \.isNumber) && !$0.isCode }), isTimed || words[...colon].allSatisfy({ (65...90).contains(bytes[$0.range.lowerBound]) || bytes[$0.range.lowerBound] >= 128 }),
-           !SecretTalk.namesOne(words[...colon].map(\.text)) {
+           !SecretTalk.namesOne(words[...colon].map(\.text)), !["pass", "clave"].contains(words[0].text) {
             out.speaker = words[...colon].map(\.text).joined(separator: " ")
             words.removeFirst(colon + 1)
         }
@@ -278,6 +282,7 @@ struct SecretSaid {
         while at < range.upperBound {
             if let kind = gap(b, at, range.upperBound) {
                 if kind.kind != .none { parts(kind.kind) }
+                if kind.count == 3, b[at] == 0xE2, b[at + 1] == 0x80, (0x90...0x95).contains(b[at + 2]), at > 0, b[at - 1] == 32, at + 3 < range.upperBound, b[at + 3] == 32, let last = out.indices.last { out[last].isBeforeDash = true }
                 at += kind.count
                 continue
             }
@@ -304,6 +309,7 @@ struct SecretSaid {
             guard from < to else {
                 // "password = x", "password - x"
                 if b[start..<at].contains(where: { $0 == 61 || $0 == 58 }) { parts(.colon) } else { parts(kind == .end ? .end : .comma) }
+                if b[start..<at].allSatisfy({ $0 == 45 }), let last = out.indices.last { out[last].isBeforeDash = true }
                 if asks, let last = out.indices.last { out[last].asks = true }
                 continue
             }
@@ -329,6 +335,7 @@ struct SecretSaid {
 
     private static func word(_ b: [UInt8], _ range: Range<Int>) -> Word {
         var out = Word(text: String(decoding: b[range], as: UTF8.self).lowercased(), range: range, isCapital: b[range.lowerBound] < 97)
+        out.isShortName = range.count < 5 && b[range].allSatisfy { (65...90).contains($0) }
         let before = range.lowerBound > 0 ? b[range.lowerBound - 1] : 32, behind = range.upperBound < b.count ? b[range.upperBound] : 32
         out.isCode = before == 91 && behind == 93 || [96, 35, 36, 47, 46, 95, 64, 92].contains(before) || [96, 40, 95, 92].contains(behind) || b[range].contains { [95, 47, 92, 61, 46, 123, 37].contains($0) }
         // "2026-03-14"

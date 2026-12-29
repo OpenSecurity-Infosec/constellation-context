@@ -119,6 +119,8 @@ struct SaidReader {
         var out: [Name] = [], start = 0
         let all = Set(words.map(\.text)), hasNetwork = !all.isDisjoint(with: SecretTalk.networks) || all.contains("fi")
         let hasUser = hasNetwork || !all.isDisjoint(with: SecretTalk.users)
+        // "Pass: sunflower", and no "Pass: 3, fail: 2"
+        let isShortLabel = words.count == 2 && words[0].next == .colon && isClear(1)
         while start < words.count {
             // What a comma parts is no one name.
             let end = (words[start...].firstIndex { $0.next != .none } ?? words.count - 1) + 1
@@ -127,7 +129,7 @@ struct SaidReader {
                 let term = SecretWords.firstTerm(words[at..<end].map(\.text)) { [.password, .phrase, .pin].contains($0) }.map { $0 + at }
                 let other = (at..<end).first { i in
                     let word = words[i].text
-                    return SecretTalk.alone.contains(word) || ["phrase", "frase"].contains(word) && talk.isSure || Self.logins.contains(word) || ["pass", "clave"].contains(word) && hasUser
+                    return SecretTalk.alone.contains(word) || ["phrase", "frase"].contains(word) && talk.isSure || Self.logins.contains(word) || ["pass", "clave"].contains(word) && (hasUser || i == 0 && isShortLabel)
                         || SecretTalk.keys.contains(word) && i > start && (SecretTalk.networks.contains(words[i - 1].text) || words[i - 1].text == "fi") || word.hasPrefix("wlan-schl")
                         || SecretTalk.codes.contains(word) && talk.isSure
                 }
@@ -149,10 +151,11 @@ struct SaidReader {
         let n = name.at
         if !isGeneral(n) {
             if words[n].next == .colon { return n + 1 < end ? both(n + 1, name.kind, isMany: false, lines) : [] }
-            if let value = reversed(n) { return [value] }
+            if let value = behindDash(name) ?? reversed(n) ?? beforeVerb(name) { return [value] }
             if let link = link(behind: n, before: end, isLogin: name.kind == .login) {
-                let found = both(link + 1, name.kind, isMany: SaidWords.areMany.contains(words[link].text), lines)
+                let isMany = SaidWords.areMany.contains(words[link].text), found = both(link + 1, name.kind, isMany: isMany, lines)
                 if !found.isEmpty { return found }
+                if name.kind == .password, !isMany, SaidWords.links.contains(words[link].text), let value = clearest(link + 1) { return [value] }
             }
         }
         // "It wants a password, put Quarry!Lamp9 for now."
@@ -172,6 +175,42 @@ struct SaidReader {
         return clause.prefix(4).contains(where: SaidWords.anyOne.contains) || clause.contains(where: SaidWords.when.contains) || SecretTalk.isCompound(words[n].text)
     }
 
+    /// "The password is elephant.": one word more and the sentence is over. Then
+    /// any noun is one. So are the four plain words of a passphrase.
+    private func clearest(_ start: Int) -> Range<Int>? {
+        var i = start
+        while i < words.count, SaidWords.fillers.contains(words[i].text), words[i].next == .none { i += 1 }
+        guard i < words.count else { return nil }
+        let end = (words[i...].firstIndex { $0.next != .none } ?? words.count - 1) + 1, some = words[i..<end]
+        guard end == words.count || words[end - 1].next == .end, some.allSatisfy({ !$0.isMark && !$0.isCall && !$0.isCode && $0.text.allSatisfy(\.isLetter) }) else { return nil }
+        // "PII" and "TLS" are no nouns.
+        if some.count == 1 { return SaidWords.mayBeNoun(words[i].text) && !words[i].isShortName && !people.contains(words[i].text) ? i..<end : nil }
+        let isPhrase = (4...12).contains(some.count) && some.allSatisfy { $0.text.count > 2 && !SecretShapes.functionWords.contains($0.text) } && some.count { SaidWords.mayBeOne($0.text) } > 2
+        return isPhrase ? i..<end : nil
+    }
+
+    /// "Wifi password - sunflower", "Password for the shop – sunflower": a label
+    /// with a dash, and one word that ends the line.
+    private func behindDash(_ name: Name) -> Range<Int>? {
+        let n = name.at
+        guard name.kind == .password, let dash = words[n...].firstIndex(where: \.isBeforeDash), dash + 2 == words.count, dash < 7, isClear(dash + 1) else { return nil }
+        // "Wifi password (guest) - sunflower"
+        guard dash == n || words[n].next == .comma && dash - n < 3 || words[n].next == .none && SecretTalk.links.contains(words[n + 1].text) && words[(n + 1)..<dash].allSatisfy({ $0.next == .none }) else { return nil }
+        // "Weak password - Larkspur", "Kari has the password - great"
+        let isSaid = words[...dash].contains { word in
+            [SaidWords.links, SaidWords.changing, SaidWords.pronouns, SaidWords.has, SecretTalk.talk, SecretTalk.things, SecretTalk.orders, SecretTalk.giving, SecretTalk.having, SecretTalk.needing, SecretTalk.cannot, SecretTalk.weak].contains { $0.contains(word.text) } || word.text.count > 4 && word.text.hasSuffix("ed")
+        }
+        return isSaid || words[..<n].contains { $0.next != .none } ? nil : (dash + 1)..<(dash + 2)
+    }
+
+    /// "Kari sagt, dass das Passwort Sonnenblume ist."
+    private func beforeVerb(_ name: Name) -> Range<Int>? {
+        let n = name.at
+        guard name.kind == .password, n + 2 < words.count, words[n].next == .none, words[n + 1].next == .none, ["ist", "war", "lautet"].contains(words[n + 2].text), isEnd(n + 2), isClear(n + 1),
+              words[..<n].reversed().prefix(while: { $0.next == .none }).contains(where: { ["dass", "weil"].contains($0.text) }) else { return nil }
+        return (n + 1)..<(n + 2)
+    }
+
     /// Where "is" stands for the name at `n`, or "to" in "we changed the password
     /// to".
     private func link(behind n: Int, before end: Int, isLogin: Bool) -> Int? {
@@ -181,7 +220,13 @@ struct SaidReader {
         guard words[n].next == .none else { return nil }
         let isChanged = words[..<n].contains { SaidWords.changing.contains($0.text) }
         for i in (n + 1)..<min(end, n + 9) {
-            let word = words[i].text
+            let word = words[i].text, isJoined = words[i].next == .none
+            // "The password for Kari's laptop is": that is no "is".
+            if word == "s", i > n + 1, isJoined { continue }
+            // "Has been changed to", "got changed to"
+            if SaidWords.has.contains(word), i == n + 1 || SaidWords.has.contains(words[i - 1].text), isJoined, i + 1 < end,
+               [SaidWords.has, SaidWords.justNow, SaidWords.changing].contains(where: { $0.contains(words[i + 1].text) }) { continue }
+            if SaidWords.justNow.contains(word), SaidWords.has.contains(words[i - 1].text), isJoined { continue }
             if SaidWords.links.contains(word) {
                 // "The password is set to X", "was changed to X"
                 return i + 2 < end && SaidWords.changing.contains(words[i + 1].text) && SaidWords.to.contains(words[i + 2].text) ? i + 2 : i
@@ -217,9 +262,11 @@ struct SaidReader {
         // "Tom, sunflower", "tom / sunflower", "tom and sunflower"
         let isPair = start + 2 < words.count && words[start].next != .end && (SecretTalk.joining.contains(words[start + 1].text) || words[start + 1].text == "/")
         let last = isPair ? start + 2 : start + 1
-        guard isPair || kind == .login && last + 1 == words.count && words[start].next == .comma, isClear(last), isEnd(last) else { return kind == .login ? [] : one() }
+        // "Credentials: PhD, Stanford" is no login, "tom, sunflower" is one.
+        guard isPair || kind == .login && last + 1 == words.count && words[start].next == .comma && !words[start].isCapital, isClear(last), isEnd(last) else { return kind == .login ? [] : one() }
         guard kind == .login else { return isClear(start) ? [start..<(start + 1), last..<(last + 1)] : [] }
-        return SaidWords.mayBeUser(words[start].text) ? [last..<(last + 1)] : []
+        // "Login: Google / Apple"
+        return SaidWords.mayBeUser(words[start].text) && !(SaidWords.signIns.contains(words[start].text) && SaidWords.signIns.contains(words[last].text)) ? [last..<(last + 1)] : []
     }
 
     /// One word that is no word of any language or none that is said of
@@ -231,7 +278,7 @@ struct SaidReader {
         guard i < words.count, words[i].next != .colon else { return nil }
         if isStrong(i) { return isEnd(i) ? i..<(i + 1) : nil }
         var end = i
-        while end < words.count, end < i + 5, isClear(end) { end += 1; if words[end - 1].next != .none { break } }
+        while end < words.count, end < i + 5, isClear(end), end == i || !SaidWords.goingOn.contains(words[end].text) { end += 1; if words[end - 1].next != .none { break } }
         guard end > i, end < i + 5 else { return nil }
         // "sunflower all lower case"
         if isSpelled(end - 1) { return i..<end }
@@ -302,7 +349,7 @@ struct SaidReader {
 
     /// "The attic one is foxglove", in a list of passwords.
     private func linked() -> Range<Int>? {
-        guard let link = words.indices.first(where: { SaidWords.links.contains(words[$0].text) }), link > 0, link + 1 < words.count, words[link].next == .none else { return nil }
+        guard let link = words.indices.first(where: { SaidWords.links.contains(words[$0].text) && words[$0].text != "s" }), link > 0, link + 1 < words.count, words[link].next == .none else { return nil }
         return value(at: link + 1)
     }
 
