@@ -349,10 +349,10 @@ import Testing
         // The quickest of three: the rest is what else the machine does.
         let took = (0..<3).map { _ in
             tv.setSelectedRange(caret)
-            return ContinuousClock().measure { tv.selectAll(nil) }
-        }.min() ?? .seconds(99)
+            return worked { tv.selectAll(nil) }
+        }.min() ?? 99
         print("⌘A with 2400 tables: \(took)")
-        #expect(took < .seconds(1), "\(took)")
+        #expect(took < 1, "\(took)")
         #expect(tv.selectedRange().length == (tv.string as NSString).length && marks.width(tv, NSRange(location: 17, length: 1)) < 0.05)
     }
 }

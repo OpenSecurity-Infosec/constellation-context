@@ -616,9 +616,7 @@ import Testing
     @Test(arguments: [#"{"_index": "logs", "_id": "a_b", "_score": 1.0, "_source": {"at": "x"}}, "#, "**bold** *slanted* `code` [a](b) [[c]] _d_ ", "[ ", "[a ", "](", "**", "* a*b ", "__a_b ", "` a ``", "_", "[[a|", "https://a_b_", "abcdefgh", "a_"])
     func aVeryLongLineIsStyledInAMoment(piece: String) {
         let storage = NSTextStorage(string: "Title\nhttps://example.com \"" + String(repeating: piece, count: (piece.count(where: { $0 == "*" }) > 4 ? 150_000 : 600_000) / piece.count))
-        let started = Date()
-        MarkdownStyling.apply(to: storage)
-        let took = Date().timeIntervalSince(started)
+        let took = worked { MarkdownStyling.apply(to: storage) }
         print("styled \(piece.prefix(12)) in \(took)")
         #expect(took < 30, "\(piece) \(took)")
     }

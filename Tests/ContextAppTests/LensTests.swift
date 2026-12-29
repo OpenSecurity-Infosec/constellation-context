@@ -602,19 +602,19 @@ Note to self: Tom was annoyed about the VPN one. Go easy.
         }
         await d.open(.source)
         let before = laidOut(), reads = d.ext.reads
-        var slowest = Duration.zero
+        var slowest = 0.0
         for step in 0..<200 {
-            let start = ContinuousClock.now
-            d.ext.move(by: CGSize(width: step % 2 == 0 ? 3 : -3, height: step < 100 ? 3 : -3))
-            d.tv.window?.displayIfNeeded()
-            slowest = max(slowest, ContinuousClock.now - start)
+            slowest = max(slowest, worked {
+                d.ext.move(by: CGSize(width: step % 2 == 0 ? 3 : -3, height: step < 100 ? 3 : -3))
+                d.tv.window?.displayIfNeeded()
+            })
         }
         await d.settle()
         #expect(laidOut() < before + 200 && laidOut() < 1_000, "\(before) before, \(laidOut()) after")
         #expect(d.ext.reads == reads, "moving reads nothing again")
         #expect(d.ext.spots().count < 20)
         print("LENS slowest of 200 moves in 12,000 lines: \(slowest)")
-        #expect(slowest < .seconds(2))
+        #expect(slowest < 2)
     }
 
     // MARK: - VoiceOver, themes, narrow windows

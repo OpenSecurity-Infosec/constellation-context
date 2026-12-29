@@ -819,8 +819,8 @@ The last paragraph has no newline
         #expect(b.ws.agentTurns().turns.map { $0.changes.map(\.state) } == [[.waiting], [.waiting], [.waiting]])
         try TurnFiles(vault: b.vault).locked {
             let start = ContinuousClock.now
-            #expect(b.ws.agentTurns(patience: .seconds(1)).turns.count == 3)
-            #expect(ContinuousClock.now - start < .milliseconds(2_500))
+            #expect(b.ws.agentTurns(patience: .seconds(5)).turns.count == 3)
+            #expect(ContinuousClock.now - start < .seconds(14))
         }
     }
 

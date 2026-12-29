@@ -92,15 +92,13 @@ final class AskTap: ModelTransport, @unchecked Sendable {
         let (desk, view, _) = try make()
         defer { desk.close() }
         let box = desk.controller.prompt
-        let start = ContinuousClock.now
-        desk.controller.askAI()
-        let elapsed = start.duration(to: .now)
+        let elapsed = worked { desk.controller.askAI() }
         // Ready to type when the call returns: no waiting involved.
         #expect(desk.controller.window.firstResponder === box.field)
         #expect(box.phase == .solid && box.overlay?.isHidden == false)
-        print("PROMPT cmd-J to caret: \(elapsed)")
-        // Well under 50 ms on a quiet machine; this Intel one is slow and busy, so the check is loose.
-        #expect(elapsed < .seconds(1))
+        print("PROMPT cmd-J to caret: \(elapsed) s")
+        // Well under 50 ms on a quiet machine; this Intel one is slow, so the check is loose.
+        #expect(elapsed < 1)
         _ = view
     }
 

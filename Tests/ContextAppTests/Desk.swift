@@ -204,3 +204,11 @@ func waitInTurns(_ what: String, pump: () -> Void, _ condition: () async -> Bool
     if isLate { print("LATE WAIT \(what) ended well: \(turns) turns in \(ContinuousClock.now - start)") }
     return true
 }
+
+/// Seconds this thread worked on `body`. What else runs on a busy Mac isn't
+/// counted, as it is by a clock.
+func worked(_ body: () throws -> Void) rethrows -> Double {
+    let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    try body()
+    return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
+}

@@ -201,9 +201,7 @@ private final class Spy: EditorExtension {
         #expect((tv.string as NSString).length > 100_000)
         tv.setSelectedRange(NSRange(location: (tv.string as NSString).length / 2, length: 0))
         desk.type("a", into: tv)
-        let started = Date()
-        for _ in 0..<40 { desk.type("x", into: tv) }
-        let each = Date().timeIntervalSince(started) / 40
+        let each = worked { for _ in 0..<40 { desk.type("x", into: tv) } } / 40
         print("typewriter key at 100 KB: \(Int(each * 1000)) ms")
         #expect(each < 0.75, "\(each)")
     }
