@@ -51,7 +51,8 @@ public struct ShowNoteTool: ContextTool {
                 "path": .object([
                     "type": .string("string"),
                     "description": .string("The vault-relative path of the note, as returned by create_note or search."),
-                ])
+                ]),
+                "confirm": .object(["type": .string("boolean"), "description": .string("Wait for the app to confirm it received this note. Requires a named client.")]),
             ]),
             "required": .array([.string("path")]),
             "additionalProperties": .bool(false),
@@ -59,7 +60,8 @@ public struct ShowNoteTool: ContextTool {
     }
 
     public func run(arguments: [String: JSONValue], context: ToolContext) async throws -> ToolReply {
-        try arguments.rejectedUnknownArguments(["path"])
+        try arguments.rejectedUnknownArguments(["path", "confirm"])
+        let confirm = try arguments["confirm"] == nil ? false : arguments.requiredBool("confirm")
         let path = try arguments.requiredString("path")
         let workspace = context.workspace
         guard let location = workspace.locate(relativePath: path) else {
@@ -80,14 +82,26 @@ public struct ShowNoteTool: ContextTool {
         // still be shown: only the person sees it. A Client data pack that does
         // not list this AI is missing here too.
         let companions = CompanionRule(vault: workspace.vault, companionNames: await context.companionNames(beside: file))
-        guard let data = try? Data(contentsOf: file),
+        guard FileGate(vault: workspace.vault).locate(path) != nil,
+              let data = ReadNoteTool.bytes(of: file), let text = NoteFileText.decode(data),
+              !Companion.isCompanion(text), PackManifest.mayOpen(text, ai: context.agent),
               let hidden = try? workspace.vault.hiddenFromAIs(), !hidden.hides(file, data),
-              NoteFileText.decode(data).map({ PackManifest.mayOpen($0, ai: context.agent) }) ?? true,
               ![.hidden, .unclear].contains(companions.verdict(for: file, bytes: data)) else {
             throw ToolError.message(NoteNotFound.message(path: path))
         }
         let canonical = workspace.vault.relativePath(of: file) ?? path
-        guard let link = NotePath.showURL(canonical) else {
+        if confirm {
+            let response = try await context.response(kind: name, payload: Data(canonical.utf8), seconds: 6)
+            switch String(decoding: response, as: UTF8.self) {
+            case "presented": break
+            case "waiting":
+                return ToolReply(content: [.text("Waiting for the person to click Open.")],
+                                 structuredContent: .object(["shown": .bool(false), "waiting": .bool(true)]))
+            default: throw ToolError.message("Context could not confirm the note was opened.")
+            }
+            return ToolReply(content: [.text("Note opened in Context.")], structuredContent: .object(["shown": .bool(true)]))
+        }
+        guard let link = NotePath.showURL(canonical, openedBy: context.displayName) else {
             throw ToolError.message(NoteNotFound.message(path: path))
         }
         do {

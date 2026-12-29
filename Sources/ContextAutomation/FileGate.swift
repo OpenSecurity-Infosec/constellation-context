@@ -87,7 +87,10 @@ struct FileGate {
         return true
     }
 
-    func open(_ path: String) throws -> Allowed {
+    /// A handoff can restart the whole access check on a concurrent save.
+    /// Other callers must still treat unverified text as missing, including
+    /// `mayCopy`, which lets some kinds of `.failed` through.
+    func open(_ path: String, retryChanges: Bool = false, afterHash: ((URL) throws -> Void)? = nil) throws -> Allowed {
         guard let (url, path) = locate(path) else { throw Refusal.notFound }
         // Private first, then size, and only then the hash, which reads all
         // of it. An answer that takes longer would tell the file is there.
@@ -103,7 +106,8 @@ struct FileGate {
         do { file = try DocumentFile(reading: url) } catch DocumentError.changedWhileReading {
             throw Refusal.failed(.changedWhileReading)
         } catch is CancellationError { throw CancellationError() } catch { throw Refusal.notFound }
-        return Allowed(file: file, path: path, marks: try marks(for: file), note: companions.note(for: file.url, hash: file.hash))
+        try afterHash?(url)
+        return Allowed(file: file, path: path, marks: try marks(for: file, retryChanges: retryChanges), note: companions.note(for: file.url, hash: file.hash))
     }
 
     /// Call it when the answer is ready. The person may have made the file
@@ -114,8 +118,8 @@ struct FileGate {
         do { try allowed.file.checkUnchanged() } catch { throw Refusal.failed(.changedWhileReading) }
     }
 
-    private func marks(for file: DocumentFile) throws -> LeaveOut {
-        try checkOwnText(file)
+    private func marks(for file: DocumentFile, retryChanges: Bool = false) throws -> LeaveOut {
+        try checkOwnText(file, retryChanges: retryChanges)
         switch companions.verdict(for: file.url, hash: file.hash) {
         case .whole: return .nothing
         case .parts(let ids, let hash): return LeaveOut(ids: ids, sourceHash: hash)
@@ -135,9 +139,13 @@ struct FileGate {
 
     /// A note, and any other file that is text, can call itself private. A
     /// companion is never handed over: its marks tell where the gaps are.
-    private func checkOwnText(_ file: DocumentFile) throws {
+    private func checkOwnText(_ file: DocumentFile, retryChanges: Bool) throws {
         guard Self.isText(file.format, name: file.name) else { return }
-        guard let data = try? file.data(limit: Self.largestText), let hidden = try? vault.hiddenFromAIs(), !hidden.hides(data: data),
+        let data: Data
+        do { data = try file.data(limit: Self.largestText) } catch DocumentError.changedWhileReading where retryChanges {
+            throw Refusal.failed(.changedWhileReading)
+        } catch { throw Refusal.notFound }
+        guard let hidden = try? vault.hiddenFromAIs(), !hidden.hides(data: data),
               let text = NoteFileText.decode(data), !Companion.isCompanion(text)
         else { throw Refusal.notFound }
         guard opensClientPacks || PackManifest.mayOpen(text, ai: agent) else { throw Refusal.notFound }

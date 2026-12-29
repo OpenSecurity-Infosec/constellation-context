@@ -17,6 +17,15 @@ final class HeldTurns {
     struct Fresh: Sendable {
         var turn: AgentTurn
         var changes: Set<Int>
+
+        /// The notes they are in.
+        var paths: Set<String> { Set(turn.changes.filter { changes.contains($0.id) }.map(\.path)) }
+
+        /// Those of them in one of these notes.
+        func on(_ paths: Set<String>) -> Fresh? {
+            let here = turn.changes.filter { paths.contains($0.path) && changes.contains($0.id) }
+            return here.isEmpty ? nil : Fresh(turn: turn, changes: Set(here.map(\.id)))
+        }
     }
 
     struct Read: Sendable {
@@ -28,6 +37,8 @@ final class HeldTurns {
         /// What would change in the front matter of notes, for tables of them.
         var cells: [HeldCell] = []
         var fresh: [Fresh] = []
+        /// A turn can change in another window while Undo is still visible.
+        var recent: [String: AgentTurn] = [:]
         /// Notes an AI's words may be shown for. Private and missing ones aren't here.
         var open: Set<String> = []
         /// Every note some turn has touched, and those that waiting words are from.
@@ -71,8 +82,11 @@ final class HeldTurns {
         isReading = true
         generation += 1
         let mine = generation, workspace = workspace(), known = known, now = notes.timing.now()
+        // A later file notification must recheck access to a visible save
+        // without announcing it again or extending its ten-second lifetime.
+        let recent = Set(notes.editors.flatMap { $0.held.recentTurns })
         Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) { Self.read(workspace, known: known, now: now) }.value
+            let result = await Task.detached(priority: .userInitiated) { Self.read(workspace, known: known, recent: recent, now: now) }.value
             guard let self, generation == mine else { return }
             isReading = false
             if !isStale {
@@ -126,7 +140,7 @@ final class HeldTurns {
         read.unfinished.filter { (!paths.isDisjoint(with: $0.paths) || turns.contains($0.id)) && isWriting($0.id) }
     }
 
-    private nonisolated static func read(_ workspace: Workspace, known: [HeldKey: AgentChange.State]?, now: Date) -> Read {
+    private nonisolated static func read(_ workspace: Workspace, known: [HeldKey: AgentChange.State]?, recent: Set<String>, now: Date) -> Read {
         var out = Read(), sights: [String: Bool] = [:]
         func isOpen(_ path: String) -> Bool {
             if let open = sights[path] { return open }
@@ -136,6 +150,7 @@ final class HeldTurns {
             return open
         }
         for turn in workspace.agentTurns().turns {
+            if recent.contains(turn.id) { out.recent[turn.id] = turn }
             out.paths.formUnion(turn.paths)
             var fresh = Set<Int>()
             for change in turn.changes {
@@ -145,6 +160,7 @@ final class HeldTurns {
                     _ = isOpen(change.path)
                     out.paths.formUnion((change.from ?? []).compactMap(\.note))
                 }
+                if change.state == .kept, recent.contains(turn.id) { _ = isOpen(change.path) }
                 if change.state == .kept, let known, known[key] == nil, isOpen(change.path) { fresh.insert(change.id) }
             }
             if !turn.waiting.isEmpty { out.waiting.append(turn) }
@@ -230,6 +246,7 @@ final class HeldTurns {
         /// It went as pressed, and the page shows it.
         var isPlain = false
         var needsChoice = false
+        var canRetry = false
     }
 
     /// Decides, with exactly what was on screen. Keeping is one step on the
@@ -265,6 +282,10 @@ final class HeldTurns {
                 }
             }
         } catch {
+            switch error {
+            case AgentEditError.busy, AgentEditError.somethingNew: result.canRetry = true
+            default: break
+            }
             result.line = AIHistoryModel.refusalLine(error)
         }
         isStale = isReading

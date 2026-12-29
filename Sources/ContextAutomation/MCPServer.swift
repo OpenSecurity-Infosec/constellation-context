@@ -1,4 +1,5 @@
 import ContextDomain
+import CryptoKit
 import Foundation
 
 /// The stdio MCP server: one JSON-RPC message per line in, one per line out.
@@ -120,9 +121,22 @@ extension MCP {
             let name = params?["clientInfo"]?.objectValue?["name"]?.stringValue
             automation.session.app = ClientApp.named(name)
             automation.session.agent = AgentName.clean(name)
-            return resultObject(id: id, value: initializeResult(params: params))
+            let root = automation.workspace.vault.root.resolvingSymlinksInPath().standardizedFileURL
+            let scope = SHA256.hash(data: Data(root.path.utf8)).map { String(format: "%02x", $0) }.joined()
+            return resultObject(id: id, value: initializeResult(params: params, scope: scope))
         case "ping":
             return resultObject(id: id, value: .object([:]))
+        case "experimental/pointing":
+            // A local UI request, deliberately absent from the model's tools.
+            guard automation.toolContext.agent == "servitor", params?.count == 1,
+                  let receipt = params?["walkthrough"]?.stringValue.flatMap(UUID.init(uuidString:)) else {
+                return fail(invalidParams, "Expected a walkthrough receipt.")
+            }
+            guard let data = try? await automation.toolContext.response(kind: "pointing", payload: Data(receipt.uuidString.utf8), seconds: 25),
+                  let channel = UUID(uuidString: String(decoding: data, as: UTF8.self)) else {
+                return fail(-32000, "Pointing unavailable.")
+            }
+            return resultObject(id: id, value: .object(["channel": .string(channel.uuidString)]))
         case "tools/list":
             let tools = automation.registry.tools.map(\.listEntry)
             return resultObject(id: id, value: .object(["tools": .array(tools)]))
@@ -133,13 +147,16 @@ extension MCP {
         }
     }
 
-    static func initializeResult(params: [String: JSONValue]?) -> JSONValue {
+    static func initializeResult(params: [String: JSONValue]?, scope: String) -> JSONValue {
         let requested = params?["protocolVersion"]?.stringValue
         let version = requested.flatMap { supportedProtocolVersions.contains($0) ? $0 : nil }
             ?? latestProtocolVersion
         return .object([
             "protocolVersion": .string(version),
-            "capabilities": .object(["tools": .object(["listChanged": .bool(false)])]),
+            "capabilities": .object([
+                "tools": .object(["listChanged": .bool(false)]),
+                "experimental": .object(["workspaceScope": .object(["id": .string(scope)]), "pointing": .integer(1)]),
+            ]),
             "serverInfo": .object(["name": .string("contextctl"), "version": .string("1.0")]),
         ])
     }

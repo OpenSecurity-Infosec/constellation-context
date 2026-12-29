@@ -107,6 +107,14 @@ struct PageParts: Equatable {
         return next
     }
 
+    /// Keep Markdown and canvas title styling on the same side of the
+    /// closing fence, even for YAML with empty lines or a `...` ending.
+    static func propertiesEnd(_ text: NSString) -> Int? {
+        if let range = CanvasTypography.propertiesRange(in: text) { return NSMaxRange(range) }
+        guard let end = headerEnd(text), !MarkdownDocument(parsing: text.substring(to: end)).keys.isEmpty else { return nil }
+        return end
+    }
+
     /// Where the text after the front matter starts, by the same rule as
     /// `MarkdownDocument`.
     private static func headerEnd(_ text: NSString) -> Int? {

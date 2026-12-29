@@ -17,9 +17,8 @@ extension ContextWindowController {
     var libraryBoard: OpenBoard? { library.model?.file.pane?.board }
 
     func askEnvironment() -> AskEnvironment {
-        let first = workspace
         return AskEnvironment(
-            workspace: { [weak self] in self?.workspace ?? first },
+            workspace: currentWorkspace,
             client: { [weak self] in self?.aiClient() ?? AIConfig.client },
             models: { AskEnvironment.models(settings: ContextSettings.shared) },
             takesHeader: { [weak self] in self?.library.model?.file.isUnderCard = $0 })

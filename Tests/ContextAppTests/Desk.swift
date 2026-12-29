@@ -158,13 +158,13 @@ final class Desk {
 
 extension Desk {
     /// An AI asks for changes to a note as it is on disk.
-    func ask(_ turn: String, agent: String = "sample-agent", in path: String? = nil, _ changes: [(find: String, replace: String)], saving: AgentEditSaving = .hold) throws {
+    func ask(_ turn: String, agent: String = "sample-agent", in path: String? = nil, _ changes: [(find: String, replace: String)], saving: AgentEditSaving = .hold, notify: Bool = true) throws {
         let path = try path ?? #require(vault.relativePath(of: url))
         let data = try Data(contentsOf: vault.url(forRelativePath: path))
         try workspace.apply(.agent(.edit(AgentEditRequest(
             path: path, base: NoteVersion.of(data), changes: changes.map { .init(find: $0.find, replace: $0.replace) }, turn: turn, agent: agent
         ), saving: saving)))
-        controller.openNotes.held.hear([".context/turns/\(turn).json"])
+        if notify { controller.openNotes.held.hear([".context/turns/\(turn).json"]) }
     }
 
     /// Until every page shows what the turns on disk say.

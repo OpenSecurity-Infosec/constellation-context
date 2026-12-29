@@ -137,8 +137,13 @@ final class HeldPage {
     /// Saves in notes that no table here had when the page looked. One may get
     /// such a row a moment later, and then the save is said after all.
     @ObservationIgnored private(set) var missed: [(save: HeldTurns.Fresh, until: Date)] = []
+    /// Until the detached lookup finishes, an incoming save may belong to
+    /// another page. A press always acts on the turn the row actually showed.
+    @ObservationIgnored private var shownSave: HeldTurns.Fresh?
+    var recentTurns: [String] { (saved + missed.map(\.save)).map(\.turn.id) }
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var cancelLook: (() -> Void)?
+    @ObservationIgnored private var deadlines: [HeldKey: Date] = [:]
     @ObservationIgnored private var cancelSaved: (() -> Void)?
     @ObservationIgnored private var cancelSaid: (() -> Void)?
     /// Being worked out, or soon to be.
@@ -193,10 +198,12 @@ final class HeldPage {
     func noteChanged() {
         cancelSaved?()
         cancelSaved = nil
+        deadlines = [:]
         cancelSaid?()
         cancelSaid = nil
         saved = []
         missed = []
+        shownSave = nil
         said = nil
         path = nil
         tableTurns = []
@@ -215,12 +222,21 @@ final class HeldPage {
     }
 
     func turnsChanged(fresh: [HeldTurns.Fresh]) {
-        for next in fresh {
-            var next = next
+        // Keep the complete current snapshot for the store's seen-state check,
+        // even when only a different note in this turn has changed.
+        saved = saved.compactMap { prior in
+            // One that is new since the last read is as that read had it.
+            let turn = turns.read.recent[prior.turn.id] ?? prior.turn
+            let kept = prior.changes.filter { turns.read.states[HeldKey(turn: turn.id, change: $0)] == .kept }
+            return kept.isEmpty ? nil : HeldTurns.Fresh(turn: turn, changes: kept)
+        }
+        let until = timing.now().addingTimeInterval(Self.savedTime)
+        for var next in fresh {
+            for id in next.changes { deadlines[HeldKey(turn: next.turn.id, change: id)] = until }
             if let i = saved.firstIndex(where: { $0.turn.id == next.turn.id }) { next.changes.formUnion(saved.remove(at: i).changes) }
             saved.append(next)
         }
-        if !fresh.isEmpty { startSavedTime() }
+        scheduleExpiry()
         look()
     }
 
@@ -228,6 +244,7 @@ final class HeldPage {
         var path: String?
         var marks: [HeldMark] = []
         var outdated: Set<HeldKey> = []
+        var answers: [HeldTurns.Fresh] = []
         var saved: [NSRange] = []
         /// The notes in rows here that something was saved in.
         var rows: Set<String> = []
@@ -240,6 +257,7 @@ final class HeldPage {
         let mine = generation, waiting = turns.read.waiting, unfinished = turns.read.unfinished, open = turns.read.open, saved = saved
         guard let note = editor.note, let url = editor.notes.url(of: note), !waiting.isEmpty || !unfinished.isEmpty || !saved.isEmpty else {
             isLooking = false
+            shownSave = nil
             path = nil
             outdated = []
             return show([], saved: [])
@@ -254,11 +272,16 @@ final class HeldPage {
             path = found.path
             outdated = found.outdated
             let here = found.rows.union([found.path].compactMap(\.self))
-            let others = self.saved.filter { here.isDisjoint(with: $0.turn.paths) }, until = timing.now().addingTimeInterval(Self.savedTime)
-            self.saved.removeAll { here.isDisjoint(with: $0.turn.paths) }
             // Not one in a row that was here: that note is private by now.
-            if path != nil { missed += others.filter { rows.isDisjoint(with: $0.turn.paths) }.map { ($0, until) } }
-            show(found.marks.filter { self.turns.isWaiting($0.key) }, saved: found.saved)
+            if path != nil {
+                let until = timing.now().addingTimeInterval(Self.savedTime)
+                missed += self.saved.filter { $0.on(here) == nil && rows.isDisjoint(with: $0.paths) }.map { ($0, until) }
+            }
+            // A later save in another note, even in this same turn, must
+            // never extend the time for an earlier save on this page.
+            self.saved = found.answers
+            shownSave = self.saved.first
+            show(found.marks.filter { self.turns.isWaiting($0.key) }, saved: self.saved.isEmpty ? [] : found.saved)
             // The rows may have come during the look.
             sayMissed()
         }
@@ -270,14 +293,20 @@ final class HeldPage {
         // A page no turn names can have a table of notes that some do.
         guard let path = workspace.turnPath(of: url), open.contains(path) || workspace.noteSight(path) == .open, !NotePrivacy.isPrivate(text: text) else { return Found() }
         let here = waiting.filter { $0.paths.contains(path) }
+        // Here is this note, and the notes in rows of its tables.
+        let rows = rows.intersection(saved.flatMap(\.paths)).filter { workspace.noteSight($0) == .open }
+        let answers = saved.compactMap { $0.on(rows.union([path])) }.sorted {
+            ($0.turn.lastSave(of: $0.changes), $0.turn.id) > ($1.turn.lastSave(of: $1.changes), $1.turn.id)
+        }
         let names = Dictionary(here.map { ($0.id, HeldAgent.name($0)) }) { first, _ in first }
         let page = text as NSString, all = here.isEmpty ? [] : Workspace.agentMarks(for: path, in: text, turns: here)
         return Found(
             path: path,
             marks: all.filter { !$0.isConflicted }.map { shown($0, workspace) }.map { HeldMark($0, agent: names[$0.turn] ?? "", in: page) },
             outdated: Set(all.filter { $0.isConflicted && !$0.from.isEmpty }.map { HeldKey(turn: $0.turn, change: $0.change) }),
-            saved: saved.flatMap { Workspace.savedMarks(of: $0.changes, for: path, in: text, turn: $0.turn) },
-            rows: rows.intersection(saved.flatMap(\.turn.paths)).filter { workspace.noteSight($0) == .open })
+            answers: answers,
+            saved: answers.flatMap { Workspace.savedMarks(of: $0.changes, for: path, in: text, turn: $0.turn) },
+            rows: rows)
     }
 
     /// Without the words of another note that has been hidden since.
@@ -321,9 +350,9 @@ final class HeldPage {
         let rows = inRows, now = timing.now()
         // A later save of the same turn stands for this one too.
         missed.removeAll { old in old.until <= now || saved.contains { $0.turn.id == old.save.turn.id } }
-        let late = missed.filter { !rows.isDisjoint(with: $0.save.turn.paths) }
+        let late = missed.filter { !rows.isDisjoint(with: $0.save.paths) }
         guard !late.isEmpty else { return }
-        missed.removeAll { !rows.isDisjoint(with: $0.save.turn.paths) }
+        missed.removeAll { !rows.isDisjoint(with: $0.save.paths) }
         turnsChanged(fresh: late.map(\.save))
     }
 
@@ -364,13 +393,13 @@ final class HeldPage {
                 isFillIn: own > 0 && others.isEmpty && marks.allSatisfy { $0.key.turn != id || $0.isFillIn })
         }
         if next?.changes == 0, next?.isWriting == false { next = nil }
-        let last = path == nil ? nil : saved.last?.turn, by = last.map(HeldAgent.name)
+        let last = path == nil ? nil : shownSave, by = last.map { HeldAgent.name($0.turn) }
         // One Stop for each AI, for all it is at here: on the row about its
         // changes, or on the one about what it saved, or on one of its own.
         if next?.changes == 0, next?.agent == by { next = nil }
         if waiting != next { waiting = next }
         if savedBy != by { savedBy = by }
-        let isInRow = last.map { !$0.paths.contains(path ?? "") } ?? false
+        let isInRow = last.map { $0.on([path ?? ""]) == nil } ?? false
         if savedInRow != isInRow { savedInRow = isInRow }
         let isAtIt = by.map { atIt.contains($0) && $0 != next?.agent } ?? false
         if savedIsWriting != isAtIt { savedIsWriting = isAtIt }
@@ -384,14 +413,31 @@ final class HeldPage {
         rowsChanged?()
     }
 
-    private func startSavedTime() {
+    private func scheduleExpiry() {
         cancelSaved?()
-        cancelSaved = timing.after(Self.savedTime) { [weak self] in
+        cancelSaved = nil
+        guard let first = deadlines.values.min() else { return }
+        cancelSaved = timing.after(max(0, first.timeIntervalSince(timing.now()))) { [weak self] in
             guard let self else { return }
-            cancelSaved = nil
-            saved = []
-            show(marks, saved: [])
+            let now = timing.now()
+            deadlines = deadlines.filter { $0.value > now }
+            for i in saved.indices {
+                let turn = saved[i].turn.id
+                saved[i].changes = saved[i].changes.filter { deadlines[HeldKey(turn: turn, change: $0)] != nil }
+            }
+            saved.removeAll { $0.changes.isEmpty }
+            if let shownSave, !isCurrent(shownSave) {
+                self.shownSave = nil
+                show(marks, saved: [])
+            }
+            scheduleExpiry()
+            look()
         }
+    }
+
+    private func isCurrent(_ item: HeldTurns.Fresh) -> Bool {
+        let now = timing.now()
+        return item.changes.contains { (deadlines[HeldKey(turn: item.turn.id, change: $0)] ?? .distantPast) > now }
     }
 
     // MARK: - Deciding
@@ -493,8 +539,13 @@ final class HeldPage {
 
     /// Takes back all a turn just saved, here and in other notes.
     func undoSaved() {
-        guard let last = saved.popLast() else { return }
-        finish(turns.run(.undo(turn: last.turn.id), on: last.turn), turn: last.turn.id)
+        guard let last = shownSave, isCurrent(last), saved.contains(where: { $0.turn.id == last.turn.id && !$0.changes.isDisjoint(with: last.changes) }) else { return }
+        let outcome = turns.run(.undo(turn: last.turn.id), on: last.turn)
+        if !outcome.canRetry {
+            saved.removeAll { $0.turn.id == last.turn.id }
+            shownSave = nil
+        }
+        finish(outcome, turn: last.turn.id)
     }
 
     private func finish(_ outcome: HeldTurns.Outcome, turn: String) {

@@ -36,7 +36,10 @@ import Testing
                     pinChanged: { [self] _ in seenPins.append(store.get().pinOnTop) },
                     lookChanged: { [self] in seenLooks.append(store.get().fontSize) },
                     clipboardChanged: { [self] in seenClipboard.append(store.get().clipboardHistory) },
-                    vaultChanged: { [self] in vaults.append($0) },
+                    vaultChanged: { [self] url in
+                        vaults.append(url)
+                        store.update { $0.baseVaultPath = url.path }
+                    },
                     vimChanged: { [self] in seenVim.append($0) }
                 )
             )
@@ -190,6 +193,18 @@ import Testing
         #expect(recorder.saves.count == 1)
         model.undoManager.undo()
         #expect(model.settings.aiModel == nil)
+    }
+
+    @Test func pendingOrRefusedVaultChangesKeepTheOriginalFolder() {
+        let store = BoxSettingsStore(value: ContextSettings()) { _ in Issue.record("Unexpected save") }
+        store.update { $0.baseVaultPath = "/tmp/original" }
+        let model = SettingsPanelModel(store: store, relayers: .init(vaultChanged: { _ in }))
+        model.setBaseVault(URL(fileURLWithPath: "/tmp/next"))
+        #expect(model.settings.baseVaultPath == "/tmp/original")
+        #expect(store.get().baseVaultPath == "/tmp/original")
+        store.update { $0.baseVaultPath = "/tmp/next" }
+        model.refreshVaultPath()
+        #expect(model.settings.baseVaultPath == "/tmp/next")
     }
 
     @Test func vaultChangeIsNotUndoable() {

@@ -146,6 +146,30 @@ import Testing
 
     // MARK: - 3. Renamed and moved
 
+    @Test(arguments: ["Renamed", "SAMPLE"])
+    func typingImmediatelyAfterAPeerSaveAndRenameStaysInOneNote(name: String) throws {
+        let desk = try Desk("First")
+        defer { desk.close() }
+        let view = try desk.overlayView()
+        let other = Workspace(vault: desk.vault)
+        try other.apply(.setText(.scratch, id: desk.note, text: "Second"))
+        // Two moves also work on volumes that refuse a change of case alone.
+        try other.apply(.renameNote(.scratch, id: desk.note, name: "Intermediate"))
+        try other.apply(.renameNote(.scratch, id: desk.note, name: name))
+        let file = try #require(other.store(for: .scratch).fileURL(id: desk.note))
+        desk.controller.openNotes.noteFilesChanged(paths: [file.path])
+        #expect(view.string == "Second")
+        #expect(desk.controller.store.fileURL(id: desk.note)?.path == file.path)
+        view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+        desk.type(" edit", into: view)
+        desk.controller.flushNow()
+        #expect(desk.controller.noteID == desk.note)
+        #expect(try read(file) == "Second edit")
+        let reopened = Workspace(vault: desk.vault).store(for: .scratch)
+        #expect(reopened.liveNotes.map(\.id) == [desk.note])
+        #expect(reopened.fileURL(id: desk.note)?.path == file.path)
+    }
+
     @Test(arguments: Kind.allCases) func unsavedTypingGoesWithARenamedFile(kind: Kind) throws {
         let desk = try Desk("unrelated")
         defer { desk.close() }

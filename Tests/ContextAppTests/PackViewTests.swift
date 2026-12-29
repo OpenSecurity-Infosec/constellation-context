@@ -39,13 +39,20 @@ import Testing
             #expect(desk.pack.rows.map(\.cost) == sent.items.map(\.tokens))
             #expect(desk.pack.rows.filter { $0.leftOut == nil }.reduce(0) { $0 + $1.cost } == desk.pack.total)
         }
-        // Servitor takes no pictures, so it costs less.
+        // Servitor receives standard-size pictures. A words-only copy
+        // leaves them out, which the displayed total must account for.
         desk.pack.show(for: "servitor")
         try await desk.counted()
-        let words = desk.pack.total
+        let illustrated = desk.pack.total
+        let sent = try #require(desk.pack.seen?.result)
+        #expect(sent.items[1].pictures == 1)
+        #expect(sent.items[2].pictures == 2)
+        let words = try await desk.engine(.wordsOnly, agent: "servitor")
+        #expect(words.items.allSatisfy { $0.pictures == 0 })
+        #expect(illustrated > words.total)
         desk.pack.show(for: nil)
         try await desk.counted()
-        #expect(desk.pack.total > words)
+        #expect(desk.pack.total == illustrated)
     }
 
     @Test func eachRowSaysWhatOfItGoes() async throws {

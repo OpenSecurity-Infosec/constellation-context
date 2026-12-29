@@ -267,6 +267,23 @@ enum SamplePDF {
         #expect(ai.pdf.earlier == 0 && ai.pdf.tokens ?? .max < bare + 60)
     }
 
+    @Test func outsideDeliveryWaitsForThePDFQuestionEvenWithoutKeyboardFocus() async throws {
+        let desk = try desk()
+        defer { desk.end() }
+        let ai = try await open(desk, AskTap(reply: "ANSWER\nok"))
+        let model = try #require(ai.pdf.talk).model
+        #expect(!desk.model.delaysDelivery)
+        model.field.string = "What changed?"
+        #expect(desk.model.delaysDelivery)
+        model.field.string = ""
+        model.stage = .working
+        #expect(desk.model.delaysDelivery)
+        model.stage = .answer("ok", streaming: false)
+        #expect(desk.model.delaysDelivery)
+        ai.pdf.reset()
+        #expect(!desk.model.delaysDelivery)
+    }
+
     // MARK: - Undo
 
     /// The question's own typing must not lie on top of the marks, and must
@@ -371,6 +388,7 @@ enum SamplePDF {
         let ai = try await open(desk, tap)
         ai.note = "Tom is on call both weeks. His password: \(Self.secret)"
         #expect(ai.isNoteUnsaved && ai.mustSettle)
+        #expect(desk.model.delaysDelivery)
         // Asking saves it first.
         try await ask("Who do I call?", ai, desk)
         #expect(!ai.isNoteUnsaved && !ai.mustSettle && ai.note.hasPrefix("Tom is on call"))

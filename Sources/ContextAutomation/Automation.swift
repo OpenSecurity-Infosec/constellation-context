@@ -90,7 +90,8 @@ public struct Automation: Sendable {
     /// Opens a link with `/usr/bin/open`, giving up after the timeout so a
     /// hung `open` can never hang the server.
     public static let openWithSystem: LinkOpener = { url in
-        try await runWithTimeout(executable: "/usr/bin/open", arguments: [url.absoluteString], timeout: 10)
+        // Context decides whether this delivery can safely take focus.
+        try await runWithTimeout(executable: "/usr/bin/open", arguments: ["-g", url.absoluteString], timeout: 10)
     }
 
     static func runWithTimeout(executable: String, arguments: [String], timeout: TimeInterval) async throws {

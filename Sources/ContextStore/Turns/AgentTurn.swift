@@ -187,6 +187,12 @@ public struct AgentTurn: Codable, Equatable, Sendable, Identifiable {
 
     /// True while some saved change can still be taken back.
     public var canUndo: Bool { changes.contains { $0.state == .kept } }
+
+    /// A single turn may save in many notes. Only the writes to this page
+    /// order its Undo row. Older records have just the turn's start time.
+    public func lastSave(of changes: Set<Int>) -> TimeInterval {
+        saves.last { !changes.isDisjoint(with: $0.changes) }?.written ?? started.timeIntervalSince1970
+    }
 }
 
 public struct AgentChange: Codable, Equatable, Sendable, Identifiable {
@@ -209,6 +215,9 @@ public struct AgentChange: Codable, Equatable, Sendable, Identifiable {
     /// there. Nil when it is in none, and in records written before the field
     /// existed.
     var lines: [TextSpot]?
+    /// A plan reply depends on steps outside its insertion range. Keep the
+    /// original digest even if another change has moved the insertion point.
+    var exactBase: String?
 
     /// It leaves its words as they are and adds lines below them.
     var addsBelow: Bool {
@@ -272,6 +281,8 @@ struct TurnSave: Codable, Equatable, Sendable {
     var beforeSize: Int
     /// All in the same text, which is what was written.
     var inverse: [Inverse]
+    /// Fractional seconds, since the shared ISO date format loses them.
+    var written: TimeInterval?
 
     var after: String? { inverse.first?.spot.text }
 }

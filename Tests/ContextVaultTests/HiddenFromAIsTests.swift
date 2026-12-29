@@ -7,9 +7,22 @@ import Testing
     private func tags(_ names: String...) -> HiddenFromAIs { HiddenFromAIs(tagsOf: names.map { .tag($0) }) }
 
     private static func hasBareKeyLine(_ text: String) -> Bool {
-        text.split(whereSeparator: \.isNewline).contains {
-            $0.lowercased().drop { $0.isWhitespace || "-?\"'\u{201C}\u{201D}\u{2018}\u{2019}*".contains($0) } == "private"
+        let padding = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}\u{200B}"))
+        return text.split(whereSeparator: \.isNewline).contains {
+            let line = $0.lowercased().trimmingCharacters(in: padding)
+            guard !line.hasPrefix("-") else { return false }
+            let quotes = "\"'“”‘’*"
+            let key = line.drop { $0.isWhitespace || "-?".contains($0) || quotes.contains($0) }
+            return key.hasPrefix("private") && key.dropFirst(7).allSatisfy { $0.isWhitespace || quotes.contains($0) }
         }
+    }
+
+    @Test func zeroWidthPaddingAroundADamagedPrivateKey() {
+        let text = "---\n\u{200B}\"- Private\n\u{200B}"
+        #expect(NotePrivacy.isPrivate(text: text))
+        #expect(Self.hasBareKeyLine(text))
+        #expect(!tags("работа").hides(text: text.replacingOccurrences(of: "Private", with: "Работа")))
+        #expect(!Self.hasBareKeyLine("---\n- Private\n---"))
     }
 
     // MARK: - Tags

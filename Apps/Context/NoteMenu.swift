@@ -26,6 +26,16 @@ extension ContextWindowController {
             .separator(),
         ]
         items.append(ActionMenuItem("Ask…", key: "j", identifier: "note.ask") { [weak self] in self?.askAI() })
+        items.append(ActionMenuItem("Hand Checkbox to Servitor", identifier: "note.handLine") { [weak self] in self?.handLineToServitor() })
+        items.append(ActionMenuItem("Hand Plan to Servitor for Review", identifier: "note.handPlan") { [weak self] in
+            self?.handLine(to: "servitor", called: "Servitor", plan: true)
+        })
+        items.append(ActionMenuItem("Hand Plan to Servitor for Drafts", identifier: "note.handDrafts") { [weak self] in
+            self?.handLine(to: "servitor", called: "Servitor", plan: true, drafts: true)
+        })
+        items.append(ActionMenuItem("Take Checkbox Back from Servitor", identifier: "note.recallLine") { [weak self] in
+            self?.handLine(to: "servitor", called: "Servitor", recalling: true)
+        })
         items.append(ActionMenuItem.submenu("AI", aiActions.map { action in
             ActionMenuItem(action.title) { [weak self] in self?.runAI(action) }
         }))

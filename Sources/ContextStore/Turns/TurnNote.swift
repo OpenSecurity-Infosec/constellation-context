@@ -8,6 +8,7 @@ struct TurnNote {
     let path: String
     let url: URL
     var bytes: [UInt8]
+    var padID: UUID?
 
     /// A write replaces the file and needs only the folder's
     /// permission, so a locked note has to be asked about.
@@ -22,14 +23,24 @@ extension Workspace {
     /// trash and the clipboard, which no AI may reach.
     func turnNote(_ path: String) -> TurnNote? {
         guard let (found, url) = resolve(path) else { return nil }
-        if let store = turnStore(for: found) {
+        let store = turnStore(for: found)
+        if let store {
             // Reload first: if another app wrote the file while there is
             // unsaved typing, the store then keeps both.
             store.reloadFromDisk()
             store.flush()
         }
         guard let data = try? Data(contentsOf: url), String(validating: data, as: UTF8.self) != nil else { return nil }
-        return TurnNote(path: found, url: url, bytes: Array(data))
+        return TurnNote(path: found, url: url, bytes: Array(data), padID: store?.loadedID(at: url))
+    }
+
+    /// Check after reading as well: autosave can finish between reading the
+    /// file and checking the lock. The bytes then have to match the new file.
+    func planIsCurrent(_ note: TurnNote, handedAs original: UUID? = nil) -> Bool {
+        guard let id = note.padID else { return false }
+        let edits = PlanEdits(vault)
+        if let original, original != id, !edits.isClear(original) { return false }
+        return edits.isClear(id) && (try? Data(contentsOf: note.url)) == Data(note.bytes) && edits.isClear(id)
     }
 
     /// Replaces the note's bytes. False when the disk refused or typing came

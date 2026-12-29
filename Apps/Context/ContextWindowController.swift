@@ -13,7 +13,15 @@ import Vision
 @MainActor
 final class ContextWindowController {
     let window: ContextPanel
-    private(set) var workspace: Workspace
+    /// Editors and prompts can outlive the window controller. Share one
+    /// reference so they don't retain a departed vault and its edit locks.
+    @MainActor private final class CurrentVault {
+        var workspace: Workspace
+        init(_ workspace: Workspace) { self.workspace = workspace }
+    }
+    private let current: CurrentVault
+    var workspace: Workspace { current.workspace }
+    var currentWorkspace: () -> Workspace { { [current] in current.workspace } }
     private(set) var pad: Pad = .scratch
     /// The current pad's notes. Reads go here; every change goes through
     /// `workspace.apply` (one mutation path).
@@ -24,6 +32,8 @@ final class ContextWindowController {
     var projectInfoCache: (pad: Pad, info: ProjectInfo?)?
     var aiState: AIState = .idle { didSet { editor.hasCard = aiState != .idle } }
     var aiTask: Task<Void, Never>?
+    var handoffNotice: String?
+    var handoffExpiry: Task<Void, Never>?
     /// Where AI actions are sent. Tests have a fake.
     var aiClient: () -> ModelClient = { AIConfig.client }
     var jobClient: (ModelJob) -> ModelClient = { AIConfig.client(for: $0) }
@@ -45,13 +55,17 @@ final class ContextWindowController {
     }
     private(set) lazy var notices = makeNotices()
     private(set) var noteID: UUID
+    /// The app that opened the note on the page, until another note is there.
+    private(set) var opener: NoteOpener?
+    private var placedOpener: NoteOpener?
     private var commandTimers: [UUID: Date] = [:]
     private var hosting: NSHostingView<ContextEditorRoot>?
     /// Every open editor, here and in the Library, kept in step with the files.
-    private(set) lazy var openNotes = OpenNotes(workspace: { [weak self, workspace] in self?.workspace ?? workspace })
+    private(set) lazy var openNotes = OpenNotes(workspace: currentWorkspace)
     lazy var editor = OpenEditor(notes: openNotes)
     /// The prompt box, ⌘J. See `Prompt/PromptWiring.swift`.
     let prompt = PromptBox()
+    let pageRequests = PageRequests()
     /// The open note was moved out of the pads by another program. It stays
     /// open here until the person goes to another one.
     private var movedAway: (from: LibraryItemID, to: LibraryItemID)?
@@ -82,10 +96,10 @@ final class ContextWindowController {
     /// Tests pass a temporary workspace, and `live` false: the window's size is
     /// neither read from the last run nor saved for the next.
     init(workspace: Workspace? = nil, live: Bool = true, index: AppIndex? = nil) {
-        self.workspace = workspace ?? Self.openWorkspace()
+        current = CurrentVault(workspace ?? Self.openWorkspace())
         self.index = index
-        for p in [Pad.scratch, .clipboard] { self.workspace.store(for: p).collectGarbage() }
-        let scratch = self.workspace.store(for: .scratch)
+        for p in [Pad.scratch, .clipboard] { current.workspace.store(for: p).collectGarbage() }
+        let scratch = current.workspace.store(for: .scratch)
         let first = scratch.newestNote ?? scratch.create()
         noteID = first.id
         window = ContextPanel(
@@ -109,6 +123,7 @@ final class ContextWindowController {
         ContextTheme.themeChanged()
         editor.window = window
         editor.onTyped = { [weak self] in
+            self?.clearHandoffNotice()
             self?.chrome.typing()
             self?.render(preservingFocus: true)
         }
@@ -118,15 +133,23 @@ final class ContextWindowController {
                 movedAway = (.note(self.pad, noteID), id)
                 return
             }
+            if let opener, (opener.pad, opener.note) == (self.pad, noteID) {
+                self.opener = NoteOpener(pad: pad, note: note, name: opener.name)
+            }
             self.pad = pad
             noteID = note
         }
         editor.onLocked = { [weak self] locked in
             guard let self else { return }
             let message = AIState.failed(OpenNotes.lockedMessage)
+            if locked { clearHandoffNotice() }
             guard aiState == (locked ? .idle : message) else { return }
             aiState = locked ? message : .idle
             render(preservingFocus: true)
+        }
+        openNotes.beforeLeaving = { [weak self] window in
+            guard let self, window == nil || window === self.window else { return }
+            walkthrough?.model.clearReferences()
         }
         openNotes.onSaved = { [weak self] in
             self?.refreshProjectFile()
@@ -147,8 +170,8 @@ final class ContextWindowController {
 
     /// The base vault from Settings (default `~/Context`), after a one-time
     /// move of legacy `notes.json` content into it.
-    static func openWorkspace() -> Workspace {
-        let vault = BaseVault(root: ContextSettings.shared.baseVaultPath.map {
+    static func openWorkspace(at root: URL? = nil) -> Workspace {
+        let vault = BaseVault(root: root ?? ContextSettings.shared.baseVaultPath.map {
             URL(fileURLWithPath: $0, isDirectory: true)
         } ?? BaseVault.defaultRoot)
         if let legacy = NotesJSONMigration.legacyFile {
@@ -168,28 +191,36 @@ final class ContextWindowController {
     }
 
     private func goTo(vault url: URL) {
-        flushNow()
+        guard use(Self.openWorkspace(at: url)) else {
+            alert("Context couldn’t save a copy of your edits or pause work on a plan. The current vault is still open. Check that you can write to its folder and try again. To resume a paused plan, hand it over again.")
+            return
+        }
         ContextSettings.shared.baseVaultPath = url.path
         ContextSettings.shared.save()
-        use(Self.openWorkspace())
+        VaultRelayer.panel?.refreshVaultPath()
     }
 
     /// Everything on screen, and the index, is of this vault from now on.
-    func use(_ next: Workspace) {
-        flushNow()
-        // Linked notes that couldn't be saved leave with this vault's notes.
-        openNotes.keepLinked()
-        workspace = next
+    @discardableResult
+    func use(_ next: Workspace) -> Bool {
+        endWalkthrough()
+        pageRequests.close()
+        guard openNotes.finishEditingVault() else { return false }
+        let previous = workspace
+        current.workspace = next
+        if previous !== next { previous.releaseClosedPads() }
         notices.forget()
         openNotes.forgetAll()
         undoElsewhere.removeAllActions()
         movedAway = nil
+        opener = nil
         library.model?.vaultSwitched()
         commandTimers.removeAll()
         pad = .scratch
         noteID = store.newestNote?.id ?? store.create().id
         afterNavigate()
         startIndex()
+        return true
     }
 
     /// A board in the Library has to be saved before Context goes on, and what
@@ -207,24 +238,46 @@ final class ContextWindowController {
 
     private var isAskedToQuit = false
 
-    /// Answers `.terminateLater` while a board or a linked note is being saved,
-    /// and `reply` says whether to quit then. A second ⌘Q meanwhile changes
-    /// nothing.
+    /// A failed pause at willTerminate would be too late to keep the
+    /// editor open. Let the person decide while the typing is still here.
+    var quitDespiteUnsavedNotes: () -> Bool = {
+        let alert = NSAlert()
+        alert.messageText = "Context couldn’t finish saving your notes."
+        alert.informativeText = "If you quit, you may lose edits and an AI may see an older version of a plan. Even if you keep Context open, you’ll need to hand over any paused plans again."
+        alert.addButton(withTitle: "Keep Open")
+        alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private func canLeaveNotes() -> Bool {
+        openNotes.beforeLeaving?(nil)
+        return openNotes.finishEditingVault() || quitDespiteUnsavedNotes()
+    }
+
+    /// The one way out. A board or a linked note that is being saved comes
+    /// first: `.terminateLater`, and `reply` says whether to quit then. Then
+    /// the notes of this vault, with what was typed meanwhile. A second ⌘Q
+    /// changes nothing.
     func shouldQuit(_ reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         guard !isAskedToQuit else { return .terminateCancel }
         library.model?.editor.commitComposition()
-        guard mustSettle else { return .terminateNow }
         isAskedToQuit = true
+        guard mustSettle else {
+            defer { isAskedToQuit = false }
+            return canLeaveNotes() ? .terminateNow : .terminateCancel
+        }
         Task {
-            let mayQuit = await settle(toQuit: true)
+            let finished = await settle(toQuit: true) && canLeaveNotes()
             isAskedToQuit = false
-            reply(mayQuit)
+            reply(finished)
         }
         return .terminateLater
     }
 
     /// The last save, and then the index is closed.
     func quit() {
+        endWalkthrough()
+        pageRequests.close()
         hideFinder()
         flushNow()
         openNotes.save(certain: true)
@@ -334,6 +387,8 @@ final class ContextWindowController {
             show()
             return
         }
+        endWalkthrough()
+        pageRequests.close()
         hideFinder()
         flushNow()
         window.orderOut(nil)
@@ -368,7 +423,7 @@ final class ContextWindowController {
     func focusTextView() {
         chrome.setKeyboardPinned(false)
         let focus = { [weak self] in
-            guard let self, let tv = ContextTextView.active, tv.window === window else { return }
+            guard let self, walkthrough == nil, let tv = ContextTextView.active, tv.window === window else { return }
             window.makeFirstResponder(tv)
         }
         focus()
@@ -423,6 +478,8 @@ final class ContextWindowController {
     }
 
     func newNote() {
+        endWalkthrough()
+        pageRequests.close()
         commitMarkedText()
         flushNow()
         // An empty current note is reused, not stacked: double-clicking
@@ -463,6 +520,8 @@ final class ContextWindowController {
     }
 
     private func afterNavigate() {
+        endWalkthrough()
+        pageRequests.close()
         flushNow()
         render()
         chrome.flashPosition()
@@ -512,7 +571,11 @@ final class ContextWindowController {
     /// Explicit text commands share the Workspace mutation path and native undo.
     func runSlashCommand(name: String, tokenRange: NSRange, now: Date = Date()) {
         if let tv = ContextTextView.active, tv.window === window, tv.hasMarkedText() { return }
-        let fullText = openText
+        // What the page leaves out is no part of the text a command works on.
+        let head = (openText as NSString).substring(to: NoteOrigin.hiddenLength(in: openText as NSString))
+        let fullText = (openText as NSString).substring(from: (head as NSString).length)
+        guard tokenRange.location >= (head as NSString).length else { return }
+        let tokenRange = NSRange(location: tokenRange.location - (head as NSString).length, length: tokenRange.length)
         // The text may have changed under an open `::` list.
         guard NSMaxRange(tokenRange) <= (fullText as NSString).length,
               (fullText as NSString).substring(with: tokenRange).hasPrefix("::") else { return }
@@ -533,13 +596,13 @@ final class ContextWindowController {
             edit = result
         } else { return }
         if let transformed = edit.fullText {
-            applyCommandText(transformed, name: name)
+            applyCommandText(head + transformed, name: name)
         } else if let range = edit.tokenRange {
             var updated = fullText
             let start = updated.index(updated.startIndex, offsetBy: range.lowerBound)
             let end = updated.index(updated.startIndex, offsetBy: range.upperBound)
             updated.replaceSubrange(start..<end, with: edit.replacement)
-            applyCommandText(updated, name: name)
+            applyCommandText(head + updated, name: name)
         }
         render(preservingFocus: true)
     }
@@ -581,6 +644,8 @@ final class ContextWindowController {
     /// shot, runs the system crosshair picker, OCRs the capture into the
     /// current note, then reshows. Esc in the picker cancels cleanly.
     func captureScreenshotToText() {
+        endWalkthrough()
+        pageRequests.close()
         hideFinder()
         flushNow()
         window.orderOut(nil)
@@ -748,8 +813,7 @@ final class ContextWindowController {
     /// Tests pass a temp registry so the Library never reads the real one.
     var libraryRegistry: LinkedVaultRegistry? = .standard
     private(set) lazy var library: LibraryWindowController = {
-        let library = LibraryWindowController(
-            workspace: { [weak self, workspace] in self?.workspace ?? workspace }, registry: libraryRegistry, notes: openNotes)
+        let library = LibraryWindowController(workspace: currentWorkspace, registry: libraryRegistry, notes: openNotes)
         library.fitPrompt = { [weak self] in self?.fitPrompt(&$0) }
         return library
     }()
@@ -776,35 +840,54 @@ final class ContextWindowController {
     /// forward, cursor in the note). Pads open here, project documents
     /// in the Library. Typing in the current note is saved first; a
     /// missing note leaves it exactly as it was. Returns true when a
-    /// note was shown.
+    /// note was shown. `openedBy` is the app that asked, if it said so; its
+    /// name stays at the bottom of the page until another note is there.
     @discardableResult
-    func showNote(path: String) -> Bool {
-        if openNote(path: path) { return true }
-        let message = "That note isn't in Context anymore."
-        if let missingNoteAlert { missingNoteAlert(message) } else { alert(message) }
+    func showNote(path: String, openedBy: String? = nil) -> Bool {
+        if openNote(path: path, openedBy: openedBy) { return true }
+        sayMissing("That note isn't in Context anymore.")
         return false
     }
 
+    func sayMissing(_ message: String) {
+        if let missingNoteAlert { missingNoteAlert(message) } else { alert(message) }
+    }
+
     /// The same without a word when the note is missing.
-    func openNote(path: String) -> Bool {
+    func openNote(path: String, openedBy: String? = nil) -> Bool {
+        openDestination(path: path, openedBy: openedBy) != nil
+    }
+
+    enum Destination {
+        case editor(Pad, UUID)
+        case library(LibraryItemID)
+    }
+
+    /// Remember which window actually received this request. The other one
+    /// can have the same note open already.
+    func openDestination(path: String, openedBy: String?, expecting: NoteLocation? = nil) -> Destination? {
+        if expecting != nil, !pageRequests.canNavigate(self) { return nil }
+        pageRequests.invalidateOriginal()
+        endWalkthrough()
         flushNow()
-        switch workspace.locate(relativePath: path) {
+        guard let found = workspace.locate(relativePath: path), expecting == nil || found == expecting else { return nil }
+        switch found {
         case .note(let target, let id):
             // One with a screen of its own, such as a pack, shows it.
             if LibraryKindViews.has(.note(target, id), text: workspace.store(for: target).note(id: id)?.text ?? "") {
                 library.show(selecting: .note(target, id))
-                return true
+                return .library(.note(target, id))
             }
             pad = target
             noteID = id
+            let name = openedBy.map { CleanText.line($0, limit: 60) } ?? ""
+            opener = name.isEmpty ? nil : NoteOpener(pad: target, note: id, name: name)
             render() // target rendered before the window fronts (no flash)
             show()
-            return true
+            return .editor(target, id)
         case .document(let project, let fileName):
             library.show(selecting: .doc(project: project, fileName: fileName))
-            return true
-        case nil:
-            return false
+            return .library(.doc(project: project, fileName: fileName))
         }
     }
 
@@ -828,7 +911,10 @@ final class ContextWindowController {
     // MARK: - Render
 
     func render(preservingFocus: Bool = false) {
+        if editor.note != openID { endWalkthrough(); pageRequests.close(); clearHandoffNotice() }
+        if let opener, (opener.pad, opener.note) != (pad, noteID) { self.opener = nil }
         editor.show(openID)
+        let origin = NoteOrigin(editor.text as NSString)
         let place = store.place(of: noteID)
         let view = ContextEditorRoot(
             controller: self,
@@ -839,10 +925,17 @@ final class ContextWindowController {
             project: cachedProjectInfo,
             inspectorOpen: inspectorOpen,
             aiState: aiState,
+            handoffNotice: handoffNotice,
             liveCount: place?.count ?? 1,
-            noteIndex: place?.index ?? 0
-
+            noteIndex: place?.index ?? 0,
+            maker: origin?.maker,
+            request: origin?.request,
+            opener: shownOpener?.name
         )
+        if placedOpener != shownOpener {
+            placedOpener = shownOpener
+            prompt.place()
+        }
         if let hosting {
             hosting.rootView = view
         } else {

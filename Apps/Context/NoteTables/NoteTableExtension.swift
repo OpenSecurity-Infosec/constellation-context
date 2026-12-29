@@ -71,6 +71,7 @@ final class NoteTableExtension: EditorExtension {
     private var isUnderPills = false
     private var length = 0
     private var needsWhole = false
+    private var hasAttribution = false
     /// How often the note was read, and all of it styled, for this (for tests).
     private(set) var reads = 0, wholeStyles = 0
 
@@ -108,8 +109,17 @@ final class NoteTableExtension: EditorExtension {
             dressed = [:]
             forgetOtherNote(view)
         }
+        if lines == nil || lines?.location == 0 || parts.header.map({ (lines?.location ?? 0) < NSMaxRange($0) }) == true {
+            hasAttribution = view.hidesMadeHeader && (view.collapsedHeader > 0 || NoteOrigin.hiddenLength(in: text) > 0)
+        }
         if !isOn { parts = PageParts() } else if let lines, let next = before.followed(text, lines, lengthBefore: length) { parts = next } else {
             parts = read(text, view, after: before)
+        }
+        // MadePage owns this header and its title. Keep tables and backlinks,
+        // but never offer a second row of links into inaccessible YAML.
+        if hasAttribution {
+            parts.properties = []
+            properties.isHidden = true
         }
         length = storage.length
         if parts.tables.count != before.tables.count { dressed = dressed.filter { if case .table = $0.key { false } else { true } } }
@@ -122,6 +132,19 @@ final class NoteTableExtension: EditorExtension {
         // of the front matter a moment ago.
         if lines != nil {
             if !parts.hasShape(of: before) { restyleSoon(whole: true) } else if !stale.isEmpty { restyleSoon() }
+        } else if parts.header != nil, let title = parts.title, !parts.tables.isEmpty,
+                  let layout = view.textLayoutManager, view.window != nil {
+            // A full restyle briefly gave the collapsed lines ordinary heights.
+            // When scrolled, TextKit can then place the body as if the title
+            // itself were collapsed. Lay out the join in document order before
+            // measuring the table. Never walk the rest of a long note here.
+            let start = layout.documentRange.location
+            let body = NSMaxRange(parts.blankAfterTitle ?? title)
+            if body < length, let end = layout.location(start, offsetBy: body + 1),
+               let prefix = NSTextRange(location: start, end: end) {
+                layout.invalidateLayout(for: layout.documentRange)
+                layout.ensureLayout(for: prefix)
+            }
         }
         syncSoon()
     }
@@ -169,7 +192,7 @@ final class NoteTableExtension: EditorExtension {
         if event.keyCode == 51 {
             // ⌫ would take the line break that ends the front matter, out of
             // sight. The first press shows it instead.
-            if let header = parts.header, !now.header, caret.location == NSMaxRange(header), header.length > 1 {
+            if view.collapsedHeader == 0, let header = parts.header, !now.header, caret.location == NSMaxRange(header), header.length > 1 {
                 view.setSelectedRange(NSRange(location: NSMaxRange(header) - 1, length: 0))
                 return true
             }
@@ -227,7 +250,10 @@ final class NoteTableExtension: EditorExtension {
         }
         if isShowingTables {
             let isBehind = range.length == 0 && isLastTable(at: range.location, length) && !opensLast
-            for (index, table) in parts.tables.enumerated() where isHeld(table.lines) || holds(table.lines) && !(isBehind && index == parts.tables.count - 1) {
+            for (index, table) in parts.tables.enumerated() {
+                // Reveal the source before a Vim selection can replace it.
+                let crosses = view.vim != nil && NSIntersectionRange(range, table.lines).length > 0
+                guard crosses || isHeld(table.lines) || holds(table.lines) && !(isBehind && index == parts.tables.count - 1) else { continue }
                 open.tables.insert(index)
             }
             // What an AI would add below the line above needs that place.
@@ -264,7 +290,7 @@ final class NoteTableExtension: EditorExtension {
         style.lineBreakMode = .byClipping
         style.paragraphSpacingBefore = before
         style.paragraphSpacing = after
-        return [.font: NSFont.systemFont(ofSize: 0.5), .foregroundColor: NSColor.clear, .paragraphStyle: style]
+        return [.font: NSFont.systemFont(ofSize: 0.5), .foregroundColor: NSColor.clear, .paragraphStyle: style, .collapsedSource: true]
     }
 
     /// The same line as text, for changing it.
@@ -285,10 +311,16 @@ final class NoteTableExtension: EditorExtension {
 
     private var pieces: [(piece: Piece, range: NSRange)] {
         var all: [(Piece, NSRange)] = []
-        if let header = parts.header { all.append((.header, header)) }
-        if let title = parts.title { all.append((.title, title)) }
-        if let words = parts.untitled { all.append((.untitled, words)) }
-        if let blank = parts.blankAfterTitle { all.append((.blank, blank)) }
+        if let view = textView, view.collapsedHeader == 0 {
+            if let header = parts.header { all.append((.header, header)) }
+            // Revealing the attribution for Vim or a proposal changes only
+            // the header. The body keeps its title and empty-line styling.
+            if !hasAttribution {
+                if let title = parts.title { all.append((.title, title)) }
+                if let words = parts.untitled { all.append((.untitled, words)) }
+                if let blank = parts.blankAfterTitle { all.append((.blank, blank)) }
+            }
+        }
         if isShowingTables { all += parts.tables.enumerated().map { (.table($0.offset), $0.element.lines) } }
         // After the others: it only adds to how they look.
         if now.hasTail, let tail { all.append((.tail, tail)) }
@@ -334,8 +366,10 @@ final class NoteTableExtension: EditorExtension {
             case .title: style(title: range, look, storage)
             case .untitled:
                 // The page may have taken it for the title.
-                if storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont == ContextTheme.titleFont {
+                if let header = parts.header, CanvasTypography.titleRange(in: storage.mutableString, afterProperties: NSMaxRange(header)) == range {
+                    storage.removeAttribute(.tableRoom, range: range)
                     storage.addAttributes([.font: type.bodyFont, .paragraphStyle: type.bodyParagraph], range: range)
+                    MarkdownStyling.apply(to: storage, lines: range, look: type)
                 }
             case .blank: style(blank: range, look, storage)
             case .table: style(table: range, look, storage)
@@ -371,18 +405,17 @@ final class NoteTableExtension: EditorExtension {
         // The line of properties stands in the space below the title. A page of
         // finished writing has enough of it.
         if look.height > 0 { paragraph.paragraphSpacing += look.height - 21 * scale + (type.isWriting ? 0 : Self.spaceBelowProperties * scale) }
-        storage.setAttributes([.font: ContextTheme.titleFont, .foregroundColor: ContextTheme.ink, .paragraphStyle: paragraph], range: title)
-        let hashes = MarkdownMark.heading(storage.mutableString, title)
-        guard hashes > 0 else { return }
-        let marks = NSRange(location: title.location, length: hashes)
-        if look.isOpen {
-            storage.addAttribute(.foregroundColor, value: ContextTheme.color(.tertiary), range: marks)
-        } else {
-            storage.addAttributes([.font: NSFont.systemFont(ofSize: 0.5), .foregroundColor: NSColor.clear], range: marks)
-        }
+        // Leave emphasis and paired marks to MarkdownStyling and QuietMarks.
+        // Replacing the paragraph also removes its table reservation. The
+        // tail pass below will add it back if this line precedes a table.
+        storage.removeAttribute(.tableRoom, range: title)
+        storage.addAttribute(.paragraphStyle, value: paragraph, range: title)
+        // A title that was just erased stays title-sized until the caret leaves.
+        if parts.isTitleBlank { storage.addAttribute(.font, value: ContextTheme.titleFont, range: title) }
     }
 
     private func style(blank: NSRange, _ look: Dress, _ storage: NSTextStorage) {
+        storage.removeAttribute(.tableRoom, range: blank)
         guard look.height > 0 else {
             return storage.addAttributes([.paragraphStyle: type.bodyParagraph, .font: type.bodyFont], range: blank)
         }
@@ -525,6 +558,7 @@ final class NoteTableExtension: EditorExtension {
     private func showProperties() -> CGFloat {
         guard !parts.properties.isEmpty else {
             properties.isHidden = true
+            properties.key = nil
             return 0
         }
         properties.isHidden = now.header
@@ -720,7 +754,10 @@ final class NoteTableExtension: EditorExtension {
                 guard let view = self.textView, view.window != nil else { return }
                 let before = self.frames
                 self.place(view)
-                if self.frames != before { self.placeAgain(times: times - 1) }
+                if self.frames != before {
+                    view.overlaysMoved()
+                    self.placeAgain(times: times - 1)
+                }
             }
         }
     }
@@ -906,6 +943,12 @@ extension NSAttributedString.Key {
     fileprivate static let tableRoom = NSAttributedString.Key("ContextTableRoom")
 }
 
+extension NSAttributedString.Key {
+    /// Set on the actual runs so sharing follows the drawing even while a
+    /// change of selection is waiting for the next layout pass.
+    static let collapsedSource = NSAttributedString.Key("ContextCollapsedSource")
+}
+
 extension PageParts {
     var isEmpty: Bool { header == nil && tables.isEmpty }
 }
@@ -959,14 +1002,4 @@ private final class PointerWatch: NSResponder {
 private final class WatchBox: @unchecked Sendable {
     var token: NSObjectProtocol?
     deinit { if let token { NotificationCenter.default.removeObserver(token) } }
-}
-
-/// `# ` in front of a heading, up to six.
-private enum MarkdownMark {
-    static func heading(_ text: NSString, _ line: NSRange) -> Int {
-        var count = 0
-        while count < 7, line.location + count < NSMaxRange(line), text.character(at: line.location + count) == 0x23 { count += 1 }
-        guard (1...6).contains(count), line.location + count < NSMaxRange(line), text.character(at: line.location + count) == 0x20 else { return 0 }
-        return count + 1
-    }
 }

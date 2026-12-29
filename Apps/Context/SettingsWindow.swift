@@ -79,6 +79,7 @@ final class SettingsWindowController {
         // Values may have been saved elsewhere since the panel last showed.
         model.refreshFromStore()
         HiddenListRelayer.panel = model
+        VaultRelayer.panel = model
         // The tab stays as it was in a closed window, and doesn't look again.
         if !window.isVisible, model.selectedTab == .knowledge { model.linkedVaults.opened() }
         if let settingID {
@@ -190,5 +191,6 @@ enum ClipboardRelayer {
 /// Relays a base-vault change to the live store.
 @MainActor
 enum VaultRelayer {
+    static weak var panel: SettingsPanelModel?
     nonisolated(unsafe) static var baseVaultChanged: (URL) -> Void = { _ in }
 }

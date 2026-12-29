@@ -122,7 +122,7 @@ enum MarkdownStyling {
             let string = storage.string
             fences = [fenceTicks, fenceTildes].flatMap { $0?.matches(in: string, range: full) ?? [] }.map(\.range)
         }
-        return Plain(fences: Ranges(fences), properties: CanvasTypography.propertiesRange(in: text))
+        return Plain(fences: Ranges(fences), properties: PageParts.propertiesEnd(text).map { NSRange(location: 0, length: $0) })
     }
 
     /// - Parameter lines: whole lines to style; nil for all of them. Only

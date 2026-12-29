@@ -29,12 +29,11 @@ public final class NoteStore: @unchecked Sendable {
     public let indexURL: URL
     public let options: Options
     private let lock = NSLock()
-    private var entries = NoteTable()
+    private var entries: NoteTable
     private var index = Index() { didSet { indexIsSaved = false } }
     private var indexIsSaved = true
-    /// Index keys as loaded or last saved here. `saveIndex` merges only
-    /// keys that appeared on disk since, so a record this store deleted
-    /// is not resurrected from the file it is about to overwrite.
+    /// Keys as loaded or last saved here. A record this store deleted
+    /// must not be resurrected from the file it is about to overwrite.
     private var indexBaseline: Set<String> = []
     private var outsideChanges: [UUID: OutsideChange] = [:]
     /// The files of notes that are no longer in the folder.
@@ -149,13 +148,20 @@ public final class NoteStore: @unchecked Sendable {
         self.init(vault: vault, folder: vault.scratch, trash: vault.trash, index: vault.index)
     }
 
-    public init(vault: BaseVault, folder: URL, trash: URL, index: URL, options: Options = Options()) {
+    public convenience init(vault: BaseVault, folder: URL, trash: URL, index: URL, options: Options = Options()) {
+        self.init(vault: vault, folder: folder, trash: trash, index: index, options: options, edits: nil)
+    }
+
+    deinit { entries.releaseEdits() }
+
+    init(vault: BaseVault, folder: URL, trash: URL, index: URL, options: Options = Options(), edits: PlanEdits?) {
         self.vault = vault
         self.folder = folder
         self.trashFolder = trash
         self.indexURL = index
         self.options = options
         try? vault.ensure()
+        entries = NoteTable(edits: edits ?? PlanEdits(vault))
         for dir in [folder, trash] {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
@@ -289,6 +295,26 @@ public final class NoteStore: @unchecked Sendable {
         lock.withLock { entries[id]?.dirty ?? false }
     }
 
+    var unsavedIDs: Set<UUID> { lock.withLock { entries.dirty } }
+
+    /// Called after refreshing the pad. Avoid another reload or flush while
+    /// checking whether a plan has pending typing in another store.
+    func loadedID(at url: URL) -> UUID? {
+        lock.withLock { entries.byPath[url.path] }
+    }
+
+    /// A failed save can outlive the editor that made it. Check only the
+    /// dirty entries, without refreshing the folder or retrying a write.
+    func hasUnsavedFile(_ url: URL, identity: FileIdentity?) -> Bool {
+        lock.withLock {
+            entries.dirty.contains { id in
+                guard let entry = entries[id], let file = entry.url else { return false }
+                return file.standardizedFileURL.path == url.standardizedFileURL.path ||
+                    (identity != nil && (identity == entry.identity || identity == FileIdentity(of: file)))
+            }
+        }
+    }
+
     /// Whether a file has to be looked at again after `moment`.
     public var isInDoubt: Bool {
         lock.withLock { !entries.inDoubt.isEmpty }
@@ -393,8 +419,11 @@ public final class NoteStore: @unchecked Sendable {
         waitFor(id)
         prepare(id)
         lock.withLock {
-            guard entries[id] != nil else { return }
-            if entries[id]?.dirty == true { write(id, certain: true) }
+            guard let current = entries[id] else { return }
+            // An outside link cannot be saved. Avoid making a new live
+            // conflict copy for typing that is going into the Void.
+            let outside = current.url.map { FileSave.target(of: $0, in: vault) == nil } ?? false
+            if current.dirty && !outside { write(id, certain: true) }
             let now = Date()
             entries[id]?.note.trashedAt = now
             guard let url = entries[id]?.url else {
@@ -405,7 +434,31 @@ public final class NoteStore: @unchecked Sendable {
             move(id, from: url, to: trashFolder)
             record(id) { $0.trashedAt = now }
             saveIndex()
+            if current.dirty && outside { _ = recoverInVoid(id) }
         }
+    }
+
+    /// A locked file can be moved even though its last edit could not be
+    /// written. Keep that version in the Void too. A failed move can leave
+    /// the trash date set with the original still in the live folder.
+    func recoverTrashedNote(id: UUID) -> Bool {
+        lock.withLock { recoverInVoid(id) }
+    }
+
+    private func recoverInVoid(_ id: UUID) -> Bool {
+        guard let entry = entries[id], let date = entry.note.trashedAt, let url = entry.url,
+              url.deletingLastPathComponent().path == trashFolder.path,
+              BaseVault(root: trashFolder).root.path == trashFolder.path,
+              exists(url) else { return false }
+        guard entry.dirty else { return true }
+        let text = entry.note.text, data = Data(text.utf8)
+        let stem = url.deletingPathExtension().lastPathComponent + " (conflict)"
+        func matches(_ file: URL) -> Bool {
+            FileIdentity(of: file) != nil && (try? Data(contentsOf: file)) == data
+        }
+        if Self.markdownFiles(in: trashFolder).contains(where: { $0.lastPathComponent.hasPrefix(stem) && matches($0) }) { return true }
+        guard let copy = keepCopy(of: data, text: text, against: text, beside: url, trashedAt: date) else { return false }
+        return matches(copy.url)
     }
 
     public func restore(id: UUID) {
@@ -524,14 +577,58 @@ public final class NoteStore: @unchecked Sendable {
         prepare(id)
         return lock.withLock {
             guard let url = entries[id]?.url else { return false }
-            if exists(url) { return take(id, savesTyping: true) }
+            if exists(url) {
+                // A case-insensitive lookup still finds the old spelling.
+                if let identity = FileIdentity(of: url), identity != entries[id]?.identity,
+                   let name = actualName(url), name != url.lastPathComponent,
+                   followPeerRename(id, from: url) { return true }
+                return take(id, savesTyping: true)
+            }
             if var entry = entries[id], let place = entry.identity?.location(in: vault), adopt(&entry, at: place) {
                 entries[id] = entry
                 take(id, savesTyping: true)
                 return true
             }
+            if followPeerRename(id, from: url) { return true }
             return leave(id, savesTyping: true)
         }
+    }
+
+    /// A peer's atomic save replaces the inode. Look for one indexed move
+    /// within this folder before the open editor treats the note as deleted.
+    private func followPeerRename(_ id: UUID, from old: URL, oldNameReused: Bool = false) -> Bool {
+        guard var entry = entries[id], !entry.dirty, let previous = relativePath(old), index.notes[previous]?.id == id else { return false }
+        guard let disk = mergeDiskIndex() else { return false }
+        var destination: (URL, Index.Record)?
+        for (path, record) in disk.notes where record.id == id && path != previous && !path.utf8.contains(0) {
+            guard index.notes[path]?.id == id else { continue }
+            let name = (path as NSString).lastPathComponent
+            let url = old.deletingLastPathComponent().appendingPathComponent(name)
+            guard !name.hasPrefix("."), url.pathExtension.lowercased() == "md", relativePath(url) == path,
+                  FileIdentity(of: url) != nil, actualName(url) == name else { continue }
+            guard destination == nil else { return false }
+            destination = (url, record)
+        }
+        guard let (url, record) = destination, entries.byPath[url.path] == nil,
+              oldNameReused || moved(from: old, to: url) else { return false }
+        // The peer's edit may have cleared a clip's expiry. Keep its record.
+        index.notes[previous] = nil
+        entry.url = url
+        entry.note.expiresAt = record.expiresAt
+        entries[id] = entry
+        saveIndex()
+        take(id, savesTyping: true)
+        return true
+    }
+
+    private func moved(from old: URL, to new: URL) -> Bool {
+        !exists(old) || (old.path.lowercased() == new.path.lowercased() && actualName(old) == new.lastPathComponent)
+    }
+
+    private func actualName(_ url: URL) -> String? {
+        let current = URL(fileURLWithPath: url.path)
+        guard let path = try? current.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath else { return nil }
+        return (path as NSString).lastPathComponent
     }
 
     /// The note whose file is at `url`, in one of this pad's folders, with
@@ -652,7 +749,11 @@ public final class NoteStore: @unchecked Sendable {
         // next save.
         for _ in 0..<4 {
             guard let url = entry.url else { break }
-            entry.identity = FileIdentity(of: url) ?? entry.identity
+            // A relative link may point somewhere different after the move.
+            // Leave it alone and recover the typing in the Void on exit.
+            let identity = FileIdentity(of: url)
+            if entry.note.isTrashed, identity == nil, exists(url) { return (.readOnly, nil) }
+            entry.identity = identity ?? entry.identity
             // A link is written through, but never to a place out of the vault.
             guard let file = FileSave.target(of: url, in: vault) else { return (.readOnly, keepBeside(entry.note, url)) }
             let stamp = FileStamp(of: file)
@@ -805,7 +906,9 @@ public final class NoteStore: @unchecked Sendable {
             entries[other]?.url = nil
             entries[other]?.identity = nil
         } else {
-            _ = leave(other, savesTyping: false)
+            // A new clip can reuse the timestamp of one a peer just edited
+            // and renamed. The index can still locate the original clip.
+            if !followPeerRename(other, from: url, oldNameReused: true) { _ = leave(other, savesTyping: false) }
         }
     }
 
@@ -972,9 +1075,9 @@ public final class NoteStore: @unchecked Sendable {
             let read = Self.together(part.count) { Found(URL(fileURLWithPath: part[$0].path), part[$0].path.hasPrefix(trash)) }
             // A peer's records for these files may be on disk but not yet in
             // memory; adopt them so `add` keeps the peer's ids, not new ones.
-            lock.withLock { mergeDiskIndex() }
+            lock.withLock { _ = mergeDiskIndex() }
             inTurns(read) { file in
-                if let file, add(file, isFirst: isFirst) != nil { changed = true }
+                if let file, add(file, isFirst: isFirst, inBackground: !savesTyping) != nil { changed = true }
             }
         }
         // Files deleted by another app disappear, unless we hold unsaved text
@@ -1030,7 +1133,7 @@ public final class NoteStore: @unchecked Sendable {
     }
 
     /// A note for a file that has none. Nil when it has one by now, or is gone.
-    private func add(_ file: Found, isFirst: Bool) -> UUID? {
+    private func add(_ file: Found, isFirst: Bool, inBackground: Bool = false) -> UUID? {
         var file = file
         guard entries.byPath[file.url.path] == nil else { return nil }
         // A candidate companion is re-read even on the first fill: its
@@ -1040,7 +1143,18 @@ public final class NoteStore: @unchecked Sendable {
             file = now
         }
         guard let rel = relativePath(file.url) else { return nil }
-        let rec = index.notes[rel], id = rec.flatMap { entries[$0.id] == nil ? $0.id : nil } ?? UUID(), date = file.stamp?.date
+        let rec = index.notes[rel]
+        // A peer can save atomically and then rename before our next scan.
+        // The inode changed, but its index still names the same note. Retire
+        // the missing, clean entry before allocating a second id for it.
+        if let id = rec?.id, let previous = entries[id], let old = previous.url,
+           old.path != file.url.path, let key = relativePath(old), index.notes[key]?.id == id,
+           moved(from: old, to: file.url) {
+            guard !previous.dirty, !inBackground || !held.contains(id) else { return nil }
+            index.notes[key] = nil
+            entries[id] = nil
+        }
+        let id = rec.flatMap { entries[$0.id] == nil ? $0.id : nil } ?? UUID(), date = file.stamp?.date
         let created = rec?.createdAt ?? Self.creationDate(file.url) ?? date ?? Date()
         let note = ContextNote(
             id: id,
@@ -1186,18 +1300,30 @@ public final class NoteStore: @unchecked Sendable {
     }
 
     /// Records another program saved since this store loaded or last saved
-    /// its index, keyed by file. Ours win per key; a key this store deleted
-    /// (in the baseline) is not resurrected. Call under the lock.
-    private func mergeDiskIndex() {
+    /// its index, keyed by file. Local edits win. Only records that duplicate
+    /// a loaded note under another name are refreshed. Call under the lock.
+    @discardableResult
+    private func mergeDiskIndex() -> Index? {
         withIndexLock { mergeDiskIndexLocked() }
     }
 
-    private func mergeDiskIndexLocked() {
-        if let data = try? Data(contentsOf: indexURL), let disk = NoteIndexFile.index(data) {
-            for (key, record) in disk.notes where index.notes[key] == nil && !indexBaseline.contains(key) {
+    private func mergeDiskIndexLocked() -> Index? {
+        guard let data = try? Data(contentsOf: indexURL), let disk = NoteIndexFile.index(data) else { return nil }
+        for (key, record) in disk.notes {
+            if index.notes[key] == nil && !indexBaseline.contains(key) {
+                index.notes[key] = record
+            } else if let known = index.notes[key],
+                      known.id != record.id || (known.expiresAt != nil && record.expiresAt == nil),
+                      let old = entries[known.id]?.url, let original = relativePath(old),
+                      original != key, index.notes[original]?.id == known.id {
+                // We only cached a peer's destination while the local note
+                // still had its old name. The peer can edit the clip or
+                // reuse that destination for a different note meanwhile.
+                // A local move already removed its original index key.
                 index.notes[key] = record
             }
         }
+        return disk
     }
 
     /// Serializes index read-merge-write across stores and processes
@@ -1217,7 +1343,7 @@ public final class NoteStore: @unchecked Sendable {
         // Without the merge, whichever store saves last erases the other's
         // new notes' records, and those notes come back under new ids.
         withIndexLock {
-            mergeDiskIndexLocked()
+            _ = mergeDiskIndexLocked()
             indexIsSaved = (try? NoteIndexFile.data(index).write(to: indexURL, options: .atomic)) != nil
             if indexIsSaved { indexBaseline = Set(index.notes.keys) }
         }

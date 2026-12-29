@@ -95,6 +95,39 @@ public enum BoardDrawing {
 
     private static func isFilled(_ color: String) -> Bool { color != "transparent" && !color.isEmpty }
 
+    /// The background colour is unused on arrows and open paths.
+    static func canFill(_ element: CanvasElement) -> Bool {
+        switch element {
+        case .shape(let shape): return shape.shapeKind != .line || isLoop(ElementGeometry.localLinePoints(for: shape))
+        case .stroke(let stroke): return isLoop(stroke.points.map(\.point))
+        default: return false
+        }
+    }
+
+    /// Keep the renderer's curves and arrowheads, ignoring small hand-drawn
+    /// variations and the gaps between dashes. All points below are world points.
+    struct PresentedPath {
+        let paths: [[Point2D]]
+        let ink: [[Point2D]]
+        let bounds: Rect2D
+
+        init(_ element: CanvasElement) {
+            var clean = BoardGeometry.cornered(element)
+            clean.roughness = 0
+            clean.strokeStyle = .solid
+            clean.backgroundColor = "transparent"
+            let drawn = BoardDrawing.drawnShape(for: clean)
+            func world(_ points: [Point2D]) -> [Point2D] {
+                points.map { ElementGeometry.localToWorld($0, element: clean) }
+            }
+            let lines = drawn.strokePaths.map { world($0.points) }
+            let areas = drawn.inkPolygons.map(world)
+            paths = lines
+            ink = areas
+            bounds = (lines + areas).reduce(BoardGeometry.bounds(of: element)) { $0.union(.bounding($1)) }
+        }
+    }
+
     private static func drawn(line: ShapeElement) -> DrawnShape {
         var result = DrawnShape()
         let options = options(for: .shape(line), strokeStyle: line.strokeStyle, fillStyle: line.fillStyle)

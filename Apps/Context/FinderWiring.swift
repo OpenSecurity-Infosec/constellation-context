@@ -112,18 +112,26 @@ extension ContextWindowController {
     /// Notes open in the window the finder is over, everything else in the
     /// Library.
     private func open(_ item: FinderItem) {
-        flushNow()
-        if let source = item.source { return library.show(selecting: .linked(VaultNoteRef(vaultID: source.id, noteID: item.path))) }
-        guard item.kind == .note, (item.path as NSString).pathExtension.lowercased() == "md" else {
-            return library.show(selecting: .file(item.path))
+        if let source = item.source {
+            flushNow()
+            return library.show(selecting: .linked(VaultNoteRef(vaultID: source.id, noteID: item.path)))
         }
-        switch workspace.locate(relativePath: item.path) {
-        case .note(let pad, let id) where finderPage != nil && finderPage === library.window:
+        openInContext(path: item.path, isNote: item.kind == .note, inLibrary: finderPage != nil && finderPage === library.window)
+    }
+
+    /// `inLibrary`: the pads' notes too.
+    func openInContext(path: String, isNote: Bool, inLibrary: Bool = false) {
+        flushNow()
+        guard isNote, (path as NSString).pathExtension.lowercased() == "md" else {
+            return library.show(selecting: .file(path))
+        }
+        switch workspace.locate(relativePath: path) {
+        case .note(let pad, let id) where inLibrary:
             library.show(selecting: .note(pad, id))
         case .note, .document:
-            showNote(path: item.path)
+            showNote(path: path)
         case nil:
-            library.show(selecting: .linked(VaultNoteRef(vaultID: Workspace.baseSourceID, noteID: item.path)))
+            library.show(selecting: .linked(VaultNoteRef(vaultID: Workspace.baseSourceID, noteID: path)))
         }
     }
 
@@ -162,7 +170,7 @@ extension ContextWindowController {
         if !hasAIHistory {
             hasAIHistory = true
             AIHistoryWindowController.configure(
-                workspace: { [weak self, workspace] in self?.workspace ?? workspace },
+                workspace: { [currentWorkspace] in currentWorkspace() },
                 openNote: { [weak self] in self?.openNote(path: $0) ?? false },
                 beforeChange: { [weak self] in self?.openNotes.beforeChange() },
                 afterChange: { [weak self] in self?.openNotes.afterChange() })

@@ -104,6 +104,13 @@ final class PageAsk {
         return talk
     }
 
+    /// Changing files discards the conversation, even after the field loses
+    /// focus. Checking for it must not create a talk or its editor.
+    var hasQuestion: Bool {
+        guard let model = made?.model else { return false }
+        return model.stage != .asking || !model.words.isEmpty || !model.field.string.isEmpty || !model.asked.isEmpty
+    }
+
     /// Another file, or the panel is closed.
     func reset() {
         counting?.cancel()

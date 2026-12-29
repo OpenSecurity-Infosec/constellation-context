@@ -33,6 +33,17 @@ import Testing
 }
 
 @Suite struct ShowNoteURLTests {
+    @Test func displayLabelCannotAddOtherParameters() throws {
+        let label = "A+B & C #1"
+        let url = try #require(NotePath.showURL("Scratch/demo.md", openedBy: label))
+        #expect(URLScheme.parse(url) == .show(path: "Scratch/demo.md", openedBy: label))
+        for query in ["by=", "by=a%0Ab", "by=a&By=b", "by=a&text=b", "by=abc%00"] {
+            let bad = try #require(URL(string: "context://show?path=Scratch/a.md&" + query))
+            #expect(URLScheme.parse(bad) == nil)
+        }
+        #expect(URLScheme.parse(try #require(URL(string: "context://open?by=a"))) == nil)
+    }
+
     @Test func showNeedsASafePath() {
         let path = "Scratch/2026-12-24 142500.md"
         #expect(URLScheme.parse(NotePath.showURL(path)!) == .show(path: path))

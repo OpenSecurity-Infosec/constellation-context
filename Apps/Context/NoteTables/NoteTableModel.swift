@@ -61,7 +61,12 @@ final class NoteTableModel {
     /// What is typed in that cell so far, and what it said before.
     var draft = ""
     @ObservationIgnored private var opened = ""
-    var isAdding = false { didSet { if isAdding != oldValue { newName = "" } } }
+    var isAdding = false {
+        didSet {
+            if isAdding != oldValue { newName = "" }
+            if isAdding { data?.observeDraft(in: self) }
+        }
+    }
     /// The name typed for a new row so far.
     var newName = ""
 
@@ -489,6 +494,7 @@ final class NoteTableModel {
         do {
             opened = try data.text(cell.column, of: cell.path)
             draft = opened
+            data.observeDraft(in: self)
             editing = cell
         } catch { notice = Self.sentence(error, column: columns.first { $0.key == cell.column }?.title ?? "") }
     }

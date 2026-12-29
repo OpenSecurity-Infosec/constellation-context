@@ -19,6 +19,8 @@ public enum ContextCommand: Equatable, Sendable {
     /// Replaces a character range (UTF-16, as NSTextView reports it).
     case replace(Pad, id: UUID, range: NSRange, with: String)
     case trash(Pad, id: UUID)
+    /// Preserve unsaved typing in the Void before leaving this vault.
+    case recoverTrashedNote(Pad, id: UUID)
     case restore(Pad, id: UUID)
     case restoreMany(Pad, ids: [UUID], now: Date)
     case destroy(Pad, id: UUID)
@@ -50,6 +52,8 @@ public enum ContextCommand: Equatable, Sendable {
     case turn(TurnCommand, seen: [Int: AgentChange.State]? = nil)
     /// One property of one note's front matter (Properties/).
     case property(PropertyCommand)
+    /// A checkbox line handed to an AI, and its answer (HandedLines/).
+    case handedLine(HandedLineCommand)
     /// What dropping one thing on another makes (Drop/).
     case drop(DropCommand)
     /// Copies of notes that an AI may change as it likes, and taking pieces of
@@ -66,6 +70,7 @@ public enum CommandResult: Equatable, Sendable {
     case companion(CompanionSaved)
     case agent(AgentReply)
     case turn(TurnReport)
+    case handedLine(HandedLineReply)
     /// A new row of a table of notes, vault-relative (`PropertyCommand.create`).
     case row(path: String)
     /// A cell changed (`PropertyCommand.set`): the note, the key as the file
@@ -101,6 +106,7 @@ public final class Workspace: @unchecked Sendable {
     public let vault: BaseVault
     private let lock = NSLock()
     private var stores: [Pad: NoteStore] = [:]
+    private let planEdits: PlanEdits
     private var linkedVaults: [URL] = []
     /// Folders of linked vaults, which may lie inside this one. Nothing is
     /// ever created there.
@@ -115,6 +121,7 @@ public final class Workspace: @unchecked Sendable {
     public init(vault: BaseVault) {
         self.vault = vault
         try? vault.ensure()
+        planEdits = PlanEdits(vault)
         for name in projects { FileSave.takeUpDrafts(in: project(name).docs, of: vault) }
         CompanionMove.tidyTrash(of: vault)
     }
@@ -125,6 +132,32 @@ public final class Workspace: @unchecked Sendable {
             let s = makeStore(pad)
             stores[pad] = s
             return s
+        }
+    }
+
+    public func provisionalEdit(of id: UUID) -> ProvisionalPlanEdit {
+        ProvisionalPlanEdit(planEdits, id)
+    }
+
+    /// Includes failed saves after the person moved to another note or pad.
+    public func unsavedPadNotes() -> [(pad: Pad, id: UUID)] {
+        let loaded = lock.withLock { stores }
+        return loaded.flatMap { pad, store in store.unsavedIDs.map { (pad, $0) } }
+    }
+
+    /// After the last editor switches vaults, history or the Void can keep
+    /// this workspace alive. Only release cached pads once pending text has
+    /// been saved or recovered and every affected plan has been paused.
+    public func releaseClosedPads() {
+        let closed = lock.withLock {
+            let closed = Array(stores.values)
+            stores.removeAll()
+            return closed
+        }
+        // A background scan may retain a store beyond the switch. A late
+        // flush must not replay the recovered typing into a repaired file.
+        for store in closed {
+            for id in store.unsavedIDs { _ = store.release(id: id) }
         }
     }
 
@@ -153,8 +186,14 @@ public final class Workspace: @unchecked Sendable {
         for s in lock.withLock({ Array(stores.values) }) { s.flush() }
     }
 
-    /// `patience` is how long an `.agent` or `.turn` command waits while another
-    /// process changes the turns. A button on the main thread passes a short one.
+    /// Checks the same pads as flushAll, including notes no longer on screen.
+    public func hasUnsavedPadEdits(at file: URL) -> Bool {
+        let identity = FileIdentity(of: file)
+        return lock.withLock { Array(stores.values) }.contains { $0.hasUnsavedFile(file, identity: identity) }
+    }
+
+    /// `patience` is how long an `.agent`, `.turn` or `.handedLine` command waits
+    /// while another process changes the same records. A button on the main thread passes a short one.
     @discardableResult
     public func apply(_ command: ContextCommand, patience: Duration = .seconds(5)) throws -> CommandResult {
         switch command {
@@ -206,6 +245,9 @@ public final class Workspace: @unchecked Sendable {
             return .note(id)
         case .trash(let pad, let id):
             trashNote(try existing(pad, id), id)
+            return .none
+        case .recoverTrashedNote(let pad, let id):
+            guard try existing(pad, id).recoverTrashedNote(id: id) else { throw WorkspaceError.notWritable }
             return .none
         case .restore(let pad, let id):
             _ = try restoreNote(try existing(pad, id), id, now: nil)
@@ -321,6 +363,8 @@ public final class Workspace: @unchecked Sendable {
             return .turn(try applyTurn(command, seen: seen, patience: patience))
         case .property(let command):
             return try applyProperty(command)
+        case .handedLine(let command):
+            return .handedLine(try applyHandedLine(command, patience: patience))
         case .drop(let command):
             return try applyDrop(command)
         case .copy(let command):
@@ -369,20 +413,20 @@ public final class Workspace: @unchecked Sendable {
     private func makeStore(_ pad: Pad) -> NoteStore {
         switch pad {
         case .scratch:
-            return NoteStore(vault: vault)
+            return NoteStore(vault: vault, folder: vault.scratch, trash: vault.trash, index: vault.index, edits: planEdits)
         case .clipboard:
             return NoteStore(
                 vault: vault, folder: vault.clipboard,
                 trash: vault.trash.appendingPathComponent("Clipboard", isDirectory: true),
                 index: vault.state.appendingPathComponent("index-clipboard.json"),
-                options: .init(expireAfter: ClipboardPolicy.lifetime)
+                options: .init(expireAfter: ClipboardPolicy.lifetime), edits: planEdits
             )
         case .project(let name):
             return NoteStore(
                 vault: vault, folder: projectFolder(name),
                 trash: vault.trash.appendingPathComponent("Projects/\(name)", isDirectory: true),
                 index: vault.state.appendingPathComponent("index-project-\(name).json"),
-                options: .init(singleNoteStem: "context")
+                options: .init(singleNoteStem: "context"), edits: planEdits
             )
         }
     }

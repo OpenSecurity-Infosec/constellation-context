@@ -16,8 +16,13 @@ struct ContextEditorRoot: View {
     var project: ProjectInfo?
     var inspectorOpen = false
     var aiState: AIState = .idle
+    var handoffNotice: String?
     var liveCount: Int
     var noteIndex: Int = 0
+    /// See `NoteOrigin` and `OpenerPill`.
+    var maker: String?
+    var request: String?
+    var opener: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var slashFragment: String? = nil
     @State private var slashRange: NSRange = NSRange(location: 0, length: 0)
@@ -46,15 +51,25 @@ struct ContextEditorRoot: View {
                 // Hidden draws clear, never opacity 0: opacity removes the
                 // controls from the accessibility tree. Hit testing is off
                 // while hidden, so the mouse cannot click them either.
-                CanvasHeader(controller: controller, pad: pad, pads: pads, visible: chrome.header, aiGets: $chrome.aiGets, shareAnchor: chrome.shareAnchor, onKeyboardFocus: { chrome.setKeyboardPinned($0) })
+                CanvasHeader(controller: controller, pad: pad, pads: pads, visible: chrome.header, maker: maker, aiGets: $chrome.aiGets, shareAnchor: chrome.shareAnchor, onKeyboardFocus: { chrome.setKeyboardPinned($0) })
                     .allowsHitTesting(chrome.header)
                 Spacer(minLength: 0)
                 VStack(spacing: 8) {
+                    if let handoffNotice {
+                        Text(verbatim: handoffNotice).font(.caption).foregroundStyle(Color.ctx(.secondary))
+                            .padding(8).background(Color(nsColor: ContextTheme.panelBackground), in: RoundedRectangle(cornerRadius: 10))
+                            .allowsHitTesting(false)
+                    }
                     if aiState != .idle {
                         // Above the line that says which mode Vim is in.
                         aiCard.padding(.bottom, vim.mode != nil && liveCount <= 1 ? VimLine.height - 10 : 0)
                     } else {
-                        HeldRow(page: editor.held, beneath: vim.mode == nil ? 40 : 0).padding(.bottom, vim.mode != nil ? VimLine.height - (liveCount <= 1 ? 10 : 0) : 0)
+                        HeldRow(page: editor.held, beneath: vim.mode == nil && opener == nil ? 40 : 0).padding(.bottom, vim.mode != nil && opener == nil ? VimLine.height - (liveCount <= 1 ? 10 : 0) : 0)
+                        if let opener {
+                            // The note-position dots go below it, when there are any.
+                            OpenerPill(request: request, name: opener)
+                                .padding(.bottom, openerBottom - (liveCount > 1 ? 30 : 10))
+                        }
                     }
                     CanvasFooter(footerVisible: chrome.footer, positionFlash: chrome.positionFlash, liveCount: liveCount, noteIndex: noteIndex)
                 }
@@ -92,6 +107,12 @@ struct ContextEditorRoot: View {
     private var page: some View {
         VStack(spacing: 0) {
             editorPage.belowHeader()
+            if opener != nil {
+                // The page ends above the pill, so that never lies on the text.
+                Color.clear
+                    .frame(height: openerBottom + CtxMetrics.pillHeight + OpenerPill.above - (vim.mode != nil ? VimLine.height : 0))
+                    .accessibilityHidden(true)
+            }
             VimLine(status: vim)
         }
         .onChange(of: vim.mode) { _, mode in
@@ -99,9 +120,12 @@ struct ContextEditorRoot: View {
         }
     }
 
+    /// Above Vim's line when that is there.
+    private var openerBottom: CGFloat { vim.mode != nil ? VimLine.height + 8 : OpenerPill.bottom }
+
     private var editorPage: some View {
         ZStack(alignment: .topLeading) {
-            PlainTextEditor(editor: editor, vim: vim, isOverlay: true, undoElsewhere: controller?.undoElsewhere, titlesFirstLine: pad != .clipboard, onSlash: { fragment, range in
+            PlainTextEditor(editor: editor, vim: vim, isOverlay: true, undoElsewhere: controller?.undoElsewhere, sourceActions: controller?.sourceActions, titlesFirstLine: pad != .clipboard, onSlash: { fragment, range in
                 slashFragment = fragment
                 slashRange = range
                 slashSelected = 0
@@ -301,6 +325,9 @@ struct PlainTextEditor: NSViewRepresentable {
     var isOverlay = false
     /// See `ContextTextView.undoElsewhere`.
     var undoElsewhere: UndoManager?
+    /// Given, a note an AI made shows without its front matter and with links
+    /// to what it was made from. See `MadePage.swift`.
+    var sourceActions: SourceActions?
     /// Clipboard entries are snippets, not documents, so they get no title.
     var titlesFirstLine = true
     var onCaret: ((Int) -> Void)?
@@ -324,6 +351,8 @@ struct PlainTextEditor: NSViewRepresentable {
             ContextTextView.active = tv
             tv.undoElsewhere = undoElsewhere
         }
+        tv.sourceActions = sourceActions
+        tv.hidesMadeHeader = sourceActions != nil
         tv.onCaret = { caret in onCaret?(caret) }
         tv.onIndent = onIndent
         tv.onTab = { onTab?() ?? false }
@@ -430,7 +459,7 @@ final class ContextTextView: NSTextView {
 
     override var textContainerOrigin: NSPoint {
         let origin = super.textContainerOrigin
-        return NSPoint(x: origin.x + sideShift, y: origin.y - (bottomExtra + typewriterRoom) / 2)
+        return NSPoint(x: origin.x + sideShift, y: origin.y - (bottomExtra + typewriterRoom) / 2 - headerRoom)
     }
 
     /// Room a panel over the page takes from its right side. The column moves
@@ -509,6 +538,32 @@ final class ContextTextView: NSTextView {
         return super.scrollToVisible(NSRect(x: rect.minX, y: top, width: rect.width, height: rect.maxY - top))
     }
 
+    /// See `MadePage.swift`.
+    var hidesMadeHeader = false
+    var sourceActions: SourceActions?
+    var shownSources: [String] = []
+    var sourcesRow: MadeFromRow?
+    var heightForSources: CGFloat = 0 { didSet { takeHeight() } }
+    /// How much front matter is styled away.
+    private(set) var collapsedHeader = 0
+    /// The little height it still has. The page is moved up by it.
+    var headerRoom: CGFloat = 0 { didSet { if headerRoom != oldValue { invalidateTextContainerOrigin() } } }
+    private var revealWaits = false
+
+    /// Something that lies on the page came, went or moved.
+    func overlaysMoved() { if sourcesRow != nil { needsLayout = true } }
+
+    /// Styles the page again when the front matter has to come or go.
+    func checkHeader() {
+        guard !hasMarkedText(), headerToHide() != collapsedHeader else { return }
+        if vim != nil && selectedRange().location < collapsedHeader { refreshStyling() }
+        else { restyleInPlace() }
+        // A proposal may have let the person select the now-hidden YAML.
+        if vim == nil, collapsedHeader > 0, selectedRanges.contains(where: { $0.rangeValue.location < collapsedHeader }) {
+            setSelectedRanges(selectedRanges, affinity: selectionAffinity, stillSelecting: false)
+        }
+    }
+
     /// The page has new text from the person, never provisional.
     var onChange: ((String) -> Void)?
     /// Called before the person's edit, so that it is made to the latest text.
@@ -533,6 +588,7 @@ final class ContextTextView: NSTextView {
     var isMouseDragging = false { didSet { mouseChanged() } }
     var isMouseBusy: Bool { isMouseSelecting || isMouseDragging }
     private var editWaits = false
+    var onProvisionalEdit: ((Bool) -> Void)?
     /// The mouse is done here; what waited can go in.
     var onMouseUp: (() -> Void)?
     var onCaret: ((Int) -> Void)?
@@ -782,8 +838,8 @@ final class ContextTextView: NSTextView {
     }
 
     private func takeHeight() {
-        super.minSize = NSSize(width: plainMinSize.width, height: max(plainMinSize.height, heightForChips, heightForPlace))
-        if max(heightForChips, heightForPlace) > frame.height { setFrameSize(NSSize(width: frame.width, height: super.minSize.height)) }
+        super.minSize = NSSize(width: plainMinSize.width, height: max(plainMinSize.height, heightForChips, heightForPlace, heightForSources))
+        if max(heightForChips, heightForPlace, heightForSources) > frame.height { setFrameSize(NSSize(width: frame.width, height: super.minSize.height)) }
     }
 
     func scroll(_ index: Int, to top: CGFloat) {
@@ -845,7 +901,13 @@ final class ContextTextView: NSTextView {
         vim?.refresh()
         // Also when nothing changed: an outside change may have waited for
         // the input method to finish.
-        if isMouseBusy { editWaits = true } else { onChange?(new) }
+        if isMouseBusy {
+            editWaits = true
+            onProvisionalEdit?(true)
+        } else {
+            onChange?(new)
+            onProvisionalEdit?(false)
+        }
         onCaret?(selectedRange().location)
         checkSlashTrigger()
         guard !edit.isEmpty else { return nil }
@@ -867,6 +929,7 @@ final class ContextTextView: NSTextView {
         guard editWaits else { return }
         editWaits = false
         onChange?(page)
+        if !hasMarkedText() { onProvisionalEdit?(false) }
     }
 
     /// For leaving the note, whatever the mouse is doing.
@@ -901,6 +964,10 @@ final class ContextTextView: NSTextView {
     }
 
     override func shouldChangeText(inRanges ranges: [NSValue], replacementStrings: [String]?) -> Bool {
+        if ranges.contains(where: { touchesHiddenHeader($0.rangeValue, byHand: handDepth > 0) }) {
+            selectionBeforeEdit = nil
+            return false
+        }
         if selectionBeforeEdit == nil { selectionBeforeEdit = selectedRange() }
         layOutCaretsLine()
         // Here AppKit notes its own undo step, whatever `allowsUndo` says.
@@ -1091,6 +1158,7 @@ final class ContextTextView: NSTextView {
         // The line it was on has lost its paragraph style.
         refreshStyling()
         onComposing?(false)
+        if !editWaits { onProvisionalEdit?(false) }
     }
 
     override func paste(_ sender: Any?) {
@@ -1139,12 +1207,14 @@ final class ContextTextView: NSTextView {
         replacementRange: NSRange
     ) {
         let range = upToDate(replacementRange)
+        onProvisionalEdit?(true)
         edit { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: range) }
         onComposing?(hasMarkedText())
     }
 
     override func didChangeText() {
         super.didChangeText()
+        overlaysMoved()
         // Marked text is provisional (an input method mid-composition or a
         // macOS inline prediction). Report only committed text.
         guard !hasMarkedText() else {
@@ -1188,7 +1258,9 @@ final class ContextTextView: NSTextView {
             return
         }
         quiet.attach()
-        let edited = edit.flatMap(linesToStyle)
+        let header = headerToHide()
+        let edited = header == collapsedHeader ? edit.flatMap(linesToStyle) : nil
+        collapsedHeader = header
         if titlesFirstLine { pageTag.look(in: storage.mutableString, lines: edited, caret: edited == nil ? nil : selectedRange().location) }
         if pageTag.isOn != look.isWriting, titlesFirstLine || look.isWriting {
             // All of the page looks different, with the same words on screen.
@@ -1202,6 +1274,8 @@ final class ContextTextView: NSTextView {
         let title = applyTypography(in: lines)
         MarkdownStyling.apply(to: storage, lines: lines, title: title, plain: plain, tables: quiet.tables, look: look)
         refreshLinkAttributes(in: lines)
+        if header == 0 { headerRoom = 0 } else if (lines?.location ?? 0) < header { collapse(header, in: storage) }
+        refreshSources(always: edit == nil)
         isStyled = true
         quiet.follow()
         for part in extensions { part.styling(storage: storage, lines: lines) }
@@ -1221,7 +1295,7 @@ final class ContextTextView: NSTextView {
             guard !zip(old, old.dropFirst()).contains(where: { $0 == $1 && ($0 == 0x60 || $0 == 0x7E) }) else { return nil }
         }
         // Where the properties at the top end says where the title is.
-        let titleNow = CanvasTypography.propertiesRange(in: text).map { _ in CanvasTypography.titleRange(in: text)?.location ?? .max }
+        let titleNow = titlePlacement(in: text).belowProperties
         let growth = edit.changes.reduce(0) { $0 + ($1.at < titleBelowProperties ?? 0 ? $1.growth : 0) }
         guard titleNow == titleBelowProperties.map({ $0 == .max ? .max : $0 + growth }) else { return nil }
         // The next line too: a line that comes in above changes what it is.
@@ -1253,14 +1327,23 @@ final class ContextTextView: NSTextView {
             .paragraphStyle: look.titleParagraph,
         ]) { _, new in new }
         let text = storage.mutableString
-        titleBelowProperties = CanvasTypography.propertiesRange(in: text).map { _ in CanvasTypography.titleRange(in: text)?.location ?? .max }
-        let whole = titlesFirstLine ? CanvasTypography.titleRange(in: text) : nil
+        let placement = titlePlacement(in: text)
+        titleBelowProperties = placement.belowProperties
+        let whole = titlesFirstLine ? placement.line : nil
         let titleRange = whole.flatMap { NSIntersectionRange($0, lines).length > 0 ? $0 : nil }
         storage.beginEditing()
         if storage.length > 0 {
             storage.setAttributes(body, range: lines)
         }
-        if let titleRange { storage.addAttributes(title, range: titleRange) }
+        if let titleRange {
+            storage.addAttributes(title, range: titleRange)
+            if collapsedHeader > 0, let style = look.titleParagraph.mutableCopy() as? NSMutableParagraphStyle {
+                // No room above the first line of a page: AppKit sees to that
+                // only when nothing, however small, comes before it.
+                style.paragraphSpacingBefore = 0
+                storage.addAttribute(.paragraphStyle, value: style, range: titleRange)
+            }
+        }
         if let below = whole.map(NSMaxRange), NSLocationInRange(below, lines), text.character(at: below) == 0x0A {
             storage.addAttribute(.paragraphStyle, value: look.emptyLine, range: NSRange(location: below, length: 1))
         }
@@ -1278,10 +1361,18 @@ final class ContextTextView: NSTextView {
         defaultParagraphStyle = body[.paragraphStyle] as? NSParagraphStyle
         // An empty note starts typing as a title, so the first word doesn't
         // jump in size after it lands.
-        if storage.length == 0 {
+        if storage.length == collapsedHeader {
             typingAttributes = titlesFirstLine ? title : body
         }
         return titleRange
+    }
+
+    /// Keep incremental edits and full styling in agreement about blank lines.
+    private func titlePlacement(in text: NSString) -> (line: NSRange?, belowProperties: Int?) {
+        let end = collapsedHeader > 0 ? collapsedHeader : PageParts.propertiesEnd(text)
+        guard let end else { return (CanvasTypography.titleRange(in: text), nil) }
+        let line = CanvasTypography.titleRange(in: text, afterProperties: end)
+        return (line, line?.location ?? .max)
     }
 
     /// Shortens display of long URLs while keeping full text intact.
@@ -1440,11 +1531,13 @@ final class ContextTextView: NSTextView {
                 held.end()
                 self.held = nil
             }
+            checkHeader()
             return
         }
         let held = held ?? EditorHeld(self)
         self.held = held
         held.show(marks, saved: saved, chosen: chosen)
+        checkHeader()
     }
 
     /// The last lines can be scrolled out from under what lies over the page
@@ -1469,8 +1562,11 @@ final class ContextTextView: NSTextView {
     }
 
     override func accessibilityChildren() -> [Any]? {
-        guard let elements = held?.elements, !elements.isEmpty else { return super.accessibilityChildren() }
-        return (super.accessibilityChildren() ?? []).filter { !($0 is HeldChip) } + elements
+        let row = sourcesRow.map { [$0] } ?? []
+        guard let elements = held?.elements, !elements.isEmpty else {
+            return row.isEmpty ? super.accessibilityChildren() : (super.accessibilityChildren() ?? []).filter { !($0 is MadeFromRow) } + row
+        }
+        return (super.accessibilityChildren() ?? []).filter { !($0 is HeldChip) && !($0 is MadeFromRow) } + elements + row
     }
 
     // MARK: - Vim
@@ -1493,6 +1589,10 @@ final class ContextTextView: NSTextView {
         vim = on ? EditorVim(self, status: vimStatus) : nil
         vim?.begin()
         watchWindow()
+        if collapsedHeader > 0 || headerToHide() > 0 {
+            setSelectedRange(selectedRange())
+            checkHeader()
+        }
     }
 
     /// An editor that comes back is one to type in at once, so what is hidden
@@ -1537,6 +1637,7 @@ final class ContextTextView: NSTextView {
         if heightForPlace > 0 { heightForPlace = 0 }
         vim?.placeCursor()
         for part in extensions { part.laidOut() }
+        placeSources()
     }
 
     override func viewDidMoveToSuperview() {
@@ -1550,7 +1651,18 @@ final class ContextTextView: NSTextView {
     override func moveDownAndModifySelection(_ sender: Any?) { quiet.moveVertically(down: true, extending: true) { super.moveDownAndModifySelection(sender) } }
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
-        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        super.setSelectedRanges(outsideHiddenHeader(ranges), affinity: affinity, stillSelecting: stillSelecting)
+        // Vim's caret went into the front matter, or came out. AppKit may be in
+        // the middle of an edit here, so the page is styled a moment later.
+        if hidesMadeHeader, vim != nil, !revealWaits, headerToHide() != collapsedHeader {
+            revealWaits = true
+            RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.revealWaits = false
+                    self?.checkHeader()
+                }
+            }
+        }
         if !stillSelecting {
             quiet.follow()
             if pageTag.isWaiting, editDepth == 0, !hasMarkedText(), !isMouseBusy, let text = textStorage?.mutableString, pageTag.caretMoved(in: text, to: selectedRange().location) { restyleInPlace() }
@@ -1592,7 +1704,8 @@ final class ContextTextView: NSTextView {
     /// Makes an edit of Vim's the way typing is made. False if the page
     /// doesn't take it.
     func make(_ edit: VimEdit, selecting selection: NSRange) -> Bool {
-        guard let storage = textStorage, shouldChangeText(in: edit.range, replacementString: edit.replacement) else {
+        guard let storage = textStorage, !touchesHiddenHeader(edit.range, byHand: true),
+              shouldChangeText(in: edit.range, replacementString: edit.replacement) else {
             selectionBeforeEdit = nil
             return false
         }

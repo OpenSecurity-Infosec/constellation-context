@@ -248,6 +248,13 @@ extension FileDesk {
             for (phase, at) in [(EditorPointer.Phase.down, x), (.moved, x + 80)] { view.send(.pointer(EditorPointer(phase: phase, point: Point2D(x: at, y: at)))) }
         }
         try await draw(300)
+        let requests = desk.controller.pageRequests
+        guard case .offered = requests.deliver("Scratch/Sample.md", from: "servitor", on: desk.controller) else {
+            Issue.record("Delivery must wait for the drawing"); return
+        }
+        requests.openOfferedPage()
+        #expect(model.selection == .file(path) && model.file.boardMustSettle)
+        #expect(!desk.controller.window.isVisible)
         #expect(!library.windowShouldClose(window) && window.isVisible)
         try await until { !window.isVisible }
         #expect(try shapes() == 2 && !model.file.isOpen)

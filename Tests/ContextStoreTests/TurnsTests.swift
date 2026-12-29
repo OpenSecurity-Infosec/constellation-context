@@ -227,6 +227,31 @@ The last paragraph has no newline
 }
 
 @Suite struct TurnsKeepTests {
+    @Test func savedAnswerTimesSurviveReopeningAndOlderRecordsStillUndo() throws {
+        let b = TurnBench()
+        try b.put("first")
+        try b.put("second", at: "Scratch/Second.md")
+        try b.edit([("first", "one")], saving: .rightAway)
+        try b.edit([("second", "two")], at: "Scratch/Second.md", saving: .rightAway)
+        let files = TurnFiles(vault: b.vault)
+        var turn = try #require(try files.load("t-1"))
+        try #require(turn.saves.count == 2 && turn.saves.allSatisfy { $0.written != nil })
+        let base = turn.started.timeIntervalSince1970
+        turn.saves[0].written = base + 0.125
+        turn.saves[1].written = base + 0.25
+        try files.save(turn)
+        let read = try #require(try files.load("t-1"))
+        #expect(read.lastSave(of: [0]) == base + 0.125)
+        #expect(read.lastSave(of: [1]) == base + 0.25)
+        for i in turn.saves.indices { turn.saves[i].written = nil }
+        try files.save(turn)
+        let legacy = try #require(try files.load("t-1"))
+        #expect(legacy.lastSave(of: [0, 1]) == base)
+        try b.run(.undo(turn: "t-1"))
+        #expect(try b.text() == "first")
+        #expect(try b.text("Scratch/Second.md") == "second")
+    }
+
     @Test func waitingLeavesTheFileAloneAndSurvivesReopening() throws {
         let b = TurnBench()
         try b.put(page)

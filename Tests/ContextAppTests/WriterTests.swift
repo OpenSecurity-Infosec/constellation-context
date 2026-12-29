@@ -486,6 +486,26 @@ private let page = "What we found at Larkspur\nMost of it held up. The team patc
         check("width")
     }
 
+    @Test func sourceLinksFollowTheLastSuggestionAcrossResizes() async throws {
+        let text = MadeNoteTests.header + "Title\nSome words at the end of the note."
+        let w = try WriterDesk(text, models: ["muse-ember-1.1", "claude-opus-5-6"]) { transport, _ in
+            transport.reply = { model, _ in " More words for the last line.\nAnother line from \(model)." }
+        }
+        defer { w.close() }
+        let window = try #require(w.tv.window), row = try #require(w.tv.sourcesRow)
+        w.tv.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        await w.until("shown") { w.shown != nil }
+        w.tv.keyDown(with: w.key(48, "\t", flags: .control))
+        await w.until("both") { w.ext.suggester?.choices.count == 2 }
+        for size in [NSSize(width: 980, height: 800), NSSize(width: 540, height: 800), NSSize(width: 540, height: 500), NSSize(width: 980, height: 800)] {
+            window.setContentSize(size)
+            w.desk.pump(0.25)
+            #expect(!w.ext.ghost.isHidden && !w.ext.strip.isHidden)
+            #expect(row.frame.minY >= max(w.ext.strip.frame.maxY, w.ext.ghost.frame.maxY) + MadeFromRow.gap - 1)
+            #expect(w.tv.string == text && w.tv.selectedRange().location == (text as NSString).length)
+        }
+    }
+
     /// In every theme the faded words can be read, and are not the color of
     /// text that is only quiet.
     @Test func theSuggestionHasAColorOfItsOwnInEveryTheme() throws {

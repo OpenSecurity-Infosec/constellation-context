@@ -106,6 +106,84 @@ struct BoardEditorTests {
         #expect(element.isDeleted)
     }
 
+    @Test func aPresentationHitsTheVisibleShapeEvenWhenLocked() throws {
+        let json = ##"""
+        {"type":"excalidraw","version":2,"elements":[
+          {"id":"back","type":"rectangle","x":0,"y":0,"width":100,"height":60,"index":"a0"},
+          {"id":"front","type":"rectangle","x":0,"y":0,"width":100,"height":60,"index":"a1","locked":true},
+          {"id":"invisible","type":"rectangle","x":0,"y":0,"width":100,"height":60,"index":"a2","locked":true,"opacity":0},
+          {"id":"noInk","type":"rectangle","x":0,"y":0,"width":100,"height":60,"index":"a3","locked":true,"strokeColor":"transparent","backgroundColor":"transparent"},
+          {"id":"clear","type":"rectangle","x":0,"y":0,"width":100,"height":60,"index":"a4","locked":true,"strokeColor":"#abc0","backgroundColor":"#abc12300"},
+          {"id":"open","type":"line","x":0,"y":0,"width":100,"height":0,"points":[[0,0],[100,0]],"index":"a5","locked":true,"strokeColor":"transparent","backgroundColor":"#ffffff"},
+          {"id":"direction","type":"arrow","x":0,"y":0,"width":100,"height":0,"points":[[0,0],[100,0]],"index":"a6","locked":true,"strokeColor":"transparent","backgroundColor":"#ffffff"}
+        ]}
+        """##
+        let editor = try makeEditor(Data(json.utf8)), point = Point2D(x: 50, y: 0)
+        #expect(editor.visibleElements.count == 7)
+        #expect(editor.presentedID(at: point, in: Rect2D(x: 0, y: 0, width: 100, height: 100)) == "front")
+        #expect(editor.hitID(at: point) == "back")
+        #expect(editor.selection.isEmpty)
+    }
+
+    @Test func aClippedForegroundDoesNotWinByHitTolerance() throws {
+        let json = #"""
+        {"type":"excalidraw","version":2,"elements":[
+          {"id":"visible","type":"rectangle","x":0,"y":0,"width":100,"height":60,"index":"a0"},
+          {"id":"clipped","type":"rectangle","x":0,"y":0,"width":47,"height":60,"index":"a1"}
+        ]}
+        """#
+        let editor = try makeEditor(Data(json.utf8)), point = Point2D(x: 50.5, y: 0)
+        editor.camera = Camera2D(offset: .zero, zoom: 2)
+        #expect(editor.presentedID(at: point, in: Rect2D(x: 0, y: 0, width: 100, height: 60)) == "clipped")
+        #expect(editor.presentedID(at: point, in: Rect2D(x: 50, y: 0, width: 50, height: 60)) == "visible")
+    }
+
+    @Test func presentationClipsDiagonalPathsAndIncludesFilledLoops() throws {
+        let json = ##"""
+        {"type":"excalidraw","version":2,"elements":[
+          {"id":"loop","type":"line","x":0,"y":0,"width":100,"height":100,"points":[[0,0],[100,0],[100,100],[0,100],[0,0]],"index":"a0","strokeColor":"transparent","backgroundColor":"#ffffff","fillStyle":"solid"},
+          {"id":"diagonal","type":"line","x":0,"y":100,"width":100,"height":100,"points":[[0,0],[100,-100]],"index":"a1","strokeColor":"#111111"}
+        ]}
+        """##
+        let editor = try makeEditor(Data(json.utf8)), point = Point2D(x: 56, y: 56)
+        let whole = Rect2D(x: 0, y: 0, width: 100, height: 100), clipped = Rect2D(x: 55, y: 55, width: 45, height: 45)
+        #expect(editor.presentedID(at: point, in: whole) == "diagonal")
+        #expect(editor.presentedID(at: point, in: clipped) == "loop")
+        #expect(editor.hitID(at: point) == "diagonal")
+    }
+
+    @Test func presentationFollowsTheCurveAndTheFilledArrowheadBeyondTheShaft() throws {
+        let json = #"""
+        {"type":"excalidraw","version":2,"elements":[
+          {"id":"curve","type":"line","x":0,"y":0,"width":320,"height":320,"points":[[0,0],[320,0],[320,320]],"index":"a0","roughness":0,"roundness":{"type":2},"strokeWidth":2},
+          {"id":"head","type":"arrow","x":0,"y":0,"width":100,"height":0,"points":[[0,0],[100,0]],"index":"a1","endArrowhead":"triangle","strokeWidth":4}
+        ]}
+        """#
+        let editor = try makeEditor(Data(json.utf8))
+        editor.camera = Camera2D(offset: .zero, zoom: 2)
+        let near = Rect2D(x: 140, y: -5, width: 40, height: 70), above = Rect2D(x: 140, y: -30, width: 40, height: 20)
+        #expect(editor.presentedID(at: Point2D(x: 160, y: 0), in: near) == nil)
+        #expect(editor.presentedID(at: Point2D(x: 160, y: -20), in: above) == "curve")
+        let below = Rect2D(x: 0, y: 3, width: 100, height: 100)
+        #expect(editor.presentedID(at: Point2D(x: 85, y: 6), in: below) == "head")
+        #expect(editor.presentedBounds(of: "head")?.intersects(below) == true)
+    }
+
+    @Test func aVisibleCurveSurvivesThePresentationPaintersTileFilter() throws {
+        let json = #"""
+        {"type":"excalidraw","version":2,"elements":[
+          {"id":"curve","type":"line","x":0,"y":0,"width":1600,"height":1600,"points":[[0,0],[1600,0],[1600,1600]],"index":"a0","roughness":0,"roundness":{"type":2},"strokeWidth":2}
+        ]}
+        """#
+        let file = try BoardFile(Data(json.utf8)), editor = BoardEditor(file: file, presenting: true)
+        editor.camera = Camera2D(offset: .zero, zoom: 2)
+        let viewport = Rect2D(x: 720, y: -370, width: 160, height: 300)
+        let tile = viewport.expanded(by: 60 / editor.camera.zoom + 20)
+        #expect(editor.shapes(in: tile).map(\.id) == ["curve"])
+        #expect(editor.presentedID(at: Point2D(x: 800, y: -100), in: viewport) == "curve")
+        #expect(BoardEditor(file: file).shapes(in: tile).isEmpty)
+    }
+
     @Test func lockedShapesStayPut() throws {
         let json = #"{"type":"excalidraw","version":2,"elements":[{"id":"lock1","type":"rectangle","x":0,"y":0,"width":10,"height":10,"index":"a0","locked":true}]}"#
         let editor = try makeEditor(Data(json.utf8))

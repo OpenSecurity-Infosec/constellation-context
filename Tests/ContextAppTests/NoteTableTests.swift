@@ -209,6 +209,80 @@ final class TableDesk {
 
 @MainActor
 @Suite(.serialized) struct NoteTableTests {
+    @Test(arguments: ["A **strong** paragraph", "**strong** paragraph"])
+    func anUntitledParagraphKeepsItsEmphasis(words: String) async throws {
+        let desk = try TableDesk(TableDesk.front + "\n\n" + words + "\n")
+        defer { desk.close() }
+        let tv = try desk.open(), storage = try #require(tv.textStorage)
+        await desk.settle()
+        let index = (tv.string as NSString).range(of: "strong").location
+        let font = try #require(storage.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+        #expect(font.pointSize == ContextTheme.bodyFont.pointSize && font != ContextTheme.bodyFont)
+        #expect(storage.attribute(.quietMark, at: index - 1, effectiveRange: nil) != nil)
+    }
+
+    @Test func sharingOmitsCollapsedPropertiesQueriesAndLinkDestinations() async throws {
+        let body = "# Report\n[Visible](https://example.invalid/hidden)\nBefore\n![[Findings.base]]\nAfter\n"
+        let desk = try TableDesk(TableDesk.front + body)
+        defer { desk.close() }
+        await desk.search.start()
+        let tv = try desk.open(), part = try desk.part(tv)
+        _ = try await desk.table(tv)
+        let text = tv.string as NSString
+        let all = NSRange(location: 0, length: text.length)
+        let query = text.range(of: "![[Findings.base]]")
+        let span = text.range(of: "Before\n![[Findings.base]]\nAfter")
+        tv.setSelectedRange(span)
+        await desk.settle()
+        try #require(!part.now.header && part.now.tables.isEmpty)
+        let result = try #require(PageRequests.shareableText(tv, visible: all))
+        #expect(result.shown == "Report\nVisible\nBefore\nAfter\n")
+        #expect(result.selection == "Before\nAfter")
+        #expect(PageRequests.shareableText(tv, visible: query) == nil)
+        tv.setSelectedRange(query)
+        #expect(await desk.search.eventually { part.now.tables == [0] })
+        #expect(PageRequests.shareableText(tv, visible: query)?.selection == "![[Findings.base]]")
+        #expect(tv.string == TableDesk.front + body)
+    }
+
+    @Test func aCellDraftProtectsItsRowUntilSavedOrCancelled() async throws {
+        let desk = try TableDesk()
+        defer { desk.close() }
+        let path = "Scratch/Target.md"
+        try desk.search.write(path, "---\nowner: One\n---\nPublic text\n")
+        try desk.search.write("Findings/Findings.base", TableDesk.base.replacingOccurrences(of: "inFolder(\"Findings\")", with: "inFolder(\"Scratch\")"))
+        await desk.search.start()
+        let tv = try desk.open(), model = try await desk.table(tv)
+        let page = desk.controller, requests = page.pageRequests
+        try #require(model.rows.contains { $0.path == path })
+        guard case .offered = requests.deliver(path, from: "servitor", on: page, needsClick: true) else {
+            Issue.record("Expected an offer"); return
+        }
+        let cell = NoteTableModel.Cell(path: path, column: "owner")
+        model.edit(cell)
+        try #require(model.editing == cell)
+        #expect(requests.target(path, from: "servitor", on: page) == nil)
+        model.draft = String(repeating: "x", count: 100_000)
+        #expect(!model.finish(cell))
+        requests.openOfferedPage()
+        #expect(page.pad == .project("Larkspur") && model.editing == cell)
+        #expect(requests.target(path, from: "servitor", on: page) == nil)
+        try #require(page.window.makeFirstResponder(tv))
+        #expect(requests.busy(page))
+        guard case .offered = requests.deliver("Scratch/Larkspur kickoff.md", from: "servitor", on: page) else {
+            Issue.record("A failed cell still needs attention"); return
+        }
+        requests.openOfferedPage()
+        #expect(page.pad == .project("Larkspur") && model.editing == cell && model.draft.count == 100_000)
+        model.cancel()
+        #expect(requests.target(path, from: "servitor", on: page) != nil)
+        model.isAdding = true
+        model.newName = "Unfinished"
+        #expect(!requests.canNavigate(page))
+        model.isAdding = false
+        #expect(requests.canNavigate(page))
+    }
+
     @Test func aNoteShowsItsTableAndTheFileStaysAsItIs() async throws {
         let desk = try TableDesk()
         defer { desk.close() }
@@ -379,6 +453,43 @@ final class TableDesk {
         #expect(try desk.read(path) == changed)
     }
 
+    @Test func aTableBelowTheTitleKeepsItsSpaceWhenTheCaretMoves() async throws {
+        let desk = try TableDesk(TableDesk.front + "# Title\n![[Findings.base]]\n")
+        defer { desk.close() }
+        await desk.search.start()
+        let tv = try desk.open(), part = try desk.part(tv)
+        _ = try await desk.table(tv)
+        await desk.settle()
+        tv.layoutSubtreeIfNeeded()
+        let frame = part.tables[0].host.frame
+        try #require(part.now.hasTail)
+        for position in [(TableDesk.front as NSString).length + 3, (tv.string as NSString).length] {
+            tv.setSelectedRange(NSRange(location: position, length: 0))
+            await desk.settle()
+            tv.layoutSubtreeIfNeeded()
+            #expect(abs(part.tables[0].host.frame.minY - frame.minY) <= 1)
+            #expect(part.tables[0].host.frame.minY > part.properties.frame.maxY)
+        }
+    }
+
+    @Test func vimSelectionRevealsTheTableBeforeReplacingIt() async throws {
+        let page = "Title\nabove\n![[Findings.base]]\nbelow\n"
+        let desk = try TableDesk(page)
+        defer { desk.close() }
+        await desk.search.start()
+        let tv = try desk.open(), part = try desk.part(tv)
+        _ = try await desk.table(tv)
+        tv.setVim(on: true)
+        let selection = (page as NSString).range(of: "above\n![[Findings.base]]\nbelow")
+        tv.setSelectedRange(selection)
+        await desk.settle()
+        try #require(part.now.tables.contains(0))
+        tv.insertText("after", replacementRange: selection)
+        #expect(tv.string == "Title\nafter\n")
+        tv.undo(nil)
+        #expect(tv.string == page)
+    }
+
     @Test func aTableStandsStillWhileOneTypesBesideIt() async throws {
         for page in [TableDesk.page, TableDesk.page + "\nmore below\n", "# T\nabove\n![[Findings.base]]\n\nbelow\n"] {
             for isBelow in [true, false] {
@@ -411,8 +522,14 @@ final class TableDesk {
                 tv.refreshStyling()
                 await desk.settle()
                 tv.layoutSubtreeIfNeeded()
-                #expect(abs(part.tables[0].host.frame.minY - top) <= 1)
-                #expect(abs(caretTop() - (caret ?? 0)) <= 1)
+                let after = part.tables[0].host.frame
+                #expect(abs(after.minY - top) <= 1, "Below: \(isBelow), length: \(page.count)")
+                #expect(abs(caretTop() - (caret ?? 0)) <= 1, "Below: \(isBelow), length: \(page.count)")
+                if let blank = part.parts.blankAfterTitle {
+                    let gap = try #require(tv.top(of: blank.location))
+                    let body = try #require(tv.top(of: NSMaxRange(blank)))
+                    #expect(body > gap)
+                }
             }
         }
     }

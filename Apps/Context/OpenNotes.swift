@@ -104,6 +104,8 @@ final class OpenNotes: NSObject {
 
     /// After typing was written.
     var onSaved: (() -> Void)?
+    /// Revoke any live preview before a synchronous save can delay it.
+    var beforeLeaving: ((NSWindow?) -> Void)?
     /// Other programs changed, added or removed notes of a pad: what lists
     /// them is to be made again.
     var onPadChanged: ((Pad) -> Void)?
@@ -195,6 +197,7 @@ final class OpenNotes: NSObject {
     /// Nothing typed waits while its window is out of sight.
     @objc func left(_ notification: Notification) {
         guard concerns(notification) else { return }
+        beforeLeaving?(notification.object as? NSWindow)
         if notification.name == NSWindow.willCloseNotification {
             for editor in editors where editor.window === notification.object as? NSWindow { editor.commitComposition() }
         }
@@ -202,15 +205,66 @@ final class OpenNotes: NSObject {
     }
 
     @objc func quitting(_ notification: Notification) {
+        beforeLeaving?(nil)
+        _ = finishEditingVault()
+        // Whatever became of the rest, nobody waits for a linked vault any more.
+        keepLinked()
+    }
+
+    /// The Library and the overlay must finish composing while their records
+    /// and any conflict copies still belong to this workspace.
+    func finishEditingVault() -> Bool {
         editors.forEach { $0.commitComposition() }
         save(certain: true)
-        // A file that is locked can't have it, and memory is about to go.
-        for id in Set(openIDs).union(pages.keys) where Self.isLocal(id) && isUnsaved(id) {
-            guard let text = text(of: id) else { continue }
-            keepAside(text, lost: text.components(separatedBy: "\n"), from: id, mine: text)
+        let paused = try? workspace().apply(.handedLine(.pauseUnsavedPlans), patience: .milliseconds(500))
+        // A failed save can outlive the editor that made it.
+        let pending = workspace().unsavedPadNotes().map { LibraryItemID.note($0.pad, $0.id) }
+        var recovered = true
+        for id in Set(pending).union(pages.keys) where Self.isLocal(id) && isUnsaved(id) {
+            if let text = text(of: id) {
+                if !recover(text, from: id) { recovered = false }
+            } else if case .note(let pad, let note) = id {
+                do { try workspace().apply(.recoverTrashedNote(pad, id: note)) }
+                catch { recovered = false }
+            } else { recovered = false }
         }
-        // Nobody waits for a linked vault any more.
+        // While the vault stays open after all, so do its linked notes.
+        guard paused != nil && recovered else { return false }
+        return leaveLinked()
+    }
+
+    /// What linked vaults didn't take leaves with this vault's notes, in
+    /// Scratch. False when it can't be written there: then it stays on its page.
+    private func leaveLinked() -> Bool {
+        guard !unsavedLinked.isEmpty else { return true }
+        let scratch = workspace().store(for: .scratch)
+        guard FileManager.default.isWritableFile(atPath: scratch.folder.path) else { return false }
         keepLinked()
+        return unsavedLinked.isEmpty && !workspace().unsavedPadNotes().contains { $0.pad == .scratch }
+    }
+
+    /// The last copy must also preserve order and repeated lines. A note
+    /// created only in memory after a write failure is not a recovery copy.
+    private func recover(_ text: String, from id: LibraryItemID) -> Bool {
+        guard !text.isEmpty else { return true }
+        let copy: String
+        if case .linked = id { copy = outOfHiding(id, saying(whence: id, text)) }
+        else { copy = text }
+        func saved() -> Bool {
+            copies(beside: id).contains { TextEdit.same(Self.shown($0), copy) }
+        }
+        if saved() { return true }
+        let name = name(of: id) + " (conflict)"
+        switch id {
+        case .note(.project(let project), _), .doc(let project, _):
+            _ = addDocument(project, text: copy, name: name)
+        case .note, .linked:
+            let pad: Pad
+            if case .note(let original, _) = id { pad = original } else { pad = .scratch }
+            guard FileManager.default.isWritableFile(atPath: workspace().store(for: pad).folder.path) else { return false }
+            _ = create(pad, text: copy, name: name)
+        }
+        return saved()
     }
 
     /// Reads what other apps did to the open notes, and soon after to the rest
@@ -356,6 +410,34 @@ final class OpenNotes: NSObject {
     private func isUnsaved(_ id: LibraryItemID) -> Bool {
         if case .note(let pad, let note) = id { return workspace().store(for: pad).isUnsaved(id: note) }
         return pages[id]?.isDirty ?? false
+    }
+
+    /// Check before locating the note: a disk refresh can itself merge and
+    /// save typing. Include a Library page even if its last save failed.
+    func hasPendingEdits(at file: URL, including fields: Set<LibraryItemID> = []) -> Bool {
+        let workspace = workspace()
+        guard let companions = CompanionRule(vault: workspace.vault).places(for: file) else { return true }
+        let drafts = (NoteTableSource.of(self)?.draftPaths ?? []).map { workspace.vault.url(forRelativePath: $0) }
+        var pending = fields.union(pages.compactMap { $0.value.isDirty ? $0.key : nil })
+        for editor in editors {
+            guard let id = editor.note else { continue }
+            if editor.view?.hasMarkedText() == true || editor.view?.isMouseBusy == true {
+                pending.insert(id)
+            }
+        }
+        return ([file] + companions).contains { candidate in
+            if workspace.hasUnsavedPadEdits(at: candidate) { return true }
+            let target = FileIdentity(of: candidate)
+            if drafts.contains(where: { draft in
+                draft.standardizedFileURL.path == candidate.standardizedFileURL.path ||
+                    (target != nil && target == FileIdentity(of: draft))
+            }) { return true }
+            return pending.contains { id in
+                guard let url = url(of: id) else { return false }
+                return url.standardizedFileURL.path == candidate.standardizedFileURL.path ||
+                    (target != nil && (target == identity(of: id) || target == FileIdentity(of: url)))
+            }
+        }
     }
 
     func followAll(asStep: Bool) {

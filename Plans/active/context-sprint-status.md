@@ -1,6 +1,34 @@
 # Context sprint: status
 
+Dec 27 release candidate: `release/context-next` combines Servitor display and handoffs, AI presence and Stop, Lens, and photo and code drops with the latest master. The combined app and both helpers built. Installed feature checks remain open.
+
+Dec 27 full run: all 3,339 tests in 410 suites passed with zero issues on Cortex-02, before the Void recovery and file watcher changes. The display branch remains uninstalled.
+
+Dec 27 pointing: 73 focused Servitor tests passed on Intel Cortex-02. The isolated preview used the installed English dictation model. In two silent real-time tests, the measured endpoints for “this” and “that” were within 57 ms of the separate clips. Apple’s usual recognizer is unsupported here. Ordinary voice and the physical 20-command trial remain open.
+
+Dec 27 unsaved plans: [display surface](display-surface.md) partial. All 168 paired checks passed on the unlocked desktop, including keyboard ownership and a separate client waiting through a failed save. Another 266 focused tests passed after fixing retry during a rename and releasing recovered notes on a Library vault switch. Checking unsaved words moved to the Void and typing immediately after a peer saves and renames an open note.
+
+Dec 27 integrated pair: [display surface](display-surface.md) partial. The caller passed 93 focused tests in 12 suites. The pair passed 141 checks, including Undo, simulated pointing and a draft retry. The locked desktop left 25 keyboard checks undecided. Testing unsaved plan changes separately.
+
+Dec 27 full repeat: [display surface](display-surface.md) partial. Cortex-02 passed 3,325 tests in 410 suites with zero issues on `843566b1`, including the Writer and PDF integration. The paired launch, physical speech, imported PNGs and installed builds have separate checks.
+
+Dec 27 drafts: [display surface](display-surface.md) partial. The disposable pair passed 141 checks, including the separate draft handoff, one saved welcome through a fresh caller retry and a pause before an unmarked Send step. Undo and both simulated pointer matches passed in the same run. The locked desktop left 25 keyboard checks undecided. After the PDF integration, 317 tests passed in 19 suites. Physical speech, imported PNGs and the latest task routing changes still need verification.
+
+Dec 27 follow-up: the next [paired launch](display-surface.md) passed all five saved-answer checks, including selective Undo with later typing retained and disk agreement. It passed 134 checks overall, with 25 keyboard checks undecided on the locked desktop. One simulated pointing check failed after the stream started. The expanded editor run passed all 176 tests in nine suites on Cortex-02, including overlapping saves, direct Library navigation, retained pack questions, Vim and the table restyle repair. Neither app has been installed from these branches.
+
+Dec 27 integration: [display surface](display-surface.md) partial. The first full run reported all 3,181 tests with three issues: the earlier picture-cost assumption, a damaged privacy key in a randomized test and a Stretch grip timeout. The revised pack and saved-answer checks passed all 57 tests. The paired preview showed both numbers in order. The test exceeded Undo’s ten-second lifetime and the locked desktop left 25 checks undecided. Rechecking on Cortex-02.
+
+Dec 27 update: the unlocked pair passed 161 of 162 checks, including the first paired pointing preview with simulated positions and speech times. The final Undo failed. An additional file notification reproduced it and both variants passed after the fix. All seven pre-merge Context failures passed serially. Of 14 caller modules, 11 passed; two need speech recognition on Cortex-02 and the icon test also fails on the baseline. A16 remains review-only. The physical 20-command pointing trial, imported PNG recognition and installed verification remain open.
+
+Dec 26 update: [display surface](display-surface.md) partial. All 125 combined launch checks passed on unlocked Cortex-02. They covered cold, running and hidden launches, keyboard ownership, one edited note across fresh clients, source controls, walkthrough consent and restoration, page questions, one-time sharing, dismissal, checkbox reporting at three permission levels and a crossed-out plan step. The caller passed 97 focused tests including Reporter fallback. Context passed 110 handoff and turn tests, including resuming from the menu while preserving prior reviews. Further checks cover delayed permission changes and typing in both editors. Intel picture recognition, live voice and installed behavior remain unverified. Earlier entries below describe the prior sprint.
+
 Updated Dec 24, 2026. This file says where each card stands, so a fresh thread can pick up. The plan it follows is `context-sprint.md`, a private document that is kept out of this public repository until Matt decides otherwise.
+
+Follow-up on the display branch: 126 checks passed in the paired run; the locked screen left 25 keyboard checks undecided. Both delivery paths respected revoked access. Price was crossed out and saved while Capacity was under review. The same client received Access next. Resume preserved feedback. Undo removed only the saved answer, preserving later typing in memory and on disk. A16 is review-only. All 43 outside-app and Reporter tests passed, including the actual fallback window.
+
+A15 is partial. Servitor passed 67 focused tests including a simulated microphone, one-use speech boundaries, revocation during startup and detecting the reader leaving. Review cleared cancellation before synchronous saves and speech boundaries while the menu is blocked. Live accuracy remains unverified. Cortex-02 does not support the ordinary speech recognizer.
+
+Context passed 131 tests in nine suites on Cortex-02. The capture shows one number on the picture, one on a board shape and one on the filtered row. Review cleared separate A/B choices, transparent objects, clipping, filled loops, arrowheads and curves that extend past their control points. The earlier Finder failure passed in this run.
 
 ## Base
 

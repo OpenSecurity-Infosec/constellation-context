@@ -1,6 +1,7 @@
 import AppKit
 import ContextDocuments
 import ContextDomain
+import ContextIndex
 import ContextStore
 import ContextVault
 import Observation
@@ -61,9 +62,12 @@ final class LibraryModel {
     var source: LibrarySource? = .pad(.scratch) { didSet { if oldValue != source { query = ""; loadItems() } } }
     var items: [LibraryItem] = []
     var query = "" { didSet { if oldValue != query { scheduleSearch() } } }
+    /// A slow request to open an original yields even to a trip away and back.
+    @ObservationIgnored private(set) var selectionGeneration = UUID()
     var selection: LibraryItemID? {
         didSet {
             guard oldValue != selection else { return }
+            selectionGeneration = UUID()
             // The open board itself has another path, or stays after all.
             if isStaying { return }
             showsKindAsText = false
@@ -91,6 +95,14 @@ final class LibraryModel {
     @ObservationIgnored private var isStaying = false
     @ObservationIgnored private var leaving: Task<Void, Never>?
     @ObservationIgnored private var settling: Task<Bool, Never>?
+    /// An outside request must never become a selection that opens later,
+    /// when the board finishes saving and its access check is stale.
+    var delaysDelivery: Bool {
+        if leaving != nil || settling != nil || file.mustSettle || ai.pdf.hasQuestion { return true }
+        // A non-key Open click can arrive after focus has left the question.
+        guard let pack = kindStates[AIFileKind.pack.rawValue] as? PackModel else { return false }
+        return pack.isAsking && !pack.question.isEmpty
+    }
     /// The file on the canvas, by the id it was selected with.
     @ObservationIgnored private var shownFile: LibraryItemID?
 
@@ -461,6 +473,7 @@ final class LibraryModel {
     /// The open note belongs to the vault Context just left.
     func vaultSwitched() {
         // What isn't saved goes on being saved in the vault it is from.
+        (kindStates.removeValue(forKey: AIFileKind.pack.rawValue) as? PackModel)?.stopAsking()
         file.close()
         file.forget()
         selection = nil

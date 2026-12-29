@@ -86,16 +86,22 @@ public enum CanvasTypography {
 
     public static func titleRange(in ns: NSString) -> NSRange? {
         guard ns.length > 0 else { return nil }
-        var line = ns.lineRange(for: NSRange(location: 0, length: 0))
-        if let properties = propertiesRange(in: ns) {
-            let words = ns.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, range: NSRange(location: NSMaxRange(properties), length: ns.length - NSMaxRange(properties)))
-            guard words.location != NSNotFound else { return nil }
-            line = ns.lineRange(for: words)
-        }
+        if let properties = propertiesRange(in: ns) { return titleRange(in: ns, afterProperties: NSMaxRange(properties)) }
+        let line = ns.lineRange(for: NSRange(location: 0, length: 0))
         // A note can begin with a table, and its head is no title.
         guard !MarkdownTable.isHead(ns, line) else { return nil }
         let content = ns.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines)
         return content.isEmpty ? nil : line
+    }
+
+    /// Callers that already parsed a header can supply its end, including
+    /// when a YAML reader accepted blank lines or a `...` closing fence.
+    public static func titleRange(in ns: NSString, afterProperties end: Int) -> NSRange? {
+        guard end >= 0, end < ns.length else { return nil }
+        let words = ns.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, range: NSRange(location: end, length: ns.length - end))
+        guard words.location != NSNotFound else { return nil }
+        let line = ns.lineRange(for: words)
+        return MarkdownTable.isHead(ns, line) ? nil : line
     }
 
     /// The lines from `---` to `---` at the very top of a note, where
@@ -111,7 +117,9 @@ public enum CanvasTypography {
             line = text.lineRange(for: NSRange(location: next, length: 0))
             // A blank line means that the first one was only a rule.
             if text.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
-            if isRule(line) { return NSRange(location: 0, length: NSMaxRange(line)) }
+            if isRule(line) || text.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines) == "..." {
+                return NSRange(location: 0, length: NSMaxRange(line))
+            }
         }
         return nil
     }

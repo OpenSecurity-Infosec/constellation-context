@@ -53,6 +53,13 @@ public struct ToolContext: Sendable {
 }
 
 extension ToolContext {
+    /// Attribution follows the first initialize, just like the permission level.
+    var displayName: String? {
+        guard let agent, !agent.isEmpty, !BlackOut.holdsMark(agent),
+              BlackOut.cover(agent).text == agent else { return nil }
+        return ClientApp.named(agent).titleForDisplay ?? agent
+    }
+
     /// Which notes beside `file` could be companions, from the index as far as
     /// it knows. For one answer.
     func companionNames(beside file: URL) async -> @Sendable (URL) -> [String]? {

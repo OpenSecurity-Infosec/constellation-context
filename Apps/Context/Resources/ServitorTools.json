@@ -1,0 +1,11 @@
+{
+  "id": "context",
+  "name": "Context",
+  "command": "/Applications/Context.app/Contents/Helpers/contextctl",
+  "args": ["mcp"],
+  "reads": ["search_context", "read_note", "read_file"],
+  "display": {
+    "kind": "note", "create": "create_note", "show": "show_note", "confirm": true, "scoped": true,
+    "ask": "ask", "look": "look", "walkthrough": "show", "take": "take", "report": "report", "plans": true, "drafts": true, "pointing": true
+  }
+}

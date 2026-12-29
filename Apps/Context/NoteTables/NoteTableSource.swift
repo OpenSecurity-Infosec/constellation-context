@@ -27,6 +27,14 @@ final class NoteTableSource {
 
     static func of(_ notes: OpenNotes) -> NoteTableSource? { connected.object(forKey: notes) }
 
+    // The note being edited can be different from either window's page.
+    // Watch the cell from focus until commit or cancellation, including IME
+    // input before it reaches the binding and a failed submission.
+    private let drafting = NSHashTable<NoteTableModel>.weakObjects()
+    func observeDraft(in model: NoteTableModel) { drafting.add(model) }
+    var draftPaths: [String] { drafting.allObjects.compactMap { $0.editing?.path } }
+    var hasDraft: Bool { drafting.allObjects.contains { $0.editing != nil || $0.isAdding } }
+
     private weak var notes: OpenNotes?
     let index: AppIndex
     /// Opens a note in the window the table is in, or in the Library.

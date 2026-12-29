@@ -371,6 +371,7 @@ final class WriterExtension: EditorExtension {
         let choices = suggester.choices
         if choices.count > 1 { strip.show(choices.map { ($0.model, $0.seconds, $0.isShown) }) } else { strip.isHidden = true }
         makeRoom(place(at: box, in: view), atCaret: caret, in: view, layer: layer)
+        view.overlaysMoved()
         if !wereShown.contains(shown.callID) { wereShown.append(shown.callID) }
     }
 
@@ -438,6 +439,7 @@ final class WriterExtension: EditorExtension {
         ghost.text = ""
         if let reserved, let layer { layer.reserveHeight(0, belowLine: reserved.line) }
         reserved = nil
+        textView?.overlaysMoved()
         outcome()
     }
 

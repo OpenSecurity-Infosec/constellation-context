@@ -6,12 +6,12 @@ import Foundation
 
 extension Workspace {
     /// Call through `apply(.agent(…))`, on the thread that stages typing.
-    func applyAgent(_ command: AgentCommand, patience: Duration) throws -> AgentReply {
+    func applyAgent(_ command: AgentCommand, patience: Duration, requireExactBase: Bool = false) throws -> AgentReply {
         let files = TurnFiles(vault: vault, patience: patience)
         switch command {
         case .edit(let request, let saving):
             try request.checkShape()
-            return try files.locked { try edit(request, saving: saving, files) }
+            return try files.locked { try edit(request, saving: saving, files, requireExactBase: requireExactBase) }
         case .undo(let id, let agent):
             return try files.locked {
                 var turn = try own(id, of: agent, files)
@@ -128,7 +128,7 @@ extension Workspace {
         return note
     }
 
-    private func edit(_ request: AgentEditRequest, saving: AgentEditSaving, _ files: TurnFiles) throws -> AgentReply {
+    private func edit(_ request: AgentEditRequest, saving: AgentEditSaving, _ files: TurnFiles, requireExactBase: Bool) throws -> AgentReply {
         // To the second, which is what the file keeps.
         let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         var turn: AgentTurn
@@ -146,6 +146,11 @@ extension Workspace {
         if turn.did == nil, let did = request.did.map({ CleanText.line($0, limit: 120) }), !did.isEmpty { turn.did = did }
 
         guard let note = turnNote(request.path, for: .agent) else { throw AgentEditError.noSuchNote }
+        // A review also depends on the steps above its insertion point.
+        if requireExactBase, note.version != request.base {
+            throw AgentEditError.stale(change: 0, passage: nil, version: note.version)
+        }
+        if requireExactBase, !planIsCurrent(note) { throw HandedLineError.editing }
         let ranges = try request.place(in: note.bytes)
         let edits = zip(ranges, request.changes).map { ByteEdit(range: $0, replacement: Array($1.replace.utf8), changes: []) }
             .sorted { $0.range.lowerBound < $1.range.lowerBound }
@@ -171,7 +176,8 @@ extension Workspace {
         for (i, change) in request.changes.enumerated() {
             turn.changes.append(AgentChange(
                 id: first + i, path: note.path, find: change.find, replace: change.replace, why: change.why, from: change.from,
-                state: .waiting, spot: TextSpot(text: key, start: ranges[i].lowerBound, length: ranges[i].count)
+                state: .waiting, spot: TextSpot(text: key, start: ranges[i].lowerBound, length: ranges[i].count),
+                exactBase: requireExactBase ? key : nil
             ))
         }
         let added = Array(first..<(first + ranges.count)), progress = turn.progress
@@ -182,7 +188,9 @@ extension Workspace {
             try files.save(turn)
             outcome = .waiting(version: note.version)
         case .rightAway:
-            let result = keep(Set(added), at: note.path, of: &turn, files)
+            // For an exact edit, use the same bytes through the final
+            // compare-and-replace. A second read could rebase onto a new step.
+            let result = keep(Set(added), at: note.path, of: &turn, files, exact: requireExactBase ? note : nil)
             outcome = .init(result)
             if result == .readOnly { throw AgentEditError.readOnly }
             // It was to be saved or refused, never left waiting.
@@ -378,16 +386,19 @@ extension Workspace {
     /// `force` is the conflict the person has seen and answered. It counts
     /// only while the two versions are still the ones they were shown.
     private func keep(
-        _ ids: Set<Int>, at path: String, of turn: inout AgentTurn, _ files: TurnFiles, force: TurnConflict? = nil
+        _ ids: Set<Int>, at path: String, of turn: inout AgentTurn, _ files: TurnFiles, force: TurnConflict? = nil, exact: TurnNote? = nil
     ) -> TurnOutcome {
-        guard let note = turnNote(path) else { return .missing }
+        guard let note = exact ?? turnNote(path) else { return .missing }
         if note.isReadOnly { return .readOnly }
         let known = turn.placed(at: path, in: note.bytes)
         let all = turn.placeWaiting(at: path, in: note.bytes, known)
         let plan = turn.placeWaiting(at: path, in: note.bytes, known, only: ids)
         let (after, inverse) = TextMerge.apply(plan, to: note.bytes)
         let done = Set(inverse.flatMap(\.changes))
-        if plan.contains(where: \.conflicts) || done != ids {
+        let bases = turn.changes.compactMap { ids.contains($0.id) ? $0.exactBase : nil }
+        if !bases.isEmpty, !planIsCurrent(note) { return .notSaved }
+        let changedPlan = !bases.isEmpty && Set(bases) != [NoteVersion.fullHash(note.bytes)]
+        if changedPlan || plan.contains(where: \.conflicts) || done != ids {
             let conflict = self.conflict(of: turn, .keep(ids), note, other: after)
             guard conflict == force else { return .conflict(conflict) }
         }
@@ -403,7 +414,7 @@ extension Workspace {
                     spot: TextSpot(text: key, start: $0.range.lowerBound, length: $0.range.count),
                     original: Data($0.replacement), changes: $0.changes
                 )
-            }
+            }, written: Date().timeIntervalSince1970
         ))
         turn.set(.kept, done)
         // What still waits here now waits in the new text.
