@@ -191,6 +191,8 @@ enum Transcript {
         /// In brackets, with seconds, or as captions have it. Nobody types a
         /// time like that by hand.
         var isMarked = false
+        /// 9:00, 10:30, 8:45.
+        var isRound = false
     }
 
     private struct Turn {
@@ -202,36 +204,58 @@ enum Transcript {
     /// `lines` are the note's, without their marks.
     static func find(_ lines: [String], kinds: [FillInPage.Kind], in note: String? = nil, path: String? = nil) -> Found {
         var found = Found(), run: [Turn] = [], isNamed = false, isTitle = false, takesMore = false, cues: [Int] = []
+        let stamps = zip(lines, kinds).map { line, kind in kind == .words || kind == .long ? stamp(line) : nil }
+        // Whether someone speaks again further down, before anything else begins.
+        var goesOn = [Bool](repeating: false, count: lines.count)
+        for i in lines.indices.dropLast().reversed() {
+            let isEnd = [.title, .heading, .other].contains(kinds[i + 1])
+            goesOn[i] = !isEnd && (stamps[i + 1] != nil || goesOn[i + 1])
+        }
+        /// An empty line stands above, and one stood between the first two turns.
+        var isApart = false, isSpaced = false
+        /// Below this heading: who spoke, whether with times, and whether the
+        /// person's own words have followed.
+        var heard: Set<String> = [], isTimed = false, isOver = false
 
         func close() {
-            defer { run = []; takesMore = false }
-            // An agenda has times too, and so has what someone wrote down while
-            // the call went on. That is the person's.
-            let named = run.count { $0.stamp.speaker != nil }, marked = run.count { $0.stamp.isMarked }
-            guard isNamed && !run.isEmpty || named >= 2 && named * 3 >= run.count * 2 || marked >= 3 && marked * 3 >= run.count * 2 else { return }
+            defer { run = []; takesMore = false; isSpaced = false }
+            guard isCall(run, isNamed: isNamed) else { return }
             // Below a title a list of "Scope: …" may be meant. In a call
             // someone speaks again.
             if isTitle, run.allSatisfy(\.stamp.time.isEmpty), Set(run.compactMap(\.stamp.speaker)).count == run.count { return }
-            let first = run.first { !$0.stamp.time.isEmpty }?.stamp
-            let isCounted = first.map { $0.isLong ? $0.seconds < 3600 && $0.time.hasPrefix("0") : $0.seconds < 60 } ?? false
+            let isCounted = isCounted(run)
             for turn in run {
                 found.lines.formUnion(turn.lines)
                 guard turn.words.contains(where: \.isLetter) else { continue }
                 found.passages.append(FillInPassage(title: title(turn.stamp, isCounted: isCounted) + (note.map { ", in \($0)" } ?? ""), words: turn.words, note: path, speaker: turn.stamp.speaker))
             }
         }
+        /// "Tom: …" without a time. Behind an empty line where there was none
+        /// before, the call may be over: then only somebody who has spoken in it
+        /// goes on, and "Scope: …" is the person's.
+        func says(_ line: String) -> (name: String, words: String)? {
+            guard isNamed, !isTimed, !isOver, let (name, words) = named(line.replacing(/^[-*+][ \t]+/, with: "")) else { return nil }
+            return isApart && !isSpaced && run.count > 1 && !heard.contains(name) ? nil : (name, words)
+        }
+        /// Below a time and a name that stand alone every line is theirs, and
+        /// more paragraphs are when someone speaks after them. Behind a turn
+        /// that has its words beside the name an empty line ends it. What then
+        /// follows is the person's.
+        func belongs(_ i: Int, to turn: Turn) -> Bool {
+            guard takesMore else { return false }
+            return !isApart || turn.words.isEmpty || isNamed && turn.stamp.words.isEmpty && goesOn[i]
+        }
 
         for (i, line) in lines.enumerated() {
             switch kinds[i] {
             case .title, .heading:
                 close()
-                isNamed = line.range(of: "transcript|transkript|mitschrift", options: [.regularExpression, .caseInsensitive]) != nil
+                isNamed = isHeading(line)
                 isTitle = kinds[i] == .title
-                cues = []
+                (heard, isTimed, isOver, isApart, cues) = ([], false, false, false, [])
                 continue
             case .nothing:
-                // Under its heading only the next heading ends it.
-                if !isNamed, run.last?.words.isEmpty == false { takesMore = false }
+                isApart = true
                 continue
             case .other:
                 close()
@@ -242,15 +266,18 @@ enum Transcript {
                 continue
             case .words, .long: break
             }
-            if let stamp = stamp(line) {
+            if let stamp = stamps[i] {
                 // Back to an earlier time is another call.
                 if let last = run.last, stamp.seconds < last.stamp.seconds { close() }
                 run.append(Turn(stamp: stamp, lines: cues + [i], words: stamp.words))
                 takesMore = stamp.words.isEmpty || isNamed
-            } else if isNamed, run.last?.stamp.time.isEmpty != false, let (name, words) = named(line.replacing(/^[-*+][ \t]+/, with: "")) {
+                isTimed = true
+            } else if let (name, words) = says(line) {
+                if run.count == 1 { isSpaced = isApart }
                 run.append(Turn(stamp: Stamp(speaker: name, time: "", seconds: run.last?.stamp.seconds ?? 0, isLong: false, words: words), lines: cues + [i], words: words))
+                heard.insert(name)
                 takesMore = true
-            } else if takesMore, var turn = run.last {
+            } else if var turn = run.last, belongs(i, to: turn) {
                 // Captions have the name with the words.
                 if turn.words.isEmpty, turn.stamp.speaker == nil, let (name, words) = named(line) {
                     turn.stamp.speaker = name
@@ -261,13 +288,62 @@ enum Transcript {
                 turn.lines.append(i)
                 run[run.count - 1] = turn
             } else {
+                isOver = isOver || !run.isEmpty
                 close()
             }
-            cues = []
+            (isApart, cues) = (false, [])
         }
         close()
         return found
     }
+
+    /// An agenda has times too, and so have a plan of who does what when and
+    /// what someone wrote down while the call went on. Those are the person's.
+    private static func isCall(_ run: [Turn], isNamed: Bool) -> Bool {
+        let withWords = run.count { $0.words.contains(where: \.isLetter) }
+        // "Tom 8:00", "Ada 16:00": nobody says anything.
+        guard withWords > 0, withWords * 2 >= run.count else { return false }
+        guard !isNamed else { return true }
+        // How many minutes lie between two of them, if the times are those of
+        // a clock. A plan has full hours and quarters, far from each other.
+        let ends = run.last?.stamp.seconds ?? 0, begins = run.first?.stamp.seconds ?? 0, isClock = run.contains { $0.stamp.time.hasSuffix("m") }
+        let gap = Double(ends - begins) / Double(max(1, run.count - 1)) / (isClock ? 60 : 1), isCounted = isCounted(run)
+        if !isCounted, gap >= 15, run.allSatisfy({ !$0.stamp.isLong && $0.stamp.isRound }) { return false }
+        let named = run.count { $0.stamp.speaker != nil }
+        // A time in brackets alone may be typed by hand, a few times.
+        let marked = run.count { $0.stamp.isMarked && ($0.stamp.isLong || isCounted || run.count > 3 || gap <= 2) }
+        return named >= 2 && named * 3 >= run.count * 2 || marked >= 3 && marked * 3 >= run.count * 2
+    }
+
+    /// The times count from the beginning of the call.
+    private static func isCounted(_ run: [Turn]) -> Bool {
+        run.first { !$0.stamp.time.isEmpty }.map(\.stamp).map { $0.isLong ? $0.seconds < 3600 && $0.time.hasPrefix("0") : $0.seconds < 60 } ?? false
+    }
+
+    /// "Transcript", "Call transcript", "Transcript of the Larkspur call", and
+    /// no heading that only speaks of one: "To do with the transcript".
+    private static func isHeading(_ line: String) -> Bool {
+        let words = line.split { !$0.isLetter && !$0.isNumber }
+        guard let at = words.firstIndex(where: { $0.lowercased().wholeMatch(of: /.*(?:transcripts?|transcription|transkript|transkription|mitschrift)/) != nil }) else { return false }
+        func isPlain(_ word: Substring) -> Bool {
+            let small = word.lowercased()
+            return ofCalls.contains(small) || word.first?.isNumber == true || word.first?.isUppercase == true && !doings.contains(small)
+        }
+        guard words[..<at].allSatisfy(isPlain) else { return false }
+        guard words.indices.contains(at + 1) else { return true }
+        // "Transcript (Zoom)", "Transcript: the kickoff".
+        let next = words[at + 1], between = line[words[at].endIndex..<next.startIndex]
+        return isPlain(next) || ["of", "from", "vom", "von", "des", "der"].contains(next.lowercased()) || between.contains { !$0.isWhitespace }
+    }
+
+    private static let ofCalls: Set<String> = [
+        "the", "a", "our", "full", "whole", "raw", "rough", "automatic", "live", "call", "calls", "phone", "meeting", "kickoff", "interview", "session", "audio", "video", "voice", "recording", "zoom", "teams", "meet", "das", "die", "volles", "ganzes",
+    ]
+    /// What a heading asks for or adds, with a capital letter at its start.
+    private static let doings: Set<String> = [
+        "to", "do", "todo", "todos", "tasks", "action", "actions", "items", "check", "review", "read", "send", "get", "fix", "clean", "ask", "find", "share", "notes", "note", "questions", "question", "open", "next", "summary", "comments", "about", "on", "with", "without", "after", "before",
+        "for", "from", "in", "and", "or", "no", "my", "why", "how", "what", "who", "when", "where", "fragen", "notizen", "offen", "offene", "nach", "vor", "zu", "zum", "zur", "aus", "ohne", "mit",
+    ]
 
     private static func title(_ stamp: Stamp, isCounted: Bool) -> String {
         guard !stamp.time.isEmpty else { return stamp.speaker ?? "The transcript" }
@@ -309,7 +385,7 @@ enum Transcript {
         if let half = half?.lowercased() { parts[0] = parts[0] % 12 + (half == "pm" ? 12 : 0) }
         // With am or pm the first number is an hour, however short it is.
         let seconds = isLong ? parts[0] * 3600 + parts[1] * 60 + parts[2] : (parts[0] * 60 + parts[1]) * (half == nil ? 1 : 60)
-        return Stamp(speaker: speaker?.trimmingCharacters(in: .whitespaces), time: time + (half.map { " " + $0.lowercased() } ?? ""), seconds: seconds, isLong: isLong, words: words.trimmingCharacters(in: .whitespaces), isMarked: isMarked)
+        return Stamp(speaker: speaker?.trimmingCharacters(in: .whitespaces), time: time + (half.map { " " + $0.lowercased() } ?? ""), seconds: seconds, isLong: isLong, words: words.trimmingCharacters(in: .whitespaces), isMarked: isMarked, isRound: parts[1] % 5 == 0)
     }
 
     /// `Tom: Nothing before eight.`

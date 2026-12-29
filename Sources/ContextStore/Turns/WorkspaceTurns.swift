@@ -220,9 +220,16 @@ extension Workspace {
             let edits = save.inverse.map { ByteEdit(range: $0.spot.range, replacement: Array($0.original), changes: $0.changes) }
             let plan = TextMerge.rebase(edits, from: turn.text(key), to: note.bytes)
             let (bytes, places) = TextMerge.apply(plan, to: note.bytes)
-            // Each has to find its old words again, to wait on them.
+            // Each has to find its old words again, to wait on them. A line that
+            // went on before the keep has more behind them: that change waits on
+            // the text it was made for, as it did before.
+            var before = turn
+            before.set(.waiting, ids)
+            let again = Set(before.placeWaiting(at: path, in: bytes, only: ids).filter { !$0.conflicts }.flatMap(\.changes))
             guard !plan.contains(where: \.conflicts), Set(places.flatMap(\.changes)) == ids, places.allSatisfy({ place in
-                place.changes.count == 1 && turn.changes.contains { $0.id == place.changes[0] && bytes[place.range].elementsEqual($0.find.utf8) }
+                place.changes.count == 1 && turn.changes.contains {
+                    $0.id == place.changes[0] && (bytes[place.range].elementsEqual($0.find.utf8) || again.contains($0.id) && $0.addsBelow && bytes[place.range].starts(with: $0.find.utf8))
+                }
             }) else { throw AgentEditError.somethingNew }
             plans.append((note, save, bytes, places))
         }
@@ -372,7 +379,7 @@ extension Workspace {
         let all = turn.placeWaiting(at: path, in: note.bytes)
         let plan = turn.placeWaiting(at: path, in: note.bytes, only: ids)
         let (after, inverse) = TextMerge.apply(plan, to: note.bytes)
-        let done = Set(plan.flatMap(\.changes))
+        let done = Set(inverse.flatMap(\.changes))
         if plan.contains(where: \.conflicts) || done != ids {
             let conflict = self.conflict(of: turn, .keep(ids), note, other: after)
             guard conflict == force else { return .conflict(conflict) }
@@ -427,8 +434,8 @@ extension Workspace {
                 ByteEdit(range: $0.spot.range, replacement: Array($0.original), changes: $0.changes)
             }
             let plan = TextMerge.rebase(edits, from: turn.text(save.inverse[0].spot.text), to: bytes)
-            clashes = clashes || plan.contains(where: \.conflicts)
-            let next = TextMerge.apply(plan, to: bytes).text
+            let (next, places) = TextMerge.apply(plan, to: bytes)
+            clashes = clashes || plan.contains(where: \.conflicts) || places.count < plan.count
             if asker == .agent { clashes = clashes || !BlackOut.staysHidden(from: bytes, by: plan, to: next) }
             bytes = next
         }
@@ -549,6 +556,10 @@ extension Workspace {
             }
         }.sorted { $0.range.location < $1.range.location }
     }
+
+    /// Whether `line` still says `words`, for a change that adds lines below
+    /// them. The page asks at every key, so that it agrees with `agentMarks`.
+    public static func goesOn(_ words: String, in line: String) -> Bool { TextMerge.goesOn(words, in: line) }
 }
 
 public enum NoteSight: Sendable {
@@ -569,9 +580,19 @@ extension AgentTurn {
         let here = waiting.filter { $0.path == path && ids?.contains($0.id) != false }
         var out: [ByteEdit] = []
         for (key, group) in Dictionary(grouping: here, by: \.spot.text).sorted(by: { $0.key < $1.key }) {
-            let edits = group.map(edit).sorted { $0.range.lowerBound < $1.range.lowerBound }
+            var edits = group.map(edit).sorted { $0.range.lowerBound < $1.range.lowerBound }
             let base = text(key)
-            for edit in TextMerge.rebase(edits, from: base, to: bytes, joined: joined) where !joined || !out.contains(where: { meets($0.range, edit.range) }) { out.append(edit) }
+            // A line that is filled in goes along with the line it is for when
+            // that was only moved.
+            let filled = Set(group.filter { $0.from?.isEmpty == false }.map(\.id))
+            var moved: [ByteEdit] = []
+            if !filled.isEmpty, base != bytes {
+                let lost = Set(TextMerge.rebase(edits, from: base, to: bytes, joined: false).filter(\.conflicts).flatMap(\.changes)).intersection(filled)
+                moved = edits.filter { lost.isSuperset(of: $0.changes) }.compactMap { TextMerge.atMovedLine($0, from: base, to: bytes) }
+                let found = Set(moved.flatMap(\.changes))
+                edits.removeAll { found.isSuperset(of: $0.changes) }
+            }
+            for edit in TextMerge.rebase(edits, from: base, to: bytes, joined: joined) + moved where !joined || !out.contains(where: { meets($0.range, edit.range) }) { out.append(edit) }
         }
         return out.sorted { $0.range.lowerBound < $1.range.lowerBound }
     }

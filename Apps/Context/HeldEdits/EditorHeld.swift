@@ -232,9 +232,18 @@ final class EditorHeld: NSObject {
             let end = page.range(of: "\n", options: .literal, range: NSRange(location: index, length: page.length - index)).location
             return end == NSNotFound ? page.length : end
         }
+        /// Typed right behind the last word, which it can make another one:
+        /// "8" and "80". `Workspace.agentMarks` finds the same after the pause.
+        func saysAnother(_ mark: HeldMark) -> Bool {
+            let end = NSMaxRange(mark.whole)
+            guard mark.old.length == 0, mark.old.location >= end, mark.new.hasPrefix("\n"), edit.changes.contains(where: { $0.at <= end && $0.end >= end }) else { return false }
+            let start = mark.whole.location + shift(mark.whole), now = start + mark.whole.length
+            guard now <= page.length else { return true }
+            return !Workspace.goesOn(page.substring(with: NSRange(location: start, length: mark.whole.length)), in: page.substring(with: NSRange(location: start, length: lineEnd(now) - start)))
+        }
         marks = marks.compactMap { mark in
             var mark = mark
-            guard !edit.touches(mark.whole) else {
+            guard !edit.touches(mark.whole), !saysAnother(mark) else {
                 chips.removeValue(forKey: mark.key).map(remove)
                 gone.append(NSRange(location: edit.place(of: mark.old.location, lineStart: false), length: 0))
                 return nil

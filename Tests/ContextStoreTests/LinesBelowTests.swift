@@ -111,6 +111,147 @@ import Testing
         #expect(try b.text() == "tests after 80\nnext\n")
     }
 
+    /// The words are all there still, whatever stands right behind the last.
+    @Test(arguments: [", soon", "…", "’s boss", "'s", "–", "”", "?", "s", "に", "。", " 🙂", "🙂", "**"])
+    func whatIsTypedRightBehindTheLastWordTakesNothingAway(tail: String) throws {
+        let b = TurnBench()
+        try b.put("start\nask Tom\nnext\n")
+        try add([("ask Tom", "He does.", nil)], b)
+        let typed = "start\nask Tom\(tail)\nnext\n", turn = try #require(try b.ws.agentTurn("t-1"))
+        let mark = try #require(Workspace.agentMarks(for: path, in: typed, turns: [turn]).first)
+        #expect(!mark.isConflicted && (typed as NSString).substring(with: mark.named) == "ask Tom")
+        try b.put(typed)
+        try b.run(.keep(turn: "t-1"))
+        #expect(try b.text() == "start\nask Tom\(tail)\nHe does.\nnext\n")
+        try b.run(.undo(turn: "t-1"))
+        #expect(try b.text() == typed)
+    }
+
+    @Test func aLineGoesOnUnlessItSaysAnother() {
+        for (words, line) in [("at 8", "at 8pm"), ("at 8", "at 8.30"), ("at 8", "at 8…"), ("ask Tom", "ask Tom’s boss"), ("ask Tom", "ask Tom")] { #expect(Workspace.goesOn(words, in: line), "\(line)") }
+        for (words, line) in [("at 8", "at 80"), ("ask Tom", "ask To"), ("ask Tom", "ask Tom\u{301}"), ("ask Tom", "Ask Tom"), ("ok 👍", "ok 👍\u{1F3FD}")] { #expect(!Workspace.goesOn(words, in: line), "\(line)") }
+    }
+
+    /// Cut and pasted elsewhere it is still the same line.
+    @Test(arguments: [
+        "Call\ntests after 8pm\nstart Jan 11\nweb app\nwho owns it\n", "Call\nstart Jan 11\ntests after 8pm\nweb app\nwho owns it\n", "Call\nstart Jan 11\nweb app\nwho owns it\ntests after 8pm\n",
+        "Call\nwho owns it\nnew\nweb app\nstart Jan 11\ntests after 8pm",
+    ])
+    func whatIsBelowALineGoesAlongWithIt(moved: String) throws {
+        let b = TurnBench()
+        try b.put("Call\nstart Jan 11\nweb app\ntests after 8pm\nwho owns it\n")
+        try add([("tests after 8pm", "Until eight.", nil), ("web app", "Not payroll.", nil), ("who owns it", "Tom.", nil)], b)
+        try b.put(moved)
+        let turn = try #require(try b.ws.agentTurn("t-1"))
+        #expect(Workspace.agentMarks(for: path, in: moved, turns: [turn]).allSatisfy { !$0.isConflicted })
+        try b.run(.keep(turn: "t-1", changes: [1]))
+        try b.run(.keep(turn: "t-1"))
+        let all = moved.replacingOccurrences(of: "tests after 8pm", with: "tests after 8pm\nUntil eight.").replacingOccurrences(of: "web app", with: "web app\nNot payroll.").replacingOccurrences(of: "who owns it", with: "who owns it\nTom.")
+        #expect(try b.text() == all)
+        try b.run(.undo(turn: "t-1"))
+        #expect(try b.text() == moved)
+    }
+
+    /// Twice there, or only as a part of another line, nobody knows.
+    @Test(arguments: ["web app\nstart\nweb app\nmore\n", "start\nthe web app\n", "start\nweb apps\nweb\n"])
+    func aLineThatMayBeAnotherAsks(moved: String) throws {
+        let b = TurnBench()
+        try b.put("web app\nstart\nweb\n")
+        try add([("web app", "Not payroll.", nil)], b)
+        let turn = try #require(try b.ws.agentTurn("t-1"))
+        for mark in Workspace.agentMarks(for: path, in: moved, turns: [turn]) where !mark.isConflicted {
+            // It may only be where it always was.
+            #expect(mark.named.location == 0, "\(moved)")
+        }
+    }
+
+    /// An AI took out the line below one, and the next. Then the person joined
+    /// the two that were left, and took the turn back.
+    @Test func undoAfterTwoLinesWereJoined() throws {
+        let b = TurnBench()
+        try b.put("start Jan 11\nstart on the 11th\nold idea\nweb app\n")
+        try b.edit([("start Jan 11\nstart on the 11th", "start Jan 11"), ("old idea\n", "")])
+        try b.run(.keep(turn: "t-1"))
+        try b.put("start Jan 11 web app\n")
+        let report = try b.run(.undo(turn: "t-1"))
+        #expect(report.conflicts.count == 1)
+        #expect(try b.text() == "start Jan 11 web app\n")
+    }
+
+    /// Any edits, any typing: what is to be made is always in order, and an
+    /// undo right after gives the same bytes.
+    @Test(arguments: [99, 7_001, 31_337, 900_001])
+    func editsNeverRunIntoEachOther(seed: UInt64) {
+        var random = Dice(state: seed), count = 0
+        func word() -> String { count += 1; return ["ab", "cd", "efg", "日本"][count % 4] + "\(count)x" }
+        func line() -> String { (0..<Int.random(in: 1...4, using: &random)).map { _ in word() }.joined(separator: " ") }
+        func typed(_ text: String) -> String {
+            var lines = text.components(separatedBy: "\n")
+            let i = lines.indices.randomElement(using: &random) ?? 0
+            switch Int.random(in: 0..<7, using: &random) {
+            case 0: lines[i] += [" ", ", ", "…", ""].randomElement(using: &random)! + word()
+            case 1: lines.insert(line(), at: i)
+            case 2, 3: if i > 0 { lines[i - 1] += [" ", ""].randomElement(using: &random)! + lines.remove(at: i) }
+            case 4: lines.remove(at: i)
+            case 5: lines[i] = lines[i].split(separator: " ").dropLast().joined(separator: " ")
+            default: lines[i] = lines[i].replacingOccurrences(of: " ", with: "\n")
+            }
+            return lines.joined(separator: "\n")
+        }
+        func isInOrder(_ edits: [ByteEdit]) -> Bool { zip(edits, edits.dropFirst()).allSatisfy { $0.range.upperBound <= $1.range.lowerBound } }
+        for round in 0..<600 {
+            let lines = (0..<Int.random(in: 2...6, using: &random)).map { _ in Int.random(in: 0..<6, using: &random) == 0 ? "" : line() }, old = Array(lines.joined(separator: "\n").utf8)
+            var edits: [ByteEdit] = [], at = 0
+            for (i, one) in lines.enumerated() {
+                let own = Array(one.utf8), end = at + own.count
+                switch Int.random(in: 0..<6, using: &random) {
+                case 0, 1: if !own.isEmpty { edits.append(ByteEdit(range: at..<end, replacement: own + Array("\n\(line())".utf8), changes: [i])) }
+                case 2: if end < old.count { edits.append(ByteEdit(range: at..<(end + 1), replacement: [], changes: [i])) }
+                case 3: if !own.isEmpty { edits.append(ByteEdit(range: at..<end, replacement: Array(line().utf8), changes: [i])) }
+                case 4: edits.append(ByteEdit(range: at..<at, replacement: Array("\(line())\n".utf8), changes: [i]))
+                default: break
+                }
+                at = end + 1
+            }
+            var mine = lines.joined(separator: "\n")
+            for _ in 0..<Int.random(in: 0...3, using: &random) { mine = typed(mine) }
+            let new = Array(mine.utf8), plan = TextMerge.rebase(edits, from: old, to: new)
+            #expect(isInOrder(plan), "seed \(seed), round \(round): keep")
+            let (kept, inverse) = TextMerge.apply(plan, to: new)
+            #expect(TextMerge.apply(inverse, to: kept).text == new, "seed \(seed), round \(round): undo")
+            var later = String(decoding: kept, as: UTF8.self)
+            for _ in 0..<Int.random(in: 1...3, using: &random) { later = typed(later) }
+            #expect(isInOrder(TextMerge.rebase(inverse, from: kept, to: Array(later.utf8))), "seed \(seed), round \(round): undo after typing")
+        }
+    }
+
+    /// One that begins inside another is left out, never made half.
+    @Test func editsOutOfOrderAreNotMade() {
+        let text = Array("start web".utf8)
+        let (out, inverse) = TextMerge.apply([ByteEdit(range: 0..<9, replacement: Array("all".utf8), changes: [0]), ByteEdit(range: 5..<5, replacement: Array("!".utf8), changes: [1])], to: text)
+        #expect(out == Array("all".utf8) && inverse.map(\.changes) == [[0]])
+    }
+
+    /// ⌘Z took the lines off the page, and another program saved the note in
+    /// between.
+    @Test(arguments: ["start", "start, soon"], ["top\n|last\n", "from outside\ntop\n|last\n", "top\n|last\nfrom outside\n", "top\n|from outside\nlast\n"])
+    func aKeepTakenBackWaitsAgain(line: String, around: String) throws {
+        let b = TurnBench()
+        try b.put("top\nstart\nother\nlast\n")
+        try add([("top", "At last.", nil), ("start", "Ends Friday.", nil)], b)
+        try b.put("top\n\(line)\nother\nlast\n")
+        try b.run(.keep(turn: "t-1"))
+        #expect(try b.text() == "top\nAt last.\n\(line)\nEnds Friday.\nother\nlast\n")
+        let now = around.replacingOccurrences(of: "|", with: "\(line)\nother\n")
+        try b.put(now)
+        try b.run(.unkeep(turn: "t-1", changes: [0, 1]))
+        #expect(try b.ws.agentTurn("t-1")?.changes.map(\.state) == [.waiting, .waiting])
+        #expect(try b.text() == now)
+        // And can be kept again.
+        try b.run(.keep(turn: "t-1"))
+        #expect(try b.text() == now.replacingOccurrences(of: line, with: line + "\nEnds Friday.").replacingOccurrences(of: "top", with: "top\nAt last."))
+    }
+
     /// Lines come, go and grow at random while the additions wait. The model
     /// is a list of lines that says which are the person's, and knows nothing
     /// of bytes.
