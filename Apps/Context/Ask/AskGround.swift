@@ -46,8 +46,14 @@ protocol AskGround: AnyObject {
     var canDraw: Bool { get }
     /// Puts the answer on it. Nil when that worked, else why not.
     func draw(_ text: String) -> String?
-    /// Where the loop is now, in the container.
+    /// Where the loop is now, in the container, from its top left.
     func frame(of lasso: Lasso) -> NSRect
+    /// Where the things in the loop are, and the others, for a card that keeps
+    /// off them.
+    func things(round lasso: Lasso) -> (circled: [NSRect], others: [NSRect])
+    /// What the window's header and a bar at the foot take of the container.
+    var head: CGFloat { get }
+    var foot: CGFloat { get }
     var keyboardOwner: NSView? { get }
     func close()
 }
@@ -140,6 +146,21 @@ final class BoardGround: AskGround {
     func frame(of lasso: Lasso) -> NSRect {
         view.viewRect(Rect2D(x: lasso.box.minX, y: lasso.box.minY, width: lasso.box.width, height: lasso.box.height))
     }
+
+    /// Without the arrows, whose boxes are mostly empty.
+    func things(round lasso: Lasso) -> (circled: [NSRect], others: [NSRect]) {
+        let editor = view.editor, seen = editor.camera.visibleWorldRect(screenSize: editor.viewportSize)
+        func box(_ element: CanvasElement) -> LassoBox { AskRegion.box(of: element, in: editor) }
+        var found: (circled: [NSRect], others: [NSRect]) = ([], [])
+        for element in BoardThings.standing(editor.shapes(in: seen), box: box) {
+            let box = box(element), place = view.viewRect(Rect2D(x: box.minX, y: box.minY, width: box.width, height: box.height))
+            if lasso.touches(box) { found.circled.append(place) } else { found.others.append(place) }
+        }
+        return found
+    }
+
+    let head = ZenMetrics.headerHeight
+    var foot: CGFloat { board.footHeight }
 
     func close() {}
 }

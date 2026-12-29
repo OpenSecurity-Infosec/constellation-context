@@ -125,6 +125,9 @@ public final class WhiteboardContainerView: NSView {
         return await document?.close() ?? true
     }
 
+    /// What the bar, or what is said there, takes of the board's foot.
+    var footHeight: CGFloat { [bar, statusLabel, copyButton].filter { !$0.isHidden }.map(\.frame.maxY).max() ?? 0 }
+
     public override func layout() {
         super.layout()
         boardView.frame = bounds

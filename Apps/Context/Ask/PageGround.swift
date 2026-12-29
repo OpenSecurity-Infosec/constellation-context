@@ -80,6 +80,12 @@ final class PageGround: AskGround, LassoSurface {
         return NSRect(x: from.x, y: from.y, width: to.x - from.x, height: to.y - from.y)
     }
 
+    func things(round lasso: Lasso) -> (circled: [NSRect], others: [NSRect]) { ([], []) }
+    /// The pane begins a little above the feet of the header's tiles, and the
+    /// page's number stands at its foot.
+    let head: CGFloat = 12
+    let foot: CGFloat = 54
+
     /// Scrolling and zooming go on to the pages.
     func lassoScroll(_ event: NSEvent) { layer.scrollViewBelow()?.scrollWheel(with: event) }
     func lassoMagnify(_ event: NSEvent) {}

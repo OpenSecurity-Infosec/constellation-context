@@ -44,6 +44,12 @@ final class AskCircle {
     /// Nil until the part is ready.
     private(set) var part: AskPart?
     private var constraints: [NSLayoutConstraint] = []
+    /// Where the card stands, without its shadow, and what that was chosen for.
+    private(set) var place: AskPlace?
+    private var placedIn: Seen?
+    private struct Seen: Equatable { let loop: NSRect, bounds: NSSize, foot: CGFloat }
+    /// Of the card before there is an answer.
+    private var askingHeight: CGFloat = 0
     private var watch: [AnyCancellable] = []
     /// What goes besides the picture, without what it costs.
     private var line = ""
@@ -125,6 +131,7 @@ final class AskCircle {
     func circled(_ lasso: Lasso) {
         self.lasso = lasso
         part = nil
+        place = nil
         model.canDraw = ground.canDraw
         model.stage = .asking
         ground.prepare(lasso) { [weak self] part, line in
@@ -147,6 +154,8 @@ final class AskCircle {
                     self?.reposition()
                 }
             },
+            NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: container)
+                .receive(on: DispatchQueue.main).sink { [weak self] _ in MainActor.assumeIsolated { self?.reposition() } },
             model.$words.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in MainActor.assumeIsolated { self?.sayWhatGoes() } },
         ]
     }
@@ -171,9 +180,13 @@ final class AskCircle {
     private func showCard() {
         let hosting = AskHostingView(rootView: AskBarView(model: model))
         hosting.onEscape = { [weak self] in self?.escape() }
+        hosting.onSize = { [weak self] in self?.reposition() }
         hosting.sizingOptions = [.intrinsicContentSize]
+        // Under the title bar the card would move down in its own view, and be higher.
+        hosting.safeAreaRegions = []
         hosting.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(hosting, positioned: .above, relativeTo: overlay)
+        // Over the bar too: a card with an answer can need all of a low window.
+        container.addSubview(hosting, positioned: .above, relativeTo: nil)
         host = hosting
         reposition()
         container.layoutSubtreeIfNeeded()
@@ -196,26 +209,32 @@ final class AskCircle {
     /// Room round the card for its shadow, which the view would cut.
     private static let bleed = AskBarView.bleed
 
-    /// Under the loop where there is room, else over it, else at the foot.
+    /// Where `AskPlace` says. A card that has only grown stays where it is, if
+    /// there is room for it.
     func reposition() {
         guard let host, let lasso else { return }
-        NSLayoutConstraint.deactivate(constraints)
-        let bounds = container.bounds
-        let width = AskBarModel.width + 2 * Self.bleed
-        let height = max(host.fittingSize.height, 200)
-        let loop = ground.frame(of: lasso)
-        let x = min(max(loop.minX - Self.bleed, 8 - Self.bleed), max(bounds.width - width - 8 + Self.bleed, 0))
-        // Measured from the top, whichever way up the container is.
-        var top = loop.maxY + 12 - Self.bleed
-        if top + height > bounds.height {
-            let above = loop.minY - 12 + Self.bleed - height
-            top = above >= 0 ? above : bounds.height - height - 8 + Self.bleed
+        let bounds = container.bounds.size
+        let width = max(min(AskBarModel.width, bounds.width - 2 * AskPlace.leastMargin), 240)
+        if model.width != width { model.width = width }
+        // The answer scrolls sooner in a low window, so that Ask stays in it.
+        let most = min(AskBarModel.answerHeight, max(44, bounds.height - 2 * AskPlace.leastMargin - askingHeight - AskBarModel.replyRoom))
+        if model.mostAnswer != most { model.mostAnswer = most }
+        let size = CGSize(width: width, height: max(host.fittingSize.height - 2 * Self.bleed, 150))
+        if model.stage == .asking { askingHeight = size.height }
+        let loop = ground.frame(of: lasso), seen = Seen(loop: loop, bounds: bounds, foot: ground.foot)
+        let room = AskPlace.room(in: bounds, for: size, head: ground.head, foot: ground.foot)
+        let next: AskPlace
+        if let place, seen == placedIn, let same = place.resized(to: size, room: room) { next = same } else {
+            let things = ground.things(round: lasso)
+            next = AskPlace.choose(card: size, loop: loop, circled: things.circled, others: things.others, room: room)
         }
-        top = max(top, -Self.bleed + 8)
+        (place, placedIn) = (next, seen)
+        NSLayoutConstraint.deactivate(constraints)
+        // Measured from the top, whichever way up the container is.
         constraints = [
-            host.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: x),
-            host.topAnchor.constraint(equalTo: container.topAnchor, constant: top),
-            host.widthAnchor.constraint(equalToConstant: width),
+            host.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: next.card.minX - Self.bleed),
+            host.topAnchor.constraint(equalTo: container.topAnchor, constant: next.card.minY - Self.bleed),
+            host.widthAnchor.constraint(equalToConstant: width + 2 * Self.bleed),
         ]
         NSLayoutConstraint.activate(constraints)
     }
@@ -289,8 +308,24 @@ final class AskCircle {
 /// selected, or a button was pressed).
 final class AskHostingView: NSHostingView<AskBarView> {
     var onEscape: () -> Void = {}
+    /// Its content is higher or lower than it was: an answer, a longer
+    /// question, a line on what was covered. Said once the views are built.
+    var onSize: () -> Void = {}
+    private var isSaying = false
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func invalidateIntrinsicContentSize() {
+        super.invalidateIntrinsicContentSize()
+        guard !isSaying else { return }
+        isSaying = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.isSaying = false
+                self?.onSize()
+            }
+        }
+    }
 
     override func cancelOperation(_ sender: Any?) { onEscape() }
 
