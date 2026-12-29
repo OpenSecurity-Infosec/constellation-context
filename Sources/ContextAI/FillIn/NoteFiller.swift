@@ -291,7 +291,7 @@ public struct NoteFiller: Sendable {
     /// in any place of a sentence, short ones too, the word in "the password is
     /// sunflower", and a run of plain words.
     private func near(_ passages: [FillInPassage]) -> [String] {
-        var (speaks, out) = textGuard.listen(to: passages)
+        var (speaks, alone, out) = textGuard.listen(to: passages)
         for i in passages.indices where speaks[i] && !passages[i].isSpoken {
             for line in passages[(i + 1)...].prefix(FillInLeftOut.after) where line.note == passages[i].note && !line.isSpoken { out += textGuard.values(in: line.words, below: passages[i].words) }
         }
@@ -312,7 +312,7 @@ public struct NoteFiller: Sendable {
             known[word] = kind
             return kind
         }
-        for i in FillInLeftOut.turns(speaks).sorted() {
+        for i in FillInLeftOut.turns(speaks).union(alone.indices.filter { alone[$0] }).sorted() {
             let words = passages[i].words
             // "4 4 1 7", "7-3-9-1", and no date.
             var digits = "", plain: [Substring] = []

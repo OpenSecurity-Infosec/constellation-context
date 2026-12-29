@@ -313,6 +313,82 @@ extension FillInSecretsTests {
     algas | ¿Cuál es la clave de la impresora? / Es algas, todo minúsculas.
     """
 
+    /// The value decides, whatever noun or adjective stands beside the word.
+    @Test(arguments: valued.components(separatedBy: "\n")) func whatStandsWithAPasswordNeverGoes(piece: String) async throws {
+        let parts = piece.components(separatedBy: " | "), around = (0..<12).map { Self.talk[$0 % 7] }
+        let text = try #require(try await sent(Self.call(around + parts[1].components(separatedBy: " / ") + around)))
+        #expect(text.range(of: parts[0], options: .caseInsensitive) == nil)
+    }
+
+    /// Passwords in general, and nobody says one: that turn stays here at the
+    /// most, and nothing else is hidden.
+    @Test(arguments: general.components(separatedBy: "\n")) func talkOfPasswordsCostsOneTurn(piece: String) async throws {
+        let around = (0..<12).map { Self.talk[$0 % 7] }, words = piece.components(separatedBy: " / ")
+        let text = try #require(try await sent(Self.call(around + words + around)))
+        for turn in words.dropFirst() + around { #expect(text.contains(turn), "\(turn)") }
+        #expect(turns(text) >= words.count + around.count * 2 - 1)
+    }
+
+    private static let valued = """
+    sunflower | The credentials are tom and sunflower.
+    sunflower | Credentials are tom, sunflower.
+    sunflower | The credentials are from Kari. / Tom and sunflower.
+    foxglove | The old passwords are foxglove and marigold.
+    foxglove | The default passwords are foxglove and marigold.
+    foxglove | We have weak passwords, foxglove and marigold for example.
+    foxglove | They leaked passwords, foxglove was one of them.
+    foxglove | Easy passwords. / Like what? / Well foxglove, on the server.
+    foxglove | On the password screen you put foxglove.
+    foxglove | In the password field you type foxglove and hit enter.
+    foxglove | Password field: foxglove.
+    foxglove | At the password prompt, foxglove, all lower case.
+    foxglove | The password policy made us change it. / To what? / Foxglove, for now.
+    foxglove | I forgot my password again. / Did you try foxglove? / Oh, that works.
+    foxglove | Kari reset the password. / Hm, hang on. / We made it foxglove.
+    foxglove | The router still has the default password. / Let me see. / You put in foxglove.
+    foxglove | Foxglove. / Sorry? / That's the password.
+    482913 | Here's the token. / 482913.
+    482913 | Read me the token. / 482913.
+    482913 | I need the token. / 482913.
+    482913 | Give me the token please. / Sure, 482913.
+    482913 | The token refreshed. / Okay, 482913.
+    482913 | Ich brauche den Token. / 482913.
+    4417 | I'll tell you the secret. / 4417.
+    4417 | The building code is 4417.
+    4417 | Building code is 4417, then push.
+    4417 | The building code is new. / Right. / Now it's 4417.
+    4417 | They sent me a one-time code. / 4417.
+    4417 | The code of the linen closet is 4417.
+    tinsel | What's the storage unit code? I'm standing outside right now. / Oh! It's tinsel.
+    Cometa#53 | El código de la taquilla es Cometa#53. / Cometa#53, igual que antes.
+    girasol | La clave es la de siempre, girasol.
+    girasol | La clave de siempre, girasol.
+    girasol | Cambié la clave. / ¿A cuál? / girasol.
+    girasol | Olvidé la contraseña. / Vale. / Ahora es girasol.
+    girasol | Las contraseñas viejas son girasol y romero.
+    Distelkamp | Wir haben das WLAN-Passwort geändert. / Auf was? / Distelkamp.
+    Distelkamp | Im Passwortfeld gibst du Distelkamp ein.
+    Distelkamp | Ich habe das Passwort vergessen. / Tipp einfach Distelkamp ein.
+    kastanie zitrone | Schreib die Wiederherstellungsphrase auf. kastanie zitrone lakritz bernstein kiefernzapfen löwenzahn.
+    bruyère | J'ai encore oublié mon mot de passe. / Essaie bruyère.
+    bruyère | La politique des mots de passe est absurde. / Du coup on a mis bruyère partout.
+    bruyère carotte | Note bien la phrase de récupération. / Vas-y. / bruyère carotte lanterne velours gravier piano.
+    """
+
+    private static let general = """
+    IT is changing the password policy next month. / Again? What now? / Fourteen characters minimum, and no more forced changes every ninety days. / That last bit is actually good news.
+    Did you hit forgot password? / Yes, but the reset email never comes. / Check spam. If not, I'll ask support to reset it for you. / Thanks, please.
+    I forgot my password again. / Typical. / I'll reset it later. / Fine. / Did Holm answer?
+    Somebody shared a password in the chat. / Not good. / I told them off. / Good call.
+    Weak passwords are the biggest problem, says the auditor. / No surprise. / He writes a report. / When?
+    Die IT ändert nächsten Monat die Passwortrichtlinie. / Schon wieder? Was jetzt? / Mindestens vierzehn Zeichen. / Das ist eigentlich eine gute Nachricht.
+    Hast du auf Passwort vergessen geklickt? / Ja, aber die Mail kommt nicht. / Schau im Spam. / Danke, bitte. / Ich hänge beim Angebot.
+    L'informatique change la politique des mots de passe le mois prochain. / Encore ? Quoi cette fois ? / Quatorze caractères minimum. / C'est plutôt une bonne nouvelle.
+    T'as cliqué sur mot de passe oublié ? / Oui, mais rien n'arrive. / Pardon, continue. / Regarde dans les spams.
+    Informática cambia la política de contraseñas el mes que viene. / ¿Otra vez? ¿Qué cambia? / Catorce caracteres como mínimo. / Eso es buena noticia.
+    ¿Pulsaste en he olvidado la contraseña? / Sí, pero el correo no llega. / Mira en el spam. / Gracias, por favor.
+    """
+
     private static let harmless = """
     The website is slow again. / How slow? / Six seconds. I pushed new code last night. / Did it help? / Down to 2400 milliseconds. / Good, ship it.
     How much was the kitchen? / 14500, with the oven. / And the doors? / 3800 for all of them. / That's a lot.

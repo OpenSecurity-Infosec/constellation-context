@@ -568,6 +568,65 @@ extension FillInSecretsTests {
     # Lab
 
     The lab is out.
+    =====
+    own lines, whatever stands beside the word | foxglove ;; marigold ;; hollyhock ;; 4417 ;; girasol
+    Visit
+    Default passwords:
+    - foxglove for the attic router
+
+    Password reset
+    marigold
+
+    The credentials are tom and hollyhock
+
+    Building code 4417
+
+    Clave: girasol
+
+    who opens
+
+    ## Transcript
+    [00:00:05] Kari: I open at eight.
+    =====
+    headings, whatever stands beside the word | foxglove ;; marigold ;; hollyhock
+    Visit
+    who opens
+    ---other: Office
+    # Office
+
+    ## Old passwords
+
+    foxglove for the attic router and marigold for the one in the cellar
+
+    ## Password policy
+
+    One word, for now hollyhock
+
+    ## Bins
+
+    Thursday evening
+    =====
+    columns, whatever stands beside the word | foxglove ;; marigold ;; 482913 ;; 4417
+    Visit
+    who opens
+    ---other: Routers
+    # Routers
+
+    | Router | Old passwords |
+    | --- | --- |
+    | Attic | foxglove |
+
+    | Router | Password reset to |
+    | --- | --- |
+    | Cellar | marigold |
+
+    | Phone | Token |
+    | --- | --- |
+    | Kari | 482913 |
+
+    | House | Building code |
+    | --- | --- |
+    | North | 4417 |
     """#
 
     private static let open = #"""

@@ -22,7 +22,7 @@ enum FillInTable {
     /// The columns that hold a secret: "Password", "PIN", "Code", and the second
     /// of "Door" and "Code".
     static func columns(_ names: [String], _ rules: TextGuard) -> Set<Int> {
-        let own = Set(names.indices.filter { rules.speaks(of: names[$0]) })
+        let own = Set(names.indices.filter { !names[$0].isEmpty && rules.speaks(of: names[$0] + ":") })
         guard own.isEmpty else { return own }
         guard rules.speaks(of: names.joined(separator: " ")) else { return Set(names.indices.filter { !names[$0].isEmpty && rules.speaks(of: "What's the \(names[$0])?") }) }
         return Set(names.indices.filter { i in !rules.speaks(of: names.indices.filter { $0 != i }.map { names[$0] }.joined(separator: " ")) })
@@ -31,7 +31,7 @@ enum FillInTable {
     /// What a row says without its secrets, or nil when nothing is left of it,
     /// and what those are. The names of the columns themselves say too much.
     static func read(_ cells: [String], names: [String], secret: Set<Int>, _ rules: TextGuard) -> (words: String?, values: [String]) {
-        if let label = cells.indices.first(where: { !secret.contains($0) && cells[$0].split(separator: " ").count < 6 && rules.speaks(of: cells[$0]) }), cells != names {
+        if let label = cells.indices.first(where: { !secret.contains($0) && cells[$0].split(separator: " ").count < 6 && (rules.speaks(of: cells[$0]) || $0 + 1 < cells.count && rules.speaks(of: cells[$0] + ": " + cells[$0 + 1])) }), cells != names {
             return (nil, cells[(label + 1)...].flatMap { values($0, rules) })
         }
         guard !secret.isEmpty else { return (cells.filter { !$0.isEmpty }.joined(separator: " | "), []) }

@@ -5,7 +5,8 @@ import Foundation
 /// Nobody can tell for sure which word is the password: "sunflower, all lower
 /// case" is one. That somebody speaks of one can be told. So what speaks of it
 /// stays here, with a little before it and more of what follows. What is found
-/// in there is still blacked out everywhere else.
+/// in there is still blacked out everywhere else. Where a call only talks about
+/// passwords, and nobody asks for one or says one, that one turn stays here.
 enum FillInLeftOut {
     /// Turns of a call. In a note it is lines, or the sentences of a paragraph.
     static let before = 2, after = 8
@@ -16,6 +17,11 @@ enum FillInLeftOut {
         var out: Set<Int> = []
         for i in speaks.indices where speaks[i] { out.formUnion(max(0, i - before)...min(speaks.count - 1, i + after)) }
         return out
+    }
+
+    static func turns(_ numbers: [Int], _ passages: [FillInPassage], _ rules: TextGuard) -> [(number: Int, speaks: Bool, isAlone: Bool)] {
+        let said = rules.listen(to: passages)
+        return numbers.indices.map { (numbers[$0], said.speak[$0], said.alone[$0]) }
     }
 
     /// What is hidden already was there to be read: "you type 4417" says more
@@ -45,7 +51,9 @@ enum FillInLeftOut {
         /// What is hidden in `words` is marked.
         init(_ words: String, number: Int, block: Int, indent: Int = 0, level: Int? = nil, _ rules: TextGuard) {
             (self.words, self.number, self.block, self.indent, self.level) = (FillInLeftOut.open(words), number, block, indent, level)
-            speaks = rules.speaks(of: self.words)
+            // As a heading it is the name of what stands below it, whatever else
+            // it says: "Old passwords".
+            speaks = rules.speaks(of: self.words) || level != nil && rules.speaks(of: self.words + ":")
             isHidden = FillInLeftOut.plain(words).trimmingCharacters(in: .whitespaces) == FillInLeftOut.mark
         }
     }
@@ -53,10 +61,16 @@ enum FillInLeftOut {
     // MARK: - One note
 
     /// The lines of a note and the turns of the calls in it that aren't sent.
-    /// `turns` are the numbers of their lines, and whether each speaks of one.
+    /// `turns` are the numbers of their lines, whether each speaks of one, and
+    /// whether it only does so by itself.
     /// It is the same for the person's own note and for every other.
-    static func leftOut(_ lines: [Line], turns: [(number: Int, speaks: Bool)], _ rules: TextGuard) -> (lines: Set<Int>, turns: Set<Int>) {
-        var gone = Self.turns(turns.map(\.speaks)), out = Self.lines(lines, rules)
+    static func leftOut(_ lines: [Line], turns: [(number: Int, speaks: Bool, isAlone: Bool)], _ rules: TextGuard) -> (lines: Set<Int>, turns: Set<Int>) {
+        var lines = lines
+        // So is a short line with a shorter one right below it.
+        for i in lines.indices.dropLast() where !lines[i].speaks && lines[i].level == nil && lines[i + 1].level == nil && lines[i + 1].block == lines[i].block && count(lines[i].words) < 4 && count(lines[i + 1].words) < 3 && !lines[i + 1].speaks {
+            lines[i].speaks = rules.speaks(of: lines[i].words + "\n" + lines[i + 1].words)
+        }
+        var gone = Self.turns(turns.map(\.speaks)).union(turns.indices.filter { turns[$0].isAlone }), out = Self.lines(lines, rules)
         for (i, line) in lines.enumerated() where line.speaks && line.level != nil {
             // A call below a heading is about it from the start. A title says
             // it of all.
@@ -170,20 +184,29 @@ extension TextGuard {
     func says(_ line: String, below label: String) -> Bool { !values(in: line, below: label).isEmpty }
 
     func values(in line: String, below label: String) -> [String] {
-        let (speak, values) = speaksOfSecret([label + ". " + line])
+        // "Password: sunflower" says its own, and that isn't in the line.
+        let own = speaksOfSecret([label]).values, (speak, values) = speaksOfSecret([(own.isEmpty ? label : "Password") + ". " + line])
         return speak.contains(true) ? values : []
     }
 
     /// Which of these are a call and speak of one, each call by itself, and what
     /// is said there.
-    func listen(to passages: [FillInPassage]) -> (speak: [Bool], values: [String]) {
-        var speak: [Bool] = [], values: [String] = [], names: [String: Bool] = [:], start = 0
+    /// Those that are `alone` speak of one by themselves, and in the call nobody
+    /// says it.
+    func listen(to passages: [FillInPassage]) -> (speak: [Bool], alone: [Bool], values: [String]) {
+        var speak: [Bool] = [], alone: [Bool] = [], values: [String] = [], names: [String: Bool] = [:], start = 0
         while start < passages.count {
             let run = passages[start...].prefix { $0.note == passages[start].note && $0.isSpoken == passages[start].isSpoken }, words = run.map { FillInLeftOut.open($0.words) }
             if passages[start].isSpoken {
                 let said = speaksOfSecret(words)
                 (speak, values) = (speak + said.speak, values + said.values)
-            } else { speak += words.map(speaks) }
+                alone += zip(words, said.speak).map { !$1 && speaks(of: $0) }
+            } else {
+                for one in words.map({ speaksOfSecret([$0]) }) {
+                    let isOne = one.speak.contains(true)
+                    (speak, alone, values) = (speak + [isOne], alone + [false], values + (isOne ? one.values : []))
+                }
+            }
             start = run.endIndex
         }
         for (i, passage) in passages.enumerated() {
@@ -193,7 +216,7 @@ extension TextGuard {
             if isOne { speak[i] = true }
         }
         // Nobody's name is hidden, though "Priya." is an answer too.
-        return (speak, values.filter { value in value != FillInLeftOut.stand && !names.keys.contains { $0.lowercased().split(separator: " ").contains(value[...]) || $0.lowercased() == value } })
+        return (speak, alone, values.filter { value in value != FillInLeftOut.stand && !names.keys.contains { $0.lowercased().split(separator: " ").contains(value[...]) || $0.lowercased() == value } })
     }
 }
 
@@ -208,7 +231,7 @@ extension FillInPage {
             let level = kind == .title ? 0 : kind == .heading ? Self.level(i, written) : nil, words = kind == .words ? written[i] : LensText.plain(written[i])
             lines.append(.init(words, number: i, block: block, indent: Self.depth(written[i]), level: level, rules))
         }
-        let out = FillInLeftOut.leftOut(lines, turns: Array(zip(spokenLines, rules.listen(to: spoken).speak)), rules)
+        let out = FillInLeftOut.leftOut(lines, turns: FillInLeftOut.turns(spokenLines, spoken, rules), rules)
         return (Set(out.lines.map { lines[$0].number }), out.turns)
     }
 }
@@ -218,7 +241,7 @@ extension FillInPassage {
     static func leftOut(_ passages: [FillInPassage], _ rules: TextGuard) -> Set<Int> {
         var out: Set<Int> = []
         for note in Dictionary(grouping: passages.indices, by: { passages[$0].note }).values {
-            if let first = note.first, rules.speaks(of: passages[first].title) { out.formUnion(note); continue }
+            if let first = note.first, rules.speaks(of: passages[first].title + ":") { out.formUnion(note); continue }
             let calls = note.filter { passages[$0].isSpoken }, others = note.filter { !passages[$0].isSpoken }
             // Each heading once, though it stands above more than one passage.
             var headings: [Int: Heading] = [:]
@@ -226,7 +249,7 @@ extension FillInPassage {
             let lines = headings.values.map { FillInLeftOut.Line($0.words, number: $0.line, block: -1, level: $0.level, rules) }
                 + others.map { FillInLeftOut.Line(passages[$0].words, number: passages[$0].line, block: passages[$0].block, indent: passages[$0].indent, rules) }
             let owners: [Int?] = headings.values.map { _ in nil } + others, order = lines.indices.sorted { (lines[$0].number, $0) < (lines[$1].number, $1) }
-            let gone = FillInLeftOut.leftOut(order.map { lines[$0] }, turns: Array(zip(calls.map { passages[$0].line }, rules.listen(to: calls.map { passages[$0] }).speak)), rules)
+            let gone = FillInLeftOut.leftOut(order.map { lines[$0] }, turns: FillInLeftOut.turns(calls.map { passages[$0].line }, calls.map { passages[$0] }, rules), rules)
             out.formUnion(gone.lines.compactMap { owners[order[$0]] })
             out.formUnion(gone.turns.map { calls[$0] })
         }
