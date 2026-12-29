@@ -108,6 +108,8 @@ final class OpenNotes: NSObject {
     var readLinked: ((LibraryItemID) -> Void)?
     /// Where a linked note's file is.
     var linkedPlace: ((VaultNoteRef) -> Place)?
+    /// Whether that is a place no AI sees, by this list. Asks no disk.
+    var linkedIsHidden: ((VaultNoteRef, HiddenFromAIs) -> Bool)?
     /// What a linked vault is called.
     var vaultName: ((String) -> String?)?
 
@@ -690,6 +692,10 @@ final class OpenNotes: NSObject {
     /// `text`, for Scratch. If the note's own folder is kept from AIs, or
     /// nobody can tell, it is marked private.
     private func outOfHiding(_ id: LibraryItemID, _ text: String) -> String {
+        if case .linked(let ref) = id, !Self.isLocal(id) {
+            guard let hidden = try? workspace().vault.hiddenFromAIs(), linkedIsHidden?(ref, hidden) == false else { return NoteMerge.outOfHiddenFolder(text) }
+            return text
+        }
         guard let folder = url(of: id)?.deletingLastPathComponent() else { return text }
         guard let hidden = try? workspace().vault.hiddenFromAIs(), !hidden.hides(at: folder) else { return NoteMerge.outOfHiddenFolder(text) }
         return text

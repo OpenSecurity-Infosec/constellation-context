@@ -215,7 +215,7 @@ final class LibraryModel {
     @ObservationIgnored let editor: OpenEditor
     /// Linked notes as their connector last gave them.
     private var loadedLinked: [VaultNoteRef: VaultNote] = [:]
-    @ObservationIgnored private var linkedPlaces: [VaultNoteRef: OpenNotes.Place] = [:]
+    @ObservationIgnored private var linkedPlaces: [VaultNoteRef: LinkedPlace] = [:]
     /// Work with connectors runs one after another, so each save sees the
     /// previous write.
     private var linkedWork: Task<Void, Never>?
@@ -245,7 +245,8 @@ final class LibraryModel {
         notes.vaultName = { [weak self] id in self?.linked.first { $0.id == id }?.name }
         notes.saveLinked = { [weak self] in self?.saveLinked($0) }
         notes.readLinked = { [weak self] in self?.readLinked($0) }
-        notes.linkedPlace = { [weak self] in self?.linkedPlaces[$0] ?? .unknown }
+        notes.linkedPlace = { [weak self] in self?.linkedPlaces[$0]?.place ?? .unknown }
+        notes.linkedIsHidden = { [weak self] in self?.linkedPlaces[$0]?.isHidden(by: $1) ?? true }
         file.onChanged = { [weak self] in
             self?.listSoon()
             self?.ai.look()
@@ -887,7 +888,7 @@ final class LibraryModel {
         linked(id) { [self] ref, connector in
             let note = try await connector.read(ref)
             // Before its words are on the page.
-            linkedPlaces[ref] = await Self.place(of: ref, in: connector)
+            await look(at: ref, in: connector)
             guard selection == id || notes.unsavedText(of: id) != nil else { return }
             if selection == id, notes.unsavedText(of: id) == nil, let url = Self.boardURL(note, connector) {
                 editor.show(nil)
@@ -897,6 +898,38 @@ final class LibraryModel {
             loadedLinked[ref] = note
             notes.linkedRead(note.document.text, for: id)
         }
+    }
+
+    /// Where a linked note is, and whether no AI sees what is there.
+    private struct LinkedPlace {
+        let place: OpenNotes.Place
+        /// The list that was asked. Nil when it couldn't be read.
+        let list: HiddenFromAIs?
+        let isListed: Bool
+
+        /// True as well when the list is another one by now.
+        func isHidden(by list: HiddenFromAIs) -> Bool {
+            switch place {
+            case .nowhere: false
+            case .unknown: true
+            case .file: isListed || self.list != list
+            }
+        }
+    }
+
+    /// Finds out where the note is now: its vault may be a link that leads to
+    /// another folder since, or the folder has another name.
+    private func look(at ref: VaultNoteRef, in connector: any VaultConnector) async {
+        let vault = workspace().vault
+        linkedPlaces[ref] = await Self.look(at: ref, in: connector, vault)
+    }
+
+    private nonisolated static func look(at ref: VaultNoteRef, in connector: any VaultConnector, _ vault: BaseVault) async -> LinkedPlace {
+        let place = await place(of: ref, in: connector), list = try? vault.hiddenFromAIs()
+        return LinkedPlace(place: place, list: list, isListed: place.file.flatMap { file in
+            // By the folder, because the file may be gone; and by the file, which may be a link.
+            list.map { $0.hides(at: file.deletingLastPathComponent()) || (FileManager.default.fileExists(atPath: file.path) && $0.hides(at: file)) }
+        } ?? true)
     }
 
     /// Away from the main thread, because it asks the disk.
@@ -914,17 +947,24 @@ final class LibraryModel {
     }
 
     /// What isn't saved stays with `notes` and is tried again. When another
-    /// app changed the note, both changes are joined first.
+    /// app changed the note, both changes are joined first. The page's place is
+    /// looked up before each step, so that what lies in a folder no AI sees is
+    /// at no moment open to one.
     private func saveLinked(_ id: LibraryItemID) {
         linked(id) { [self] ref, connector in
             for attempt in 0..<2 {
+                guard notes.unsavedText(of: id) != nil else { return }
+                await look(at: ref, in: connector)
                 guard let text = notes.unsavedText(of: id), var note = loadedLinked[ref] else { return }
                 note.document = MarkdownDocument(parsing: text)
                 do {
-                    loadedLinked[ref] = try await connector.write(note)
+                    let written = try await connector.write(note)
+                    await look(at: ref, in: connector)
+                    loadedLinked[ref] = written
                     return notes.linkedSaved(text, for: id)
                 } catch VaultError.conflict where attempt == 0 {
                     let latest = try await connector.read(ref)
+                    await look(at: ref, in: connector)
                     loadedLinked[ref] = latest
                     notes.linkedRead(latest.document.text, for: id)
                 }
