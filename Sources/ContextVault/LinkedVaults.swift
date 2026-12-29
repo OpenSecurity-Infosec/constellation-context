@@ -11,13 +11,25 @@ public struct LinkedVault: Codable, Equatable, Identifiable, Sendable {
     public var path: String?
     /// Space for Anytype vaults.
     public var spaceID: String?
+    /// What it knows about, each with its `#`.
+    public var tags: [String]?
+    /// ⌘K asks it only when what is typed has one of `tags`.
+    public var onlyForTags: Bool?
+    /// ⌘K doesn't ask it. Projects still read the notes attached to them.
+    public var isPaused: Bool?
 
-    public init(id: String = UUID().uuidString, kind: VaultKind, name: String, path: String? = nil, spaceID: String? = nil) {
+    public init(
+        id: String = UUID().uuidString, kind: VaultKind, name: String, path: String? = nil, spaceID: String? = nil,
+        tags: [String]? = nil, onlyForTags: Bool? = nil, isPaused: Bool? = nil
+    ) {
         self.id = id
         self.kind = kind
         self.name = name
         self.path = path
         self.spaceID = spaceID
+        self.tags = tags
+        self.onlyForTags = onlyForTags
+        self.isPaused = isPaused
     }
 }
 
@@ -36,12 +48,20 @@ public struct LinkedVaultRegistry: Sendable {
         }
     }
 
-    public func load() -> [LinkedVault] {
-        guard let data = try? Data(contentsOf: fileURL),
-              let vaults = try? JSONDecoder().decode([LinkedVault].self, from: data)
-        else { return [] }
-        return vaults
+    /// For showing and reading. A list that can't be read is empty here.
+    public func load() -> [LinkedVault] { (try? read()) ?? [] }
+
+    /// For changing. No file is an empty list; one that can't be read throws,
+    /// so that nobody saves an empty list over it.
+    public func read() throws -> [LinkedVault] {
+        let data: Data
+        do { data = try Data(contentsOf: fileURL) } catch CocoaError.fileReadNoSuchFile { return [] } catch {
+            throw VaultError.unavailable(Self.unreadable)
+        }
+        do { return try JSONDecoder().decode([LinkedVault].self, from: data) } catch { throw VaultError.unavailable(Self.unreadable) }
     }
+
+    private static let unreadable = "Context can't read its list of linked vaults, so nothing was changed."
 
     public func save(_ vaults: [LinkedVault]) throws {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -51,8 +71,14 @@ public struct LinkedVaultRegistry: Sendable {
     }
 
     public func add(_ vault: LinkedVault) throws {
-        var all = load().filter { $0.id != vault.id }
-        all.append(vault)
+        try put(vault, at: nil)
+    }
+
+    /// In place of the one with the same id, wherever that is now. A new one
+    /// goes to `place`, or to the end.
+    public func put(_ vault: LinkedVault, at place: Int?) throws {
+        var all = try read()
+        if let now = all.firstIndex(where: { $0.id == vault.id }) { all[now] = vault } else { all.insert(vault, at: min(max(0, place ?? all.count), all.count)) }
         try save(all)
     }
 
@@ -72,7 +98,7 @@ public struct LinkedVaultRegistry: Sendable {
     }
 
     public func remove(id: String) throws {
-        try save(load().filter { $0.id != id })
+        try save(read().filter { $0.id != id })
     }
 }
 

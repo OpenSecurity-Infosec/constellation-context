@@ -1,5 +1,6 @@
 import ContextDomain
 import ContextIndex
+import ContextVault
 import Foundation
 
 /// One thing the finder found, ready to be shown.
@@ -20,6 +21,23 @@ struct FinderItem: Equatable, Sendable {
     let size: Int64
     /// What the file is for the person's AIs, if anything.
     let aiKind: AIFileKind?
+    /// The linked vault it is in. Nil in the base vault.
+    var source: Source? = nil
+
+    struct Source: Equatable, Sendable {
+        let id: String
+        let name: String
+        let kind: VaultKind?
+        let askedAt: Date
+    }
+
+    /// Two vaults can have a file at the same path.
+    struct ID: Hashable, Sendable {
+        let source: String?
+        let path: String
+    }
+
+    var id: ID { ID(source: source?.id, path: path) }
 
     var kindName: String {
         if let aiKind {
@@ -51,8 +69,11 @@ struct FinderItem: Equatable, Sendable {
 }
 
 enum FinderRow: Equatable, Sendable {
+    /// A day, or where what is under it was found.
     case day(String)
     case item(FinderItem)
+    /// A linked vault that hasn't answered yet.
+    case waiting(SourceCard)
 
     var item: FinderItem? {
         if case .item(let item) = self { item } else { nil }
@@ -67,7 +88,22 @@ final class FinderModel {
     typealias Load = @MainActor (_ item: FinderItem, _ terms: [String]) async -> FinderPreview
     /// In how many other apps each of these skills is, by name.
     typealias Apps = @MainActor (_ skills: [String]) async -> [String: Int]
-    enum Change { case list, selection, preview }
+    /// `more`: something came in under the list, or left there. Nothing above moved.
+    enum Change { case list, more, selection, preview }
+
+    /// The linked vaults. `known` are those that would be asked, as far as
+    /// Context knows without looking. `ask` looks again.
+    struct Linked {
+        var known: @MainActor (_ text: String) -> [SourceCard]
+        var ask: @MainActor (_ text: String) async -> (asked: [SourceCard], events: AsyncStream<SourceAsker.Event>)
+        /// They are asked when no letter was typed for this long.
+        var rest: @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(180)) }
+        /// Those that are left out of this question: paused, or not one of
+        /// their tags in it.
+        var skipped: @MainActor (_ text: String) -> [SourceCard] = { _ in [] }
+    }
+
+    static let ownNotes = "In your notes", justAsked = "Asked just now", stillAnswering = "Still answering"
 
     private(set) var text = ""
     /// The project it searches in, or nil for everything.
@@ -81,8 +117,19 @@ final class FinderModel {
     private(set) var marked: Int?
     /// Instead of an empty list.
     private(set) var message: String?
-    /// Why only notes are searched.
-    private(set) var notice: String?
+    /// Why only notes are searched, and which linked vault didn't answer.
+    var notice: String? {
+        // In place of a list all of this is said already.
+        let all = [message == nil ? ownTrouble : nil, message == nil ? silence : nil, baseNotice].compactMap { $0 }
+        return all.isEmpty ? nil : all.joined(separator: " ")
+    }
+    /// What is found may not be all: a linked vault is silent.
+    var isMissingSome: Bool { warning == nil && message == nil && silence != nil }
+    /// "Didn't ask Team notes." Few words, because it is so for many searches.
+    var skipped: String? {
+        guard isForEverything, let all = linked?.skipped(text), !all.isEmpty else { return nil }
+        return all.count > 2 ? "Didn’t ask \(all.count) vaults." : "Didn’t ask \(all.map(\.name).joined(separator: " and "))."
+    }
     /// Why the last key did nothing. Gone at the next one.
     private(set) var warning: String?
     private(set) var preview: FinderPreview?
@@ -93,6 +140,18 @@ final class FinderModel {
     private let search: Search
     private let load: Load
     private let apps: Apps
+    private let linked: Linked?
+    /// What was found in the base vault.
+    private var own: [FinderRow] = []
+    private var ownMessage: String?
+    private var baseNotice: String?
+    /// The base vault itself couldn't be searched.
+    private var ownTrouble: String?
+    private var hasSections = false
+    /// What the linked vaults say to the question in the field.
+    private var answers = Answers()
+    private var question = 0
+    private var asking: Task<Void, Never>?
     private var number = 0
     private var searching: Task<Void, Never>?
     private var previewing: Task<Void, Never>?
@@ -109,15 +168,28 @@ final class FinderModel {
     private var undoTrash: (path: String, undo: () -> Void)?
 
     private struct PreviewKey: Equatable {
-        let path: String
+        let id: FinderItem.ID
         let modified: Date
         let terms: [String]
     }
 
-    init(search: @escaping Search, load: @escaping Load, apps: @escaping Apps = { _ in [:] }) {
+    private struct Answers {
+        var waiting: [SourceCard] = []
+        /// In the order they came, so that a later one never pushes in above.
+        var found: [(source: String, items: [FinderItem])] = []
+        /// Those that gave no answer, or not the whole one, and why.
+        var silent: [(card: SourceCard, why: Why)] = []
+
+        enum Why { case late, trouble(String), unread(Int) }
+
+        var isEmpty: Bool { waiting.isEmpty && found.isEmpty && silent.isEmpty }
+    }
+
+    init(search: @escaping Search, load: @escaping Load, apps: @escaping Apps = { _ in [:] }, linked: Linked? = nil) {
         self.search = search
         self.load = load
         self.apps = apps
+        self.linked = linked
     }
 
     /// `rows` answer what is in the field now.
@@ -133,11 +205,14 @@ final class FinderModel {
         (trashed, undoTrash, isChosen, pressed, warning) = ([], nil, false, nil, nil)
         if text.isEmpty, let home, home.project == project, home.forMyAIs == forMyAIs {
             (shown, terms) = ((text, project, forMyAIs), [])
+            (own, ownMessage, ownTrouble, hasSections) = (home.rows, nil, nil, false)
             set(home.rows, message: nil, marked: Self.nearest(0, in: home.rows))
         } else {
             shown = nil
-            set([], message: nil)
+            clear()
         }
+        baseNotice = nil
+        askLinked()
         ask()
     }
 
@@ -146,12 +221,21 @@ final class FinderModel {
         number += 1
         pressed = nil
         searching?.cancel()
+        dropLinked()
         (shown, terms) = (nil, [])
+        clear()
+    }
+
+    private func clear() {
+        (own, ownMessage, ownTrouble) = ([], nil, nil)
         set([], message: nil)
     }
 
     /// Another vault: nothing of the old one is shown again.
     func forget() { home = nil }
+
+    /// Nothing is marked yet, but a linked vault may still bring something.
+    var isStillComing: Bool { isCurrent && marked == nil && !answers.waiting.isEmpty }
 
     /// Opens the first result once the answer to what is in the field is here.
     func openWhenReady(beside: Bool) { pressed = beside }
@@ -169,6 +253,7 @@ final class FinderModel {
         guard text != self.text else { return }
         self.text = text
         (isChosen, undoTrash, pressed, warning) = (false, nil, nil, nil)
+        askLinked()
         ask()
     }
 
@@ -177,6 +262,7 @@ final class FinderModel {
         guard project != nil else { return }
         project = nil
         (isChosen, pressed, warning) = (false, nil, nil)
+        askLinked()
         ask()
     }
 
@@ -187,10 +273,12 @@ final class FinderModel {
         guard on != forMyAIs else { return }
         forMyAIs = on
         (isChosen, pressed, warning) = (false, nil, nil)
+        askLinked()
         ask()
     }
 
-    /// The files changed. The mark stays on its item.
+    /// The files of the base vault changed. The mark stays on its item, and
+    /// what the linked vaults said stays too.
     func refresh() { ask() }
 
     /// Asks at once: an answer takes a few milliseconds, and the question
@@ -206,44 +294,155 @@ final class FinderModel {
                 let rows = await Self.rows(for: found.answer, forMyAIs: forMyAIs, apps: skills.isEmpty ? [:] : apps(skills))
                 guard current == number else { return }
                 terms = found.answer.terms
-                notice = found.notice
+                baseNotice = found.notice
                 show(rows, unknown: found.answer.unknownFilter, for: text, project, forMyAIs)
             } catch is CancellationError {
                 return
             } catch {
                 guard current == number else { return }
-                (notice, pressed) = (nil, nil)
+                (baseNotice, pressed) = (nil, nil)
                 shown = (text, project, forMyAIs)
-                set([], message: (error as? IndexError)?.message ?? "Context couldn't search. Try again.")
+                (own, hasSections, terms) = ([], false, [])
+                ownMessage = (error as? IndexError)?.message ?? "Context couldn't search. Try again."
+                ownTrouble = ownMessage
+                let all = joined()
+                set(all.rows, message: all.message, marked: Self.nearest(0, in: all.rows))
             }
         }
     }
 
     private func show(_ all: [FinderRow], unknown: String?, for text: String, _ project: String?, _ forMyAIs: Bool) {
         let isSame = shown.map { $0.text == text && $0.project == project && $0.forMyAIs == forMyAIs } ?? false
-        let (oldPath, oldRow) = (markedItem?.path, marked)
+        // A heading that came with a refresh would push down the marked row.
+        let keepsHeading = isSame && own.contains { $0.item != nil }
+        let (old, oldRow) = (markedItem?.id, marked)
         shown = (text, project, forMyAIs)
-        let rows = trashed.isEmpty ? all : Self.without(trashed, all)
-        if text.isEmpty { home = (project, forMyAIs, rows) }
-        var message: String?
-        if rows.isEmpty {
-            message = unknown.map { "Nothing has \($0)." }
+        own = trashed.isEmpty ? all : Self.without(trashed, all)
+        if text.isEmpty { home = (project, forMyAIs, own) }
+        (ownMessage, ownTrouble) = (nil, nil)
+        if own.isEmpty {
+            ownMessage = unknown.map { "Nothing has \($0)." }
                 ?? (forMyAIs ? (text.isEmpty ? "No skills, prompts, voices, packs or rules yet." : "Nothing found for your AIs.") : nil)
                 ?? project.map { "Nothing in \($0)." }
                 ?? (text.isEmpty ? "Nothing here yet." : "Nothing found.")
         }
+        if !keepsHeading { hasSections = !answers.isEmpty || !asked(text).isEmpty }
+        let (rows, message) = joined()
         var row = rows.firstIndex { $0.item != nil }
-        if pressed == nil, isSame || isChosen, let oldPath {
-            if let same = rows.firstIndex(where: { $0.item?.path == oldPath }) {
+        if pressed == nil, isSame || isChosen, let old {
+            if let same = rows.firstIndex(where: { $0.item?.id == old }) {
                 row = same
             } else if isSame, let oldRow {
                 row = Self.nearest(oldRow, in: rows)
             }
         }
         set(rows, message: message, marked: row)
-        if let beside = pressed {
+        openIfPressed()
+    }
+
+    /// ↵ waits for as long as something may still come, and no longer: not for
+    /// a vault that is late.
+    private func openIfPressed() {
+        guard let beside = pressed else { return }
+        if let first = markedItem {
             pressed = nil
-            if let first = markedItem { onReady(first, beside) }
+            onReady(first, beside)
+        } else if !isStillComing { pressed = nil }
+    }
+
+    // MARK: - Linked vaults
+
+    /// Only words are looked for elsewhere, and a project and the files for
+    /// the AIs are the base vault's own.
+    private var isForEverything: Bool { !text.allSatisfy(\.isWhitespace) && project == nil && !forMyAIs }
+    private func asked(_ text: String) -> [SourceCard] { isForEverything ? linked?.known(text) ?? [] : [] }
+
+    private func dropLinked() {
+        question += 1
+        asking?.cancel()
+        (asking, answers) = (nil, Answers())
+    }
+
+    /// A new question: what is still on its way to the last one is dropped.
+    private func askLinked() {
+        dropLinked()
+        guard let linked, isForEverything else { return }
+        answers.waiting = linked.known(text)
+        let (current, text) = (question, text)
+        asking = Task { [weak self] in
+            guard (try? await linked.rest()) != nil, self?.question == current else { return }
+            // Your own notes first, on a busy Mac too.
+            await self?.searching?.value
+            guard self?.question == current else { return }
+            let (asked, events) = await linked.ask(text)
+            guard let self, question == current else { return }
+            if answers.waiting != asked {
+                answers.waiting = asked
+                showMore()
+            }
+            for await event in events {
+                guard question == current, let card = asked.first(where: { $0.id == event.source }) else { break }
+                await hear(event, from: card, current)
+            }
+        }
+    }
+
+    private func hear(_ event: SourceAsker.Event, from card: SourceCard, _ current: Int) async {
+        var items: [FinderItem] = []
+        if case .answered(_, let answer, _) = event { items = await Self.items(for: answer, from: card) }
+        guard question == current else { return }
+        answers.waiting.removeAll { $0.id == card.id }
+        // It was late, and here it is after all.
+        answers.silent.removeAll { $0.card.id == card.id }
+        switch event {
+        case .answered(_, let answer, _):
+            if !items.isEmpty { answers.found.append((card.id, items)) }
+            if answer.unread > 0 { answers.silent.append((card, .unread(answer.unread))) }
+        case .failed(_, let why): answers.silent.append((card, .trouble(why)))
+        case .late: answers.silent.append((card, .late))
+        }
+        showMore()
+    }
+
+    /// Under the list, which stays as it is. While the base vault itself is
+    /// still looking, this waits for it.
+    private func showMore() {
+        guard isCurrent else { return }
+        let old = markedItem?.id, all = joined()
+        let row = old.flatMap { id in all.rows.firstIndex { $0.item?.id == id } } ?? Self.nearest(0, in: all.rows)
+        (rows, message, marked) = (all.rows, all.message, row)
+        onChange(.more)
+        updatePreview()
+        openIfPressed()
+    }
+
+    /// The whole list, and what is said in place of an empty one.
+    private func joined() -> (rows: [FinderRow], message: String?) {
+        var rows: [FinderRow] = []
+        // A list by day has its own headings.
+        if hasSections, own.first?.item != nil { rows.append(.day(Self.ownNotes)) }
+        rows += own
+        if !answers.found.isEmpty { rows += [.day(Self.justAsked)] + answers.found.flatMap(\.items).map(FinderRow.item) }
+        if !answers.waiting.isEmpty { rows += [.day(Self.stillAnswering)] + answers.waiting.map(FinderRow.waiting) }
+        guard rows.isEmpty, let ownMessage else { return (rows, nil) }
+        // Nobody can say that there is nothing where nobody looked.
+        return (rows, silence.map { ownMessage + "\n" + $0 } ?? ownMessage)
+    }
+
+    /// Which linked vaults are missing from the list, in one line.
+    private var silence: String? {
+        let silent = answers.silent
+        guard let first = silent.first else { return nil }
+        let names = silent.map(\.card.name).formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+        if silent.count > 1 {
+            if silent.allSatisfy({ if case .late = $0.why { true } else { false } }) { return "No answer from \(names) yet." }
+            let isPart = silent.contains { if case .unread = $0.why { true } else { false } }
+            return isPart ? "No answer, or not all of it, from \(names)." : "No answer from \(names)."
+        }
+        return switch first.why {
+        case .late: "No answer from \(names) yet."
+        case .trouble(let why): "No answer from \(names). \(why)"
+        case .unread(let count): count == 1 ? "\(names): one note or folder couldn’t be read." : "\(names): \(count) notes or folders couldn’t be read."
         }
     }
 
@@ -290,9 +489,11 @@ final class FinderModel {
         trashed.insert(item.path)
         undoTrash = (item.path, undo)
         (isChosen, warning) = (true, nil)
-        let rows = Self.without([item.path], rows)
+        own = Self.without([item.path], own)
+        ownMessage = own.isEmpty ? "Nothing left here." : nil
+        let (rows, message) = joined()
         let row = marked.flatMap { Self.nearest(min($0, rows.count - 1), in: rows) }
-        set(rows, message: rows.isEmpty ? "Nothing left here." : nil, marked: row)
+        set(rows, message: message, marked: row)
     }
 
     var canUndoTrash: Bool { undoTrash != nil }
@@ -325,7 +526,7 @@ final class FinderModel {
     /// After the mark has rested a moment, so running down the list with an
     /// arrow key reads no files. The old preview stays until the new is there.
     private func updatePreview() {
-        let key = markedItem.map { PreviewKey(path: $0.path, modified: $0.modified, terms: terms) }
+        let key = markedItem.map { PreviewKey(id: $0.id, modified: $0.modified, terms: terms) }
         guard key != previewKey else { return }
         previewKey = key
         previewing?.cancel()
@@ -353,6 +554,21 @@ final class FinderModel {
         let hits = Dictionary(answer.hits.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         return RecentSection.byDay(answer.hits.map(\.item), date: \.lastTouched, calendar: calendar, now: now).flatMap { section in
             [.day(section.name)] + section.items.map { .item(item(hits[$0.path] ?? SearchHit(item: $0), days, isUnderDay: true, forMyAIs, apps)) }
+        }
+    }
+
+    /// The rows of a linked vault: the best first, and each says where it is.
+    nonisolated static func items(for answer: SourceAnswer, from card: SourceCard, calendar: Calendar = .current, now: Date = Date()) async -> [FinderItem] {
+        let days = DayNames(calendar: calendar, now: now), start = card.name + ": "
+        return answer.hits.map { hit in
+            let item = item(hit, days, isUnderDay: false, false, [:])
+            let isDated = hit.item.modified > .distantPast, at = (start as NSString).length
+            return FinderItem(
+                path: item.path, kind: item.kind, name: item.name, day: isDated ? item.day : "", spokenDay: isDated ? item.spokenDay : "",
+                snippet: item.snippet.isEmpty ? card.name : start + item.snippet,
+                found: item.found.map { NSRange(location: $0.location + at, length: $0.length) },
+                isPrivate: item.isPrivate, modified: item.modified, size: item.size, aiKind: nil,
+                source: .init(id: card.id, name: card.name, kind: card.kind, askedAt: now))
         }
     }
 

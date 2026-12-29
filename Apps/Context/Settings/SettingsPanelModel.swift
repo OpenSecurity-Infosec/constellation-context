@@ -2,6 +2,7 @@ import AppKit
 import ContextAI
 import ContextDomain
 import ContextStore
+import ContextVault
 import Foundation
 import Observation
 
@@ -151,6 +152,11 @@ final class SettingsPanelModel {
     @ObservationIgnored var turnsProvider: (@MainActor () -> [AgentTurn])?
     /// What the Writing tab asks of the rest of the app.
     @ObservationIgnored var writing = WritingHooks()
+    /// The linked vaults, for the Knowledge tab. Kept as long as the panel, so
+    /// that an undo finds them. Links nothing until the window sets the real ones.
+    @ObservationIgnored lazy var linkedVaults = LinkedVaultsModel(registry: nil, secrets: MemorySecretStore()) { BaseVault(root: BaseVault.defaultRoot) }
+    /// The source chosen on the Knowledge tab.
+    var knowledgeSelection = KnowledgeTabView.contextID
     /// What the Refresh tab asks of the rest of the app.
     @ObservationIgnored var refresh = RefreshHooks()
     /// The clock, so a test can say what day it is.

@@ -52,6 +52,14 @@ struct IndexQuery: Equatable, Sendable {
         return tokens
     }
 
+    /// A token as it can be typed again: `tokenize` gives the same one back.
+    static func typed(_ token: (text: String, isQuoted: Bool)) -> String {
+        if token.isQuoted { return "\"\(token.text)\"" }
+        guard let first = token.text.first, token.text.contains(where: \.isWhitespace) else { return token.text }
+        // The quotes came after its first letter, as in `tag:"two words"`.
+        return "\(first)\"\(token.text.dropFirst())\""
+    }
+
     /// How property and tag values are compared: letter case doesn't count.
     static func fold(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespaces).lowercased().precomposedStringWithCanonicalMapping

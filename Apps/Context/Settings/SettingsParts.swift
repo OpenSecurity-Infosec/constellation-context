@@ -31,7 +31,7 @@ private struct SettingsScrollKey: EnvironmentKey {
 
 extension EnvironmentValues {
     /// Brings a row of the column it stands in into view.
-    fileprivate var settingsScroll: (@MainActor @Sendable (String) -> Void)? {
+    var settingsScroll: (@MainActor @Sendable (String) -> Void)? {
         get { self[SettingsScrollKey.self] }
         set { self[SettingsScrollKey.self] = newValue }
     }

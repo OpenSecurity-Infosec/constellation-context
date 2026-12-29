@@ -152,7 +152,8 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         field.placeholderAttributedString = NSAttributedString(string: actions.ask == nil ? "Find" : "Find or ask", attributes: [
             .font: NSFont.systemFont(ofSize: 20), .foregroundColor: ContextTheme.color(.tertiary),
         ])
-        for label in [message, keys, notice] { label.textColor = ContextTheme.color(.secondary) }
+        for label in [message, keys] { label.textColor = ContextTheme.color(.secondary) }
+        notice.textColor = ContextTheme.color(model.isMissingSome ? .warn : .secondary)
         for chip in [chip, aiChip] { chip.contentTintColor = ContextTheme.ink }
     }
 
@@ -183,7 +184,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         // The board leaves 12 above the first day. A scroll view will not rest
         // at a top inset when its content is short, so the frame starts lower.
         list.frame = NSRect(x: 0, y: body.minY + Self.listGap, width: split, height: max(0, body.height - Self.listGap))
-        message.frame = NSRect(x: 24, y: body.minY + 40, width: split - 48, height: 80)
+        message.frame = NSRect(x: 24, y: body.minY + 40, width: split - 48, height: 140)
         previewScroll.frame = NSRect(x: split + 1, y: body.minY, width: width - split - 2, height: body.height)
         kinds.frame = previewScroll.frame
         let noticeWidth = notice.stringValue.isEmpty ? 0 : min(notice.intrinsicContentSize.width + 4, width * 0.6)
@@ -235,9 +236,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
                 drawn = model.rows
                 table.reloadData()
             }
-            message.stringValue = model.message ?? ""
-            message.isHidden = model.message == nil
-            notice.stringValue = model.warning ?? model.notice ?? ""
+            showWords()
             let project = model.project
             chip.isHidden = project == nil
             if let project, chip.title != "\(project) ×" {
@@ -257,6 +256,13 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             showMark()
             showKeys()
             needsLayout = true
+        case .more:
+            addRows()
+            showWords()
+            // Where the person scrolled to, the list stays.
+            if table.selectedRow != model.marked ?? -1 { showMark() }
+            showKeys()
+            needsLayout = true
         case .selection:
             showMark()
             showKeys()
@@ -266,6 +272,30 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             showPreview()
             showKeys()
         }
+    }
+
+    private func showWords() {
+        message.stringValue = model.message ?? ""
+        message.isHidden = model.message == nil
+        notice.stringValue = model.warning ?? model.notice ?? ""
+        notice.textColor = ContextTheme.color(model.isMissingSome ? .warn : .secondary)
+        // The whole of it, where it has to be cut.
+        notice.toolTip = notice.stringValue.isEmpty ? nil : notice.stringValue
+    }
+
+    /// Only the rows from the first new one on. Those above it are not touched:
+    /// not the marked one, not where the list is scrolled to.
+    private func addRows() {
+        let rows = model.rows
+        guard rows != drawn else { return }
+        let same = zip(rows, drawn).prefix { $0 == $1 }.count, old = drawn.count
+        drawn = rows
+        isMarking = true
+        defer { isMarking = false }
+        table.beginUpdates()
+        if same < old { table.removeRows(at: IndexSet(same..<old), withAnimation: []) }
+        if same < rows.count { table.insertRows(at: IndexSet(same..<rows.count), withAnimation: []) }
+        table.endUpdates()
     }
 
     private func announce(_ text: String) {
@@ -305,12 +335,19 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         // The newest hint is the first to go: at the narrowest window, and
         // with a notice taking its share, it would otherwise be cut in half.
         shownHintWidth = hintSpace
-        keys.attributedStringValue = line(hints)
+        let line = line(hints)
+        // Whom it didn't ask stands before the keys, where there is room for both.
+        if let skipped = model.skipped {
+            let whole = NSMutableAttributedString(string: skipped + (hints.isEmpty ? "" : "      "), attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: ContextTheme.color(.secondary)])
+            whole.append(line)
+            if hints.isEmpty || whole.size().width + 4 <= hintSpace { return keys.attributedStringValue = whole }
+        }
+        keys.attributedStringValue = line
     }
 
     /// Of the marked item, if its preview has found it yet.
     var place: FinderPreview.Place? {
-        model.preview?.path == model.markedItem?.path ? model.preview?.place : nil
+        model.preview?.id == model.markedItem?.id ? model.preview?.place : nil
     }
 
     // MARK: - Preview
@@ -328,7 +365,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
             return
         }
         if case .kind(let facts) = preview.body {
-            let kind = model.markedItem?.path == preview.path ? model.markedItem?.kindName ?? "" : ""
+            let kind = model.markedItem?.id == preview.id ? model.markedItem?.kindName ?? "" : ""
             kinds.show(title: preview.title, kind: kind, facts)
             (kinds.isHidden, previewScroll.isHidden) = (false, true)
             return
@@ -341,7 +378,8 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         case .facts(let text): ([.init(text: text, found: [])], .facts)
         case .kind: ([], .facts)
         }
-        storage.append(FinderType.heading(preview.title, preview.detail, isNote: style == .note))
+        storage.append(FinderType.heading(preview.title, preview.detail, isNote: style == .note, isElsewhere: preview.source != nil))
+        storage.append(FinderType.table(of: preview.properties))
         var hasShownWord = false
         func add(_ piece: FinderPreview.Piece) {
             let start = storage.length
@@ -399,7 +437,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
 
     private func openMarked(beside: Bool) {
         // Never what an earlier text found.
-        guard model.isCurrent else { return model.openWhenReady(beside: beside) }
+        guard model.isCurrent, !model.isStillComing else { return model.openWhenReady(beside: beside) }
         if let item = model.markedItem { open(item, beside: beside) } else if model.message != nil { clearFilter() }
     }
 
@@ -456,7 +494,9 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         case .rename: actions.rename != nil
         case .move: actions.move != nil
         }
-        return isThere && actions.allows(action, item)
+        // A linked vault's own app moves, renames and deletes there.
+        let isItsOwn = item.source == nil || action == .openBeside
+        return isThere && isItsOwn && actions.allows(action, item)
     }
 
     @objc private func widen() { model.widen() }
@@ -499,7 +539,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
         menu.addItem(.separator())
         if can(.rename, item), let rename = actions.rename { add("Rename…", "finder.rename") { [weak self] in self?.withFile(item) { rename(item) } } }
         if can(.move, item), let move = actions.move { add("Move…", "finder.move") { [weak self] in self?.withFile(item) { move(item) } } }
-        if let reveal = actions.reveal { add("Show in Finder", "finder.reveal") { [weak self] in self?.withFile(item) { reveal(item) } } }
+        if let reveal = actions.reveal, item.source?.kind != .anytype { add("Show in Finder", "finder.reveal") { [weak self] in self?.withFile(item) { reveal(item) } } }
         if can(.trash, item) { add("Move to Trash", "finder.trash") { [weak self] in self?.trash(item) } }
         if actions.newNote != nil {
             menu.addItem(.separator())
@@ -514,6 +554,7 @@ final class FinderView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTa
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         switch drawn[row] {
         case .day: 26
+        case .waiting: 58
         case .item(let item): item.snippet.isEmpty ? 38 : 58
         }
     }
@@ -607,6 +648,7 @@ final class FinderCell: NSView {
         let spoken = switch row {
         case .day(let name): name
         case .item(let item): item.spoken
+        case .waiting(let card): "\(card.name), still answering"
         }
         setAccessibilityLabel(spoken)
         setAccessibilityValue(spoken)
@@ -639,6 +681,12 @@ final class FinderCell: NSView {
             }
         case .item(let item):
             draw(item)
+        case .waiting(let card):
+            KindIcon.note.draw(in: NSRect(x: 24, y: 7, width: KindIcon.size, height: KindIcon.size), ContextTheme.color(.secondary))
+            let width = bounds.width - 54 - 26
+            guard width > 0 else { return }
+            Self.text(card.name, 16, ContextTheme.ink).draw(with: NSRect(x: 54, y: 6, width: width, height: 24), options: Self.oneLine)
+            Self.text(card.place, 14, ContextTheme.color(.secondary)).draw(with: NSRect(x: 54, y: 29, width: width, height: 21), options: Self.oneLine)
         }
     }
 
@@ -730,7 +778,8 @@ enum FinderType {
 
     /// A note's title is set in the serif, 24 on a 32 line. Anything else
     /// has a plain, bold name.
-    static func heading(_ title: String, _ detail: String, isNote: Bool) -> NSAttributedString {
+    /// Where a note of a linked vault is stands out from a day.
+    static func heading(_ title: String, _ detail: String, isNote: Bool, isElsewhere: Bool = false) -> NSAttributedString {
         let titleFont: NSFont
         let titleStyle: NSParagraphStyle
         if isNote {
@@ -749,8 +798,35 @@ enum FinderType {
         ])
         let small = NSFont.systemFont(ofSize: 13)
         out.append(NSAttributedString(string: detail + "\n", attributes: [
-            .font: small, .foregroundColor: ContextTheme.color(.secondary), .paragraphStyle: line(small, 20, after: isNote ? 22 : 16),
+            .font: small, .foregroundColor: ContextTheme.color(isElsewhere ? .live : .secondary), .paragraphStyle: line(small, 20, after: isNote ? 22 : 16),
         ]))
+        return out
+    }
+
+    /// What a note says of itself, a line above each: "Stage   Contract signed".
+    static func table(of properties: [FinderPreview.Property]) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        guard !properties.isEmpty else { return out }
+        let table = NSTextTable(), font = NSFont.systemFont(ofSize: 15)
+        table.numberOfColumns = 2
+        table.setContentWidth(100, type: .percentageValueType)
+        for (row, property) in properties.enumerated() {
+            for (column, text) in [property.name, property.value].enumerated() {
+                let cell = NSTextTableBlock(table: table, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
+                cell.setContentWidth(column == 0 ? 28 : 72, type: .percentageValueType)
+                cell.setWidth(1, type: .absoluteValueType, for: .border, edge: .minY)
+                cell.setBorderColor(ContextTheme.color(.line), for: .minY)
+                for edge in [NSRectEdge.minY, .maxY] { cell.setWidth(10, type: .absoluteValueType, for: .padding, edge: edge) }
+                let style = NSMutableParagraphStyle()
+                style.setParagraphStyle(line(font, 21, after: 0))
+                style.textBlocks = [cell]
+                out.append(NSAttributedString(string: text + "\n", attributes: [
+                    .font: font, .foregroundColor: column == 0 ? ContextTheme.color(.secondary) : ContextTheme.ink, .paragraphStyle: style,
+                ]))
+            }
+        }
+        let small = NSFont.systemFont(ofSize: 6)
+        out.append(NSAttributedString(string: "\n", attributes: [.font: small, .paragraphStyle: line(small, 14, after: 0)]))
         return out
     }
 

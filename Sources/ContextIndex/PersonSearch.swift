@@ -363,9 +363,11 @@ private struct HiddenForPerson {
 /// and again when it changes.
 public actor NoteFiles {
     private let folder: VaultFolder
+    /// Whose list says what no AI sees: the Context vault's, for a linked one too.
     private let vault: BaseVault
     private let extractor = IndexExtractor(registry: .standard)
     private var notes: [String: IndexRecord] = [:]
+    private let isLinked: Bool
 
     private let queue = DispatchSerialQueue(label: "context.index.files", qos: .userInitiated)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
@@ -373,34 +375,86 @@ public actor NoteFiles {
     public init(vaultRoot: URL, databaseURL: URL, hiddenList: HiddenList = .standard) {
         folder = VaultFolder(url: vaultRoot, databaseURL: databaseURL)
         vault = BaseVault(root: vaultRoot, hiddenList: hiddenList)
+        isLinked = false
+    }
+
+    /// For the notes of a linked vault, which has no index. They go by the
+    /// names of their files, as in the Library and in Obsidian.
+    init(linked: URL, base: BaseVault) {
+        isLinked = true
+        folder = VaultFolder(url: linked, databaseURL: base.state.appendingPathComponent("none"), leavingOut: base.root)
+        vault = base
     }
 
     /// For tests.
     var held: Set<String> { Set(notes.keys) }
 
     public func find(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil) async throws -> PersonAnswer {
+        try await look(text, inProject: project, aiKinds: aiKinds).answer
+    }
+
+    /// How many of the telling words each note has, and nil for one with all
+    /// that was typed. Every text is read, so all the cores help.
+    private static func counts(_ notes: [IndexRecord], _ matcher: TextMatcher, _ telling: TextMatcher?) async throws -> [Int?] {
+        let size = max(100, notes.count / ProcessInfo.processInfo.activeProcessorCount + 1)
+        return try await withThrowingTaskGroup(of: (Int, [Int?]).self) { group in
+            for start in stride(from: 0, to: notes.count, by: size) {
+                let part = notes[start..<min(start + size, notes.count)]
+                group.addTask {
+                    (start, try part.map { note in
+                        try Task.checkCancellation()
+                        guard !note.answers(matcher, []) else { return nil }
+                        return telling?.countOfTerms(names: [note.title, IndexRecord.plainName(note.path)], text: note.body) ?? 0
+                    })
+                }
+            }
+            var all: [Int: [Int?]] = [:]
+            for try await (start, part) in group { all[start] = part }
+            return all.sorted { $0.key < $1.key }.flatMap(\.value)
+        }
+    }
+
+    /// The notes by name and date only; none is opened. `unread` counts the
+    /// folders that couldn't be looked into.
+    func list() throws -> (notes: [(path: String, modified: Date)], unread: Int) {
+        let listing = try VaultFolder.list("", in: folder.root())
+        return (Self.notes(in: listing).map { ($0.path, Date(timeIntervalSince1970: $0.stamp.modified)) }, listing.unlisted.count)
+    }
+
+    private static func notes(in listing: VaultFolder.Listing) -> [VaultFolder.File] {
+        listing.files.filter { ["md", "markdown"].contains(($0.path as NSString).pathExtension.lowercased()) }
+    }
+
+    /// `unread` counts the notes and folders that couldn't be read. What was
+    /// looked for may be in one of them.
+    /// - Parameter tagged: notes with one of these tags come before the others.
+    func look(_ text: String, inProject project: String? = nil, aiKinds: Set<AIFileKind>? = nil, tagged: [String] = []) async throws -> (answer: PersonAnswer, unread: Int) {
         let root = try folder.root(), hidden = HiddenForPerson(vault, root)
-        let files = try VaultFolder.list("", in: root).files.filter { ["md", "markdown"].contains(($0.path as NSString).pathExtension.lowercased()) }
+        let listing = try VaultFolder.list("", in: root)
+        let files = Self.notes(in: listing)
         // Nothing of a note that is gone stays in memory.
         let listed = Set(files.map(\.path))
         notes = notes.filter { listed.contains($0.key) }
         var found: [IndexRecord] = []
         for file in files {
             try Task.checkCancellation()
-            if notes[file.path]?.stamp != file.stamp {
+            if notes[file.path]?.stamp != file.stamp || notes[file.path]?.wasRead == false {
                 switch try await extractor.read(file.path, at: root.url(file.path)) {
-                case .record(let record): notes[file.path] = record
+                case .record(var record):
+                    if isLinked { record.title = IndexRecord.plainName(file.path) }
+                    notes[file.path] = record
                 case .gone: notes[file.path] = nil
                 case .changed: break // Its last version, until it is read again.
                 }
             }
             if let note = notes[file.path], !note.isCompanion { found.append(note) }
         }
+        let unread = listing.unlisted.count + found.count { $0.hash.isEmpty }
         let query = IndexQuery.forPerson(text) { key in found.contains { $0.props.contains { $0.key == key } } }
         let matcher = TextMatcher(forPerson: query.terms)
         var answer = PersonAnswer(terms: query.terms)
-        if let aiKinds, aiKinds.isEmpty { return answer }
-        guard query.terms.isEmpty || !matcher.isEmpty else { return answer }
+        if let aiKinds, aiKinds.isEmpty { return (answer, unread) }
+        guard query.terms.isEmpty || !matcher.isEmpty else { return (answer, unread) }
 
         let everything = TextMatcher(terms: [])
         func fits(_ note: IndexRecord, _ filter: IndexQuery.Filter) -> Bool {
@@ -409,6 +463,13 @@ public actor NoteFiles {
         let filters = query.filters + (project.map { [IndexQuery.Filter(key: "project", value: $0)] } ?? [])
         let telling = matcher.telling
         let words = FinderWords(matcher), someWords = FinderWords(telling ?? matcher)
+        func isTagged(_ note: IndexRecord) -> Bool {
+            !tagged.isEmpty && note.props.contains { prop in
+                guard prop.key == "tag" else { return false }
+                let own = IndexQuery.fold(prop.text)
+                return tagged.contains { own == $0 || own.hasPrefix($0 + "/") }
+            }
+        }
         var ranked: [(place: Int, kind: Int, number: Int, note: IndexRecord)] = []
         var some: [(count: Int, note: IndexRecord)] = []
         func kindFits(_ note: IndexRecord) -> Bool {
@@ -417,17 +478,15 @@ public actor NoteFiles {
         }
         func isHidden(_ note: IndexRecord) -> Bool { note.isHiddenFromAI || hidden.holds(note.path, note.body) }
         found.sort { (-$0.stamp.modified, $0.path) < (-$1.stamp.modified, $1.path) }
-        for (number, note) in found.enumerated() where filters.allSatisfy({ fits(note, $0) }) && kindFits(note) {
-            try Task.checkCancellation()
+        let candidates = found.enumerated().filter { _, note in filters.allSatisfy { fits(note, $0) } && kindFits(note) }
+        let counts = matcher.isEmpty ? [] : try await Self.counts(candidates.map(\.element), matcher, telling)
+        for (at, (number, note)) in candidates.enumerated() {
             guard !matcher.isEmpty else { ranked.append((0, 0, number, note)); continue }
-            guard note.answers(matcher, []) else {
-                let count = telling?.countOfTerms(names: [note.title, IndexRecord.plainName(note.path)], text: note.body) ?? 0
-                if count > 0 { some.append((count, note)) }
-                continue
-            }
-            ranked.append((words.place(in: note).rawValue, aiKinds == nil ? 0 : note.aiKind?.finderOrder ?? 0, number, note))
+            guard let count = counts[at] else { ranked.append((words.place(in: note).rawValue, aiKinds == nil ? 0 : note.aiKind?.finderOrder ?? 0, number, note)); continue }
+            if count > 0 { some.append((count, note)) }
         }
         ranked.sort { ($0.place, $0.kind, $0.number) < ($1.place, $1.kind, $1.number) }
+        if !tagged.isEmpty { ranked = ranked.filter { isTagged($0.note) } + ranked.filter { !isTagged($0.note) } }
         var shown = ranked.prefix(matcher.isEmpty ? 200 : 50).map { (note: $0.note, words: words) }
         if !matcher.isEmpty, !shown.isEmpty, shown.count < IndexReader.fewFinds {
             // More of the words first; `some` is by date already.
@@ -445,6 +504,6 @@ public actor NoteFiles {
         if answer.hits.isEmpty {
             answer.unknownFilter = query.filters.first { filter in !found.contains { fits($0, filter) } }?.forPerson
         }
-        return answer
+        return (answer, unread)
     }
 }

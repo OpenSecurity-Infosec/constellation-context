@@ -13,8 +13,6 @@ struct SettingsPanelView: View {
     /// Tests inject one backed by a temp meter; the default is only
     /// called on screen, never while other tabs render.
     var makeUsageModel: (@MainActor (SettingsPanelModel) -> UsageTabModel)?
-    /// The Knowledge tab's linked vaults. Tests inject a temp registry.
-    var makeLinkedVaults: (@MainActor () -> LinkedVaultsModel)?
 
     @FocusState private var findFocused: Bool
 
@@ -170,7 +168,7 @@ struct SettingsPanelView: View {
         case .models:
             ModelsTabView(model: model, aiLoadKey: aiLoadKey, aiStoreKey: aiStoreKey)
         case .knowledge:
-            KnowledgeTabView(model: model, vaults: makeLinkedVaults?() ?? LinkedVaultsModel())
+            KnowledgeTabView(model: model)
         case .usage:
             // The Usage board is another card's: its single column, under
             // the same title and tabs.

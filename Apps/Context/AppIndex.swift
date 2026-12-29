@@ -149,6 +149,16 @@ final class AppIndex {
     /// For tests: who holds the notes' text while there is no index.
     var files: NoteFiles? { open?.files }
 
+    /// How the Context vault stands, for Settings.
+    enum Standing: Equatable {
+        /// Not everything was read yet.
+        case reading
+        case ready
+        case trouble(String)
+    }
+
+    var standing: Standing { failure.map { .trouble($0.message) } ?? (hasScanned ? .ready : .reading) }
+
     // MARK: - Using it
 
     /// For the finder only. `notice` says why only notes were searched.

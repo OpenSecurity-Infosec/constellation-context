@@ -40,11 +40,16 @@ struct WritingHooks {
 extension SettingsPanelModel {
     /// Tags as they are saved, one with `#` for each.
     func addWriterTag(_ raw: String, to id: String) -> Bool {
-        let tag = PartsPlanner.tag(raw)
-        guard !tag.isEmpty, tag.allSatisfy({ $0.isLetter || $0.isNumber || "-_/".contains($0) }), tag.contains(where: \.isLetter) else { return false }
+        guard let tag = Self.plainTag(raw) else { return false }
         let tags = writerTags(id)
         if !tags.contains(where: { PartsPlanner.tag($0) == tag }) { setText(id, (tags + ["#" + tag]).joined(separator: "\n")) }
         return true
+    }
+
+    /// Without its `#`, or nil when it isn't a tag.
+    static func plainTag(_ raw: String) -> String? {
+        let tag = PartsPlanner.tag(raw)
+        return !tag.isEmpty && tag.allSatisfy { $0.isLetter || $0.isNumber || "-_/".contains($0) } && tag.contains(where: \.isLetter) ? tag : nil
     }
 
     func removeWriterTag(_ tag: String, from id: String) {
@@ -60,9 +65,28 @@ struct WriterTagRow: View {
     @Bindable var model: SettingsPanelModel
     let id: String
     let title: String
+    var fixed: [String] = []
+    var fixedWords: [String] = []
+
+    var body: some View {
+        SettingsTagRow(
+            id: id, title: title, tags: model.writerTags(id), fixed: fixed, fixedWords: fixedWords,
+            add: { model.addWriterTag($0, to: id) }, remove: { model.removeWriterTag($0, from: id) })
+            .settingHighlight(model, id)
+    }
+}
+
+/// Tags as chips under a small heading, and a + for another one.
+struct SettingsTagRow: View {
+    let id: String
+    let title: String
+    let tags: [String]
     /// Shown like the others and never taken out: they hold whatever is set.
     var fixed: [String] = []
     var fixedWords: [String] = []
+    /// False when it isn't a tag.
+    let add: (String) -> Bool
+    let remove: (String) -> Void
     @State private var draft: String?
     @State private var isRefused = false
     @FocusState private var isTyping: Bool
@@ -72,15 +96,15 @@ struct WriterTagRow: View {
             SettingsBlockLabel(text: title)
             ChipLines(spacing: 8) {
                 ForEach(fixed, id: \.self) { SettingsChipLabel(text: $0).help("Always, whatever is set here") }
-                ForEach(model.writerTags(id).filter { tag in !fixed.contains { PartsPlanner.tag($0) == PartsPlanner.tag(tag) } }, id: \.self) { tag in
-                    WriterTagChip(tag: tag, id: "\(id).\(PartsPlanner.tag(tag))") { model.removeWriterTag(tag, from: id) }
+                ForEach(tags.filter { tag in !fixed.contains { PartsPlanner.tag($0) == PartsPlanner.tag(tag) } }, id: \.self) { tag in
+                    WriterTagChip(tag: tag, id: "\(id).\(PartsPlanner.tag(tag))") { remove(tag) }
                 }
                 ForEach(fixedWords, id: \.self) { SettingsChipLabel(text: $0).help("Always, whatever is set here") }
                 if draft != nil {
                     TextField("#tag", text: Binding(get: { draft ?? "" }, set: { if draft != nil { draft = $0; isRefused = false } }))
                         .textFieldStyle(.roundedBorder).frame(width: 130, height: 28)
                         .focused($isTyping).onAppear { isTyping = true }
-                        .onSubmit(add).onExitCommand { draft = nil }
+                        .onSubmit(submit).onExitCommand { draft = nil }
                         .onChange(of: isTyping) { was, now in if was, !now, draft?.isEmpty == true { draft = nil } }
                         .accessibilityIdentifier("settings.\(id).new").accessibilityLabel("Tag for \(title)")
                 } else {
@@ -91,12 +115,11 @@ struct WriterTagRow: View {
             }
             if isRefused { Text("A tag has letters, numbers, - and / and no spaces.").ctxLine(13, .live) }
         }
-        .settingHighlight(model, id)
     }
 
-    private func add() {
+    private func submit() {
         guard let typed = draft, !typed.isEmpty else { draft = nil; return }
-        if model.addWriterTag(typed, to: id) { draft = nil } else { isRefused = true }
+        if add(typed) { draft = nil } else { isRefused = true }
     }
 }
 
