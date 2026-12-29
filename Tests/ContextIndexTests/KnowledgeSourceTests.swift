@@ -44,6 +44,25 @@ private func card(_ id: String = "main", tags: [String] = [], only: Bool = false
         }
     }
 
+    /// As people write them. In quotes it is the text, as in the other searches.
+    @Test func aTagIsSeenInAnyWriting() {
+        let deals = card(tags: ["#client", "#c++", "#Ärzte"], only: true)
+        let ways: [(String, String, [String])] = [
+            ("(#client) larkspur", "larkspur", ["client"]), ("“#client” larkspur", "larkspur", ["client"]), ("‘#Client’, larkspur", "larkspur", ["client"]),
+            ("#client's larkspur", "larkspur", ["client"]), ("#client’s larkspur", "larkspur", ["client"]), ("larkspur [#client].", "larkspur", ["client"]),
+            ("(tag:client larkspur)", "larkspur)", ["client"]), ("(#client/larkspur)", "larkspur", ["client/larkspur"]), ("(#c++) x", "x", ["c++"]),
+            ("#A\u{308}rzte x", "x", ["ärzte"]), ("\"#client\" larkspur", "\"#client\" larkspur", []), ("\"tag:client\" x", "\"tag:client\" x", []),
+            ("(#clients) x", "(#clients) x", []), ("-#client x", "-#client x", []), ("(client) x", "(client) x", []),
+        ]
+        for (text, words, tags) in ways {
+            let question = deals.question(text)
+            #expect(question.words == words && question.tags == tags, "\(text): \(question)")
+            #expect((deals.skip(text) == nil) == !tags.isEmpty, "\(text)")
+        }
+        // One that is called so is meant first.
+        #expect(card(tags: ["#client", "#client's"]).question("#client's x").tags == ["client's"])
+    }
+
     /// Where a folder really is, is asked of the disk, by the vault itself.
     @Test func aLinkedFolderInTheContextVaultIsNotAskedTwice() async throws {
         let vault = try TempVault()
