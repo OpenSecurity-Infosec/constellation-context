@@ -170,7 +170,7 @@ import Testing
 
     @Test func aPictureThatCannotBePaintedIsNeverSent() throws {
         let lasso = try #require(Self.loop)
-        #expect(AskRegion.paint(Data("not a picture".utf8), part: LassoBox(minX: 300, minY: 100, maxX: 900, maxY: 300), lasso: lasso, black: []) == nil)
+        #expect(AskRegion.paint(Data("not a picture".utf8), part: LassoBox(minX: 300, minY: 100, maxX: 900, maxY: 300), lasso: lasso, black: [], outside: .white) == nil)
     }
 
     // MARK: - Proof: a private board refuses

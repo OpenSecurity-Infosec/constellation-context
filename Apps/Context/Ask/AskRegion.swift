@@ -132,7 +132,7 @@ struct AskRegion {
             told.append(leftOut == 1 ? "1 picture on the board was left out: Context can't check it for passwords yet." : "\(leftOut) pictures on the board were left out: Context can't check them for passwords yet.")
         }
         var picture: RegionPicture?
-        if let data = part.picture, let painted = paint(data, part: LassoBox(minX: rect.minX, minY: rect.minY, maxX: rect.maxX, maxY: rect.maxY), lasso: lasso, black: black) {
+        if let data = part.picture, let painted = paint(data, part: LassoBox(minX: rect.minX, minY: rect.minY, maxX: rect.maxX, maxY: rect.maxY), lasso: lasso, black: black, outside: view.painter.token(.deep)) {
             picture = painted
         } else if part.picture != nil {
             // It could not be made safe, so none goes.
@@ -145,9 +145,11 @@ struct AskRegion {
             told: told.isEmpty ? nil : told.joined(separator: " "), covered: secret.count, leftOut: leftOut)
     }
 
-    /// Paints over the boxes and, outside the circle, the page's own color.
+    /// Paints over the boxes and, outside the circle, the page's own color as
+    /// it is in the appearance the page is seen in: a token alone would take
+    /// that of whatever is being drawn.
     /// Nil when the picture can't be read or drawn: never the picture as it was.
-    static func paint(_ png: Data, part: LassoBox, lasso: Lasso, black: [LassoBox], outside page: NSColor = ContextTheme.color(.deep)) -> RegionPicture? {
+    static func paint(_ png: Data, part: LassoBox, lasso: Lasso, black: [LassoBox], outside page: NSColor) -> RegionPicture? {
         guard let source = NSBitmapImageRep(data: png)?.cgImage, source.width > 0, source.height > 0,
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
