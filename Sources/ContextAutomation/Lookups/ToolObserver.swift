@@ -30,7 +30,7 @@ public final class ToolObserver: Sendable {
     }
 
     /// The tools whose answers are lookups.
-    static let reading: Set<String> = ["read_note", "read_file", "read_pack"]
+    static let reading: Set<String> = ["read_note", "read_file", "read_pack", "look"]
     static let searching = "search_context"
 
     /// Called after a tool has answered. Never throws and never changes the

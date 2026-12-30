@@ -227,6 +227,29 @@ The last paragraph has no newline
 }
 
 @Suite struct TurnsKeepTests {
+    /// Fields came one by one. A record can have all of them or none.
+    @Test func everyLaterFieldIsReadAndNoneIsNeeded() throws {
+        let b = TurnBench()
+        try b.put("first")
+        try b.edit([("first", "one")])
+        let files = TurnFiles(vault: b.vault)
+        var turn = try #require(try files.load("t-1"))
+        turn.changes[0].from = [AgentSource(about: "one", title: "Tom", words: "one", note: "Scratch/Call.md")]
+        turn.changes[0].lines = [turn.changes[0].spot]
+        turn.changes[0].exactBase = String(repeating: "a", count: 64)
+        try files.save(turn)
+        #expect(try files.load("t-1")?.changes == turn.changes)
+        turn.changes[0].from = nil
+        turn.changes[0].lines = nil
+        turn.changes[0].exactBase = nil
+        try files.save(turn)
+        let json = String(decoding: try Data(contentsOf: files.folder.appendingPathComponent("t-1.json")), as: UTF8.self)
+        #expect(!["\"from\"", "\"lines\"", "\"exactBase\"", "\"written\""].contains { json.contains($0) })
+        #expect(try files.load("t-1")?.changes == turn.changes)
+        try b.run(.keep(turn: "t-1"))
+        #expect(try b.text() == "one")
+    }
+
     @Test func savedAnswerTimesSurviveReopeningAndOlderRecordsStillUndo() throws {
         let b = TurnBench()
         try b.put("first")

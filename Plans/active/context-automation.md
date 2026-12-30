@@ -109,6 +109,20 @@ read or add, and change nothing that is there.
   Windows line ends it must have those.
 - Levels for each folder and pack are not built. They belong in `AIGrant`.
 
+### `show`, `ask`, `look`, `take` and `report`
+
+For an AI that uses Context as its screen ([ADR-0007](../../Docs/ADR/0007-display.md)).
+A file kept from AIs is missing here as everywhere, and the app asks again before
+it shows or shares anything.
+
+| | |
+| --- | --- |
+| `show` | An original (`path`), or a walkthrough (`title`, `steps`). The person clicks Open first. |
+| `ask` | One question with two to six choices, on the open note. |
+| `look` | The open note's path, selection and a picture of its visible text, once and only when the person shares it. Not of a note that has a password in it or something unsaved. |
+| `take` | The next checkbox or plan step the person handed to this AI. |
+| `report` | Its answer, below that line. Refused at `reads`; saved or waiting like `edit`. |
+
 - Errors say what was wrong (`ToolError.swift`): unknown project/tool names
   get the closest known names (edit distance, then shared prefix), and a
   missing or wrongly typed argument names the argument and expected type.

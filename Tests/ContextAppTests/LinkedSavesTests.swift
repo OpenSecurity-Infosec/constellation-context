@@ -373,6 +373,65 @@ private final class Gate: VaultConnector {
         #expect(bench.scratch.count == 1 && bench.kept.hasSuffix("one\ntyped\n"))
     }
 
+    /// The linked vault takes nothing, and Scratch can't be written either:
+    /// then the person decides, once, while the words are still here.
+    @Test func quittingAsksOnceWhenNoPlaceTakesTheWords() async throws {
+        let bench = try Bench()
+        defer { bench.close() }
+        try await bench.open("one\n")
+        try FileManager.default.moveItem(at: bench.main, to: bench.folder.appendingPathComponent("Away"))
+        try bench.type("typed\n")
+        let scratch = bench.desk.vault.scratch
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: scratch.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scratch.path) }
+        var asked = 0
+        bench.desk.controller.quitDespiteUnsavedNotes = { asked += 1; return false }
+        #expect(bench.quit() == .terminateLater)
+        // A second ⌘Q meanwhile asks nothing.
+        #expect(bench.quit() == .terminateCancel)
+        try await bench.until { !bench.replies.isEmpty }
+        #expect(bench.replies == [false] && asked == 1 && bench.scratch.isEmpty)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scratch.path)
+        #expect(bench.quit() == .terminateNow)
+        #expect(asked == 1 && bench.scratch.count == 1 && bench.kept.hasSuffix("one\ntyped\n"))
+    }
+
+    @Test func anotherVaultWaitsForTheWordsOfALinkedNote() async throws {
+        let bench = try Bench()
+        defer { bench.close() }
+        let id = try await bench.open("one\n"), next = Workspace(vault: BaseVault(root: bench.folder.appendingPathComponent("Next")))
+        try bench.gate(id).shut()
+        try bench.type("typed\n")
+        let scratch = bench.desk.vault.scratch
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: scratch.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scratch.path) }
+        #expect(!bench.desk.controller.use(next))
+        #expect(bench.desk.controller.workspace === bench.desk.workspace && bench.notes.unsavedLinked == [id])
+        #expect(try bench.model.text == "one\ntyped\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scratch.path)
+        #expect(bench.desk.controller.use(next))
+        #expect(bench.scratch.count == 1 && bench.kept.hasSuffix("one\ntyped\n"))
+    }
+
+    /// An AI that wants to show such a note waits, also while its words are on
+    /// their way to the file.
+    @Test func wordsOnTheirWayToALinkedFolderInThisVaultArePending() async throws {
+        let bench = try Bench()
+        defer { bench.close() }
+        let root = bench.desk.vault.root.appendingPathComponent("Linked")
+        let id = try await bench.open("one\n", in: root), file = root.appendingPathComponent("Plan.md")
+        #expect(!bench.notes.hasPendingEdits(at: file))
+        try bench.gate(id).shut()
+        try bench.type("typed\n")
+        #expect(bench.notes.hasPendingEdits(at: file))
+        bench.notes.save()
+        try await bench.until { try! bench.gate(id).writes == 1 }
+        #expect(bench.notes.hasPendingEdits(at: file))
+        try bench.gate(id).open()
+        try await bench.until { bench.notes.unsavedLinked.isEmpty }
+        #expect(bench.text(file) == "one\ntyped\n" && !bench.notes.hasPendingEdits(at: file))
+    }
+
     enum Leaving: CaseIterable { case window, note, pause }
 
     @Test(arguments: Leaving.allCases) func leavingTheNoteSavesIt(_ how: Leaving) async throws {

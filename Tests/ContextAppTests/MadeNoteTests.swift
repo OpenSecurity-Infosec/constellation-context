@@ -87,6 +87,17 @@ import Testing
         #expect(PageRequests.shareableText(tv, visible: NSRange(location: 0, length: Self.length)) == nil)
     }
 
+    /// Nothing can be blacked out on a picture, so none goes.
+    @Test func aPageWithAPasswordIsNotShared() throws {
+        for text in ["Larkspur\n\nThe wifi password is sunflower.\n", "Larkspur\n\nThe wifi password is **sunflower**.\n"] {
+            let desk = try Desk(text)
+            defer { desk.close() }
+            let tv = try desk.overlayView()
+            #expect(PageRequests.shareableText(tv, visible: NSRange(location: 0, length: (text as NSString).length)) == nil)
+            #expect(PageRequests.shareableText(tv, visible: NSRange(location: 0, length: 9))?.shown == "Larkspur\n")
+        }
+    }
+
     @Test func frontMatterTakesNoRoomAndTheTextIsWhole() throws {
         let desk = try desk()
         defer { desk.close() }

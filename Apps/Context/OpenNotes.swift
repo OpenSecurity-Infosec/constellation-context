@@ -418,7 +418,7 @@ final class OpenNotes: NSObject {
         let workspace = workspace()
         guard let companions = CompanionRule(vault: workspace.vault).places(for: file) else { return true }
         let drafts = (NoteTableSource.of(self)?.draftPaths ?? []).map { workspace.vault.url(forRelativePath: $0) }
-        var pending = fields.union(pages.compactMap { $0.value.isDirty ? $0.key : nil })
+        var pending = fields.union(pages.compactMap { $0.value.isDirty || $0.value.isOnItsWay ? $0.key : nil })
         for editor in editors {
             guard let id = editor.note else { continue }
             if editor.view?.hasMarkedText() == true || editor.view?.isMouseBusy == true {
@@ -433,7 +433,8 @@ final class OpenNotes: NSObject {
                     (target != nil && target == FileIdentity(of: draft))
             }) { return true }
             return pending.contains { id in
-                guard let url = url(of: id) else { return false }
+                // A linked vault can lie inside this one.
+                guard let url = place(of: id).file else { return false }
                 return url.standardizedFileURL.path == candidate.standardizedFileURL.path ||
                     (target != nil && (target == identity(of: id) || target == FileIdentity(of: url)))
             }

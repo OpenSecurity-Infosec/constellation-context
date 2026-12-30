@@ -236,11 +236,11 @@ final class PageRequests {
     static func shareableText(_ view: ContextTextView, visible: NSRange) -> (shown: String, selection: String)? {
         guard let storage = view.textStorage, !view.hasMarkedText(), !view.isMouseBusy,
               !view.extensions.contains(where: { ($0 as? StretchExtension)?.session != nil }) else { return nil }
-        let string = storage.mutableString, selection = view.selectedRange()
+        let string = storage.mutableString, chosen = view.selectedRange()
         guard view.collapsedHeader <= string.length, NSMaxRange(visible) <= string.length,
-              NSMaxRange(selection) <= string.length, selection.length <= 10_000 else { return nil }
+              NSMaxRange(chosen) <= string.length, chosen.length <= 10_000 else { return nil }
         let body = NSRange(location: view.collapsedHeader, length: string.length - view.collapsedHeader)
-        let range = NSIntersectionRange(body, visible), selected = NSIntersectionRange(body, selection)
+        let range = NSIntersectionRange(body, visible), selected = NSIntersectionRange(body, chosen)
         guard range.length > 0, range.length <= 30_000 else { return nil }
         // Use exactly the same exclusions for the picture and the selection.
         // Quiet links can hide an entire URL behind their visible label.
@@ -256,7 +256,11 @@ final class PageRequests {
         }
         let shown = visibleText(range)
         guard !shown.isEmpty else { return nil }
-        return (shown, visibleText(selected))
+        // Without the marks around it, a value can stand right beside its label.
+        // Nothing can be blacked out on a picture, so then nothing goes.
+        let selection = visibleText(selected)
+        guard BlackOut.cover([shown, selection]).allSatisfy(\.spots.isEmpty) else { return nil }
+        return (shown, selection)
     }
 
     /// Render only the visible range as plain text, never a screen capture
