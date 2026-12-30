@@ -29,22 +29,22 @@ Use the selected Xcode toolchain (`xcode-select -p`, currently Xcode 26.6). On t
 
 ```bash
 swift build
-./Scripts/test.sh                            # all suites, on cortex02; uses temp stores, never touches real notes
+./Scripts/test.sh --filter 'EditorTypingTests' # choose the affected suite or Suite/testName
 CONTEXT_REBUILD=1 ./Scripts/run-app.sh       # package, codesign, install /Applications/Context.app, launch
 ```
 
 `run-app.sh` stamps `Contents/Resources/ContextRevision` with `git rev-parse --short HEAD`. If the stamp does not match HEAD, the installed app is stale.
 
-**Tests run on cortex02, not on the Mac you are working on.** `./Scripts/test.sh` copies this checkout there, runs the tests and gives you the result; at most two runs go at once, so yours may wait. A full run is split over several processes (`Scripts/test-shards.py`) and takes minutes; logs stay in `.build/shards` there. Do not run bare `swift test` on a Mac someone is using. `CONTEXT_TEST_HERE=1 ./Scripts/test.sh` runs on this Mac: only for a test that needs Apple silicon, or a live key (keys are never sent to cortex02).
+**Run Swift tests only on cortex02.** The script copies this checkout there. Use one focused run per change and stop on success. After a fix, repeat only the failed case. Running without a filter starts the entire suite. Coordinate that with the release owner and reuse existing results. Keep keys off the test machine.
 
 ## Test machine: cortex02
 
 cortex02 is the default computer-use and testing machine. It is a dedicated MacBook Pro (Intel x86_64, 32 GB, macOS 26), reachable at `cortex02.local` over SSH as `oz` (use the name: its address changes).
 
-- **Checkout:** `~/Projects/constellation-context`, tracking `origin/master`. A LaunchAgent (`~/bin/context-ci-watch.sh`) pulls `master` every 2 minutes, builds, runs the tests with the Testing framework flags, and installs and relaunches `/Applications/Context.app` when `CFBundleVersion` differs from `origin/master`. After you push, run it by hand and report its result line:
+- **Checkout:** `~/Projects/constellation-context`, tracking `origin/master`. A LaunchAgent (`~/bin/context-ci-watch.sh`) pulls `master` every 2 minutes, builds, runs the tests with the Testing framework flags, and installs and relaunches `/Applications/Context.app` when `CFBundleVersion` differs from `origin/master`. Read the automatic result after a master push. Feature pushes need no manual CI run.
 
   ```bash
-  ssh oz@cortex02.local ~/bin/context-ci.sh && ssh oz@cortex02.local tail -1 ~/context-ci.log
+  ssh oz@cortex02.local 'tail -1 ~/context-ci.log'
   ```
 
   The old `~/Projects/context` checkout on branch `pivot` is retired; do not push to it.
@@ -91,7 +91,7 @@ See [automation usage and limits](../Plans/active/context-automation.md).
 - **Bundle and scheme:** bundle id `app.constellation.Context`; URL scheme `context://` (`open`, `new`, `search`, `append`).
 - **Global hotkey:** ⌥A. Region OCR: ⌥⇧S. In the app: ⌘K finds (⌘F too), ⇧⌘L opens the Library, Window → What the AIs changed…
 - **Model config reference:** `~/.config/opencode/opencode.json`, the `cxn-router` provider. Settings → AI can import its key into the Keychain. Never copy the key into the repo, logs, or plain-text settings.
-- **Live AI test:** `CONTEXT_TEST_HERE=1 CONTEXT_LIVE_AI_KEY=… ./Scripts/test.sh --filter LiveModelTests`. It is skipped without the variable.
+- **Live AI test:** Leave it skipped. Never send a live key to cortex02.
 
 ## The Constellation family
 

@@ -96,9 +96,11 @@ Known deviation from the one mutation path: The Void window still calls `NoteSto
 1. Read `Docs/Quickstart.md` and the relevant section of `Docs/Vision.md`.
 2. For work that crosses modules, create or update a plan in `Plans/active/`. For a new architectural decision, add an ADR under `Docs/ADR/` with the same sections as ADR-0001.
 3. Define types and contracts before UI.
-4. Add deterministic tests.
-5. Run `./Scripts/test.sh` (add `--filter <Suite>` while working). It runs on cortex02. Never run bare `swift test` on a Mac someone is using.
+4. Reuse existing coverage. Add a deterministic regression test only for behavior it misses.
+5. Run one focused check on cortex02 with `./Scripts/test.sh --filter 'Suite/testName'`. Combine related checks in one filter. Skip tests for documentation or comments. Never run Swift tests on the working Mac.
 6. Do the close-out.
+
+Stop when the affected behavior passes. Reuse results for unchanged code across worktrees. Keep one job per checkout and never queue overlapping runs. After a fix, rerun only the failed case. Reserve stress loops, visual captures and paired app runs for a specific risk or explicit request. The release owner coordinates a single full run for a release when needed. Reuse existing CI results and avoid manually duplicating automatic jobs.
 
 ## Close-out: build and run before declaring done
 
